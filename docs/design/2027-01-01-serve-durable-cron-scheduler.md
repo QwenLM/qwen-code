@@ -51,8 +51,8 @@ Out of scope:
 
 `packages/core/src/services/cronScheduler.ts` adds two opt-in constructor options (both disabled by default so legacy child behavior is untouched):
 
-- `durableOwnerMode: 'session' | 'workspace'` (default `'session'`): in `'workspace'` mode, both session-bound and unbound durable tasks are gated by `isOwner` (`scheduled_tasks.lock` via `cronTasksLock`), run history records each task's `sessionId`, and missed one-shot notifications are grouped per bound session.
-- `confirmBeforeFire: boolean` (default `false`): durable ticks, catch-ups, finals, and missed one-shots commit their disk claim (`lastFiredAt` / one-shot removal under `updateCronTasks`) before invoking `onFire`. If another daemon, a TUI lock handover, a concurrent manual `POST /:id/run`, or a concurrent disable/delete already updated or removed the task, the fire is suppressed.
+- `durableOwnerMode: 'session' | 'workspace'` (default `'session'`): in `'workspace'` mode, unbound tasks share `scheduled_tasks.lock` (`isOwner`) with legacy TUI/headless runs, while session-bound tasks acquire a separate daemon-only lock (`scheduled_tasks.daemon.lock`, `isBoundOwner`) so a legacy TUI holding `scheduled_tasks.lock` never starves bound Web Shell tasks while two daemons still exclude each other. Run history records each task's `sessionId`, and missed one-shot notifications are grouped per bound session.
+- `confirmBeforeFire: boolean` (default `false`): durable ticks, catch-ups, finals, and missed one-shots commit their disk claim (`lastFiredAt` / one-shot removal under `updateCronTasks`) before invoking `onFire`. If another daemon, a TUI lock handover, a concurrent manual `POST /:id/run`, a PR coverage window, or a concurrent disable/delete already updated or removed the task, the fire is suppressed. If dispatch fails or is cancelled before prompt admission, one-shots are restored in paused (`enabled: false`, `sessionDispatchFailed: true`) state and recurring runs are annotated with `sessionDispatchFailed: true`; once a prompt is admitted, consumed one-shots are never restored (strict at-most-once).
 
 ### 3. Serve Per-Workspace Scheduler and Lifecycle
 
@@ -72,9 +72,9 @@ Out of scope:
 - `packages/acp-bridge` validates `callerSessionId` ownership, active `promptId` (for create), and rejects standalone sessions.
 - `packages/qwen/src/acp/daemon-cron.ts` implements an `AppPlugin` replacing `CronCreate`, `CronList`, and `CronDelete` when spawned by `qwen serve`, with zero runtime dependency on legacy core or `acp-bridge`:
   - `durable: true` routes through serve RPCs without calling `cronManager.ensureStarted()`, and explicitly rejects unsupported parameters (`maxTurns`, `maxCredits`, `permanent`, `expiresDays`).
-  - `durable: false` delegates to the session's `CronManager` unchanged.
+  - `durable: false` delegates to the session's `CronManager` unchanged, forwarding `customContext` via `getCustomContextFromContext()`.
   - `CronList` merges durable and session-only jobs; `CronDelete` deletes according to ownership.
-  - `CronCreate` registers an `ask` permission checker preserving user/auto-mode confirmation.
+  - `CronCreate` registers a checker that asks for confirmation when `durable: true` and keeps harness's default-allow (`cron_create_default.allow`) for non-durable jobs so `/loop` and session-only schedules remain unchanged.
 
 ### 5. Unsupported Features Surfacing
 

@@ -7,7 +7,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DAEMON_SCHEDULED_TASKS_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
-import type { Config, CronManager, ToolUseContext } from '@qwen-code/core';
+import {
+  customContextContext,
+  type Config,
+  type CronManager,
+  type ToolUseContext,
+} from '@qwen-code/core';
 import {
   CRON_CREATE_TOOL_NAME,
   CRON_DELETE_TOOL_NAME,
@@ -128,16 +133,35 @@ function setupPlugin(options?: {
 }
 
 describe('DaemonCronPlugin', () => {
-  it('registers ask permission checker for CronCreate', () => {
+  it('requires ask permission for durable CronCreate while keeping non-durable allowed by default', () => {
     const { plugin } = setupPlugin();
     const checker = plugin.getToolCheckers().get(CRON_CREATE_TOOL_NAME);
     expect(checker).toBeDefined();
-    const decision = checker!.check({
+    const durableDecision = checker!.check({
       cron: '*/5 * * * *',
       prompt: 'ping',
       durable: true,
     } as Record<string, unknown>);
-    expect(decision.kind).toBe('ask');
+    expect(durableDecision.kind).toBe('ask');
+
+    const nonDurableDecision = checker!.check({
+      cron: '*/5 * * * *',
+      prompt: 'ping',
+      durable: false,
+    } as Record<string, unknown>);
+    expect(nonDurableDecision).toMatchObject({
+      kind: 'allow',
+      reason: { decisionPoint: 'cron_create_default.allow' },
+    });
+
+    const defaultDecision = checker!.check({
+      cron: '*/5 * * * *',
+      prompt: 'ping',
+    } as Record<string, unknown>);
+    expect(defaultDecision).toMatchObject({
+      kind: 'allow',
+      reason: { decisionPoint: 'cron_create_default.allow' },
+    });
   });
 
   it('routes durable CronCreate through serve RPC without starting CronManager', async () => {
@@ -226,7 +250,7 @@ describe('DaemonCronPlugin', () => {
     expect(extMethod).not.toHaveBeenCalled();
   });
 
-  it('keeps non-durable CronCreate inside CronManager with full parameter support', async () => {
+  it('keeps non-durable CronCreate inside CronManager with full parameter support and customContext', async () => {
     const { tools, ctx, extMethod, fakeCron } = setupPlugin();
     const tool = tools.get(CRON_CREATE_TOOL_NAME)!;
     const inv = tool.build({
@@ -236,12 +260,26 @@ describe('DaemonCronPlugin', () => {
       maxTurns: 5,
       permanent: true,
     });
-    const res = await inv.executeWithContext!(ctx);
+    const customContext = { traceId: 'loop-trace-1' };
+    const res = await customContextContext.run(customContext, () =>
+      inv.executeWithContext!(ctx),
+    );
 
     expect(res.error).toBeUndefined();
     expect(extMethod).not.toHaveBeenCalled();
     expect(fakeCron.ensureStartedCalls).toBe(1);
     expect(fakeCron.sessionTasks).toHaveLength(1);
+    expect(fakeCron.manager.addTask).toHaveBeenCalledWith(
+      '*/5 * * * *',
+      'Local loop',
+      true,
+      false,
+      expect.objectContaining({
+        permanent: true,
+        maxTurns: 5,
+        customContext,
+      }),
+    );
   });
 
   it('merges durable and session-only tasks in CronList and deletes by ownership in CronDelete', async () => {

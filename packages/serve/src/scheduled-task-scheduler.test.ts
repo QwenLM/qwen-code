@@ -424,24 +424,34 @@ describe('startDaemonScheduledTaskScheduler', () => {
     expect(fake.sentPrompts[0]!.text).toContain('Send daily digest');
   });
 
-  it('prevents duplicate fire across two daemons, TUI lock, manual race, and stops cleanly on generation close', async () => {
+  it('prevents duplicate fire across two daemons, TUI lock without starving bound tasks, and stops cleanly on generation close', async () => {
     const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
     await inRuntime(() =>
       writeCronTasks(workspaceCwd, [
         {
           id: 'race0001',
           cron: '* * * * *',
-          prompt: 'No dup',
+          prompt: 'Bound task',
           recurring: true,
           createdAt,
           lastFiredAt: createdAt,
           enabled: true,
           sessionId: 'sess-race',
         },
+        {
+          id: 'unbtui01',
+          cron: '* * * * *',
+          prompt: 'Unbound task',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+        },
       ]),
     );
 
-    // 1. TUI holds lock -> daemon does not fire.
+    // 1. Legacy TUI holds `scheduled_tasks.lock`: unbound task is skipped (TUI
+    // owns it), while bound task still fires via daemon-only bound lock.
     await inRuntime(() => tryAcquireLock(workspaceCwd, 'tui-1', 'tui-lock'));
     const fakeTui = createFakeBridge(workspaceCwd);
     const cTui = startDaemonScheduledTaskScheduler({
@@ -454,11 +464,17 @@ describe('startDaemonScheduledTaskScheduler', () => {
     await inRuntime(async () => {
       cTui.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
     });
+    await waitFor(() => fakeTui.sentPrompts.length === 1);
     await cTui.stopAndRelease();
-    expect(fakeTui.sentPrompts).toHaveLength(0);
+    expect(fakeTui.sentPrompts.map((p) => p.text)).toEqual(['Bound task']);
     await inRuntime(() => releaseLock(workspaceCwd, 'tui-1', 'tui-lock'));
 
-    // 2. Two daemons open same workspace -> only one fires.
+    // 2. Two daemons open same workspace -> each task fires exactly once.
+    await inRuntime(() =>
+      updateCronTasks(workspaceCwd, (tasks) =>
+        tasks.map((t) => ({ ...t, lastFiredAt: createdAt, runs: undefined })),
+      ),
+    );
     const fakeA = createFakeBridge(workspaceCwd);
     const fakeB = createFakeBridge(workspaceCwd);
     const cA = startDaemonScheduledTaskScheduler({
@@ -480,10 +496,10 @@ describe('startDaemonScheduledTaskScheduler', () => {
       cB.scheduler.tick(fireAt);
     });
     await waitFor(
-      () => fakeA.sentPrompts.length + fakeB.sentPrompts.length === 1,
+      () => fakeA.sentPrompts.length + fakeB.sentPrompts.length === 2,
     );
     await Promise.all([cA.stopAndRelease(), cB.stopAndRelease()]);
-    expect(fakeA.sentPrompts.length + fakeB.sentPrompts.length).toBe(1);
+    expect(fakeA.sentPrompts.length + fakeB.sentPrompts.length).toBe(2);
 
     // 3. Closed generation suppresses dispatch even if ticked.
     await inRuntime(() =>
@@ -510,5 +526,87 @@ describe('startDaemonScheduledTaskScheduler', () => {
     await new Promise((r) => setTimeout(r, 80));
     await cGen.stopAndRelease();
     expect(fakeGen.sentPrompts).toHaveLength(0);
+  });
+
+  it('restores paused one-shots and marks recurring dispatchFailed on pre-admission failure without restoring admitted one-shots', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'onefail1',
+          cron: '* * * * *',
+          prompt: 'One-shot restore fails',
+          recurring: false,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-missing',
+        },
+        {
+          id: 'oneok001',
+          cron: '* * * * *',
+          prompt: 'One-shot admitted then turn errors',
+          recurring: false,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-admitted',
+        },
+        {
+          id: 'recfail1',
+          cron: '* * * * *',
+          prompt: 'Recurring pre-admission fail',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-recfail',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    fake.resident.add('sess-admitted');
+    fake.resident.add('sess-recfail');
+    fake.bridge.sendPrompt = vi.fn(async (sessionId, _req, _sig, ctx) => {
+      if (sessionId === 'sess-admitted') {
+        ctx?.onPromptAdmitted?.();
+        throw new Error('post-admission model timeout');
+      }
+      throw new Error('pre-admission transport failure');
+    });
+
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: async (req) => {
+        if (req.sessionId === 'sess-missing') {
+          throw new Error('session archived');
+        }
+        return fake.bridge.resumeSession(req);
+      },
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    await controller.stopAndRelease();
+
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    // Pre-admission failed one-shot is restored paused with sessionDispatchFailed.
+    const restoredOneShot = after.find((t) => t.id === 'onefail1');
+    expect(restoredOneShot).toBeDefined();
+    expect(restoredOneShot?.enabled).toBe(false);
+    expect(restoredOneShot?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
+
+    // Post-admission failed one-shot is NOT restored (at-most-once preserved).
+    expect(after.find((t) => t.id === 'oneok001')).toBeUndefined();
+
+    // Pre-admission failed recurring run is marked sessionDispatchFailed.
+    const failedRec = after.find((t) => t.id === 'recfail1');
+    expect(failedRec?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
   });
 });

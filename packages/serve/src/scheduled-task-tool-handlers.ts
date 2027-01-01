@@ -7,14 +7,18 @@
 import type { ScheduledTaskHandlers } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import type { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
-import {
-  createUnboundScheduledTaskFromTool,
-  deleteScheduledTaskFromTool,
-  listScheduledTasksForTool,
-} from './routes/scheduled-tasks.js';
+import type * as ScheduledTaskRoutes from './routes/scheduled-tasks.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 
+export type ScheduledTaskToolRoutes = Pick<
+  typeof ScheduledTaskRoutes,
+  | 'createUnboundScheduledTaskFromTool'
+  | 'listScheduledTasksForTool'
+  | 'deleteScheduledTaskFromTool'
+>;
+
 export function createScheduledTaskToolHandlersFactory(
+  scheduledTaskRoutes: ScheduledTaskToolRoutes,
   getWorkspaceRegistry: () => WorkspaceRegistry | undefined,
   channelDeliveryAuthorizations: ChannelDeliveryAuthorizationStore,
 ) {
@@ -38,18 +42,20 @@ export function createScheduledTaskToolHandlersFactory(
     });
     return {
       create: async ({ cron, prompt, recurring, assertCallerPromptActive }) => {
-        const task = await createUnboundScheduledTaskFromTool(
-          buildTarget(),
-          { cron, prompt, recurring },
-          { assertCallerPromptActive },
-        );
+        const task =
+          await scheduledTaskRoutes.createUnboundScheduledTaskFromTool(
+            buildTarget(),
+            { cron, prompt, recurring },
+            { assertCallerPromptActive },
+          );
         return { id: task.id, cron: task.cron, recurring: task.recurring };
       },
       list: async () => ({
-        tasks: await listScheduledTasksForTool(buildTarget()),
+        tasks:
+          await scheduledTaskRoutes.listScheduledTasksForTool(buildTarget()),
       }),
       delete: async ({ id }) =>
-        deleteScheduledTaskFromTool(
+        scheduledTaskRoutes.deleteScheduledTaskFromTool(
           buildTarget(),
           id,
           channelDeliveryAuthorizations,

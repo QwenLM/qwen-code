@@ -6523,6 +6523,7 @@ async function runQwenServeImpl(
         return { id: task.id, cron: task.cron, gate: task.gate ?? null };
       };
     const createScheduledTaskHandlers = createScheduledTaskToolHandlersFactory(
+      scheduledTaskRoutes,
       () => workspaceRegistryForPersistence.current,
       channelDeliveryAuthorizations,
     );

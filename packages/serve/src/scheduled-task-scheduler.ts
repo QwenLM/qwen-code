@@ -198,6 +198,7 @@ export function startDaemonScheduledTaskScheduler(
     sessionId: string,
     promptText: string,
     signal: AbortSignal,
+    onAdmitted?: () => void,
   ): Promise<void> => {
     if (isCancelled(signal)) return;
     if (!isSessionResident(bridge, sessionId)) {
@@ -206,9 +207,15 @@ export function startDaemonScheduledTaskScheduler(
     if (isCancelled(signal)) return;
 
     const sendOnce = async (): Promise<void> => {
+      let admittedFired = false;
       let markAdmitted!: () => void;
       const admitted = new Promise<void>((resolve) => {
-        markAdmitted = resolve;
+        markAdmitted = () => {
+          if (admittedFired) return;
+          admittedFired = true;
+          onAdmitted?.();
+          resolve();
+        };
       });
       const turn = bridge.sendPrompt(
         sessionId,
@@ -229,7 +236,9 @@ export function startDaemonScheduledTaskScheduler(
       await Promise.race([
         admitted,
         turn.then(
-          () => undefined,
+          () => {
+            markAdmitted();
+          },
           (error) => Promise.reject(error),
         ),
       ]);
@@ -389,83 +398,163 @@ export function startDaemonScheduledTaskScheduler(
           trigger: 'scheduled',
         },
       );
-      if (isCancelled(signal)) return;
       await record({ sessionId: childSessionId });
     } catch (error) {
-      if (isCancelled(signal)) return;
       const requiresFreshSessionRouting =
         job.modelServiceId !== undefined || job.groupId !== undefined;
-      writeStderrLine(
-        requiresFreshSessionRouting
-          ? `qwen serve: scheduled task ${job.id} could not create a fresh session with requested routing: ${error instanceof Error ? error.message : String(error)}`
-          : `qwen serve: scheduled task ${job.id} could not create a fresh session, falling back to bound session: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      const cancelled = isCancelled(signal);
+      if (!cancelled) {
+        writeStderrLine(
+          requiresFreshSessionRouting
+            ? `qwen serve: scheduled task ${job.id} could not create a fresh session with requested routing: ${error instanceof Error ? error.message : String(error)}`
+            : `qwen serve: scheduled task ${job.id} could not create a fresh session, falling back to bound session: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       await record(
-        requiresFreshSessionRouting
+        requiresFreshSessionRouting || cancelled
           ? { dispatchFailed: true }
           : { sessionId: ownerSessionId, dispatchFailed: true },
       );
-      if (requiresFreshSessionRouting) {
+      if (requiresFreshSessionRouting || cancelled) {
         await restoreOneShot();
         return;
       }
-      if (isCancelled(signal)) return;
-      await sendToPersistentSession(ownerSessionId, job.prompt, signal);
+      let fallbackAdmitted = false;
+      try {
+        await sendToPersistentSession(
+          ownerSessionId,
+          job.prompt,
+          signal,
+          () => {
+            fallbackAdmitted = true;
+            scheduler.clearConsumedOneShot(job.id, originalBoundSessionId);
+          },
+        );
+      } finally {
+        if (!fallbackAdmitted) {
+          await restoreOneShot();
+        }
+      }
+    }
+  };
+
+  const recordDispatchFailure = async (
+    job: CronJob,
+    originalBoundSessionId: string | null,
+    sessionId: string | undefined,
+  ): Promise<void> => {
+    if (job.missed) return;
+    if (job.recurring === false) {
+      await runInRuntime(() =>
+        scheduler.restoreConsumedOneShot(job.id, originalBoundSessionId),
+      ).catch((error) => {
+        writeStderrLine(
+          `qwen serve: scheduled task ${job.id} could not restore consumed one-shot: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+      return;
+    }
+    if (job.lastFiredAt !== undefined) {
+      const targetOwner = sessionId ?? originalBoundSessionId;
+      await runInRuntime(() =>
+        scheduler.annotateRunSession(
+          job.id,
+          job.lastFiredAt!,
+          {
+            ...(sessionId ? { sessionId } : {}),
+            dispatchFailed: true,
+          },
+          targetOwner,
+          job.runId,
+        ),
+      ).catch((error) => {
+        writeStderrLine(
+          `qwen serve: scheduled task ${job.id} could not record dispatch failure: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
     }
   };
 
   const handleFire = async (job: CronJob): Promise<void> => {
     const signal = combineSignals(stopController.signal, job.cancelSignal);
-    if (isCancelled(signal)) return;
     if (job.gate) return; // Defense-in-depth: never execute a gated task.
 
     const originalBoundSessionId = job.boundSessionId ?? null;
-    const bound = await resolveOrBindSession(job, signal);
-    if (!bound || isCancelled(signal)) return;
-    const { sessionId, boundNow } = bound;
-
-    if (
-      boundNow &&
-      job.recurring &&
-      job.sessionMode !== 'per_run' &&
-      job.lastFiredAt !== undefined
-    ) {
-      await runInRuntime(() =>
-        scheduler.annotateRunSession(
-          job.id,
-          job.lastFiredAt!,
-          { sessionId },
-          sessionId,
-          job.runId,
-        ),
-      ).catch(() => {});
-    }
-
-    const deliveries = job.missed ? [] : getCronTaskDeliveries(job);
-    if (
-      !job.missed &&
-      job.sessionMode === 'per_run' &&
-      deliveries.length === 0
-    ) {
-      await dispatchPerRun(job, sessionId, originalBoundSessionId, signal);
+    if (isCancelled(signal)) {
+      await recordDispatchFailure(
+        job,
+        originalBoundSessionId,
+        originalBoundSessionId ?? undefined,
+      );
       return;
     }
 
-    let promptText = job.prompt;
-    if (deliveries.length > 0) {
-      const targets = formatChannelDeliveryTargets(deliveries);
-      writeStderrLine(
-        `qwen serve: scheduled task ${job.id} ran in session ${sessionId}, but channel delivery (${targets.join(', ')}) is not yet supported on this runtime; result was not sent to the channel.`,
-      );
-      opts.onChannelDeliveryUnsupported?.({
-        taskId: job.id,
-        sessionId,
-        targets,
-      });
-      promptText = buildChannelDeliveryUnsupportedPrompt(job.prompt, targets);
-    }
+    let resolvedSessionId: string | undefined =
+      originalBoundSessionId ?? undefined;
+    let promptAdmitted = false;
+    let delegatedToPerRun = false;
 
-    await sendToPersistentSession(sessionId, promptText, signal);
+    try {
+      const bound = await resolveOrBindSession(job, signal);
+      if (!bound || isCancelled(signal)) return;
+      const { sessionId, boundNow } = bound;
+      resolvedSessionId = sessionId;
+
+      if (
+        boundNow &&
+        job.recurring &&
+        job.sessionMode !== 'per_run' &&
+        job.lastFiredAt !== undefined
+      ) {
+        await runInRuntime(() =>
+          scheduler.annotateRunSession(
+            job.id,
+            job.lastFiredAt!,
+            { sessionId },
+            sessionId,
+            job.runId,
+          ),
+        ).catch(() => {});
+      }
+
+      const deliveries = job.missed ? [] : getCronTaskDeliveries(job);
+      if (
+        !job.missed &&
+        job.sessionMode === 'per_run' &&
+        deliveries.length === 0
+      ) {
+        delegatedToPerRun = true;
+        await dispatchPerRun(job, sessionId, originalBoundSessionId, signal);
+        return;
+      }
+
+      let promptText = job.prompt;
+      if (deliveries.length > 0) {
+        const targets = formatChannelDeliveryTargets(deliveries);
+        writeStderrLine(
+          `qwen serve: scheduled task ${job.id} ran in session ${sessionId}, but channel delivery (${targets.join(', ')}) is not yet supported on this runtime; result was not sent to the channel.`,
+        );
+        opts.onChannelDeliveryUnsupported?.({
+          taskId: job.id,
+          sessionId,
+          targets,
+        });
+        promptText = buildChannelDeliveryUnsupportedPrompt(job.prompt, targets);
+      }
+
+      await sendToPersistentSession(sessionId, promptText, signal, () => {
+        promptAdmitted = true;
+        scheduler.clearConsumedOneShot(job.id, originalBoundSessionId);
+      });
+    } finally {
+      if (!delegatedToPerRun && !promptAdmitted) {
+        await recordDispatchFailure(
+          job,
+          originalBoundSessionId,
+          resolvedSessionId,
+        );
+      }
+    }
   };
 
   const onFire = (job: CronJob): void => {

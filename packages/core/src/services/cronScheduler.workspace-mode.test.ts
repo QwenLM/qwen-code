@@ -94,16 +94,27 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
         {
           id: 'dup00001',
           cron: '* * * * *',
-          prompt: 'single fire',
+          prompt: 'bound task',
           recurring: true,
           createdAt,
           lastFiredAt: createdAt,
           enabled: true,
           sessionId: 'sess-1',
         },
+        {
+          id: 'unb00002',
+          cron: '* * * * *',
+          prompt: 'unbound task',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+        },
       ]);
 
-      // Simulate TUI holding the existing per-project scheduler lock.
+      // Simulate legacy TUI holding `scheduled_tasks.lock`: TUI owns unbound
+      // tasks, while the daemon's separate bound lock still fires bound tasks
+      // without starvation.
       const tuiAcquired = await tryAcquireLock(
         projectRoot,
         'tui-session',
@@ -119,13 +130,21 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       await daemonA.enableDurable('daemon:A');
       daemonA.start((job) => firedA.push(job));
       expect(daemonA.isLockOwner).toBe(false);
+      expect(daemonA.isBoundLockOwner).toBe(true);
 
       daemonA.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+      await vi.waitFor(() => {
+        expect(firedA).toHaveLength(1);
+      });
       await daemonA.stopAndRelease();
-      expect(firedA).toHaveLength(0);
+      expect(firedA.map((j) => j.id)).toEqual(['dup00001']);
 
-      // Release TUI lock, then run two daemons against the same workspace.
+      // Release TUI lock, reset stamps, then run two daemons against the same
+      // workspace: each task (bound and unbound) must fire exactly once.
       await releaseLock(projectRoot, 'tui-session', 'tui-lock');
+      await updateCronTasks(projectRoot, (list) =>
+        list.map((t) => ({ ...t, lastFiredAt: createdAt, runs: undefined })),
+      );
 
       const d1 = new CronScheduler(projectRoot, undefined, {
         durableOwnerMode: 'workspace',
@@ -143,14 +162,18 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       d2.start((job) => fired2.push(job));
 
       expect(d1.isLockOwner).toBe(true);
+      expect(d1.isBoundLockOwner).toBe(true);
       expect(d2.isLockOwner).toBe(false);
+      expect(d2.isBoundLockOwner).toBe(false);
 
       const fireDate = new Date(Date.UTC(2027, 0, 1, 10, 1, 20));
       d1.tick(fireDate);
       d2.tick(fireDate);
       await vi.waitFor(() => {
-        expect(fired1.length + fired2.length).toBe(1);
+        expect(fired1.length + fired2.length).toBe(2);
       });
+      expect(fired1.map((j) => j.id).sort()).toEqual(['dup00001', 'unb00002']);
+      expect(fired2).toHaveLength(0);
       await d1.stopAndRelease();
       await d2.stopAndRelease();
     });
@@ -172,7 +195,7 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
         },
         {
           id: 'one00001',
-          cron: '1 10 1 1 *',
+          cron: '* * * * *',
           prompt: 'one shot',
           recurring: false,
           createdAt,

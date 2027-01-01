@@ -24,6 +24,7 @@ import {
   consumeCronCreateOrigin,
   cronToHuman,
   DEFAULT_DEFERRED_HINTS,
+  getCustomContextFromContext,
   Kind,
   nextCronRunMs,
   ToolErrorType,
@@ -308,6 +309,7 @@ class DaemonCronCreateInvocation extends BaseToolInvocation<
         expiresAt,
         ...(maxTurns !== undefined ? { maxTurns } : {}),
         ...(maxCredits !== undefined ? { maxCredits } : {}),
+        customContext: getCustomContextFromContext(),
         ...(createSource === 'unknown' ? {} : { createdBy: createSource }),
       },
     );
@@ -772,13 +774,20 @@ function createDaemonCronCreateChecker(): HostToolChecker {
   return {
     check(input: Record<string, unknown>) {
       const durable = input['durable'] === true;
+      if (!durable) {
+        return {
+          kind: 'allow' as const,
+          reason: {
+            message: 'Session-only scheduled tasks are allowed by default',
+            decisionPoint: 'cron_create_default.allow',
+          },
+        };
+      }
       const cron = typeof input['cron'] === 'string' ? input['cron'] : '';
       return {
         kind: 'ask' as const,
         reason: {
-          message: durable
-            ? `Create a durable scheduled task (${cron}) managed by qwen serve`
-            : `Create a session-only scheduled task (${cron})`,
+          message: `Create a durable scheduled task (${cron}) managed by qwen serve`,
           attribution: {
             type: 'other' as const,
             reason:

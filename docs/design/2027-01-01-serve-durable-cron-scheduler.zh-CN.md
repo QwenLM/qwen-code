@@ -51,8 +51,8 @@
 
 在 `packages/core/src/services/cronScheduler.ts` 增加两个默认关闭的可选构造参数，保持旧路径不变：
 
-- `durableOwnerMode: 'session' | 'workspace'`（默认 `'session'`）：`'workspace'` 模式下，绑定任务与未绑定任务统一受 `isOwner`（`cronTasksLock` 锁）控制；运行记录中的 `sessionId` 记录任务绑定会话而非 daemon 锁持有者 ID；错过的一次性任务通知按绑定会话分组发送。
-- `confirmBeforeFire: boolean`（默认 `false`）：持久任务的到点触发、补跑、过期最后一次触发和错过通知，都先通过 `updateCronTasks` 在文件锁内校验并原子落盘（周期任务校验任务存在、未禁用、无旧 `condition` 且 `(t.lastFiredAt ?? 0) < stamp`；一次性/过期任务校验本次确实移除），落盘成功后再调用 `onFire`。由此与 `scheduled_tasks.lock` 形成双层防重，覆盖双 daemon、TUI 占锁、手动运行与定时并发、任务停用/删除/归档和 daemon 重启。
+- `durableOwnerMode: 'session' | 'workspace'`（默认 `'session'`）：`'workspace'` 模式下，未绑定任务继续与旧版 TUI / headless 共用 `scheduled_tasks.lock`（`isOwner`），绑定了会话的任务改用守护进程专用锁 `scheduled_tasks.daemon.lock`（`isBoundOwner`），避免旧版 TUI 占锁导致 Web Shell 绑定任务无人触发，同时双 daemon 间仍互斥；运行记录中的 `sessionId` 记录任务绑定会话；错过的一次性任务通知按绑定会话分组发送。
+- `confirmBeforeFire: boolean`（默认 `false`）：持久任务的到点触发、补跑、过期最后一次触发和错过通知，都先通过 `updateCronTasks` 在文件锁内校验并原子落盘（周期任务校验任务存在、未禁用、无旧 `condition`、未落在 `prLink.coveredUntil` 覆盖窗口内且 `(t.lastFiredAt ?? 0) < stamp`；一次性/过期任务校验本次确实移除），落盘成功后再调用 `onFire`。若在 prompt 被接收前派发失败或被取消，一次性任务会以暂停态（`enabled: false`、`sessionDispatchFailed: true`）恢复，周期任务会标记 `sessionDispatchFailed: true`；prompt 一旦被接收即清除恢复快照，严格保持“同一时间点最多触发一次”。
 
 ### 3. serve 每 workspace 调度器与生命周期
 
@@ -72,9 +72,9 @@
 - `packages/acp-bridge` 校验 `callerSessionId` 归属当前连接、`promptId` 为活跃回合，并拒绝 standalone 会话。
 - `packages/qwen/src/acp/daemon-cron.ts` 以 `AppPlugin` 方式在 `qwen serve` 启动时替换 `CronCreate` / `CronList` / `CronDelete`，不依赖旧 core 和 `acp-bridge`：
   - `durable: true` 经 serve RPC 读写且不调用 `cronManager.ensureStarted()`；对 `maxTurns`、`maxCredits`、`permanent`、`expiresDays` 明确报错，绝不静默忽略。
-  - `durable: false` 继续走会话自身的 `CronManager`。
+  - `durable: false` 继续走会话自身的 `CronManager`，并透传 `getCustomContextFromContext()` 的 `customContext`。
   - `CronList` 合并持久与会话内任务；`CronDelete` 按归属删除并在同名冲突时报错。
-  - `CronCreate` 注册 `ask` 权限检查器，保留原有权限确认。
+  - `CronCreate` 仅在 `durable: true` 时触发 `ask` 权限确认，非持久任务保持 harness 原有的默认放行（`cron_create_default.allow`），不影响 `/loop` 等会话内定时任务。
 
 ### 5. 暂不支持情况的提示
 

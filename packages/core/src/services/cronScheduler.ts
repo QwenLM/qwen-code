@@ -47,7 +47,11 @@ import {
   type CronGateRunner,
 } from './cron-gate.js';
 import { getErrorMessage } from '../utils/errors.js';
-import { tryAcquireLock, releaseLock } from './cronTasksLock.js';
+import {
+  DAEMON_BOUND_LOCK_FILENAME,
+  tryAcquireLock,
+  releaseLock,
+} from './cronTasksLock.js';
 
 const debugLogger = createDebugLogger('CRON_SCHEDULER');
 
@@ -354,6 +358,10 @@ export class CronScheduler {
   // acquire must wait it out so it can't grab the doomed lock file.
   private pendingRelease: Promise<void> | null = null;
   private isOwner = false;
+  // In `'workspace'` mode, a separate daemon-only lock gates session-bound
+  // tasks so a legacy TUI holding `scheduled_tasks.lock` cannot starve them
+  // while two daemons still exclude each other.
+  private isBoundOwner = false;
   // Durable ids whose on-disk removal hasn't landed yet — a reload that
   // reads the file before the write completes must not resurrect them.
   private pendingRemoval = new Set<string>();
@@ -912,13 +920,28 @@ export class CronScheduler {
         sessionId,
         this.lockId,
       );
+      const acquiredBound =
+        this.durableOwnerMode === 'workspace'
+          ? await tryAcquireLock(
+              projectRoot,
+              sessionId,
+              this.lockId,
+              DAEMON_BOUND_LOCK_FILENAME,
+            )
+          : false;
       if (generation !== this.durableGeneration) {
         // stop() ran during the acquire — it saw isOwner=false and couldn't
-        // release this lock, so hand it back here.
-        this.releaseLateAcquisition(acquired, projectRoot, sessionId);
+        // release these locks, so hand them back here.
+        this.releaseLateAcquisition(
+          acquired,
+          acquiredBound,
+          projectRoot,
+          sessionId,
+        );
         return;
       }
       this.isOwner = acquired;
+      this.isBoundOwner = acquiredBound;
 
       // Watch before the initial load: a task another session persists
       // between the load's file read and watcher registration would emit no
@@ -932,37 +955,64 @@ export class CronScheduler {
       // Missed one-shots and overdue-recurring catch-ups are handled by
       // the owner alone — a non-owner load must not fire (or delete)
       // tasks the live owner is managing.
-      await this.loadFileTasks(this.isOwner);
+      await this.loadFileTasks(this.isOwner, this.isBoundOwner);
       if (generation !== this.durableGeneration) {
         // stop() ran during the load (releasing the lock and closing the
         // watcher) — bail before installing the takeover probe.
         return;
       }
 
-      if (!this.isOwner) {
-        // Probe periodically to take over if the owner dies.
+      const needsProbe =
+        !this.isOwner ||
+        (this.durableOwnerMode === 'workspace' && !this.isBoundOwner);
+      if (needsProbe) {
+        // Probe periodically to take over if an owner dies.
         // unref() so this timer doesn't prevent process exit in headless mode.
         this.lockProbeTimer = setInterval(() => {
-          void tryAcquireLock(projectRoot, sessionId, this.lockId)
-            .then((acquired) => {
+          const probeUnbound = !this.isOwner
+            ? tryAcquireLock(projectRoot, sessionId, this.lockId)
+            : Promise.resolve(false);
+          const probeBound =
+            this.durableOwnerMode === 'workspace' && !this.isBoundOwner
+              ? tryAcquireLock(
+                  projectRoot,
+                  sessionId,
+                  this.lockId,
+                  DAEMON_BOUND_LOCK_FILENAME,
+                )
+              : Promise.resolve(false);
+          void Promise.all([probeUnbound, probeBound])
+            .then(([gotUnbound, gotBound]) => {
               if (generation !== this.durableGeneration) {
                 // stop() ran while this probe was in flight.
-                this.releaseLateAcquisition(acquired, projectRoot, sessionId);
+                this.releaseLateAcquisition(
+                  gotUnbound,
+                  gotBound,
+                  projectRoot,
+                  sessionId,
+                );
                 return;
               }
-              if (acquired && !this.isOwner) {
-                this.isOwner = true;
-                if (this.lockProbeTimer) {
-                  clearInterval(this.lockProbeTimer);
-                  this.lockProbeTimer = null;
-                }
+              const gainedUnbound = gotUnbound && !this.isOwner;
+              const gainedBound = gotBound && !this.isBoundOwner;
+              if (gainedUnbound) this.isOwner = true;
+              if (gainedBound) this.isBoundOwner = true;
+              if (
+                this.isOwner &&
+                (this.durableOwnerMode !== 'workspace' || this.isBoundOwner) &&
+                this.lockProbeTimer
+              ) {
+                clearInterval(this.lockProbeTimer);
+                this.lockProbeTimer = null;
+              }
+              if (gainedUnbound || gainedBound) {
                 // Already loaded and watching — reload once with missed-task
-                // handling for one-shots that went stale while no owner ran.
-                // Separate promise from the outer .catch chain, so guard its
-                // own rejection — an unhandled one crashes Node >=22.
-                void this.loadFileTasks(true).catch((err) => {
-                  debugLogger.warn(`Cron takeover reload failed: ${err}`);
-                });
+                // handling for whichever lock(s) we just acquired.
+                void this.loadFileTasks(gainedUnbound, gainedBound).catch(
+                  (err) => {
+                    debugLogger.warn(`Cron takeover reload failed: ${err}`);
+                  },
+                );
               }
             })
             .catch((err) => {
@@ -981,13 +1031,24 @@ export class CronScheduler {
       // the session's lifetime. Skip if stop() already reset the state
       // (a newer enable may own it by now).
       if (generation === this.durableGeneration) {
+        const releases: Array<Promise<void>> = [];
         if (this.isOwner) {
-          this.pendingRelease = releaseLock(
-            projectRoot,
-            sessionId,
-            this.lockId,
-          );
+          releases.push(releaseLock(projectRoot, sessionId, this.lockId));
           this.isOwner = false;
+        }
+        if (this.isBoundOwner) {
+          releases.push(
+            releaseLock(
+              projectRoot,
+              sessionId,
+              this.lockId,
+              DAEMON_BOUND_LOCK_FILENAME,
+            ),
+          );
+          this.isBoundOwner = false;
+        }
+        if (releases.length > 0) {
+          this.pendingRelease = Promise.all(releases).then(() => undefined);
         }
         this.durableEnabled = false;
         this.sessionId = null;
@@ -997,23 +1058,41 @@ export class CronScheduler {
   }
 
   /**
-   * Hands back a lock acquired by an await that resumed after stop() —
+   * Hands back locks acquired by an await that resumed after stop() —
    * unless a newer enableDurable() for the same session is already active
    * on this scheduler, in which case the lock is exactly the one it owns
    * (acquisition is idempotent per pid+sessionId+lockId) and releasing
    * would pull it out from under it.
    */
   private releaseLateAcquisition(
-    acquired: boolean,
+    acquiredUnbound: boolean,
+    acquiredBound: boolean,
     projectRoot: string,
     sessionId: string,
   ): void {
-    if (!acquired) return;
+    if (!acquiredUnbound && !acquiredBound) return;
     if (this.durableEnabled && this.sessionId === sessionId) return;
-    this.pendingRelease = releaseLock(projectRoot, sessionId, this.lockId);
+    const releases: Array<Promise<void>> = [];
+    if (acquiredUnbound) {
+      releases.push(releaseLock(projectRoot, sessionId, this.lockId));
+    }
+    if (acquiredBound) {
+      releases.push(
+        releaseLock(
+          projectRoot,
+          sessionId,
+          this.lockId,
+          DAEMON_BOUND_LOCK_FILENAME,
+        ),
+      );
+    }
+    this.pendingRelease = Promise.all(releases).then(() => undefined);
   }
 
-  private async loadFileTasks(handleMissed: boolean): Promise<void> {
+  private async loadFileTasks(
+    handleMissed: boolean,
+    handleMissedBound: boolean = handleMissed,
+  ): Promise<void> {
     const projectRoot = this.projectRoot;
     if (!projectRoot) return;
     const generation = this.durableGeneration;
@@ -1116,10 +1195,14 @@ export class CronScheduler {
         // A task whose on-disk removal is already in flight (deleted via
         // cron_delete, or a just-delivered fire) is gone, not missed.
         if (this.pendingRemoval.has(key)) continue;
+        const hasSessionOwner =
+          typeof t.sessionId === 'string' && t.sessionId.length > 0;
         const responsibleForMissed =
           this.durableOwnerMode === 'workspace'
-            ? handleMissed
-            : typeof t.sessionId === 'string' && t.sessionId.length > 0
+            ? hasSessionOwner
+              ? handleMissedBound
+              : handleMissed
+            : hasSessionOwner
               ? t.sessionId === this.sessionId
               : handleMissed;
         if (!responsibleForMissed) continue;
@@ -1272,7 +1355,10 @@ export class CronScheduler {
         inFlight.job = job;
       }
       this.jobs.set(key, job);
-      if (!task.recurring && task.sessionMode === 'per_run') {
+      if (
+        !task.recurring &&
+        (task.sessionMode === 'per_run' || this.confirmBeforeFire)
+      ) {
         this.restorablePerRunOneShots.set(key, {
           task,
           runId:
@@ -1573,10 +1659,14 @@ export class CronScheduler {
     // Cleared once the write lands, after which the disk anchor is current.
     const guarded = [...stamps.keys()];
     this.markFirePersistPending(guarded);
+    const generation = this.durableGeneration;
     const confirmedKeys = new Set<string>();
     this.trackPersist(
       updateCronTasks(this.projectRoot, (tasks) => {
         confirmedKeys.clear();
+        if (this.confirmBeforeFire && generation !== this.durableGeneration) {
+          return tasks;
+        }
         let changed = false;
         const next = tasks.map((t) => {
           const key = durableTaskKey(t.id, t.sessionId);
@@ -1653,6 +1743,7 @@ export class CronScheduler {
       (task) => [task.id, task.sessionId] as const,
     );
     const deletionIds: string[] = [];
+    const generation = this.durableGeneration;
     const removedKeys = new Set<string>();
     this.trackPersist(
       updateCronTasks(
@@ -1660,6 +1751,9 @@ export class CronScheduler {
         (tasks) => {
           removedKeys.clear();
           deletionIds.length = 0;
+          if (this.confirmBeforeFire && generation !== this.durableGeneration) {
+            return tasks;
+          }
           let changed = false;
           const next = tasks.filter((task) => {
             const isSelected = selected.some(
@@ -2157,7 +2251,19 @@ export class CronScheduler {
     );
   }
 
-  /** Pauses and records a durable per-run one-shot that never dispatched. */
+  /** Clears the restorable snapshot for a consumed one-shot once its prompt
+   * has been admitted, guaranteeing strict at-most-once semantics. */
+  clearConsumedOneShot(
+    taskId: string,
+    expectedTaskSessionId: string | null,
+  ): void {
+    const key = durableTaskKey(taskId, expectedTaskSessionId);
+    this.consumedPerRunOneShots.delete(key);
+    this.restorablePerRunOneShots.delete(key);
+    this.consumedPerRunRemovalGenerations.delete(key);
+  }
+
+  /** Pauses and records a durable one-shot that never dispatched. */
   async restoreConsumedOneShot(
     taskId: string,
     expectedTaskSessionId: string | null,
@@ -2338,17 +2444,38 @@ export class CronScheduler {
     if (this.durableEnabled) {
       // Invalidate in-flight durable continuations (see durableGeneration).
       this.durableGeneration++;
-      if (this.isOwner && this.projectRoot && this.sessionId) {
+      if (
+        (this.isOwner || this.isBoundOwner) &&
+        this.projectRoot &&
+        this.sessionId
+      ) {
         // Release only after in-flight fire persists land (see
         // pendingPersist); sessionId may be reassigned by a re-enable
         // before the chain runs, so capture it now.
         const projectRoot = this.projectRoot;
         const sessionId = this.sessionId;
-        this.pendingRelease = this.pendingPersist.then(() =>
-          releaseLock(projectRoot, sessionId, this.lockId),
-        );
+        const releaseUnbound = this.isOwner;
+        const releaseBound = this.isBoundOwner;
+        this.pendingRelease = this.pendingPersist.then(async () => {
+          const releases: Array<Promise<void>> = [];
+          if (releaseUnbound) {
+            releases.push(releaseLock(projectRoot, sessionId, this.lockId));
+          }
+          if (releaseBound) {
+            releases.push(
+              releaseLock(
+                projectRoot,
+                sessionId,
+                this.lockId,
+                DAEMON_BOUND_LOCK_FILENAME,
+              ),
+            );
+          }
+          await Promise.all(releases);
+        });
       }
       this.isOwner = false;
+      this.isBoundOwner = false;
       this.durableEnabled = false;
       // Dropped buffered fires were never delivered: missed and final
       // tasks are still on disk — un-guard their ids so a later load
@@ -2425,23 +2552,35 @@ export class CronScheduler {
   }
 
   /**
-   * True while this scheduler currently holds the per-project durable lock.
+   * True while this scheduler currently holds the per-project durable lock
+   * for unbound tasks.
    */
   get isLockOwner(): boolean {
     return this.isOwner;
   }
 
   /**
+   * True while this workspace-mode scheduler holds the daemon-only lock
+   * for session-bound tasks.
+   */
+  get isBoundLockOwner(): boolean {
+    return this.isBoundOwner;
+  }
+
+  /**
    * Whether THIS session should fire a given durable job:
-   *  - In `'workspace'` mode (serve-side scheduler), both bound and unbound
-   *    tasks fire under the per-project lock owner.
+   *  - In `'workspace'` mode (serve-side scheduler), session-bound tasks are
+   *    gated by the daemon-only bound lock (`isBoundOwner`), while unbound
+   *    tasks share the per-project lock (`isOwner`) with TUI / headless runs.
    *  - In `'session'` mode (default), a session-bound task (`boundSessionId`
    *    set) fires only in its own session, independent of the per-project lock,
    *    and an unbound task fires only in the lock owner.
    */
   #shouldFireDurable(job: CronJob): boolean {
     if (this.durableOwnerMode === 'workspace') {
-      return this.isOwner;
+      return job.boundSessionId !== undefined
+        ? this.isBoundOwner
+        : this.isOwner;
     }
     if (job.boundSessionId !== undefined) {
       return job.boundSessionId === this.sessionId;
@@ -2499,7 +2638,10 @@ export class CronScheduler {
       if (job.runId) firedRunIds.set(key, job.runId);
       if (result === 'fired-final' || !job.recurring) {
         removedIds.push(key);
-        if (!job.recurring && job.sessionMode === 'per_run') {
+        if (
+          !job.recurring &&
+          (job.sessionMode === 'per_run' || this.confirmBeforeFire)
+        ) {
           removedOneShotSessionIds.set(key, job.boundSessionId ?? null);
         }
       } else {
@@ -2564,6 +2706,12 @@ export class CronScheduler {
             confirmedKeys.clear();
             removedByFire.clear();
             deletionIds.length = 0;
+            if (
+              this.confirmBeforeFire &&
+              generation !== this.durableGeneration
+            ) {
+              return tasks;
+            }
             let changed = false;
             const next = tasks
               .filter((t) => {
@@ -2701,6 +2849,24 @@ export class CronScheduler {
                   }
                   if (generation === this.durableGeneration && this.onFire) {
                     this.fire(job, this.onFire, 'scheduled', true);
+                  } else if (!job.recurring) {
+                    void this.restoreConsumedOneShot(
+                      job.id,
+                      job.boundSessionId ?? null,
+                    ).catch(() => {});
+                  } else if (job.lastFiredAt !== undefined) {
+                    void this.annotateRunSession(
+                      job.id,
+                      job.lastFiredAt,
+                      {
+                        ...(job.boundSessionId
+                          ? { sessionId: job.boundSessionId }
+                          : {}),
+                        dispatchFailed: true,
+                      },
+                      job.boundSessionId ?? null,
+                      job.runId,
+                    ).catch(() => {});
                   }
                 }
               }
@@ -2809,7 +2975,11 @@ export class CronScheduler {
       this.jobCancelControllers.delete(key);
     }
 
-    if (!job.recurring && job.durable && job.sessionMode === 'per_run') {
+    if (
+      !job.recurring &&
+      job.durable &&
+      (job.sessionMode === 'per_run' || this.confirmBeforeFire)
+    ) {
       const key = runtimeJobKey(job);
       this.consumedPerRunOneShots.add(key);
       const snapshot = this.restorablePerRunOneShots.get(key);

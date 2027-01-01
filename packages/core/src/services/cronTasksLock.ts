@@ -28,6 +28,11 @@ import { getProjectHash } from '../utils/paths.js';
 import { Storage } from '../config/storage.js';
 
 const LOCK_FILENAME = 'scheduled_tasks.lock';
+/** Separate lock owned exclusively by serve-side workspace schedulers for
+ * session-bound tasks so a concurrent legacy TUI holding `scheduled_tasks.lock`
+ * (which only fires unbound tasks and its own session) never starves bound
+ * daemon tasks, while two daemons still exclude each other. */
+export const DAEMON_BOUND_LOCK_FILENAME = 'scheduled_tasks.daemon.lock';
 
 // Distinguishes the rename-aside targets of concurrent takeover attempts
 // within this process; cross-process uniqueness comes from the PID.
@@ -39,14 +44,17 @@ interface LockContent {
   lockId?: string;
 }
 
-export function getLockFilePath(projectRoot: string): string {
+export function getLockFilePath(
+  projectRoot: string,
+  lockFilename: string = LOCK_FILENAME,
+): string {
   // Co-located with the tasks file under the user runtime dir, keyed by a
   // hash of the project root — the lock is per-machine state and must not
   // live in (or be committed from) the working tree.
   return path.join(
     Storage.getGlobalTempDir(),
     getProjectHash(projectRoot),
-    LOCK_FILENAME,
+    lockFilename,
   );
 }
 
@@ -70,8 +78,9 @@ export async function tryAcquireLock(
   projectRoot: string,
   sessionId: string,
   lockId?: string,
+  lockFilename: string = LOCK_FILENAME,
 ): Promise<boolean> {
-  const lockPath = getLockFilePath(projectRoot);
+  const lockPath = getLockFilePath(projectRoot, lockFilename);
   const content: LockContent = { pid: process.pid, sessionId, lockId };
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
 
@@ -169,8 +178,9 @@ export async function releaseLock(
   projectRoot: string,
   sessionId: string,
   lockId?: string,
+  lockFilename: string = LOCK_FILENAME,
 ): Promise<void> {
-  const lockPath = getLockFilePath(projectRoot);
+  const lockPath = getLockFilePath(projectRoot, lockFilename);
   try {
     const raw = await fs.readFile(lockPath, 'utf-8');
     const existing: LockContent = JSON.parse(raw);
