@@ -457,7 +457,7 @@ describe('timeline divider metadata on a spawned session', () => {
 });
 
 describe('timeline divider metadata on a restored session', () => {
-  it('strips child initial flags from bulk replay and refreshed history pages', async () => {
+  it('strips daemon-only divider flags from child replay and refreshed history pages', async () => {
     const sessionId = 'replayed';
     const update = {
       sessionUpdate: 'config_option_update',
@@ -471,6 +471,18 @@ describe('timeline divider metadata on a restored session', () => {
       ...update,
       _meta: { ...update._meta, qwenInitialSelection: true },
     };
+    const switched = {
+      sessionId,
+      previousModelId: 'model-a',
+      modelId: 'model-b',
+      modelLabel: 'Model B',
+    };
+    const switchedBack = {
+      sessionId,
+      previousModelId: 'model-b',
+      modelId: 'model-a',
+    };
+    const signedOut = { sessionId, modelId: '', subscriptionSignedOut: true };
     const handle = makeChannel({
       loadSessionImpl: () => ({
         _meta: {
@@ -489,6 +501,17 @@ describe('timeline divider metadata on a restored session', () => {
               type: 'session_update',
               data: { sessionId, update: childUpdate },
             },
+            {
+              v: 1,
+              type: 'model_switched',
+              data: { ...switched, initialSelection: true },
+            },
+            {
+              v: 1,
+              type: 'model_switched',
+              data: { ...switchedBack, reconciled: true },
+            },
+            { v: 1, type: 'model_switched', data: signedOut },
           ],
           hasMore: false,
         };
@@ -512,7 +535,13 @@ describe('timeline divider metadata on a restored session', () => {
       });
       expect(
         refreshed.compactedReplay?.map((event) => event.data),
-      ).toStrictEqual([update, { sessionId, update }]);
+      ).toStrictEqual([
+        update,
+        { sessionId, update },
+        switched,
+        switchedBack,
+        signedOut,
+      ]);
     } finally {
       await bridge.shutdown();
     }

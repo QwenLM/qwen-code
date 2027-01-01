@@ -8570,6 +8570,14 @@ export function createSessionControlPlane(
       for (const event of page.events ?? []) {
         if (event.type === 'session_update') {
           event.data = withEffortInitialSelection(event.data, false);
+        } else if (event.type === 'model_switched' && isRecord(event.data)) {
+          // Unlike subscriptionSignedOut, only the daemon can set these flags.
+          const {
+            initialSelection: _initialSelection,
+            reconciled: _reconciled,
+            ...data
+          } = event.data;
+          event.data = data;
         }
       }
       return page;
