@@ -396,20 +396,17 @@ it('aborts the model on client disconnect without committing a late reply', asyn
 });
 
 it('waits for an in-flight commit before returning 409 conflict on cancel, and close drains it', async () => {
-  const { post, fetch, revoke, close } = setup();
+  const { post, fetch, revoke, close, resolve, audit } = setup();
   const pending = deferred<Response>();
   fetch
     .mockResolvedValueOnce(Response.json(history))
     .mockReturnValueOnce(pending.promise);
   const running = post('chat', input).then((r) => r.status);
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-  let cancelSettled = false;
-  const cancelling = post('cancel', scope).then((response) => {
-    cancelSettled = true;
-    return response;
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  expect(cancelSettled).toBe(false);
+  resolve.mockClear();
+  const cancelling = Promise.resolve(post('cancel', scope));
+  await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
+  expect(audit).not.toHaveBeenCalled();
   revoke(member.actorId);
   let drained = false;
   const closing = close().then(() => {
