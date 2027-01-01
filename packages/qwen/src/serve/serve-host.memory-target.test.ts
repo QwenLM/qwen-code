@@ -79,4 +79,49 @@ describe('qwenServeHost.resolveMemoryImportTarget', () => {
       true,
     );
   });
+
+  it('ignores daemon-only --config-dir override and aligns QWEN_HOME like spawned ACP children', async () => {
+    const overrideKey = Symbol.for('cli.configHomeDirOverride');
+    const globalObj = globalThis as Record<symbol, string | undefined>;
+    const prevOverride = globalObj[overrideKey];
+    const daemonOnlyDir = path.join(root, 'daemon-only-config-dir');
+    const customHome = path.join(root, 'child-home');
+    const legacyQwenHome = path.join(root, 'legacy-qwen-home');
+    try {
+      globalObj[overrideKey] = daemonOnlyDir;
+      const fromParentEnv = await qwenServeHost.resolveMemoryImportTarget!(
+        projectDir,
+        { HOME: customHome },
+      );
+      expect(fromParentEnv.anchorDir).toBe(
+        path.join(customHome, '.qwen').normalize('NFC'),
+      );
+      expect(fromParentEnv.userDir).toBe(
+        path.join(customHome, '.qwen', 'memory').normalize('NFC'),
+      );
+
+      const fromQwenHome = await qwenServeHost.resolveMemoryImportTarget!(
+        projectDir,
+        { HOME: customHome, QWEN_HOME: legacyQwenHome },
+      );
+      expect(fromQwenHome.anchorDir).toBe(legacyQwenHome.normalize('NFC'));
+      expect(fromQwenHome.userDir).toBe(
+        path.join(legacyQwenHome, 'memory').normalize('NFC'),
+      );
+
+      const fromTildeQwenHome = await qwenServeHost.resolveMemoryImportTarget!(
+        projectDir,
+        { HOME: customHome, QWEN_HOME: '~/custom-qwen' },
+      );
+      expect(fromTildeQwenHome.anchorDir).toBe(
+        path.join(customHome, 'custom-qwen').normalize('NFC'),
+      );
+    } finally {
+      if (prevOverride === undefined) {
+        delete globalObj[overrideKey];
+      } else {
+        globalObj[overrideKey] = prevOverride;
+      }
+    }
+  });
 });

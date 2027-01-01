@@ -225,6 +225,44 @@ function publicTask(task: StoredTask): ImportTask {
     },
   });
 }
+const HARNESS_INDEX_LOCK_NAME = '.memory-index.lock';
+const HARNESS_INDEX_LOCK_STALE_MS = 15_000;
+const HARNESS_INDEX_LOCK_TIMEOUT_MS = 10_000;
+const HARNESS_INDEX_CAS_MAX_ATTEMPTS = 5;
+
+async function withHarnessMemoryIndexLock<T>(
+  dirReal: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const lockDir = path.join(dirReal, HARNESS_INDEX_LOCK_NAME);
+  const deadline = Date.now() + HARNESS_INDEX_LOCK_TIMEOUT_MS;
+  while (true) {
+    heldLocks.getStore()?.throwIfAborted();
+    try {
+      await fs.mkdir(lockDir, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const stat = await fs.stat(lockDir).catch(() => undefined);
+      if (stat && Date.now() - stat.mtimeMs > HARNESS_INDEX_LOCK_STALE_MS) {
+        await fs.rmdir(lockDir).catch(() => {});
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('Timed out waiting for MEMORY.md index lock.');
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, 10 + Math.floor(Math.random() * 20)),
+      );
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await fs.rmdir(lockDir).catch(() => {});
+  }
+}
+
 const HARNESS_FRONTMATTER_RE =
   /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/;
 const HARNESS_VALID_TYPES = new Set([
@@ -1103,15 +1141,23 @@ export class MemoryImportService {
     root: string,
     sourceId: string,
     record: LedgerRecord,
+    scope: Scope = 'project',
   ): Promise<boolean> {
     if (!this.isHarnessTarget()) {
       return exists(path.join(root, 'imported', sourceId));
     }
     if (record.outputs.length === 0) return false;
     for (const output of record.outputs) {
-      if (!(await exists(path.join(root, output.relativePath)))) return false;
+      const file = await this.resolveOutputFile(
+        root,
+        output.relativePath,
+        scope,
+      );
+      if (file && digest(await fs.readFile(file, 'utf8')) === output.digest) {
+        return true;
+      }
     }
-    return true;
+    return false;
   }
   private async updateIndexForOutputs(
     root: string,
@@ -1125,12 +1171,11 @@ export class MemoryImportService {
     if (outputs.length === 0) return;
     const rootReal = await fs.realpath(root);
     const indexPath = path.join(rootReal, 'MEMORY.md');
-    const hasIndex = await this.assertHarnessIndexSafe(rootReal);
-    const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
-    const lines = current.split(/\r?\n/);
-    while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
-      lines.pop();
-    }
+    const resolvedEntries: Array<{
+      relativePath: string;
+      entry: string;
+      matcher: RegExp;
+    }> = [];
     for (const output of outputs) {
       const file = await this.resolveOutputFile(
         root,
@@ -1155,32 +1200,67 @@ export class MemoryImportService {
         /[.*+?^${}()|[\]\\]/g,
         '\\$&',
       );
-      const matcher = new RegExp(`\\]\\(${escaped}\\)`);
-      const idx = lines.findIndex((line) => matcher.test(line));
-      if (idx >= 0) {
-        lines[idx] = entry;
-      } else {
-        const candidate = [...lines, entry];
-        const fitsInLoadedWindow =
-          candidate.length <= 200 &&
-          Buffer.byteLength(candidate.join('\n'), 'utf8') <= 25_000;
-        if (fitsInLoadedWindow) {
-          lines.push(entry);
-        } else {
-          lines.unshift(entry);
+      resolvedEntries.push({
+        relativePath: output.relativePath,
+        entry,
+        matcher: new RegExp(`\\]\\(${escaped}\\)`),
+      });
+    }
+    if (resolvedEntries.length === 0) return;
+
+    await withHarnessMemoryIndexLock(rootReal, async () => {
+      for (
+        let attempt = 0;
+        attempt < HARNESS_INDEX_CAS_MAX_ATTEMPTS;
+        attempt++
+      ) {
+        const hasIndex = await this.assertHarnessIndexSafe(rootReal);
+        const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
+        const beforeHash = digest(current);
+        const lines = current.split(/\r?\n/);
+        while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
+          lines.pop();
+        }
+        for (const { entry, matcher } of resolvedEntries) {
+          const idx = lines.findIndex((line) => matcher.test(line));
+          if (idx >= 0) {
+            lines[idx] = entry;
+          } else {
+            const candidate = [...lines, entry];
+            const fitsInLoadedWindow =
+              candidate.length <= 200 &&
+              Buffer.byteLength(candidate.join('\n'), 'utf8') <= 25_000;
+            if (fitsInLoadedWindow) {
+              lines.push(entry);
+            } else {
+              lines.unshift(entry);
+            }
+          }
+        }
+        const next = lines.length > 0 ? `${lines.join('\n')}\n` : '';
+        heldLocks.getStore()?.throwIfAborted();
+        const tmp = path.join(rootReal, `.MEMORY.md.${randomUUID()}.tmp`);
+        await fs.writeFile(tmp, next, { mode: 0o600, flag: 'wx' });
+        try {
+          heldLocks.getStore()?.throwIfAborted();
+          const latestHasIndex = await this.assertHarnessIndexSafe(rootReal);
+          const latest = latestHasIndex
+            ? await fs.readFile(indexPath, 'utf8')
+            : '';
+          if (digest(latest) !== beforeHash) {
+            await fs.rm(tmp, { force: true }).catch(() => {});
+            if (attempt === HARNESS_INDEX_CAS_MAX_ATTEMPTS - 1) {
+              throw new Error('MEMORY.md changed concurrently during update.');
+            }
+            continue;
+          }
+          await fs.rename(tmp, indexPath);
+          return;
+        } finally {
+          await fs.rm(tmp, { force: true }).catch(() => {});
         }
       }
-    }
-    const next = lines.length > 0 ? `${lines.join('\n')}\n` : '';
-    heldLocks.getStore()?.throwIfAborted();
-    const tmp = path.join(rootReal, `.MEMORY.md.${randomUUID()}.tmp`);
-    await fs.writeFile(tmp, next, { mode: 0o600, flag: 'wx' });
-    try {
-      heldLocks.getStore()?.throwIfAborted();
-      await fs.rename(tmp, indexPath);
-    } finally {
-      await fs.rm(tmp, { force: true });
-    }
+    });
   }
   private async snapshot(scope: Scope): Promise<{
     version: string;
@@ -1298,7 +1378,12 @@ export class MemoryImportService {
           const stage = path.join(scopeState, previous.stage);
           if (
             (await exists(stage)) &&
-            !(await this.hasPublishedRecord(root, key, previous)) &&
+            !(await this.hasPublishedRecord(
+              root,
+              key,
+              previous,
+              section.scope,
+            )) &&
             (await this.snapshot(section.scope)).version !==
               previous.memoryVersion
           ) {
@@ -1478,7 +1563,12 @@ export class MemoryImportService {
               // intent that never created outputs imported nothing.
               if (
                 record.phase === 'intent' &&
-                !(await this.hasPublishedRecord(root, sourceId, record))
+                !(await this.hasPublishedRecord(
+                  root,
+                  sourceId,
+                  record,
+                  section.scope,
+                ))
               )
                 continue;
               for (const output of record.outputs) {
@@ -1601,32 +1691,37 @@ export class MemoryImportService {
         await assertCommit();
         heldLocks.getStore()?.throwIfAborted();
         if (harnessRootReal) {
+          const alreadyMatching = new Set<string>();
           for (const output of outputs) {
             const destination = path.join(harnessRootReal, output.relativePath);
             if (await exists(destination)) {
+              const resolved = await this.resolveOutputFile(
+                root,
+                output.relativePath,
+                section.scope,
+              );
+              if (
+                resolved &&
+                digest(await fs.readFile(resolved, 'utf8')) === output.digest
+              ) {
+                alreadyMatching.add(output.relativePath);
+                continue;
+              }
               throw new Error(
                 `Imported memory destination already exists: ${output.relativePath}`,
               );
             }
           }
-          const moved: string[] = [];
-          try {
-            for (const output of outputs) {
-              const destination = path.join(
-                harnessRootReal,
-                output.relativePath,
-              );
-              await moveFileAcrossFs(
-                path.join(stage, path.basename(output.relativePath)),
-                destination,
-              );
-              moved.push(destination);
-            }
-          } catch (error) {
-            for (const dest of moved) {
-              await fs.rm(dest, { force: true }).catch(() => {});
-            }
-            throw error;
+          // Partial publication is resumable through the intent recovery path;
+          // do not unlink already-moved destinations on mid-loop failure because
+          // moveFileAcrossFs already removed their staged copy.
+          for (const output of outputs) {
+            if (alreadyMatching.has(output.relativePath)) continue;
+            const destination = path.join(harnessRootReal, output.relativePath);
+            await moveFileAcrossFs(
+              path.join(stage, path.basename(output.relativePath)),
+              destination,
+            );
           }
           await fs.rm(stage, { recursive: true, force: true });
         } else {

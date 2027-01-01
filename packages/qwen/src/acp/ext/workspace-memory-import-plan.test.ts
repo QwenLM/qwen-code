@@ -137,7 +137,8 @@ describe('workspace memory import/plan', () => {
         capturedPrompt = req.prompt;
         capturedSystemPrompt = req.systemPrompt;
         return (
-          'Consolidating 2 sources; {project-scoped} notes stay separate.\n```json\n' +
+          `Reading {"id": "${ID_A}"} now. Consolidating 2 sources; {project-scoped} notes stay separate.\n` +
+          '```json\n' +
           JSON.stringify(plan) +
           '\n```'
         );
@@ -319,7 +320,7 @@ describe('workspace memory import/plan', () => {
     }
   });
 
-  it('validates structured memory frontmatter rules with YAML parity to core', () => {
+  it('validates structured memory frontmatter rules', () => {
     expect(isValidStructuredMemoryDocument(VALID_DOC)).toBe(true);
     // Block scalar, folded scalar, trailing comments, and unquoted # content.
     expect(

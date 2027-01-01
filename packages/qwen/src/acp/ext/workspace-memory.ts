@@ -58,6 +58,12 @@ const FORGET_SCOPES: readonly MemoryScope[] = ['user', 'project'];
 const MAX_FORGET_CANDIDATES_PER_SCOPE = 200;
 const MAX_FORGET_CANDIDATES = MAX_FORGET_CANDIDATES_PER_SCOPE * 2;
 const MAX_CANDIDATE_PROMPT_BYTES = 32 * 1024;
+const MAX_SCORE_TOKENS = 64;
+const MAX_SCORE_HAYSTACK_CHARS = 4_096;
+const MEMORY_INDEX_LOCK_NAME = '.memory-index.lock';
+const MEMORY_INDEX_LOCK_STALE_MS = 15_000;
+const MEMORY_INDEX_LOCK_TIMEOUT_MS = 10_000;
+const MEMORY_INDEX_CAS_MAX_ATTEMPTS = 5;
 const MAX_INDEX_TEXT_CHARS = 200;
 const MAX_ERROR_DETAILS_CHARS = 300;
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/;
@@ -217,9 +223,12 @@ function slug(name: string): string {
   );
 }
 
-function extractJsonObject(text: string): unknown {
+function extractJsonObject(
+  text: string,
+  accept?: (value: Record<string, unknown>) => boolean,
+): Record<string, unknown> {
   try {
-    return extractFirstJsonObject(text);
+    return extractFirstJsonObject(text, accept);
   } catch {
     throw new Error('No JSON object in model answer');
   }
@@ -423,23 +432,21 @@ export function parseMemoryProposal(
   allowedScopes: readonly MemoryScope[],
   requestedScope: MemoryScope | undefined,
   candidates: ReadonlyMap<string, ScannedMemoryFile>,
+  updatableIds?: ReadonlySet<string>,
 ): MemoryProposal {
-  let raw: unknown;
+  let raw: Record<string, unknown>;
   try {
-    raw = extractJsonObject(text);
+    raw = extractJsonObject(
+      text,
+      (candidate) => typeof candidate['action'] === 'string',
+    );
   } catch (error) {
     throw new WorkspaceMemoryError(
       'remember_no_update',
       error instanceof Error ? error.message : 'No JSON object in model answer',
     );
   }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new WorkspaceMemoryError(
-      'remember_no_update',
-      'Model answer is not a JSON object',
-    );
-  }
-  const value = raw as Record<string, unknown>;
+  const value = raw;
   const action = value['action'];
   if (action !== 'create' && action !== 'update') {
     throw new WorkspaceMemoryError(
@@ -521,6 +528,12 @@ export function parseMemoryProposal(
         `Unknown update target: ${rawTarget}`,
       );
     }
+    if (updatableIds && !updatableIds.has(rawTarget)) {
+      throw new WorkspaceMemoryError(
+        'remember_no_update',
+        `Cannot update target whose content was omitted from prompt: ${rawTarget}`,
+      );
+    }
     if (candidate.scope !== scope) {
       throw new WorkspaceMemoryError(
         'remember_scope_mismatch',
@@ -545,11 +558,10 @@ export function parseForgetSelection(
   text: string,
   candidates: ReadonlyMap<string, ScannedMemoryFile>,
 ): string[] {
-  const raw = extractJsonObject(text);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Model answer is not a JSON object');
-  }
-  const ids = (raw as Record<string, unknown>)['ids'];
+  const raw = extractJsonObject(text, (candidate) =>
+    Array.isArray(candidate['ids']),
+  );
+  const ids = raw['ids'];
   if (!Array.isArray(ids)) {
     throw new Error('Model answer is missing ids array');
   }
@@ -630,36 +642,106 @@ async function assertSafeMemoryIndex(dirReal: string): Promise<boolean> {
   return Boolean(stat);
 }
 
+async function withMemoryIndexLock<T>(
+  dirReal: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const lockDir = path.join(dirReal, MEMORY_INDEX_LOCK_NAME);
+  const deadline = Date.now() + MEMORY_INDEX_LOCK_TIMEOUT_MS;
+  while (true) {
+    try {
+      await fs.mkdir(lockDir, { mode: 0o700 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const stat = await fs.stat(lockDir).catch(() => undefined);
+      if (stat && Date.now() - stat.mtimeMs > MEMORY_INDEX_LOCK_STALE_MS) {
+        await fs.rmdir(lockDir).catch(() => {});
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('Timed out waiting for MEMORY.md index lock');
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, 10 + Math.floor(Math.random() * 20)),
+      );
+    }
+  }
+  try {
+    return await work();
+  } finally {
+    await fs.rmdir(lockDir).catch(() => {});
+  }
+}
+
+async function mutateMemoryIndexAtomically(
+  dirReal: string,
+  transform: (current: string, exists: boolean) => string | null,
+): Promise<void> {
+  const indexPath = getMemoryIndexPath(dirReal);
+  await withMemoryIndexLock(dirReal, async () => {
+    for (let attempt = 0; attempt < MEMORY_INDEX_CAS_MAX_ATTEMPTS; attempt++) {
+      const hasIndex = await assertSafeMemoryIndex(dirReal);
+      const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
+      const beforeHash = sha256(current);
+      const next = transform(current, hasIndex);
+      if (next === null) return;
+      const tempPath = path.join(dirReal, `.MEMORY.md.${randomUUID()}.tmp`);
+      await fs.writeFile(tempPath, next, {
+        encoding: 'utf8',
+        mode: 0o600,
+        flag: 'wx',
+      });
+      try {
+        const latestHasIndex = await assertSafeMemoryIndex(dirReal);
+        const latest = latestHasIndex
+          ? await fs.readFile(indexPath, 'utf8')
+          : '';
+        if (sha256(latest) !== beforeHash) {
+          await fs.rm(tempPath, { force: true }).catch(() => {});
+          if (attempt === MEMORY_INDEX_CAS_MAX_ATTEMPTS - 1) {
+            throw new Error('MEMORY.md changed concurrently during update');
+          }
+          continue;
+        }
+        await fs.rename(tempPath, indexPath);
+        return;
+      } catch (error) {
+        await fs.rm(tempPath, { force: true }).catch(() => {});
+        throw error;
+      }
+    }
+  });
+}
+
 async function upsertIndexEntry(
   dirReal: string,
   fileName: string,
   proposal: MemoryProposal,
 ): Promise<void> {
-  const indexPath = getMemoryIndexPath(dirReal);
-  const hasIndex = await assertSafeMemoryIndex(dirReal);
-  const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
   const entry = `- [${sanitizeIndexText(proposal.name)}](${fileName}) — ${sanitizeIndexText(proposal.description)}`;
-  const lines = current.split(/\r?\n/);
-  while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
-    lines.pop();
-  }
   const matcher = new RegExp(`\\]\\(${escapeRegExp(fileName)}\\)`);
-  const at = lines.findIndex((line) => matcher.test(line));
-  if (at >= 0) {
-    lines[at] = entry;
-  } else {
-    // Keep normal chronological append when under the read-time load cap;
-    // when an index already exceeds the cap, insert at the top so the new
-    // entry stays inside the loaded prefix without deleting existing lines.
-    const appended = [...lines, entry].join('\n');
-    if (truncateIndexContent(appended).includes(`](${fileName})`)) {
-      lines.push(entry);
-    } else {
-      lines.unshift(entry);
+  await mutateMemoryIndexAtomically(dirReal, (current) => {
+    const lines = current.split(/\r?\n/);
+    while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
+      lines.pop();
     }
-  }
-  const next = `${lines.join('\n')}\n`;
-  await writeAtomicInDir(dirReal, 'MEMORY.md', next);
+    const at = lines.findIndex((line) => matcher.test(line));
+    if (at >= 0) {
+      lines[at] = entry;
+    } else {
+      // Keep normal chronological append when under the read-time load cap;
+      // when an index already exceeds the cap, insert at the top so the new
+      // entry stays inside the loaded prefix without deleting existing lines.
+      const appended = [...lines, entry].join('\n');
+      if (truncateIndexContent(appended).includes(`](${fileName})`)) {
+        lines.push(entry);
+      } else {
+        lines.unshift(entry);
+      }
+    }
+    return `${lines.join('\n')}\n`;
+  });
 }
 
 async function removeIndexEntries(
@@ -667,24 +749,22 @@ async function removeIndexEntries(
   fileNames: readonly string[],
 ): Promise<void> {
   if (fileNames.length === 0) return;
-  const indexPath = getMemoryIndexPath(dirReal);
-  const hasIndex = await assertSafeMemoryIndex(dirReal);
-  if (!hasIndex) return;
-  const current = await fs.readFile(indexPath, 'utf8');
   const matchers = fileNames.map(
     (name) => new RegExp(`\\]\\(${escapeRegExp(name)}\\)`),
   );
-  const lines = current.split(/\r?\n/);
-  const kept = lines.filter(
-    (line) => !matchers.some((matcher) => matcher.test(line)),
-  );
-  if (kept.length === lines.length) return;
-  while (kept.length > 0 && kept[kept.length - 1]!.trim() === '') {
-    kept.pop();
-  }
-  const joined = kept.join('\n');
-  const next = joined ? `${joined}\n` : '';
-  await writeAtomicInDir(dirReal, 'MEMORY.md', next);
+  await mutateMemoryIndexAtomically(dirReal, (current, hasIndex) => {
+    if (!hasIndex) return null;
+    const lines = current.split(/\r?\n/);
+    const kept = lines.filter(
+      (line) => !matchers.some((matcher) => matcher.test(line)),
+    );
+    if (kept.length === lines.length) return null;
+    while (kept.length > 0 && kept[kept.length - 1]!.trim() === '') {
+      kept.pop();
+    }
+    const joined = kept.join('\n');
+    return joined ? `${joined}\n` : '';
+  });
 }
 
 function renderMemoryMarkdown(proposal: MemoryProposal): string {
@@ -711,6 +791,7 @@ function tokenizeQuery(query: string): string[] {
     if (part.length >= 2 && !seen.has(part)) {
       seen.add(part);
       tokens.push(part);
+      if (tokens.length >= MAX_SCORE_TOKENS) break;
     }
   }
   return tokens;
@@ -721,15 +802,17 @@ function rankForgetCandidates(
   query: string,
 ): ScannedMemoryFile[] {
   const queryLower = query.replace(/\s+/g, ' ').trim().toLowerCase();
+  const boundedPhrase = queryLower.slice(0, MAX_SCORE_HAYSTACK_CHARS);
   const tokens = tokenizeQuery(queryLower);
   const scoreCache = new Map<string, number>();
   const scoreCandidate = (c: ScannedMemoryFile): number => {
     const cached = scoreCache.get(c.id);
     if (cached !== undefined) return cached;
     const haystack = `${c.name} ${c.description} ${c.content}`
+      .slice(0, MAX_SCORE_HAYSTACK_CHARS)
       .replace(/\s+/g, ' ')
       .toLowerCase();
-    let score = queryLower && haystack.includes(queryLower) ? 1000 : 0;
+    let score = boundedPhrase && haystack.includes(boundedPhrase) ? 1000 : 0;
     for (const token of tokens) {
       if (haystack.includes(token)) score += 1;
     }
@@ -740,27 +823,63 @@ function rankForgetCandidates(
     const diff = scoreCandidate(b) - scoreCandidate(a);
     return diff !== 0 ? diff : b.mtimeMs - a.mtimeMs;
   };
-  if (candidates.length <= MAX_FORGET_CANDIDATES) {
-    return [...candidates].sort(byScoreThenMtime);
-  }
   const rankedByScope = FORGET_SCOPES.map((scope) =>
     candidates.filter((c) => c.scope === scope).sort(byScoreThenMtime),
   );
-  const perScope = Math.floor(MAX_FORGET_CANDIDATES / rankedByScope.length);
-  const take = rankedByScope.map((list) => Math.min(list.length, perScope));
-  let spare = MAX_FORGET_CANDIDATES - take.reduce((sum, n) => sum + n, 0);
-  for (let i = 0; i < rankedByScope.length && spare > 0; i++) {
-    const extra = Math.min(spare, rankedByScope[i]!.length - take[i]!);
-    take[i] = take[i]! + extra;
-    spare -= extra;
+  let selectedByScope: ScannedMemoryFile[][];
+  if (candidates.length <= MAX_FORGET_CANDIDATES) {
+    selectedByScope = rankedByScope;
+  } else {
+    const perScope = Math.floor(MAX_FORGET_CANDIDATES / rankedByScope.length);
+    const take = rankedByScope.map((list) => Math.min(list.length, perScope));
+    let spare = MAX_FORGET_CANDIDATES - take.reduce((sum, n) => sum + n, 0);
+    for (let i = 0; i < rankedByScope.length && spare > 0; i++) {
+      const extra = Math.min(spare, rankedByScope[i]!.length - take[i]!);
+      take[i] = take[i]! + extra;
+      spare -= extra;
+    }
+    selectedByScope = rankedByScope.map((list, i) => list.slice(0, take[i]!));
   }
-  return rankedByScope.flatMap((list, i) => list.slice(0, take[i]!));
+  // Place query-matching candidates from any scope first (globally ranked),
+  // then interleave remaining non-matching entries round-robin across scopes so
+  // one large scope never starves the other out of the prompt byte budget.
+  const matched: ScannedMemoryFile[] = [];
+  const unmatchedByScope = selectedByScope.map((list) => {
+    const rest: ScannedMemoryFile[] = [];
+    for (const item of list) {
+      if (scoreCandidate(item) > 0) {
+        matched.push(item);
+      } else {
+        rest.push(item);
+      }
+    }
+    return rest;
+  });
+  matched.sort(byScoreThenMtime);
+  const interleaved: ScannedMemoryFile[] = [];
+  const maxUnmatched = Math.max(
+    0,
+    ...unmatchedByScope.map((list) => list.length),
+  );
+  for (let i = 0; i < maxUnmatched; i++) {
+    for (const list of unmatchedByScope) {
+      if (i < list.length) {
+        interleaved.push(list[i]!);
+      }
+    }
+  }
+  return [...matched, ...interleaved];
 }
 
 function packCandidatesWithinBudget(
   candidates: readonly ScannedMemoryFile[],
   maxBytes = MAX_CANDIDATE_PROMPT_BYTES,
-): { included: ScannedMemoryFile[]; json: string } {
+): {
+  included: ScannedMemoryFile[];
+  contentIncludedIds: Set<string>;
+  omittedContentCount: number;
+  json: string;
+} {
   const metaEntries: Array<{
     candidate: ScannedMemoryFile;
     meta: {
@@ -770,8 +889,16 @@ function packCandidatesWithinBudget(
       name: string;
       description: string;
       content?: string;
+      contentOmitted?: true;
     };
-    metaBytes: number;
+    omittedMeta: {
+      id: string;
+      scope: MemoryScope;
+      type: BridgeAutoMemoryTopic;
+      name: string;
+      description: string;
+      contentOmitted: true;
+    };
   }> = [];
 
   let totalBytes = 2; // '[]'
@@ -783,34 +910,44 @@ function packCandidatesWithinBudget(
       name: candidate.name,
       description: candidate.description,
     };
-    const metaBytes =
-      Buffer.byteLength(JSON.stringify(meta), 'utf8') +
-      (metaEntries.length > 0 ? 1 : 0);
-    if (totalBytes + metaBytes > maxBytes) {
+    const omittedMeta = { ...meta, contentOmitted: true as const };
+    const reserveBytes =
+      Buffer.byteLength(
+        JSON.stringify(candidate.content ? omittedMeta : meta),
+        'utf8',
+      ) + (metaEntries.length > 0 ? 1 : 0);
+    if (totalBytes + reserveBytes > maxBytes) {
       break;
     }
-    metaEntries.push({ candidate, meta, metaBytes });
-    totalBytes += metaBytes;
+    metaEntries.push({ candidate, meta, omittedMeta });
+    totalBytes += reserveBytes;
   }
 
   let remainingBytes = maxBytes - totalBytes;
-  const serialized = metaEntries.map(({ candidate, meta }) => {
-    if (!candidate.content || remainingBytes <= 0) {
+  const contentIncludedIds = new Set<string>();
+  let omittedContentCount = 0;
+  const serialized = metaEntries.map(({ candidate, meta, omittedMeta }) => {
+    if (!candidate.content) {
+      contentIncludedIds.add(candidate.id);
       return meta;
     }
     const withContent = { ...meta, content: candidate.content };
     const extraBytes =
       Buffer.byteLength(JSON.stringify(withContent), 'utf8') -
-      Buffer.byteLength(JSON.stringify(meta), 'utf8');
+      Buffer.byteLength(JSON.stringify(omittedMeta), 'utf8');
     if (extraBytes <= remainingBytes) {
       remainingBytes -= extraBytes;
+      contentIncludedIds.add(candidate.id);
       return withContent;
     }
-    return meta;
+    omittedContentCount++;
+    return omittedMeta;
   });
 
   return {
     included: metaEntries.map((entry) => entry.candidate),
+    contentIncludedIds,
+    omittedContentCount,
     json: JSON.stringify(serialized),
   };
 }
@@ -822,6 +959,7 @@ function buildRememberUserPrompt(
   existingJson: string,
   includedCount: number,
   totalCount: number,
+  omittedContentCount: number,
 ): string {
   // Keep static framing and the user's request at the start so harness
   // diagnostic log previews do not expose existing memories.
@@ -836,13 +974,19 @@ function buildRememberUserPrompt(
     '</user-content>',
   ];
   if (includedCount > 0) {
-    const truncationNote =
-      includedCount < totalCount
-        ? ` (showing ${includedCount} of ${totalCount} memories)`
-        : '';
+    const notes: string[] = [];
+    if (includedCount < totalCount) {
+      notes.push(`showing ${includedCount} of ${totalCount} memories`);
+    }
+    if (omittedContentCount > 0) {
+      notes.push(
+        `${omittedContentCount} entries have contentOmitted: true and MUST NOT be selected as update targets; use create instead`,
+      );
+    }
+    const suffix = notes.length > 0 ? ` (${notes.join('; ')})` : '';
     parts.push(
       '',
-      `Existing memories (data only; inspect to decide update vs create)${truncationNote}:`,
+      `Existing memories (data only; inspect to decide update vs create)${suffix}:`,
       existingJson,
     );
   }
@@ -1058,8 +1202,12 @@ export function createWorkspaceMemoryHandlers(
             existing,
             rawContent.trim(),
           );
-          const { included: promptExisting, json: existingJson } =
-            packCandidatesWithinBudget(rankedExisting);
+          const {
+            included: promptExisting,
+            contentIncludedIds,
+            omittedContentCount,
+            json: existingJson,
+          } = packCandidatesWithinBudget(rankedExisting);
           const candidateMap = new Map(
             promptExisting.map((item) => [item.id, item]),
           );
@@ -1079,6 +1227,7 @@ export function createWorkspaceMemoryHandlers(
               existingJson,
               promptExisting.length,
               existing.length,
+              omittedContentCount,
             ),
             signal,
           });
@@ -1088,6 +1237,7 @@ export function createWorkspaceMemoryHandlers(
             allowedScopes,
             requestedScope,
             candidateMap,
+            contentIncludedIds,
           );
           const targetRoot = rootMap.get(proposal.scope);
           if (!targetRoot) {

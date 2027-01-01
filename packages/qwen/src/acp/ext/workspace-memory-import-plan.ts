@@ -422,7 +422,10 @@ export function validateImportPlanInput(
   };
 }
 
-export function extractFirstJsonObject(text: string): unknown {
+export function extractFirstJsonObject(
+  text: string,
+  accept?: (value: Record<string, unknown>) => boolean,
+): Record<string, unknown> {
   let cursor = text.indexOf('{');
   while (cursor >= 0) {
     let depth = 0;
@@ -459,7 +462,10 @@ export function extractFirstJsonObject(text: string): unknown {
           text.slice(cursor, balancedEnd + 1),
         ) as unknown;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed;
+          const obj = parsed as Record<string, unknown>;
+          if (!accept || accept(obj)) {
+            return obj;
+          }
         }
       } catch {
         // Keep scanning from the next `{` in case leading prose contained braces.
@@ -474,7 +480,9 @@ export function parseAndValidateImportPlan(
   text: string,
   expectedIds: readonly string[],
 ): MemoryImportPlanResult {
-  const value = extractFirstJsonObject(text);
+  const value = extractFirstJsonObject(text, (candidate) =>
+    Array.isArray(candidate['items']),
+  );
   if (
     !value ||
     typeof value !== 'object' ||

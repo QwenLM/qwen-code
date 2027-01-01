@@ -13,12 +13,20 @@ import type { MemoryImportModelInput } from '@qwen-code/qwen-code-core/memory/im
 import { MemoryImportService } from './service.js';
 import { previewSource } from './source.js';
 
-const renameInterceptor = vi.hoisted(() => ({
-  fn: null as
+const fsInterceptors = vi.hoisted(() => ({
+  rename: null as
     | ((
         oldPath: string,
         newPath: string,
         realRename: typeof import('node:fs/promises').rename,
+      ) => Promise<void>)
+    | null,
+  writeFile: null as
+    | ((
+        file: Parameters<typeof import('node:fs/promises').writeFile>[0],
+        data: Parameters<typeof import('node:fs/promises').writeFile>[1],
+        options: Parameters<typeof import('node:fs/promises').writeFile>[2],
+        realWriteFile: typeof import('node:fs/promises').writeFile,
       ) => Promise<void>)
     | null,
 }));
@@ -31,14 +39,24 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       oldPath: Parameters<typeof actual.rename>[0],
       newPath: Parameters<typeof actual.rename>[1],
     ) => {
-      if (renameInterceptor.fn) {
-        return renameInterceptor.fn(
+      if (fsInterceptors.rename) {
+        return fsInterceptors.rename(
           String(oldPath),
           String(newPath),
           actual.rename,
         );
       }
       return actual.rename(oldPath, newPath);
+    },
+    writeFile: async (
+      file: Parameters<typeof actual.writeFile>[0],
+      data: Parameters<typeof actual.writeFile>[1],
+      options?: Parameters<typeof actual.writeFile>[2],
+    ) => {
+      if (fsInterceptors.writeFile) {
+        return fsInterceptors.writeFile(file, data, options, actual.writeFile);
+      }
+      return actual.writeFile(file, data, options);
     },
   };
 });
@@ -493,23 +511,180 @@ describe('MemoryImportService with harness layout target', () => {
         `imported-${section.id}-1.md`,
       ]);
 
-      // Mutate baseline and retry: still must not publish doc 2.
+      // Retry without changing baseline exercises the intent recovery
+      // destinationConflict guard: returns conflict and moves zero extra files.
+      const resumed = await svc.submit(
+        source,
+        [{ id: section.id, scope: 'user' }],
+        'trio-batch-2',
+      );
+      const resumedDone = await svc.idle(resumed.id);
+      expect(resumedDone.items[0]?.status).toBe('conflict');
+      expect(await fs.readdir(userMemoryDir)).toEqual([
+        `imported-${section.id}-1.md`,
+      ]);
+
+      // Mutating baseline before a fresh attempt takes the discard path and
+      // fails closed at pre-check without moving any file.
       await fs.writeFile(
         path.join(userMemoryDir, 'baseline-change.md'),
         '---\nname: changed\ndescription: changed\nmetadata:\n  type: user\n---\n\nChanged.\n',
         'utf8',
       );
-      const retry = await svc.submit(
+      const freshAttempt = await svc.submit(
         source,
         [{ id: section.id, scope: 'user' }],
-        'trio-batch-2',
+        'trio-batch-3',
       );
-      const retryDone = await svc.idle(retry.id);
-      expect(retryDone.items[0]?.status).toBe('failed');
+      const freshDone = await svc.idle(freshAttempt.id);
+      expect(freshDone.items[0]?.status).toBe('failed');
       expect((await fs.readdir(userMemoryDir)).sort()).toEqual([
         'baseline-change.md',
         `imported-${section.id}-1.md`,
       ]);
+    }));
+
+  it('recovers cleanly when the second rename fails mid-publish and when resuming a seeded crash state (R1-10)', () =>
+    inRuntime(async () => {
+      await fs.mkdir(userMemoryDir, { recursive: true });
+      const source = {
+        version: 1,
+        source: 'codex',
+        files: [{ path: 'MEMORY.md', content: '# Pair\nTwo user facts.' }],
+      };
+      const section = previewSource(source).sections.find((s) => s.selectable)!;
+      const doc1 = USER_DOC;
+      const doc2 = USER_DOC.replace('Prefers pnpm', 'Prefers vitest').replace(
+        'Always use pnpm.',
+        'Always use vitest.',
+      );
+
+      let failSecondOnce = true;
+      fsInterceptors.rename = async (oldPath, newPath, realRename) => {
+        if (failSecondOnce && newPath.endsWith(`imported-${section.id}-1.md`)) {
+          failSecondOnce = false;
+          const err = new Error('ENOSPC') as NodeJS.ErrnoException;
+          err.code = 'ENOSPC';
+          throw err;
+        }
+        return realRename(oldPath, newPath);
+      };
+
+      const svc = new MemoryImportService({
+        projectRoot: projectDir,
+        target: {
+          layout: 'harness',
+          userDir: userMemoryDir,
+          projectDir: projectMemoryDir,
+          anchorDir: configHome,
+        },
+        assertActive: () => {},
+        propose: vi.fn(async (input: MemoryImportModelInput) => ({
+          items: input.sources.map((s) => ({
+            id: s.id,
+            decision: 'new' as const,
+            reason: 'Two facts',
+            documents: [doc1, doc2],
+          })),
+        })),
+      });
+
+      try {
+        const first = await svc.submit(
+          source,
+          [{ id: section.id, scope: 'user' }],
+          'pair-mid-crash-1',
+        );
+        const firstDone = await svc.idle(first.id);
+        expect(firstDone.items[0]?.status).toBe('failed');
+        // Doc 0 survived on disk instead of being unlinked by rollback.
+        expect(await fs.readdir(userMemoryDir)).toEqual([
+          `imported-${section.id}-0.md`,
+        ]);
+
+        // Retrying the same batch resumes the partial publish and indexes both.
+        const retried = await svc.retry(first.id);
+        const retriedDone = await svc.idle(retried.id);
+        expect(retriedDone.status).toBe('completed');
+        expect(retriedDone.items[0]?.status).toBe('added');
+        const files = (await fs.readdir(userMemoryDir)).sort();
+        expect(files).toContain(`imported-${section.id}-0.md`);
+        expect(files).toContain(`imported-${section.id}-1.md`);
+        const index = await fs.readFile(
+          path.join(userMemoryDir, 'MEMORY.md'),
+          'utf8',
+        );
+        expect(index).toContain(`(imported-${section.id}-0.md)`);
+        expect(index).toContain(`(imported-${section.id}-1.md)`);
+      } finally {
+        fsInterceptors.rename = null;
+      }
+    }));
+
+  it('merges competing MEMORY.md edits via CAS retry before rename (R2-3)', () =>
+    inRuntime(async () => {
+      await fs.mkdir(userMemoryDir, { recursive: true });
+      const source = {
+        version: 1,
+        source: 'codex',
+        files: [{ path: 'MEMORY.md', content: '# Notes\nI always use pnpm.' }],
+      };
+      const section = previewSource(source).sections.find((s) => s.selectable)!;
+
+      let injectedRace = false;
+      fsInterceptors.writeFile = async (file, data, options, realWriteFile) => {
+        await realWriteFile(file, data, options);
+        if (
+          !injectedRace &&
+          String(file).startsWith(userMemoryDir) &&
+          path.basename(String(file)).startsWith('.MEMORY.md.')
+        ) {
+          injectedRace = true;
+          await realWriteFile(
+            path.join(userMemoryDir, 'MEMORY.md'),
+            '- [competing](competing.md) — Added concurrently\n',
+            'utf8',
+          );
+        }
+      };
+
+      try {
+        const svc = new MemoryImportService({
+          projectRoot: projectDir,
+          target: {
+            layout: 'harness',
+            userDir: userMemoryDir,
+            projectDir: projectMemoryDir,
+            anchorDir: configHome,
+          },
+          assertActive: () => {},
+          propose: vi.fn(async (input: MemoryImportModelInput) => ({
+            items: input.sources.map((s) => ({
+              id: s.id,
+              decision: 'new' as const,
+              reason: 'New fact',
+              documents: [USER_DOC],
+            })),
+          })),
+        });
+
+        const task = await svc.submit(
+          source,
+          [{ id: section.id, scope: 'user' }],
+          'cas-race-batch-1',
+        );
+        const done = await svc.idle(task.id);
+        expect(done.status).toBe('completed');
+        expect(injectedRace).toBe(true);
+        const index = await fs.readFile(
+          path.join(userMemoryDir, 'MEMORY.md'),
+          'utf8',
+        );
+        expect(index).toContain('- [competing](competing.md)');
+        expect(index).toContain('Prefers pnpm');
+      } finally {
+        fsInterceptors.writeFile = null;
+      }
     }));
 
   it('exercises EXDEV cross-device copy fallback with 0600 permissions and clean stage removal', () =>
@@ -523,7 +698,7 @@ describe('MemoryImportService with harness layout target', () => {
       const section = previewSource(source).sections.find((s) => s.selectable)!;
 
       let injectedExdev = false;
-      renameInterceptor.fn = async (oldPath, newPath, realRename) => {
+      fsInterceptors.rename = async (oldPath, newPath, realRename) => {
         if (
           !injectedExdev &&
           newPath.startsWith(userMemoryDir) &&
@@ -574,7 +749,7 @@ describe('MemoryImportService with harness layout target', () => {
         const stat = await fs.stat(path.join(userMemoryDir, imported));
         expect(stat.mode & 0o777).toBe(0o600);
       } finally {
-        renameInterceptor.fn = null;
+        fsInterceptors.rename = null;
       }
     }));
 });

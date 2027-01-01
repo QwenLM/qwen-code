@@ -283,4 +283,163 @@ describe('workspace memory edge cases', () => {
     expect((missed as { summary: string }).summary).toContain('Searched ');
     expect((missed as { summary: string }).summary).toContain(' of 405 ');
   });
+
+  it('refuses updating a candidate whose body was omitted for byte budget (R1-6)', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    const hugeBody = 'h'.repeat(34 * 1024);
+    const hugeFile = path.join(projectMem, 'huge-spec.md');
+    await fs.writeFile(
+      hugeFile,
+      `---\nname: huge-spec\ndescription: Large design spec\nmetadata:\n  type: project\n---\n\n${hugeBody}\n`,
+      'utf8',
+    );
+
+    let capturedPrompt = '';
+    const api = setup(async (req) => {
+      capturedPrompt = req.prompt;
+      return JSON.stringify({
+        action: 'update',
+        target: 'project/huge-spec.md',
+        scope: 'project',
+        type: 'project',
+        name: 'huge-spec',
+        description: 'Truncated replacement',
+        content: 'Short replacement that would wipe the 34 KB body.',
+      });
+    });
+
+    await expect(
+      api.remember({
+        cwd: workspace,
+        content: 'Add a note to huge-spec',
+        scope: 'project',
+      }),
+    ).rejects.toMatchObject({
+      code: -32099,
+      data: { errorKind: 'remember_no_update' },
+    });
+    expect(capturedPrompt).toContain('"contentOmitted":true');
+    expect(await fs.readFile(hugeFile, 'utf8')).toContain(hugeBody);
+  });
+
+  it('does not let a large user-scope block starve matching project candidates out of the byte budget (R2-2)', async () => {
+    await Promise.all([
+      fs.mkdir(userMem, { recursive: true }),
+      fs.mkdir(projectMem, { recursive: true }),
+    ]);
+    await Promise.all(
+      Array.from({ length: 201 }, (_, i) =>
+        fs.writeFile(
+          path.join(userMem, `user-note-${String(i).padStart(3, '0')}.md`),
+          `---\nname: user-note-${i}\ndescription: Generic user preference entry number ${i} with extra words\nmetadata:\n  type: user\n---\n\nUser note ${i}.\n`,
+          'utf8',
+        ),
+      ),
+    );
+    await Promise.all(
+      Array.from({ length: 200 }, (_, i) =>
+        fs.writeFile(
+          path.join(projectMem, `proj-note-${String(i).padStart(3, '0')}.md`),
+          `---\nname: proj-note-${i}\ndescription: Generic project note ${i}\nmetadata:\n  type: project\n---\n\nProject note ${i}.\n`,
+          'utf8',
+        ),
+      ),
+    );
+    await fs.writeFile(
+      path.join(projectMem, 'unique-canary-rule.md'),
+      '---\nname: unique-canary-rule\ndescription: Canary deployment freeze\nmetadata:\n  type: project\n---\n\nCanary deploys require approval.\n',
+      'utf8',
+    );
+
+    let capturedPrompt = '';
+    const api = setup(async (req) => {
+      capturedPrompt = req.prompt;
+      return JSON.stringify({ ids: ['project/unique-canary-rule.md'] });
+    });
+
+    const res = await api.forget({
+      cwd: workspace,
+      query: 'unique-canary-rule',
+    });
+    expect(capturedPrompt).toContain('project/unique-canary-rule.md');
+    expect(res).toMatchObject({
+      summary: 'Forgot 1 memory.',
+      touchedScopes: ['project'],
+    });
+  });
+
+  it('caps query scoring tokens so beyond-cap tokens do not outrank within-cap matches (R2-4)', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    const earlyFile = path.join(projectMem, 'early-match.md');
+    const lateFile = path.join(projectMem, 'late-match.md');
+    await fs.writeFile(
+      earlyFile,
+      '---\nname: early-match\ndescription: Matches token00\nmetadata:\n  type: project\n---\n\nContains token00.\n',
+      'utf8',
+    );
+    const older = new Date(Date.now() - 60_000);
+    await fs.utimes(earlyFile, older, older);
+    await fs.writeFile(
+      lateFile,
+      '---\nname: late-match\ndescription: Matches token70\nmetadata:\n  type: project\n---\n\nContains token70.\n',
+      'utf8',
+    );
+
+    let capturedPrompt = '';
+    const api = setup(async (req) => {
+      capturedPrompt = req.prompt;
+      return JSON.stringify({ ids: [] });
+    });
+    const query = Array.from(
+      { length: 75 },
+      (_, i) => `token${String(i).padStart(2, '0')}`,
+    ).join(' ');
+    await api.forget({ cwd: workspace, query, scope: 'project' });
+
+    const earlyIdx = capturedPrompt.indexOf('project/early-match.md');
+    const lateIdx = capturedPrompt.indexOf('project/late-match.md');
+    expect(earlyIdx).toBeGreaterThan(-1);
+    expect(lateIdx).toBeGreaterThan(-1);
+    expect(earlyIdx).toBeLessThan(lateIdx);
+  });
+
+  it('serializes MEMORY.md updates across independent handler instances via cross-process index lock (R2-3)', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    const total = 12;
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await Promise.all(
+      Array.from({ length: total }, (_, i) => {
+        // Each call uses its own createWorkspaceMemoryHandlers instance (distinct
+        // in-process dirLocks Map), so only .memory-index.lock + CAS protect MEMORY.md.
+        const api = setup(async () => {
+          arrived++;
+          if (arrived === total) release();
+          await gate;
+          return JSON.stringify({
+            action: 'create',
+            scope: 'project',
+            type: 'project',
+            name: `concurrent-entry-${i}`,
+            description: `Concurrent description ${i}`,
+            content: `Concurrent body ${i}.`,
+          });
+        });
+        return api.remember({
+          cwd: workspace,
+          content: `Fact ${i}`,
+          scope: 'project',
+        });
+      }),
+    );
+
+    const index = await fs.readFile(path.join(projectMem, 'MEMORY.md'), 'utf8');
+    for (let i = 0; i < total; i++) {
+      expect(index).toContain(`(concurrent-entry-${i}.md)`);
+    }
+  });
 });
