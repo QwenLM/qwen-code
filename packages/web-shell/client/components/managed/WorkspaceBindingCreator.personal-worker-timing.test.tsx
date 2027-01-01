@@ -185,9 +185,15 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
     sessionStorage.clear();
   });
 
-  it.each([true, false])(
-    'tracks reachability in the open picker only for matching scope (%s)',
-    async (sameScope) => {
+  it.each([
+    [true, 503],
+    [true, 403],
+    [true, 200],
+    [false, 503],
+    [false, 200],
+  ] as const)(
+    'guards an open picker on node loss (matching scope: %s, status: %i)',
+    async (sameScope, status) => {
       const node = makeNode();
       const probe = deferred<DirectoryListResult>();
       const other = {
@@ -216,8 +222,10 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
       };
       let down = false;
       const request = vi.fn(async (path: string) => {
-        if (path.includes('/nodes'))
-          return down ? jsonResponse({}, 503) : jsonResponse({ nodes: [node] });
+        if (path.includes('/nodes')) {
+          if (down && status !== 200) return jsonResponse({}, status);
+          return jsonResponse({ nodes: down ? [other] : [node, other] });
+        }
         return jsonResponse({
           workspaces: [makePersonalWorkspace({ nodeId: node.nodeId })],
         });

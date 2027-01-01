@@ -446,6 +446,7 @@ export function WorkspaceBindingCreator({
   >([]);
   const scopedCatalog =
     catalog.active &&
+    catalog.supported !== false &&
     (catalog.managedProviderStorageKey ?? catalog.scopeKey) ===
       provider.storageKey;
   const personalWorkerNodes = useMemo(() => {
@@ -453,13 +454,13 @@ export function WorkspaceBindingCreator({
     // The catalog may restrict a binding, never grant access or replace its roots.
     return bindingNodes.map((node) => {
       const live = catalog.nodes.find((item) => item.nodeId === node.nodeId);
-      if (!live || isPersonalWorkerNodeOnline(live)) return node;
+      if (live && isPersonalWorkerNodeOnline(live)) return node;
       return {
         ...node,
         online: false,
-        onlineState: live.onlineState,
-        draining: live.draining,
-        status: live.status === 'REVOKED' ? 'REVOKED' : node.status,
+        onlineState: live?.onlineState ?? 'UNKNOWN',
+        draining: live?.draining,
+        status: live?.status === 'REVOKED' ? 'REVOKED' : node.status,
       };
     });
   }, [bindingNodes, catalog.nodes, scopedCatalog, workspaceDialogOpen]);
@@ -1120,7 +1121,7 @@ export function WorkspaceBindingCreator({
           loading: personalWorkerNodesLoading,
           error: personalWorkerNodesError,
           refresh: () => {
-            if (scopedCatalog && catalog.supported) catalog.refresh();
+            if (scopedCatalog) catalog.refresh();
             setPersonalWorkerNodesRetry((n) => n + 1);
           },
           target: effectiveTarget,
