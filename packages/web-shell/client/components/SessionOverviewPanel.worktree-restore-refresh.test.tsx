@@ -1,0 +1,407 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  type DaemonCapabilities,
+  type DaemonSessionClient,
+  type DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../i18n';
+import { WebShellPortalRootContext } from '../portalRoot';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const sessionCatalogController = vi.hoisted(() => ({
+  refreshWorkspace: vi.fn(),
+  renamed: vi.fn(),
+}));
+
+let connectionState: {
+  sessionId?: string;
+  capabilities?: DaemonCapabilities;
+  workspaceCwd?: string;
+};
+
+let failForCwd: string | null = null;
+let targetCwd: string;
+let failingLiveCwd: string | undefined;
+
+function removedSession(cwd: string): DaemonSessionSummary {
+  return {
+    sessionId: 'removed-session',
+    workspaceCwd: cwd,
+    displayName: 'Reclaimed session',
+    clientCount: 0,
+    updatedAt: '2026-01-01T00:00:00Z',
+    worktree: {
+      slug: 'reclaimed',
+      path: `${cwd}/.qwen/worktrees/reclaimed`,
+      branch: '',
+      worktreeRemoved: {
+        archiveKey: 'removed-session.1.1.worktree-snapshot.tar.gz',
+      },
+      canRestore: true,
+    },
+  };
+}
+
+const listForCwd = vi.fn(async (cwd: string) => {
+  if (failForCwd === cwd) {
+    failForCwd = null;
+    throw new Error(
+      'GET /workspaces/:workspace/sessions: private catalog detail',
+    );
+  }
+  return { sessions: cwd === targetCwd ? [removedSession(cwd)] : [] };
+});
+
+function targetListRequests() {
+  return listForCwd.mock.calls.filter(([cwd]) => cwd === targetCwd).length;
+}
+
+const workspaceActions = {
+  deleteSession: vi.fn(),
+  deleteSessions: vi.fn(),
+  archiveSession: vi.fn(),
+  renameSession: vi.fn(),
+  bindSessionPr: vi.fn(),
+  exportSession: vi.fn(),
+  restoreWorktreeSession: vi.fn(),
+};
+
+const clientMethods = {
+  getWorkspaceSessionLiveState: vi.fn(async (cwd: string) => {
+    if (cwd === failingLiveCwd) throw new Error('live-state unavailable');
+    return {
+      v: 1,
+      catalogVersion: { generation: 'test', revision: 1 },
+      sessions: [],
+    };
+  }),
+  listWorkspaceSessionsPage: vi.fn(async (cwd: string) => listForCwd(cwd)),
+  workspaceByCwd: vi.fn((cwd: string) => ({
+    listWorkspaceSessionsPage: vi.fn(async () => listForCwd(cwd)),
+  })),
+  archiveSessionsData: vi.fn(),
+  deleteSessionsData: vi.fn(),
+  listStandaloneSessionsPage: vi.fn(async () => ({ sessions: [] })),
+  renameStandaloneSession: vi.fn(),
+  exportStandaloneSession: vi.fn(),
+  archiveStandaloneSessions: vi.fn(),
+  deleteStandaloneSessions: vi.fn(),
+  detachSession: vi.fn(),
+  updateSessionMetadata: vi.fn(),
+};
+
+let workspaceClient: typeof clientMethods;
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: () => connectionState,
+  useActions: () => workspaceActions,
+  useWorkspaceEventSignals: () => ({ subSessionTaskVersions: {} }),
+  useSessions: () => ({
+    releaseSession: undefined,
+    releaseSessionAction: undefined,
+    loadSession: vi.fn(),
+    resumeSession: vi.fn(),
+    newSession: vi.fn(),
+    exportSession: vi.fn(),
+  }),
+  useStatusReport: () => ({
+    report: undefined,
+    reload: vi.fn(async () => undefined),
+  }),
+  useWorkspace: () => ({
+    client: workspaceClient,
+    actions: workspaceActions,
+    capabilities: connectionState.capabilities,
+    workspaceCwd: connectionState.workspaceCwd,
+  }),
+}));
+
+vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('../session-catalog/session-catalog-hooks')
+  >()),
+  useSessionCatalogController: () => sessionCatalogController,
+}));
+
+vi.mock('../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener: () => () => false,
+}));
+
+const { SessionOverviewPanel } = await import('./SessionOverviewPanel');
+
+describe('SessionOverviewPanel worktree restore catalog refresh', () => {
+  const primary = '/work/primary';
+  const secondary = '/work/secondary';
+  let container: HTMLDivElement | null = null;
+  let portalRoot: HTMLDivElement | null = null;
+  let root: Root | null = null;
+  const onOpenSession = vi.fn();
+
+  function restoredClient(cwd: string) {
+    return {
+      sessionId: 'removed-session',
+      workspaceCwd: cwd,
+      detach: vi.fn(async () => undefined),
+    } as unknown as DaemonSessionClient & { detach: ReturnType<typeof vi.fn> };
+  }
+
+  async function renderPanel(workspaceCwd?: string, parentView = false) {
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <SessionOverviewPanel
+              onBack={vi.fn()}
+              onOpenSession={onOpenSession}
+              workspaceCwd={workspaceCwd}
+              parentScope={
+                parentView
+                  ? {
+                      sessionId: 'parent',
+                      workspaceCwd: targetCwd,
+                      tasks: [
+                        {
+                          kind: 'session',
+                          id: 'task',
+                          sessionId: 'removed-session',
+                          workspaceCwd: targetCwd,
+                          label: 'Reclaimed session',
+                          status: 'completed',
+                          startTime: 1000,
+                          runtimeMs: 100,
+                          byPerson: true,
+                        },
+                      ],
+                      refresh: vi.fn(),
+                    }
+                  : undefined
+              }
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+  }
+
+  function restoreButton() {
+    return container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-restore-worktree]',
+    )!;
+  }
+
+  function refreshButton() {
+    return Array.from(container!.querySelectorAll('button')).find((button) =>
+      button.textContent?.includes('Refresh'),
+    )!;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    onOpenSession.mockReset();
+    failingLiveCwd = undefined;
+    window.localStorage.clear();
+    workspaceClient = { ...clientMethods };
+    failForCwd = null;
+    connectionState = {
+      sessionId: 's-current',
+      workspaceCwd: primary,
+      capabilities: {
+        features: [
+          'session_worktree_restore_v1',
+          'workspace_session_live_state',
+          'workspace_qualified_rest_core',
+        ],
+        workspaceCwd: primary,
+        workspaces: [
+          { id: 'w-p', cwd: primary, primary: true, trusted: true },
+          { id: 'w-s', cwd: secondary, primary: false, trusted: true },
+        ],
+      },
+    };
+    container = document.createElement('div');
+    portalRoot = document.createElement('div');
+    document.body.appendChild(container);
+    document.body.appendChild(portalRoot);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    container?.remove();
+    portalRoot?.remove();
+    container = null;
+    portalRoot = null;
+  });
+
+  it.each([
+    ['workspace-locked', secondary, secondary],
+    ['unlocked primary', primary, undefined],
+    ['unlocked secondary', secondary, undefined],
+  ] as const)(
+    'reports a failed refresh once without raw catalog text (%s)',
+    async (_name, cwd, workspaceCwd) => {
+      targetCwd = cwd;
+      await renderPanel(workspaceCwd);
+      const button = restoreButton();
+      const restored = restoredClient(targetCwd);
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+      failForCwd = targetCwd;
+      await act(async () => button.click());
+      await vi.waitFor(() => expect(button.disabled).toBe(false));
+      const alerts = Array.from(
+        container!.querySelectorAll('[role="alert"]'),
+      ).map((alert) => alert.textContent);
+      expect(alerts).toEqual([
+        'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
+      ]);
+      expect(container!.textContent).not.toContain('private catalog detail');
+      expect(restored.detach).toHaveBeenCalledOnce();
+      expect(onOpenSession).not.toHaveBeenCalled();
+
+      const cards = container!.querySelector<HTMLButtonElement>(
+        '[data-testid="overview-view-cards"]',
+      )!;
+      await act(async () => cards.click());
+      expect(container!.querySelectorAll('[role="alert"]')).toHaveLength(1);
+      expect(container!.textContent).not.toContain('private catalog detail');
+
+      const refresh = refreshButton();
+      const beforeRetry = targetListRequests();
+      await act(async () => refresh.click());
+      expect(targetListRequests()).toBe(beforeRetry + 1);
+      expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+    },
+  );
+
+  it('keeps manual retry available when reconnecting during catalog backoff', async () => {
+    targetCwd = secondary;
+    await renderPanel();
+    const restored = restoredClient(secondary);
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    failForCwd = secondary;
+    await act(async () => restoreButton().click());
+
+    const beforeRetry = targetListRequests();
+    workspaceClient.getWorkspaceSessionLiveState.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
+      secondary,
+    );
+    expect(targetListRequests()).toBe(beforeRetry);
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Snapshot restored, but the session did not open.',
+    );
+    const refresh = refreshButton();
+    expect(refresh.disabled).toBe(false);
+    await act(async () => refresh.click());
+    expect(targetListRequests()).toBe(beforeRetry + 1);
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+    expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
+    expect(restored.detach).toHaveBeenCalledOnce();
+  });
+
+  it('retries only the catalog and clears the parent dialog alert after a secondary refresh failure', async () => {
+    targetCwd = secondary;
+    await renderPanel(undefined, true);
+    const restore = () =>
+      Array.from(container!.querySelectorAll('button'))
+        .find(
+          (button) =>
+            button.textContent ===
+            'Restore snapshot and switch to this session',
+        )!
+        .click();
+    const restored = restoredClient(secondary);
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    failForCwd = secondary;
+    await act(async () => restore());
+    const alert = container!.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain(
+      'Snapshot restored, but the session did not open.',
+    );
+    const retry = alert.querySelector('button')!;
+    expect(retry).not.toBeNull();
+    const beforeRetry = targetListRequests();
+    await act(async () => retry.click());
+    expect(targetListRequests()).toBe(beforeRetry + 1);
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+    expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
+    expect(restored.detach).toHaveBeenCalledOnce();
+    expect(onOpenSession).not.toHaveBeenCalled();
+
+    workspaceActions.restoreWorktreeSession.mockRejectedValueOnce(
+      new Error('private restore detail'),
+    );
+    await act(async () => restore());
+    const nextAlert = container!.querySelector('[role="alert"]')!;
+    expect(nextAlert.textContent).toContain(
+      'Could not confirm snapshot restoration.',
+    );
+    expect(nextAlert.querySelector('button')).toBeNull();
+  });
+
+  it.each([
+    [secondary, primary],
+    [secondary, '/work/third'],
+    [primary, secondary],
+  ])(
+    'opens %s without waiting for live-state in %s',
+    async (target, failing) => {
+      connectionState.capabilities!.workspaces!.push({
+        id: 'w-t',
+        cwd: '/work/third',
+        primary: false,
+        trusted: true,
+      });
+      targetCwd = target;
+      await renderPanel();
+      const restored = restoredClient(target);
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+      onOpenSession.mockImplementationOnce((...args) =>
+        args[4].onRestoreAccepted(),
+      );
+      const beforeRestore = targetListRequests();
+      workspaceClient.getWorkspaceSessionLiveState.mockClear();
+      failingLiveCwd = failing;
+      await act(async () => restoreButton().click());
+      expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
+        failing,
+      );
+      expect(targetListRequests()).toBe(beforeRestore + 1);
+      expect(onOpenSession).toHaveBeenCalledOnce();
+      expect(restored.detach).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still opens a restored secondary session if only the primary refresh fails', async () => {
+    targetCwd = secondary;
+    await renderPanel();
+    const button = restoreButton();
+    const restored = restoredClient(secondary);
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    onOpenSession.mockImplementationOnce((...args) =>
+      args[4].onRestoreAccepted(),
+    );
+    failForCwd = primary;
+    await act(async () => button.click());
+    expect(onOpenSession).toHaveBeenCalledOnce();
+    expect(restored.detach).not.toHaveBeenCalled();
+    expect(container!.textContent).toContain('private catalog detail');
+  });
+});

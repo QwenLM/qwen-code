@@ -6,6 +6,21 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class RuntimeExternalWorkspaceDrainMySqlIT {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"expired", "empty", "successor", "receipt"})
+    void interruptedIdleRelease(String fault) {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            RuntimeExternalWorkspaceDrainTest.verifyExternalRelease(database.source(), false, false, true, fault);
+        }
+    }
+
+    @Test
+    void idleExternalReleasePreservesSessionAndAllowsReacquisition() {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            RuntimeExternalWorkspaceDrainTest.verifyExternalRelease(database.source(), false, false, true);
+        }
+    }
+
     @Test
     void deniedAcquisitionReleasesOnlyItsOwnSession() {
         try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {

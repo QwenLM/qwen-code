@@ -307,6 +307,9 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
     };
     workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
     const { onOpenSession } = renderPanel();
+    onOpenSession.mockImplementationOnce((...args) => {
+      args[4]?.onRestoreAccepted?.();
+    });
     await flushAsync();
     act(() => click(viewSwitchButton('cards')));
     await flushAsync();
@@ -330,7 +333,9 @@ describe('SessionOverviewPanel list / monitor cards view', () => {
       '/ws-secondary',
       undefined,
       restored,
+      expect.objectContaining({ onRestoreAccepted: expect.any(Function) }),
     );
+    expect(restored.detach).not.toHaveBeenCalled();
   });
 
   it('offers task controls only for an unambiguous live owner', async () => {
