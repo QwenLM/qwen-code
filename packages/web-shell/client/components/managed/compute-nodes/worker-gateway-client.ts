@@ -334,6 +334,7 @@ export interface WorkerGatewayClient {
   createEnrollmentToken(
     displayName?: string,
     signal?: AbortSignal,
+    addressSource?: 'default' | 'manual',
   ): Promise<EnrollmentTokenResponse>;
   listNodes(options?: {
     includeRevoked?: boolean;
@@ -1123,6 +1124,7 @@ export function createWorkerGatewayClient(
 
   const resolveManagedLocalGatewayOrigin = async (
     signal?: AbortSignal,
+    hasManualAddress = false,
   ): Promise<string | undefined> => {
     if (!options.request || baseUrl) {
       return undefined;
@@ -1136,11 +1138,12 @@ export function createWorkerGatewayClient(
       }>('/managed/local/ops/status', { method: 'GET', signal });
     } catch (error) {
       if (
-        !(error instanceof WorkerGatewayClientError) ||
-        ![404, 405, 501].includes(error.status)
+        isWorkerGatewayClientError(error) &&
+        (error.isUnsupported || (hasManualAddress && error.status === 503))
       ) {
-        throw error;
+        return undefined;
       }
+      throw error;
     }
     const gateway = status?.workerGateway;
     if (!gateway?.enabled) {
@@ -1242,8 +1245,13 @@ export function createWorkerGatewayClient(
       return (await resolveManagedLocalGatewayOrigin(signal)) ?? null;
     },
 
-    async createEnrollmentToken(displayName, signal) {
-      const gatewayOrigin = await resolveManagedLocalGatewayOrigin(signal);
+    async createEnrollmentToken(displayName, signal, addressSource) {
+      signal?.throwIfAborted();
+      const gatewayOrigin = await resolveManagedLocalGatewayOrigin(
+        signal,
+        addressSource === 'manual',
+      );
+      signal?.throwIfAborted();
       const issued = await requestJson<EnrollmentTokenResponse>(
         `${API_BASE_PATH}/enrollment-tokens`,
         {

@@ -305,6 +305,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.queue.claimed': '正在準備投遞',
   'managed.queue.blocked': '投遞需要恢復',
   'managed.queue.imagesIdleOnly': '請等待當前 Turn 結束後再傳送圖片。',
+  'managed.queue.attachmentsIdleOnly': '請等待當前 Turn 結束後再傳送附件。',
   'managed.acp.attachments.imageUnsupported': '目前工作階段不支援圖片附件。',
   'managed.acp.attachments.fileUnsupported': '目前工作階段不支援檔案附件。',
   'managed.acp.attachments.fileNotUtf8': (v) =>
@@ -2969,6 +2970,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.filterAll': '全部',
   'sidebar.restoreDefaults': '恢復預設',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '檢視方式',
+        'sidebar.recentlyVisited': '最近造訪',
+        'sidebar.recentActivity': '最近活動',
+      }),
   'sidebar.standalonePinUnavailable': '暫不支援置頂無工作區會話。',
   'sidebar.workspaceSelectLabel': '工作區',
   'sidebar.noWorkspace': '無工作區',

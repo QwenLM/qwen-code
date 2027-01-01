@@ -72,6 +72,7 @@ export function subSessionCreateParams(
       ? {
           workspace: req.workspace,
           workspaceGeneration: req.workspaceGeneration,
+          ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
           ...(req.daemon ? { daemon: req.daemon } : {}),
           ...(req.requiresYolo ? { requiresYolo: req.requiresYolo } : {}),
           ...(req.requiresAutoMode

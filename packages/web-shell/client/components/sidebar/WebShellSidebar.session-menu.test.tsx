@@ -11,6 +11,7 @@ import {
   flushSidebar,
   installSidebarDomShims,
   makeSidebarSession as makeSession,
+  selectSidebarView,
   sidebarSessionPage,
   useResolvedWebShellSessions,
   useSidebarSessionCatalogQuery,
@@ -605,10 +606,11 @@ describe('WebShellSidebar session menu P0', () => {
     expect(
       readGroupOrder(remoteMenu, '[role="menuitem"]').flat(),
     ).not.toContain('Copy session link');
+  });
 
+  it('keeps copyLink scoped to the locked workspace and uses unscoped links without a workspace catalog', async () => {
     // Locked workspace rejects cross-context live and other-workspace copyLink
     // while keeping locked-workspace copyLink; unlocked allows both.
-    workspace.baseUrl = window.location.origin;
     const lockedTestCaps = {
       qwenCodeVersion: '1.2.3',
       workspaceCwd: '/tmp/project',
@@ -695,7 +697,7 @@ describe('WebShellSidebar session menu P0', () => {
     );
   });
 
-  it('keeps Recent shortcuts, completes workspace-qualified menu without ID-only split collision, and isolates standalone rows', async () => {
+  function setupRecentTwins() {
     connection.sessionId = 'twin';
     connection.workspaceCwd = '/tmp/project';
     connection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
@@ -759,17 +761,38 @@ describe('WebShellSidebar session menu P0', () => {
       ],
     });
 
-    renderSidebar(
-      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
-      { navBasePath: '/app', enableNav: true },
-    );
-    const recentSelector = '[data-testid="recent-sessions"]';
+    const renderWithSplit = () =>
+      renderSidebar(
+        { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
+        { navBasePath: '/app', enableNav: true },
+      );
+    return renderWithSplit;
+  }
+
+  const recentSelector = '[data-testid="recent-sessions"]';
+
+  it('keeps Recent shortcuts and routes secondary links and rename to their workspace', async () => {
+    const renderWithSplit = setupRecentTwins();
+    connection.sessionId = 'primary-solo';
+    renderWithSplit();
+    await flushSidebar();
+    const supplemental = container.querySelector(recentSelector)!;
+    expect(supplemental.textContent).toContain('Secondary recent twin');
+    expect(supplemental.textContent).not.toContain('Primary recent solo');
+    expect(supplemental.textContent).not.toContain('Standalone twin');
+    await selectSidebarView(container, 'Recent activity');
+    connection.sessionId = 'twin';
+    renderWithSplit();
     await vi.waitFor(() => {
       const text = container.querySelector(recentSelector)?.textContent ?? '';
       expect(text).toContain('Secondary recent twin');
       expect(text).toContain('Standalone twin');
     });
     const recentSection = container.querySelector(recentSelector)!;
+    expect(container.querySelector('[data-sidebar-workspace]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="standalone-active-group"]'),
+    ).toBeNull();
 
     // 1. Secondary twin in Recent: keeps shortcuts, omits ID-only split, copies ws-other link, renames inline in /tmp/other.
     const secondaryRow = findRow('Secondary recent twin', recentSection);
@@ -833,8 +856,14 @@ describe('WebShellSidebar session menu P0', () => {
     expect(workspaceUpdateMeta).toHaveBeenCalledWith('/tmp/other', 'twin', {
       displayName: 'Renamed secondary',
     });
+  });
 
-    // 1b. Primary Recent rows: non-colliding offers Split View and inline-renames only the Recent copy (not the Project tree copy); cross-workspace ambiguous ID hides Split View; primary Project tree row colliding with standalone hides Split View.
+  it('offers Split View only for unambiguous primary rows and mounts one Recent rename input', async () => {
+    const renderWithSplit = setupRecentTwins();
+    renderWithSplit();
+    await flushSidebar();
+    await selectSidebarView(container, 'Recent activity');
+    const recentSection = container.querySelector(recentSelector)!;
     const primaryRecentMenu = await openDesktopMenu(
       'Primary recent solo',
       recentSection,
@@ -850,17 +879,7 @@ describe('WebShellSidebar session menu P0', () => {
       readGroupOrder(primaryAmbiguousMenu, '[role="menuitem"]').flat(),
     ).not.toContain('Add to Split View');
 
-    // Primary Project tree row colliding with standalone 'twin' must also hide Split View (R1-3).
-    const projectTreeTwinMenu = await openDesktopMenu('Primary active twin');
-    expect(
-      readGroupOrder(projectTreeTwinMenu, '[role="menuitem"]').flat(),
-    ).not.toContain('Add to Split View');
-    const projectTreeSoloMenu = await openDesktopMenu('Primary recent solo');
-    expect(
-      readGroupOrder(projectTreeSoloMenu, '[role="menuitem"]').flat(),
-    ).toContain('Add to Split View');
-
-    // Starting inline rename from Recent mounts exactly one input (inside Recent, not duplicated in Project tree).
+    // Starting inline rename from Recent mounts exactly one input inside Recent.
     const primaryRecentRenameMenu = await openDesktopMenu(
       'Primary recent solo',
       recentSection,
@@ -884,7 +903,22 @@ describe('WebShellSidebar session menu P0', () => {
       await flushSidebar();
     });
 
-    // 2. Standalone twin in No-workspace group & Recent: not marked current while workspace 'twin' is attached, IS marked current once context flips to standalone.
+    await selectSidebarView(container, 'Workspace');
+    // Primary Project tree row colliding with standalone 'twin' must also hide Split View (R1-3).
+    const projectTreeTwinMenu = await openDesktopMenu('Primary active twin');
+    expect(
+      readGroupOrder(projectTreeTwinMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Add to Split View');
+    const projectTreeSoloMenu = await openDesktopMenu('Primary recent solo');
+    expect(
+      readGroupOrder(projectTreeSoloMenu, '[role="menuitem"]').flat(),
+    ).toContain('Add to Split View');
+  });
+
+  it('isolates standalone current status and archive availability across contexts', async () => {
+    const renderWithSplit = setupRecentTwins();
+    renderWithSplit();
+    await flushSidebar();
     const standaloneGroup = container.querySelector(
       '[data-testid="standalone-active-group"]',
     )!;
@@ -901,11 +935,8 @@ describe('WebShellSidebar session menu P0', () => {
     expect(stGroupArchiveWhileWs.getAttribute('data-disabled')).toBeNull();
 
     connection.sessionContext = { kind: 'standalone' };
-    renderSidebar(
-      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
-      { navBasePath: '/app', enableNav: true },
-    );
-    await act(async () => flushSidebar());
+    renderWithSplit();
+    await flushSidebar();
     const standaloneGroupNow = container.querySelector(
       '[data-testid="standalone-active-group"]',
     )!;
@@ -922,13 +953,20 @@ describe('WebShellSidebar session menu P0', () => {
       stGroupMenuWhileSt.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ).find((el) => el.textContent?.startsWith('Archive'))!;
     expect(stGroupArchiveWhileSt.getAttribute('data-disabled')).not.toBeNull();
+    await act(async () => {
+      fireEvent.keyDown(stGroupMenuWhileSt, { key: 'Escape' });
+    });
+    await selectSidebarView(container, 'Recent activity');
+    expect(
+      findRow(
+        'Standalone twin',
+        container.querySelector(recentSelector)!,
+      ).getAttribute('aria-current'),
+    ).toBe('page');
 
     connection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
-    renderSidebar(
-      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
-      { navBasePath: '/app', enableNav: true },
-    );
-    await act(async () => flushSidebar());
+    renderWithSplit();
+    await flushSidebar();
 
     const recentSectionAfter = container.querySelector(recentSelector)!;
     const standaloneRow = findRow('Standalone twin', recentSectionAfter);
@@ -954,10 +992,16 @@ describe('WebShellSidebar session menu P0', () => {
     expect(writeClipboardTextMock).toHaveBeenLastCalledWith(
       `${window.location.origin}/app/session/twin?context=standalone`,
     );
+  });
 
+  it('keeps the other Split View collision after deletion until standalone unmounts', async () => {
+    const renderWithSplit = setupRecentTwins();
+    renderWithSplit();
+    await flushSidebar();
+    await selectSidebarView(container, 'Recent activity');
     const stMenuDel = await openDesktopMenu(
       'Standalone twin',
-      recentSectionAfter,
+      container.querySelector(recentSelector)!,
     );
     await act(async () => {
       click(
@@ -994,12 +1038,7 @@ describe('WebShellSidebar session menu P0', () => {
         },
       ],
     });
-    connection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
-    renderSidebar(
-      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
-      { navBasePath: '/app', enableNav: true },
-    );
-    await act(async () => flushSidebar());
+    await selectSidebarView(container, 'Workspace');
     const collidedTwinMenu = await openDesktopMenu('Primary active twin');
     expect(
       readGroupOrder(collidedTwinMenu, '[role="menuitem"]').flat(),

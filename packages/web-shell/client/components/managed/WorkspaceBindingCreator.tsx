@@ -51,7 +51,10 @@ import { ManagedDirectoryImport } from './ManagedWorkspaceRestore';
 import { WorkspaceExecutionSelect } from '../workspaces/WorkspaceExecutionSelect';
 import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
 import { readPersonalWorkspace } from './compute-nodes/personal-worker-binding';
-import { isPersonalWorkerWorkspaceId } from './compute-nodes/personal-worker-workspace-meta';
+import {
+  isPersonalWorkerWorkspaceId,
+  resolvePersonalWorkerNodeState,
+} from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkspaceBindingWorkerSupport } from './WorkspaceBindingWorkerSupport';
 import type {
   ComposerSubmitCommit,
@@ -449,9 +452,38 @@ export function WorkspaceBindingCreator({
     workspaceId?: string;
     root: string;
   }>();
-  const [personalWorkerNodes, setPersonalWorkerNodes] = useState<
+  const [bindingNodes, setPersonalWorkerNodes] = useState<
     readonly WorkerGatewayNode[]
   >([]);
+  const scopedCatalog =
+    catalog.active &&
+    catalog.supported === true &&
+    (catalog.managedProviderStorageKey ?? catalog.scopeKey) ===
+      provider.storageKey;
+  const personalWorkerNodes = useMemo(() => {
+    if (!scopedCatalog || !workspaceDialogOpen) return bindingNodes;
+    // The catalog may restrict a binding, never grant access or replace its roots.
+    return bindingNodes.map((node) => {
+      const live = catalog.nodes.find((item) => item.nodeId === node.nodeId);
+      if (!live) {
+        return {
+          ...node,
+          online: false,
+          onlineState: 'UNKNOWN',
+          draining: undefined,
+          status: node.status === 'REVOKED' ? 'REVOKED' : node.status,
+        };
+      }
+      const liveState = resolvePersonalWorkerNodeState(live);
+      return {
+        ...node,
+        online: liveState === 'ONLINE' || liveState === 'DRAINING',
+        onlineState: liveState === 'UNKNOWN' ? 'UNKNOWN' : live.onlineState,
+        draining: live.draining,
+        status: live.status === 'REVOKED' ? 'REVOKED' : node.status,
+      };
+    });
+  }, [bindingNodes, catalog.nodes, scopedCatalog, workspaceDialogOpen]);
   const [personalWorkersSupported, setPersonalWorkersSupported] =
     useState(false);
   const [personalWorkerNodesError, setPersonalWorkerNodesError] = useState<
@@ -788,6 +820,24 @@ export function WorkspaceBindingCreator({
       loaded.clientId === clientId;
     if (!workspaceDialogOpen && alreadyLoadedForSource) return;
     const abort = new AbortController();
+    const updateNodes = (nodes: readonly WorkerGatewayNode[]) => {
+      const selectedId =
+        alreadyLoadedForSource &&
+        workspaceDialogOpen &&
+        creationTargetRef.current === 'remote-worker' &&
+        !pendingWorkspaceRef.current &&
+        selectedRemoteNodeIdRef.current;
+      setPersonalWorkerNodes((previous) => {
+        if (!selectedId || nodes.some((node) => node.nodeId === selectedId)) {
+          return nodes;
+        }
+        // Keep the open draft attached to its worker, even on a failed refresh.
+        const selected = previous.find((node) => node.nodeId === selectedId);
+        return selected
+          ? [...nodes, { ...selected, online: false, onlineState: 'UNKNOWN' }]
+          : nodes;
+      });
+    };
     setPersonalWorkerNodesLoading(true);
     void personalWorker
       .listNodes({ clientId, signal: abort.signal })
@@ -800,18 +850,7 @@ export function WorkspaceBindingCreator({
         setPersonalWorkerNodesLoading(false);
         setPersonalWorkerNodesError(undefined);
         setPersonalWorkersSupported(result.supported && activeNodes.length > 0);
-        setPersonalWorkerNodes(activeNodes);
-        if (
-          creationTargetRef.current === 'remote-worker' &&
-          !pendingWorkspaceRef.current?.personalWorkerNodeId &&
-          !activeNodes.some(
-            (node) => node.nodeId === selectedRemoteNodeIdRef.current,
-          )
-        ) {
-          setCreationTarget('local');
-          setSelectedRemoteNodeId('');
-          setPersonalWorkerPath('');
-        }
+        updateNodes(activeNodes);
       })
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
@@ -820,12 +859,7 @@ export function WorkspaceBindingCreator({
           formatWorkerGatewayError(failure, computeCopy),
         );
         setPersonalWorkersSupported(false);
-        setPersonalWorkerNodes([]);
-        if (!pendingWorkspaceRef.current?.personalWorkerNodeId) {
-          setCreationTarget('local');
-          setSelectedRemoteNodeId('');
-          setPersonalWorkerPath('');
-        }
+        updateNodes([]);
       });
     return () => abort.abort();
   }, [
@@ -906,6 +940,9 @@ export function WorkspaceBindingCreator({
       ? personalWorkerNodes.find((node) => node.nodeId === selectedRemoteNodeId)
       : undefined;
 
+  const selectedWorkerRef = useRef(selectedPersonalWorkerNode);
+  selectedWorkerRef.current = selectedPersonalWorkerNode;
+
   const handleSelectedRemoteNodeChange = useCallback(
     (nodeId: string) => {
       if (nodeId === selectedRemoteNodeId) return;
@@ -922,6 +959,7 @@ export function WorkspaceBindingCreator({
 
   const handleCreationTargetChange = useCallback(
     (nextTarget: WorkspaceExecutionTarget) => {
+      if (nextTarget === creationTarget) return;
       setWorkspaceError(undefined);
       setCreationTarget(nextTarget);
       if (nextTarget === 'local') return;
@@ -948,7 +986,12 @@ export function WorkspaceBindingCreator({
         setPersonalWorkerPath('');
       }
     },
-    [handleSelectedRemoteNodeChange, personalWorkerNodes, selectedRemoteNodeId],
+    [
+      creationTarget,
+      handleSelectedRemoteNodeChange,
+      personalWorkerNodes,
+      selectedRemoteNodeId,
+    ],
   );
 
   function openLocalWorkspace() {
@@ -1221,7 +1264,10 @@ export function WorkspaceBindingCreator({
           nodes: personalWorkerNodes,
           loading: personalWorkerNodesLoading,
           error: personalWorkerNodesError,
-          refresh: () => setPersonalWorkerNodesRetry((n) => n + 1),
+          refresh: () => {
+            if (scopedCatalog) catalog.refresh();
+            setPersonalWorkerNodesRetry((n) => n + 1);
+          },
           target: effectiveTarget,
           onTargetChange: handleCreationTargetChange,
           selectedNodeId: pendingWorkspace
@@ -2217,7 +2263,16 @@ export function WorkspaceBindingCreator({
             cleanPath,
             { clientId, signal: abort.signal },
           );
-          if (abort.signal.aborted) return;
+          const currentWorker = selectedWorkerRef.current;
+          if (
+            abort.signal.aborted ||
+            !currentWorker ||
+            currentWorker.nodeId !== node.nodeId ||
+            !currentWorker.online ||
+            currentWorker.draining ||
+            currentWorker.status !== 'ACTIVE'
+          )
+            return;
           const reason = directoryProbeReason(probed);
           if (reason) {
             setWorkerProbeError(computeCopy.workspaceProbeBlocked(reason));
