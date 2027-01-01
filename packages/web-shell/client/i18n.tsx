@@ -4838,7 +4838,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mode.listLabel.plan': 'Plan (plan)',
   'mode.listLabel.default': 'Ask Approval (default)',
   'mode.listLabel.auto-edit': 'Auto Edit (auto-edit)',
-  'mode.listLabel.auto': 'Auto (automatic approval)',
+  'mode.listLabel.auto': 'Auto (auto)',
   'mode.listLabel.yolo': 'Full Access (yolo)',
   'mode.desc.plan': 'Analyze only, do not modify files or execute commands',
   'mode.desc.default':

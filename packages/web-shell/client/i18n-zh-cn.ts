@@ -4546,7 +4546,7 @@ export const ZH: Messages = {
   'mode.listLabel.plan': '计划（plan）',
   'mode.listLabel.default': '请求批准（default）',
   'mode.listLabel.auto-edit': '自动编辑（auto-edit）',
-  'mode.listLabel.auto': 'Auto（自动审批）',
+  'mode.listLabel.auto': 'Auto（auto）',
   'mode.listLabel.yolo': '完全访问权限（yolo）',
   'mode.desc.plan': '仅分析，不修改文件或执行命令',
   'mode.desc.default': '执行命令、编辑文件或访问外部资源前请求确认',

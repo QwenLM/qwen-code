@@ -4561,7 +4561,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mode.listLabel.plan': '計劃（plan）',
   'mode.listLabel.default': '請求批准（default）',
   'mode.listLabel.auto-edit': '自動編輯（auto-edit）',
-  'mode.listLabel.auto': 'Auto（自動審批）',
+  'mode.listLabel.auto': 'Auto（auto）',
   'mode.listLabel.yolo': '完全訪問權限（yolo）',
   'mode.desc.plan': '僅分析，不修改檔案或執行命令',
   'mode.desc.default': '執行命令、編輯檔案或訪問外部資源前請求確認',

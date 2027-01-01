@@ -250,7 +250,7 @@ export const RU_PART5: Record<
   'mode.listLabel.plan': 'План (plan)',
   'mode.listLabel.default': 'Запрашивать одобрение (default)',
   'mode.listLabel.auto-edit': 'Автоправка (auto-edit)',
-  'mode.listLabel.auto': 'Auto (автоматическое одобрение)',
+  'mode.listLabel.auto': 'Auto (auto)',
   'mode.listLabel.yolo': 'Полный доступ (yolo)',
   'mode.desc.plan': 'Только анализ, без изменения файлов и выполнения команд',
   'mode.desc.default':

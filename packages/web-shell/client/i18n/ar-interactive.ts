@@ -4053,7 +4053,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'mode.listLabel.plan': 'التخطيط (plan)',
   'mode.listLabel.default': 'طلب الموافقة (default)',
   'mode.listLabel.auto-edit': 'تعديل تلقائي (auto-edit)',
-  'mode.listLabel.auto': 'Auto (موافقة تلقائية)',
+  'mode.listLabel.auto': 'Auto (auto)',
   'mode.listLabel.yolo': 'صلاحية كاملة (yolo)',
   'mode.desc.plan': 'التحليل فقط، دون تعديل الملفات أو تنفيذ الأوامر',
   'mode.desc.default':

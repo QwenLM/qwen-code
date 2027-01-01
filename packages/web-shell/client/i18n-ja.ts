@@ -4726,7 +4726,7 @@ ${v.url}`
   'mode.listLabel.plan': '計画 (plan)',
   'mode.listLabel.default': '承認を求める (デフォルト)',
   'mode.listLabel.auto-edit': '自動編集 (auto-edit)',
-  'mode.listLabel.auto': 'Auto（自動承認）',
+  'mode.listLabel.auto': 'Auto (auto)',
   'mode.listLabel.yolo': 'フルアクセス (yolo)',
   'mode.desc.plan': '分析のみ行い、ファイルの変更やコマンドの実行はしない',
   'mode.desc.default':
