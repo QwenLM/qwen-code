@@ -34,6 +34,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -310,6 +311,39 @@ class RuntimeExecutionDispatcherTest {
                 .toCompletableFuture().join();
 
         verify(fixture.transport).acknowledgeV2(fixture.lease, fixture.session, reference);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+            WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST,
+            ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST})
+    void persistedLocalRefusalSkipsAckButIdenticalWorkerRefusalStillNeedsAck(String digest) {
+        var fixture = new Fixture();
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace", digest, "session");
+        var session = new RuntimeSession("harness", "runtime", "continuation", scope);
+        when(fixture.binding.getRequest()).thenReturn(
+                new RuntimeProvisionRequest(scope, "harness", "external-workspace", "workspace"));
+        when(fixture.binding.getLease()).thenReturn(fixture.lease);
+        when(fixture.binding.getBindingId()).thenReturn("binding");
+        when(fixture.binding.getGeneration()).thenReturn(1L);
+        when(fixture.sessions.findById(scope, "runtime")).thenReturn(new RuntimeSessionRecord(
+                session, "binding", 1, RuntimeSessionRecord.State.READY, 1, Instant.now()));
+        var reference = Map.<String, Object>of("sessionId", "runtime", "promptId", "turn",
+                "callId", "call", "argsDigest", "digest", "dispatchMode", "deferred");
+        var call = ToolExecutionRecord.prepared("execution", "key", "binding", 1,
+                "harness", "runtime", "turn", "call", "digest", reference);
+        var refusal = Map.<String, Object>of("executionStatus", "not_started", "responseParts", List.of(),
+                "error", Map.of("type", "workspace_tool_unsupported", "message", "unsupported"));
+        var local = new LinkedHashMap<>(refusal);
+        local.put(ToolExecutionRecord.REFUSED_BEFORE_DISPATCH, true);
+        var saved = call.withResult(JsonCodec.parseObject(JsonCodec.encode(local), "result"), 0, Instant.now());
+        assertEquals(refusal, saved.resultForWire());
+        fixture.dispatcher.acknowledgePersistedTools(fixture.binding, saved).toCompletableFuture().join();
+        verifyNoInteractions(fixture.transport);
+
+        fixture.dispatcher.acknowledgePersistedTools(fixture.binding, call.withResult(refusal, 0, Instant.now()))
+                .toCompletableFuture().join();
+        verify(fixture.transport).acknowledgeV2(fixture.lease, session, reference);
     }
 
     // R5-1/R1-10 second half: the drain's acknowledgement judged the Shell

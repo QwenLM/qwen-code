@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -255,6 +256,12 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             try {
                 Context context = context(lease, session, true);
                 external = external(context);
+                if (external && "grep_search".equals(reference.get("toolName")) && !context.grepSupported()) {
+                    var refusal = notStarted("workspace_tool_unsupported",
+                            "The external workspace does not support grep_search.", v3(reference));
+                    refusal.put(ToolExecutionRecord.REFUSED_BEFORE_DISPATCH, true);
+                    return CompletableFuture.completedFuture(refusal);
+                }
                 requireExternalFile(context, reference);
                 if (confined(session) && !WorkspaceExecutionProfile.allowsConfinedShell(
                         reference.get("toolName"), reference.get("input"))) {
@@ -935,10 +942,6 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             return;
         }
         Object toolName = reference.get("toolName");
-        if ("grep_search".equals(toolName) && !context.grepSupported()) {
-            throw new RuntimeBrokerException(409, "workspace_tool_unsupported",
-                    "The external workspace does not support grep_search.", false);
-        }
         if (!WorkspaceExecutionProfile.isExternalShellRequest(context.runtime().getRequest())
                 && (reference.containsKey("runtimeProtocol")
                 || !(toolName instanceof String tool

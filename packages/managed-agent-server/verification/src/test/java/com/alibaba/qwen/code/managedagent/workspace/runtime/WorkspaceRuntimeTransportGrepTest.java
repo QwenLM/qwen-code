@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -11,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -44,7 +46,8 @@ class WorkspaceRuntimeTransportGrepTest {
     @ParameterizedTest
     @ValueSource(strings = {
             WorkspaceExecutionProfile.CAPABILITY_DIGEST,
-            WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST
+            WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST,
+            ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
     })
     void externalGrepSearchFailsClosedBeforeNetworkWhenCapabilityIsAbsentOrRevoked(String digest) {
         var fixture = externalFixture(digest, false);
@@ -52,6 +55,7 @@ class WorkspaceRuntimeTransportGrepTest {
         var refused = fixture.transport().execute(fixture.lease(), fixture.session(), GREP)
                 .toCompletableFuture().join();
         assertThat(refused).containsEntry("executionStatus", "not_started").doesNotContainKey("capture");
+        assertThat(refused).containsEntry(ToolExecutionRecord.REFUSED_BEFORE_DISPATCH, true);
         assertThat(refused.get("error")).asInstanceOf(MAP).containsEntry("type", "workspace_tool_unsupported");
         verifyNoInteractions(fixture.http());
     }
@@ -59,7 +63,8 @@ class WorkspaceRuntimeTransportGrepTest {
     @ParameterizedTest
     @ValueSource(strings = {
             WorkspaceExecutionProfile.CAPABILITY_DIGEST,
-            WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST
+            WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST,
+            ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
     })
     void externalGrepSearchForwardsWhenCapabilityIsTrueAndReChecksOnDowngrade(String digest) {
         var fixture = externalFixture(digest, true);

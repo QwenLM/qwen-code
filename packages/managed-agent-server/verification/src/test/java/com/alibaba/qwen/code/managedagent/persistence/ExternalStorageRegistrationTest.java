@@ -673,6 +673,23 @@ public class ExternalStorageRegistrationTest {
     }
 
     @Test
+    public void registrationRequiresABooleanGrepFlag() throws Exception {
+        var request = json.readTree(body(registration("provider", "volume", "workspace", "/aliases/one"),
+                "key", "request"));
+        var alias = (ObjectNode) request.get("alias");
+        for (Object value : List.of(-1, 0, "true", "false", "")) {
+            alias.set("grepSupported", json.valueToTree(value));
+            mvc.perform(operator().content(json.writeValueAsBytes(request)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_external_storage_registration"));
+        }
+        assertThat(store.find("tenant", "workspace")).isEmpty();
+        alias.put("grepSupported", true);
+        mvc.perform(operator().content(json.writeValueAsBytes(request))).andExpect(status().isOk());
+        assertThat(store.find("tenant", "workspace").orElseThrow().allowsGrep()).isTrue();
+    }
+
+    @Test
     public void grepSupportedFailsClosedWhenNullOrFalsePersistsInAliasJsonAndRejectsMalformed() throws Exception {
         var legacy = registration("provider", "volume", "workspace", "/aliases/one");
         assertThat(legacy.alias().grepSupported()).isNull();

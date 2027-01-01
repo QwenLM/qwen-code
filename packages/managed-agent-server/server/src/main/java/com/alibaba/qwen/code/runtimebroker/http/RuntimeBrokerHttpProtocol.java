@@ -1107,7 +1107,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         status.put("progressGap", gap);
         status.put("progress", List.of());
         if (record.isSettled()) {
-            status.put("result", record.getResult());
+            status.put("result", record.resultForWire());
         }
         return status;
     }
