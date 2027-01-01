@@ -56,20 +56,12 @@ const confirmationSchema = z.strictObject({
 });
 
 const credentialName = new RegExp(REPORT_CREDENTIAL_NAME_SOURCE, 'iu');
-const credentialField = new RegExp(
-  String.raw`^(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*)?(?:${REPORT_CREDENTIAL_NAME_SOURCE})$`,
-  'iu',
-);
-const tokenMetric =
-  /(?:input|output|total|总|prompt|completion|cost per|price per|输入|输出)[ _-]?token/i;
-const tokenColumn = new RegExp(
-  `^(?:${tokenMetric.source}|token)(?:[ _-]?(?:count|usage|cost|price))?$`,
-  'i',
-);
+const tokenColumn =
+  /^(?:(?:input|output|total|总|prompt|completion|(?:cost|price) per(?: \d+[kmb]?)?|输入|输出)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
 const amount =
   /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?:[kKmMbB%])?/;
 const metricValue = new RegExp(
-  String.raw`^${amount.source}(?:\s*(?:\/|per)\s*token)?[.\s,;，。；。]*$`,
+  String.raw`^${amount.source}(?:\s*(?:\/|per)\s*token)?[.\s,;，。；]*$`,
   'iu',
 );
 const numericCell = new RegExp(
@@ -157,18 +149,12 @@ function isPolicyLine(line: string, name: string) {
   );
 }
 
-function isReportCredential(name: string): boolean {
-  const normalized = name.replace(/\s+/g, '');
-  return (
-    credentialField.test(normalized) ||
-    isReportCredentialName(normalized) ||
-    isCredentialName(name)
-  );
+function isReportKey(name: string): boolean {
+  return isReportCredentialName(name.replace(/\s+/g, ''));
 }
 
-function isHardColumnCredential(name: string): boolean {
-  const normalized = name.replace(/\s+/g, '');
-  return credentialField.test(normalized) || isReportCredentialName(normalized);
+function isReportCredential(name: string): boolean {
+  return isReportKey(name) || isCredentialName(name);
 }
 
 function reportAssignments(value: string) {
@@ -179,10 +165,8 @@ function reportAssignments(value: string) {
     // Check compound identifiers without treating surrounding prose as a key.
     for (const word of label.matchAll(/\S+/g)) {
       const name = label.slice(word.index);
-      const metric = tokenColumn.test(name) && !/^token$/i.test(name);
-      const credential =
-        name === word[0] ? isReportCredential(name) : isReportCredential(name);
-      if (metric || credential) {
+      const metric = tokenColumn.test(name) && !/^tokens?$/i.test(name);
+      if (metric || isReportCredential(name)) {
         fields.push({
           start: match.index + word.index,
           end: match.index + prefix.length,
@@ -344,16 +328,15 @@ function inspectBlock(block: ReportBlock) {
         const metric =
           credentials.length > 0 &&
           credentials.every((name) => tokenColumn.test(name));
-        const hardCredentials = credentials.filter(isHardColumnCredential);
+        // Keep identifiers like token_value strict but allow prose such as Password Policy.
+        const hardCredential = credentials.some(
+          (name) => !/\s/.test(name) || isReportKey(name),
+        );
         const headers = [key, label].map(inspectText);
         let flagged = credentials.length > 0 || headers.includes(true);
         for (const row of block.rows) {
           const cell = String(row[index] ?? '').trim();
-          if (
-            hardCredentials.length &&
-            cell &&
-            !(metric && numericCell.test(cell))
-          ) {
+          if (hardCredential && cell && !(metric && numericCell.test(cell))) {
             throw new Error('report-credential');
           }
           if (inspectText(cell)) flagged = true;
