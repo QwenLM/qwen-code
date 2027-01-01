@@ -234,7 +234,12 @@ export function useOtherWorkspaceSessions(
     async ({ interactive, restoreCwd } = {}) => {
       await Promise.all(
         queries.map((query) => {
-          const request = store.refresh(query, { interactive });
+          const request = store.refresh(query, {
+            interactive:
+              restoreCwd !== undefined
+                ? query.workspaceCwd === restoreCwd && interactive
+                : interactive,
+          });
           if (query.workspaceCwd === restoreCwd) return request;
           const settled = request.catch(() => undefined);
           return restoreCwd ? undefined : settled;

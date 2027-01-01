@@ -31,7 +31,7 @@ let connectionState: {
 
 let failForCwd: string | null = null;
 let targetCwd: string;
-let failingLiveCwd: string | undefined;
+let failingLiveCwds = new Set<string>();
 
 function removedSession(cwd: string): DaemonSessionSummary {
   return {
@@ -78,7 +78,7 @@ const workspaceActions = {
 
 const clientMethods = {
   getWorkspaceSessionLiveState: vi.fn(async (cwd: string) => {
-    if (cwd === failingLiveCwd) throw new Error('live-state unavailable');
+    if (failingLiveCwds.has(cwd)) throw new Error('live-state unavailable');
     return {
       v: 1,
       catalogVersion: { generation: 'test', revision: 1 },
@@ -208,7 +208,7 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     onOpenSession.mockReset();
-    failingLiveCwd = undefined;
+    failingLiveCwds = new Set();
     window.localStorage.clear();
     workspaceClient = { ...clientMethods };
     failForCwd = null;
@@ -308,7 +308,7 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     )!;
     await act(async () => cards.click());
     expect(container!.querySelectorAll('[role="alert"]')).toHaveLength(1);
-    failingLiveCwd = secondary;
+    failingLiveCwds = new Set([secondary]);
     await act(async () => {
       window.dispatchEvent(new Event('online'));
     });
@@ -367,7 +367,7 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     await renderPanel(undefined, true);
     const restored = restoredClient(primary);
     workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
-    failingLiveCwd = secondary;
+    failingLiveCwds = new Set([secondary]);
     failForCwd = primary;
     await act(async () => restoreChild());
     const alert = () => container!.querySelector('[role="alert"]')!;
@@ -444,7 +444,7 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
       );
       const beforeRestore = targetListRequests();
       workspaceClient.getWorkspaceSessionLiveState.mockClear();
-      failingLiveCwd = failing;
+      failingLiveCwds = new Set([failing]);
       await act(async () => restoreButton().click());
       expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
         failing,
@@ -469,5 +469,172 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     expect(onOpenSession).toHaveBeenCalledOnce();
     expect(restored.detach).not.toHaveBeenCalled();
     expect(container!.textContent).toContain('private catalog detail');
+  });
+
+  it('hides raw catalog errors while a restore is in flight', async () => {
+    targetCwd = primary;
+    connectionState.capabilities!.features = [
+      'session_worktree_restore_v1',
+      'workspace_qualified_rest_core',
+    ];
+    await renderPanel();
+    let resolveRestore!: (client: DaemonSessionClient) => void;
+    workspaceActions.restoreWorktreeSession.mockReturnValueOnce(
+      new Promise<DaemonSessionClient>((resolve) => {
+        resolveRestore = resolve;
+      }),
+    );
+
+    await act(async () => restoreButton().click());
+    const beforeOnline = targetListRequests();
+    failForCwd = primary;
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(targetListRequests()).toBe(beforeOnline + 1);
+    expect(failForCwd).toBeNull();
+    expect(container!.querySelectorAll('[role="alert"]')).toHaveLength(0);
+    expect(container!.textContent).not.toContain('private catalog detail');
+
+    const restored = restoredClient(primary);
+    onOpenSession.mockImplementationOnce((...args) =>
+      args[4].onRestoreAccepted(),
+    );
+    await act(async () => {
+      resolveRestore(restored);
+      await Promise.resolve();
+    });
+    expect(onOpenSession).toHaveBeenCalledOnce();
+    expect(restored.detach).not.toHaveBeenCalled();
+  });
+
+  it('bypasses live-state backoff only for the restored workspace', async () => {
+    vi.useFakeTimers();
+    try {
+      const third = '/work/third';
+      connectionState.capabilities!.workspaces!.push({
+        id: 'w-t',
+        cwd: third,
+        primary: false,
+        trusted: true,
+      });
+      targetCwd = secondary;
+      await renderPanel();
+
+      // Park all three workspaces in live-state error backoff.
+      failingLiveCwds = new Set([primary, secondary, third]);
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
+        primary,
+      );
+      expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
+        secondary,
+      );
+      expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
+        third,
+      );
+
+      // Restore secondary during backoff: only secondary bypasses retryAt.
+      failingLiveCwds = new Set([primary, third]);
+      workspaceClient.getWorkspaceSessionLiveState.mockClear();
+      const restored = restoredClient(secondary);
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+      onOpenSession.mockImplementationOnce((...args) =>
+        args[4].onRestoreAccepted(),
+      );
+
+      const beforeRestore = targetListRequests();
+      await act(async () => restoreButton().click());
+      expect(workspaceClient.getWorkspaceSessionLiveState).toHaveBeenCalledWith(
+        secondary,
+      );
+      expect(
+        workspaceClient.getWorkspaceSessionLiveState,
+      ).not.toHaveBeenCalledWith(primary);
+      expect(
+        workspaceClient.getWorkspaceSessionLiveState,
+      ).not.toHaveBeenCalledWith(third);
+      expect(targetListRequests()).toBe(beforeRestore + 1);
+      expect(onOpenSession).toHaveBeenCalledOnce();
+      expect(restored.detach).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('respects non-live-state catalog backoff on resume and allows manual retry', async () => {
+    vi.useFakeTimers();
+    try {
+      targetCwd = secondary;
+      connectionState.capabilities!.features = [
+        'session_worktree_restore_v1',
+        'workspace_qualified_rest_core',
+      ];
+      await renderPanel();
+      const restored = restoredClient(secondary);
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+      failForCwd = secondary;
+      await act(async () => restoreButton().click());
+
+      const beforeResume = targetListRequests();
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(targetListRequests()).toBe(beforeResume);
+      expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+        'Snapshot restored, but the session did not open.',
+      );
+
+      const refresh = refreshButton();
+      expect(refresh.disabled).toBe(false);
+      await act(async () => refresh.click());
+      expect(targetListRequests()).toBe(beforeResume + 1);
+      expect(container!.querySelector('[role="alert"]')).toBeNull();
+      expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
+      expect(restored.detach).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps suppressing secondary list errors after the 30s automatic retry publishes a new Error', async () => {
+    vi.useFakeTimers();
+    try {
+      targetCwd = secondary;
+      connectionState.capabilities!.features = [
+        'session_worktree_restore_v1',
+        'workspace_qualified_rest_core',
+      ];
+      await renderPanel();
+      const restored = restoredClient(secondary);
+      workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+      failForCwd = secondary;
+      await act(async () => restoreButton().click());
+
+      const cards = container!.querySelector<HTMLButtonElement>(
+        '[data-testid="overview-view-cards"]',
+      )!;
+      await act(async () => cards.click());
+      expect(container!.querySelectorAll('[role="alert"]')).toHaveLength(1);
+
+      const beforeAutoRetry = targetListRequests();
+      failForCwd = secondary;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(targetListRequests()).toBe(beforeAutoRetry + 1);
+      const alerts = Array.from(
+        container!.querySelectorAll('[role="alert"]'),
+        (alert) => alert.textContent,
+      );
+      expect(alerts).toEqual([
+        'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
+      ]);
+      expect(container!.textContent).not.toContain('private catalog detail');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1283,7 +1283,13 @@ function SessionOverviewPanelInner({
       const { interactive, restoreCwd } = options ?? {};
       const restoringScoped =
         restoreCwd !== undefined && restoreCwd === scopedWorkspaceCwd;
-      const scoped = reload({ interactive, failOnError: restoringScoped });
+      const scoped = reload({
+        interactive:
+          restoreCwd !== undefined
+            ? restoringScoped && interactive
+            : interactive,
+        failOnError: restoringScoped,
+      });
       const other = reloadOther(options);
       const all = Promise.allSettled([
         scoped,
@@ -1308,7 +1314,6 @@ function SessionOverviewPanelInner({
     (interactive: boolean) => {
       if (refreshing) return false;
       setOverviewRefreshVersion((version) => version + 1);
-      const managedRefresh = managedEnabled ? reloadManaged() : undefined;
       if (restoreRetry && interactive) {
         const pending = { ...restoreRetry, retrying: true };
         setActionError(pending);
@@ -1321,6 +1326,7 @@ function SessionOverviewPanelInner({
         );
         return true;
       }
+      const managedRefresh = managedEnabled ? reloadManaged() : undefined;
       // A background refresh can wait through backoff. Keep manual retry available.
       if (interactive) {
         setActionError(null);
