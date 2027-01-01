@@ -82,7 +82,10 @@ export function TeamSessions({
   const [failed, setFailed] = useState(false);
   const [text, setText] = useState('');
   const [sending, setSending] = useState<string>();
-  const [notice, setNotice] = useState<'cancelled' | 'conflict'>();
+  const [notice, setNotice] = useState<
+    'cancelled' | 'conflict' | 'unconfirmed'
+  >();
+  const needsRefresh = notice === 'conflict' || notice === 'unconfirmed';
   const canChat =
     allowChat === true &&
     selected?.mine === true &&
@@ -92,14 +95,9 @@ export function TeamSessions({
   const heading = useRef<HTMLHeadingElement>(null);
   const request = useRef<AbortController | null>(null);
   const drafts = useRef(new Map<string, string>());
-  const lastSend = useRef<
-    | {
-        sessionId: string;
-        text: string;
-        baselineId?: string;
-      }
-    | undefined
-  >(undefined);
+  const pendingSends = useRef(
+    new Map<string, { text: string; baselineId?: string }>(),
+  );
   const hintId = useId();
   const counterId = useId();
   const callbacks = useRef({ onUnauthorized, onRevoked });
@@ -168,6 +166,7 @@ export function TeamSessions({
       } catch {
         if (request.current === controller && !signal.aborted) {
           setFailed(true);
+          if (action === 'cancel') setNotice('unconfirmed');
           options?.onError?.(failure);
         }
       } finally {
@@ -223,6 +222,9 @@ export function TeamSessions({
 
   function read(session: Session, next?: string) {
     if (!next) {
+      setNotice(
+        pendingSends.current.has(session.sessionId) ? 'unconfirmed' : undefined,
+      );
       setText(drafts.current.get(session.sessionId) ?? '');
       setSelected(session);
       setMessages([]);
@@ -237,31 +239,25 @@ export function TeamSessions({
         const page = projectItems(items);
         setMessages((previous) => (next ? [...page, ...previous] : page));
         setOlder(hasMore ? nextCursor : undefined);
-        if (!next) setNotice(undefined);
+        if (!next) reconcile(session.sessionId, page);
       },
     );
   }
 
-  function hasCommittedTurn(
-    page: ReturnType<typeof message>[],
-    sentText: string,
-    baselineId?: string,
-  ) {
+  function reconcile(sessionId: string, page: ReturnType<typeof message>[]) {
+    setNotice(undefined);
+    const sent = pendingSends.current.get(sessionId);
+    if (!sent) return false;
+    pendingSends.current.delete(sessionId);
     const last = page.at(-1);
-    if (!last || last.user) return false;
-    if (baselineId !== undefined && last.id === baselineId) return false;
     const previous = page.at(-2);
-    return previous?.user === true && previous.text === sentText;
+    if (!last || last.user || last.id === sent.baselineId) return false;
+    if (!previous?.user || previous.text !== sent.text) return false;
+    clearDraftIf(sessionId, sent.text);
+    return true;
   }
 
-  function refresh(
-    session: Session,
-    options?: {
-      reconcileText?: string;
-      baselineId?: string;
-      chatFailure?: boolean;
-    },
-  ) {
+  function refresh(session: Session, chatFailure = false) {
     const previousMessages = messages;
     const previousOlder = older;
     void run<Page & { items: TeamMessage[] }>(
@@ -280,19 +276,8 @@ export function TeamSessions({
               ? nextCursor
               : undefined,
         );
-        setNotice(undefined);
-        if (options?.reconcileText !== undefined) {
-          if (
-            hasCommittedTurn(page, options.reconcileText, options.baselineId)
-          ) {
-            clearDraftIf(session.sessionId, options.reconcileText);
-            setFailed(false);
-          } else if (options.chatFailure) {
-            setFailed(true);
-          }
-        } else if (options?.chatFailure) {
-          setFailed(true);
-        }
+        const committed = reconcile(session.sessionId, page);
+        if (chatFailure && !committed) setFailed(true);
       },
     );
   }
@@ -300,32 +285,32 @@ export function TeamSessions({
   const canSend =
     canChat &&
     !busy &&
-    notice !== 'conflict' &&
+    !needsRefresh &&
     !!text.trim() &&
     text.length <= maxLength;
 
   function send(session: Session) {
     if (!canSend) return;
     const sentText = text;
-    const baselineId = messages.at(-1)?.id;
     const requestId = randomUUID();
-    lastSend.current = {
-      sessionId: session.sessionId,
+    pendingSends.current.set(session.sessionId, {
       text: sentText,
-      baselineId,
-    };
+      baselineId: messages.at(-1)?.id,
+    });
     setSending(requestId);
     void run<{ saved: boolean }>(
       'chat',
       { sessionId: session.sessionId, requestId, text: sentText },
       ({ saved }) => {
         if (saved !== true) throw new Error();
+        pendingSends.current.delete(session.sessionId);
         clearDraftIf(session.sessionId, sentText);
         refresh(session);
       },
       {
         onError: (failure) => {
           if (failure === 'session_not_chattable') {
+            pendingSends.current.delete(session.sessionId);
             setSelected((current) =>
               current?.sessionId === session.sessionId
                 ? { ...current, canChat: false }
@@ -338,12 +323,8 @@ export function TeamSessions({
                   : item,
               ),
             );
-          }
-          refresh(session, {
-            reconcileText: sentText,
-            baselineId,
-            chatFailure: failure !== 'session_not_chattable',
-          });
+          } else setNotice('unconfirmed');
+          refresh(session, failure !== 'session_not_chattable');
         },
       },
     );
@@ -356,6 +337,7 @@ export function TeamSessions({
       { sessionId: session.sessionId, requestId: sending },
       ({ cancelled }) => {
         if (cancelled !== true) throw new Error();
+        pendingSends.current.delete(session.sessionId);
         setNotice('cancelled');
       },
     );
@@ -413,7 +395,7 @@ export function TeamSessions({
             {title(selected)}
             {!canChat && ` · ${copy.readOnly}`}
           </h4>
-          {older && notice !== 'conflict' && (
+          {older && !needsRefresh && (
             <Button
               type="button"
               variant="outline"
@@ -459,23 +441,12 @@ export function TeamSessions({
                 >
                   {text.length} / {maxLength}
                 </span>
-                {notice === 'conflict' ? (
+                {needsRefresh ? (
                   <Button
                     key="refresh"
                     type="button"
                     disabled={busy}
-                    onClick={() => {
-                      const last = lastSend.current;
-                      refresh(
-                        selected,
-                        last?.sessionId === selected.sessionId
-                          ? {
-                              reconcileText: last.text,
-                              baselineId: last.baselineId,
-                            }
-                          : undefined,
-                      );
-                    }}
+                    onClick={() => refresh(selected)}
                   >
                     {copy.refreshSession}
                   </Button>

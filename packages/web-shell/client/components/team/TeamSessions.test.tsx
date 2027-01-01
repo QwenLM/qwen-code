@@ -259,6 +259,71 @@ it('renders localized text chat controls only when private session chat is allow
   expect(screen.getByRole('button', { name: '发送' })).toBeTruthy();
 });
 
+it.each([
+  { action: 'chat', reopen: false, edit: false },
+  { action: 'cancel', reopen: false, edit: false },
+  { action: 'chat', reopen: true, edit: false },
+  { action: 'cancel', reopen: true, edit: true },
+])(
+  'requires a successful read after losing the $action response (reopen=$reopen, edit=$edit)',
+  async ({ action, reopen, edit }) => {
+    const list = { data: [{ ...mine, canChat: true }] };
+    reply(list);
+    reply({ items: [] });
+    open(true);
+    fireEvent.click(await screen.findByText('Read'));
+    await screen.findByText('No text messages');
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    fireEvent.change(input, { target: { value: 'Hello' } });
+    if (action === 'cancel') reply({ saved: true });
+    request.mockRejectedValueOnce(new TypeError('offline'));
+    request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    fireEvent.click(screen.getByText('Send'));
+    if (action === 'cancel') {
+      fireEvent.click(screen.getByText('Cancel'));
+      fireEvent.click(await screen.findByText('Refresh session'));
+    }
+    await screen.findByText('Request failed. Please try again.');
+    expect(input.value).toBe('Hello');
+    expect(screen.queryByText('Send')).toBeNull();
+    if (edit) fireEvent.change(input, { target: { value: 'Next draft' } });
+    if (reopen) {
+      reply(list);
+      fireEvent.click(screen.getByText('Back to sessions'));
+      request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      fireEvent.click(await screen.findByText('Read'));
+      await screen.findByText('Request failed. Please try again.');
+      expect(screen.queryByText('Send')).toBeNull();
+    }
+    reply({
+      items: [
+        {
+          itemId: 'u',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Hello' }],
+        },
+        {
+          itemId: 'a',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Saved reply' }],
+        },
+      ],
+    });
+    fireEvent.click(screen.getByText('Refresh session'));
+    await screen.findByText('Saved reply');
+    expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+      edit ? 'Next draft' : '',
+    );
+    expect(
+      request.mock.calls.filter(([url]) => String(url).endsWith('/chat')),
+    ).toHaveLength(1);
+    expect(request.mock.calls.slice(-2).map(([url]) => url)).toEqual([
+      '/team/workspaces/sessions/read',
+      '/team/workspaces/sessions/read',
+    ]);
+  },
+);
+
 it.each([401, 403, 404])(
   'handles a %i without displaying server details',
   async (status) => {
