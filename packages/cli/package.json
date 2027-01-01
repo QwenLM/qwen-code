@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code",
   "private": true,
-  "version": "0.36.0",
+  "version": "0.36.0-nightly.20270101.bcaf7986",
   "description": "Qwen Code",
   "repository": {
     "type": "git",
@@ -38,7 +38,7 @@
     "dist"
   ],
   "config": {
-    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.36.0"
+    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.36.0-nightly.20270101.bcaf7986"
   },
   "dependencies": {
     "@a2a-js/sdk": "^1.1.0",
