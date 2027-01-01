@@ -8,6 +8,7 @@ import type {
   DaemonGitHubPrDecision,
   DaemonGitHubPrDecisionResponse,
   DaemonGitHubPullRequestFiles,
+  DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import type {
   PrDiscussionData,
@@ -23,6 +24,58 @@ export const SAMPLE_PR_URL = 'https://github.com/org/repo/pull/108';
 export const SAMPLE_HEAD_SHA = 'abcdef1234567890abcdef1234567890abcdef12';
 const isoAgo = (sec: number) =>
   new Date((SAMPLE_NOW_SECONDS - sec) * 1000).toISOString();
+
+export function makeStackedPrSessions(): DaemonSessionSummary[] {
+  const stack = [
+    [101, 'feat/parent', 'main'],
+    [108, 'feat/child', 'feat/parent'],
+    [109, 'feat/next', 'feat/child'],
+  ] as const;
+  return stack.map(
+    ([number, headRefName, baseRefName]) =>
+      ({
+        sessionId: `session-${number}`,
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number,
+            url: `https://github.com/org/repo/pull/${number}`,
+            state: 'open',
+            headRefName,
+            baseRefName,
+          },
+        ],
+      }) as DaemonSessionSummary,
+  );
+}
+
+export function makePromotionPrSessions(
+  branch = 'stable',
+): DaemonSessionSummary[] {
+  const rows = [
+    ['s-promotion', 101, 'merged', branch, 'production'],
+    ['s-displayed', 108, 'open', 'feat/child', branch],
+  ] as const;
+  return rows.map(
+    ([sessionId, number, state, headRefName, baseRefName]) =>
+      ({
+        sessionId,
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number,
+            url:
+              number === 108
+                ? SAMPLE_PR_URL
+                : `https://github.com/org/repo/pull/${number}`,
+            state,
+            headRefName,
+            baseRefName,
+          },
+        ],
+      }) as DaemonSessionSummary,
+  );
+}
 
 const sampleDecision = (
   o: Partial<DaemonGitHubPrDecision> = {},

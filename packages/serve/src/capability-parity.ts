@@ -494,6 +494,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_actions: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR maintainer actions route',
   ),
+  workspace_github_pr_retarget: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR retarget route',
+  ),
   workspace_github_pr_discussion: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR discussion route',
   ),
@@ -755,6 +758,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_pr_merge: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
+  ),
+  session_pr_retarget: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request base-branch retarget actions',
   ),
   session_pr_unbind: {
     standing: 'managed',

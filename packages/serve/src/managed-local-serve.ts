@@ -1583,8 +1583,11 @@ export async function runManagedLocalServe(
       });
       if (!bootstrap.ok) {
         const message = (await bootstrap.text()).slice(0, 2000);
-        throw new Error(
-          `Local Workspace admission failed (${bootstrap.status}): ${message}`,
+        await diagnoseOrThrowJavaFailure(
+          new Error(
+            `Local Workspace admission failed (${bootstrap.status}): ${message}`,
+          ),
+          serverLogOffset,
         );
       }
       if (!channelsRequested || !managedChannelsModule) {
