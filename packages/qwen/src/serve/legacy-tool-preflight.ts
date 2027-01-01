@@ -267,7 +267,9 @@ function collectAgentDirectoryWarnings(
     return;
   }
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    if (!entry.name.endsWith('.md')) continue;
+    // The 1.x loader reads every `*.md` name, so symlinked agents load too.
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
     const filePath = join(agentsDir, entry.name);
     let content: string;
     try {

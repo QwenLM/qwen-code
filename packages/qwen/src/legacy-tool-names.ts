@@ -283,7 +283,8 @@ export function findLegacyToolNamesInSettingsWithBuiltins(
   return problems;
 }
 
-const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+// The agent loader's `normalizeContent` strips a leading BOM before matching.
+const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
 function unquoteYamlScalar(raw: string): string {
   const trimmed = raw.trim();
@@ -381,27 +382,27 @@ export function findBareNarrowedDenyRules(settings: unknown): string[] {
   if (!isPlainRecord(permissions) || !Array.isArray(permissions['deny'])) {
     return [];
   }
-  const bareRules = new Set(
+  const deniedRules = new Set(
     permissions['deny']
       .filter((entry): entry is string => typeof entry === 'string')
       .map((entry) => entry.trim())
-      .filter((entry) => entry.length > 0 && !entry.includes('(')),
+      .filter((entry) => entry.length > 0),
   );
 
   const notices: string[] = [];
   if (
-    bareRules.has('Edit') &&
-    !bareRules.has('Write') &&
-    !bareRules.has('NotebookEdit')
+    deniedRules.has('Edit') &&
+    !deniedRules.has('Write') &&
+    !deniedRules.has('NotebookEdit')
   ) {
     notices.push(
       'permissions.deny contains bare `Edit`, which in 1.x no longer covers `Write` or `NotebookEdit` (#18442); add them explicitly if you intend to block all file edits.',
     );
   }
   if (
-    bareRules.has('Read') &&
-    !bareRules.has('Grep') &&
-    !bareRules.has('Glob')
+    deniedRules.has('Read') &&
+    !deniedRules.has('Grep') &&
+    !deniedRules.has('Glob')
   ) {
     notices.push(
       'permissions.deny contains bare `Read`, which in 1.x no longer covers `Grep` or `Glob` (#18442); add them explicitly if you intend to block all file reads.',

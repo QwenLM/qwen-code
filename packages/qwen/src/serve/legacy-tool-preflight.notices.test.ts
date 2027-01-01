@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { resetServeFastPathHomeEnvBootstrapForTesting } from '@qwen-code/serve/fast-path-settings.js';
@@ -60,6 +66,21 @@ describe('legacy agent tool names and bare deny notices', () => {
       'tools: `run_shell_command` is a 0.28 tool name; use `Bash` instead.',
       'disallowedTools: `write_file` is a 0.28 tool name; use `Write` instead.',
     ]);
+  });
+
+  it('reads agent frontmatter prefixed by a UTF-8 BOM or written with CRLF', () => {
+    const problem =
+      'tools: `read_file` is a 0.28 tool name; use `Read` instead.';
+    expect(
+      findLegacyToolNamesInAgentMarkdown(
+        '\uFEFF---\nname: bom\ntools: [read_file]\n---\nHi\n',
+      ),
+    ).toEqual([problem]);
+    expect(
+      findLegacyToolNamesInAgentMarkdown(
+        '---\r\nname: crlf\r\ntools: [read_file]\r\n---\r\nHi\r\n',
+      ),
+    ).toEqual([problem]);
   });
 
   it('reports bare Edit/Read deny rules unless broader sibling tools are already denied', () => {
@@ -122,4 +143,28 @@ describe('legacy agent tool names and bare deny notices', () => {
     expect(trustedWarnings[0]).toContain('proj-agent.md');
     expect(trustedWarnings[0]).toContain('use `Grep` instead');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'warns for a symlinked agent file and ignores non-markdown entries',
+    async () => {
+      const shared = path.join(root, 'shared-agent.md');
+      writeFileSync(shared, '---\nname: s\ntools: [read_file]\n---\nHi\n');
+      symlinkSync(shared, path.join(home, '.qwen', 'agents', 'linked.md'));
+      writeFileSync(
+        path.join(home, '.qwen', 'agents', 'notes.txt'),
+        '---\nname: n\ntools: [grep_search]\n---\nHi\n',
+      );
+
+      const warnings: string[] = [];
+      await expect(
+        assertNoLegacyToolNamesForServe(workspace, {
+          writeWarning: (line) => warnings.push(line),
+        }),
+      ).resolves.toBeUndefined();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain('linked.md');
+      expect(warnings[0]).toContain('use `Read` instead');
+      expect(warnings[0]).not.toContain('notes.txt');
+    },
+  );
 });
