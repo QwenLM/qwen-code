@@ -1768,6 +1768,22 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void deterministicMaterializeKeyWithRulesReplaysNameAgnostically() {
+        registrations.registerExternalStorage("tenant", "rulepw:storage", new ExternalStorageRegistration(
+                new ExternalStorageRegistration.ExternalStorageIdentity("provider", "rulepw-root", 1L),
+                new ExternalStorageRegistration.StorageAlias("rulepw", "/private/rulepw", "/private/rulepw",
+                        "session", "owner", true)));
+        String key = "pw-workspace-" + "f".repeat(32);
+        var rules = List.of(new WorkspaceRules.RuleFile(".qwen/rules/a.md", "A"));
+        var created = store.materialize("tenant", "rulepw", "Initial", "owner", key, null, rules);
+        var replayed = store.materialize("tenant", "rulepw", "Renamed", "owner", key, null, rules);
+        assertThat(replayed.displayName()).isEqualTo(created.displayName());
+        assertThat(replayed.materializationId()).isEqualTo(created.materializationId());
+        conflict(() -> store.materialize("tenant", "rulepw", "Initial", "owner", key, null,
+                List.of(new WorkspaceRules.RuleFile(".qwen/rules/a.md", "B"))), "idempotency_conflict");
+    }
+
+    @Test
     void workerRegistrationAdoptsUnmaterializedRebindStorageUnderLegacyKey() {
         var identity = new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", 2L);
         var registration = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(

@@ -116,10 +116,10 @@ public final class ExternalWorkspaceMaterializationStore {
                     throw conflict("idempotency_conflict");
                 }
                 String oldName = priorReceipt.displayName();
-                String nameAgnosticDigest = normalized == null
-                        ? ManagedSchemaKeys.key(registeredAliasId, oldName, ownerActorId)
-                        : ManagedSchemaKeys.key(registeredAliasId, oldName, ownerActorId,
-                                instructionsFiles == null ? instructions : instructionsFiles);
+                List<String> nameAgnosticRequest = new ArrayList<>(request);
+                nameAgnosticRequest.set(1, oldName);
+                String nameAgnosticDigest =
+                        ManagedSchemaKeys.key(nameAgnosticRequest.toArray(String[]::new));
                 if (!exact && !nameAgnosticDigest.equals(prior.requestDigest())) {
                     throw conflict("idempotency_conflict");
                 }
