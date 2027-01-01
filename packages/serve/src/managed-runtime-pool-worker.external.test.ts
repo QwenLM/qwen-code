@@ -362,6 +362,31 @@ describe.skipIf(process.platform === 'win32')('external pool worker', () => {
     },
   );
 
+  it('does not serve a binding whose saved drain it cannot read', async () => {
+    const a = await prepare('a');
+    await register('a');
+    await drain(a);
+    const marker = path.join(root, 'contexts/a/drained.json');
+    const saved = JSON.parse(await fs.readFile(marker, 'utf8'));
+    for (const broken of [
+      null,
+      false,
+      {},
+      { ...saved, state: 'undrained' },
+      { ...saved, proof: {} },
+      { ...saved, receipts: undefined },
+    ]) {
+      await fs.writeFile(marker, JSON.stringify(broken));
+      await restart();
+      expect((await attest(a)).status).toBe(503);
+      expect((await drain(a)).status).toBe(409);
+      expect((await register('a')).status).toBe(400);
+    }
+    await fs.writeFile(marker, JSON.stringify(saved));
+    await restart();
+    expect((await drain(a)).body).toMatchObject(saved);
+  });
+
   it('does not report a drain that it could not save', async () => {
     const a = await prepare('a');
     await register('a');

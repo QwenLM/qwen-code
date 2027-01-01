@@ -7,6 +7,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { RequestListener } from 'node:http';
 import path from 'node:path';
+import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import type { WorkerOutboxBudget } from './managed-background-delivery.js';
 import { parseManagedContextBoot } from './managed-context-envelope.js';
@@ -46,14 +47,19 @@ export interface ManagedExternalPoolSlotRuntime {
 export async function readManagedExternalDrained(
   directory: string,
 ): Promise<ManagedExternalDrained | undefined> {
+  let text: string;
   try {
-    return JSON.parse(
-      await readFile(path.join(directory, DRAINED_FILE), 'utf8'),
-    ) as ManagedExternalDrained;
+    text = await readFile(path.join(directory, DRAINED_FILE), 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
+  const drained = JSON.parse(text);
+  if (drained?.state !== 'drained' || !Array.isArray(drained.receipts)) {
+    throw new Error('The saved drain is invalid.');
+  }
+  assertManagedSessionDurableRef(drained.proof, 'drain proof');
+  return drained;
 }
 
 /** A binding that an earlier process drained: it only repeats the proof. */
