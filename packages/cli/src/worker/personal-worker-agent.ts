@@ -33,6 +33,7 @@ import {
   isPathWithinRoots,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
+import { readPersonalWorkspaceFiles } from './personal-worker-files.js';
 import { createPersonalCommandEnvironment } from './personal-worker-command-environment.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
 import {
@@ -159,6 +160,7 @@ export interface RelayedWorkerRequest {
     | 'LIST_DIR'
     | 'REGISTER_STORAGE'
     | 'WORKSPACE_GIT'
+    | 'WORKSPACE_FILES'
     | 'PROVISION'
     | 'OBSERVE'
     | 'STOP'
@@ -415,16 +417,19 @@ export class PersonalWorkerAgent {
     return this.#runtimes.size;
   }
 
+  #canPreviewFiles(): boolean {
+    const server = new URL(this.#config.serverUrl);
+    return server.protocol === 'https:' || isLoopbackHost(server.hostname);
+  }
+
   capabilities(): string[] {
-    return this.#config.allowShell
-      ? [
-          'files/1',
-          'files/list-dir/1',
-          'workspace/git/1',
-          'fg-shell/1',
-          'terminal/1',
-        ]
-      : ['files/1', 'files/list-dir/1', 'workspace/git/1'];
+    return [
+      'files/1',
+      'files/list-dir/1',
+      'workspace/git/1',
+      ...(this.#canPreviewFiles() ? ['workspace/files/1'] : []),
+      ...(this.#config.allowShell ? ['fg-shell/1', 'terminal/1'] : []),
+    ];
   }
 
   async start(externalSignal?: AbortSignal): Promise<void> {
@@ -595,6 +600,13 @@ export class PersonalWorkerAgent {
     }
     if (kind === 'REGISTER_STORAGE' || pathname === '/register-storage') {
       return this.#handleRegisterStorage(req);
+    }
+    if (kind === 'WORKSPACE_FILES' && this.#canPreviewFiles()) {
+      const result = await readPersonalWorkspaceFiles(
+        parseJsonObject(req.body),
+        this.#config.allowedRoots,
+      );
+      return this.#jsonReply(result.status, result.body, result.errorCode);
     }
     if (kind === 'WORKSPACE_GIT' || pathname === '/workspace-git') {
       return this.#handleWorkspaceGit(req);
