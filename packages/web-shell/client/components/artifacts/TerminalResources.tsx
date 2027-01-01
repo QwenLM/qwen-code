@@ -3,7 +3,14 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type RefObject,
+} from 'react';
 import { SquareTerminalIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -15,8 +22,19 @@ import {
 } from '../../constants/sessions';
 import { useI18n } from '../../i18n';
 import { terminalResources } from '../../i18n/terminal-resources';
-import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-store';
+import {
+  getWorktreeGitLockedError,
+  getWorktreeRestoreIntegrityError,
+  isAcpChildCapacityError,
+  isSystemOverloadedError,
+} from '../../daemon/session/httpErrors';
+import {
+  loadSessionCatalogOnce,
+  resolveSessionCatalogRouteKind,
+  type SessionCatalogRouteCapabilities,
+} from '../../session-catalog/session-catalog-store';
 import { getShadowAwareActiveElement } from '../../utils/dom';
+import { isAbortError } from '../../utils/errorDetail';
 import { handleShadowDialogTab } from '../table-analysis/shadow-dialog-tab';
 import { Button } from '../ui/button';
 import {
@@ -32,6 +50,7 @@ export interface TerminalScope {
   cwd: string;
   sessionId?: string;
   routeKind?: 'legacy' | 'qualified';
+  addButtonRef?: RefObject<HTMLButtonElement | null>;
   catalog?: {
     client: DaemonClient;
     saved: (sessionId: string) => readonly Tab[];
@@ -44,7 +63,8 @@ export function useTerminalManager(scope?: TerminalScope) {
   const [open, setOpen] = useState(false);
   const focus = useRef<(() => void) | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const internalAddButtonRef = useRef<HTMLButtonElement>(null);
+  const addButtonRef = scope?.addButtonRef ?? internalAddButtonRef;
   const emptyActionFocus = useRef<HTMLButtonElement>(null);
   const pendingMenuOpen = useRef(false);
   useEffect(() => {
@@ -447,4 +467,98 @@ export function TerminalResources({
       </DialogContent>
     </Dialog>
   );
+}
+
+export function createTerminalJumpScope(
+  jump: ReturnType<typeof createTerminalJump>,
+  {
+    enabled,
+    cwd,
+    sessionId,
+    workspace,
+    sidebarEnabled,
+    addButtonRef,
+    panels,
+    keyFor,
+    load,
+    invocation,
+    reportError,
+    pushToast,
+    fallback,
+  }: {
+    enabled: boolean;
+    cwd?: string;
+    sessionId?: string;
+    workspace: {
+      client: DaemonClient;
+      capabilities?: SessionCatalogRouteCapabilities;
+    };
+    sidebarEnabled: boolean;
+    addButtonRef?: RefObject<HTMLButtonElement | null>;
+    panels: { current: Record<string, { tabs: readonly Tab[] }> };
+    keyFor: (id: string, cwd: string) => string | undefined;
+    load: (id: string, cwd: string) => Promise<void>;
+    invocation: { current: number };
+    reportError: (error: unknown, fallback: string) => void;
+    pushToast: (tone: 'error', message: string) => void;
+    fallback: string;
+  },
+) {
+  const scope = jump.scope({
+    enabled,
+    cwd,
+    sessionId,
+    routeKind: resolveSessionCatalogRouteKind(
+      workspace.client,
+      workspace.capabilities,
+      cwd,
+    ),
+    client: sidebarEnabled ? workspace.client : undefined,
+    panels,
+    keyFor,
+    load,
+    invocation,
+    report: (error) => {
+      if (isAbortError(error)) return;
+      if (
+        isSystemOverloadedError(error) ||
+        isAcpChildCapacityError(error) ||
+        getWorktreeGitLockedError(error) ||
+        getWorktreeRestoreIntegrityError(error)
+      ) {
+        reportError(error, fallback);
+        return;
+      }
+      console.error('[web-shell]', error);
+      pushToast('error', fallback);
+    },
+  });
+  return scope && { ...scope, addButtonRef };
+}
+
+export function isTerminalWorkspaceAvailable(
+  webTerminalAvailable: boolean,
+  managedMode: boolean,
+  visibleWorkspaces: readonly { trusted: boolean; cwd: string }[],
+  panelWorkspaceCwd: string | undefined,
+) {
+  return (
+    webTerminalAvailable &&
+    !managedMode &&
+    visibleWorkspaces.some(
+      (workspace) => workspace.trusted && workspace.cwd === panelWorkspaceCwd,
+    )
+  );
+}
+
+export function useFocus(floating: boolean, open: boolean) {
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const previousFloatingRef = useRef(floating);
+  useLayoutEffect(() => {
+    if (previousFloatingRef.current === floating) return;
+    previousFloatingRef.current = floating;
+    if (!open || document.activeElement !== document.body) return;
+    addButtonRef.current?.focus();
+  }, [floating, open]);
+  return addButtonRef;
 }

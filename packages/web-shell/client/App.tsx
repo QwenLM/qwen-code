@@ -621,7 +621,7 @@ import {
   releaseWebTerminal,
 } from './components/terminal/TerminalPanel';
 import { useTerminalTabs } from './components/artifacts/terminal-tabs';
-import { createTerminalJump } from './components/artifacts/TerminalResources';
+import * as panelUi from './components/artifacts/TerminalResources';
 import { Drawer, DrawerContent, DrawerTitle } from './components/ui/drawer';
 import type {
   TurnOutputFileChange,
@@ -6108,7 +6108,7 @@ export function App({
     const deferredTabs =
       artifactPanelDeferredPersistedTabsRef.current.get(panelStateKey) ?? [];
     artifactPanelPersistedStatesRef.current[panelStateKey] = {
-      open: artifactPanelOpen,
+      open: artifactPanelOpen && artifactPanelTabs.length > 0,
       activeTabId:
         activeArtifactPanelTabId ??
         (deferredTabs.some(
@@ -6183,7 +6183,7 @@ export function App({
     new Map<string, ArtifactPanelSessionState>(),
   );
   const artifactPanelSessionIdRef = useRef(panelStateKey);
-  const [terminalJump] = useState(createTerminalJump);
+  const [terminalJump] = useState(panelUi.createTerminalJump);
   // Set when a session materialized out of the empty new-task state and
   // adopted the panel as-is; cleared on the next real session switch.
   const artifactPanelAdoptedSessionRef = useRef<string | undefined>(undefined);
@@ -6258,10 +6258,12 @@ export function App({
     workspaceContextActive &&
     rightPanelItems.includes('terminal') &&
     connection.capabilities?.features.includes('web_terminal') === true;
-  const terminalWorkspace =
-    webTerminalAvailable &&
-    !managedMode &&
-    visibleWorkspaces.some((w) => w.trusted && w.cwd === panelWorkspaceCwd);
+  const terminalWorkspace = panelUi.isTerminalWorkspaceAvailable(
+    webTerminalAvailable,
+    managedMode,
+    visibleWorkspaces,
+    panelWorkspaceCwd,
+  );
   useEffect(() => {
     if (workspaceContextActive) return;
     const terminalIds = artifactPanelTabs
@@ -8456,7 +8458,7 @@ export function App({
         previousSessionId === nextSessionId
           ? artifactPanelOpenRef.current
           : Boolean(pendingState?.open);
-      setArtifactPanelRestoring(shouldOpen);
+      setArtifactPanelRestoring(shouldOpen && !preservePendingTabs);
       setSuppressArtifactDockOpenAnimation(shouldOpen);
       setArtifactPanelOpen(shouldOpen);
       retainCurrentTrajectory(preservePendingTabs);
@@ -11599,6 +11601,7 @@ export function App({
   const floatingArtifactDrawerAutoFocus =
     floatingArtifactPanelVisible &&
     !artifactPanelOpenBeforeDrawerMountRef.current;
+  const addRef = panelUi.useFocus(useFloatingArtifactPanel, artifactPanelOpen);
   const deferSubagentMount =
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
@@ -28442,7 +28445,8 @@ export function App({
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
-    terminalScope: terminalJump.scope({
+    terminalScope: panelUi.createTerminalJumpScope(terminalJump, {
+      addButtonRef: addRef,
       enabled:
         terminalWorkspace &&
         connected &&
@@ -28451,22 +28455,17 @@ export function App({
         panelReady,
       cwd: panelWorkspaceCwd,
       sessionId: connection.sessionId,
-      routeKind: resolveSessionCatalogRouteKind(
-        workspace.client,
-        workspace.capabilities,
-        panelWorkspaceCwd,
-      ),
-      client: sidebarOptions.enabled ? workspace.client : undefined,
+      workspace,
+      sidebarEnabled: sidebarOptions.enabled,
       panels: artifactPanelPersistedStatesRef,
       keyFor: getLogicalSessionKey,
       load: loadSidebarSession,
       invocation: sessionOpenInvocationRef,
-      report: (error) => {
-        if (isAbortError(error)) return;
-        console.error('[web-shell]', error);
-        pushToast('error', t('session.loadFailed'));
-      },
+      reportError,
+      pushToast,
+      fallback: t('session.loadFailed'),
     }),
+    addButtonRef: addRef,
     terminalBridge: terminalAi.panel,
     terminalLinks: canPreviewTerminal
       ? terminalLinks(

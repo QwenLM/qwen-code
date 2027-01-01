@@ -8,6 +8,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
+import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
 import { I18nProvider } from '../../i18n';
 import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-store';
 import { createTerminalJump, TerminalResources } from './TerminalResources';
@@ -89,7 +90,10 @@ it('intersects active session visibility with exact workspace and only locates r
     expect.objectContaining({
       workspaceCwd: cwd,
       routeKind: 'qualified',
-      options: expect.objectContaining({ archiveState: 'active' }),
+      options: expect.objectContaining({
+        archiveState: 'active',
+        pageSize: SESSION_LIST_PAGE_SIZE,
+      }),
     }),
     { fresh: true },
   );
@@ -119,7 +123,10 @@ it('uses the legacy session route when the daemon lacks qualified routing', asyn
     expect.objectContaining({
       workspaceCwd: cwd,
       routeKind: 'legacy',
-      options: expect.objectContaining({ archiveState: 'active' }),
+      options: expect.objectContaining({
+        archiveState: 'active',
+        pageSize: SESSION_LIST_PAGE_SIZE,
+      }),
     }),
     { fresh: true },
   );
