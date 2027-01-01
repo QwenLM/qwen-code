@@ -238,6 +238,7 @@ function SessionPrDetailGroup({
   pr,
   variant,
   readOnly,
+  disablePrActions,
   openPrLinks,
   onOpenPrConsole,
   onRefreshPr,
@@ -257,6 +258,7 @@ function SessionPrDetailGroup({
   pr: DaemonSessionPrInfo;
   variant: SessionDetailsContentProps['variant'];
   readOnly: boolean;
+  disablePrActions: boolean;
   openPrLinks?: (url: string) => void;
   onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -285,7 +287,7 @@ function SessionPrDetailGroup({
   const autofix = useAutofixPrOptional();
   const isSheet = variant === 'sheet';
   const watch =
-    !readOnly &&
+    !disablePrActions &&
     variant === 'sidebar' &&
     describeSessionWatch(autofix, [pr], t);
   const described = describePrAttention(attention, t);
@@ -1090,6 +1092,7 @@ export function SessionDetailsContent({
       pr={pr}
       variant={variant}
       readOnly={readOnly || disablePrActions}
+      disablePrActions={disablePrActions}
       openPrLinks={openPrLinks}
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
