@@ -202,7 +202,12 @@ function looksLikeUnformattedSecret(value: string): boolean {
     .trim();
   if (!text || isPolicyLine(text, 'secret')) return false;
   if (/^[0-9a-f]{30,}$/i.test(text)) return true;
-  if (/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*]).{8,}$/.test(text)) {
+  // Do not combine a value with the next field's label and punctuation.
+  const [first] = text.split(/[,;]\s*(?=[A-Za-z][\w -]*[:=])/, 1);
+  if (
+    !/^[a-z]+\d+(?:\.\d+)+$/i.test(first) &&
+    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]).{8,}$/.test(first)
+  ) {
     return true;
   }
   if (/^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9+/=]{24,}$/.test(text)) return true;
