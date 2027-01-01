@@ -1966,6 +1966,8 @@ export interface DaemonForkSessionResult {
  * (`POST /session/:id/sub-sessions`, capability `session_sub_session_send`).
  */
 export interface SendToSubSessionRequest {
+  /** Reuse on retries of one Managed send. 1–256 visible ASCII characters. */
+  idempotencyKey?: string;
   prompt: string;
   /** Configured link name on the caller's daemon. Requires `workspace`. */
   daemon?: string;
@@ -1985,6 +1987,9 @@ export interface DaemonSubSessionSendResult {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  managedWorkspaceId?: string;
+  managedWorkspaceDisplayName?: string;
+  managedTurnId?: string;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */

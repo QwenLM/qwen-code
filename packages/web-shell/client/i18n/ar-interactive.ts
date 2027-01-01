@@ -277,6 +277,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.queue.claimed': 'جارٍ التحضير للتسليم',
   'managed.queue.blocked': 'يتطلب التسليم استردادًا',
   'managed.queue.imagesIdleOnly': 'انتظر انتهاء الدور الحالي قبل إرسال الصور.',
+  'managed.queue.attachmentsIdleOnly':
+    'انتظر انتهاء الدور الحالي قبل إرسال المرفقات.',
   'managed.acp.attachments.imageUnsupported':
     'مرفقات الصور غير مدعومة في هذه الجلسة.',
   'managed.acp.attachments.fileUnsupported':
@@ -2455,6 +2457,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.filterAll': 'الكل',
   'sidebar.restoreDefaults': 'استعادة الافتراضيات',
   'sidebar.recentSessions': 'الأخيرة',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': 'العرض حسب',
+        'sidebar.groupWorkspace': 'مساحة العمل',
+        'sidebar.recentlyVisited': 'تمت زيارتها مؤخرًا',
+        'sidebar.recentActivity': 'النشاط الأخير',
+      }),
   'sidebar.standalonePinUnavailable':
     'تثبيت الجلسات التي بلا مساحة عمل غير مدعوم بعد.',
   'sidebar.workspaceSelectLabel': 'مساحة العمل',

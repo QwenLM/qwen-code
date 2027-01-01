@@ -30,7 +30,7 @@ function acceptedInput(session: ManagedSession, turnId: string) {
     );
 }
 
-function canContinue(source: unknown): boolean {
+export function canContinueHostedWakeSource(source: unknown): boolean {
   return source === 'monitor' || isChildNotificationSource(source);
 }
 
@@ -67,7 +67,7 @@ async function continuationBody(session: ManagedSession, turnId: string) {
     hostedWakeContinuationId(interrupted) !== turnId ||
     typeof notification !== 'string' ||
     isHostedWakeContinuationId(notification) ||
-    !canContinue(source) ||
+    !canContinueHostedWakeSource(source) ||
     acceptedInput(session, notification)?.payload['source'] !== source
   )
     throw new ManagedSessionRecordError('Invalid wake continuation identity.');
@@ -80,7 +80,7 @@ export async function enqueueHostedWakeContinuation(
   interruptedTurnId: string,
 ): Promise<string | undefined> {
   const input = acceptedInput(session, interruptedTurnId);
-  if (!canContinue(input?.payload['source'])) return undefined;
+  if (!canContinueHostedWakeSource(input?.payload['source'])) return undefined;
   const turnId = hostedWakeContinuationId(interruptedTurnId);
   if (acceptedInput(session, turnId)) return turnId;
   const notificationTurnId = isHostedWakeContinuationId(interruptedTurnId)
