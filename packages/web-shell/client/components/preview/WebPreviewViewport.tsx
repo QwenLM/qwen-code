@@ -144,7 +144,13 @@ export function WebPreviewViewport({
             aria-description={label}
             title={text.viewport}
           >
-            <bdi dir="ltr" className="tabular-nums">
+            {/* A digit change must not wrap the toolbar and resize the measured frame. */}
+            <bdi
+              dir="ltr"
+              className={
+                label ? 'min-w-[18ch] text-center tabular-nums' : undefined
+              }
+            >
               {label || text.viewport}
             </bdi>
             <ChevronDownIcon />
