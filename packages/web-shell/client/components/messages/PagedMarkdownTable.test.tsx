@@ -275,6 +275,21 @@ it('keeps full Markdown exact and normalizes only TSV fields', async () => {
   }
 });
 
+it('copies identifiers literally and parses emphasis and links after CJK punctuation', () => {
+  renderAssistant(
+    '|A|B|\n|-|-|\n' +
+      '|item_0|a_b_c|\n'.repeat(499) +
+      '|_emphasis_|__bold__|\n' +
+      '|https://example.org（[名字](https://docs.example)）|end|',
+  );
+  expect(pagedTableText(host)).toBe(
+    'A\tB\n' +
+      'item_0\ta_b_c\n'.repeat(499) +
+      'emphasis\tbold\n' +
+      'https://example.org（名字）\tend',
+  );
+});
+
 it('shares lazy text with reveal and invalidates it on source changes', () => {
   const source = '|A|\n|-|\n' + '|ok|\n'.repeat(500) + '|$x^2$|';
   renderAssistant(source);

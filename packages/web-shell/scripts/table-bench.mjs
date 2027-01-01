@@ -96,7 +96,7 @@ try {
           row((i) => 'C' + i),
           row(() => '---'),
           ...Array.from({ length: count }, (_, r) =>
-            row((i) => `R${r + 1}C${i}`),
+            row((i) => `R${r + 1}_C${i}`),
           ),
         ].join('\n');
         window.showReply = () => window.reply(text);
@@ -143,7 +143,7 @@ try {
         if (!streaming.paged) return { first, streaming, end };
         window.draw('', false);
         window.draw(
-          text.slice(0, text.lastIndexOf(`R${count}C${cols}`) + 1),
+          text.slice(0, text.lastIndexOf(`R${count}_C${cols}`) + 1),
           true,
         );
         const input = document.querySelector('[data-table-page]');
@@ -162,7 +162,6 @@ try {
       },
       { count, cols },
     );
-    console.log(path, metrics);
     const enhanced = count <= 500 && cols <= 50;
     const paged = !enhanced && (count > 500 || count * cols > 5000);
     const size = Math.max(1, Math.min(100, Math.floor(1000 / cols)));
@@ -205,10 +204,10 @@ try {
         await input.fill(String(Math.ceil(n / metrics.end.rows)));
         await input.press('Enter');
         await page
-          .getByText(`R${n}C${cols}`, { exact: true })
+          .getByText(`R${n}_C${cols}`, { exact: true })
           .waitFor({ timeout: 3000 });
         for (const format of ['markdown', 'tsv']) {
-          const result = await page.evaluate((format) => {
+          const { result, ms } = await page.evaluate((format) => {
             window.result = null;
             const button =
               format === 'markdown'
@@ -218,15 +217,18 @@ try {
                       ':scope > button',
                     )
                 : document.querySelector('button[aria-label="Copy content"]');
+            const start = performance.now();
             button.click();
-            return window.result;
+            return { result: window.result, ms: performance.now() - start };
           }, format);
           if (result !== format)
             throw Error(`row ${n}: ${format} copy mismatch`);
+          if (n === 1 && format === 'tsv') metrics.firstTsvMs = Math.round(ms);
         }
       }
     }
     if (errors.length) throw errors[0];
+    console.log(path, metrics);
     await writeFile(
       path + '.json',
       JSON.stringify({ revision, dirty, device, count, cols, run, ...metrics }),

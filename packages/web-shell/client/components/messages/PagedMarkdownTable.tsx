@@ -22,6 +22,7 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
+import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { useI18n } from '../../i18n';
 import { useImageProxyConfig } from './image-proxy-auth';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
@@ -107,7 +108,8 @@ function imageFallbacks() {
   return images;
 }
 
-const plainTable = /^[\p{L}\p{N} |.,:+%/\t\r\n-]+$/u;
+const plainTable = /^[\p{L}\p{N} _|.,:+%/\t\r\n-]+$/u;
+const possibleEmphasis = /(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/;
 
 const clipboardReaders = new WeakMap<Element, () => string>();
 
@@ -132,6 +134,7 @@ function tableTextRows(
   const parser = unified()
     .use(remarkParse)
     .use(remarkGfm)
+    .use(remarkCjkAutolinkBoundary)
     .use(remarkMath)
     .use(remarkCjkFriendly);
   type Inline = {
@@ -168,9 +171,10 @@ function tableTextRows(
   const search: string[] = [];
   const copy: string[] = [];
   for (const line of lines) {
-    const table = !plainTable.test(line)
-      ? parser.parse(`${line}\n${separator}`).children[0]
-      : undefined;
+    const table =
+      !plainTable.test(line) || possibleEmphasis.test(line)
+        ? parser.parse(`${line}\n${separator}`).children[0]
+        : undefined;
     const cells =
       table?.type === 'table' ? table.children[0].children : undefined;
     const values = cells
@@ -242,7 +246,8 @@ export function PagedMarkdownTable({
         let best: ReturnType<typeof findConversationTextMatch>;
         for (let i = 1; i <= pages; i++) {
           const start = (i - 1) * size + 1;
-          const text = [rows[0], ...rows.slice(start, start + size)].join('\n');
+          // collectVisibleTextNodes concatenates adjacent rows without separators.
+          const text = [rows[0], ...rows.slice(start, start + size)].join('');
           const hit = findConversationTextMatch(text, detail);
           if (
             hit &&

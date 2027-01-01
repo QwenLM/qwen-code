@@ -14,6 +14,10 @@ Recognition is linear per throttled update, not incremental. Complex or mixed me
 
 Leading blank lines and up to three spaces before the header are allowed, but code indentation and escaped pipes bypass paging. Readonly panes remain unchanged. Only paged TSV normalizes cell separators and quotes formula prefixes; raw Markdown stays exact. Reuse formatted row text lazily per mounted pager, not a global source history. Search uses visible math and distinguishes hidden image alt from fallback labels. Remember image failures only for the mounted source so a quote can return to the same fallback label. The first formatted lookup can still be expensive.
 
+Quote matching concatenates cell and row text exactly as the DOM selection does. This preserves neighboring context for short repeated values. The lazy parser applies the renderer’s CJK autolink boundary after GFM so punctuation can separate a bare URL from a formatted link. Underscores between ASCII letters or digits can stay on the plain-text path. Possible emphasis still goes through remark.
+
 ## Acceptance
+
+Quote the same two-character label on different pages and check that both jumps return to the selected occurrence. Verify that a link following a bare URL and a full-width parenthesis contributes its label to TSV and quote matching. The benchmark uses identifiers such as `R1_C1` and reports the first synchronous TSV copy time as `firstTsvMs` for paged replies.
 
 Check alignment, copy fidelity, first/middle/last access, partial streams, fallback and enhancement boundaries. From `packages/web-shell`, run `node scripts/table-bench.mjs 501 10` in real browsers; compare initial mount, streaming completion and DOM at 10/100/500/501/1000/5000 rows. The fourth argument (`before` or `after`) never switches code. Use `before` only with this script in a clean pre-paging client checkout. Evidence is under `.qwen/e2e-tests/table-parsing/<label>/<HEAD>[-dirty]/`. The benchmark checks streaming partial-row append, settled enhanced state, cell budgets and both copy formats across pages. Run 100000 × 10 separately only after confirming bounded DOM.

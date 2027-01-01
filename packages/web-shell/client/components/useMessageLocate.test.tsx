@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual';
 import { Markdown } from './messages/Markdown';
 import { createConversationSearchSnippet } from '../utils/conversation-search-snippet';
+import { buildReplyQuoteSearchMatch } from '../utils/reply-quote';
+import { extractSelectionQuoteContext } from '../utils/selectionClipboard';
 import { I18nProvider } from '../i18n';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 
@@ -159,6 +161,60 @@ describe('useMessageLocate', () => {
     };
   }
 
+  function goToPage(n: number) {
+    const input = host.querySelector<HTMLInputElement>('[data-table-page]')!;
+    input.focus();
+    act(() => {
+      input.value = String(n);
+      input.blur();
+    });
+  }
+
+  it.each([
+    { page: 1, selector: 'td strong', text: '完成' },
+    { page: 5, selector: 'td strong', text: '完成' },
+    { page: 6, selector: 'td', text: 'https://example.org（名字）' },
+  ])(
+    'returns to a visible quote from page $page',
+    ({ page, selector, text }) => {
+      const rows = Array.from({ length: 501 }, (_, i) => `|row${i + 1}|`);
+      rows[3] = '|**完成**|';
+      rows[403] = '|**完成**|';
+      rows[500] = '|https://example.org（[名字](https://docs.example)）|';
+      const h = mountHarness('|Status|\n|---|\n' + rows.join('\n'));
+      h.renderRow();
+      const input = host.querySelector('input')!;
+      goToPage(page);
+      const range = document.createRange();
+      range.selectNodeContents(host.querySelector(selector)!);
+      const { renderedText, prefix, suffix } = extractSelectionQuoteContext(
+        host,
+        range,
+      )!;
+      expect(renderedText).toBe(text);
+      const searchMatch = buildReplyQuoteSearchMatch({
+        messageId: 'a1',
+        text: renderedText,
+        prefix,
+        suffix,
+      });
+      goToPage(2);
+      act(() => {
+        h.getApi().flashMessage(
+          { messageId: 'a1', searchMatch },
+          'row-a1',
+          1,
+          0,
+        );
+        vi.advanceTimersByTime(20);
+      });
+      tick();
+      expect(input.value).toBe(String(page));
+      const [hit] = [...highlights.get('qwen-conversation-search')!.ranges];
+      expect(hit.toString()).toBe(text);
+    },
+  );
+
   it('reveals a raw formula search hit even when the visible text differs', () => {
     const content =
       '|A|\n|-|\n|x&#94;2|\n' +
@@ -247,25 +303,18 @@ describe('useMessageLocate', () => {
     );
     h.renderRow();
     const input = host.querySelector('input')!;
-    function go(value: string) {
-      input.focus();
-      act(() => {
-        input.value = value;
-        input.blur();
-      });
-    }
     h.flash();
     tick();
     expect(input.value).toBe('1');
     tick(1600);
-    go('6');
+    goToPage(6);
     act(() => {
       host.querySelector('img')!.dispatchEvent(new Event('error'));
     });
     expect(host.querySelector('[data-markdown-image-alt]')?.textContent).toBe(
       'retry backoff',
     );
-    go('1');
+    goToPage(1);
     h.flash();
     tick();
     expect(input.value).toBe('6');
@@ -282,19 +331,12 @@ describe('useMessageLocate', () => {
     );
     h.renderRow();
     const input = host.querySelector('input')!;
-    function go(value: string) {
-      input.focus();
-      act(() => {
-        input.value = value;
-        input.blur();
-      });
-    }
-    go('6');
+    goToPage(6);
     const snippet = host.querySelector(
       '[data-markdown-image-alt]',
     )!.textContent!;
     expect(snippet).toContain('%20');
-    go('1');
+    goToPage(1);
     act(() => {
       h.getApi().flashMessage(
         {
