@@ -126,6 +126,8 @@ describe('Ink incremental rendering & atomic synchronized output', () => {
     expect(frameWrite).toContain('spinner frame 1');
     expect(frameWrite).not.toContain('header line');
     expect(frameWrite).not.toContain('footer line');
+    expect(frameWrite).not.toMatch(/\u001B\[\d*E/);
+    expect(frameWrite).toContain('\u001B[1B\r');
     expect(getFrameController(capture.stdout)?.getLastOutput()).toContain(
       'spinner frame 1',
     );
