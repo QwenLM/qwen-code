@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import type { RequestListener } from 'node:http';
 import path from 'node:path';
 import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
@@ -12,9 +12,14 @@ import type { WorkerOutboxBudget } from './managed-background-delivery.js';
 import { parseManagedContextBoot } from './managed-context-envelope.js';
 import {
   ManagedContextMount,
+  managedExtensionOwnerDirectory,
   prepareManagedContextDependencies,
   registerManagedContextRoutes,
 } from './managed-context-worker.js';
+import {
+  resolveManagedExtensionConfigurationDirectory,
+  resolveManagedExtensionInstallationsDirectory,
+} from './managed-extension-cache.js';
 import {
   ManagedExternalPublication,
   type ManagedExternalDrained,
@@ -75,6 +80,31 @@ export function drainedManagedExternalPoolSlot(
   };
 }
 
+/**
+ * The cache outlives the bindings of a shared worker. On the first start of a
+ * binding, what the Workspace has installed belongs to an earlier one, which
+ * the Broker has seen stopped. Its Sessions install their packages again.
+ */
+async function forgetEarlierInstallations(
+  boot: ManagedExternalContextBoot,
+): Promise<void> {
+  const cacheDirectory = boot.managedExtensions?.cacheDirectory;
+  if (!cacheDirectory) return;
+  const started = await stat(
+    managedExtensionOwnerDirectory(cacheDirectory, boot),
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (started) return;
+  await rm(
+    resolveManagedExtensionInstallationsDirectory(
+      resolveManagedExtensionConfigurationDirectory(cacheDirectory, boot),
+    ),
+    { recursive: true, force: true },
+  );
+}
+
 /** Everything that one external binding owns inside a shared worker process. */
 export async function buildManagedExternalPoolSlot(
   boot: ManagedExternalContextBoot,
@@ -91,6 +121,7 @@ export async function buildManagedExternalPoolSlot(
   const mount = new ManagedContextMount(boot.mountRoot, verify);
   if ((await mount.resolve('')) === undefined)
     throw new Error('External slot mount is unavailable.');
+  await forgetEarlierInstallations(boot);
   const preloaded = await prepareManagedContextDependencies(context, {
     capturePublisher: false,
     remotePublishers: true,
