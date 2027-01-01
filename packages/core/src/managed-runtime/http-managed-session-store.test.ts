@@ -39,6 +39,7 @@ import {
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
   ManagedSessionAppendUnsettledError,
+  ManagedSessionResourceUnreadableError,
   createManagedSessionEventInterner,
   managedSessionEventRefs,
   managedSessionEventsDigest,
@@ -7445,6 +7446,9 @@ describe('HTTP Managed Session store', () => {
         if (name === 'ordered response' || singles > 0) {
           await expect(read).resolves.toEqual(bodies);
         } else if (status === 200) {
+          await expect(read).rejects.toThrow(
+            ManagedSessionResourceUnreadableError,
+          );
           await expect(read).rejects.toThrow('integrity verification');
         } else {
           await expect(read).rejects.toMatchObject({

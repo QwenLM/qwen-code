@@ -270,6 +270,7 @@ import {
   type AcpSessionRestoreProfiler,
 } from './acp-session-start-profiler.js';
 import {
+  assertSessionHasNoActiveHarnessTranscript,
   createSessionRestoreDiagnosticProfiler,
   loadSessionSettingsForRestore,
   resolvePersistedSessionIdForRestore,
@@ -7008,10 +7009,17 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestoreCached(
+          const resolved = await resolvePersistedSessionIdForRestoreCached(
             sessionService,
             sessionId,
           );
+          if (resolved) {
+            await assertSessionHasNoActiveHarnessTranscript(
+              sessionService,
+              resolved,
+            );
+          }
+          return resolved;
         }),
       );
       if (!persistedSessionId) {
@@ -7541,10 +7549,17 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestoreCached(
+          const resolved = await resolvePersistedSessionIdForRestoreCached(
             sessionService,
             sessionId,
           );
+          if (resolved) {
+            await assertSessionHasNoActiveHarnessTranscript(
+              sessionService,
+              resolved,
+            );
+          }
+          return resolved;
         }),
       );
       if (!persistedSessionId) {

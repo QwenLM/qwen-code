@@ -231,6 +231,9 @@ const INSTRUCTION_WALK_MAX_DEPTH = 32;
 const INSTRUCTION_WALK_MAX_ENTRIES = 20_000;
 const INSTRUCTION_WALK_DEADLINE_MS = 8_000;
 const INSTRUCTION_WALK_MAX_CANDIDATES = 64;
+const RULES_DIRECTORY = '.qwen/rules';
+// Twice the files a Workspace may store, so that an import can name what it left out.
+const RULES_WALK_MAX_CANDIDATES = 256;
 function compareLex(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -269,13 +272,17 @@ function isSameOrAncestorDir(ancestor: string, dir: string): boolean {
   return ancestor === '.' || ancestor === dir || dir.startsWith(`${ancestor}/`);
 }
 
-async function readInstructionContent(
+async function readInstructionBytes(
   real: string,
-): Promise<string | undefined> {
+  flags = 0,
+): Promise<{ bytes: Buffer; complete: boolean } | undefined> {
   let handle: Awaited<ReturnType<typeof fs.open>>;
   try {
     // O_NONBLOCK keeps a planted FIFO from blocking the open.
-    handle = await fs.open(real, constants.O_RDONLY | constants.O_NONBLOCK);
+    handle = await fs.open(
+      real,
+      constants.O_RDONLY | constants.O_NONBLOCK | flags,
+    );
   } catch {
     return undefined;
   }
@@ -289,13 +296,21 @@ async function readInstructionContent(
       if (!read.bytesRead) break;
       size += read.bytesRead;
     }
-    const text = new TextDecoder('utf-8').decode(bytes.subarray(0, size));
-    return stat.size > size ? text + INSTRUCTIONS_TRUNCATED : text;
+    return { bytes: bytes.subarray(0, size), complete: stat.size <= size };
   } catch {
     return undefined;
   } finally {
     await handle.close();
   }
+}
+
+async function readInstructionContent(
+  real: string,
+): Promise<string | undefined> {
+  const read = await readInstructionBytes(real);
+  if (!read) return undefined;
+  const text = new TextDecoder('utf-8').decode(read.bytes);
+  return read.complete ? text : text + INSTRUCTIONS_TRUNCATED;
 }
 
 /**
@@ -366,21 +381,19 @@ function trimSingleInstructionToFit(
   };
 }
 
-async function readRecursiveInstructions(
+async function findInstructionFiles(
   base: string,
-  after: string | undefined,
-): Promise<{
-  protocolVersion: 1;
-  files: Array<{ name: string; text: string }>;
-  next?: string;
-  truncated: boolean;
-}> {
+  start: string,
+  maxCandidates: number,
+  accept: (entry: Dirent) => boolean,
+): Promise<{ candidates: string[]; truncated: boolean; unreadable: boolean }> {
   const deadline = Date.now() + INSTRUCTION_WALK_DEADLINE_MS;
   const candidates: string[] = [];
   let scanned = 0;
   let truncated = false;
+  let unreadable = false;
   let stop = false;
-  const queue = [{ relative: '.', depth: 0 }];
+  const queue = [{ relative: start, depth: 0 }];
   while (queue.length && !stop) {
     const current = queue.shift()!;
     const dirPath =
@@ -403,7 +416,8 @@ async function readRecursiveInstructions(
         }
         dirents.push(entry);
       }
-    } catch {
+    } catch (error) {
+      unreadable ||= (error as NodeJS.ErrnoException).code !== 'ENOENT';
       continue;
     }
     dirents.sort((a, b) => compareLex(a.name, b.name));
@@ -429,10 +443,7 @@ async function readRecursiveInstructions(
           continue;
         }
         queue.push({ relative: childRel, depth: current.depth + 1 });
-      } else if (
-        (entry.isFile() || entry.isSymbolicLink()) &&
-        INSTRUCTION_FILES.includes(entry.name)
-      ) {
+      } else if (accept(entry)) {
         const childRel =
           current.relative === '.'
             ? entry.name
@@ -442,7 +453,7 @@ async function readRecursiveInstructions(
         } catch {
           continue;
         }
-        if (candidates.length >= INSTRUCTION_WALK_MAX_CANDIDATES) {
+        if (candidates.length >= maxCandidates) {
           truncated = true;
           stop = true;
           break;
@@ -452,6 +463,26 @@ async function readRecursiveInstructions(
     }
   }
   candidates.sort(compareLex);
+  return { candidates, truncated, unreadable };
+}
+
+async function readRecursiveInstructions(
+  base: string,
+  after: string | undefined,
+): Promise<{
+  protocolVersion: 1;
+  files: Array<{ name: string; text: string }>;
+  next?: string;
+  truncated: boolean;
+}> {
+  const { candidates, truncated } = await findInstructionFiles(
+    base,
+    '.',
+    INSTRUCTION_WALK_MAX_CANDIDATES,
+    (entry) =>
+      (entry.isFile() || entry.isSymbolicLink()) &&
+      INSTRUCTION_FILES.includes(entry.name),
+  );
   const resolved = new Map<string, string>();
   for (const rel of candidates) {
     try {
@@ -514,6 +545,69 @@ async function readRecursiveInstructions(
     ...(nextCursor ? { next: nextCursor } : {}),
     truncated,
   };
+}
+
+type WorkspaceRule =
+  | { name: string; text: string }
+  | { name: string; skipped: 'file_too_large' | 'invalid_text' | 'unreadable' };
+
+async function readWorkspaceRule(
+  base: string,
+  name: string,
+): Promise<WorkspaceRule> {
+  const filename = path.join(base, name);
+  const read = await readInstructionBytes(filename, constants.O_NOFOLLOW);
+  let real: string | undefined;
+  try {
+    real = await fs.realpath(filename);
+  } catch {
+    // Removed since the walk.
+  }
+  if (!read || real !== filename) return { name, skipped: 'unreadable' };
+  if (!read.complete) return { name, skipped: 'file_too_large' };
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
+    if (!text.includes('\0')) return { name, text };
+  } catch {
+    // Not UTF-8.
+  }
+  return { name, skipped: 'invalid_text' };
+}
+
+/**
+ * One page of the rule files, each whole or named with the reason why it is
+ * left out: half a rule can say the opposite of the whole.
+ */
+async function readWorkspaceRules(
+  base: string,
+  after: string | undefined,
+): Promise<Record<string, unknown>> {
+  const found = await findInstructionFiles(
+    base,
+    RULES_DIRECTORY,
+    RULES_WALK_MAX_CANDIDATES,
+    (entry) => entry.isFile() && entry.name.endsWith('.md'),
+  );
+  const names = found.candidates.filter(
+    (name) => after === undefined || compareLex(name, after) > 0,
+  );
+  const page = (rules: WorkspaceRule[], next?: string) => ({
+    protocolVersion: 1,
+    rules,
+    ...(next !== undefined && { next }),
+    truncated: found.truncated || found.unreadable,
+  });
+  const rules: WorkspaceRule[] = [];
+  for (const name of names) {
+    const fits = (candidate: WorkspaceRule[]) =>
+      Buffer.byteLength(JSON.stringify(page(candidate, name))) <=
+      INSTRUCTION_RESULT_BYTES;
+    let rule = await readWorkspaceRule(base, name);
+    if (!fits([rule])) rule = { name, skipped: 'file_too_large' };
+    if (!fits([...rules, rule])) return page(rules, rules.at(-1)!.name);
+    rules.push(rule);
+  }
+  return page(rules);
 }
 
 /**
@@ -749,10 +843,14 @@ export async function readWorkspaceFiles(
     if (recursive !== undefined && typeof recursive !== 'boolean') {
       refuse('invalid_request');
     }
+    const rules = request['rules'];
+    if (rules !== undefined && (rules !== true || recursive !== undefined)) {
+      refuse('invalid_request');
+    }
     const after = request['after'];
     if (
       after !== undefined &&
-      (recursive !== true ||
+      ((recursive !== true && rules !== true) ||
         typeof after !== 'string' ||
         after.length === 0 ||
         after.length > 1024 ||
@@ -760,8 +858,10 @@ export async function readWorkspaceFiles(
     ) {
       refuse('invalid_request');
     }
-    if (recursive === true) {
-      const page = await readRecursiveInstructions(base, after);
+    if (recursive === true || rules === true) {
+      const page = rules
+        ? await readWorkspaceRules(base, after)
+        : await readRecursiveInstructions(base, after);
       await verify();
       return page;
     }

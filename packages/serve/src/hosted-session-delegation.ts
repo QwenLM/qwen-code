@@ -20,7 +20,12 @@ import {
   ManagedSessionStoreTransportError,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedDelegationAnswer } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store-wire.js';
-import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
+import {
+  type LocalManagedSessionAuthority,
+  ManagedSessionConflictError,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
+import { managedChildTaskId } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-projection.js';
+import { resolveToolName } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import {
   delegationAttachBody,
   delegationDispatchBody,
@@ -40,6 +45,7 @@ import {
   type HostedChildAgentSession,
 } from './hosted-child-agent-session.js';
 import { HOSTED_AGENT_WAIT_ABANDONED_TEXT } from './hosted-child-call-answers.js';
+import { HostedChildChains } from './hosted-member-chain.js';
 import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 
 // #22906: `create_sub_session` on a Hosted Session. The delegating Session's
@@ -89,14 +95,6 @@ export const HOSTED_DELEGATION_TOOL: FunctionDeclaration = {
   },
 };
 
-const ARGUMENTS = Object.keys(
-  (
-    HOSTED_DELEGATION_TOOL.parametersJsonSchema as {
-      properties: Record<string, unknown>;
-    }
-  ).properties,
-);
-
 export function hostedDelegationTool(
   cross: boolean,
   local: boolean,
@@ -108,7 +106,7 @@ export function hostedDelegationTool(
   return {
     name: HOSTED_DELEGATION_TOOL.name,
     description:
-      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt only. Completion is sent; results return to this Session.' +
+      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt only (completion sent). To continue your own local worktree, supply current workspace, its sessionId and prompt without isolation. Use sent for a durable completion notification or first-turn (default for continuation) to wait.' +
       (cross
         ? ' Alternatively omit isolation and specify another workspace to create or continue a Session there.'
         : ''),
@@ -119,7 +117,8 @@ export function hostedDelegationTool(
           ? properties
           : {
               prompt: properties['prompt'],
-              completion: { type: 'string', enum: ['sent'] },
+              completion: properties['completion'],
+              sessionId: properties['sessionId'],
             }),
         workspace: {
           type: 'string',
@@ -128,7 +127,7 @@ export function hostedDelegationTool(
         },
         isolation: { type: 'string', enum: ['worktree'] },
       },
-      required: cross ? ['prompt'] : ['prompt', 'isolation'],
+      required: ['prompt'],
       additionalProperties: false,
     },
   };
@@ -144,6 +143,154 @@ export function matchingHostedDelegationTool(
   ].find((tool) => isDeepStrictEqual(definition, tool));
 }
 
+export const HOSTED_DELEGATION_WAIT_TOOL = {
+  name: ToolNames.WAIT_SUB_SESSIONS,
+  description:
+    'Wait for one local worktree task by taskId. Returns recorded status only. Default 30000 ms, 0 for a snapshot. Timeout does not stop the task; do not resend. Successful sent results arrive separately as notifications.',
+  parametersJsonSchema: {
+    type: 'object',
+    properties: {
+      taskId: { type: 'string' },
+      timeoutMs: { type: 'integer', minimum: 0, maximum: 60000 },
+    },
+    required: ['taskId'],
+    additionalProperties: false,
+  },
+} satisfies FunctionDeclaration;
+
+export function validDelegationWait(
+  args: Readonly<Record<string, unknown>>,
+): args is { taskId: string; timeoutMs?: number } {
+  const { taskId, timeoutMs = 30000 } = args;
+  return (
+    Object.keys(args).every((key) => key === 'taskId' || key === 'timeoutMs') &&
+    typeof taskId === 'string' &&
+    /^task_[a-f0-9]{64}$/u.test(taskId) &&
+    typeof timeoutMs === 'number' &&
+    Number.isSafeInteger(timeoutMs) &&
+    timeoutMs >= 0 &&
+    timeoutMs <= 60000
+  );
+}
+
+function localDelegations(authority: LocalManagedSessionAuthority) {
+  const { sessionId, workspaceId } = authority.sessionHeader.sessionKey;
+  return new HostedChildChains(authority.extensionRecordsInDomain('child_run'))
+    .delegations()
+    .filter(
+      (row) =>
+        row.ownerScopeId === sessionId &&
+        row.targetWorkspaceId === workspaceId &&
+        row.targetSessionId !== sessionId,
+    );
+}
+
+export async function readHostedDelegation(
+  authority: LocalManagedSessionAuthority,
+  name: string,
+  args: Readonly<Record<string, unknown>>,
+  allowed: (wait: boolean) => boolean,
+  childWait: () => () => void,
+  signal: AbortSignal,
+) {
+  const unavailable = { error: DELEGATION_STATUS_UNAVAILABLE };
+  if (name === ToolNames.LIST_SUB_SESSIONS)
+    return allowed(false) ? listHostedDelegations(authority) : unavailable;
+  if (!validDelegationWait(args)) return unavailable;
+  const { taskId, timeoutMs = 30000 } = args;
+  const until = performance.now() + timeoutMs;
+  const { sessionId } = authority.sessionHeader.sessionKey;
+  let endWait: (() => void) | undefined;
+  try {
+    while (!signal.aborted && allowed(true)) {
+      let row;
+      try {
+        row = localDelegations(authority).find(
+          (item) => managedChildTaskId(sessionId, item.childRunId) === taskId,
+        );
+      } catch {
+        return unavailable;
+      }
+      if (!row) return unavailable;
+      const status =
+        row.run.state === 'admitted' ? 'unconfirmed' : row.run.state;
+      if (isTerminalRunState(row.run.state)) return { taskId, status };
+      const left = until - performance.now();
+      if (left <= 0) return { taskId, status, timedOut: true };
+      endWait ??= childWait();
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+    }
+    return signal.aborted
+      ? { error: HOSTED_DELEGATION_WAIT_CANCELLED_TEXT }
+      : unavailable;
+  } finally {
+    endWait?.();
+  }
+}
+
+export const HOSTED_DELEGATION_LIST_TOOL = {
+  name: ToolNames.LIST_SUB_SESSIONS,
+  description:
+    `Check this Session's latest ${MANAGED_CHILD_LIMITS.maxLaunchesPerScope} create_sub_session tasks, newest first. ` +
+    'Returns taskId and last recorded status only: unconfirmed (do not resend), running, settled (result recorded), failed or cancelled. No arguments. Does not wait, retrieve results or send a prompt.',
+  parametersJsonSchema: {
+    type: 'object',
+    properties: {},
+    additionalProperties: false,
+  },
+} satisfies FunctionDeclaration;
+
+export const DELEGATION_STATUS_UNAVAILABLE =
+  'Delegation status is unavailable. Do not resend the task.';
+export const HOSTED_DELEGATION_WAIT_CANCELLED_TEXT =
+  'Waiting for the delegation was cancelled; the task was not stopped. Check its status before sending another prompt.';
+
+export function delegationListAllowed(
+  allowedTools: readonly string[] | undefined,
+  deniedTools: readonly string[] | undefined,
+  toolName: string = ToolNames.LIST_SUB_SESSIONS,
+): boolean {
+  // Managed permission rules for these two tools admit only bare names or aliases.
+  return (
+    (!allowedTools || allowedTools.includes(ToolNames.CREATE_SUB_SESSION)) &&
+    !deniedTools?.some((name) => {
+      const resolved = resolveToolName(name);
+      return resolved === ToolNames.CREATE_SUB_SESSION || resolved === toolName;
+    })
+  );
+}
+
+function listHostedDelegations(authority: LocalManagedSessionAuthority) {
+  try {
+    const { sessionId } = authority.sessionHeader.sessionKey;
+    const delegations = new HostedChildChains(
+      authority.extensionRecordsInDomain('child_run'),
+    )
+      .delegations()
+      .filter((record) => record.ownerScopeId === sessionId);
+    const limit = MANAGED_CHILD_LIMITS.maxLaunchesPerScope;
+    return {
+      tasks: delegations
+        .slice(-limit)
+        .reverse()
+        .map(({ childRunId, run }) => ({
+          taskId: managedChildTaskId(sessionId, childRunId),
+          status: run.state === 'admitted' ? 'unconfirmed' : run.state,
+        })),
+      truncated: delegations.length > limit,
+    };
+  } catch {
+    return { error: DELEGATION_STATUS_UNAVAILABLE };
+  }
+}
+
+const ARGUMENTS = Object.keys(
+  (
+    HOSTED_DELEGATION_TOOL.parametersJsonSchema as {
+      properties: Record<string, unknown>;
+    }
+  ).properties,
+);
 const MAX_WORKSPACE_ID_LENGTH = 128;
 
 export const HOSTED_DELEGATION_UNAVAILABLE_TEXT =
@@ -163,6 +310,7 @@ export const HOSTED_DELEGATION_MOUNT_HELD_TEXT =
 export function hostedDelegationArgumentError(
   args: Readonly<Record<string, unknown>>,
   ownWorkspaceId: string,
+  authority?: LocalManagedSessionAuthority,
 ): string | undefined {
   if ('isolation' in args) {
     if (
@@ -196,8 +344,20 @@ export function hostedDelegationArgumentError(
   }
   if ((workspace as string).trim() !== workspace)
     return 'Hosted create_sub_session workspace must not begin or end with a space.';
-  if (workspace === ownWorkspaceId)
-    return "Hosted create_sub_session cannot target this Session's own Workspace; use the agent tool for work here.";
+  if (workspace === ownWorkspaceId) {
+    if (typeof sessionId !== 'string' || !authority)
+      return "Hosted create_sub_session cannot target this Session's own Workspace without a previously attached worktree Session; use the agent tool for work here.";
+    let attached: boolean;
+    try {
+      attached = localDelegations(authority).some(
+        (row) => row.targetSessionId === sessionId && row.targetTurnId !== null,
+      );
+    } catch {
+      return 'Hosted create_sub_session could not read its recorded delegations; nothing was started.';
+    }
+    if (!attached)
+      return "Hosted create_sub_session cannot target this Session's own Workspace without a previously attached worktree Session; use the agent tool for work here.";
+  }
   if (typeof prompt !== 'string' || !prompt.trim())
     return 'Hosted create_sub_session requires a nonempty prompt.';
   if (
@@ -235,7 +395,7 @@ export async function admitHostedDelegation(
   launch: {
     readonly childRunId: string;
     readonly ownerScopeId: string;
-    readonly workspaceId: string;
+    readonly authority: LocalManagedSessionAuthority;
     readonly completion: ChildCompletion;
     readonly sourcePromptId: string;
     readonly args: Readonly<Record<string, unknown>>;
@@ -248,15 +408,18 @@ export async function admitHostedDelegation(
   | { readonly refusal: string; readonly admission: 'invalid' | 'denied' }
 > {
   const { childRunId, completion, args } = launch;
-  const invalid = hostedDelegationArgumentError(args, launch.workspaceId);
+  const { workspaceId } = launch.authority.sessionHeader.sessionKey;
+  const invalid = hostedDelegationArgumentError(
+    args,
+    workspaceId,
+    launch.authority,
+  );
   if (invalid) return { refusal: invalid, admission: 'invalid' };
   const local = args['isolation'] === 'worktree';
   const envelope: DelegationLaunchEnvelope = {
     sourcePromptId: launch.sourcePromptId,
     ...(local ? { isolation: 'worktree' as const } : {}),
-    targetWorkspaceId: local
-      ? launch.workspaceId
-      : (args['workspace'] as string),
+    targetWorkspaceId: local ? workspaceId : (args['workspace'] as string),
     targetSessionId: (args['sessionId'] as string | undefined) ?? null,
     name: typeof args['name'] === 'string' ? args['name'].trim() : null,
     prompt: args['prompt'] as string,
@@ -437,11 +600,11 @@ export function hostedDelegationSentAnswer(
     return { error: true, text: childRunEndedText(record) };
   const started =
     record.targetSessionId === null
-      ? `The delegation is recorded as ${taskId}, but its start is not confirmed yet; do not send it again. A Session that it continues may still be busy. Once it starts, the IDs of its Session and Turn appear on that task.`
+      ? `The delegation is recorded as ${taskId}, but its start is not confirmed yet; do not send it again. A Session that it continues may still be busy.`
       : `Session ${record.targetSessionId} in Workspace ${record.targetWorkspaceId} started on it as ${taskId}.`;
   return {
     error: false,
-    text: `${started} A completed delegation delivers its result as a durable notification input; one that is refused, fails or is stopped produces no notification — read the task surface instead of waiting.`,
+    text: `${started} A completed delegation delivers its result as a durable notification input; one that is refused, fails or is stopped produces no notification — check wait_sub_sessions for local tasks or list_sub_sessions if available instead of sending another prompt.`,
   };
 }
 
