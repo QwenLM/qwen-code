@@ -15,8 +15,13 @@ public final class SessionModelConfig {
     public static final Set<String> REASONING_EFFORTS = Set.of("low", "medium", "high", "xhigh", "max");
     private static final Set<String> FIELDS = Set.of("protocol", "model", "base_url", "api_key", "generation_config");
     private static final Set<String> PROTOCOLS = Set.of("openai", "openai-responses", "anthropic", "gemini");
+    // The output budget travels under `max_tokens`, `max_completion_tokens` (required by
+    // OpenAI's GPT-5 / o-series Chat Completions endpoints) or `max_new_tokens`. The server
+    // keeps the caller's spelling; Core's provider pipelines decide what reaches the wire.
     private static final Set<String> SAMPLING = Set.of("temperature", "top_p", "top_k", "max_tokens",
-            "presence_penalty", "frequency_penalty", "seed");
+            "max_completion_tokens", "max_new_tokens", "presence_penalty", "frequency_penalty", "seed");
+    private static final Set<String> INTEGERS = Set.of("top_k", "max_tokens", "max_completion_tokens",
+            "max_new_tokens", "seed");
     private static final RequestDigests DIGESTS = new RequestDigests();
     private final Value value;
 
@@ -36,14 +41,17 @@ public final class SessionModelConfig {
     }
 
     private record Generation(Double temperature, Double topP, Integer topK,
-            Integer maxTokens, Double presencePenalty, Double frequencyPenalty,
-            Integer seed, String reasoningEffort) {
+            Integer maxTokens, Integer maxCompletionTokens, Integer maxNewTokens,
+            Double presencePenalty, Double frequencyPenalty, Integer seed,
+            String reasoningEffort) {
         Map<String, Object> wireValue() {
             Map<String, Object> result = new TreeMap<>();
             put(result, "temperature", temperature);
             put(result, "top_p", topP);
             put(result, "top_k", topK);
             put(result, "max_tokens", maxTokens);
+            put(result, "max_completion_tokens", maxCompletionTokens);
+            put(result, "max_new_tokens", maxNewTokens);
             put(result, "presence_penalty", presencePenalty);
             put(result, "frequency_penalty", frequencyPenalty);
             put(result, "seed", seed);
@@ -114,7 +122,7 @@ public final class SessionModelConfig {
                     throw invalid();
                 }
                 double n = fieldValue.doubleValue();
-                boolean integer = Set.of("top_k", "max_tokens", "seed").contains(key);
+                boolean integer = INTEGERS.contains(key);
                 if (integer && (n != Math.rint(n) || n < ("seed".equals(key) ? Integer.MIN_VALUE : 1)
                         || n > Integer.MAX_VALUE)
                         || "temperature".equals(key) && (n < 0 || n > 2)
@@ -131,6 +139,8 @@ public final class SessionModelConfig {
             generation = new Generation((Double) sampling.get("temperature"),
                     (Double) sampling.get("top_p"), (Integer) sampling.get("top_k"),
                     (Integer) sampling.get("max_tokens"),
+                    (Integer) sampling.get("max_completion_tokens"),
+                    (Integer) sampling.get("max_new_tokens"),
                     (Double) sampling.get("presence_penalty"),
                     (Double) sampling.get("frequency_penalty"),
                     (Integer) sampling.get("seed"),
