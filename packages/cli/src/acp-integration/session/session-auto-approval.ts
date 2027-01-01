@@ -55,6 +55,8 @@ export async function classifySessionAutoMode<TResponse>(input: {
   | {
       outcome: ReturnType<typeof applyAutoModeDecision>;
       denialState: ReturnType<Config['getAutoModeDenialState']>;
+      review: AutoApprovalReview;
+      decision: AutoModeDecision;
     }
 > {
   const prepared = prepareAutoModeEvaluation(
@@ -81,9 +83,13 @@ export async function classifySessionAutoMode<TResponse>(input: {
       }),
     );
     const cancellation = await input.cancelBeforeExecution();
-    if (cancellation) return { response: cancellation };
+    if (cancellation) {
+      review.cancel();
+      return { response: cancellation };
+    }
 
     if (isStalePlanRead(input.config, input.flow)) {
+      review.cancel();
       return {
         response: await input.earlyErrorResponse(
           new Error('Approval mode changed before confirmation. Please retry.'),
@@ -98,7 +104,10 @@ export async function classifySessionAutoMode<TResponse>(input: {
     }
     if (input.isPlanShellCall) {
       const invalid = await input.validatePlanShellContext();
-      if (invalid) return { response: invalid };
+      if (invalid) {
+        review.cancel();
+        return { response: invalid };
+      }
     }
 
     // Re-read after classification: concurrent calls may update denial state.
@@ -114,10 +123,13 @@ export async function classifySessionAutoMode<TResponse>(input: {
       denialState,
     );
     const hookCancellation = await input.cancelBeforeExecution();
-    if (hookCancellation) return { response: hookCancellation };
-    review.finish(decision, outcome);
-    return { outcome, denialState };
-  } finally {
+    if (hookCancellation) {
+      review.cancel();
+      return { response: hookCancellation };
+    }
+    return { outcome, denialState, review, decision };
+  } catch (error) {
     review.cancel();
+    throw error;
   }
 }

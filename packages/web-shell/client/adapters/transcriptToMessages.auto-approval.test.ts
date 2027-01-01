@@ -117,6 +117,65 @@ describe('transcriptBlocksToDaemonMessages autoApproval', () => {
     expect(events[0]).not.toHaveProperty('autoApproval.reasonCode');
   });
 
+  it('falls back to _meta.toolName when lifecycle metadata cannot supply a name', () => {
+    const events = normalizeDaemonEvent({
+      v: 1,
+      type: 'session_update',
+      data: {
+        sessionId: 'test',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'life-1',
+          _meta: {
+            toolName: 'Read',
+            toolLifecycle: { callId: 'life-1' },
+          },
+        },
+      },
+    });
+    expect(events).toMatchObject([
+      {
+        type: 'tool.update',
+        toolCallId: 'life-1',
+        toolName: 'Read',
+        nameOnly: true,
+      },
+    ]);
+  });
+
+  it('keeps content-bearing rawInput frames with an approval snapshot', () => {
+    const events = normalizeDaemonEvent({
+      v: 1,
+      type: 'session_update',
+      data: {
+        sessionId: 'test',
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'shell-1',
+          rawInput: { command: 'pwd' },
+          _meta: {
+            toolName: 'run_shell_command',
+            autoApproval: {
+              id: '00000000-0000-4000-8000-000000000001',
+              source: 'classifier',
+              result: 'approved',
+              stages: [],
+            },
+          },
+        },
+      },
+    });
+    expect(events).toMatchObject([
+      {
+        type: 'tool.update',
+        toolCallId: 'shell-1',
+        rawInput: { command: 'pwd' },
+        autoApproval: { result: 'approved' },
+      },
+    ]);
+    expect(events[0]).not.toHaveProperty('nameOnly');
+  });
+
   it('projects and replaces auto approval snapshots on one tool call', () => {
     const reviewing = {
       id: '00000000-0000-4000-8000-000000000001',

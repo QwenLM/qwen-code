@@ -105,6 +105,59 @@ describe('checkHostInputApproval AUTO review lifecycle', () => {
     expect(trace.finish).not.toHaveBeenCalled();
   });
 
+  it('cancels instead of finishing when the signal aborts during confirmation details', async () => {
+    const controller = new AbortController();
+    const { config, invocation } = setup(() => 0);
+    vi.mocked(invocation.getConfirmationDetails).mockImplementation(
+      async () => {
+        controller.abort();
+        return undefined as unknown as ToolCallConfirmationDetails;
+      },
+    );
+    const trace = { finish: vi.fn(), cancel: vi.fn() };
+    const result = await checkHostInputApproval({
+      config,
+      toolName: ToolNames.SHELL,
+      invocation,
+      signal: controller.signal,
+      hasExplicitAsk: false,
+      checkPermission: async () => ({ flow }),
+      evaluateAuto: async () => ({
+        decision: { via: 'fast-path:shell' },
+        review: trace as unknown as AutoApprovalReview,
+        actionFingerprint: 'fingerprint',
+      }),
+    });
+
+    expect(result).toEqual({ kind: 'aborted' });
+    expect(trace.cancel).toHaveBeenCalledOnce();
+    expect(trace.finish).not.toHaveBeenCalled();
+  });
+
+  it('cancels the review when confirmation details throw', async () => {
+    const { config, invocation } = setup(() => 0);
+    const failure = new Error('confirmation replaced');
+    vi.mocked(invocation.getConfirmationDetails).mockRejectedValue(failure);
+    const trace = { finish: vi.fn(), cancel: vi.fn() };
+    await expect(
+      checkHostInputApproval({
+        config,
+        toolName: ToolNames.SHELL,
+        invocation,
+        signal: new AbortController().signal,
+        hasExplicitAsk: false,
+        checkPermission: async () => ({ flow }),
+        evaluateAuto: async () => ({
+          decision: { via: 'fast-path:shell' },
+          review: trace as unknown as AutoApprovalReview,
+          actionFingerprint: 'fingerprint',
+        }),
+      }),
+    ).rejects.toBe(failure);
+    expect(trace.cancel).toHaveBeenCalledOnce();
+    expect(trace.finish).not.toHaveBeenCalled();
+  });
+
   it('cancels the review when the approval mode revision changes', async () => {
     const { config, invocation } = setup(() => 0);
     const getRevision = vi

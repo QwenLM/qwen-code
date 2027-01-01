@@ -15756,6 +15756,13 @@ export class Session implements SessionContext {
               );
             }
           };
+          let pendingReplacementReview:
+            | {
+                review: AutoApprovalReview;
+                decision: AutoModeDecision;
+                outcome: AutoModeOutcome;
+              }
+            | undefined;
 
           // Blocked early-returns; approved skips requestPermission;
           // fallback drops through to the existing manual-approval flow.
@@ -15771,23 +15778,35 @@ export class Session implements SessionContext {
               invocation.requiresAutoReviewOnAllow?.() === true,
             );
             if ('response' in classified) return classified.response;
-            const { outcome, denialState } = classified;
+            const { outcome, denialState, review, decision } = classified;
             if (isPlanShellCall) {
               const invalid = await validatePlanShellContext();
-              if (invalid) return invalid;
+              if (invalid) {
+                review.cancel();
+                return invalid;
+              }
             }
             switch (outcome.kind) {
               case 'approved': {
-                const automaticApproval = await confirmAutomaticReviewOnAllow(
-                  this.config,
-                  invocation,
-                  activeToolAbortSignal,
-                  flowResult,
-                );
+                let automaticApproval: Awaited<
+                  ReturnType<typeof confirmAutomaticReviewOnAllow>
+                >;
+                try {
+                  automaticApproval = await confirmAutomaticReviewOnAllow(
+                    this.config,
+                    invocation,
+                    activeToolAbortSignal,
+                    flowResult,
+                  );
+                } catch (error) {
+                  review.cancel();
+                  throw error;
+                }
                 if (
                   automaticApproval === 'mode-changed' ||
                   automaticApproval === 'requires-human'
                 ) {
+                  review.cancel();
                   return earlyErrorResponse(
                     new Error(
                       automaticApproval === 'mode-changed'
@@ -15803,13 +15822,16 @@ export class Session implements SessionContext {
                   );
                 }
                 if (automaticApproval === 'cancelled') {
+                  review.cancel();
                   return cancelBeforeExecutionIfAborted(toolName)!;
                 }
+                review.finish(decision, outcome);
                 autoModeAllowed = true;
                 toolSpanState.markAutoApproved();
                 break;
               }
               case 'blocked':
+                review.finish(decision, outcome);
                 toolSpanState.markAutoBlocked();
                 return earlyErrorResponse(
                   new Error(outcome.errorMessage),
@@ -15821,6 +15843,7 @@ export class Session implements SessionContext {
                   },
                 );
               case 'fallback':
+                review.finish(decision, outcome);
                 // Drop through to the manual-approval flow below.
                 updateAutoModeFallback(outcome, denialState);
                 break;
@@ -16288,10 +16311,24 @@ export class Session implements SessionContext {
                           return classified.response;
                         }
                         if (classified.outcome.kind === 'blocked') {
+                          classified.review.finish(
+                            classified.decision,
+                            classified.outcome,
+                          );
                           return reject(classified.outcome.errorMessage);
                         }
                         if (classified.outcome.kind === 'approved') {
                           hookSuppliedApproval = false;
+                          pendingReplacementReview = {
+                            review: classified.review,
+                            decision: classified.decision,
+                            outcome: classified.outcome,
+                          };
+                        } else {
+                          classified.review.finish(
+                            classified.decision,
+                            classified.outcome,
+                          );
                         }
                         updateAutoModeFallback(
                           classified.outcome,
@@ -16332,6 +16369,7 @@ export class Session implements SessionContext {
                             this.config.getApprovalMode() === ApprovalMode.YOLO
                           ))
                       ) {
+                        pendingReplacementReview?.review.cancel();
                         return earlyErrorResponse(
                           new Error(
                             invocation.requiresUserInteraction?.()
@@ -16348,19 +16386,32 @@ export class Session implements SessionContext {
                       }
                       // Automatic callbacks are provided by the resolved
                       // destination-specific confirmation object.
-                      if (confirmationDetails.onAutoConfirm) {
-                        await confirmationDetails.onAutoConfirm(
-                          this.config.getApprovalMode(),
-                        );
-                      } else {
-                        await confirmationDetails.onConfirm(
-                          ToolConfirmationOutcome.ProceedOnce,
-                        );
+                      try {
+                        if (confirmationDetails.onAutoConfirm) {
+                          await confirmationDetails.onAutoConfirm(
+                            this.config.getApprovalMode(),
+                          );
+                        } else {
+                          await confirmationDetails.onConfirm(
+                            ToolConfirmationOutcome.ProceedOnce,
+                          );
+                        }
+                      } catch (error) {
+                        pendingReplacementReview?.review.cancel();
+                        throw error;
                       }
                       const hookConfirmationCancellation =
                         cancelBeforeExecutionIfAborted(toolName);
                       if (hookConfirmationCancellation) {
+                        pendingReplacementReview?.review.cancel();
                         return hookConfirmationCancellation;
+                      }
+                      if (pendingReplacementReview) {
+                        pendingReplacementReview.review.finish(
+                          pendingReplacementReview.decision,
+                          pendingReplacementReview.outcome,
+                        );
+                        pendingReplacementReview = undefined;
                       }
                       recordAutoModeFallbackResolution(
                         ToolConfirmationOutcome.ProceedOnce,

@@ -11,11 +11,7 @@ import type { DOMElement } from 'ink';
 import { useMemo, useRef } from 'react';
 import type { IndividualToolCallDisplay } from '../../types.js';
 import { ToolCallStatus } from '../../types.js';
-import {
-  MIN_TOOL_RESULT_HEIGHT,
-  TOOL_ARGS_INLINE_MAX_LINES,
-  ToolMessage,
-} from './ToolMessage.js';
+import { TOOL_ARGS_INLINE_MAX_LINES, ToolMessage } from './ToolMessage.js';
 import { ToolConfirmationMessage } from './ToolConfirmationMessage.js';
 import { MINIMUM_MAX_HEIGHT } from '../shared/MaxSizedBox.js';
 import {
@@ -640,7 +636,7 @@ export const ToolGroupMessage: React.FC<ToolGroupMessageProps> = ({
     fixedHeight +
       approvalCount +
       nonCollapsibleTools.length +
-      countToolCallsWithResults * MIN_TOOL_RESULT_HEIGHT +
+      countToolCallsWithResults * MINIMUM_MAX_HEIGHT +
       argsCount * TOOL_ARGS_INLINE_MAX_LINES >
       availableTerminalHeight;
   const squeezedHeights = heightsForArgsLines(1);

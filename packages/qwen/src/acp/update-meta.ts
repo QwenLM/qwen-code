@@ -406,7 +406,9 @@ export class UpdateMetaTracker {
         update.status === undefined &&
         update.content === undefined &&
         update.title === undefined &&
-        update.kind === undefined) ||
+        update.kind === undefined &&
+        update.rawInput === undefined &&
+        update.rawOutput === undefined) ||
         (update.status === 'in_progress' &&
           update.kind === undefined &&
           (meta['shellProgress'] !== undefined ||

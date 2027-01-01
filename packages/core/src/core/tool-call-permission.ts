@@ -135,6 +135,10 @@ export async function checkHostInputApproval(options: {
   invocation: AnyToolInvocation;
   signal: AbortSignal;
   hasExplicitAsk: boolean;
+  onAutoPolicy?: (
+    result: 'approved' | 'blocked',
+    explicitAllow?: boolean,
+  ) => void;
   checkPermission: () => Promise<ToolCallPermission>;
   evaluateAuto: (flow: PermissionFlowResult) => Promise<{
     decision: AutoModeDecision;
@@ -158,7 +162,11 @@ export async function checkHostInputApproval(options: {
     | undefined;
   const { flow, modDecision } = await options.checkPermission();
   if (signal.aborted) return { kind: 'aborted' };
+  const approvalMode = getToolApprovalMode(config, name, flow);
   if (flow.finalPermission === 'deny') {
+    if (approvalMode === ApprovalMode.AUTO) {
+      options.onAutoPolicy?.('blocked');
+    }
     return { kind: 'denied', message: flow.denyMessage };
   }
   if (
@@ -174,7 +182,7 @@ export async function checkHostInputApproval(options: {
   const reviewInAutoMode =
     !flow.requiresUserInteraction &&
     !flow.needsRuleOrHook &&
-    shouldRunAutoModeForCall(getToolApprovalMode(config, name, flow), name);
+    shouldRunAutoModeForCall(approvalMode, name);
   const needsDetails =
     flow.finalPermission !== 'allow' ||
     modDecision?.decision === 'ask' ||
@@ -187,6 +195,12 @@ export async function checkHostInputApproval(options: {
         config,
         flow.pmExplicitAllow,
       )));
+  const policyApproved =
+    approvalMode === ApprovalMode.AUTO &&
+    flow.finalPermission === 'allow' &&
+    modDecision?.decision !== 'ask' &&
+    !hasExplicitAsk &&
+    !(reviewInAutoMode && needsDetails);
   if (signal.aborted) return { kind: 'aborted' };
   if (reviewInAutoMode && needsDetails) {
     const {
@@ -194,7 +208,10 @@ export async function checkHostInputApproval(options: {
       actionFingerprint,
       review: trace,
     } = await options.evaluateAuto(flow);
-    if (signal.aborted) return { kind: 'aborted' };
+    if (signal.aborted) {
+      trace?.cancel();
+      return { kind: 'aborted' };
+    }
     if (config.getApprovalModeRevision() !== modeRevision) {
       trace?.cancel();
       return modeChanged;
@@ -223,9 +240,19 @@ export async function checkHostInputApproval(options: {
     pendingAuto = { trace, decision, outcome: review };
   }
 
-  const details = needsDetails
-    ? await invocation.getConfirmationDetails(signal)
-    : undefined;
+  let details: ToolCallConfirmationDetails | undefined;
+  try {
+    details = needsDetails
+      ? await invocation.getConfirmationDetails(signal)
+      : undefined;
+  } catch (error) {
+    pendingAuto?.trace?.cancel();
+    throw error;
+  }
+  if (signal.aborted) {
+    pendingAuto?.trace?.cancel();
+    return { kind: 'aborted' };
+  }
   if (config.getApprovalModeRevision() !== modeRevision) {
     pendingAuto?.trace?.cancel();
     return modeChanged;
@@ -248,5 +275,8 @@ export async function checkHostInputApproval(options: {
     };
   }
   pendingAuto?.trace?.finish(pendingAuto.decision, pendingAuto.outcome);
+  if (policyApproved) {
+    options.onAutoPolicy?.('approved', flow.pmExplicitAllow);
+  }
   return { kind: 'allowed', details };
 }

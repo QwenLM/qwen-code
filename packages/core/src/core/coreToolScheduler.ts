@@ -4339,6 +4339,7 @@ export class CoreToolScheduler {
             continue;
           }
           const rejectPlanCall = (message: string) => {
+            this.autoReviews.cancel(reqInfo);
             this.setStatusInternal(reqInfo.callId, 'error', {
               ...createErrorResponse(
                 reqInfo,
@@ -4448,6 +4449,7 @@ export class CoreToolScheduler {
             if (
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
             ) {
+              review?.cancel();
               continue;
             }
 
@@ -4493,6 +4495,7 @@ export class CoreToolScheduler {
             if (
               this.cancelPreExecutionIfAborted(reqInfo.callId, signal, toolSpan)
             ) {
+              review?.cancel();
               continue;
             }
             if (isPlanShellCall) {
@@ -4508,19 +4511,27 @@ export class CoreToolScheduler {
                 continue;
               }
             }
-            review?.finish(decision, outcome);
             switch (outcome.kind) {
               case 'approved': {
-                const automaticApproval = await confirmAutomaticReviewOnAllow(
-                  this.config,
-                  invocation,
-                  signal,
-                  flowResult,
-                );
+                let automaticApproval: Awaited<
+                  ReturnType<typeof confirmAutomaticReviewOnAllow>
+                >;
+                try {
+                  automaticApproval = await confirmAutomaticReviewOnAllow(
+                    this.config,
+                    invocation,
+                    signal,
+                    flowResult,
+                  );
+                } catch (error) {
+                  review?.cancel();
+                  throw error;
+                }
                 if (
                   automaticApproval === 'mode-changed' ||
                   automaticApproval === 'requires-human'
                 ) {
+                  review?.cancel();
                   this.setStatusInternal(
                     reqInfo.callId,
                     'error',
@@ -4545,6 +4556,7 @@ export class CoreToolScheduler {
                   continue;
                 }
                 if (automaticApproval === 'cancelled') {
+                  review?.cancel();
                   this.cancelPreExecutionIfAborted(
                     reqInfo.callId,
                     signal,
@@ -4552,6 +4564,7 @@ export class CoreToolScheduler {
                   );
                   continue;
                 }
+                review?.finish(decision, outcome);
                 this.setToolCallOutcome(
                   reqInfo.callId,
                   ToolConfirmationOutcome.ProceedAlways,
@@ -4561,6 +4574,7 @@ export class CoreToolScheduler {
                 continue;
               }
               case 'blocked':
+                review?.finish(decision, outcome);
                 debugLogger.warn(
                   `Auto mode blocked (${outcome.reason}): tool=${canonicalName}, ` +
                     formatDenialStateLog(denialState),
@@ -4584,6 +4598,7 @@ export class CoreToolScheduler {
                 this.finalizeToolSpan(reqInfo.callId);
                 continue;
               case 'fallback':
+                review?.finish(decision, outcome);
                 // Drop through to the manual-approval flow below. The
                 // pending dialog tells the user what's being asked;
                 // operators see recovery fallbacks in the debug log. A
@@ -6511,6 +6526,18 @@ export class CoreToolScheduler {
         invocation: call.invocation,
         signal,
         hasExplicitAsk: this.preToolUseAsks.has(callId),
+        onAutoPolicy: (result, explicitAllow = false) => {
+          if (result === 'blocked') {
+            this.autoReviews.start(call.request).policy('blocked');
+          } else {
+            recordAutoModeAllow(
+              this.config,
+              canonicalToolName(call.request.name),
+              call.invocation.params as Record<string, unknown>,
+            );
+            this.autoReviews.allow(call.request, explicitAllow);
+          }
+        },
         checkPermission: () => this.checkPermission(call, signal),
         evaluateAuto: (flow) => this.evaluateCallInAutoMode(call, flow, signal),
       });

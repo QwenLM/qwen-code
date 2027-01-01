@@ -15,6 +15,7 @@
 ## 风险与范围
 
 - `serve` 的 hosted harness 在工具调用和循环唤醒时调用 `classifyAction`，但不传入 `review`。这些决策不产生 `autoApproval` 快照，因此 Web Shell 无法展示，也不计入会话级 AUTO 统计。
+- `packages/qwen` ACP 子进程尚未发送 `_meta.autoApproval` 快照或会话级 AUTO 统计。由于快照是可选字段，daemon 会忽略其缺失并正常降级。
 - VS Code companion 在触发工具回调前跳过仅携带 `_meta.autoApproval` 元数据的更新。其工具卡不展示 AUTO 审批进度或决策。
 
 ## 验收与后续

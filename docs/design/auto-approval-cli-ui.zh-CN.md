@@ -41,6 +41,7 @@ AUTO 审批决策已经以显式快照发布，但 OpenTUI CLI 工具 transcript
 - 展示分类器 prompt、模型推理、分类器原始 reason、工具参数或原始执行错误作为 Auto 详情。
 - 改变审批策略或 `fallback` 的语义。
 - VS Code companion 工具卡：companion 跳过仅携带 `_meta.autoApproval` 的元数据更新，因此不展示 AUTO 审批进度或决策。
+- 紧凑的仅 memory 摘要与纯并行代理面板中的内联 Auto 行；完整展开的单个工具卡会展示这些信息。
 
 ## 提议方案
 
@@ -61,7 +62,7 @@ Ink 的 `useReactToolScheduler` 将可选快照传给 `IndividualToolCallDisplay
 - `reviewing` 只有在审查持续约 500ms 后才有资格显示；标签包含 `Auto · reviewing` 和当前阶段。
 - 终态使用显式结果：`approved`、`blocked`、`fallback` 或 `cancelled`。
 - 终态来源标签为 `classifier`、`shell fast path`、`fast path`、`destructive guard`、`policy`、`allow rule` 和 `fallback`。未知来源显示 `source`。结果已是 `fallback` 时省略同名来源。
-- 将终态可选的 `reasonCode` 映射为本地化标签，如 `classifier unavailable`；未知原因码显示 `reason`。若来源已说明原因，则省略重复的原因标签：`blocked:destructive-command` 只显示 `destructive guard`，不再显示 `destructive command`。
+- 将终态可选的 `reasonCode` 映射为本地化标签，如 `classifier unavailable`；未知原因码显示 `reason`。若来源已说明原因，则省略重复的原因标签：`blocked:destructive-command` 只显示 `destructive guard`，不再显示 `destructive command`；`classifier` 配 `classifier_blocked` 只显示 `classifier`。
 - 阶段行只显示 `fast`、`thinking` 和 `main`。阶段没有 model 或 token 字段时省略该字段。未知或缺失 token 省略；真实零值保留为 `0`。模型标识在显示前会去除终端控制序列并压平为单行。
 - 仅在存在时显示耗时，并使用现有 CLI duration 约定格式化。
 - 映射不读取 `tool-end.success`、`tool-end.summary`、确认结果、工具输出、args 或错误文本来创建 Auto 状态。

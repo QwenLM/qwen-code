@@ -511,6 +511,52 @@ describe('CoreToolScheduler AUTO approval snapshots', () => {
     });
   });
 
+  it('cancels the review instead of finishing approved when confirmation changes the mode', async () => {
+    let approvalMode = ApprovalMode.AUTO;
+    const execute = vi.fn().mockResolvedValue(textResult('unexpected'));
+    const tool = askingTool({
+      getDefaultPermission: async () => 'allow',
+      getConfirmationDetails: vi.fn(async () => {
+        approvalMode = ApprovalMode.DEFAULT;
+        return {
+          type: 'exec' as const,
+          title: 'Need permission',
+          command: 'npm test',
+          rootCommand: 'npm',
+          onConfirm: vi.fn(),
+        };
+      }),
+      execute,
+    });
+    const build = tool.build.bind(tool);
+    vi.spyOn(tool, 'build').mockImplementation((params) => {
+      const invocation = build(params);
+      invocation.requiresAutoReviewOnAllow = () => true;
+      return invocation;
+    });
+    const harness = createHarness(tool, {
+      getApprovalMode: () => approvalMode,
+    });
+    runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
+
+    await scheduleAndSettle(
+      harness,
+      shellRequest('auto-confirm-mode-change', 'npm test'),
+    );
+
+    const completed = harness.onAllToolCallsComplete.mock.calls[0]?.[0] as
+      | CompletedToolCall[]
+      | undefined;
+    expect(completed?.[0]?.status).toBe('error');
+    expect(completed?.[0]?.response.error?.message).toBe(
+      'Approval mode changed before confirmation. Please retry.',
+    );
+    expect(completed?.[0]?.autoApproval).toMatchObject({
+      result: 'cancelled',
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('records Auto reviews under the session captured at scheduling', async () => {
     const { uiTelemetryService } = await import('../telemetry/uiTelemetry.js');
     const owner = 'auto-schedule-owner';

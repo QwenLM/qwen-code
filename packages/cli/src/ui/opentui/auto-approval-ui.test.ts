@@ -41,7 +41,7 @@ describe('autoApprovalDisplay', () => {
     ).toContain('shell fast path');
   });
 
-  it('does not repeat the destructive reason when the source already explains it', () => {
+  it('does not repeat reasons already explained by the source', () => {
     const blocked = (reasonCode: AutoApprovalSnapshot['reasonCode']) =>
       autoApprovalDisplay(
         snapshot({
@@ -54,6 +54,17 @@ describe('autoApprovalDisplay', () => {
       )?.detail;
     expect(blocked('destructive_command')).toBe('destructive guard');
     expect(blocked('safety_check')).toBe('destructive guard · safety check');
+    expect(
+      autoApprovalDisplay(
+        snapshot({
+          result: 'blocked',
+          source: 'classifier',
+          reasonCode: 'classifier_blocked',
+          stages: [],
+          durationMs: undefined,
+        }),
+      )?.detail,
+    ).toBe('classifier');
   });
 
   it('maps each explicit terminal result without consulting execution state', () => {

@@ -57,6 +57,25 @@ const STAGES: Record<AutoApprovalClassifierStage, true> = {
   thinking: true,
   main: true,
 };
+const REASON_CODES: Record<
+  NonNullable<AutoApprovalSnapshot['reasonCode']>,
+  true
+> = {
+  classifier_blocked: true,
+  destructive_command: true,
+  safety_check: true,
+  ask_rule: true,
+  plan_mode_floor: true,
+  org_ask_ceiling: true,
+  classifier_unavailable: true,
+  external_write: true,
+  external_read: true,
+  external_directory: true,
+  classifier_blocked_retry: true,
+  consecutive_block: true,
+  consecutive_unavailable: true,
+  total_denial: true,
+};
 const STAGE_STATUSES: Record<
   AutoApprovalSnapshot['stages'][number]['status'],
   true
@@ -100,6 +119,9 @@ function cloneSnapshot(
     !Object.hasOwn(FAST_PATH_BY_SOURCE, snapshot.source) ||
     typeof snapshot.result !== 'string' ||
     !Object.hasOwn(RESULTS, snapshot.result) ||
+    (snapshot.reasonCode !== undefined &&
+      (typeof snapshot.reasonCode !== 'string' ||
+        !Object.hasOwn(REASON_CODES, snapshot.reasonCode))) ||
     !Array.isArray(snapshot.stages) ||
     !snapshot.stages.every(isValidStage) ||
     (snapshot.durationMs !== undefined &&

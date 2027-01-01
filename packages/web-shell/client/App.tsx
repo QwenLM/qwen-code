@@ -18213,14 +18213,10 @@ export function App({
             (option) => option.kind === 'allow_once',
           );
           if (allowOnce) {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('mode.autoApproved', { tool: approval.title || '' }),
-                clearActiveText: false,
-              },
-            ]);
+            dispatchAutoApprovalNotice(
+              store.dispatch,
+              t('mode.autoApproved', { tool: approval.title || '' }),
+            );
             sessionActions
               .submitPermission(approval.id, allowOnce.id)
               .catch((error: unknown) =>

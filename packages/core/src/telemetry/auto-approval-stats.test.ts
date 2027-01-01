@@ -273,6 +273,7 @@ describe('AutoApprovalStatsStore', () => {
       { durationMs: -1 },
       { source: 'constructor' },
       { result: 'constructor' },
+      { reasonCode: 'constructor' },
       { stages: [{ ...original.stages[0], status: 'constructor' }] },
       { stages: [{ ...original.stages[0], stage: 'constructor' }] },
       { stages: [{ ...original.stages[0], startedAt: -1 }] },

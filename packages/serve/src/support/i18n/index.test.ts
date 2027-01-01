@@ -291,6 +291,12 @@ describe('supported language resolution', () => {
         'stage',
       ]) {
         expect(catalog[key], `${code}: ${key}`).toMatch(/\S/);
+        if (
+          code !== 'en' &&
+          ['plan mode', 'thinking', 'unavailable'].includes(key)
+        ) {
+          expect(catalog[key], `${code}: ${key}`).not.toBe(key);
+        }
       }
     },
   );

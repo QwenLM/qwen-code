@@ -1238,11 +1238,12 @@ function normalizeSessionUpdate(
     }
     case 'tool_call':
     case 'tool_call_update': {
-      // A metadata-only frame (no status/kind/title/content) carrying only
-      // `_meta.toolLifecycle` and/or `_meta.autoApproval` is self-describing:
-      // it may name or annotate an existing block by `toolCallId`, and must
-      // never create one or be treated as a phase change. The name is
-      // deliberately not folded into the block's human-readable `title`.
+      // A metadata-only frame (no status/kind/title/content/rawInput/rawOutput)
+      // carrying only `_meta.toolLifecycle` and/or `_meta.autoApproval` is
+      // self-describing: it may name or annotate an existing block by
+      // `toolCallId`, and must never create one or be treated as a phase
+      // change. The name is deliberately not folded into the block's
+      // human-readable `title`.
       const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
       if (
         meta &&
@@ -1251,7 +1252,9 @@ function normalizeSessionUpdate(
         update['status'] === undefined &&
         update['content'] === undefined &&
         update['title'] === undefined &&
-        update['kind'] === undefined
+        update['kind'] === undefined &&
+        update['rawInput'] === undefined &&
+        update['rawOutput'] === undefined
       ) {
         const hasLifecycle = Object.hasOwn(meta, 'toolLifecycle');
         const lifecycle = hasLifecycle
@@ -1262,7 +1265,7 @@ function normalizeSessionUpdate(
         const autoApproval = parseAutoApproval(meta['autoApproval']);
         const toolName =
           capToolName(lifecycle?.toolName) ??
-          (hasLifecycle ? undefined : capToolName(getString(meta, 'toolName')));
+          capToolName(getString(meta, 'toolName'));
         if (!lifecycleCallId || (!toolName && !autoApproval)) return [];
         return [
           {

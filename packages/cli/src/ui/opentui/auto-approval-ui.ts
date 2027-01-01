@@ -137,8 +137,9 @@ export function autoApprovalDisplay(
           ? 'red'
           : 'dim';
   const redundantReason =
-    source === 'blocked:destructive-command' &&
-    reasonCode === 'destructive_command';
+    (source === 'blocked:destructive-command' &&
+      reasonCode === 'destructive_command') ||
+    (source === 'classifier' && reasonCode === 'classifier_blocked');
   const detail = [
     source === 'fallback' && result === 'fallback'
       ? undefined

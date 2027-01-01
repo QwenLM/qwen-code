@@ -41,6 +41,7 @@ AUTO approval decisions are already published as explicit snapshots, but the Ope
 - Displaying classifier prompts, model reasoning, classifier raw reason text, tool arguments, or raw execution errors as Auto details.
 - Changing approval policy or the meaning of `fallback`.
 - VS Code companion tool cards: the companion skips metadata-only `_meta.autoApproval` updates, so it does not show AUTO review progress or decisions.
+- Inline Auto rows inside compact memory-only summaries and pure parallel-agent panels; individual full tool cards do render them.
 
 ## Proposed solution
 
@@ -61,7 +62,7 @@ Introduce pure CLI UI helpers that map a snapshot to a safe display model:
 - `reviewing` is eligible for display only after the snapshot has remained in review for about 500 ms; its label includes `Auto · reviewing` and the current stage.
 - A terminal result uses the exact explicit result: `approved`, `blocked`, `fallback`, or `cancelled`.
 - Terminal source labels are `classifier`, `shell fast path`, `fast path`, `destructive guard`, `policy`, `allow rule`, and `fallback`. Unknown sources use `source`. Omit the `fallback` source when the result already says `fallback`.
-- Map an optional terminal `reasonCode` to a translated label, such as `classifier unavailable`, or `reason` for an unknown code. Omit a redundant reason when the source already explains it: `blocked:destructive-command` needs only `destructive guard`, not a second `destructive command` label.
+- Map an optional terminal `reasonCode` to a translated label, such as `classifier unavailable`, or `reason` for an unknown code. Omit a redundant reason when the source already explains it: `blocked:destructive-command` needs only `destructive guard`, not a second `destructive command` label; `classifier` with `classifier_blocked` needs only `classifier`.
 - Stage rows show `fast`, `thinking`, and `main` only. A stage with no model or token field omits that field. Unknown or missing token values are omitted; a real zero remains visible as `0`. Model identifiers are flattened to one line with terminal control sequences stripped before display.
 - Duration is shown only when present and is formatted using the existing CLI duration conventions.
 - The mapping never reads `tool-end.success`, `tool-end.summary`, confirmation resolution, tool output, args, or error text to create an Auto status.

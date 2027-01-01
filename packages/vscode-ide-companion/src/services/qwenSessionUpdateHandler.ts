@@ -160,14 +160,14 @@ export class QwenSessionUpdateHandler {
 
       case 'tool_call_update': {
         if (
-          (update._meta?.['toolLifecycle'] !== undefined &&
-            !('status' in update) &&
-            !('content' in update)) ||
-          (update._meta?.['autoApproval'] !== undefined &&
-            !('status' in update) &&
-            !('content' in update) &&
-            !('title' in update) &&
-            !('kind' in update))
+          (update._meta?.['toolLifecycle'] !== undefined ||
+            update._meta?.['autoApproval'] !== undefined) &&
+          !('status' in update) &&
+          !('content' in update) &&
+          !('title' in update) &&
+          !('kind' in update) &&
+          !('rawInput' in update) &&
+          !('rawOutput' in update)
         ) {
           break;
         }
