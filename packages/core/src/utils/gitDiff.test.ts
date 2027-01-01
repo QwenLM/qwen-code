@@ -434,6 +434,19 @@ describe('fetchGitDiff', () => {
 describe('fetchGitDiffHunks', () => {
   useFreshRepo();
 
+  it.each(['diff.noprefix', 'diff.mnemonicPrefix'])(
+    'preserves workspace and single-file hunks with %s enabled',
+    async (config) => {
+      await commit(repo, { 'demo.txt': 'before\n' });
+      await write(repo, { 'demo.txt': 'after\n' });
+      await git(repo, 'config', config, 'true');
+
+      const hunks = (await fetchGitDiffHunks(repo)).get('demo.txt');
+      expect(hunks).toMatchObject([{ lines: ['-before', '+after'] }]);
+      expect((await hunksFor(repo, 'demo.txt')).hunks).toEqual(hunks);
+    },
+  );
+
   it('returns hunks for modified tracked files', async () => {
     await commit(repo, { 'a.txt': 'one\ntwo\nthree\n' });
     await write(repo, { 'a.txt': 'one\nTWO\nthree\n' });
