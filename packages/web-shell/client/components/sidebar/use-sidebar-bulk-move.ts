@@ -27,8 +27,11 @@ import {
 } from '../../utils/session-move-targets';
 import { requestToast } from '../ToastHost';
 import {
+  captureNavigationApproval,
   hasUnsavedNavigationGuard,
+  isNavigationApprovalCurrent,
   runNavigationWithGuardAsync,
+  type NavigationApproval,
 } from '../../unsaved-navigation-guard';
 
 export interface SidebarBulkMoveCandidate {
@@ -164,7 +167,7 @@ export async function executeSidebarSingleMove(params: {
     : undefined;
   setMoveSubmitting(true);
   setMoveError(undefined);
-  let navigationApproved = false;
+  let approval: NavigationApproval | undefined;
   try {
     const move = () =>
       client.moveSession(sessionId, {
@@ -174,7 +177,7 @@ export async function executeSidebarSingleMove(params: {
     const result =
       openInSource && hasUnsavedNavigationGuard()
         ? await runNavigationWithGuardAsync(async () => {
-            navigationApproved = true;
+            approval = captureNavigationApproval();
             return move();
           })
         : await move();
@@ -222,7 +225,7 @@ export async function executeSidebarSingleMove(params: {
         result.workspaceCwd,
         undefined,
         releaseSource ? 'replace' : undefined,
-        navigationApproved ? true : undefined,
+        approval && isNavigationApprovalCurrent(approval),
       );
     }
   } catch (err) {
@@ -424,7 +427,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
           const releaseSource = openInSource
             ? navigation?.holdSessionForMove(startingId)
             : undefined;
-          let navigationApproved = false;
+          let approval: NavigationApproval | undefined;
           try {
             const move = () =>
               client.moveSession(session.sessionId, {
@@ -434,7 +437,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
             const result =
               openInSource && hasUnsavedNavigationGuard()
                 ? await runNavigationWithGuardAsync(async () => {
-                    navigationApproved = true;
+                    approval = captureNavigationApproval();
                     return move();
                   })
                 : await move();
@@ -478,7 +481,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
                 result.workspaceCwd,
                 undefined,
                 releaseSource ? 'replace' : undefined,
-                navigationApproved ? true : undefined,
+                approval && isNavigationApprovalCurrent(approval),
               );
             }
           } catch (err) {

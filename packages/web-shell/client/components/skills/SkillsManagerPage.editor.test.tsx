@@ -249,15 +249,14 @@ const openRefreshDialog = async () => {
   await act(async () => findButton('Refresh from source', container)!.click());
   await act(async () => findButton('Refresh now')!.click());
 };
-const startPendingRefresh = async () => {
+const startPendingRefresh = async (draft?: string) => {
   mockSkillFiles(githubSource);
-  let resolve!: (value: DaemonSkillSourceRefreshResult) => void;
-  skillsState.current.refreshFromSource.mockReturnValue(
-    new Promise<DaemonSkillSourceRefreshResult>((r) => (resolve = r)),
-  );
-  await renderAndOpenSkill();
+  const pending = Promise.withResolvers<DaemonSkillSourceRefreshResult>();
+  skillsState.current.refreshFromSource.mockReturnValue(pending.promise);
+  const editor = await renderAndOpenSkill();
+  if (draft) await markDirty(editor, draft);
   await openRefreshDialog();
-  return resolve;
+  return pending;
 };
 describe('SkillsManagerPage inline editor, create, and refresh integration', () => {
   it('shows Refresh from source only for skills with GitHub metadata and guards unsaved leave', async () => {
@@ -363,13 +362,8 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
   });
   it('does not intercept navigation while adding a file with a clean buffer', async () => {
     mockSkillFiles();
-    let resolveWrite!: (value: DaemonSkillFileWriteResult) => void;
-    skillsState.current.writeFile.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveWrite = resolve;
-        }),
-    );
+    const pending = Promise.withResolvers<DaemonSkillFileWriteResult>();
+    skillsState.current.writeFile.mockReturnValue(pending.promise);
     await renderAndOpenSkill();
     await act(async () => findButton('New file', container)!.click());
     await act(async () => {
@@ -387,7 +381,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(proceed).toHaveBeenCalledOnce();
     expect(document.body.textContent).not.toContain('Discard unsaved changes?');
     await act(async () => {
-      resolveWrite({
+      pending.resolve({
         skillName: 'gh-skill',
         scope: 'workspace',
         path: 'notes.md',
@@ -463,66 +457,58 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     await flush();
     expect(editorTextarea()!.value).toBe(updated);
   });
-  it('surfaces a refresh failure and reloads files after the host suspends mid-refresh', async () => {
-    let rejectRefresh!: (error: Error) => void;
-    skillsState.current.refreshFromSource.mockReturnValue(
-      new Promise<DaemonSkillSourceRefreshResult>((_resolve, reject) => {
-        rejectRefresh = reject;
-      }),
-    );
-    await openDirty('local draft', githubSource);
-    await openRefreshDialog();
+  it.each(['success', 'failure'])(
+    'reports refresh %s when it finishes during approval',
+    async (outcome) => {
+      const pending = await startPendingRefresh('local draft');
+      suspended = true;
+      await renderPage();
+      await act(async () => {
+        if (outcome === 'success') pending.resolve(refreshResult(true));
+        else pending.reject(new Error('refresh failed'));
+      });
+      suspended = false;
+      await renderPage();
+      if (outcome === 'success') {
+        expect(document.body.textContent).toContain(
+          '0 added, 1 updated, 0 removed, 0 unchanged',
+        );
+      } else {
+        expect(document.body.textContent).toContain('refresh failed');
+        expect(editorTextarea()!.value).toContain('local draft');
+      }
+      expect(skillsState.current.listFiles).toHaveBeenCalledTimes(2);
+    },
+  );
+  it('restores the blocking refresh dialog when approval finishes before refresh', async () => {
+    const { resolve } = await startPendingRefresh('local draft');
     suspended = true;
     await renderPage();
-    await act(async () => {
-      rejectRefresh(new Error('refresh failed'));
-    });
-    await flush();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     suspended = false;
     await renderPage();
-    await flush();
-    expect(document.body.textContent).toContain('refresh failed');
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(findButton('Refreshing…', dialog)?.disabled).toBe(true);
+    expect(findButton('cancel', dialog)?.disabled).toBe(true);
     expect(editorTextarea()!.value).toContain('local draft');
-    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(2);
-  });
-  it('surfaces a completed refresh and reloads files after the host suspends mid-refresh', async () => {
-    let resolveRefresh!: (value: DaemonSkillSourceRefreshResult) => void;
-    skillsState.current.refreshFromSource.mockReturnValue(
-      new Promise<DaemonSkillSourceRefreshResult>((resolve) => {
-        resolveRefresh = resolve;
-      }),
-    );
-    await openDirty('local draft', githubSource);
-    await openRefreshDialog();
-    suspended = true;
-    await renderPage();
-    await act(async () => {
-      resolveRefresh(refreshResult(true));
-    });
-    await flush();
-    suspended = false;
-    await renderPage();
-    await flush();
-    expect(document.body.textContent).toContain(
-      '0 added, 1 updated, 0 removed, 0 unchanged',
-    );
-    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(2);
+    mockRead('Upstream body');
+    await act(async () => resolve(refreshResult(true)));
+    await act(async () => findButton('Done')!.click());
+    expect(skillsState.current.refreshFromSource).toHaveBeenCalledOnce();
+    expect(editorTextarea()!.value).toBe('Upstream body');
   });
   it('ignores a create response that resolves after a workspace switch', async () => {
     mockSkillFiles();
-    let resolveCreate!: (value: DaemonSkillMutationResult) => void;
-    skillsState.current.create.mockReturnValue(
-      new Promise<DaemonSkillMutationResult>((resolve) => {
-        resolveCreate = resolve;
-      }),
-    );
+    const pending = Promise.withResolvers<DaemonSkillMutationResult>();
+    skillsState.current.create.mockReturnValue(pending.promise);
     await renderPage();
     await submitCreateDialog('gh-skill', 'Stale create');
     workspaceState.current.client = { switched: true };
     await renderPage();
     skillsState.current.reloadConfig.mockClear();
     await act(async () => {
-      resolveCreate({
+      pending.resolve({
         skillName: 'gh-skill',
         scope: 'workspace',
         installedPath: '/workspace/other/.qwen/skills/gh-skill/SKILL.md',
@@ -536,12 +522,12 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();
   });
   it('ignores a refresh response that resolves after a workspace switch', async () => {
-    const resolveRefresh = await startPendingRefresh();
+    const { resolve } = await startPendingRefresh();
     workspaceState.current.client = { switched: true };
     await renderPage();
     skillsState.current.reloadConfig.mockClear();
     skillsState.current.listFiles.mockClear();
-    await act(async () => resolveRefresh(refreshResult(true)));
+    await act(async () => resolve(refreshResult(true)));
     await flush();
     expect(skillsState.current.reloadConfig).not.toHaveBeenCalled();
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();
@@ -552,21 +538,17 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       skillName: 'gh-skill',
       scope: 'workspace',
     });
-    let resolveReload!: (value: {
+    const pending = Promise.withResolvers<{
       skills: DaemonWorkspaceSkillStatus[];
-    }) => void;
-    skillsState.current.reloadConfig.mockReturnValue(
-      new Promise<{ skills: DaemonWorkspaceSkillStatus[] }>((resolve) => {
-        resolveReload = resolve;
-      }),
-    );
+    }>();
+    skillsState.current.reloadConfig.mockReturnValue(pending.promise);
     await renderPage();
     await submitCreateDialog('gh-skill', 'Reload race');
     await flush();
     workspaceState.current.client = { switched: true };
     await renderPage();
     await act(async () => {
-      resolveReload({ skills: skillsState.current.skills });
+      pending.resolve({ skills: skillsState.current.skills });
     });
     await flush();
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();
@@ -574,7 +556,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     expect(findButton('New skill', container)).toBeDefined();
   });
   it('ignores a refresh response after the selected skill changes', async () => {
-    const resolveRefresh = await startPendingRefresh();
+    const { resolve } = await startPendingRefresh();
     skillsState.current.skills = skillsState.current.skills.filter(
       (skill) => skill.name !== 'gh-skill',
     );
@@ -583,7 +565,7 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     const editor = editorTextarea()!;
     await markDirty(editor, 'local draft');
     skillsState.current.listFiles.mockClear();
-    await act(async () => resolveRefresh(refreshResult(true)));
+    await act(async () => resolve(refreshResult(true)));
     await flush();
     expect(editorTextarea()!.value).toContain('local draft');
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();

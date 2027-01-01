@@ -1,6 +1,6 @@
 # Web Shell Inline Skill Creation, Multi-File Editor, and Source Refresh
 
-> 中文版本：[web-shell-skill-editor-and-refresh.zh-CN.md](./web-shell-skill-editor-and-refresh.zh-CN.md)
+[English](./web-shell-skill-editor-and-refresh.md) | [简体中文](./web-shell-skill-editor-and-refresh.zh-CN.md)
 
 ## Status
 
@@ -97,7 +97,9 @@ Workspace-qualified routes delegate lookup to `resolveWorkspaceRuntimeFromParam`
   - Monospace text editor with `Save` (`Cmd/Ctrl+S`), `Discard`, `New file`, `Delete file` (with `AlertDialog` confirmation), inline frontmatter/save error banner, read-only badge and disabled editing for read-only Skills, and friendly notices for binary or `>1 MiB` files.
   - New-file creation uses create-only (`createOnly`) writes: a concurrently created path returns a conflict, refreshes the file tree, and is never overwritten with empty content.
   - Unsaved-changes guard on file switch, new-file creation, navigating back/closing the Skills page (`AlertDialog`), app-level sidebar navigation (including re-clicking the Plugins entry to reset the embedded manager), command-palette actions, workspace-menu management targets, new/standalone session creation and switching, full-page views and split view, browser history Back/Forward (`popstate`) navigation, and browser `beforeunload`. The guard defers navigation state resets until the user confirms discarding; keeping edits leaves the draft and embedded detail intact.
-- **Refresh Source dialog (`SkillRefreshDialog.tsx`)**: Action button is shown in the detail header only when the Skill is writable and has recorded GitHub `source` metadata. Displays the URL, last-updated time, an unsaved-edits warning when dirty, and a structured added/updated/removed/unchanged summary after refresh.
+  - For browser Back and Forward, return to the original entry before prompting. Replay the signed history offset only after confirmation. Use the browser entry index when available and record positions on Web Shell entries for older browsers.
+  - When a session move completes, check that the editor and draft revision still match the discard confirmation before following the moved session.
+- **Refresh Source dialog (`SkillRefreshDialog.tsx`)**: Action button is shown in the detail header only when the Skill is writable and has recorded GitHub `source` metadata. Displays the URL, last-updated time, an unsaved-edits warning when dirty, and a structured added/updated/removed/unchanged summary after refresh. Tool approval temporarily hides the dialog. If the request is still pending on return, reopen the dialog before allowing further edits.
 - **Localization**: All new strings are localized across all 6 Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`, `ja`).
 
 ## Acceptance Criteria

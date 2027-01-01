@@ -241,66 +241,64 @@ describe('navigation ownership', () => {
     expect(push).not.toHaveBeenCalled();
     expect(target.sessionId).toBe('a');
   });
-  it('guards browser history popstate navigation while an unsaved guard is active', async () => {
-    const popWaiters: Array<() => void> = [];
-    const testPopListener = () =>
-      popWaiters.splice(0).forEach((resolve) => resolve());
-    window.addEventListener('popstate', testPopListener, true);
-    const traverseBack = async () => {
-      const seen = new Promise<void>((resolve) => popWaiters.push(resolve));
-      window.history.back();
-      await seen;
-      await Promise.resolve();
-    };
-    window.history.pushState({ marker: 'before' }, '', '/agentic-code/goals');
-    window.history.pushState(
-      { marker: 'session' },
-      '',
-      '/agentic-code/session/p',
-    );
-    const bubbled: string[] = [];
-    const appListener = () => bubbled.push(window.location.pathname);
-    window.addEventListener('popstate', appListener);
-    render();
-    expect(window.location.pathname).toBe('/agentic-code/session/p');
-    act(() => controller!.openPage('plugins'));
-    expect(window.location.pathname).toBe('/agentic-code/plugins');
-    expect(controller!.route.page).toBe('plugins');
-    const guarded: Array<() => void> = [];
-    const unregister = registerUnsavedNavigationGuard((proceed) => {
-      guarded.push(proceed);
+  async function traverse(action: () => void) {
+    await act(async () => {
+      const popped = new Promise<void>((resolve) =>
+        window.addEventListener('popstate', () => resolve(), { once: true }),
+      );
+      action();
+      await popped;
     });
-    try {
-      history.replaceState(null, '', '/agentic-code/plugins?fanout=1');
-      await act(async () => {
-        await traverseBack();
-      });
-      expect(window.location.pathname).toBe('/agentic-code/plugins');
-      expect(window.location.search).toBe('?fanout=1');
+  }
+  it.each([-1, 2])(
+    'preserves history on cancel and replays the requested jump of %i',
+    async (jump) => {
+      history.replaceState(
+        { marker: 'session' },
+        '',
+        '/agentic-code/session/p',
+      );
+      const bubbled = vi.fn();
+      window.addEventListener('popstate', bubbled);
+      render();
+      act(() => controller!.openPage('plugins'));
+      act(() => controller!.openPage('settings'));
+      act(() => controller!.openPage('goals'));
+      const length = history.length;
+      await traverse(() => history.go(-2));
       expect(controller!.route.page).toBe('plugins');
-      expect(guarded).toHaveLength(1);
-      expect(bubbled).toEqual([]);
-      await act(async () => {
-        const replayed = new Promise<void>((resolve) => {
-          window.addEventListener('popstate', () => resolve(), { once: true });
-        });
-        continueGuardedNavigation(guarded[0]!);
-        await replayed;
-        await Promise.resolve();
-      });
-      expect(window.location.pathname).toBe('/agentic-code/session/p');
-      expect(controller!.route.page).toBe('chat');
-      unregister();
-      await act(async () => {
-        await traverseBack();
-      });
-      expect(window.location.pathname).toBe('/agentic-code/goals');
-    } finally {
-      unregister();
-      window.removeEventListener('popstate', testPopListener, true);
-      window.removeEventListener('popstate', appListener);
-    }
-  });
+      history.replaceState(null, '', '/agentic-code/plugins?fanout=1');
+      bubbled.mockClear();
+      const guard = vi.fn<(proceed: () => void, cancel: () => void) => void>();
+      const unregister = registerUnsavedNavigationGuard(guard);
+      try {
+        for (const delta of [jump < 0 ? 1 : -1, jump]) {
+          guard.mockClear();
+          history.go(delta);
+          await vi.waitFor(() => expect(guard).toHaveBeenCalledOnce());
+          expect(location.pathname).toBe('/agentic-code/plugins');
+          expect(location.search).toBe('?fanout=1');
+          expect(controller!.route.page).toBe('plugins');
+          expect(bubbled).not.toHaveBeenCalled();
+          expect(history.length).toBe(length);
+          const [proceed, cancel] = guard.mock.calls[0]!;
+          if (delta === jump)
+            await traverse(() => continueGuardedNavigation(proceed));
+          else cancel();
+        }
+        expect(controller!.route.page).toBe(jump < 0 ? 'chat' : 'goals');
+        expect(bubbled).toHaveBeenCalledOnce();
+        expect(history.length).toBe(length);
+      } finally {
+        unregister();
+        window.removeEventListener('popstate', bubbled);
+      }
+      await traverse(() => history.go(jump < 0 ? 2 : -1));
+      expect(controller!.route.page).toBe('settings');
+      await traverse(() => history.go(-2));
+      expect(target.sessionId).toBe('p');
+    },
+  );
   it('direct page return is an empty target and popstate does not write history', () => {
     window.history.replaceState(null, '', '/agentic-code/goals');
     render();

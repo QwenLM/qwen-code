@@ -108,7 +108,9 @@ export function runNavigationWithGuardAsync<T>(
   return completion;
 }
 
-function isNavigationApprovalCurrent(approval: NavigationApproval): boolean {
+export function isNavigationApprovalCurrent(
+  approval: NavigationApproval,
+): boolean {
   return approval.guard === activeGuard && approval.revision === guardRevision;
 }
 

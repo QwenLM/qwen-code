@@ -21,6 +21,7 @@ import {
 } from '../../test/sidebarHarness';
 import {
   continueGuardedNavigation,
+  hasUnsavedNavigationGuard,
   registerUnsavedNavigationGuard,
 } from '../../unsaved-navigation-guard';
 
@@ -234,31 +235,34 @@ describe('WebShellSidebar denied navigation guards', () => {
 });
 
 describe('WebShellSidebar unsaved navigation guard', () => {
-  it.each(['Scheduled Tasks', 'Plugins'])(
+  it.each([
+    ['Scheduled Tasks', 'onOpenScheduledTasks'],
+    ['Plugins', 'onOpenPlugins'],
+    ['Settings', 'onOpenSettings'],
+  ] as const)(
     'intercepts %s navigation while a guard is active and resumes after cleanup',
-    (label) => {
-      const handler = vi.fn();
-      const guarded: Array<() => void> = [];
-      const unregister = registerUnsavedNavigationGuard((proceed) => {
-        guarded.push(proceed);
-      });
+    async (label, prop) => {
+      const handler = vi.fn(() =>
+        expect(hasUnsavedNavigationGuard()).toBe(false),
+      );
+      const guard = vi.fn<(proceed: () => void) => void>();
+      const unregister = registerUnsavedNavigationGuard(guard);
       try {
         renderSidebar({
           layout: undefined,
           activePage: undefined,
           collapsed: false,
-          ...(label === 'Plugins'
-            ? { onOpenPlugins: handler }
-            : { onOpenScheduledTasks: handler }),
+          [prop]: handler,
         });
+        await flushSidebar();
         const button = container.querySelector<HTMLButtonElement>(
           `button[aria-label="${label}"]`,
         );
         expect(button).not.toBeNull();
         act(() => button!.click());
         expect(handler).not.toHaveBeenCalled();
-        expect(guarded).toHaveLength(1);
-        act(() => continueGuardedNavigation(guarded[0]!));
+        expect(guard).toHaveBeenCalledOnce();
+        act(() => continueGuardedNavigation(guard.mock.calls[0]![0]));
         expect(handler).toHaveBeenCalledTimes(1);
         unregister();
         act(() => button!.click());
@@ -270,10 +274,8 @@ describe('WebShellSidebar unsaved navigation guard', () => {
   );
   it('intercepts New session creation while a guard is active', async () => {
     const onNewSession = vi.fn().mockResolvedValue(true);
-    const guarded: Array<() => void> = [];
-    const unregister = registerUnsavedNavigationGuard((proceed) => {
-      guarded.push(proceed);
-    });
+    const guard = vi.fn<(proceed: () => void) => void>();
+    const unregister = registerUnsavedNavigationGuard(guard);
     try {
       renderSidebar({
         layout: undefined,
@@ -287,9 +289,9 @@ describe('WebShellSidebar unsaved navigation guard', () => {
       expect(newSession).not.toBeNull();
       act(() => newSession!.click());
       expect(onNewSession).not.toHaveBeenCalled();
-      expect(guarded).toHaveLength(1);
+      expect(guard).toHaveBeenCalledOnce();
       await act(async () => {
-        continueGuardedNavigation(guarded[0]!);
+        continueGuardedNavigation(guard.mock.calls[0]![0]);
         await Promise.resolve();
       });
       expect(onNewSession).toHaveBeenCalledOnce();

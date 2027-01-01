@@ -1,6 +1,6 @@
 # Web Shell 内可视化新建、多文件在线编辑 Skill 与来源一键刷新
 
-> English version: [web-shell-skill-editor-and-refresh.md](./web-shell-skill-editor-and-refresh.md)
+[English](./web-shell-skill-editor-and-refresh.md) | [简体中文](./web-shell-skill-editor-and-refresh.zh-CN.md)
 
 ## 状态
 
@@ -97,7 +97,9 @@
   - 等宽文本编辑器，支持保存（`Cmd/Ctrl+S`）、放弃修改、新建附属文件、删除附属文件（带 `AlertDialog` 二次确认）、行内 frontmatter/保存错误提示、只读 Skill 锁定徽章，以及二进制/超 `1 MiB` 文件友好提示。
   - 新建文件使用 create-only（`createOnly`）写入：并发已创建的路径返回冲突并刷新文件树，绝不会用空内容覆盖。
   - 未保存离开保护：切换文件、新建文件、返回列表/关闭页面、应用级侧栏切换（含再次点击 Plugins 入口重置内嵌管理页）、命令面板操作、工作区菜单管理入口、新建/独立会话创建与切换、全页视图与分栏视图、浏览器历史前进/后退（`popstate`）均先经共享导航守卫弹出 `AlertDialog` 确认，并绑定浏览器 `beforeunload` 提醒。守卫把导航状态重置延后到用户确认丢弃之后；选择继续编辑会保留草稿与内嵌详情。
-- **来源刷新弹窗（`SkillRefreshDialog.tsx`）**：仅对可写且存在已记录 GitHub `source` 元数据的 Skill 在详情页头部展示「从来源刷新」按钮；展示来源地址、上次更新时间、未保存编辑提醒，以及刷新完成后的新增/更新/移除/未变更摘要。
+  - 浏览器前进或后退时，先回到原历史条目再弹出确认框。用户确认后，按原方向和距离重放跳转。优先使用浏览器提供的条目索引，在旧浏览器中由 Web Shell 记录自己的条目位置。
+  - 移动会话完成后，在跟随会话跳转前重新核对编辑器和草稿版本是否仍与用户确认丢弃时一致。
+- **来源刷新弹窗（`SkillRefreshDialog.tsx`）**：仅对可写且存在已记录 GitHub `source` 元数据的 Skill 在详情页头部展示「从来源刷新」按钮；展示来源地址、上次更新时间、未保存编辑提醒，以及刷新完成后的新增/更新/移除/未变更摘要。工具审批期间暂时隐藏弹窗。返回时若请求尚未完成，先恢复弹窗，防止新输入被覆盖。
 - **多语言本地化**：全部新增文案同步补齐 Web Shell 6 种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`、`ja`）。
 
 ## 验收标准

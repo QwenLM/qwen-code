@@ -748,13 +748,16 @@ export function SkillsManagerPage({
   }, [hasSelectedSkill, editorDirty, updatePendingLeaveAction]);
 
   useLayoutEffect(() => {
-    if (!suspended) return;
+    if (!suspended) {
+      if (refreshState.refreshing) setRefreshOpen(true);
+      return;
+    }
     setRefreshOpen(false);
     setDeleteOpen(false);
     setCreateOpen(false);
     setInstallOpen(false);
     clearPendingLeaveAction();
-  }, [clearPendingLeaveAction, suspended]);
+  }, [clearPendingLeaveAction, refreshState.refreshing, suspended]);
 
   useEffect(
     () => () => {

@@ -7,7 +7,10 @@ import type {
   DaemonSessionTransferResult,
 } from '@qwen-code/sdk/daemon';
 import { WebShellNavigationBoundary } from '../../navigation';
-import { registerUnsavedNavigationGuard } from '../../unsaved-navigation-guard';
+import {
+  invalidateNavigationApproval,
+  registerUnsavedNavigationGuard,
+} from '../../unsaved-navigation-guard';
 import { updateTransfers } from '../dialogs/session-transfer';
 import {
   clickSidebarElement as click,
@@ -364,35 +367,45 @@ describe('WebShellSidebar move session', () => {
     expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
   });
 
-  it('asks the unsaved navigation guard before moving the open session', async () => {
-    connection.sessionId = 's1';
-    renderSidebar({}, 's1');
-    await flushSidebar();
-    const response = Promise.withResolvers<DaemonSessionMoveResult>();
-    workspace.client.moveSession.mockReturnValue(response.promise);
-    const guarded: Array<() => void> = [];
-    const unregister = registerUnsavedNavigationGuard((proceed) => {
-      guarded.push(proceed);
-    });
-    try {
-      const menu = await openSessionMenu();
-      act(() => click(menuItem(menu, 'Move to workspace…')!));
+  it.each(['menu', 'drag then edit'])(
+    'guards the open session move via %s',
+    async (action) => {
+      connection.sessionId = 's1';
+      renderSidebar({}, 's1');
       await flushSidebar();
-      await act(async () => click(targetButton(OTHER_CWD)!));
-      expect(guarded).toHaveLength(1);
-      expect(workspace.client.moveSession).not.toHaveBeenCalled();
-      expect(loadSession).not.toHaveBeenCalled();
-      await act(async () => guarded[0]!());
-      expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
-      expect(loadSession).not.toHaveBeenCalled();
-      await act(async () =>
-        response.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD }),
-      );
-      expect(loadSession).toHaveBeenCalledOnce();
-    } finally {
-      unregister();
-    }
-  });
+      const response = Promise.withResolvers<DaemonSessionMoveResult>();
+      workspace.client.moveSession.mockReturnValue(response.promise);
+      const guard = vi.fn<(proceed: () => void) => void>();
+      const unregister = registerUnsavedNavigationGuard(guard);
+      try {
+        if (action === 'menu') {
+          const menu = await openSessionMenu();
+          act(() => click(menuItem(menu, 'Move to workspace…')!));
+          await flushSidebar();
+          await act(async () => click(targetButton(OTHER_CWD)!));
+        } else dropOnOtherWorkspace();
+        expect(guard).toHaveBeenCalledOnce();
+        expect(workspace.client.moveSession).not.toHaveBeenCalled();
+        expect(loadSession).not.toHaveBeenCalled();
+        await act(async () => guard.mock.calls[0]![0]());
+        expect(workspace.client.moveSession).toHaveBeenCalledOnce();
+        expect(loadSession).not.toHaveBeenCalled();
+        if (action !== 'menu') invalidateNavigationApproval();
+        await act(async () =>
+          response.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD }),
+        );
+        if (action !== 'menu') {
+          expect(guard).toHaveBeenCalledTimes(2);
+          expect(loadSession).not.toHaveBeenCalled();
+          await act(async () => guard.mock.calls[1]![0]());
+        }
+        expect(loadSession).toHaveBeenCalledOnce();
+        expect(workspace.client.moveSession).toHaveBeenCalledOnce();
+      } finally {
+        unregister();
+      }
+    },
+  );
   it('replaces the current history entry when following a move', async () => {
     connection.sessionId = 's1';
     renderSidebar({}, 's1');
