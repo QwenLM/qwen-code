@@ -228,22 +228,44 @@ export function validateSettingValue(
       if (def.maximum !== undefined && value > def.maximum)
         return `Value must be <= ${def.maximum}`;
       break;
-    case 'string':
+    case 'string': {
       if (typeof value !== 'string') return 'Value must be a string';
       if (value.length > MAX_SETTING_STRING_VALUE_LENGTH)
         return `Value exceeds ${MAX_SETTING_STRING_VALUE_LENGTH}-character limit`;
+      const minLength = def.jsonSchemaOverride?.['minLength'];
+      if (typeof minLength === 'number' && value.length < minLength) {
+        return `Value must have at least ${minLength} characters`;
+      }
       break;
+    }
     case 'enum':
       if (!def.options?.some((opt) => opt.value === value)) {
         const allowed = def.options?.map((o) => o.value).join(', ') ?? '';
         return `Value must be one of: ${allowed}`;
       }
       break;
-    case 'object':
+    case 'object': {
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         return 'Value must be an object';
       }
+      const itemDef = def.jsonSchemaOverride?.['additionalProperties'];
+      if (
+        itemDef &&
+        typeof itemDef === 'object' &&
+        'type' in itemDef &&
+        itemDef.type === 'string' &&
+        'minLength' in itemDef &&
+        typeof itemDef.minLength === 'number'
+      ) {
+        for (const item of Object.values(value as Record<string, unknown>)) {
+          if (typeof item !== 'string') return 'Value must be a string';
+          if (item.length < itemDef.minLength) {
+            return `Value must have at least ${itemDef.minLength} characters`;
+          }
+        }
+      }
       break;
+    }
     default:
       return `Settings of type '${def.type}' cannot be modified via this API`;
   }
@@ -314,6 +336,7 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // A repository must not raise daemon autofix concurrency, enable the central
   // driver, or opt into automated worktree detach / branch cleanup.
   { section: 'serve', key: 'autofixPr' },
+  { section: 'serve', key: 'eventInbox' },
   // A repository must not opt the daemon into background session archiving.
   { section: 'serve', key: 'inboxAutopilot' },
   { section: 'serve', key: 'inboxAgent' },

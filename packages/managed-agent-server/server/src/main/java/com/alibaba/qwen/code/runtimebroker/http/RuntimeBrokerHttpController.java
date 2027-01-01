@@ -3,7 +3,9 @@ package com.alibaba.qwen.code.runtimebroker.http;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import jakarta.servlet.AsyncContext;
 import jakarta.servlet.http.HttpServletRequest;
@@ -34,9 +36,18 @@ public final class RuntimeBrokerHttpController implements AutoCloseable {
     public RuntimeBrokerHttpController(ManagedAgentProperties properties,
             RuntimeBrokerService service,
             ChildResultRelayStore childRelays, ObjectProvider<ManagedTracer> tracer) {
+        this(properties, service, childRelays, tracer, null);
+    }
+
+    @Autowired
+    public RuntimeBrokerHttpController(ManagedAgentProperties properties,
+            RuntimeBrokerService service, ChildResultRelayStore childRelays,
+            ObjectProvider<ManagedTracer> tracer,
+            ObjectProvider<WorkerEnvironmentRouting> environments) {
         this.protocol = new RuntimeBrokerHttpProtocol(
                 properties.getRuntimeBroker().getToken(), service, childRelays,
-                tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+                tracer.getIfAvailable(() -> ManagedTracer.NOOP),
+                environments == null ? null : environments.getIfAvailable());
     }
 
     @RequestMapping({ROUTE_PREFIX, ROUTE_PREFIX + "/**"})

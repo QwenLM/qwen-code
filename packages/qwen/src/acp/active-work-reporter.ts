@@ -18,6 +18,7 @@ import {
   type ActiveWorkSnapshotV1,
 } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import { ACTIVE_WORK_NOTIFICATION_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
+import type { DaemonNotificationSender } from './child-protocol.js';
 import {
   IN_PROCESS_TEAMMATE_TASK_TYPE,
   isActiveStatus,
@@ -65,10 +66,7 @@ export interface ActiveWorkSource {
   evaluate(options?: CollectActiveWorkOptions): SessionActiveWorkEvaluation;
 }
 
-type SendNotification = (
-  method: string,
-  params: Record<string, unknown>,
-) => Promise<void>;
+type SendNotification = DaemonNotificationSender;
 
 export function negotiateActiveWorkHeartbeat(
   rawMeta: unknown,
@@ -322,10 +320,7 @@ export class ActiveWorkReporter {
       .then(() =>
         this.#disposed
           ? undefined
-          : this.send(
-              ACTIVE_WORK_NOTIFICATION_METHOD,
-              snapshot as unknown as Record<string, unknown>,
-            ),
+          : this.send(ACTIVE_WORK_NOTIFICATION_METHOD, snapshot),
       )
       .catch(() => undefined);
   }

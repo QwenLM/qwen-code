@@ -72,7 +72,6 @@ class AgentSessionPoliciesExternalTurnTest {
                 "1",
                 List.of(),
                 List.of(),
-                mock(ManagedModelCatalogStore.class),
                 mock(JdbcManagedAgentDefinitionStore.class),
                 skills,
                 true,

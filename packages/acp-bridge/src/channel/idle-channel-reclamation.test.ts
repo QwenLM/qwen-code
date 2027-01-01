@@ -67,9 +67,15 @@ describe('idle channel reclamation', () => {
     await bridge.preheat();
     const original = bridge.getIdleChannelCandidate!()!;
     now += 1000;
-    await bridge.queryWorkspaceStatus('qwen/status/workspace/test', () => ({}));
+    await bridge.queryWorkspaceStatus(
+      SERVE_STATUS_EXT_METHODS.workspaceHooks,
+      vi.fn(),
+    );
     expect(bridge.getIdleChannelCandidate!()).toEqual(original);
-    await bridge.invokeWorkspaceCommand('qwen/control/workspace/test');
+    await bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+      { cwd: WS_A },
+    );
     expect(bridge.getIdleChannelCandidate!()!.lastUsedAt).toBe(now);
     await expect(bridge.reclaimIdleChannel!(original)).resolves.toBe(false);
     now += 1000;
@@ -127,7 +133,8 @@ describe('idle channel reclamation', () => {
     await bridge.preheat();
     const candidate = bridge.getIdleChannelCandidate!()!;
     const control = bridge.invokeWorkspaceCommand(
-      'qwen/control/workspace/test',
+      SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+      { cwd: WS_A },
     );
     await vi.waitFor(() =>
       expect(bridge.getIdleChannelCandidate!()).toBeUndefined(),

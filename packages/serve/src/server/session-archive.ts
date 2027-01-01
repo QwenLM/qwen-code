@@ -940,7 +940,7 @@ export async function deleteDaemonSessions(params: {
               sessionId,
               error: errorMessage(result.error),
             });
-            return result;
+            if (!result.mutationApplied) return result;
           }
           try {
             if (assertCanMutate) {
@@ -1134,7 +1134,7 @@ export async function deleteDaemonSessionIfOrphan(params: {
       }
     }
     const removal = await deletePersistedSessionWithLease(service, sessionId);
-    if (removal.kind !== 'error') {
+    if (removal.kind !== 'error' || removal.mutationApplied) {
       // Mirror deleteDaemonSessions: a reaped orphan is never looked up
       // again, and close() on a persistent store deletes nothing — without
       // this the attachment bytes leak from both storage roots.

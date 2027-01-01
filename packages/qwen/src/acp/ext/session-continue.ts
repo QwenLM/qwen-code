@@ -5,18 +5,18 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import type {
+  SessionContinueParams,
+  SessionContinueResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 import type { TurnResultRecord } from './session-turn-status.js';
 
 export type SessionContinuationInterruption =
-  | 'none'
-  | 'interrupted_prompt'
-  | 'interrupted_turn';
+  SessionContinueResult['interruption'];
 
-export interface SessionContinueDecision {
-  accepted: boolean;
-  interruption: SessionContinuationInterruption;
-}
+export type SessionContinueDecision = SessionContinueResult;
 
 export interface SessionRecoveryStatus {
   kind: 'clean' | 'interrupted_prompt' | 'interrupted_turn';
@@ -308,10 +308,11 @@ export function evaluateSessionContinue(
 }
 
 export function handleSessionContinue(
-  params: Record<string, unknown>,
+  params: SessionContinueParams,
   host: SessionContinueHost,
-): SessionContinueDecision {
-  const rawSessionId = params['sessionId'];
+): SessionContinueResult {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
@@ -322,7 +323,7 @@ export function handleSessionContinue(
       `Session not found: ${sessionId}`,
     );
   }
-  const rawConfirm = params['confirmCancellation'];
+  const rawConfirm = raw['confirmCancellation'];
   if (rawConfirm !== undefined && typeof rawConfirm !== 'string') {
     throw RequestError.invalidParams(
       undefined,

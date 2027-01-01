@@ -102,6 +102,35 @@ describe('SessionOverviewPanel monitor cards managed and filter states', () => {
     expect(viewSwitchButton('cards').disabled).toBe(false);
   });
 
+  it('resets Running tasks when switching to managed-only and hides its panel', async () => {
+    const provider = makeManagedProvider();
+    renderPanel({ managedFleet: { provider } });
+    await flushAsync();
+    const runningTab = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-view="runningTasks"]',
+    );
+    expect(runningTab).not.toBeNull();
+    act(() => click(runningTab!));
+    await flushAsync();
+    expect(
+      container.querySelector('select[aria-label="Task type"]'),
+    ).not.toBeNull();
+    const managedTab = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-fleet-provider-filter="managed"]',
+    )!;
+    act(() => click(managedTab));
+    await flushAsync();
+    expect(
+      container.querySelector('[data-web-shell-managed-fleet-section]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('select[aria-label="Task type"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-overview-view="runningTasks"]'),
+    ).toBeNull();
+  });
+
   it('applies the shared workspace filter consistently to monitor cards, including standalone sessions', async () => {
     connectionState.capabilities!.workspaces = [
       ...(connectionState.capabilities!.workspaces ?? []),

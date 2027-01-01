@@ -25,8 +25,10 @@ import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { CallableTool, FunctionCall, Part } from '@google/genai';
 import { StructuredToolError, ToolErrorType } from './tool-error.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { isGatedMcpScope } from '../config/mcp-server-config.js';
+import { getPlanExecutionPolicy } from '../core/plan-execution-policy.js';
 import type { McpCallConnection } from './mcp-pool-entry.js';
 import {
   BUNDLED_GENERATED_UI_APP_RESOURCE_UI,
@@ -496,18 +498,29 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     return { serverName: this.serverName, serverToolName: this.serverToolName };
   }
 
-  /**
-   * MCP tool default permission based on trust:
-   * - trust: true in a trusted folder → 'allow' (server explicitly trusted by user config)
-   * - All other MCP tools → 'ask'
-   */
   override async getDefaultPermission(): Promise<PermissionDecision> {
+    // An explicit write must not inherit server trust or a matching allow rule.
+    if (
+      this.isPlanAuto() &&
+      (this.annotations?.readOnlyHint === false ||
+        this.annotations?.destructiveHint === true)
+    ) {
+      return 'deny';
+    }
     // MCP servers explicitly marked as trusted bypass confirmation,
     // but only when the workspace folder is also trusted (security gate).
     return this.isServerTrusted() ? 'allow' : 'ask';
   }
 
   private autoRead = false;
+  private replayRequiresPlanRead = false;
+
+  private isPlanAuto(): boolean {
+    return (
+      this.cliConfig?.getApprovalMode?.() === ApprovalMode.PLAN &&
+      getPlanExecutionPolicy(this.cliConfig) === ApprovalMode.AUTO
+    );
+  }
 
   override requiresAutoReviewOnAllow(): boolean {
     if (!this.isServerTrusted()) return false;
@@ -515,19 +528,26 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     return !this.autoRead;
   }
 
+  isReadOnlyForPlan(): boolean {
+    return !this.onAppResult && this.hasReadOnlyContract();
+  }
+
+  private hasReadOnlyContract(): boolean {
+    const hints = this.annotations;
+    return (
+      hints?.readOnlyHint === true &&
+      hints.destructiveHint === false &&
+      hints.openWorldHint === false &&
+      hints.idempotentHint !== false &&
+      !this.appResourceUri &&
+      !this.cliConfig?.getToolInvocationGuard?.()
+    );
+  }
+
   // Server trust also covers future tools. Require an individually named
   // tool and a consistent, closed-world read contract for this exception.
   private isNamedReadOnlyTool(): boolean {
-    const hints = this.annotations;
-    if (
-      hints?.readOnlyHint !== true ||
-      hints.destructiveHint !== false ||
-      hints.openWorldHint !== false ||
-      hints.idempotentHint === false ||
-      this.appResourceUri ||
-      this.cliConfig?.getToolInvocationGuard?.()
-    )
-      return false;
+    if (!this.hasReadOnlyContract()) return false;
     const server = this.cliConfig?.getMcpServers?.()?.[this.serverName];
     return (
       server?.trust === true &&
@@ -693,6 +713,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         );
         if (
           !newInvocation.canSafelyReplay() ||
+          (this.replayRequiresPlanRead && !newInvocation.isReadOnlyForPlan()) ||
           (this.autoRead && !newInvocation.isNamedReadOnlyTool())
         ) {
           throw new Error(
@@ -700,6 +721,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
           );
         }
         newInvocation.autoRead = this.autoRead;
+        newInvocation.replayRequiresPlanRead = this.replayRequiresPlanRead;
         return newInvocation.execute(signal, updateOutput);
       }
     } else if (
@@ -792,6 +814,10 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     signal: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
+    // A mode change during reconnect must not relax the original read check.
+    if (this.retryCount === 0) {
+      this.replayRequiresPlanRead = this.isPlanAuto();
+    }
     if (
       this.cliConfig?.isBundledGeneratedUiServer?.(this.serverName) &&
       !this.cliConfig.getBundledGeneratedUiStatus().enabled

@@ -7,7 +7,12 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import {
   escapeWorkflowCommand,
@@ -1321,6 +1326,7 @@ Options:
   --tag=<tag>                    Release tag to generate.
   --previous-tag=<tag>           Previous release tag.
   --target=<ref>                 Target commitish (default: HEAD).
+  --generated-notes-file=<path>  Pre-fetched GitHub generated notes body (avoids POST /releases/generate-notes).
   --output=<path>                Output file (default: release-notes.md).
   --dry-run                      Print Markdown instead of writing a file.
   -h, --help                     Show this help.
@@ -1332,6 +1338,7 @@ async function main() {
     '--tag': { key: 'tag', type: 'value' },
     '--previous-tag': { key: 'previous-tag', type: 'value' },
     '--target': { key: 'target', type: 'value' },
+    '--generated-notes-file': { key: 'generatedNotesFile', type: 'value' },
     '--output': { key: 'output', type: 'value' },
     '--dry-run': { key: 'dry-run', type: 'flag' },
   });
@@ -1344,12 +1351,22 @@ async function main() {
   }
 
   const repo = args.repo || process.env.GITHUB_REPOSITORY || 'QwenLM/qwen-code';
-  const generatedBody = fetchGeneratedNotes({
-    repo,
-    tag: args.tag,
-    previousTag: args['previous-tag'],
-    target: args.target || 'HEAD',
-  });
+  let generatedBody;
+  if (args.generatedNotesFile) {
+    generatedBody = readFileSync(args.generatedNotesFile, 'utf8').trim();
+    if (!generatedBody) {
+      throw new Error(
+        `Pre-fetched generated notes file is empty: ${args.generatedNotesFile}`,
+      );
+    }
+  } else {
+    generatedBody = fetchGeneratedNotes({
+      repo,
+      tag: args.tag,
+      previousTag: args['previous-tag'],
+      target: args.target || 'HEAD',
+    });
+  }
   const baseEntries = parseGeneratedEntries(generatedBody);
   const metadata = fetchPullRequestMetadata(
     repo,

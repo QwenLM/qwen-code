@@ -289,6 +289,7 @@ type StreamingState = 'idle' | 'responding';
 type MockConnection = {
   status: 'connected' | 'connecting' | 'disconnected' | 'error';
   sessionId: string | undefined;
+  retainedWorktree?: { sessionId: string; workspaceCwd: string };
   runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
   clientId: string;
@@ -700,6 +701,12 @@ const {
       modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       getSessionToolCalls: vi.fn(),
       getSessionTurnIndexPage: vi.fn(),
+      getSessionTranscriptPage: vi.fn().mockResolvedValue({
+        v: 1,
+        sessionId: 'session-1',
+        events: [],
+        hasMore: false,
+      }),
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
       workspaceSkills: loadSkillsStatus,
       workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
@@ -875,6 +882,7 @@ const {
   const mockSessionActions = {
     getContext: vi.fn(),
     refreshModels: vi.fn().mockResolvedValue(undefined),
+    restoreWorktreeSession: vi.fn(),
     setDaemonActivePrompt: vi.fn(),
     sendPrompt: vi.fn().mockResolvedValue(undefined),
     sendDetachedPrompt: vi.fn().mockResolvedValue({ promptId: 'prompt-1' }),
@@ -1170,6 +1178,9 @@ const {
             canCreateWorkspace?: boolean;
           }) => void)
         | undefined,
+      latestSidebarOnLoadSession: undefined as
+        | ((id: string, cwd: string) => Promise<void> | void)
+        | undefined,
       latestSidebarOnSelectWorkspace: undefined as
         | ((workspaceCwd: string | undefined) => void)
         | undefined,
@@ -1283,7 +1294,8 @@ const {
           workspaceCwd?: string,
           sessionContext?: DaemonProductSessionContext,
           restoredSession?: DaemonSessionClient,
-        ) => void;
+          options?: { onRestoreAccepted?: () => void },
+        ) => void | Promise<void>;
         onOpenSplit?: (sessionIds: string[]) => void;
         onCurrentSessionRemoved?: (session: {
           sessionId: string;
@@ -2827,6 +2839,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
     }) => {
       testState.latestCommandPalette = props.commandPalette ?? null;
       testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
+      testState.latestSidebarOnLoadSession = props.onLoadSession;
       testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
@@ -3575,7 +3588,8 @@ vi.doMock('../components/SessionOverviewPanel', async () => {
         workspaceCwd?: string,
         sessionContext?: DaemonProductSessionContext,
         restoredSession?: DaemonSessionClient,
-      ) => void;
+        options?: { onRestoreAccepted?: () => void },
+      ) => void | Promise<void>;
       onOpenSplit?: (sessionIds: string[]) => void;
       onCurrentSessionRemoved?: (session: {
         sessionId: string;
@@ -4721,6 +4735,7 @@ beforeEach(() => {
   mockConnection.context = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
+  mockConnection.retainedWorktree = undefined;
   mockConnection.runtimeStopped = false;
   mockConnection.displayName = 'Session One';
   mockConnection.titleSource = undefined;
@@ -4803,6 +4818,7 @@ beforeEach(() => {
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+    getSessionTranscriptPage: mockWorkspace.client.getSessionTranscriptPage,
     workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
     workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
     workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
@@ -5003,6 +5019,7 @@ beforeEach(() => {
   testState.latestChatEditorProps = null;
   testState.latestCommandPalette = null;
   testState.latestSidebarSelectedWorkspaceCwd = undefined;
+  testState.latestSidebarOnLoadSession = undefined;
   testState.latestSidebarOnSelectWorkspace = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;

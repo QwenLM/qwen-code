@@ -479,6 +479,7 @@ function OpenTuiEntryApp({
       items: readonly LiveHistoryItem[],
       shell?: { owner: ForegroundShellOwner | null; focused: boolean },
       awaitingCallId?: string,
+      onRunCommand?: (command: string) => void,
     ) => (
       <box id="screen-reader-history" flexDirection="column">
         {/* The transcript box carries two columns of margin on each side, so
@@ -499,10 +500,18 @@ function OpenTuiEntryApp({
           awaitingCallId={awaitingCallId}
           activeShellCallId={shell?.owner?.callId}
           focusedShellCallId={shell?.focused ? shell.owner?.callId : undefined}
+          workingDirectory={config.getTargetDir()}
+          onRunCommand={onRunCommand}
+          bannerContextFiles={
+            !config.getScreenReader() && !settings.merged.ui?.hideBanner
+              ? (config.getContextFilePaths?.() ?? [])
+              : undefined
+          }
         />
       </box>
     ),
     [
+      config,
       width,
       height,
       thoughtsExpanded,
@@ -515,7 +524,8 @@ function OpenTuiEntryApp({
     (
       shell?: { owner: ForegroundShellOwner | null; focused: boolean },
       awaitingCallId = liveToolCall?.callId,
-    ) => renderTranscript(live.items, shell, awaitingCallId),
+      onRunCommand?: (command: string) => void,
+    ) => renderTranscript(live.items, shell, awaitingCallId, onRunCommand),
     [renderTranscript, live.items, liveToolCall],
   );
 

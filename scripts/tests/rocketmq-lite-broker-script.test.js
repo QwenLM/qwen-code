@@ -39,6 +39,7 @@ const component = `
 import { createServer } from 'node:net';
 import { readFileSync } from 'node:fs';
 const [kind, , conf] = process.argv.slice(2);
+console.log('JAVA_OPT=' + process.env.JAVA_OPT);
 const text = readFileSync(conf, 'utf8');
 const ports = kind === 'proxy'
   ? [/"grpcServerPort": (\\d+)/, /"remotingListenPort": (\\d+)/]
@@ -63,6 +64,7 @@ setInterval(() => {}, 1 << 30);
 // Answers like mqadmin: " success." and the configuration it echoes, unless
 // the named group is to be refused, which mqadmin reports with exit code 0.
 const admin = `#!/usr/bin/env bash
+echo "JAVA_OPT=$JAVA_OPT"
 if [ -n "\${FAKE_ADMIN_REFUSE:-}" ] && [[ " $* " == *" \${FAKE_ADMIN_REFUSE} "* ]]; then
   echo "[error] refused"
   exit 0
@@ -183,6 +185,7 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
       RMQ_VERSION: version,
       RMQ_WORK_DIR: work,
       RMQ_JAVA_HOME: work,
+      JAVA_OPT: '-Dtest.existing=true',
       RMQ_NAMESRV_PORT: String(ports[0]),
       RMQ_BROKER_PORT: String(ports[1]),
       RMQ_PROXY_GRPC_PORT: String(ports[2]),
@@ -286,6 +289,19 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
       expect(await waitForNoListener(port)).toBe(true);
     }
     expect(pidFiles()).toEqual([]);
+  }, 200_000);
+
+  it('enables fastjson2 SafeMode alongside existing JVM options for the cluster and mqadmin', () => {
+    const started = run('start');
+    expect(started.status, started.stderr).toBe(0);
+
+    const expected =
+      'JAVA_OPT=-Dtest.existing=true -Dfastjson2.parser.safeMode=true\n';
+    for (const name of ['namesrv', 'broker', 'proxy']) {
+      const output = readFileSync(join(work, 'logs', `${name}.out`), 'utf8');
+      expect(output).toContain(expected);
+    }
+    expect(run('admin').stdout).toContain(expected);
   }, 200_000);
 
   it('provisions the configured GC delay topic and ordinary group', () => {

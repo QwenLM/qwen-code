@@ -2381,7 +2381,9 @@ describe('deleteDaemonSessions', () => {
       new Storage(workspaceDir).getProjectDir(),
       'report-drafts',
     );
-    fs.writeFileSync(drafts, 'invalid directory');
+    fs.mkdirSync(drafts, { recursive: true });
+    const draft = path.join(drafts, `${sessionId}.json`);
+    fs.writeFileSync(draft, 'private report');
     const service = new SessionService(workspaceDir);
     const markSessionCatalogChanged = vi.fn();
     const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
@@ -2406,6 +2408,7 @@ describe('deleteDaemonSessions', () => {
     );
     expect(markSessionCatalogChanged).toHaveBeenCalledTimes(1);
     expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
+    expect(fs.existsSync(draft)).toBe(false);
   });
 
   it('rejects with DaemonDrainingError after the coordinator is sealed', async () => {

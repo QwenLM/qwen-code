@@ -12,7 +12,10 @@ import {
   ManagedMcpManagerPage,
   type ManagedMcpManagerPageProps,
 } from '../managed/ManagedMcpManagerPage';
-import { SkillsManagerPage } from '../skills/SkillsManagerPage';
+import {
+  SkillsManagerPage,
+  type SkillComposer,
+} from '../skills/SkillsManagerPage';
 import { Button } from '../ui/button';
 import {
   Select,
@@ -31,6 +34,7 @@ type PluginTab = 'extensions' | 'mcp' | 'skills' | 'agents';
 interface PluginManagerPageProps {
   onClose: () => void;
   onUseSkill: (name: string) => void;
+  skillComposer?: SkillComposer;
   showBackButton?: boolean;
   initialFocusRef?: Ref<HTMLButtonElement>;
   initialTab?: PluginTab;
@@ -46,6 +50,7 @@ interface PluginManagerPageProps {
 export function PluginManagerPage({
   onClose,
   onUseSkill,
+  skillComposer,
   showBackButton = false,
   initialFocusRef,
   initialTab = 'extensions',
@@ -248,6 +253,7 @@ export function PluginManagerPage({
             key={`skills-${pageRevision}-${selectedWorkspaceCwd ?? ''}`}
             onClose={onClose}
             onUseSkill={onUseSkill}
+            skillComposer={skillComposer}
             embedded={embedded}
             workspaceCwd={skillsWorkspace}
             workspaceControl={workspaceSelect(true)}

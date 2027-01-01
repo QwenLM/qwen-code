@@ -128,7 +128,7 @@ async function installAndActivate(
   boot: ManagedContextBoot,
   headers: Record<string, string>,
   sessionId: string,
-): Promise<void> {
+) {
   const binding = {
     tenantId: boot.tenantId,
     workspaceId: boot.workspaceId,
@@ -139,22 +139,25 @@ async function installAndActivate(
     contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
   };
   const contextDigest = computeManagedContextDigest(binding);
-  expect(
-    (
-      await postJson(
-        `${baseUrl}/internal/managed-runtime/v3/context`,
-        headers,
-        {
-          protocolVersion: 3,
-          managedContext: 'managed-context/1',
-          operationId: `op-${sessionId}`,
-          sessionId,
-          binding,
-          contextDigest,
-        },
-      )
-    ).status,
-  ).toBe(200);
+  const installed = await postJson(
+    `${baseUrl}/internal/managed-runtime/v3/context`,
+    { ...headers, 'X-Qwen-Managed-Worker-Environment': '1' },
+    {
+      protocolVersion: 3,
+      managedContext: 'managed-context/1',
+      operationId: `op-${sessionId}`,
+      sessionId,
+      binding,
+      contextDigest,
+    },
+  );
+  expect(installed.status).toBe(200);
+  const { workerEnvironment } = await installed.json();
+  expect(workerEnvironment).toMatchObject({
+    platform: process.platform,
+    arch: process.arch,
+    executionEnvironment: 'external',
+  });
   expect(
     (
       await postJson(`${baseUrl}${WORKSPACE_ACTIVATION_ROUTE.path}`, headers, {
@@ -167,6 +170,7 @@ async function installAndActivate(
       })
     ).status,
   ).toBe(200);
+  return workerEnvironment;
 }
 
 async function openTerminalWs(
@@ -321,7 +325,13 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
 
     // Install context, activate session, execute write_file, ack, then stop-drained.
     const sessionId = 'sess-ext-1';
-    await installAndActivate(workerA.ready.url, bootA, headers, sessionId);
+    const environment = await installAndActivate(
+      workerA.ready.url,
+      bootA,
+      headers,
+      sessionId,
+    );
+    expect(environment.shell).toMatch(/^(bash|cmd|powershell|pwsh)$/);
 
     const writeInput = { file_path: 'hello.txt', content: 'from-external' };
     const writeRef = {
@@ -587,7 +597,13 @@ describe('startManagedRuntimeAttestationWorker externalStorage & interactiveTerm
     handles.push(worker);
     const headers = authHeaders(boot);
     const sessionId = 'sess-noshell';
-    await installAndActivate(worker.ready.url, boot, headers, sessionId);
+    const environment = await installAndActivate(
+      worker.ready.url,
+      boot,
+      headers,
+      sessionId,
+    );
+    expect(environment).not.toHaveProperty('shell');
 
     const exec = (
       callId: string,

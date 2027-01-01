@@ -2068,6 +2068,26 @@ describe('Hosted Harness model boundary', () => {
     });
   });
 
+  it('describes the selected Worker independently of model Shell access', async () => {
+    const hooks = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      toolTurn: {
+        declarations: async () => [{ name: 'read_file' }],
+        workerInstructions: async () => 'Worker: linux arm64, bash',
+        execute: vi.fn(),
+        consumeResults: vi.fn(),
+      },
+      workspaceContext: { read: () => 'project rules' },
+    });
+    expect(hooks.setUserMemory).toHaveBeenLastCalledWith(
+      'Worker: linux arm64, bash\nModel Shell tool: not declared this round.\n\nproject rules',
+    );
+  });
+
   it('injects the Workspace context fetched before the turn', async () => {
     const order: string[] = [];
     const hooks = config([
@@ -4308,7 +4328,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       modelConfig: async () => sessionModelConfig as never,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9]).toMatchObject({
       modelConfiguration: sessionModelConfig,
@@ -4328,7 +4348,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // loadCliConfig alone leaves no content generator; without initialize +
     // refreshAuth the side query always reports unavailable (the dead gate).
@@ -4354,7 +4374,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       model: { id: 'definition-model' },
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // With no digest the fire must pin the definition model exactly like the
     // turn does; reverting the pin to undefined leaves switchModel uncalled.
@@ -4371,7 +4391,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });
@@ -4385,7 +4405,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.unavailable).toBe(true);
     // A persistent build/auth failure must be diagnosable, not silent (N-3).
     expect(log).toHaveBeenCalledWith(expect.stringContaining('config boom'));
@@ -4404,7 +4424,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });
