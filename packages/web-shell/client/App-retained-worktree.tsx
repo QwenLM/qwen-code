@@ -196,12 +196,13 @@ export function RetainedWorktreeBanner({
   language: WebShellLanguage;
 }) {
   const { t } = useI18n();
-  if (!retainedWorktree) return null;
-  const { busy, canRestore, manualOnly } = retainedWorktree;
-  const idle = canRestore && !busy && !manualOnly;
+  const busy = retainedWorktree?.busy === true;
+  const canRestore = retainedWorktree?.canRestore === true;
+  const manualOnly = retainedWorktree?.manualOnly === true;
+  const idle = Boolean(retainedWorktree) && canRestore && !busy && !manualOnly;
   const announcement = busy
     ? t('sessionsOverview.restoringWorktree')
-    : !canRestore
+    : retainedWorktree && !canRestore
       ? t('sessionsOverview.restoreWorktreeUnavailable')
       : '';
   return (
@@ -214,12 +215,15 @@ export function RetainedWorktreeBanner({
       >
         {announcement}
       </span>
-      {!idle && (
+      {retainedWorktree && !idle && (
         <div
           className={styles.composerActionTip}
           data-testid="retained-worktree"
         >
-          <span className={styles.composerActionTipText}>
+          <span
+            className={styles.composerActionTipText}
+            aria-hidden={announcement ? true : undefined}
+          >
             {busy
               ? t('sessionsOverview.restoringWorktree')
               : canRestore

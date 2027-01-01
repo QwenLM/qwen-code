@@ -216,6 +216,9 @@ describe('App — retained worktree restore', () => {
         '[data-testid="retained-worktree"]',
       );
       expect(banner?.textContent).toContain('恢复中…');
+      expect(banner?.firstElementChild?.getAttribute('aria-hidden')).toBe(
+        'true',
+      );
       expect(banner?.querySelector('button')).toBeNull();
       await act(async () => {
         rejectRestore(new Error('restore failed'));
@@ -225,6 +228,11 @@ describe('App — retained worktree restore', () => {
       expect(live()).toBe(node);
       expect(live()?.textContent).toBe('');
       expect(onToast).toHaveBeenCalledOnce();
+      expect(
+        container
+          .querySelector('[data-testid="retained-worktree"]')
+          ?.firstElementChild?.getAttribute('aria-hidden'),
+      ).toBeNull();
       expect(
         container.querySelector('[data-testid="retained-worktree"] button'),
       ).not.toBeNull();
@@ -257,6 +265,9 @@ describe('App — retained worktree restore', () => {
         '[data-testid="retained-worktree"]',
       );
       expect(banner?.textContent).toContain(text);
+      expect(banner?.firstElementChild?.getAttribute('aria-hidden')).toBe(
+        'true',
+      );
       expect(banner?.querySelector('button')).toBeNull();
     } finally {
       Reflect.deleteProperty(connection, 'retainedWorktree');
