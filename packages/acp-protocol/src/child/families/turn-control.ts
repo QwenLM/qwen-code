@@ -119,6 +119,10 @@ export interface TurnControlNotifications {
       timestamp: string;
     };
   };
+  /** The first model request of the prompt goes out. */
+  [CHILD_NOTIFICATIONS.llmRequestDispatched]: {
+    params: { sessionId: string; promptId: string; dispatchedAtMs: number };
+  };
   [RETRY_STATUS_NOTIFICATION_METHOD]: { params: RetryStatusNotification };
   [CHILD_NOTIFICATIONS.terminalSequence]: {
     params: {
@@ -151,6 +155,33 @@ export interface SessionContinueResult {
 
 export type RestrictedToolCeiling = 'deny-all-tools' | 'read-only-workspace';
 
+export type TurnModelOverrideReasoningEffort =
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export interface TurnModelOverride {
+  modelServiceId: string;
+  reasoningEffort?: TurnModelOverrideReasoningEffort;
+}
+
+export interface RestrictedTurnModelRoute {
+  model: string;
+  contextWindowSize: number;
+  apiKey: string;
+  baseUrl: string;
+  modelServiceId: string;
+}
+
+export type RestrictedTurnFailureCode =
+  | 'config_invalid'
+  | 'quota'
+  | 'rate_limit'
+  | 'service_unavailable'
+  | 'context_incompatible';
+
 /** Refused with `-32602` when a field is missing, unknown or does not match. */
 export type RestrictedTurnParams = {
   sessionId: string;
@@ -163,6 +194,10 @@ export type RestrictedTurnParams = {
   text: string;
   /** `deny-all-tools` when it is absent. */
   ceiling?: RestrictedToolCeiling;
+  /** Per-turn transient model and optional reasoning effort override. */
+  modelOverride?: TurnModelOverride;
+  /** Authorized provider route for the isolated worker when overriding the opening model. */
+  modelRoute?: RestrictedTurnModelRoute;
 };
 
 export interface RestrictedTurnResult {
@@ -172,6 +207,10 @@ export interface RestrictedTurnResult {
   turnId?: string;
   /** `completed` means that the turn is in the transcript. */
   terminal: 'completed' | 'cancelled' | 'error';
+  /** Redacted failure class when `terminal === 'error'`. */
+  failureCode?: RestrictedTurnFailureCode;
+  /** True only when the failed turn produced no output or tool calls. */
+  sideEffectFree?: boolean;
 }
 
 export type TurnSkillLeaseParams = {
@@ -300,6 +339,8 @@ export type GoalTurnEnd = {
 /** A stored file; `type` is the kind of content block that stands for it. */
 export interface SessionAttachmentReference {
   type: 'image' | 'resource';
+  /** Resolve a stored resource to its daemon path without embedding its bytes. */
+  pathOnly?: true;
   attachmentId: string;
   mimeType: string;
   size: number;

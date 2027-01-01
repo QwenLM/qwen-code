@@ -16,12 +16,20 @@ export type PersonalWorkerNodeState =
   | 'OFFLINE'
   | 'REVOKED';
 
+export interface PersonalWorkerNodeCapacity {
+  readonly activeSessions?: number;
+  readonly maxSessions?: number;
+  readonly activeTurns?: number;
+  readonly maxTurns?: number;
+}
+
 export interface PersonalWorkerWorkspaceMeta {
   readonly workspaceId: string;
   readonly nodeId?: string;
   readonly nodeDisplayName?: string;
   readonly nodeState?: PersonalWorkerNodeState;
   readonly canonicalRoot?: string;
+  readonly capacity?: PersonalWorkerNodeCapacity;
 }
 
 const PERSONAL_WORKER_WORKSPACE_ID_PATTERN = /^pw_[a-f0-9]{16}$/;
@@ -67,6 +75,33 @@ export function sortPersonalWorkerNodes(
   });
 }
 
+function readCount(
+  value: number | null | undefined,
+  min: number,
+): number | undefined {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= min
+    ? value
+    : undefined;
+}
+
+function resolveNodeCapacity(
+  node: WorkerGatewayNode,
+): PersonalWorkerNodeCapacity | undefined {
+  const activeSessions = readCount(node.activeSessions, 0);
+  const maxSessions = readCount(node.maxSessions, 1);
+  const activeTurns = readCount(node.activeTurns, 0);
+  const maxTurns = readCount(node.maxTurns, 1);
+  const capacity: PersonalWorkerNodeCapacity = {
+    ...(activeSessions !== undefined ? { activeSessions } : {}),
+    ...(maxSessions !== undefined ? { maxSessions } : {}),
+    ...(activeTurns !== undefined ? { activeTurns } : {}),
+    ...(maxTurns !== undefined ? { maxTurns } : {}),
+  };
+  return Object.keys(capacity).length > 0 ? capacity : undefined;
+}
+
 export function resolvePersonalWorkerWorkspaceMeta(
   workspaceId: string | undefined,
   workspaces: readonly PersonalWorkspaceRecord[],
@@ -77,12 +112,14 @@ export function resolvePersonalWorkerWorkspaceMeta(
   if (record) {
     const node = nodes.find((item) => item.nodeId === record.nodeId);
     const nodeDisplayName = node?.displayName?.trim() || record.nodeId;
+    const capacity = node ? resolveNodeCapacity(node) : undefined;
     return {
       workspaceId,
       nodeId: record.nodeId,
       nodeDisplayName,
       ...(node ? { nodeState: resolvePersonalWorkerNodeState(node) } : {}),
       canonicalRoot: record.canonicalRoot,
+      ...(capacity ? { capacity } : {}),
     };
   }
   if (isPersonalWorkerWorkspaceId(workspaceId)) {
@@ -107,19 +144,85 @@ export function formatPersonalWorkerNodeStateLabel(
   }
 }
 
+export function isPersonalWorkerCapacitySaturated(
+  meta: PersonalWorkerWorkspaceMeta,
+): boolean {
+  const capacity = meta.capacity;
+  if (!capacity) return false;
+  const sessionsFull =
+    capacity.maxSessions !== undefined &&
+    capacity.maxSessions > 0 &&
+    (capacity.activeSessions ?? 0) >= capacity.maxSessions;
+  const turnsFull =
+    capacity.maxTurns !== undefined &&
+    capacity.maxTurns > 0 &&
+    (capacity.activeTurns ?? 0) >= capacity.maxTurns;
+  return sessionsFull || turnsFull;
+}
+
+export function formatPersonalWorkerCapacity(
+  meta: PersonalWorkerWorkspaceMeta,
+  copy: WorkerWorkspaceMessages,
+): string | undefined {
+  const capacity = meta.capacity;
+  if (!capacity) return undefined;
+  const parts: string[] = [];
+  const activeSessions = capacity.activeSessions ?? 0;
+  if (activeSessions > 0 && capacity.maxSessions !== undefined) {
+    parts.push(copy.capacitySessions(activeSessions, capacity.maxSessions));
+  }
+  const activeTurns = capacity.activeTurns ?? 0;
+  if (activeTurns > 0 && capacity.maxTurns !== undefined) {
+    parts.push(copy.capacityTurns(activeTurns, capacity.maxTurns));
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+export interface PersonalWorkerBadgeStatus {
+  readonly state: Exclude<PersonalWorkerNodeState, 'ONLINE'> | 'BUSY';
+  readonly suffix: string;
+}
+
+export interface PersonalWorkerBadgeParts {
+  readonly host: string;
+  readonly status?: PersonalWorkerBadgeStatus;
+}
+
+export function formatPersonalWorkerBadgeParts(
+  meta: PersonalWorkerWorkspaceMeta,
+  copy: WorkerWorkspaceMessages,
+): PersonalWorkerBadgeParts {
+  const host = meta.nodeDisplayName?.trim();
+  if (!host) return { host: copy.remoteWorkerBadge };
+  if (meta.nodeState && meta.nodeState !== 'ONLINE') {
+    return {
+      host,
+      status: {
+        state: meta.nodeState,
+        suffix: copy.badgeStatusSuffix(
+          formatPersonalWorkerNodeStateLabel(meta.nodeState, copy),
+        ),
+      },
+    };
+  }
+  if (isPersonalWorkerCapacitySaturated(meta)) {
+    return {
+      host,
+      status: {
+        state: 'BUSY',
+        suffix: copy.badgeStatusSuffix(copy.statusBusy),
+      },
+    };
+  }
+  return { host };
+}
+
 export function formatPersonalWorkerBadgeText(
   meta: PersonalWorkerWorkspaceMeta,
   copy: WorkerWorkspaceMessages,
 ): string {
-  const host = meta.nodeDisplayName?.trim();
-  if (!host) return copy.remoteWorkerBadge;
-  if (meta.nodeState && meta.nodeState !== 'ONLINE') {
-    return copy.remoteNodeStatusSuffix(
-      host,
-      formatPersonalWorkerNodeStateLabel(meta.nodeState, copy),
-    );
-  }
-  return host;
+  const { host, status } = formatPersonalWorkerBadgeParts(meta, copy);
+  return host + (status?.suffix ?? '');
 }
 
 export function formatPersonalWorkerRemotePath(
@@ -155,6 +258,7 @@ export function formatPersonalWorkerTooltip(
     meta.nodeDisplayName,
     statusLabel,
     remotePath,
+    formatPersonalWorkerCapacity(meta, copy),
   );
 }
 

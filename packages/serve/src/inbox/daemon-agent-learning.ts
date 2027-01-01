@@ -29,11 +29,13 @@ import { registerInboxAgentLearningExperienceRoutes } from '../routes/inbox-agen
 import { registerInboxAgentLearningObservationRoutes } from '../routes/inbox-agent-learning-observations.js';
 import { registerInboxAgentLearningProposalRoutes } from '../routes/inbox-agent-learning-proposals.js';
 import { registerInboxAgentLearningReplayRoutes } from '../routes/inbox-agent-learning-replay.js';
+import { registerInboxAgentLearningSkillsRoutes } from '../routes/inbox-agent-learning-skills.js';
 import { registerInboxAgentManageRoutes } from '../routes/inbox-agent-manage.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { getWorkspaceRuntimeCoordinatorIfSupported } from '../workspace-runtime-coordinator.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxAgentSettingsService } from './agent-settings.js';
 import type { caseChoice, InboxCase, InboxCaseStore } from './case-store.js';
@@ -54,7 +56,10 @@ import {
   createInboxExperienceStore,
   type InboxExperienceEntry,
 } from './experience-store.js';
-import { createInboxKnowledgePreferenceStore } from './knowledge-preference-store.js';
+import {
+  createInboxKnowledgePreferenceStore,
+  InboxKnowledgePreferencesUnavailableError,
+} from './knowledge-preference-store.js';
 import { createInboxManageAgent } from './manage-agent.js';
 import {
   createInboxObservationStore,
@@ -66,6 +71,7 @@ import {
   createInboxPolicyProposalService,
   resolveInboxProposalsFilePath,
 } from './policy-proposals.js';
+import { createInboxSkillDraftService } from './skill-draft-service.js';
 
 export {
   resolveInboxObservationsFilePath,
@@ -448,6 +454,30 @@ export function createDaemonInboxLearning(
       ...gates,
       store: experienceStore,
     });
+    const skillDraftService = createInboxSkillDraftService({
+      experienceStore,
+      isLearningEnabled: () => readLearning().enabled,
+      resolveAuthorizedLocalWorkspace: (workspaceId) =>
+        isAuthorized(workspaceId) ? resolveLocal(workspaceId) : undefined,
+      notifyWorkspaceSkillsChanged: (runtime) => {
+        safe(
+          () => runtime.workspaceService?.invalidateWorkspaceSkillsStatus?.(),
+          undefined,
+        );
+        safe(
+          () =>
+            getWorkspaceRuntimeCoordinatorIfSupported(
+              runtime,
+            )?.reconcileSkillsConfiguration(),
+          undefined,
+        );
+      },
+      now,
+    });
+    registerInboxAgentLearningSkillsRoutes(app, {
+      ...gates,
+      service: skillDraftService,
+    });
     registerInboxAgentLearningReplayRoutes(app, {
       ...gates,
       now,
@@ -495,6 +525,9 @@ export function createDaemonInboxLearning(
     return {
       listVisibleEpisodes: () => {
         throw new Error('Inbox learning unavailable');
+      },
+      readPreferences: () => {
+        throw new InboxKnowledgePreferencesUnavailableError();
       },
       readActiveExperience: () => [],
       recordDecision: noop,

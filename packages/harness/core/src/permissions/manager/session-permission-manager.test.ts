@@ -3306,3 +3306,175 @@ describe('read channels', () => {
 
   });
 });
+
+describe('SessionPermissionManager.replaceRuleSources', () => {
+  const testCheckerDeps = {
+    internalPaths: qwenInternalPathDeps,
+    skill: {
+      isAllowedForMainSession: () => true,
+      isDisabled: () => false,
+      hasOnlySafeProperties: () => true,
+    },
+    mcpCall: { isKnownTool: () => false, parseQualifiedName: () => ({}) },
+  };
+  let root: string;
+  beforeEach(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), 'replace-rule-sources-')));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('replaces only user, project, and local buckets while preserving cliArg, session, flagSettings, and policy buckets', () => {
+    const orgPolicy: ConfigService = {
+      start: async () => {},
+      stop: async () => {},
+      getValue: <T>() =>
+        ({
+          disabledModes: [],
+          rules: { deny: ['Bash(rm -rf:*)'], ask: ['WebFetch'] },
+        }) as T,
+      onValueChange: () => () => {},
+      onError: () => () => {},
+    };
+    const permission = createPermissionManager({
+      cwd: root,
+      permissionMode: 'default',
+      organizationPolicy: orgPolicy,
+      checkerDeps: testCheckerDeps,
+      rules: {
+        allow: {
+          userSettings: ['Read'],
+          projectSettings: ['Glob'],
+          localSettings: ['Grep'],
+          cliArg: ['Edit'],
+          session: ['Write'],
+          flagSettings: ['NotebookEdit'],
+        },
+        deny: {
+          userSettings: ['Bash(curl:*)'],
+          cliArg: ['Bash(sudo:*)'],
+          session: ['Bash(dd:*)'],
+        },
+        ask: {
+          projectSettings: ['Bash(git push:*)'],
+          session: ['Bash(npm publish:*)'],
+        },
+      },
+    });
+
+    const changed = permission.replaceRuleSources(
+      ['userSettings', 'projectSettings', 'localSettings'],
+      {
+        allow: {
+          userSettings: ['WebSearch'],
+          // Attempting to overwrite non-requested or policy buckets must be ignored.
+          cliArg: ['ShouldNotOverwrite'],
+          session: ['ShouldNotOverwrite'],
+          policySettings: ['ShouldNotOverwrite'],
+        },
+        deny: {
+          projectSettings: ['Write'],
+          policySettings: ['ShouldNotOverwrite'],
+        },
+        ask: {
+          localSettings: ['Bash(git tag:*)'],
+        },
+      },
+    );
+
+    expect(changed).toBe(true);
+    const rules = permission.getRules();
+    // Replaced buckets match incoming values (missing sources are cleared).
+    expect(rules.allow.userSettings).toEqual(['WebSearch']);
+    expect(rules.allow.projectSettings).toBeUndefined();
+    expect(rules.allow.localSettings).toBeUndefined();
+    expect(rules.deny.userSettings).toBeUndefined();
+    expect(rules.deny.projectSettings).toEqual(['Write']);
+    expect(rules.ask.projectSettings).toBeUndefined();
+    expect(rules.ask.localSettings).toEqual(['Bash(git tag:*)']);
+
+    // Preserved buckets remain intact.
+    expect(rules.allow.cliArg).toEqual(['Edit']);
+    expect(rules.allow.session).toEqual(['Write']);
+    expect(rules.allow.flagSettings).toEqual(['NotebookEdit']);
+    expect(rules.deny.cliArg).toEqual(['Bash(sudo:*)']);
+    expect(rules.deny.session).toEqual(['Bash(dd:*)']);
+    expect(rules.ask.session).toEqual(['Bash(npm publish:*)']);
+    expect(rules.deny.policySettings).toEqual(['Bash(rm -rf:*)']);
+    expect(rules.ask.policySettings).toEqual(['WebFetch']);
+  });
+
+  it('returns false and avoids notifying when replaced buckets are unchanged', () => {
+    const permission = createPermissionManager({
+      cwd: root,
+      permissionMode: 'default',
+      checkerDeps: testCheckerDeps,
+      rules: {
+        allow: { userSettings: ['Read'], session: ['Write'] },
+        deny: { projectSettings: ['Bash'] },
+        ask: {},
+      },
+    });
+
+    const changed = permission.replaceRuleSources(
+      ['userSettings', 'projectSettings', 'localSettings'],
+      {
+        allow: { userSettings: ['Read'] },
+        deny: { projectSettings: ['Bash'] },
+        ask: {},
+      },
+    );
+    expect(changed).toBe(false);
+    expect(permission.getRules().allow.session).toEqual(['Write']);
+  });
+
+  it('re-strips dangerous allow rules when replacing sources in auto mode', () => {
+    const permission = createPermissionManager({
+      cwd: root,
+      permissionMode: 'default',
+      checkerDeps: testCheckerDeps,
+      rules: {
+        allow: { userSettings: ['Read'], session: ['Glob'] },
+        deny: {},
+        ask: {},
+      },
+    });
+    permission.setPermissionMode('auto');
+
+    const changed = permission.replaceRuleSources(
+      ['userSettings', 'projectSettings', 'localSettings'],
+      {
+        allow: { userSettings: ['Read', 'Bash(python:*)', 'Write'] },
+        deny: {},
+        ask: {},
+      },
+    );
+    expect(changed).toBe(true);
+    expect(permission.getRules().allow.userSettings).toEqual(['Read', 'Write']);
+    expect(permission.getRules().allow.session).toEqual(['Glob']);
+
+    // Leaving auto mode restores the stashed dangerous rule from the replaced bucket.
+    permission.setPermissionMode('default');
+    expect(permission.getRules().allow.userSettings).toContain('Bash(python:*)');
+  });
+
+  it('returns false after disposal without mutating rules', async () => {
+    const permission = createPermissionManager({
+      cwd: root,
+      permissionMode: 'default',
+      checkerDeps: testCheckerDeps,
+      rules: {
+        allow: { userSettings: ['Read'] },
+        deny: {},
+        ask: {},
+      },
+    });
+    await permission.dispose();
+    const changed = permission.replaceRuleSources(['userSettings'], {
+      allow: { userSettings: ['Write'] },
+      deny: {},
+      ask: {},
+    });
+    expect(changed).toBe(false);
+    expect(permission.getRules().allow.userSettings).toEqual(['Read']);
+  });
+});

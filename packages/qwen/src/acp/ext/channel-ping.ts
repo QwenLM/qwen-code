@@ -5,14 +5,17 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
-import { CHANNEL_LIVENESS_VERSION } from '../daemon-protocol.js';
+import {
+  CHANNEL_LIVENESS_VERSION,
+  type ChannelPing,
+} from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import { asWireRecord } from '../child-protocol.js';
 
-export function handleChannelPing(
-  params: Record<string, unknown>,
-): Record<string, unknown> {
-  const nonce = params['nonce'];
+export function handleChannelPing(params: ChannelPing): ChannelPing {
+  const raw = asWireRecord(params);
+  const nonce = raw['nonce'];
   if (
-    params['v'] !== CHANNEL_LIVENESS_VERSION ||
+    raw['v'] !== CHANNEL_LIVENESS_VERSION ||
     typeof nonce !== 'number' ||
     !Number.isSafeInteger(nonce) ||
     nonce < 0

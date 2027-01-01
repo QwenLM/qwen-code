@@ -107,7 +107,7 @@ Node 的哈希对象无法导出再恢复，而发布资源需要活着的 write
 对后台通道（`capture.background === true`，即 `child_run(kind=shell)` 和 `monitor_run`），`LocalShellStreamCapture` 改在 worker 里运行，不再在 Harness 里运行。前台通道及其"失败即停止"的保证都不变。
 
 - **内容完全一致，且不需要访问 Store。** worker 构建的 `managed-tool-result/1` 对象与今天 Harness 构建的完全相同——分段、分页，以及带增量摘要的 manifest 修订——所以读者看到的内容不变。每个对象使用 worker 选定的资源 ID：今天资源 ID 本来就由客户端选定（`randomUUID()`，`http-managed-session-store.ts:836`），所以 worker 不用联系 Store 就能算出每个完整的 `ManagedSessionDurableRef`。
-- **分段小，刷新勤。** 后台分段最大 256 KiB，因此捕获产生的每个资源都能放进一次投递请求：新的投递请求上限为 512 KiB（今天 publisher 的上限是 256 KiB，`managed-shell-publisher.ts:43`），为 base64 留出余量。未填满的分段在短暂空闲后就刷新，输出不必等分段填满就能持久化。后台分页每页最多携带协议上限的 1,024 个分段，是今天 `SEGMENTS_PER_PAGE = 512`（`local-shell-stream-capture.ts:43`）的两倍；`maxPageBytes` 限制的是分页资源（分段描述符 JSON）而非内容字节，1,024 个描述符放得进这个上限——特征测试会钉住这一点。协议上限于是容纳 65,536 个序号 × 256 KiB = 每条流 16 GiB，在 64 个分页的上限之内（`managed-tool-result.ts:33-45`）。
+- **分段小，刷新勤。** 后台分段最大 256 KiB，因此捕获产生的每个资源都能放进一次投递请求：新的投递请求上限为 512 KiB（今天 publisher 的上限是 256 KiB，`managed-shell-publisher.ts:43`），为 base64 留出余量。未填满的分段在短暂空闲后就刷新，命令从不停顿时则最多等 5 秒，输出不必等分段填满就能持久化。后台分页每页最多携带协议上限的 1,024 个分段，是今天 `SEGMENTS_PER_PAGE = 512`（`local-shell-stream-capture.ts:43`）的两倍；`maxPageBytes` 限制的是分页资源（分段描述符 JSON）而非内容字节，1,024 个描述符放得进这个上限——特征测试会钉住这一点。协议上限于是容纳 65,536 个序号 × 256 KiB = 每条流 16 GiB，在 64 个分页的上限之内（`managed-tool-result.ts:33-45`）。
 - **worker 被替换时，捕获封顶，与 H3 的决定一致。** 旧 worker 未被确认的条目和它的增量摘要都会丢失。新 worker 根据最后一个已持久化的 manifest 发布一个封顶的最终修订：分页、摘要和字节长度不变，尾部标记为缺失。封顶不追加字节，所以不需要哈希状态。
 
 ### 4.2 Monitor 的策略在 worker 里执行
@@ -175,7 +175,7 @@ Broker 通过现有的、受租约隔离的通道上新增的传输操作 `obser
 
 ### 4.7 通过仅排空唤醒结算后台退出
 
-- **拉取结算执行行。** 后台进程结束时，worker 发出 `terminal` 条目。暂存这个条目的同一个事务也会结算该进程的 `ma_tool_execution` 行，使用当前代次 worker 提供的退出证据（证据和规则与今天状态路由使用的相同）。因此，挂起期间悄悄退出的 Shell 会在一个拉取周期内结算执行行，不需要单独的任务。
+- **拉取结算执行行。** 后台进程结束时，worker 发出 `terminal` 条目。暂存这个条目的同一个事务也会结算该进程的 `ma_tool_execution` 行，使用当前代次 worker 提供的退出证据（证据和规则与今天状态路由使用的相同）。因此，挂起期间悄悄退出的 Shell 会在一个拉取周期内结算执行行，不需要单独的任务。被要求停止的进程按其退出结果（`success` 或 `error`）记录，与状态路由一致，因为关闭 Session 时要求该行与 worker 的输出 manifest 相同。停止请求本身保留在任务记录中。
 - **journal 结算需要 writer，所以退出唤醒一次仅排空的加载。** 只结算执行行释放不了任何持久的东西：Runtime Session 在其 `RELEASED` 记录之前保持 `READY`（`RuntimeHoldInventory.java:38`）；回收会拒绝带有未释放 Runtime Session、`execution_storage_key`、未偿 `HOSTED_CLEANUP` 引用或未结算 `child_run` 记录的绑定（`JdbcRuntimeRetention.java:247`、`ManagedRuntimeRetentionGuard.java:19,39,70`）；公共任务投影只从 journal 提交推进（§1.4）。因此 `terminal` 条目把 Session 标记为需要唤醒，加载排空暂存并按常驻 finalize 的同样方式结算该 run：记录的终态修订、清理确认、Runtime Session 释放。**不为它提交任何输入**，所以 turn 泵不运行模型 turn；如果没有其他待处理工作，Session 重新 seal 并再次挂起。journal、清理债务、物理 Runtime 和公共输出产物在一个扫描周期加一次静默加载内收敛，现有的每一道保留与回收守卫都自行闭合。没有任何东西在 journal 结算之前把该 run 重新归类；§4.8 的豁免覆盖这个窗口。
 - **一次退出，一次静默加载。** 一个后台 run 只退出一次，所以仅排空唤醒的代价是每个 run 一次短暂加载，而不是一份常驻。来自旧代次的行无法改变当前 run。
 

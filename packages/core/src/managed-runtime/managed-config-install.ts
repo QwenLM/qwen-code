@@ -224,9 +224,43 @@ export function managedConfigBinding(
   };
 }
 
+/**
+ * Whether the active configuration only follows its Workspace to another
+ * Runtime, after its own is gone for good. A failed change left `active` in
+ * use, so the move must match that record on every content field except
+ * `rootSnapshotRef`, which must change.
+ */
+function moves(
+  previous: ManagedConfigInstallRecord,
+  next: ManagedConfigInstallContent,
+  active?: ManagedConfigInstallRecord,
+): boolean {
+  if (next.phase !== 'active') return false;
+  let current: ManagedConfigInstallRecord;
+  if (previous.phase === 'active') {
+    current = previous;
+  } else if (
+    previous.phase === 'failed' &&
+    previous.mode === 'apply' &&
+    active?.phase === 'active' &&
+    active.configRevision === previous.previousConfigRevision &&
+    previous.previousBundleRef?.digest === active.bundleRef?.digest
+  ) {
+    current = active;
+  } else {
+    return false;
+  }
+  return CONTENT_KEYS.every(
+    (key) =>
+      (JSON.stringify(current[key]) === JSON.stringify(next[key])) !==
+      (key === 'rootSnapshotRef'),
+  );
+}
+
 export function assertManagedConfigInstallSuccessor(
   previous: ManagedConfigInstallRecord | undefined,
   next: ManagedConfigInstallContent,
+  active?: ManagedConfigInstallRecord,
 ): void {
   if (!previous) {
     if (
@@ -237,6 +271,7 @@ export function assertManagedConfigInstallSuccessor(
       invalid();
     return;
   }
+  if (moves(previous, next, active)) return;
   if (previous.command.operationId !== next.command.operationId) {
     if (
       !['active', 'failed'].includes(previous.phase) ||

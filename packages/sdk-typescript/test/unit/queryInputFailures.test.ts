@@ -12,6 +12,8 @@ import type { SDKUserMessage } from '../../src/types/protocol.js';
 const fixture = vi.hoisted(() => ({
   failure: new Error('input failed'),
   failWrite: false,
+  forkId: '234e5678-e89b-42d3-a456-426614174001',
+  userMessage: vi.fn(),
   closed: false,
 }));
 
@@ -33,11 +35,12 @@ vi.mock('../../src/transport/ProcessTransport.js', async () => {
             response: {
               subtype: 'success',
               request_id: message.request_id,
-              response: {},
+              response: { session_id: fixture.forkId },
             },
           });
-        } else if (fixture.failWrite) {
-          throw fixture.failure;
+        } else if (message.type === 'user') {
+          if (fixture.failWrite) throw fixture.failure;
+          fixture.userMessage(message);
         }
       }
       async *readMessages() {
@@ -57,6 +60,28 @@ describe('query prompt input failures', () => {
   const queries: Query[] = [];
   afterEach(async () => {
     await Promise.all(queries.splice(0).map((q) => q.close()));
+  });
+
+  it('writes the single prompt using the CLI-assigned fork session', async () => {
+    fixture.failWrite = false;
+    fixture.userMessage.mockClear();
+    const q = query({
+      prompt: 'hello',
+      options: {
+        forkSession: true,
+        resume: '123e4567-e89b-12d3-a456-426614174000',
+      },
+    });
+    queries.push(q);
+    await q.initialized;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fixture.userMessage).toHaveBeenCalledTimes(1);
+    expect(fixture.userMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session_id: fixture.forkId,
+        message: { role: 'user', content: 'hello' },
+      }),
+    );
   });
 
   it.each(['source', 'stream-write', 'single-write'] as const)(

@@ -76,6 +76,7 @@ export interface ManagedLocalServeOptions
   port: number;
   hostname?: string;
   managedOnly?: boolean;
+  team?: boolean;
   resetLocalStorage?: boolean;
   dataDirectory?: string;
   approvalMode?: ManagedLocalApprovalMode;
@@ -102,6 +103,7 @@ const ALWAYS_TRUE_MANAGED_FLAGS = new Set([
 
 export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--managed',
+  '--team',
   '--managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
@@ -132,6 +134,7 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
 export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--backup-config',
   '--managed',
+  '--team',
   '--managed-only',
   '--no-managed-only',
   '--managed-data-dir',
@@ -288,6 +291,44 @@ function unsupportedManagedOnlyFlagMessage(flag: string): string {
   return `${flag} is not supported with --managed-only because --managed-only does not start the legacy Local Daemon.`;
 }
 
+export const MANAGED_SECURITY_PROFILE_KEY =
+  'QWEN_MANAGED_AGENT_SECURITY_PROFILE';
+
+export function resolveManagedLocalSecurityProfile(
+  env: NodeJS.ProcessEnv,
+  hostname: string,
+  team = false,
+  channels = false,
+) {
+  const profile =
+    env[MANAGED_SECURITY_PROFILE_KEY] ?? (team ? 'trusted-local' : undefined);
+  if (
+    Object.keys(env).some(
+      (key) =>
+        key !== MANAGED_SECURITY_PROFILE_KEY &&
+        key.replace(/[._-]/g, '').toUpperCase() ===
+          'QWENMANAGEDAGENTSECURITYPROFILE',
+    )
+  ) {
+    throw new Error(
+      'Use only QWEN_MANAGED_AGENT_SECURITY_PROFILE for Managed startup.',
+    );
+  }
+  if (profile === undefined) return undefined;
+  if (profile === 'enterprise' || profile === 'untrusted-saas') {
+    throw new Error('Shared Managed security profiles are not supported.');
+  }
+  if (profile !== 'trusted-local') {
+    throw new Error('Unknown Managed security profile.');
+  }
+  if (!['127.0.0.1', '::1', '[::1]'].includes(hostname) || channels) {
+    throw new Error(
+      'trusted-local requires a literal loopback front door without Channels.',
+    );
+  }
+  return profile;
+}
+
 export function validateManagedLocalFlags(args: readonly string[]): void {
   const seenFlags: string[] = [];
   let managedOnlyEnabled = false;
@@ -326,7 +367,23 @@ export function validateManagedLocalFlags(args: readonly string[]): void {
     }
     seenFlags.push(flag);
   }
-  if (managedOnlyEnabled) {
+  const team = seenFlags.includes('--team');
+  if (
+    team &&
+    args.some(
+      (arg, index) =>
+        arg === '--no-managed-only' ||
+        arg.toLowerCase() === '--managed-only=false' ||
+        ((arg === '--managed-only' || arg === '--team') &&
+          args[index + 1]?.toLowerCase() === 'false') ||
+        (arg.startsWith('--team=') && arg !== '--team=true'),
+    )
+  ) {
+    throw new Error(
+      '--team requires Managed-only mode. Use --team without a value.',
+    );
+  }
+  if (managedOnlyEnabled || team) {
     for (const flag of seenFlags) {
       if (flag === '--no-managed-only') continue;
       if (!SUPPORTED_MANAGED_ONLY_FLAGS.has(flag)) {
@@ -452,6 +509,11 @@ export function validateManagedLocalFrontDoorConfig(
   dataDirectory?: string;
   workspace: string | string[];
 } {
+  if (options.team && (!options.managedOnly || options.resetLocalStorage)) {
+    throw new Error(
+      '--team requires Managed-only mode without --reset-local-storage.',
+    );
+  }
   const hostname = normalizeManagedLocalHostname(options.hostname);
   assertServeHostnameSyntax(hostname);
   const approvalMode = parseManagedLocalApprovalMode(options.approvalMode);
@@ -462,6 +524,16 @@ export function validateManagedLocalFrontDoorConfig(
     options.tlsCert,
     options.tlsKey,
   );
+  if (options.team && tlsCert) {
+    throw new Error(
+      '--team supports loopback HTTP only; do not combine it with --tls-cert/--tls-key.',
+    );
+  }
+  if (options.team && (options.allowOrigins?.length ?? 0) > 0) {
+    throw new Error(
+      '--allow-origin is not supported with --team; team mode accepts same-origin requests only.',
+    );
+  }
   const explicitToken = validateExplicitManagedLocalToken(options.token);
   if (options.managedOnly) {
     const entries =
@@ -730,12 +802,13 @@ export function buildManagedLocalServeOptionsFromArgv(
     argv['managed-approval-mode'],
   );
 
-  if (argv['managed-only'] === true) {
+  if (argv['managed-only'] === true || argv.team) {
     assertNoLegacyDaemonArgvForManagedOnly(argv);
     const managedOnlyOptions: ManagedLocalServeOptions = {
       port: argv.port,
       hostname: argv.hostname,
       managedOnly: true,
+      ...(argv.team ? { team: true } : {}),
       ...(argv.workspace !== undefined ? { workspace: argv.workspace } : {}),
       ...(argv['reset-local-storage'] === true
         ? { resetLocalStorage: true }

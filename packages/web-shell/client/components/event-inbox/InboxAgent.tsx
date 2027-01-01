@@ -32,6 +32,8 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
+import { isEditableTarget } from '../../utils/dom';
+import { hasOpenOverlay, useOverlayLayer } from '../overlays/overlay-stack';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { InboxNumber } from './InboxNumber';
@@ -234,27 +236,23 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       const gen = ++refreshGenRef.current;
       const requestClient = client;
       const requestScope = scope;
-      try {
-        const data = await client.getInboxAgent?.();
-        if (!data) return;
-        if (
-          gen !== refreshGenRef.current ||
-          latestRef.current.client !== requestClient ||
-          latestRef.current.scope !== requestScope
-        ) {
-          return;
-        }
-        setState((prev) =>
-          prev && prev.client === requestClient && prev.scope === requestScope
-            ? {
-                ...prev,
-                data: { ...data, messages: prev.data.messages },
-              }
-            : prev,
-        );
-      } catch {
-        // Keep last known state when refresh fails.
+      const data = await client.getInboxAgent?.();
+      if (!data) return;
+      if (
+        gen !== refreshGenRef.current ||
+        latestRef.current.client !== requestClient ||
+        latestRef.current.scope !== requestScope
+      ) {
+        return;
       }
+      setState((prev) =>
+        prev && prev.client === requestClient && prev.scope === requestScope
+          ? {
+              ...prev,
+              data: { ...data, messages: prev.data.messages },
+            }
+          : prev,
+      );
     },
     setAutopilot(autopilot: DaemonInboxAutopilotStatus) {
       invalidateRefresh();
@@ -287,6 +285,7 @@ export function InboxAgent({
   client,
   initial,
   workspaces,
+  currentCwd,
   narrow,
   onClose,
   onEvents = onClose,
@@ -305,6 +304,9 @@ export function InboxAgent({
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
+  onSettingsDirtyChange,
+  onOpenModelSettings,
+  settingsResetToken,
   manualTrigger = 0,
   manualHandoff,
   analysisSequence,
@@ -328,6 +330,9 @@ export function InboxAgent({
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
+  onSettingsDirtyChange?: (dirty: boolean) => void;
+  onOpenModelSettings?: () => void;
+  settingsResetToken?: number;
   manualTrigger?: number;
   manualHandoff?: InboxAskManualHandoff & { seq: number };
   analysisSequence?: number;
@@ -336,6 +341,7 @@ export function InboxAgent({
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
+  currentCwd?: string;
   narrow: boolean;
   onClose: () => void;
   allowNumberLink?: boolean;
@@ -346,6 +352,17 @@ export function InboxAgent({
   );
   const [caseDetailOpen, setCaseDetailOpen] = useState(false);
   const closeCaseDetailRef = useRef<(() => void) | null>(null);
+  const [settingsDirty, setSettingsDirty] = useState(false);
+  const canLeaveSettings = () =>
+    !settingsDirty ||
+    window.confirm(t('eventInbox.schedulerSettings.confirmDiscard'));
+  useEffect(() => {
+    onSettingsDirtyChange?.(settingsDirty);
+  }, [onSettingsDirtyChange, settingsDirty]);
+  useEffect(
+    () => () => onSettingsDirtyChange?.(false),
+    [onSettingsDirtyChange],
+  );
   useEffect(() => {
     if (manualTrigger > 0) setSchedulerOpen(false);
   }, [manualTrigger]);
@@ -810,10 +827,56 @@ export function InboxAgent({
       setSource(undefined);
       return;
     }
+    if (!canLeaveSettings()) return;
     setSource(undefined);
     onClose();
   }
-  const schedulerBack = start === 'settings' ? back : onExitInbox;
+  const backRef = useRef(back);
+  backRef.current = back;
+  const canHandleAgentEscape = (event: KeyboardEvent) => {
+    const target = event.composedPath()[0] ?? event.target;
+    return (
+      !(target instanceof Element && target.closest('[data-sidebar-shell]')) &&
+      !isEditableTarget(target)
+    );
+  };
+  useOverlayLayer({
+    band: 'page',
+    canHandleEscape: canHandleAgentEscape,
+    onEscape: () => back(),
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.key !== 'Escape'
+      )
+        return;
+      if (
+        hasOpenOverlay('popup') ||
+        hasOpenOverlay('modal') ||
+        hasOpenOverlay('drawer')
+      )
+        return;
+      const target = event.composedPath()[0] ?? event.target;
+      if (target instanceof Element && target.closest('[data-sidebar-shell]'))
+        return;
+      if (isEditableTarget(target)) return;
+      event.preventDefault();
+      backRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+  const schedulerBack =
+    start === 'settings'
+      ? back
+      : onExitInbox &&
+        (() => {
+          if (canLeaveSettings()) onExitInbox();
+        });
   const hasActionPlan = proposedActions.length > 0;
   return (
     <section
@@ -877,6 +940,12 @@ export function InboxAgent({
         <InboxScheduler
           client={client}
           models={initial.models}
+          workspaces={workspaces}
+          currentCwd={currentCwd}
+          onSettingsDirty={setSettingsDirty}
+          onRefreshModels={initial.refresh}
+          onOpenModelSettings={onOpenModelSettings}
+          settingsResetToken={settingsResetToken}
           decisions={decisions}
           start={start}
           attention={attention}

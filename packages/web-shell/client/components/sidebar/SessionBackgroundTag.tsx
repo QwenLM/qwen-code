@@ -24,9 +24,14 @@ export function SessionBackgroundTag({
   return (
     <span
       className={`${styles.sessionBackgroundTag} ${
-        variant === 'concurrent' ? styles.sessionBackgroundTagConcurrent : ''
+        variant === 'concurrent'
+          ? styles.sessionBackgroundTagConcurrent
+          : styles.sessionBackgroundRunning
       }`}
       data-web-shell-session-background-tag={variant}
+      data-web-shell-session-background-running={
+        variant === 'background-only' || undefined
+      }
       role="img"
       aria-label={t(keys.ariaKey)}
       title={t(keys.ariaKey)}

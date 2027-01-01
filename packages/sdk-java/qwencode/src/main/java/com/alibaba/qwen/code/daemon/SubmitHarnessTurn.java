@@ -25,6 +25,9 @@ public final class SubmitHarnessTurn {
     private final Long deadlineMillis;
     private final Map<String, Object> modelSelection;
     private final Map<String, Object> approvalSelection;
+    private final Map<String, String> shellEnvironment;
+    private final Map<String, Object> hostInstructionsRef;
+    private final List<String> disabledSkills;
     private final String ingestTurnId;
 
     private SubmitHarnessTurn(Builder builder) {
@@ -53,6 +56,9 @@ public final class SubmitHarnessTurn {
         this.deadlineMillis = builder.deadlineMillis;
         this.modelSelection = builder.modelSelection;
         this.approvalSelection = builder.approvalSelection;
+        this.shellEnvironment = builder.shellEnvironment;
+        this.hostInstructionsRef = builder.hostInstructionsRef;
+        this.disabledSkills = builder.disabledSkills;
         this.ingestTurnId = builder.ingestTurnId;
     }
 
@@ -128,6 +134,12 @@ public final class SubmitHarnessTurn {
 
     Map<String, Object> getApprovalSelection() { return approvalSelection; }
 
+    Map<String, String> getShellEnvironment() { return shellEnvironment; }
+
+    Map<String, Object> getHostInstructionsRef() { return hostInstructionsRef; }
+
+    List<String> getDisabledSkills() { return disabledSkills; }
+
     List<Map<String, Object>> getPromptContent() { return promptContent; }
 
     Map<String, Object> toJson() {
@@ -144,6 +156,15 @@ public final class SubmitHarnessTurn {
         if (approvalSelection != null) {
             result.put("approvalSelection", approvalSelection);
         }
+        if (shellEnvironment != null) {
+            result.put("shellEnvironment", shellEnvironment);
+        }
+        if (hostInstructionsRef != null) {
+            result.put("hostInstructionsRef", hostInstructionsRef);
+        }
+        if (disabledSkills != null) {
+            result.put("disabledSkills", disabledSkills);
+        }
         if (ingestTurnId != null) {
             result.put("eventDelivery", Map.of("mode", "ingest", "turnId", ingestTurnId));
         }
@@ -159,6 +180,9 @@ public final class SubmitHarnessTurn {
         private Long deadlineMillis;
         private Map<String, Object> modelSelection;
         private Map<String, Object> approvalSelection;
+        private Map<String, String> shellEnvironment;
+        private Map<String, Object> hostInstructionsRef;
+        private List<String> disabledSkills;
         private String ingestTurnId;
 
         private Builder() {
@@ -227,11 +251,26 @@ public final class SubmitHarnessTurn {
                 Long contextWindowSize,
                 List<String> reasoningEfforts,
                 boolean hostCatalog) {
+            return modelSelection(modelId, revision, reasoningEffort, contextWindowSize, reasoningEfforts,
+                    hostCatalog, null);
+        }
+
+        /**
+         * @param reasoning how the model's gateway turns thinking on and off, or null. A selection that has it
+         *         also accepts the effort {@code none}, which turns thinking off. The Harness validates its content.
+         */
+        public Builder modelSelection(
+                String modelId,
+                long revision,
+                String reasoningEffort,
+                Long contextWindowSize,
+                List<String> reasoningEfforts,
+                boolean hostCatalog,
+                Map<String, Object> reasoning) {
             if (modelId == null || modelId.isBlank()
                     || modelId.getBytes(StandardCharsets.UTF_8).length > 512
                     || modelId.chars().anyMatch(Character::isISOControl)
                     || revision < 1 || revision > MAX_SAFE_INTEGER
-                    || (reasoningEffort != null && !VALID_REASONING_EFFORTS.contains(reasoningEffort))
                     || (contextWindowSize != null
                             && (contextWindowSize < 1L || contextWindowSize > MAX_SAFE_INTEGER))) {
                 throw new IllegalArgumentException("Invalid Hosted model selection");
@@ -246,11 +285,10 @@ public final class SubmitHarnessTurn {
                     }
                     copy.add(tier);
                 }
-                if (reasoningEffort != null && !seen.contains(reasoningEffort)) {
-                    throw new IllegalArgumentException("Invalid Hosted model selection");
-                }
                 normalizedEfforts = Collections.unmodifiableList(copy);
-            } else if (hostCatalog && reasoningEffort != null) {
+            }
+            if (reasoningEffort != null
+                    && !supportsEffort(reasoningEffort, reasoning, normalizedEfforts, hostCatalog)) {
                 throw new IllegalArgumentException("Invalid Hosted model selection");
             }
             Map<String, Object> fields = new LinkedHashMap<>();
@@ -268,8 +306,26 @@ public final class SubmitHarnessTurn {
             if (hostCatalog) {
                 fields.put("hostCatalog", true);
             }
+            if (reasoning != null) {
+                fields.put("reasoning", JsonSupport.immutableObject(reasoning));
+            }
             modelSelection = Collections.unmodifiableMap(fields);
             return this;
+        }
+
+        private static boolean supportsEffort(String effort, Map<String, Object> reasoning,
+                List<String> efforts, boolean hostCatalog) {
+            if (reasoning != null && "none".equals(effort)) {
+                return !Boolean.FALSE.equals(reasoning.get("canDisable"));
+            }
+            if (!VALID_REASONING_EFFORTS.contains(effort)) {
+                return false;
+            }
+            if (reasoning != null) {
+                return reasoning.get("efforts") instanceof List
+                        && ((List<?>) reasoning.get("efforts")).contains(effort);
+            }
+            return efforts == null ? !hostCatalog : efforts.contains(effort);
         }
 
         public Builder approvalSelection(String mode, long revision) {
@@ -297,6 +353,28 @@ public final class SubmitHarnessTurn {
                 fields.put("permissionRules", rules);
             }
             approvalSelection = Collections.unmodifiableMap(fields);
+            return this;
+        }
+
+        /**
+         * The Turn's environment for Shell children: a string sets a variable,
+         * a null value removes it. Null sends no environment.
+         */
+        public Builder shellEnvironment(Map<String, String> environment) {
+            shellEnvironment = environment == null ? null
+                    : Collections.unmodifiableMap(new TreeMap<>(environment));
+            return this;
+        }
+
+        /** The Session resource with the host's instructions for this Turn; null sends none. */
+        public Builder hostInstructionsRef(Map<String, Object> value) {
+            hostInstructionsRef = value == null ? null : Map.copyOf(value);
+            return this;
+        }
+
+        /** The names of the Skills that this Turn may not use; null sends none. */
+        public Builder disabledSkills(List<String> value) {
+            disabledSkills = value == null ? null : List.copyOf(value);
             return this;
         }
 

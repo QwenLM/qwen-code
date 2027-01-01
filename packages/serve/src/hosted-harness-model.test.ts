@@ -843,10 +843,7 @@ describe('Hosted Harness model boundary', () => {
       );
       let route = { ...setChildModelRoute.mock.calls[0]![1] };
       if (scenario === 'legacy-explicit-same') {
-        expect(explicitRoute).toEqual({
-          ...route,
-          origin: { modelId: generation.model, ...route },
-        });
+        expect(explicitRoute).toEqual(route);
         expect(modelConfig).not.toHaveBeenCalled();
         expect(
           vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9],
@@ -1007,7 +1004,7 @@ describe('Hosted Harness model boundary', () => {
     },
   );
 
-  it.each(['same', 'origin-drift', 'target-drift'])(
+  it.each(['same', 'same-with-effort', 'origin-drift', 'target-drift'])(
     'rebuilds a fallback from its pinned origin in an isolated runtime frame (%s)',
     async (scenario) => {
       const model = config([]);
@@ -1017,8 +1014,20 @@ describe('Hosted Harness model boundary', () => {
         baseUrl: 'https://same.test/v1',
         contextWindowSize: 100_000,
         samplingParams: { temperature: 0.2 },
+        ...(scenario === 'same-with-effort' && {
+          reasoning: { effort: 'high' as const },
+        }),
       };
-      const fallback = { ...base, model: 'fallback-model' };
+      const fallback = {
+        ...base,
+        model: 'fallback-model',
+        // The parent's own fallback request keeps this model's effort.
+        ...(scenario === 'same-with-effort' && {
+          reasoning: { effort: 'low' as const },
+        }),
+      };
+      state.config['setReasoningEffort'] = vi.fn();
+      state.config['getReasoningEffort'] = () => 'high';
       const endpointDigest = createHash('sha256')
         .update(base.baseUrl)
         .digest('hex');
@@ -1086,10 +1095,14 @@ describe('Hosted Harness model boundary', () => {
       );
       const result = runHostedHarnessTextTurn({
         ...input,
-        modelSelection: { modelId: fallback.model, revision: 1 },
+        modelSelection: {
+          modelId: fallback.model,
+          revision: 1,
+          ...(scenario === 'same-with-effort' && { reasoningEffort: 'high' }),
+        },
         publicChildModelRoute: route,
       });
-      if (scenario === 'same') {
+      if (scenario.startsWith('same')) {
         await expect(result).resolves.toMatchObject({
           text: 'done',
           model: fallback.model,
@@ -2053,6 +2066,26 @@ describe('Hosted Harness model boundary', () => {
     await expect(runHostedHarnessTextTurn(input)).resolves.toMatchObject({
       text: 'answer',
     });
+  });
+
+  it('describes the selected Worker independently of model Shell access', async () => {
+    const hooks = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      toolTurn: {
+        declarations: async () => [{ name: 'read_file' }],
+        workerInstructions: async () => 'Worker: linux arm64, bash',
+        execute: vi.fn(),
+        consumeResults: vi.fn(),
+      },
+      workspaceContext: { read: () => 'project rules' },
+    });
+    expect(hooks.setUserMemory).toHaveBeenLastCalledWith(
+      'Worker: linux arm64, bash\nModel Shell tool: not declared this round.\n\nproject rules',
+    );
   });
 
   it('injects the Workspace context fetched before the turn', async () => {
@@ -4295,7 +4328,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       modelConfig: async () => sessionModelConfig as never,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9]).toMatchObject({
       modelConfiguration: sessionModelConfig,
@@ -4315,7 +4348,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // loadCliConfig alone leaves no content generator; without initialize +
     // refreshAuth the side query always reports unavailable (the dead gate).
@@ -4341,7 +4374,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       model: { id: 'definition-model' },
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // With no digest the fire must pin the definition model exactly like the
     // turn does; reverting the pin to undefined leaves switchModel uncalled.
@@ -4358,7 +4391,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });
@@ -4372,7 +4405,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.unavailable).toBe(true);
     // A persistent build/auth failure must be diagnosable, not silent (N-3).
     expect(log).toHaveBeenCalledWith(expect.stringContaining('config boom'));
@@ -4391,7 +4424,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });

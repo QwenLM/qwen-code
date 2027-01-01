@@ -320,6 +320,7 @@ describe('hooksCommand', () => {
         projectHooks: runnable,
       });
       const config = new Config({
+        interactive: true,
         targetDir: '/work/repo',
         cwd: '/work/repo',
         debugMode: false,

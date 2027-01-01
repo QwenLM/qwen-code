@@ -187,18 +187,18 @@ describe('GitHubPrsContent repo selector endpoint spelling', () => {
     );
   });
 
-  it('sends a hostless owner/repo selector for github.com', async () => {
+  it('pins github.com so an enterprise GH_HOST cannot redirect the request', async () => {
     await openTarget(42, 'https://github.com/o/r/pull/42');
 
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
       42,
       undefined,
       undefined,
-      'o/r',
+      'github.com/o/r',
     );
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       encodeURIComponent('/repo'),
-      decisionPath(42, 'o%2Fr'),
+      decisionPath(42, 'github.com%2Fo%2Fr'),
       'GET /workspaces/:workspace/github/prs/:number/decision',
       expect.any(Object),
     );
@@ -221,18 +221,18 @@ describe('GitHubPrsContent repo selector endpoint spelling', () => {
     );
   });
 
-  it('elides the default https port on github.com and stays hostless', async () => {
+  it('elides the default https port but keeps the github.com host', async () => {
     await openTarget(42, 'https://github.com:443/o/r/pull/42');
 
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
       42,
       undefined,
       undefined,
-      'o/r',
+      'github.com/o/r',
     );
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       encodeURIComponent('/repo'),
-      decisionPath(42, 'o%2Fr'),
+      decisionPath(42, 'github.com%2Fo%2Fr'),
       'GET /workspaces/:workspace/github/prs/:number/decision',
       expect.any(Object),
     );
@@ -250,6 +250,23 @@ describe('GitHubPrsContent repo selector endpoint spelling', () => {
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       encodeURIComponent('/repo'),
       decisionPath(51, 'ghe.corp.example%2Fother%2Frepo'),
+      'GET /workspaces/:workspace/github/prs/:number/decision',
+      expect.any(Object),
+    );
+  });
+
+  it('folds www.github.com in the repo selector', async () => {
+    await openTarget(42, 'https://www.github.com/o/r/pull/42');
+
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
+      42,
+      undefined,
+      undefined,
+      'github.com/o/r',
+    );
+    expect(workspaceJsonRequest).toHaveBeenCalledWith(
+      encodeURIComponent('/repo'),
+      decisionPath(42, 'github.com%2Fo%2Fr'),
       'GET /workspaces/:workspace/github/prs/:number/decision',
       expect.any(Object),
     );

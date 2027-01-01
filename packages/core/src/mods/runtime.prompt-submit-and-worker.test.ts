@@ -7,12 +7,14 @@
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { MOD_WORKER_CLOSURE, resolveDevModWorkerEntry } from './runtime.js';
 import { type ModQueuedPrompt } from './types.js';
@@ -328,6 +330,19 @@ describe('ModRuntime with the real QuickJS worker', () => {
       }
       return { root, srcRoot, distSrcRoot };
     }
+
+    it('lists every module the worker imports', () => {
+      const srcRoot = fileURLToPath(new URL('..', import.meta.url));
+      const found = new Set(['mods/mod-worker']);
+      for (const rel of found) {
+        const source = readFileSync(join(srcRoot, `${rel}.ts`), 'utf8');
+        for (const [, target] of source.matchAll(
+          /^(?:import|export)\s(?!type\b)[^;]*?from '(\.[^']*)\.js';/gm,
+        ))
+          found.add(posix.join(posix.dirname(rel), target));
+      }
+      expect([...found].sort()).toEqual([...MOD_WORKER_CLOSURE].sort());
+    });
 
     it('reuses built mod-worker.js when the full closure is fresh and coverage is off', () => {
       const { root, srcRoot, distSrcRoot } = scaffoldTree(1000, 2000);

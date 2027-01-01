@@ -550,6 +550,16 @@ describe('HTTP Managed Session store commit batches', () => {
     });
   });
 
+  it('holds no commit while a lifecycle authority is set', async () => {
+    const store = makeStore({ batches: true });
+    const { stores, delta } = await openSession(store, true);
+    stores.setLifecycleAuthority({ operationId: 'op-1', claimGeneration: 1 });
+    store.routes.length = 0;
+
+    await delta('d1', true);
+    expect(commitRoutes(store)).toEqual(['/transactions:commit']);
+  });
+
   it('keeps a commit made during an in-flight batch behind that batch', async () => {
     const store = makeStore({ batches: true });
     const { authority, delta } = await openSession(store, true);

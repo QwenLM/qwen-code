@@ -638,6 +638,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
     ],
     [
+      './client/components/messages/LiveCommandSummary.tsx',
+      './client/components/messages/LiveCommandSummary.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/live-command-messages.ts',
       './client/components/messages/live-command-messages.transcript-stub.ts',
     ],
@@ -656,6 +660,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/team/TeamOpenActions.tsx',
       './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/swarm/swarm-messages.ts',
+      './client/components/swarm/swarm-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/swarm/SwarmOpenActions.tsx',
+      './client/components/swarm/SwarmOpenActions.transcript-stub.tsx',
     ],
     [
       './client/components/new-session-policy-messages.ts',

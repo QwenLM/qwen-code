@@ -36,6 +36,13 @@ import type { ToolResultExpectedIdentity } from '@qwen-code/qwen-code-core/manag
 import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
+  MANAGED_SHELL_ENVIRONMENT_FIELD,
+  managedShellEnvironmentContext,
+  parseManagedShellEnvironment,
+  withManagedShellEnvironment,
+  type ManagedShellEnvironment,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js';
+import {
   promptIdContext,
   toolCallIdContext,
 } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
@@ -91,8 +98,8 @@ import {
 import {
   HookCommandIsolationUnavailableError,
   type HookCommandIsolationUnavailableReason,
+  type ChildRunStarter,
   type ManagedChildRunProcess,
-  type ManagedChildRunSupervisor,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
 import { ManagedMonitorRegistry } from './managed-monitor-registry.js';
@@ -243,6 +250,25 @@ export class ManagedToolConflictError extends Error {
 }
 
 export class ManagedToolInvalidError extends Error {}
+
+/** The checked environment a Shell-family input carries, if it carries one. */
+function managedShellEnvironment(
+  toolName: string,
+  input: Readonly<Record<string, unknown>>,
+): ManagedShellEnvironment | undefined {
+  if (!Object.hasOwn(input, MANAGED_SHELL_ENVIRONMENT_FIELD)) return undefined;
+  if (toolName !== ShellTool.Name && toolName !== 'monitor')
+    throw new ManagedToolInvalidError(
+      'Only Shell tools accept an environment.',
+    );
+  try {
+    return parseManagedShellEnvironment(input[MANAGED_SHELL_ENVIRONMENT_FIELD]);
+  } catch (cause) {
+    throw new ManagedToolInvalidError(
+      cause instanceof Error ? cause.message : String(cause),
+    );
+  }
+}
 
 /** The call's Session has no verified directory to run in. */
 export class ManagedToolUnavailableError extends Error {
@@ -798,12 +824,23 @@ export class ManagedToolExecutor {
     if (
       this.closing ||
       this.hasActiveToolSession(sessionId, true) ||
-      (operation.action === 'rewind' &&
-        this.hooks?.hasHolds(sessionId) === true) ||
       this.entryIndex.hasUnknown(sessionId)
     )
       throw new ManagedToolConflictError(
         'File history requires an idle Runtime Session.',
+      );
+    // Turns with Hooks or MCP servers share one Runtime Session, so a
+    // background run must not keep a later Turn from binding file history
+    // (#23127). Only an undo rewrites files that such work may still use. The
+    // code tells the Harness that no file was touched.
+    if (
+      operation.action === 'rewind' &&
+      (this.hooks?.hasHolds(sessionId) === true ||
+        this.hasBackgroundHolds(sessionId))
+    )
+      throw new ManagedToolConflictError(
+        'File history undo requires an idle Runtime Session.',
+        'managed_runtime_owner_hold_pending',
       );
     this.historyControls.add(sessionId);
     this.mcp?.setFileHistoryActive(sessionId, true);
@@ -1147,7 +1184,7 @@ export class ManagedToolExecutor {
       realPath: string | readonly string[],
       ownDirectory: string,
     ) => Promise<boolean>,
-    private readonly backgroundSupervisor?: ManagedChildRunSupervisor,
+    private readonly backgroundSupervisor?: ChildRunStarter,
     backgroundRegistry?: ManagedBackgroundShellRegistry,
     monitorRegistry?: ManagedMonitorRegistry,
     private readonly options: {
@@ -1645,6 +1682,7 @@ export class ManagedToolExecutor {
     if (this.mcpCalls.has(reference.callId))
       throw new ManagedToolConflictError('Managed Runtime protocol conflicts.');
     const inputJson = serializeToolInput(input);
+    managedShellEnvironment(toolName, input);
     const existing = this.entries.get(reference.callId);
     if (existing) {
       if (existing.version !== 2 || existing.measure !== measure) {
@@ -1879,6 +1917,7 @@ export class ManagedToolExecutor {
     }
     this.assertLegacySession(reference.sessionId);
     const inputJson = serializeToolInput(input);
+    const environment = managedShellEnvironment(toolName, input);
     let inputDigest: string;
     try {
       inputDigest = managedToolDigest(input);
@@ -1955,22 +1994,19 @@ export class ManagedToolExecutor {
         );
       // The native Monitor wire shape names its own tool: it needs no Shell
       // tool instance — the monitor admission owns its validation.
+      const normalized = structuredClone(input);
+      delete normalized[MANAGED_SHELL_ENVIRONMENT_FIELD];
       if (toolName === 'monitor') {
         return runWithManagedToolContext(
           tools.sessionId,
           reference.promptId,
           reference.callId,
-          () =>
-            this.executeV3Monitor(
-              request,
-              resolvedTools,
-              structuredClone(input),
-            ),
+          () => this.executeV3Monitor(request, resolvedTools, normalized),
           tools.projectDir,
           tools.sessionModel,
+          environment,
         );
       }
-      const normalized = structuredClone(input);
       delete normalized['managedExtension'];
       if (
         input['managedExtension'] !== undefined &&
@@ -1992,6 +2028,7 @@ export class ManagedToolExecutor {
           () => this.executeV3Background(request, resolvedTools, normalized),
           tools.projectDir,
           tools.sessionModel,
+          environment,
         );
       }
       if (normalized['is_monitor'] === true) {
@@ -2002,6 +2039,7 @@ export class ManagedToolExecutor {
           () => this.executeV3Monitor(request, resolvedTools, normalized),
           tools.projectDir,
           tools.sessionModel,
+          environment,
         );
       }
       const materialized = tools.tools.get(toolName);
@@ -3059,9 +3097,15 @@ export class ManagedToolExecutor {
         ? this.mcp?.hasPendingWork(sessionId)
         : this.mcp?.hasHolds(sessionId)) === true ||
       this.provider?.hasActiveSession(sessionId) === true ||
-      this.backgroundRegistry.hasHolds(sessionId) ||
-      this.monitorRegistry.hasHolds(sessionId) ||
+      (!fileHistory && this.hasBackgroundHolds(sessionId)) ||
       this.entryIndex.hasInFlight(sessionId)
+    );
+  }
+
+  private hasBackgroundHolds(sessionId: string): boolean {
+    return (
+      this.backgroundRegistry.hasHolds(sessionId) ||
+      this.monitorRegistry.hasHolds(sessionId)
     );
   }
 
@@ -3230,8 +3274,13 @@ export class ManagedToolExecutor {
       hasAny(this.entries.values(), (entry) =>
         entry.version === 3
           ? entry.state !== 'settled' ||
-            (!entry.capturePublisher?.retiresOnDrainProof &&
-              entry.acknowledgement?.deliveryStatus !== 'committed')
+            (!(
+              isDetachedStart(entry.v3Result)
+                ? this.capturePublisher
+                : entry.capturePublisher
+            )?.retiresOnDrainProof &&
+              entry.acknowledgement?.deliveryStatus !==
+                expectedV3AckDeliveryStatus(entry.v3Result))
           : entry.state !== 'acknowledged',
       )
     ) {
@@ -3252,6 +3301,8 @@ export class ManagedToolExecutor {
       ledger.hasIntegrityFailure ||
       this.ledgerIntegrityFailed ||
       remaining.length > 0 ||
+      this.backgroundRegistry.size > 0 ||
+      this.monitorRegistry.size > 0 ||
       !ledger.complete()
     )
       throw new ManagedToolUnavailableError(
@@ -3500,6 +3551,8 @@ export class ManagedToolExecutor {
       // input; only an acknowledged entry loses it, and nothing runs that.
       const params = structuredClone(entry.input!);
       delete params['managedExtension'];
+      const environment = managedShellEnvironment(entry.toolName, params);
+      delete params[MANAGED_SHELL_ENVIRONMENT_FIELD];
       let fileInvocation: AnyToolInvocation | undefined;
       if (
         directory &&
@@ -3793,6 +3846,7 @@ export class ManagedToolExecutor {
             },
             tools.projectDir,
             tools.sessionModel,
+            environment,
           );
         } finally {
           this.options.ledger?.endStart(entry.reference.callId);
@@ -4231,6 +4285,7 @@ function runWithManagedToolContext<T>(
   action: () => T,
   projectDir?: string,
   sessionModel?: { readonly model: string; readonly identity?: string },
+  environment?: ManagedShellEnvironment,
 ): T {
   // Keep `tools.sessionId` as `QWEN_CODE_SESSION_ID` so project-dir lookup
   // (`registerSessionProjectDir`) stays aligned with the Worker's tool set.
@@ -4247,9 +4302,12 @@ function runWithManagedToolContext<T>(
         toolCallIdContext.run(toolCallId, action),
       ),
     );
-  const withModel = sessionModel
-    ? () => sessionModelContext.run(sessionModel, run)
+  const withEnvironment = environment
+    ? () => managedShellEnvironmentContext.run(environment, run)
     : run;
+  const withModel = sessionModel
+    ? () => sessionModelContext.run(sessionModel, withEnvironment)
+    : withEnvironment;
   return projectDir
     ? sessionProjectDirContext.run(projectDir, withModel)
     : withModel();
@@ -4291,7 +4349,7 @@ async function backgroundEnv(
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
-  return env;
+  return withManagedShellEnvironment(env);
 }
 
 function mcpView(view: ManagedMcpOperationView): ManagedToolInvocationView {
@@ -4644,6 +4702,25 @@ function sanitizeManagedToolArtifacts(
     result.push(sanitized);
   }
   return result.length > 0 ? result : undefined;
+}
+
+function expectedV3AckDeliveryStatus(
+  result: ToolResultEnvelope | undefined,
+): ToolResultAcknowledgement['deliveryStatus'] {
+  return isDetachedStart(result) ? 'blocked' : 'committed';
+}
+
+/**
+ * Detached launch handles (background Shell and Monitor watch) own no
+ * capture publication of their own and are acknowledged with `blocked`
+ * (#23170). Every other v3 call still requires `committed`.
+ */
+function isDetachedStart(result: ToolResultEnvelope | undefined): boolean {
+  return (
+    result?.executionStatus === 'success' &&
+    result.capture?.captureStatus === 'detached' &&
+    result.capture.manifest === null
+  );
 }
 
 function toPayload(

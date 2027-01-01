@@ -6,6 +6,11 @@
 
 import type { ReactNode } from 'react';
 import type {
+  SwarmSnapshotQuery,
+  SwarmSnapshotResponse,
+  SwarmUpdatedSignal,
+} from '../../components/swarm/swarm-types.js';
+import type {
   CreateSessionRequest,
   DaemonBranchSessionRequest,
   DaemonWorktreeBranchResult,
@@ -82,6 +87,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { TranscriptTooLargeInfo } from './transcript-too-large.js';
 import type { DaemonConnectionRetryStatus } from './retry-status.js';
+import type { WorkflowStartError } from './workflow-start-error.js';
 
 export type DaemonConnectionStatus =
   | 'idle'
@@ -149,6 +155,7 @@ export interface DaemonConnectionState {
   followupScope?: string;
   /** Typed restore-integrity failure waiting for user intervention. */
   worktreeRestoreCode?: string;
+  retainedWorktree?: { sessionId: string; workspaceCwd: string };
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {
@@ -198,6 +205,8 @@ export interface DaemonConnectionState {
   goalState?: GoalSnapshotV2;
   /** True when `goalState` came from persisted disk state on a `-32601` engine. */
   goalReadOnly?: boolean;
+  /** Latest SSE `swarm_updated` notification for the current session. */
+  swarmUpdate?: SwarmUpdatedSignal;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
   retryStatus?: DaemonConnectionRetryStatus;
@@ -409,6 +418,8 @@ export interface DaemonPromptSettledEvent {
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
   replay?: boolean;
+  /** Terminal for a prompt that never became the session's active turn. */
+  queued?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission
@@ -499,6 +510,7 @@ export interface DaemonSessionNotice {
   message: string;
   debugMessage?: string;
   recoverable?: boolean;
+  workflowStartError?: WorkflowStartError;
   gitLock?: {
     stale: boolean;
     lockPath: string;
@@ -848,7 +860,12 @@ export interface DaemonSessionActions {
     sourceType?: string;
     displayName?: string;
     titleSource?: 'manual' | 'auto';
-    worktree?: { slug?: string; baseRef?: string; branch?: string };
+    worktree?: {
+      slug?: string;
+      baseRef?: string;
+      branch?: string;
+      lazy?: boolean;
+    };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -888,7 +905,10 @@ export interface DaemonSessionActions {
   renameSession(displayName: string): Promise<SessionMetadataResult>;
   /** Manually bind a GitHub PR to the current session (supplementary registration). */
   bindSessionPr(
-    pr: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>,
+    pr: Omit<
+      DaemonSessionPrInfo,
+      'issues' | 'activity' | 'dependsOnPrs' | 'dependsOnPrsUpdatedAt'
+    >,
   ): Promise<SessionMetadataResult>;
   /** Explicitly remove a bound GitHub PR from the current session. */
   unbindSessionPr(target: {
@@ -1021,7 +1041,10 @@ export interface DaemonSessionActions {
     options?: DaemonSessionTaskRuntimeOptions,
   ): Promise<DaemonSessionTaskRuntimeStatus>;
   getWorkflowTasks(
-    opts?: GetTasksActionOptions,
+    opts?: GetTasksActionOptions & {
+      forceRefresh?: boolean;
+      isCurrent?: () => boolean;
+    },
   ): Promise<DaemonSessionWorkflowTasksStatus>;
   cancelTask(
     taskId: string,
@@ -1040,7 +1063,10 @@ export interface DaemonSessionActions {
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
   }>;
-  runSavedWorkflow(name: string): Promise<{
+  runSavedWorkflow(
+    name: string,
+    args?: unknown,
+  ): Promise<{
     started: boolean;
     status?: DaemonSessionWorkflowTaskStatus['status'];
     taskId?: string;
@@ -1055,6 +1081,30 @@ export interface DaemonSessionActions {
   getGoal(): Promise<GoalStateResponse>;
   getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
   getTeam(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse>;
+  getSwarm(query?: SwarmSnapshotQuery): Promise<SwarmSnapshotResponse>;
+  activateSwarm?(request?: {
+    title?: string;
+    goal?: string;
+    swarmId?: string;
+  }): Promise<SwarmSnapshotResponse>;
+  stopSwarm?(swarmId?: string): Promise<{ stopped: boolean }>;
+  postSwarmMessage?(request: {
+    swarmId?: string;
+    text: string;
+    requestId?: string;
+  }): Promise<{
+    seq: number;
+    head: number;
+    mentions: string[];
+    all: boolean;
+    deduplicated: boolean;
+    warnings?: string[];
+  }>;
+  sendSwarmDirectMessage?(request: {
+    swarmId?: string;
+    memberName: string;
+    text: string;
+  }): Promise<{ memberName: string; workerSessionId: string }>;
   acknowledgeGoalStage(
     request?: DaemonSessionGoalStageAckRequest,
   ): Promise<DaemonSessionGoalStagesResponse | undefined>;

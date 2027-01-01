@@ -92,6 +92,12 @@ import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { PrPanelTabHost, PrPanelTabIcon } from '../pr-panel/PrPanelTabHost';
 import type { PrPanelTabData } from '../pr-panel/pr-tab-persistence';
+import {
+  SubSessionsOverviewTabIcon,
+  SubSessionsOverviewTabs,
+  type SubSessionsOverviewPanelTabData,
+  type SubSessionsOverviewTabContext,
+} from '../overview/SubSessionsOverviewTabHost';
 import { isSafeHref, Markdown } from '../messages/Markdown';
 import {
   MarkdownSelectionMenu,
@@ -182,6 +188,8 @@ import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
 import { SideTaskPanel } from './SideTaskPanel';
+import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
+import { useSideTaskStatus } from './use-side-task-status';
 import { SessionPanel, type RemoteSessionTarget } from './SessionPanel';
 import { imageDownloadName } from './image-download-name';
 import type { WebShellModelManagementOptions } from '../../modelManagement';
@@ -195,6 +203,11 @@ import {
 } from '../workflow/SessionWorkflowInspector';
 import { TeamPanelTabHost, TeamPanelTabIcon } from '../team/TeamPanelTabHost';
 import type { TeamPanelTabData } from '../team/team-tab-persistence';
+import {
+  SwarmPanelTabHost,
+  SwarmPanelTabIcon,
+} from '../swarm/SwarmPanelTabHost';
+import type { SwarmPanelTabData } from '../swarm/swarm-tab-persistence';
 import type { SessionWorkflowProjection } from '../workflow/session-workflow-model';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
@@ -486,6 +499,8 @@ export type ArtifactPanelTab =
       sessionId?: string;
     }
   | TeamPanelTabData
+  | SwarmPanelTabData
+  | SubSessionsOverviewPanelTabData
   | {
       id: 'turn_calls';
       kind: 'turn_calls';
@@ -608,6 +623,7 @@ interface ArtifactPanelProps {
   onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
+  sideTaskLiveStateEnabled?: boolean;
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
@@ -688,6 +704,7 @@ interface ArtifactPanelProps {
     workspaceCwd: string;
     label: string;
   }) => void;
+  subSessionsOverview?: SubSessionsOverviewTabContext;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   liveSessionScheduledTasks?: ReadonlyMap<
     string,
@@ -883,6 +900,7 @@ export function ArtifactPanel({
   onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
+  sideTaskLiveStateEnabled = false,
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
@@ -917,6 +935,7 @@ export function ArtifactPanel({
   workflow,
   teamPanelMessages,
   onOpenTeamMemberSession,
+  subSessionsOverview,
   onImageIngestionNotice,
   liveSessionScheduledTasks,
   liveSessionScheduledTasksOwnerSessionId,
@@ -975,6 +994,17 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const {
+    status: sideTaskStatus,
+    onStatus,
+    onCancelled,
+  } = useSideTaskStatus(
+    workspace.client,
+    workspaceCwd,
+    sideTaskAvailable ? currentSessionId : undefined,
+    sideTaskLiveStateEnabled,
+    activeTab,
+  );
   const liveSnapshotBelongsToActiveTask =
     activeTab?.kind !== 'scheduled_task' ||
     !activeTab.sourceSessionId ||
@@ -1113,6 +1143,8 @@ export function ArtifactPanel({
       <NetworkIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'team' ? (
       <TeamPanelTabIcon className={styles.tabIconSvg} />
+    ) : tab.kind === 'swarm' ? (
+      <SwarmPanelTabIcon className={styles.tabIconSvg} />
     ) : tab.kind === 'file' ? (
       <FileTypeIcon
         name={tab.workspacePath}
@@ -1152,24 +1184,38 @@ export function ArtifactPanel({
       <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'pr' ? (
       <PrPanelTabIcon state={tab.prState} className={styles.tabIconSvg} />
+    ) : tab.kind === 'sub_sessions' ? (
+      <SubSessionsOverviewTabIcon className={styles.tabIconSvg} />
     ) : (
       <TabScheduledTaskIcon />
     );
   };
-  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => ({
-    id: tab.id,
-    title:
-      tab.kind === 'turn_calls'
-        ? t('turnCalls.title')
-        : tab.kind === 'review' && !tab.title
-          ? t('turnOutputs.review')
-          : tab.title,
-    icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
-    iconClassName:
-      getArtifactPanelTabKind(tab) === 'artifact'
-        ? styles.tabArtifactIcon
-        : undefined,
-  }));
+  const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => {
+    const status = tab.kind === 'side_task' && sideTaskStatus(tab);
+    if (status) {
+      return {
+        id: tab.id,
+        title: `${tab.title} · ${status.label}`,
+        icon: <SessionStatusIcon {...status} decorative />,
+      };
+    }
+    return {
+      id: tab.id,
+      title:
+        tab.kind === 'turn_calls'
+          ? t('turnCalls.title')
+          : tab.kind === 'sub_sessions'
+            ? t('environment.subSessions')
+            : tab.kind === 'review' && !tab.title
+              ? t('turnOutputs.review')
+              : tab.title,
+      icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
+      iconClassName:
+        getArtifactPanelTabKind(tab) === 'artifact'
+          ? styles.tabArtifactIcon
+          : undefined,
+    };
+  });
   const menuEntries: RightPanelMenuEntry[] = [
     ...(showFilesMenuItem
       ? [
@@ -1340,8 +1386,10 @@ export function ArtifactPanel({
                       onMouseLeave={scheduleSideTaskMenuClose}
                     >
                       {sideTasks.map((sideTask) => {
+                        const status = sideTaskStatus(sideTask);
                         const content = (
                           <>
+                            {status && <SessionStatusIcon {...status} />}
                             <span className={styles.sideTaskListTitle}>
                               {sideTask.title}
                             </span>
@@ -1526,7 +1574,9 @@ export function ArtifactPanel({
         ) : undefined
       }
       bodyClassName={
-        activeTab?.kind === 'side_task' || activeTab?.kind === 'files'
+        activeTab?.kind === 'side_task' ||
+        activeTab?.kind === 'files' ||
+        activeTab?.kind === 'sub_sessions'
           ? styles.bodySideTask
           : undefined
       }
@@ -1594,6 +1644,12 @@ export function ArtifactPanel({
               </div>
             );
           })}
+        <SubSessionsOverviewTabs
+          tabs={tabs}
+          activeTabId={activeTab?.id}
+          context={subSessionsOverview}
+          onCloseTab={onCloseTab}
+        />
         {tabs
           .filter((tab) => tab.kind === 'terminal')
           .map((tab) => (
@@ -1651,7 +1707,8 @@ export function ArtifactPanel({
         {activeTab &&
         activeTab.kind !== 'terminal' &&
         activeTab.kind !== 'web_preview' &&
-        activeTab.kind !== 'files' ? (
+        activeTab.kind !== 'files' &&
+        activeTab.kind !== 'sub_sessions' ? (
           activeTab.kind === 'pending' ? (
             <div
               className={styles.empty}
@@ -1679,6 +1736,14 @@ export function ArtifactPanel({
               messages={teamPanelMessages ?? []}
               onOpenMemberSession={onOpenTeamMemberSession}
               onOpenMemberSubagent={onOpenNestedSubagent}
+            />
+          ) : activeTab.kind === 'swarm' ? (
+            <SwarmPanelTabHost
+              key={activeTab.id}
+              tab={activeTab}
+              workspaceCwd={workspaceCwd}
+              messages={teamPanelMessages ?? []}
+              onOpenMemberSession={onOpenTeamMemberSession}
             />
           ) : isWorkspaceScopedTab(activeTab) &&
             (activeTab.kind !== 'scheduled_task' || activeTab.task.durable) &&
@@ -1904,6 +1969,8 @@ export function ArtifactPanel({
                 onCreateSideTaskSession ?? rejectMissingSideTaskCreate
               }
               onCreated={onSideTaskCreated ?? ignoreSideTaskCreated}
+              onStatus={onStatus}
+              onCancelled={onCancelled}
               onTitleChange={onSideTaskTitleChange ?? ignoreSideTaskTitleChange}
               onInitialPromptRefused={onSideTaskInitialPromptRefused}
               onRightPanelOpen={onNestedRightPanelOpen}

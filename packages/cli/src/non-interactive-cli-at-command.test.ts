@@ -20,6 +20,7 @@ import {
   LlmEventType,
   uiTelemetryService,
 } from '@qwen-code/qwen-code-core';
+import { BackgroundShellRegistry } from '@qwen-code/qwen-code-core/services/backgroundShellRegistry.js';
 import {
   afterEach,
   beforeEach,
@@ -251,6 +252,9 @@ describe('runNonInteractive @-command lazy loading', () => {
         get: vi.fn().mockReturnValue({ status: 'running' }),
         abortAll: vi.fn(),
       }),
+      getBackgroundShellRegistry: vi
+        .fn()
+        .mockReturnValue(new BackgroundShellRegistry()),
       getWorkflowRunRegistry: vi.fn().mockReturnValue({
         setCompletionCallback: vi.fn(),
         setApprovalRequestCallback: vi.fn(),

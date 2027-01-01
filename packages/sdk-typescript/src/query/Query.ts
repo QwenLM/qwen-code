@@ -44,6 +44,7 @@ import type {
 import { isSdkMcpServerConfig } from '../types/types.js';
 import { Stream } from '../utils/Stream.js';
 import { serializeJsonLine } from '../utils/jsonLines.js';
+import { isValidUUID } from '../utils/validation.js';
 import { AbortError } from '../types/errors.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import {
@@ -163,8 +164,7 @@ export class Query implements AsyncIterable<SDKMessage> {
   ) {
     this.transport = transport;
     this.options = options;
-    // When forkSession is true, sessionId is a fresh UUID (computed in createQuery)
-    // that should be used instead of the resume (source) session ID
+    // A fork's ID is provisional until the CLI reports the persisted ID.
     this.sessionId = options.forkSession
       ? (options.sessionId ?? randomUUID())
       : (options.resume ?? options.sessionId ?? randomUUID());
@@ -374,6 +374,7 @@ export class Query implements AsyncIterable<SDKMessage> {
       const response = await this.sendControlRequest(
         ControlRequestType.INITIALIZE,
         {
+          askPermissionsByDefault: true,
           hooks: null,
           timeout: this.options.timeout?.canUseTool
             ? { canUseTool: this.options.timeout.canUseTool }
@@ -391,6 +392,14 @@ export class Query implements AsyncIterable<SDKMessage> {
           workflowMode: this.options.workflowMode,
         },
       );
+      const sessionId = response?.['session_id'];
+      if (
+        this.options.forkSession &&
+        typeof sessionId === 'string' &&
+        isValidUUID(sessionId)
+      ) {
+        this.sessionId = sessionId;
+      }
       const capabilities = response?.['capabilities'];
       this.workflowModeSupported =
         typeof capabilities === 'object' &&

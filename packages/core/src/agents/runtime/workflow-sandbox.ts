@@ -216,6 +216,7 @@ export interface WorkflowMeta {
 export function extractAndStripMeta(source: string): {
   stripped: string;
   meta: WorkflowMeta | null;
+  inputs?: unknown;
 } {
   const bounds = findMetaBlockBounds(source);
   if (!bounds) return { stripped: source, meta: null };
@@ -233,7 +234,8 @@ export function extractAndStripMeta(source: string): {
   }
 
   const meta = validateMeta(raw);
-  return { stripped, meta };
+  const inputs = (raw as Record<string, unknown>)['inputs'];
+  return { stripped, meta, ...(inputs !== undefined ? { inputs } : {}) };
 }
 
 /** Filename V8 attributes the compiled workflow body to, in errors and stacks. */

@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeExternalStorageRef, sha256Hex } from './crypto-utils.js';
 import { SqliteGatewayStore } from './store.js';
@@ -226,6 +227,9 @@ describe('SqliteGatewayStore', () => {
       store1.close();
     }
 
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec('ALTER TABLE runtime_leases DROP COLUMN files_drain');
+    legacy.close();
     // Reopen fresh instance from the same SQLite file.
     const store2 = new SqliteGatewayStore(dbPath);
     try {
@@ -246,8 +250,99 @@ describe('SqliteGatewayStore', () => {
       expect(reopenedLease?.leaseId).toBe('lease-1');
       expect(reopenedLease?.leaseEpoch).toBe(3);
       expect(reopenedLease?.storageRef).toBe(storageRef);
+      const second = new SqliteGatewayStore(dbPath);
+      try {
+        second.upsertLease(reopenedLease!);
+        expect(() =>
+          second.upsertLease({ ...reopenedLease!, handle: 'different' }),
+        ).toThrow('original lease changed');
+        expect(store2.findLeaseById('lease-1')?.handle).toBe('handle-1');
+        second.upsertLease({ ...reopenedLease!, handle: 'str:handle-1' });
+        expect(store2.findLeaseById('lease-1')?.handle).toBe('str:handle-1');
+      } finally {
+        second.close();
+      }
+      expect(reopenedLease?.filesDrain).toBe(false);
+      expect(store2.confirmedDrain('lease-1')).toBeNull();
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec(
+          "CREATE TRIGGER inject_failure BEFORE INSERT ON confirmed_drains BEGIN SELECT RAISE(ABORT,'receipt failure'); END;",
+        );
+        expect(() =>
+          store2.stopIfCurrent(reopenedLease!, now, 'proof'),
+        ).toThrow('receipt failure');
+        expect(store2.findLeaseById('lease-1')?.state).toBe('RUNNING');
+        expect(store2.confirmedDrain('lease-1')).toBeNull();
+        expect(
+          store2.stopIfCurrent({ ...reopenedLease!, leaseEpoch: 99 }, now),
+        ).toBe(false);
+        expect(store2.findLeaseById('lease-1')?.state).toBe('RUNNING');
+      } finally {
+        db.close();
+      }
     } finally {
       store2.close();
+    }
+  });
+
+  it('migrates legacy runner_grants pool primary key without losing pins', () => {
+    const dbPath = createTempDbPath();
+    const store = new SqliteGatewayStore(dbPath);
+    try {
+      store.insertNode({
+        tenantId: 'tenant-1',
+        actorId: 'actor-1',
+        nodeId: 'pwn_1',
+        displayName: 'Dev Machine',
+        tokenHash: sha256Hex('legacy-token'),
+        tokenGeneration: 1,
+        status: 'ACTIVE',
+        onlineState: 'OFFLINE',
+        activeConnectionId: null,
+        agentBootId: null,
+        hostBootId: null,
+        protocolVersion: 1,
+        clientVersion: '0.30.9',
+        platform: 'linux',
+        capabilities: [],
+        allowedRoots: [],
+        lastHeartbeatAt: 0,
+        revokedAt: null,
+        createdAt: 1,
+        updatedAt: 1,
+      });
+    } finally {
+      store.close();
+    }
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      DROP TRIGGER IF EXISTS clear_runner_grant;
+      DROP TABLE runner_grants;
+      CREATE TABLE runner_grants (
+        tenant_id TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        policy TEXT,
+        pool_key TEXT PRIMARY KEY,
+        UNIQUE (tenant_id, node_id),
+        FOREIGN KEY (tenant_id, node_id) REFERENCES worker_nodes ON DELETE CASCADE
+      );
+      INSERT INTO runner_grants (tenant_id,node_id,policy,pool_key)
+        VALUES ('tenant-1','pwn_1','{}','org/repo/pool');
+    `);
+    db.close();
+    const migrated = new SqliteGatewayStore(dbPath);
+    try {
+      expect(migrated.runnerGrant('tenant-1', 'pwn_1')).toBe('{}');
+      expect(
+        migrated.setRunnerGrant('tenant-1', 'pwn_1', {
+          policy: '{"a":1}',
+          poolKey: 'org/repo/pool',
+        }),
+      ).toBe(true);
+      expect(migrated.runnerGrant('tenant-1', 'pwn_1')).toBe('{"a":1}');
+    } finally {
+      migrated.close();
     }
   });
 

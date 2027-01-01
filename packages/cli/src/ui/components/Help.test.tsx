@@ -102,6 +102,7 @@ vi.mock('../contexts/KeypressContext.js', () => ({
       keypressSubscribers.delete(handler);
     },
   }),
+  useOptionalKeypressContext: () => undefined,
 }));
 
 function sendKey(key: KeypressTestKey) {

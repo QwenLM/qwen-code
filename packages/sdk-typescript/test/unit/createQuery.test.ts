@@ -3,6 +3,7 @@
  */
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { SDKUserMessage } from '../../src/types/protocol.js';
 import type { QueryOptions } from '../../src/query/createQuery.js';
 
 const mockProcessTransport = vi.fn();
@@ -140,6 +141,42 @@ describe('query()', () => {
       '123e4567-e89b-12d3-a456-426614174000',
     );
     expect(transportOptions.sessionId).toMatch(/^[0-9a-f]{8}-/);
+  });
+
+  it('sends the single-turn prompt with the initialized fork ID', async () => {
+    const { query } = await import('../../src/query/createQuery.js');
+    const write = vi.fn();
+    mockProcessTransport.mockReturnValueOnce({ write });
+    const forkId = '234e5678-e89b-42d3-a456-426614174001';
+    let sessionId = 'provisional';
+    const initialized = Promise.resolve().then(() => {
+      sessionId = forkId;
+    });
+    mockQuery.mockReturnValueOnce({
+      initialized,
+      getSessionId: () => sessionId,
+      async streamInput(messages: AsyncIterable<SDKUserMessage>) {
+        await initialized;
+        for await (const message of messages) write(JSON.stringify(message));
+      },
+    });
+
+    const q = query({
+      prompt: 'hello',
+      options: {
+        forkSession: true,
+        resume: '123e4567-e89b-12d3-a456-426614174000',
+      },
+    });
+
+    await q.initialized;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(write.mock.calls[0][0])).toMatchObject({
+      type: 'user',
+      session_id: forkId,
+      message: { role: 'user', content: 'hello' },
+    });
   });
 
   it('uses explicit sessionId when forkSession is true', async () => {
