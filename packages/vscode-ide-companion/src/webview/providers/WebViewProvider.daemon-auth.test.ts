@@ -808,6 +808,59 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         },
       });
     });
+
+    it('rolls back unverified credentials and emits authError if runtime changes mid-verification', async () => {
+      const snapshot = { security: { auth: { selectedType: 'openai' } } };
+      mockSnapshotSettingsForRollback.mockReturnValue(snapshot);
+      let resolveProbe!: (value: unknown) => void;
+      const reloadSpy = vi.fn().mockResolvedValue({
+        env: { updatedKeys: ['DEEPSEEK_API_KEY'], removedKeys: [] },
+        changedKeys: ['modelProviders'],
+        childReloaded: false,
+        childError: 'ACP child not running',
+        runtimeEnvironmentApplied: true,
+      });
+      const providersSpy = vi
+        .fn()
+        .mockResolvedValueOnce(makeProvidersStatus())
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveProbe = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(makeProvidersStatus());
+      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+        reload: reloadSpy,
+        workspaceProviders: providersSpy,
+      } as never);
+
+      const { provider, postMessage, send } = await attachSidebar();
+      await send({ type: 'webShellReady' });
+      postMessage.mockClear();
+
+      const authPromise = (
+        provider as unknown as {
+          handleAuthInteractive: (c: unknown, i: unknown) => Promise<void>;
+        }
+      ).handleAuthInteractive(providerConfig, inputs);
+
+      await vi.waitFor(() => expect(resolveProbe).toBeTypeOf('function'));
+      await send({ type: 'webShellReady' });
+      postMessage.mockClear();
+      resolveProbe(makeProvidersStatus());
+      await authPromise;
+
+      expect(mockRestoreSettingsSnapshot).toHaveBeenCalledWith(snapshot);
+      expect(postMessage).toHaveBeenCalledWith({
+        type: 'authError',
+        data: {
+          message: expect.stringContaining(
+            'Configuration changed while it was being verified',
+          ),
+        },
+      });
+    });
   });
 
   describe('onDidChangeConfiguration reloads daemon instead of agentManager', () => {

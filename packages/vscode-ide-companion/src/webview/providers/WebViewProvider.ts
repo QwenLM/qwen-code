@@ -153,7 +153,7 @@ function isPublicAccountBaseUrlPath(pathname: string): boolean {
     if (
       /:\/\//.test(decoded) ||
       decoded.includes('\\') ||
-      /(?:^|\/)\/\/[^/]*:[^/]*@/.test(decoded)
+      /\/\/[^/]*:[^/]*@/.test(decoded)
     ) {
       return false;
     }
@@ -1877,6 +1877,27 @@ export class WebViewProvider {
       await this.reloadDaemonWorkspace(owner);
       const authenticated = await this.probeDaemonAuthState(owner);
       if (!this.isSameDaemonRuntime(owner)) {
+        if (!authenticated) {
+          safeRollback();
+          const rollbackOwner = this.subscriptionRuntime;
+          if (rollbackOwner) {
+            await this.reloadDaemonWorkspace(rollbackOwner).catch(
+              (reloadErr) => {
+                logger.warn(
+                  '[WebViewProvider] Daemon reload after settings rollback failed:',
+                  reloadErr,
+                );
+              },
+            );
+          }
+        }
+        this.sendMessageToWebView({
+          type: 'authError',
+          data: {
+            message:
+              'Configuration changed while it was being verified. Reopen the panel and check your credentials.',
+          },
+        });
         return;
       }
 

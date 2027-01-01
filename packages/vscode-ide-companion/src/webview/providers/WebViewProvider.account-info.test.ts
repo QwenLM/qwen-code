@@ -363,6 +363,10 @@ describe('WebViewProvider /account via DaemonClient', () => {
       label: 'percent-encoded folded scheme with userinfo',
       url: 'https://gw/v1/%68ttps%3A%2F%2Fuser%3Ask%40other/v1',
     },
+    {
+      label: 'literal protocol-relative authority with userinfo',
+      url: 'https://api.deepseek.com/v1//user:pw@evil.com',
+    },
   ])(
     'rejects $label and does not substitute OPENAI_BASE_URL',
     async ({ url }) => {
@@ -387,7 +391,6 @@ describe('WebViewProvider /account via DaemonClient', () => {
                     baseModelId: 'deepseek-v4-flash',
                     name: 'DeepSeek',
                     baseUrl: url,
-                    envKey: 'DEEPSEEK_API_KEY',
                     isCurrent: true,
                     isRuntime: false,
                   },
@@ -404,7 +407,7 @@ describe('WebViewProvider /account via DaemonClient', () => {
       expect(await accountInfoHandlerRef.current?.()).toEqual({
         authType: 'openai',
         baseUrl: null,
-        envKey: 'DEEPSEEK_API_KEY',
+        envKey: null,
         modelId: 'deepseek-v4-flash',
       });
     },
@@ -455,7 +458,7 @@ describe('WebViewProvider /account via DaemonClient', () => {
         openai: [
           {
             id: 'gpt-5',
-            wireApi: 'chat',
+            wireApi: 'chat-completions',
             baseUrl: 'https://chat.example.com/v1',
             envKey: 'CHAT_KEY',
           },
