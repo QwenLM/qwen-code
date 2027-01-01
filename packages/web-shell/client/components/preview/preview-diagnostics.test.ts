@@ -251,6 +251,24 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
   );
 });
 
+it('keeps ordinary words with a credential prefix in separate groups', () => {
+  const messages = [
+    'tokenizer: crashed',
+    'secretary: busy',
+    'passwordless: enabled',
+    'tokens=42',
+    'sessions: 3 open',
+    '{"tokenizer":"unavailable"}',
+  ];
+  let rounds: DiagnosticRounds = { current: [] };
+  for (const message of messages) {
+    rounds = recordDiagnostic(rounds, { ...event, message }, proxy);
+  }
+  expect(rounds.current.map((group) => group.message)).toEqual(
+    messages.reverse(),
+  );
+});
+
 it.each([
   'tokenValue',
   'passwordHash',
@@ -262,6 +280,10 @@ it.each([
   'sessionKey',
   'sessionStorageKey',
   'apiKeyHash',
+  'passwordReset',
+  'tokenExpiry',
+  'passwordPolicy',
+  'passwordhash',
 ])('masks labeled %s values before retaining a diagnostic', (key) => {
   for (const message of [
     `${key}=SAMPLE42`,
@@ -664,6 +686,8 @@ it.each(['global code', 'module code'])(
 it.each([
   'at Object.realName [as m] (/app.js:3:49)',
   'at inner (eval at evalFrame (/app.js:7:5), <anonymous>:1:25)',
+  'at get payload (/app.js:2:25)',
+  'at set v (/app.js:3:24)',
 ])('keeps the V8 throw site instead of the caller for %s', (frame) => {
   const cached = frame.replace('/app.js', '/app.js?import');
   const stack = `Error: boom\n    ${cached}\n    at caller (/app.js:8:5)`;

@@ -75,7 +75,7 @@ const placeholderValues = new Set([
 // Match additional suffixes only when a separator marks an explicit value.
 const bareKeySource =
   '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)(?:[._-]?id)?|api[._-]?key)';
-const secretKeySource = `${bareKeySource}[A-Za-z0-9_-]{0,64}`;
+const secretKeySource = `${bareKeySource}([A-Za-z0-9_-]{0,64})`;
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
   `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -90,7 +90,7 @@ const assignmentKeys = new RegExp(
   'gi',
 );
 const punctuationKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]*([:=])[ \\t]*)(?!(?:access|permission) (?:is )?denied\\b)([^\\s;}]+)`,
+  `(\\b${secretKeySource}["']?[ \\t]*[:=][ \\t]*)(?!(?:access|permission) (?:is )?denied\\b)([^\\s;}]+)`,
   'gi',
 );
 const whitespaceKeys = new RegExp(
@@ -98,12 +98,27 @@ const whitespaceKeys = new RegExp(
   'gi',
 );
 
+// Camel case, separators and digits mark a field boundary. An unbroken
+// lowercase word needs a recognizable field ending to distinguish it from prose.
+function isWordContinuation(suffix: string | undefined) {
+  return (
+    !!suffix &&
+    /^[a-z]+$/.test(suffix) &&
+    !/(?:key|value|hash|salt|name|count|reset|expiry|policy)$/.test(suffix)
+  );
+}
+
+function replaceAssignment(match: string, prefix: string, suffix?: string) {
+  return isWordContinuation(suffix) ? match : `${prefix}[redacted]`;
+}
+
 function replacePunctuationKey(
   match: string,
   _prefix: string,
-  _separator: string,
+  suffix: string,
   raw: string,
 ) {
+  if (isWordContinuation(suffix)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '');
   if (candidate.startsWith('[redacted]')) return match;
   return proseWords.has(candidate.toLowerCase()) ? match : '[redacted]';
@@ -160,7 +175,7 @@ export function draftGroupId(key: string) {
 function isStackFrame(line: string) {
   const frame = line.trim();
   return (
-    /^at (?:async )?(?:new )?(?:[^\s()]+(?: \[as \S+\])? \()?[^\s()]+:\d+\)?$/.test(
+    /^at (?:async )?(?:(?:new|get|set) )?(?:[^\s()]+(?: \[as \S+\])? \()?[^\s()]+:\d+\)?$/.test(
       frame,
     ) ||
     /^at [^\s()]+ \(eval at [^\s()]+ \([^\s()]+:\d+:\d+\), <anonymous>:\d+:\d+\)$/.test(
@@ -230,10 +245,10 @@ function sanitize(value: string, proxyOrigin: string) {
           : `${key}=[redacted]${suffix}`;
       },
     )
-    .replace(assignmentLineKeys, '$1[redacted]')
-    .replace(quotedKeys, '$1[redacted]')
+    .replace(assignmentLineKeys, replaceAssignment)
+    .replace(quotedKeys, replaceAssignment)
     .replace(/\b(?:cookie|authorization)[ \t]*[:=][^\r\n]*/gi, '[redacted]')
-    .replace(assignmentKeys, '$1[redacted]')
+    .replace(assignmentKeys, replaceAssignment)
     .replace(punctuationKeys, replacePunctuationKey)
     .replace(whitespaceKeys, replaceWhitespaceKey)
     .replace(/\b(?:sk-|ghp_|github_pat_|eyJ)[\w.-]{8,}/gi, '[redacted]')
