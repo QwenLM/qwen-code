@@ -4010,6 +4010,7 @@ function ManagedSessionsContent({
                   summary,
                   language,
                   baseLocation: headerWorkspaceDisplay.location,
+                  filePreview: panelFiles?.readOnly === true,
                 })}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={environmentAvailable}

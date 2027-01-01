@@ -102,6 +102,13 @@ export function mapActionFailureToHttp(
         message,
         retryable: false,
       };
+    case 'base_mismatch':
+      return {
+        status: 409,
+        code: 'pr_base_mismatch',
+        message,
+        retryable: false,
+      };
     case 'unprocessable':
       return {
         status: 422,

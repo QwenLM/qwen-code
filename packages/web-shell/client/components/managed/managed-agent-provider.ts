@@ -595,6 +595,7 @@ export interface ManagedAgentSessionSummary {
     contextRevision?: number;
     state?: 'ready' | 'changing' | 'recovery_blocked';
     filesSupported?: boolean;
+    filePreviewSupported?: boolean;
   };
   createdAt: number;
   admittedAt: number;
