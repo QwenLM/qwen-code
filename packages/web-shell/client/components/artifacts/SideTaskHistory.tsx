@@ -162,7 +162,9 @@ export function SideTaskHistory({
       const menu = filterRef.current?.closest('[role="menu"]');
       if (!menu?.contains(raw)) return;
       const input = filterRef.current?.querySelector('input');
-      const select = filterRef.current?.querySelector('select');
+      const select = filterRef.current?.querySelector<HTMLSelectElement>(
+        'select:not([disabled])',
+      );
       if (raw === menu) {
         event.stopPropagation();
         keyEvent.preventDefault();
@@ -186,7 +188,7 @@ export function SideTaskHistory({
                   element.getAttribute('aria-controls') === submenu.id,
               )
             : undefined;
-        (trigger ?? select)?.focus();
+        (trigger ?? select ?? input)?.focus();
         return;
       }
       if (raw === input && keyEvent.shiftKey) {
@@ -197,7 +199,8 @@ export function SideTaskHistory({
       const row = menu.querySelector<HTMLElement>(
         '[role="menuitem"]:not([aria-disabled="true"])',
       );
-      const next = raw === input ? select : keyEvent.shiftKey ? input : row;
+      const next =
+        raw === input ? (select ?? row) : keyEvent.shiftKey ? input : row;
       if (!next) {
         event.stopPropagation();
         if (focusOutsideMenu(false)) keyEvent.preventDefault();

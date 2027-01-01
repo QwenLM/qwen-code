@@ -16,6 +16,7 @@ import {
   live,
   openSideTaskMenu,
   panel,
+  pressKey,
   publish,
   store,
   client,
@@ -659,6 +660,23 @@ it('disables and clears status filtering when live state becomes unavailable', (
   expect(document.querySelector('[role="menu"]')?.textContent).toContain(
     'Build',
   );
+});
+it('skips the disabled status selector when tabbing', () => {
+  const root = mountReact(
+    panel(false, 'parent', false, { sideTaskLiveStateEnabled: false }),
+  );
+  openSideTaskMenu(root);
+  const input = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  const row = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+  act(() => input.focus());
+  const forward = pressKey(input, 'Tab');
+  expect(forward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(row);
+  const backward = pressKey(row, 'Tab', true);
+  expect(backward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(input);
 });
 it('keeps the tab status icon decorative', () => {
   mountReact(panel());
