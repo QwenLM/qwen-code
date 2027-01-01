@@ -331,6 +331,11 @@ import {
   useAppStackSyncFollowUp,
   type StackSyncSubmitOutcome,
 } from './components/sidebar/stack-sync-context-providers';
+import {
+  canDispatchStackSync,
+  guardStackSyncFollowUp,
+} from './components/sidebar/SessionStackSyncCard';
+import { SessionRetargetBarHost } from './components/sidebar/SessionRetargetBarHost';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -4131,6 +4136,9 @@ export function App({
   >(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [forceMobileDrawer, setForceMobileDrawer] = useState(false);
+  const [retargetSentKeys, setRetargetSentKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const closeMobileDrawer = useCallback(() => {
     setMobileDrawerOpen(false);
     setForceMobileDrawer(false);
@@ -13366,6 +13374,10 @@ export function App({
       workspace.client,
     ],
   );
+  const canSync = () =>
+    canDispatchStackSync(connectionRef.current, connection) &&
+    !sessionWriteBlockedRef.current &&
+    !isGoalGateBlocked();
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
       onSplitSessionIdsChangeRef.current?.([]);
@@ -25389,6 +25401,11 @@ export function App({
     lastSubmitDeferredRef,
     handleSubmitRef,
   });
+  const sendStackSync = guardStackSyncFollowUp(
+    sendStackSyncFollowUp,
+    canSync,
+    t,
+  );
   const handleEditorSubmit = useCallback(
     (
       text: string,
@@ -27739,6 +27756,7 @@ export function App({
   });
   const {
     activeSession: activeHeaderPrSession,
+    retargetSession,
     headerSession: headerPrSession,
     openable: headerPrOpenable,
   } = useHeaderPrSession({
@@ -29632,7 +29650,7 @@ export function App({
           <PrConsoleOpenerContext.Provider
             value={projectFeaturesAvailable ? openPrDecisionConsole : undefined}
           >
-          <StackSyncContextProviders stackSyncFollowUp={sendStackSyncFollowUp}>
+          <StackSyncContextProviders stackSyncFollowUp={sendStackSync}>
         <div
           ref={appRootRef}
           className={appClassName}
@@ -30824,7 +30842,7 @@ export function App({
                                   connection.capabilities?.features,
                                 onRefreshPr: headerPrRefreshAction,
                                 prDetails,
-                                onSendSyncFollowUp: sendStackSyncFollowUp,
+                                onSendSyncFollowUp: sendStackSync,
                               },
                             )
                       }
@@ -30949,7 +30967,7 @@ export function App({
                                     connection.capabilities?.features,
                                   onRefreshPr: headerPrRefreshAction,
                                   prDetails,
-                                  onSendSyncFollowUp: sendStackSyncFollowUp,
+                                  onSendSyncFollowUp: sendStackSync,
                                 },
                               )
                             )
@@ -30985,6 +31003,15 @@ export function App({
                   !(artifactPanelOpen && useFloatingArtifactPanel)) && (
                   <>
                     <DaemonConnectionBanner />
+                    <SessionRetargetBarHost
+                      client={workspace.client} session={retargetSession} queuedPrompts={queuedPrompts}
+                      sessionWriteBlocked={sessionWriteBlocked} sidebarSwitchingSessionId={sidebarSwitchingSessionId}
+                      showMissingSessionState={showMissingSessionState} connection={connection}
+                      connectionRef={connectionRef} canSync={canSync} queueBlocked={Boolean(onSubmitBeforeRef.current)}
+                      streamingStateRef={streamingStateRef} sessionHasActivePromptRef={sessionHasActivePromptRef}
+                      enqueuePrompt={rawEnqueuePrompt} sendPrompt={sendPrompt}
+                      sentKeys={retargetSentKeys} setSentKeys={setRetargetSentKeys}
+                    />
                     <ClientVersionBanner
                       managedMode={managedMode}
                       fallbackDaemonVersion={

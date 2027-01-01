@@ -150,11 +150,18 @@ public class SessionDelegationService {
         }
         JsonNode launch = launch(tenantId, sessionId, record);
         JsonNode tree = launch.path("worktree");
-        if (local != launch.has("worktree") || local && (!sessionId.equals(record.path("ownerScopeId").textValue())
-                || !"sent".equals(record.path("completion").textValue()) || launch.size() != 4
-                || !launch.path("schemaVersion").isIntegralNumber() || !"1".equals(launch.path("schemaVersion").asText())
-                || !tree.isObject() || tree.size() != 2 || !"worktree".equals(tree.path("isolation").textValue())
-                || StringUtils.isBlank(tree.path("prompt").textValue()))) {
+        JsonNode followUp = launch.get("followUp");
+        String completion = record.path("completion").asText("");
+        boolean isolated = followUp == null
+                ? "sent".equals(completion) && tree.isObject() && tree.size() == 2
+                        && "worktree".equals(tree.path("isolation").textValue())
+                        && StringUtils.isNotBlank(tree.path("prompt").textValue())
+                : Set.of("sent", "tool").contains(completion) && followUp.isObject() && followUp.size() == 2
+                        && StringUtils.isNotBlank(followUp.path("prompt").textValue())
+                        && StringUtils.isNotBlank(followUp.path("targetSessionId").textValue());
+        if (!local && launch.has("worktree") || local && (!isolated || launch.size() != 4
+                || !sessionId.equals(record.path("ownerScopeId").textValue())
+                || !launch.path("schemaVersion").isIntegralNumber() || !"1".equals(launch.path("schemaVersion").asText()))) {
             throw refused("delegation_same_workspace", "An explicit isolated worktree launch is required.");
         }
         String sourcePromptId = sourcePrompt(tenantId, sessionId, targetWorkspaceId, launch);
@@ -180,20 +187,23 @@ public class SessionDelegationService {
         if (frozen == null || !frozen.equals(current) || frozen.permissionRules() != null) {
             throw refused("delegation_approval_mode", "The originating Turn's policy cannot be applied.");
         }
-        JsonNode followUp = launch.get("followUp");
         String targetSessionId = followUp == null ? null : followUp.required("targetSessionId").textValue();
+        var project = local ? delegations.localProject(tenantId, sessionId) : null;
+        if (local && (project == null || !targetWorkspaceId.equals(project.getWorkspaceId()))) {
+            throw targetUnavailable();
+        }
+        if (local && followUp != null && (sessionId.equals(targetSessionId)
+                || !delegations.ownsLocalTarget(tenantId, sessionId, targetSessionId, project))) {
+            throw refused(SESSION_UNAVAILABLE, "The Session to continue is not available for this delegation.");
+        }
         var destination = followUp == null ? new WebShellApprovalSelection(
                 policies.workspaceSessionOptions(tenantId, "qwen-code").approvalMode(), 0)
                 : continuationPolicy(tenantId, targetWorkspaceId, targetSessionId);
         String mode = approvalMode(frozen, destination.mode(), followUp != null);
         var binding = new DelegationOrigin.Binding(sourcePromptId, frozen.mode(), frozen.revision(),
                 targetWorkspaceId, targetSessionId, mode, destination.revision(), destination.planMode());
-        var project = local ? delegations.localProject(tenantId, sessionId) : null;
-        if (local && (project == null || !targetWorkspaceId.equals(project.getWorkspaceId()))) {
-            throw targetUnavailable();
-        }
         var origin = new DelegationOrigin(sessionId, childRunId, others, binding, project);
-        if (local) {
+        if (local && followUp == null) {
             sessions.createDelegatedSession(tenantId, acting, origin,
                     new WorkspaceSelection(targetWorkspaceId, project.getCwdRelative()), null,
                     tree.required("prompt").textValue(), mode);

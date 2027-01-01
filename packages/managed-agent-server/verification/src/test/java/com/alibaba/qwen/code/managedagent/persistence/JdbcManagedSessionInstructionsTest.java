@@ -5,6 +5,8 @@ import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionText
 import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions.Pinned;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules.RuleFile;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules.RuleSet;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules.SkippedRule;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
@@ -34,7 +36,8 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class JdbcManagedSessionInstructionsTest {
@@ -58,7 +61,7 @@ class JdbcManagedSessionInstructionsTest {
         jdbc = new ManagedSchemaJdbcTemplate(source);
         files = mock(WorkspaceFileStore.class);
         store = new ManagedInstructionStore(jdbc, new JdbcManagedWorkspaceRegistry(jdbc), files);
-        rules = new ManagedRulesStore(jdbc);
+        rules = new ManagedRulesStore(jdbc, new JdbcManagedWorkspaceRegistry(jdbc), files);
         ManagedSessionStore resources = mock(ManagedSessionStore.class);
         when(resources.publishSessionInstructions(anyString(), anyString(), anyString(), anyString(), anyString()))
                 .thenAnswer(call -> publish(call.getArgument(0), call.getArgument(1), call.getArgument(2),
@@ -96,7 +99,7 @@ class JdbcManagedSessionInstructionsTest {
         assertThat(text("early-child", early.user())).isEqualTo("changed");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = 'unpinned'", Integer.class))
                 .isZero();
-        verifyNoInteractions(files);
+        verify(files, never()).instructionFiles(anyString(), anyString());
     }
 
     @Test
@@ -174,15 +177,29 @@ class JdbcManagedSessionInstructionsTest {
         assertThat(sessions.hasRules("tenant", "root")).isTrue();
         rules.sync("tenant", "ws", 1L, List.of(new RuleFile(".qwen/rules/base.md", "new")));
         assertThat(sessions.pin("tenant", "root", "ws", true)).isEqualTo(pinned);
-        assertThat(WorkspaceRules.decode(text("root", pinned.rules())))
-                .containsExactly(new RuleFile(".qwen/rules/base.md", "old"));
+        assertThat(text("root", pinned.rules()))
+                .isEqualTo(WorkspaceRules.encode(List.of(new RuleFile(".qwen/rules/base.md", "old"))));
         assertThat(text("child", sessions.pin("tenant", "child", "ws", true).rules()))
                 .isEqualTo(text("root", pinned.rules()));
 
         session("later", "ws", "alice", null, ".");
-        assertThat(WorkspaceRules.decode(text("later", sessions.pin("tenant", "later", "ws", true).rules())))
-                .containsExactly(new RuleFile(".qwen/rules/base.md", "new"));
+        assertThat(text("later", sessions.pin("tenant", "later", "ws", true).rules()))
+                .isEqualTo(WorkspaceRules.encode(List.of(new RuleFile(".qwen/rules/base.md", "new"))));
         assertThat(sessions.pin("tenant", "unassigned", "ws", true).rules()).isNull();
+    }
+
+    @Test
+    void theFirstSessionImportsRulesAlsoWhenTheInstructionsWereImportedBefore() {
+        var base = new RuleFile(".qwen/rules/base.md", "base");
+        store.syncWorkspace("tenant", "ws", null, List.of(new InstructionFile("QWEN.md", "q")));
+        when(files.ruleFiles("tenant", "ws")).thenReturn(new RuleSet(List.of(base),
+                List.of(new SkippedRule(".qwen/rules/huge.md", "file_too_large")), true));
+        session("root", "ws", "alice", null, ".");
+
+        var pinned = sessions.pin("tenant", "root", "ws", true);
+        assertThat(text("root", pinned.rules())).isEqualTo(WorkspaceRules.encode(List.of(base)));
+        assertThat(rules.rules("tenant", "ws").skipped()).hasSize(1);
+        assertThat(store.workspace("tenant", "alice", "ws").revision()).isEqualTo(1L);
     }
 
     @Test
