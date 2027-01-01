@@ -862,6 +862,36 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
+  it.each([{ embedded: false }, { embedded: true }])(
+    'updates command and skill suggestions and still forwards /approval-mode (embedded=$embedded)',
+    (pane) => {
+      connectionState.commands = [{ name: 'Deploy', source: 'skill' }];
+      connectionState.skills = ['Deploy', 'review'];
+      const hiddenCommands = new Set(['approval-mode', 'deploy']);
+      const names = (key: 'commands' | 'skills') =>
+        latestChatEditorProps[key].map((item: { name: string }) => item.name);
+      render(pane, { hiddenCommands, hiddenSlashCommandScope: 'builtins' });
+      expect(names('commands')).not.toContain('approval-mode');
+      expect(names('commands')).toContain('Deploy');
+      expect(names('skills')).toContain('Deploy');
+
+      rerender(pane, { hiddenCommands });
+      expect(names('commands')).not.toContain('approval-mode');
+      expect(names('commands')).not.toContain('Deploy');
+      expect(names('commands')).toContain('help');
+      expect(names('skills')).toEqual(['review']);
+      const input = '/approval-mode';
+      act(() => void latestOnSubmit!(input));
+      expect(sendPrompt).toHaveBeenCalledWith(input, expect.anything());
+      expect(setApprovalMode).not.toHaveBeenCalled();
+
+      rerender(pane);
+      expect(names('commands')).toContain('approval-mode');
+      expect(names('commands')).toContain('Deploy');
+      expect(names('skills')).toContain('Deploy');
+    },
+  );
+
   it('rejects /approval-mode in a pane when the backend disables approval', () => {
     // Panes must gate through the same predicate the primary composer uses.
     const onError = vi.fn();
@@ -2021,6 +2051,34 @@ describe('ChatPane', () => {
     const stopped = testid('workspace-runtime-stopped');
     expect(stopped).not.toBeNull();
     expect(stopped?.querySelector('button')).toBeNull();
+  });
+
+  it('fetches tasks for a cold-restored pane with an active wait', async () => {
+    getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'sess-1',
+      now: 1,
+      tasks: [],
+    });
+    messagesState = [
+      {
+        id: 'wait-group',
+        role: 'tool_group',
+        tools: [
+          {
+            callId: 'wait-call',
+            toolName: 'run_shell_command',
+            status: 'in_progress',
+            args: { command: 'sleep 6', description: 'Wait' },
+          },
+        ],
+      },
+    ];
+    render();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(getTasks).toHaveBeenCalledWith({ silent: true });
   });
 
   it('opens a pane monitor in the shared right panel', async () => {
@@ -6078,7 +6136,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
             expect.objectContaining({
               type: 'status',
               clearActiveText: false,
-              text: 'Bound PRs: #7 (open)\nUsage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+              text: 'Bound PRs: #7 (open)\nUsage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
             }),
           ]);
         });

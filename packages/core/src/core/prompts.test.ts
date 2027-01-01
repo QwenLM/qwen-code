@@ -1647,6 +1647,63 @@ describe('resident tool gating (#12032)', () => {
     );
   });
 
+  it('guides only main sessions with reachable delegation, without assuming a daemon', () => {
+    const guidance = '**Task Orchestration:**';
+    const prompt = (
+      tools: string[],
+      flags: {
+        agentReachable?: boolean;
+        localSubSessionReachable?: boolean;
+      } = {},
+    ) =>
+      getCoreSystemPrompt(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        {
+          mainSession: true,
+          declaredTools: new Set(tools),
+          ...flags,
+        },
+      );
+    expect(prompt([])).not.toContain(guidance);
+    expect(prompt([], { agentReachable: true })).toContain(guidance);
+    expect(prompt([ToolNames.AGENT])).toContain(guidance);
+    expectText(
+      prompt([ToolNames.CREATE_SUB_SESSION]),
+      [guidance],
+      ['isolation: "worktree"', 'baseSessionId', 'notifyOnCompletion'],
+    );
+    expectText(
+      prompt([], { localSubSessionReachable: true }),
+      [
+        guidance,
+        'Prefer create_sub_session',
+        'isolation: "worktree"',
+        'notifyOnCompletion: true',
+        'baseSessionId or baseRef',
+      ],
+      [],
+    );
+    expect(promptFor(new Set([ToolNames.AGENT]))).not.toContain(guidance);
+    expect(
+      getCoreSystemPrompt(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        { localSubSessionReachable: true },
+      ),
+    ).not.toContain(guidance);
+  });
+
   it('drops example blocks too once the allowlist is narrower', () => {
     const full = promptFor();
     const trimmed = promptFor(NARROW_TOOLS);

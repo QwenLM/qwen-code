@@ -258,8 +258,7 @@ describe('App user shell card actions', () => {
     expect(panel().activeTabId).toBe(id);
     act(() => panel().onToggleFullscreen!());
     expect(panel().fullscreen).toBe(true);
-    expect(toggle(terminal)).toBe(false);
-    expect(toggle(document.body)).toBe(true);
+    expect(toggle(terminal)).toBe(true);
     expect(container.querySelector('[data-web-terminal]')).toBeNull();
     expect(toggle(document.body)).toBe(true);
     expect(

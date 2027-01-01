@@ -713,6 +713,10 @@ export default function DelimitedTablePreview({
                   complete && !parsed.truncated
                     ? allDataRows.length
                     : undefined,
+                totalColumns:
+                  complete && !parsed.truncated
+                    ? parsed.columnCount
+                    : undefined,
                 returnedRows: allDataRows.length,
                 filteredRows: normalizedQuery ? visibleRows.length : undefined,
                 previewTruncated: parsed.truncated,

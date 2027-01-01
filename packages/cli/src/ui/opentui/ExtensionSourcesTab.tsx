@@ -19,7 +19,7 @@ import { clampDialogHeight } from '../utils/layoutUtils.js';
 import { stripUnsafeCharacters, truncateToWidth } from '../utils/textUtils.js';
 import type { ExtensionsStatusMessage } from './dialogs-extensions.js';
 import {
-  findNextEnabledIndex,
+  findNextEnabledIndexClamped,
   regionListWindow,
   wrappedRows,
 } from './dialogs-core.js';
@@ -606,7 +606,7 @@ export function OpenTuiExtensionSourcesTab({
     onWheel: (direction: 'up' | 'down') => {
       if (isActive && current())
         select.highlightIndex(
-          findNextEnabledIndex(
+          findNextEnabledIndexClamped(
             select.items,
             select.activeIndexRef.current,
             direction,

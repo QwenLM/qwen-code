@@ -27,6 +27,10 @@ import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
 import semver from 'semver';
 import { getNpmCliPath } from './installationInfo.js';
+import {
+  readManagedRuntimeTarget,
+  type ManagedRuntimeTarget,
+} from './managed-runtime-target.js';
 import { getNpmNodePath } from './npm-runtime.js';
 
 const PACKAGE_NAME = '@qwen-code/qwen-code';
@@ -240,6 +244,7 @@ function readBaseInstallation(bootstrapPath: string): {
 }
 
 interface InstalledPackageManifest {
+  managedRuntimeAdoption?: number;
   name?: unknown;
   version?: unknown;
   optionalDependencies?: unknown;
@@ -275,7 +280,7 @@ function declaredNativePlatformPackage(
   return { packageName, version: expectedVersion };
 }
 
-async function readInstalledManifest(
+export async function readInstalledManifest(
   prefix: string,
 ): Promise<InstalledPackageManifest> {
   return JSON.parse(
@@ -592,6 +597,8 @@ export async function activateManagedNpmUpdate(
   update: ManagedNpmUpdate,
   version: string,
   bootstrapPath = process.env['QWEN_CODE_CLI'],
+  managedRuntime?: 'installed' | 'explicit',
+  expectedManagedRuntimeTarget?: ManagedRuntimeTarget,
 ): Promise<void> {
   assertVersion(version);
   const resolvedBootstrapPath = resolveBootstrapPath(bootstrapPath);
@@ -607,6 +614,24 @@ export async function activateManagedNpmUpdate(
   await validateInstallation(update.stagingDir, version);
   await smokeTest(update.stagingDir);
   await restoreVendoredRipgrepExecBits(update.stagingDir);
+  const stagedManagedRuntime = managedRuntime
+    ? readManagedRuntimeTarget(
+        await readInstalledManifest(update.stagingDir),
+        version,
+      )
+    : undefined;
+  if (
+    stagedManagedRuntime &&
+    expectedManagedRuntimeTarget &&
+    (stagedManagedRuntime.runtimeVersion !==
+      expectedManagedRuntimeTarget.runtimeVersion ||
+      stagedManagedRuntime.serverSha256 !==
+        expectedManagedRuntimeTarget.serverSha256)
+  ) {
+    throw new Error(
+      'Staged target CLI does not match the prepared Managed runtime.',
+    );
+  }
 
   const activeFile = path.join(update.launcherRoot, 'active.json');
   const release = await lockfile.lock(activeFile, {
@@ -634,6 +659,10 @@ export async function activateManagedNpmUpdate(
       bootstrapCtimeMs: base.ctimeMs,
     });
     if (activeVersion && semver.gt(activeVersion, version)) {
+      if (managedRuntime)
+        throw new Error(
+          'A newer CLI is active. Prepare its Managed runtime before restarting.',
+        );
       try {
         const activeDir = path.join(
           update.launcherRoot,
@@ -669,6 +698,28 @@ export async function activateManagedNpmUpdate(
       await cleanupManagedNpmUpdate(update);
     }
 
+    if (managedRuntime && stagedManagedRuntime) {
+      const activatedManifest = await readInstalledManifest(update.versionDir);
+      if (
+        managedRuntime === 'explicit' &&
+        activatedManifest.managedRuntimeAdoption !== 1
+      )
+        throw new Error(
+          'Active target CLI does not support Managed runtime adoption.',
+        );
+      const activatedRuntime = readManagedRuntimeTarget(
+        activatedManifest,
+        version,
+      );
+      if (
+        activatedRuntime.runtimeVersion !==
+          stagedManagedRuntime.runtimeVersion ||
+        activatedRuntime.serverSha256 !== stagedManagedRuntime.serverSha256
+      )
+        throw new Error(
+          'Active target CLI does not match the prepared Managed runtime.',
+        );
+    }
     const temporaryActivePath = `${activeFile}.${process.pid}-${randomBytes(4).toString('hex')}`;
     const activationPayload = {
       version,

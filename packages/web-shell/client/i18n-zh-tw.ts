@@ -348,6 +348,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.approval.retry': '重新讀取請求',
   'managed.approval.forbidden':
     '只有此會話的擁有者或所屬 Workspace 的操作者可以回答這項審批。',
+  'managed.tasks.delegationApproval':
+    '所有能檢視此會話的人都能看到傳回的結果。對目標工作區的存取權限在您核准之後才檢查。',
   'managed.approval.argumentsUnavailable': '此項審批的工具參數暫不可見。',
   'managed.approval.previewComplete': (v) =>
     `輸入預覽：${v?.bytes ?? 0} 位元組。`,
@@ -793,6 +795,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.run_shell_command': '執行命令',
   'toolName.todo_write': '任務清單',
   'toolName.get_goal': '目標',
+  'toolName.get_worker_info': 'Worker 資訊',
   'toolName.update_goal': '更新目標',
   'toolName.propose_goal': '提議目標',
   'toolName.save_memory': '儲存記憶',
@@ -803,6 +806,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.skill': '檢視技能',
   'toolName.enter_plan_mode': '進入計劃模式',
   'toolName.exit_plan_mode': '確認執行計劃',
+  'plan.result.started': (v) =>
+    `已在[子工作階段 ${v?.id}](${v?.href}) 中開始執行。目前的工作階段仍處於計畫模式。`,
+  'plan.result.unconfirmed': (v) =>
+    `無法確認子工作階段是否已啟動（${v?.reason}）。目前的工作階段仍處於計畫模式。再次請求核准前，請先檢查是否已有子工作階段正在執行。`,
   'toolName.web_fetch': '網路搜尋',
   'toolName.webfetch': '網路搜尋',
   'toolName.fetch': '網路搜尋',
@@ -1276,6 +1283,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '自動模式連續多次無法判斷操作是否安全。請手動審核本次操作。',
   'approval.autoMode.classifier_unavailable': (vars) =>
     `自動模式無法判斷此操作是否安全${vars?.['detail'] ?? ''}。請手動審核。如需在不使用分類器的情況下繼續，建議切換到預設模式。`,
+  'approval.autoMode.plan_classifier_unavailable': (vars) =>
+    `自動模式無法判斷此操作是否安全${vars?.['detail'] ?? ''}。請手動審核。`,
   'approval.option.allowOnce': '是，允許一次',
   'approval.option.allowOnceAndSwitchToDefault': '允許一次並切換到預設模式',
   'approval.option.restorePrevious': '是，恢復之前的模式',
@@ -1560,11 +1569,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'askUser.askDetails': '問細節',
   'askUser.askDetailsHint': '開啟側邊任務，在作答前解釋這個問題',
   'askUser.detailsPrompt': (v) =>
-    `${v?.questions ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.questions ?? ''}
 
 主會話正在等我回答上面的問題。我想先了解細節，再作答。請先閱讀相關程式碼與上下文。結論以你核實到的事實為準，未核實的內容要標註。
 
-請把解釋寫成自包含單檔案 HTML（內聯 CSS，不引用外部資源）。語言要求：整頁必須用繁體中文寫作——每個標題、正文句子、列表項和標籤都用中文，不要混用其他語言。借鑑 ASD-STE100 受控句式：一句一個意思、主動語態、每句不超過 20 字（程式碼與識別符號按 1 詞計）、同一概念只用一個詞、條件寫在動作之前、三項以上用列表、不用比喻和感嘆號。程式碼、命令、路徑、配置鍵名原樣保留。內容覆蓋：每個問題的背景；每個選項的含義、差異、影響與風險；給出建議並說明理由。不要替我作答，也不要改動主會話。檔案儲存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html），完成後回覆檔案路徑和一句話摘要。`,
+請把解釋寫成自包含單檔案 HTML（內聯 CSS，不引用外部資源）。語言要求：整頁必須用繁體中文寫作——每個標題、正文句子、列表項和標籤都用中文，不要混用其他語言。借鑑 ASD-STE100 受控句式：一句一個意思、主動語態、每句不超過 20 字（程式碼與識別符號按 1 詞計）、同一概念只用一個詞、條件寫在動作之前、三項以上用列表、不用比喻和感嘆號。程式碼、命令、路徑、配置鍵名原樣保留。內容覆蓋：每個問題的背景；每個選項的含義、差異、影響與風險；給出建議並說明理由。不要替我作答，也不要改動主會話。檔案儲存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html）。.qwen/tmp/ 下的檔案不會自動登錄為會話產物。儲存後請呼叫 record_artifact 工具（title 為簡短標題，kind 為 html，workspacePath 為已儲存的檔案路徑）。最後回覆檔案路徑和一句話摘要。`,
   'askUser.multiHint': '可多選',
   'askUser.recommended': '推薦',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 個問題`,
@@ -1739,7 +1750,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.free': '空閒',
   'contextUsage.instructionFiles': '指令檔案',
   'contextUsage.autoMemory': '自動記憶',
-  'contextUsage.memoryFiles': 'Memory 檔案',
+  'contextUsage.memoryFiles': '記憶檔案',
   'contextUsage.messages': '訊息',
   'contextUsage.startupContext': '啟動上下文',
   'contextUsage.unattributed': '未歸因',
@@ -2206,7 +2217,20 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workflowRuns.run': '執行',
   'workflowRuns.starting': '正在啟動…',
   'workflowRuns.runNamed': (v) => `執行 ${v?.name ?? ''}`,
-  'workflowRuns.startFailed': '工作流未能啟動，請重新整理後重試。',
+  'workflowRuns.startFailed':
+    '未確認啟動。請重新整理已儲存清單，檢查工作區信任狀態，並確認是否已有執行記錄。',
+  'workflowRuns.startInvalid': '工作流驗證失敗。請檢查工作流定義和輸入參數。',
+  'workflowRuns.startBusy':
+    '工作階段或服務忙碌中。請等待目前工作結束後重新整理。',
+  'workflowRuns.startAccess': '存取遭拒。請檢查登入狀態和工作區權限。',
+  'workflowRuns.startSession':
+    '工作階段無法使用。請重新連線或在此專案中開啟工作階段。',
+  'workflowRuns.startTimeout':
+    '啟動要求逾時，工作流可能已啟動。請先重新整理並查看「執行中」和「歷史」，避免重複啟動。',
+  'workflowRuns.startUnknown':
+    '無法確認是否已啟動。請檢查連線，重新整理並查看「執行中」和「歷史」，避免重複啟動。',
+  'workflowRuns.startUnsupported':
+    '目前工作階段不支援工作流參數。請重新連線後再試。',
   'scheduledTasks.reference.extension': '擴充',
   'scheduledTasks.reference.skill': '技能',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -2647,6 +2671,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'terminal.tabs.close': '終止並關閉',
   'terminal.tabs.confirm':
     '終止並關閉以下終端？執行中的命令可能中斷。如需保留，請改為收合面板。',
+  'terminal.tabs.duplicateTitle': '已存在同名終端。',
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
@@ -2952,6 +2977,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.expandAllWorkspaces': '展開所有工作區',
   'sidebar.workspaceOrderError': '無法載入或儲存工作區順序，請重新整理後重試。',
   'sidebar.workspaceReadOnly': '只讀',
+  'sidebar.workspaceDiff': '差異',
   'sidebar.workspaceTrustToOpen': '信任此工作區後才能開啟會話。',
   'sidebar.addWorkspace': '新增工作區',
   'sidebar.newWorkspace': '新建工作區',
@@ -3044,6 +3070,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceDirectories.removeFailed': '無法移除該目錄',
   'sidebar.removeWorkspace': '移除工作區',
   'sidebar.workspaceActions': '工作區操作',
+  'sidebar.workerWorkspaceActions': '遠端工作區操作',
   'sidebar.renameWorkspace': '重新命名…',
   'sidebar.renameWorkspaceTitle': '重新命名工作區',
   'sidebar.workspaceNamePrompt': '顯示名稱',
@@ -3118,7 +3145,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.removeWorkspacePrompts': (v) => `活動提示：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceStarts': (v) => `待啟動會話：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceConnections': (v) => `ACP 連線：${v?.count ?? 0}`,
-  'sidebar.removeWorkspaceMemoryTasks': (v) => `Memory 任務：${v?.count ?? 0}`,
+  'sidebar.removeWorkspaceMemoryTasks': (v) => `記憶任務：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceWorkers': (v) => `Channel worker：${v?.count ?? 0}`,
   'sidebar.removeWorkspaceVoiceSessions': (v) => `語音會話：${v?.count ?? 0}`,
   'sidebar.noSessions': '暫無會話',
@@ -3142,6 +3169,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'update.restarting': '重啟中…',
   'update.readyTitle': (v) => `更新至 v${v?.version} 並重啟`,
   'update.manualTitle': (v) => `更新至 v${v?.version}（手動）`,
+  'update.adoptTitle': (v) => `更新至 v${v?.version}（需授權）`,
+  'update.retryTitle': (v) =>
+    v?.version ? `重試更新至 v${v.version}` : '重試更新',
+  'update.adoptButton': '授權並準備更新',
+  'update.adoptHint':
+    '更新後，Local Managed 將使用 Qwen 按版本快取的執行環境，不會修改原執行環境。',
   'update.manualHint': '當前安裝方式無法在 Web Shell 中更新。更新指引：',
   'update.failed': '未能完成更新，請檢查服務連線後重試。',
 
@@ -3788,11 +3821,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
   'prCommand.usage':
-    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
+    '用法：/pr [編號|url|~編號|unbind <編號|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': '本會話尚未綁定 PR。',
   'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
+    '無效的 PR 引用。用法：/pr [編號|url|~編號|unbind <編號|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -3951,7 +3984,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.help': '檢視幫助和可用命令',
   'local.language': '切換 UI 語言',
   'local.mcp': '管理 MCP servers',
-  'local.memory': '管理 memory',
+  'local.memory': '管理記憶',
   'local.model': '切換模型或設定 fast model',
   'local.new': '開始新對話',
   'local.plan': '進入 Plan 模式',
@@ -4393,7 +4426,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'goals.error.clearFailed': '清除目標失敗',
   'goals.error.controlBusy': '還有一個目標操作正在進行，請等它完成後再試。',
   'memory.add': '新增',
-  'memory.add.desc': '寫入一條持久 memory',
+  'memory.add.desc': '寫入一條持久記憶',
   'memory.autoDream': (v) =>
     `自動整理：${v?.status ?? '未知'} · ${v?.lastDream ?? '從未'} · /dream 立即執行`,
   'memory.autoDreamUnsupported': 'web-shell 暫不支援修改自動整理設定。',
@@ -4402,43 +4435,43 @@ export const ZH_TW: Record<string, MessageValue> = {
   'memory.autoMemoryUnsupported': 'web-shell 暫不支援修改自動記憶設定。',
   'memory.autoSkill': (v) => `自動技能：${v?.status ?? '未知'}`,
   'memory.autoSkillUnsupported': 'web-shell 暫不支援修改自動技能設定。',
-  'memory.chooseScope': '選擇 memory 的儲存位置',
-  'memory.closed': 'Memory 面板已關閉。',
-  'memory.contentEmpty': 'Memory 內容為空。',
-  'memory.file': 'Memory 檔案',
-  'memory.fileOpen': 'Memory 檔案已開啟。',
-  'memory.fileTruncated': '無法獲取完整的 Memory 檔案內容，已禁用編輯。',
-  'memory.files': 'Memory 檔案',
+  'memory.chooseScope': '選擇記憶的儲存位置',
+  'memory.closed': '記憶面板已關閉。',
+  'memory.contentEmpty': '記憶內容為空。',
+  'memory.file': '記憶檔案',
+  'memory.fileOpen': '記憶檔案已開啟。',
+  'memory.fileTruncated': '無法獲取完整的記憶檔案內容，已禁用編輯。',
+  'memory.files': '記憶檔案',
   'memory.footer': 'Enter 確認 · Esc 取消',
   'memory.footer.back': 'Esc 返回',
   'memory.global': '使用者級',
-  'memory.global.desc': '儲存到全域性使用者 memory 檔案',
+  'memory.global.desc': '儲存到全域性使用者記憶檔案',
   'memory.globalReadUnsupported':
-    '全域性 memory 位於當前 workspace 之外，當前 daemon 檔案讀取介面不能開啟它的內容。',
-  'memory.loading': '正在載入 memory...',
-  'memory.loadingFile': '正在載入 memory 檔案...',
+    '全域性記憶位於當前 workspace 之外，當前 daemon 檔案讀取介面不能開啟它的內容。',
+  'memory.loading': '正在載入記憶...',
+  'memory.loadingFile': '正在載入記憶檔案...',
   'memory.lastDream': '5 小時前',
-  'memory.menu': 'Memory',
+  'memory.menu': '記憶',
   'memory.never': '從未',
-  'memory.noFiles': '未找到 memory 檔案。',
+  'memory.noFiles': '未找到記憶檔案。',
   'memory.on': '開',
   'memory.openFolderUnsupported': 'web-shell 暫不支援開啟自動記憶資料夾。',
-  'memory.placeholder': (v) => `寫入${v?.scope ?? 'memory'}內容...`,
+  'memory.placeholder': (v) => `寫入${v?.scope ?? '記憶'}內容...`,
   'memory.project': '工作區級',
   'memory.project.desc': '儲存到當前工作區的記憶檔案',
   'memory.refresh': '重新整理',
-  'memory.refresh.desc': '重新載入 memory 檔案資訊',
-  'memory.refreshed': 'Memory 已重新整理。',
-  'memory.save': '儲存 Memory',
+  'memory.refresh.desc': '重新載入記憶檔案資訊',
+  'memory.refreshed': '記憶已重新整理。',
+  'memory.save': '儲存記憶',
   'memory.savedIn': (v) => `已儲存於 ${v?.path ?? ''}`,
   'memory.saved': (v) =>
-    `${v?.scope ?? 'Memory'} 已儲存：${v?.bytes ?? 0} 位元組 -> ${v?.path ?? ''}`,
+    `${v?.scope ?? '記憶'} 已儲存：${v?.bytes ?? 0} 位元組 -> ${v?.path ?? ''}`,
   'memory.saving': '儲存中...',
   'memory.show': '檢視',
-  'memory.show.desc': '檢視已配置的 memory 檔案',
-  'memory.status': 'Workspace 和使用者 memory 檔案',
+  'memory.show.desc': '檢視已配置的記憶檔案',
+  'memory.status': 'Workspace 和使用者記憶檔案',
   'memory.unknown': '未知',
-  'memory.write': '寫入 memory 內容',
+  'memory.write': '寫入記憶內容',
   'mode.auto': '智慧審批',
   'mode.auto.desc':
     '使用分類器評估工具呼叫，安全操作自動批准，風險操作阻止或請求確認',
@@ -5500,7 +5533,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一個 Agent 排程…',
-  'workflow.graph.notRecorded': '這次執行沒有儲存執行圖。',
+  'workflow.graph.notRecorded': '暫無 Agent 排程明細。',
   'workflow.inline.loading': '正在載入 Workflow 實時執行狀態…',
   'workflow.inline.unavailable': '當前會話中已無法讀取這次 Workflow 執行。',
   'workflow.graph.omitted': (v) =>
@@ -7734,6 +7767,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.approvalMode': '審批模式',
   'managed.tasks.childApproval': '子 Agent 審批',
   'managed.tasks.viewChild': '檢視子會話',
+  'managed.tasks.viewTarget': '檢視受委派會話',
+  'managed.tasks.targetWorkspace': '目標工作區',
   'managed.tasks.childSession': '子會話',
   'managed.tasks.backToParent': '返回父會話',
   'managed.tasks.recovery': '恢復任務取消確認',
@@ -7983,8 +8018,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '目錄後設資料為已儲存快照，此處不讀取資源正文或展開提示。',
   'managed.mcp.noCatalog': '此服務尚未釋出目錄。',
   'managed.mcp.empty': '當前會話尚未配置 MCP 服務。',
-  'managed.install.skillsTitle': 'Managed Skills',
-  'managed.extensions.title': 'Managed 擴充',
+  'managed.install.skillsTitle': '託管技能',
+  'managed.extensions.title': '託管擴充',
   'managed.extensions.description':
     '釋出固定版本的包，選擇版本後，在會話空閒時顯式應用。',
   'managed.extensions.selectSession': '請選擇 Workspace 和會話以管理擴充。',
@@ -8313,6 +8348,37 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          '伺服器已達工作階段或處理程序上限。請等候資源釋出後再查看。',
+        'worktreeRestore.untrusted':
+          '工作區不受信任。請核對原目錄並檢查信任設定。',
+        'worktreeRestore.runtime': '工作區尚未就緒。請先檢查工作區狀態再重試。',
+        'worktreeRestore.unavailable':
+          '目前無法復原快照。請重新整理工作階段清單，在原工作區確認快照是否可用。',
+        'worktreeRestore.busy':
+          '工作階段忙碌中。請等候目前的操作結束，再重新整理清單。',
+        'worktreeRestore.overloaded':
+          '伺服器負載過高。請稍後再查看工作階段狀態。',
+        'worktreeRestore.unsupported':
+          '此處不支援復原快照。請在原工作區查看工作階段。',
+        'worktreeRestore.workspace':
+          '工作區不符。請核對原工作區和工作階段目錄。',
+        'worktreeRestore.session':
+          '無法在使用中清單中確定唯一的工作階段。請重新整理清單並檢查已封存的工作階段。',
+        'worktreeRestore.superseded':
+          '此工作樹工作階段已被較新的工作階段取代。請重新整理工作階段清單並開啟取代工作階段。',
+        'worktreeRestore.checkout':
+          '工作樹不存在或無法存取。請檢查原目錄及其存取權限。',
+        'worktreeRestore.integrity':
+          '無法驗證工作樹。請先確認工作樹歸屬和中繼資料，再進行修改。',
+        'worktreeRestore.unknown':
+          '無法確認快照是否已復原。請檢查連線並重新整理工作階段清單，再決定是否重試。',
+        'worktreeRestore.openFailed':
+          '快照已復原，但無法開啟工作階段。請重新整理清單後再開啟。',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,
@@ -8344,4 +8410,294 @@ export const ZH_TW: Record<string, MessageValue> = {
     '已連線 · 未登入，請在本機終端執行 codex login。',
   'codexDiagnostics.unknown': '已連線 · 登入狀態未知',
   'codexDiagnostics.unavailable': '無法測試，請檢查工作區權限後重試。',
+  'approval.option.approvalScopes': '同意選項',
+  'branchPicker.action.createBranchHere': '在此建立分支',
+  'branchPicker.action.handoffToLocal': '移交到本機檢出',
+  'branchPicker.action.moveToWorktree': '移入 worktree',
+  'branchPicker.checkoutBlocked': '存在未提交的修改，無法切換分支',
+  'branchPicker.checkoutStashKept': (v) =>
+    `已切換到 ${v?.branch ?? ''}。本機修改保留在 Stash 條目 ${String(v?.sha ?? '').slice(0, 12) || '（見 git stash list）'} 中 —— 需要時可用 git stash apply 恢復。`,
+  'branchPicker.createBranchPlaceholder': '新分支名稱',
+  'branchPicker.moveToWorktreeHint':
+    '本機檢出會保留其未提交改動；之後移交回本機需要本機檢出乾淨。',
+  'changeOverview.description': '按交付單元檢視變更檔案與規模。',
+  'changeOverview.empty': '該範圍暫無變更。',
+  'changeOverview.files': (v) => `${v?.count ?? 0} 個檔案`,
+  'changeOverview.hiddenCommits': '…還有更多提交',
+  'changeOverview.hiddenFiles': (v) => `…另有 ${v?.count ?? 0} 個檔案`,
+  'changeOverview.loadFailed': '無法載入變更總覽，請點重新整理重試。',
+  'changeOverview.loading': '正在載入變更…',
+  'changeOverview.notGit': '當前工作區不是 git 倉庫。',
+  'changeOverview.openPr': '開啟 PR',
+  'changeOverview.refresh': '重新整理',
+  'changeOverview.uncommitted': '未提交',
+  'chatHeader.openArtifacts': (v) => `產物（${v?.count ?? 0}）`,
+  'daemon.connection.copyOrigin': '複製頁面來源',
+  'daemon.connection.copyOriginCopied': '已複製',
+  'daemon.connection.copyOriginFailed': '複製失敗，請手動複製。',
+  'goals.budget.time': '活躍時長',
+  'goals.budget.turns': '輪數',
+  'goals.viewAll': '檢視全部目標',
+  'hooks.blocked': '攔截',
+  'hooks.compactSummary': (v) =>
+    `執行 ${v?.executions ?? 0} 次 · 攔截 ${v?.blocked ?? 0} 次 · 失敗 ${v?.unsuccessful ?? 0} 次 · 總耗時 ${v?.duration ?? '—'}`,
+  'hooks.count': (v) => `${v?.count ?? 0} 次`,
+  'hooks.dispatchDuration': '派發耗時',
+  'hooks.dispatchHelp': '已轉後臺，未採集最終結果。',
+  'hooks.duration': '總耗時',
+  'hooks.ended': '結束時間',
+  'hooks.executions': '執行',
+  'hooks.exitCode': '退出碼',
+  'hooks.loadFailed': '無法載入鉤子記錄。',
+  'hooks.loading': '正在載入鉤子…',
+  'hooks.more': '更多回覆操作',
+  'hooks.partial': '記錄不完整，總計僅覆蓋已記錄的執行。',
+  'hooks.started': '開始時間',
+  'hooks.thisTurn': '本輪對話 · 主 Agent',
+  'hooks.title': '鉤子統計',
+  'hooks.type': '鉤子型別',
+  'hooks.unknownHelp': '未記錄最終結果，或連線已中斷。',
+  'hooks.unsuccessful': '失敗',
+  'local.send': '傳送訊息到另一個會話',
+  'memory.refreshFailed': '無法重新整理記憶，請重試。',
+  'memory.refreshSuperseded': '重新整理期間記憶已發生變化，請重試。',
+  'pdf.externalFontMap': '此 PDF 需要字型對映。請開啟完整 PDF 檢視。',
+  'pdf.fileChanged': '載入期間檔案已更改，請重新開啟預覽。',
+  'pdf.nextPage': '下一頁',
+  'pdf.openFull': '開啟完整 PDF',
+  'pdf.page': (v) => `PDF 第 ${v?.page ?? 1} 頁`,
+  'pdf.previousPage': '上一頁',
+  'pdf.workerFailed': '無法啟動 PDF 預覽。',
+  'remoteAccess.certificateFingerprint': 'SHA-256 指紋',
+  'remoteAccess.certificateIssuer': '簽發者',
+  'remoteAccess.certificateSubject': '主體',
+  'remoteAccess.certificateTrust':
+    '私有 CA 證書需在瀏覽器所在機器信任簽發根 CA（例如 mkcert 的 rootCA.pem），或直接開啟一次該地址接受證書，或用受信任的 HTTPS 代理前置 daemon。',
+  'remoteAccess.certificateValidTo': '有效期至',
+  'send.daemonUnavailable':
+    '請先升級 Web Shell、SDK 和發起端 daemon，再使用 /send --daemon。',
+  'send.duplicateOption': (v) => `${v?.option ?? ''} 重複了`,
+  'send.missingMessage': '請輸入 /send 訊息。',
+  'send.missingValue': (v) => `${v?.option ?? ''} 缺少值`,
+  'send.noAttachments': '/send 只能傳送文字，請先移除附件',
+  'send.option.daemon': '連線名（需填 --workspace）',
+  'send.remoteSessionUnavailable': (v) =>
+    `這個子會話執行在關聯的 daemon「${v?.['name'] ?? ''}」上。請先把這個瀏覽器連線到該 daemon，再開啟它。`,
+  'send.workspaceLocked': '此檢視只能向當前工作區傳送訊息並開啟其中的會話。',
+  'session.backendActionUnavailable': '當前會話後端不支援此操作。',
+  'sidebar.continuationNeeded': '需要繼續執行',
+  'sidebar.continuationNeededShort': '待繼續',
+  'sidebar.deleteRunningDisabled':
+    '不能刪除有後臺工作的會話，刪除會終止這份工作',
+  'sidebar.groupActivityDate': '活動日期',
+  'sidebar.groupBy': '分組方式',
+  'sidebar.groupLast30Days': '最近 30 天',
+  'sidebar.groupOlder': '更早',
+  'sidebar.groupThisWeek': '本週',
+  'sidebar.groupWorkspace': '工作區',
+  'sidebar.recentConversations': '最近對話',
+  'sidebar.sessionGoal': (v) =>
+    `目標：${v?.status ?? ''} — ${v?.objective ?? ''}`,
+  'tasks.explain.aria': (v) => `解釋任務：${v?.label ?? ''}`,
+  'tasks.explain.display': (v) => `解釋這個任務在做什麼：${v?.label ?? ''}`,
+  'tasks.explain.question': (v) =>
+    `這個會話有一個後臺任務。請結合對話上下文和下面的任務資訊，解釋這個任務在做什麼、為什麼啟動它。用 2-4 句話簡要回答。
+
+任務資訊：
+${v?.facts ?? ''}`,
+  'tasks.explain.tooltip': '解釋這個任務在做什麼',
+  'tasks.pill.sessionWaiting': (v) => `${v?.count ?? 0} 個會話等你回答`,
+  'toolSummary.explicitCancelled': (v) => `已取消${v?.action ?? '操作'}`,
+  'toolSummary.explicitFailed': (v) => {
+    const action = String(v?.action ?? '操作');
+    return action.endsWith('失敗') ? action : `${action}失敗`;
+  },
+  'approval.localOnly.hint':
+    '這臺 daemon 只接受它本機的審批，在這裡做的選擇可能會被拒絕。',
+  'approval.localOnly.refused':
+    '這臺 daemon 只接受它本機的審批。請到那臺機器上批准這次請求；在這裡只能拒絕。',
+  'branchPicker.checkoutDiscard': '放棄修改並切換…',
+  'branchPicker.checkoutDiscardGo': '放棄並切換',
+  'branchPicker.checkoutStash': 'Stash 修改並切換',
+  'changeOverview.prUnavailable':
+    '檔案列表不可用：載入失敗，請點重新整理重試。',
+  'changeOverview.prUnavailableCli':
+    '檔案列表不可用：daemon 主機未安裝 GitHub CLI（gh）。',
+  'changeOverview.prUnavailableRoute':
+    '檔案列表不可用：該 daemon 版本早於 PR 檔案列表路由。',
+  'changeOverview.title': '變更總覽',
+  'channels.editor.field.genericWebhook.allowPrivateNetwork':
+    '允許本機和私網端點',
+  'channels.editor.field.genericWebhook.allowPrivateNetwork.description':
+    '允許此端點使用本機或私網地址，包括 HTTP。localhost 指 Qwen Code daemon 所在的主機或容器。公網端點仍需使用 HTTPS。',
+  'channels.editor.field.genericWebhook.bearerToken': 'Bearer 令牌',
+  'channels.editor.field.genericWebhook.bearerToken.description':
+    '可選，於 Authorization 標頭中傳送。接收服務不需要認證時可留空。',
+  'channels.editor.field.genericWebhook.networkDescription':
+    '此端點的網路訪問設定。',
+  'channels.editor.field.genericWebhook.webhookUrl': 'Webhook 地址',
+  'channels.editor.field.genericWebhook.webhookUrl.description':
+    '接收服務的 HTTPS 端點。本機或私網端點需要開啟下方的進階設定。',
+  'hooks.coverage.partial': '保留的記錄中沒有可用執行。',
+  'hooks.coverage.recorded': '未記錄鉤子執行。',
+  'hooks.coverage.unrecorded': '本輪未採集鉤子執行記錄。',
+  'hooks.coverage.unsupported': '此執行時不支援鉤子統計。',
+  'hooks.loadMore': '再載入 50 條',
+  'hooks.retry': '重試',
+  'hooks.status.blocked': '已攔截',
+  'hooks.status.cancelled': '已取消',
+  'hooks.status.dispatched': '已轉後臺',
+  'hooks.status.error': '失敗',
+  'hooks.status.running': '執行中',
+  'hooks.status.success': '成功',
+  'hooks.status.timeout': '超時',
+  'hooks.status.unknown': '結果未知',
+  'send.option.sessionId': '傳送到哪個會話（預設新建）',
+  'send.option.workspace': '目標工作區',
+  'tasks.pill.session': (v) => `${v?.count ?? 0} 個其他會話`,
+  'tasks.pill.sessions': (v) => `${v?.count ?? 0} 個其他會話`,
+  'toolSummary.browser.click.cancelled': '已取消點選頁面元素',
+  'toolSummary.browser.click.completed': '已點選頁面元素',
+  'toolSummary.browser.click.failed': '點選頁面元素失敗',
+  'toolSummary.browser.click.running': '正在點選頁面元素',
+  'toolSummary.browser.close.cancelled': '已取消關閉頁面',
+  'toolSummary.browser.close.completed': '已關閉頁面',
+  'toolSummary.browser.close.failed': '關閉頁面失敗',
+  'toolSummary.browser.close.running': '正在關閉頁面',
+  'toolSummary.browser.fill.cancelled': '已取消填寫頁面內容',
+  'toolSummary.browser.fill.completed': '已填寫頁面內容',
+  'toolSummary.browser.fill.failed': '填寫頁面內容失敗',
+  'toolSummary.browser.fill.running': '正在填寫頁面內容',
+  'toolSummary.browser.listPages.cancelled': '已取消檢視頁面列表',
+  'toolSummary.browser.listPages.completed': '已檢視頁面列表',
+  'toolSummary.browser.listPages.failed': '檢視頁面列表失敗',
+  'toolSummary.browser.listPages.running': '正在檢視頁面列表',
+  'toolSummary.browser.open.cancelled': (v) =>
+    v?.target ? `已取消開啟 ${v.target}` : '已取消開啟頁面',
+  'toolSummary.browser.open.completed': (v) =>
+    v?.target ? `已開啟 ${v.target}` : '已開啟頁面',
+  'toolSummary.browser.open.failed': (v) =>
+    v?.target ? `開啟 ${v.target} 失敗` : '開啟頁面失敗',
+  'toolSummary.browser.open.running': (v) =>
+    v?.target ? `正在開啟 ${v.target}` : '正在開啟頁面',
+  'toolSummary.browser.screenshot.cancelled': '已取消擷取頁面畫面',
+  'toolSummary.browser.screenshot.completed': '已擷取頁面畫面',
+  'toolSummary.browser.screenshot.failed': '擷取頁面畫面失敗',
+  'toolSummary.browser.screenshot.running': '正在擷取頁面畫面',
+  'toolSummary.browser.script.cancelled': '已取消執行頁面指令碼',
+  'toolSummary.browser.script.completed': '已執行頁面指令碼',
+  'toolSummary.browser.script.failed': '執行頁面指令碼失敗',
+  'toolSummary.browser.script.running': '正在執行頁面指令碼',
+  'toolSummary.browser.selectPage.cancelled': '已取消切換頁面',
+  'toolSummary.browser.selectPage.completed': '已切換頁面',
+  'toolSummary.browser.selectPage.failed': '切換頁面失敗',
+  'toolSummary.browser.selectPage.running': '正在切換頁面',
+  'toolSummary.browser.snapshot.cancelled': '已取消獲取頁面快照',
+  'toolSummary.browser.snapshot.completed': '已獲取頁面快照',
+  'toolSummary.browser.snapshot.failed': '獲取頁面快照失敗',
+  'toolSummary.browser.snapshot.running': '正在獲取頁面快照',
+  'toolSummary.browser.wait.cancelled': '已取消等待頁面響應',
+  'toolSummary.browser.wait.completed': '已完成頁面等待',
+  'toolSummary.browser.wait.failed': '等待頁面響應失敗',
+  'toolSummary.browser.wait.running': '正在等待頁面響應',
+  'toolSummary.mcp.cancelled': (v) => `已取消呼叫 ${v?.tool ?? '工具'}`,
+  'toolSummary.mcp.completed': (v) => `已呼叫 ${v?.tool ?? '工具'}`,
+  'toolSummary.mcp.failed': (v) => `呼叫 ${v?.tool ?? '工具'} 失敗`,
+  'toolSummary.mcp.running': (v) => `正在呼叫 ${v?.tool ?? '工具'}`,
+  'collab.remote.empty': '暫無訊息。',
+  'collab.remote.openSession': '開啟會話',
+  'collab.remote.recentMessages': 'Agent Host 會話的近期訊息',
+  'collab.remote.unavailable': '此連線無法訪問遠端會話。',
+  'desktopConversations.changeFailed': '無法更換資料夾',
+  'desktopConversations.choose': '選擇資料夾…',
+  'desktopConversations.daemonDefault': '守護程式預設',
+  'desktopConversations.default': '預設',
+  'desktopConversations.description':
+    '獨立會話存放工作檔案的位置。選擇 iCloud 之外的本機資料夾，可避免這些檔案佔用 iCloud 儲存空間。未選擇資料夾時，使用守護程式的預設位置。',
+  'desktopConversations.loadFailed': '無法讀取會話資料夾設定。',
+  'desktopConversations.loading': '載入中…',
+  'desktopConversations.reset': '使用預設位置',
+  'desktopConversations.restarting': '已儲存，Qwen Code 正在用新資料夾重啟。',
+  'desktopConversations.title': '會話資料夾',
+  'desktopConversations.warning':
+    '更換資料夾會重啟 Qwen Code。已有會話仍保留在舊資料夾中——不會移動或刪除任何檔案——只有新會話使用新資料夾。',
+  'settings.description.autofixPr':
+    'PR 自動修復監視的預設輪次指令、主動審計、推送上限與自動預壓縮配置（僅使用者級，熱生效）。',
+  'settings.description.autofixPr.auditOnStart':
+    '即使暫無外部評審或 CI 阻塞，也在首輪主動觸發一次自審。',
+  'settings.description.autofixPr.autoCompressBeforeRound':
+    '新一輪 PR 修復開始前，會話空閒且上下文達到閾值時自動觸發壓縮。',
+  'settings.description.autofixPr.autoCompressContextRatio':
+    '觸發輪次前預壓縮的上下文佔比閾值（0.20–0.95）。',
+  'settings.description.autofixPr.defaultInstructions':
+    '未顯式提供指令時，/autofix-pr 監視預設注入的輪次修復指令。',
+  'settings.description.autofixPr.maxPushes':
+    '單次 /autofix-pr 監視允許的自動推送上限（1–100）。',
+  'settings.description.experimental.mods':
+    '在受信任的本機互動終端、無介面會話和 ACP 會話中載入已啟用擴充的實驗性 Mods。修改後需重啟。',
+  'settings.description.serve.autofixPr':
+    'Daemon 側 PR 自動修復中央排程、併發上限、合入收尾與模型路由配置（僅使用者級，重啟生效）。',
+  'settings.description.visionBridgeTimeoutMs':
+    '視覺橋接圖片轉寫呼叫的單次超時（毫秒，正整數，最大 2147483647）。留空使用內建的 30 秒。視覺端點較慢或經過代理時可調大。也可用 /model --vision --timeout <秒數> 設定。',
+  'settings.label.autofixPr': 'PR 自動修復輪次預設策略',
+  'settings.label.autofixPr.auditOnStart': '啟動時主動自審',
+  'settings.label.autofixPr.autoCompressBeforeRound': '輪次邊界自動預壓縮',
+  'settings.label.autofixPr.autoCompressContextRatio': '自動預壓縮上下文閾值',
+  'settings.label.autofixPr.defaultInstructions': 'PR 自動修復預設指令',
+  'settings.label.autofixPr.maxPushes': '最大自動推送次數',
+  'settings.label.experimental.mods': 'Mods（實驗性）',
+  'settings.label.serve.autofixPr': 'PR 自動修復編排',
+  'settings.label.visionBridgeTimeoutMs': '視覺橋接超時（毫秒）',
+  'mcpApp.generatedUi.effect.copy': '複製',
+  'mcpApp.generatedUi.effect.copied': '已複製到剪貼簿',
+  'mcpApp.generatedUi.effect.copy-pending':
+    '瀏覽器阻止了複製。點選“複製”重試。',
+  'mcpApp.generatedUi.effect.downloaded': ({ name } = {}) =>
+    `已開始下載：${name}`,
+  'mcpApp.generatedUi.effect.refused': '未複製或下載。',
+  'mcpApp.generatedUi.resetNotice':
+    '重置會清除此檢視儲存的狀態，並從原始內容開始。請先檢查原會話：已傳送的分析不會撤銷，也不會自動重發。',
+  'mcpApp.generatedUi.state.failed': '未儲存：會話無法儲存檢視狀態。',
+  'mcpApp.generatedUi.state.saved': '已儲存到此對話',
+  'mcpApp.generatedUi.state.saving': '正在儲存…',
+  'mcpApp.generatedUi.state.stale':
+    '未儲存：此檢視已在別處修改。重新整理頁面即可載入最新狀態。',
+  'mcpApp.generatedUi.state.too_large': '未儲存：檢視狀態超過 16 KiB。',
+  'mcpApp.generatedUi.state.unavailable':
+    '無法載入已儲存的檢視狀態，因此修改不會被儲存。',
+  'trajectory.detail.parallel': '並行工具',
+  'trajectory.detail.path': '路徑',
+  'trajectory.detail.pattern': '搜尋模式',
+  'trajectory.detail.raw': '原始 JSON',
+  'trajectory.detail.wall': '並行組牆鐘時長',
+  'trajectory.filter.firstToken': '首 Token > 2 秒',
+  'trajectory.filter.noLimit': '不限耗時',
+  'trajectory.filter.slow': '慢呼叫',
+  'trajectory.link.chat': '在聊天中定位',
+  'trajectory.link.missing': '在當前會話已載入的歷史中無法唯一定位。',
+  'trajectory.link.open': '在軌跡中定位',
+  'trajectory.summary.coverage':
+    '僅統計起止時間已知的區間。每類內重疊只計一次，類別間不可相加。',
+  'trajectory.summary.io': '輸入 / 輸出 / 其中快取輸入',
+  'trajectory.summary.partialUsage': (v) =>
+    `上報輸入：${v?.input} · 輸出：${v?.output} · 兩者都有：${v?.complete}。每項總計只累加上報該項的請求；Token 排行只取兩者都上報的 ${v?.complete} 次。`,
+  'trajectory.summary.scope': '已載入視窗',
+  'trajectory.summary.usage': (v) => `上報 Token 的主會話請求：${v?.count}`,
+  'trajectory.trend.compression': '壓縮',
+  'trajectory.trend.insights': '執行洞察',
+  'trajectory.trend.missing': '未記錄',
+  'trajectory.trend.scope': '已載入主會話 · 僅展示規則匹配項',
+  'trajectory.trend.time': '耗時',
+  'trajectory.summary.longest': '耗時排行',
+  'trajectory.summary.mostTokens': 'Token 排行 · 輸入 + 輸出',
+  'trajectory.trend.context': '上下文趨勢',
+  'trajectory.trend.contextSource':
+    '已載入主請求 · 輸入 Token，非實際佔用 · ↓ 壓縮（~ 估算）',
+  'trajectory.trend.failure': '相同命令失敗',
+  'trajectory.trend.first': '首 Token ≥ 5 秒',
+  'trajectory.trend.growth': '輸入 Token ≥ 2 倍（增加 ≥ 1000）',
+  'trajectory.trend.read': '讀取相同路徑',
+  'trajectory.trend.tokens': 'Token 趨勢',
+  'trajectory.trend.tokensSource': '已載入主請求 · 用量：輸入 + 輸出 Token',
+  'voice.error.noVoiceDetected': '暫未檢測到聲音，請開始說話。',
 };

@@ -34,8 +34,13 @@ interface TerminalPanelProps {
   active?: boolean;
   enabled?: boolean;
   unavailable?: boolean;
-  onUnavailable?: (id: string, unavailable: boolean) => void;
+  onUnavailable?: (
+    id: string,
+    unavailable: boolean,
+    replayedExit?: boolean,
+  ) => void;
   onRestart?: (id: string) => void;
+  onLive?: (id: string) => () => void;
 }
 
 const releaseCallbacks = new Map<string, () => void>();
@@ -140,6 +145,7 @@ export function TerminalPanel({
   unavailable = false,
   onUnavailable,
   onRestart,
+  onLive,
 }: TerminalPanelProps) {
   const [status, setStatus] = useState<
     | 'connecting'
@@ -163,6 +169,8 @@ export function TerminalPanel({
   const wsRef = useRef<WebSocket | null>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
+  const liveRef = useRef(onLive);
+  liveRef.current = onLive;
   const unavailableSeenRef = useRef(unavailable);
   if (unavailable) unavailableSeenRef.current = true;
   const activeRef = useRef(active);
@@ -199,10 +207,13 @@ export function TerminalPanel({
     let releaseFallbackStarted = false;
 
     let inputPaused = false;
-    const markUnavailable = () => {
+    let exitedAtSnapshot = false;
+    let unregisterLive: (() => void) | undefined;
+    const markUnavailable = (replayedExit = false) => {
       unavailableSeenRef.current = true;
       surface.markEnded();
-      unavailableRef.current?.(terminalId, true);
+      if (replayedExit) unavailableRef.current?.(terminalId, true, true);
+      else unavailableRef.current?.(terminalId, true);
     };
     const surface = new TerminalSurface({
       runtime,
@@ -217,6 +228,10 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
+      onSnapshot: (_replay, exited) => {
+        exitedAtSnapshot = exited;
+        if (!exited) unregisterLive = liveRef.current?.(terminalId);
+      },
       onReady: (next) => {
         reconnectDelay = RECONNECT_INITIAL_MS;
         setTerm(next);
@@ -228,7 +243,7 @@ export function TerminalPanel({
           setStatus('connected');
       },
       onExit: (code) => {
-        markUnavailable();
+        markUnavailable(exitedAtSnapshot);
         setExitCode(code);
         setStatus('exited');
       },
@@ -329,7 +344,10 @@ export function TerminalPanel({
             startReleaseFallback();
           return;
         }
-        if (disposed || wsRef.current !== ws || surface.ended) return;
+        if (disposed || wsRef.current !== ws) return;
+        unregisterLive?.();
+        unregisterLive = undefined;
+        if (surface.ended) return;
         if (NON_RETRYABLE_CLOSE_CODES.has(event.code)) {
           markUnavailable();
           setStatus('failed');
@@ -394,6 +412,7 @@ export function TerminalPanel({
 
     return () => {
       disposed = true;
+      unregisterLive?.();
       resumeController.abort();
       if (hasWindowOnline) window.removeEventListener('online', handleOnline);
       unsubscribeAvailability?.();

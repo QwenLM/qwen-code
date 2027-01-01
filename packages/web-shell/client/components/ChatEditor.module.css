@@ -1946,6 +1946,30 @@
   margin-inline-end: -5px;
 }
 
+/* Only idle Live Voice gives up its slot when Send appears. */
+.sendSlot {
+  display: none;
+}
+
+.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden])
+  .sendSlot {
+  display: block;
+  flex: 0 0 var(--toolbar-submit-placeholder-width, 32px);
+  width: var(--toolbar-submit-placeholder-width, 32px);
+}
+
+.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden]):has(
+    [data-web-shell-live-inline-trigger][data-active='false']
+  )
+  .sendSlot {
+  display: none;
+}
+
+:global([data-web-shell-care-mode='true']) .toolbarRight {
+  /* Care Mode uses a 44px submit button plus its 4px start margin. */
+  --toolbar-submit-placeholder-width: 48px;
+}
+
 .editorShell[data-web-shell-compact-composer] .toolbarRight {
   gap: 0;
   margin-inline-end: 0;
@@ -2785,6 +2809,16 @@
   min-width: 0;
 }
 
+.modelName {
+  max-width: min(25cqi, 240px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modelEffort {
+  white-space: pre;
+}
+
 .toolBtn:not(:disabled):not([data-disabled]):hover {
   background: var(--chat-editor-bg-tertiary);
   color: var(--chat-editor-text-primary);
@@ -3297,6 +3331,7 @@
 
 .sendBtnRunning,
 .sendBtnRunning:not(:disabled) {
+  position: relative;
   border: none;
   background: var(--agent-gray-800);
   box-shadow: none;
@@ -3319,6 +3354,46 @@
   height: 10px;
   border-radius: 3px;
   background: currentColor;
+}
+
+.sendBtnRunning .stopIconRing {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  pointer-events: none;
+  stroke-width: 1.5px;
+  animation: sendBtnLoadingSpin 2.2s linear infinite;
+}
+
+.sendBtnRunning .stopIconRing > * {
+  vector-effect: non-scaling-stroke;
+}
+
+.editorShell[data-web-shell-compact-composer]
+  .toolbarRight
+  .sendBtnRunning
+  .stopIconRing {
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+}
+
+.sendBtnArmed .stopIconRing,
+.editorShell[data-web-shell-cancel-armed] .stopIconRing {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sendBtnRunning .stopIconRing {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .sendBtnRunning .stopIcon {
+    forced-color-adjust: none;
+    color: ButtonText;
+  }
 }
 
 .loadingIcon {

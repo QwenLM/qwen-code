@@ -21,6 +21,13 @@ import {
 import { executeSshBootstrap } from '../managed-runtime-bootstrap.js';
 import { pinHostMachineId } from '../managed-runtime-bootstrap.test-helper.js';
 
+vi.mock('../routes/workspace-github-prs.js', () => {
+  throw new Error('Managed PR operations must not load HTTP routes');
+});
+vi.mock('../server/pr-watch-observation.js', () => {
+  throw new Error('Managed PR operations must not load PR watch observation');
+});
+
 beforeAll(async () => {
   await import('../managed-workspace-github.js');
 }, 30_000);

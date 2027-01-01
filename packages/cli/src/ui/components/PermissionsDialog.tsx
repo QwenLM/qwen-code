@@ -11,6 +11,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { RadioButtonSelect } from './shared/RadioButtonSelect.js';
 import { useConfig } from '../contexts/ConfigContext.js';
@@ -764,7 +766,12 @@ export function PermissionsDialog({
     const initialDirArray = Array.from(initialDirs);
     return (
       <Box flexDirection="column">
-        <TabBar tabs={tabs} activeIndex={activeTabIndex} columns={columns} />
+        <TabBar
+          tabs={tabs}
+          activeIndex={activeTabIndex}
+          columns={columns}
+          onSelectTab={setActiveTabIndex}
+        />
         <Text color={theme.text.secondary} wrap="wrap">
           {t(
             'Qwen Code can read files in the workspace, and make edits when auto-accept edits is on.',
@@ -934,7 +941,12 @@ export function PermissionsDialog({
 
   return (
     <Box flexDirection="column">
-      <TabBar tabs={tabs} activeIndex={activeTabIndex} columns={columns} />
+      <TabBar
+        tabs={tabs}
+        activeIndex={activeTabIndex}
+        columns={columns}
+        onSelectTab={setActiveTabIndex}
+      />
       <Text wrap="truncate-end">{activeTab.description}</Text>
       {/* Search box */}
       <Box
@@ -974,36 +986,65 @@ function TabBar({
   tabs,
   activeIndex,
   columns,
+  onSelectTab,
 }: {
   tabs: Tab[];
   activeIndex: number;
   columns: number;
+  onSelectTab?: (index: number) => void;
 }): React.JSX.Element {
   const narrow = columns < 80;
+  const activeTheme = themeManager.getActiveTheme();
+  const activeTabBg =
+    activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#ECEAF8'
+        : '#252236';
+  const hoverBg =
+    theme.background.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
   return (
     <Box
       marginBottom={narrow ? 0 : 1}
       flexDirection={narrow ? 'column' : 'row'}
     >
       {!narrow && (
-        <Text color={theme.text.accent} bold>
+        <Text color={theme.text.primary} bold>
           {t('Permissions:')}{' '}
         </Text>
       )}
       <Box>
         {tabs.map((tab, i) => (
           <Box key={tab.id} marginRight={narrow ? 1 : 2}>
-            {i === activeIndex ? (
-              <Text
-                bold
-                backgroundColor={theme.text.accent}
-                color={theme.background.primary}
-              >
-                {` ${tab.label} `}
-              </Text>
-            ) : (
-              <Text color={theme.text.secondary}>{` ${tab.label} `}</Text>
-            )}
+            <MouseTarget
+              isActive={Boolean(onSelectTab)}
+              onClick={() => onSelectTab?.(i)}
+            >
+              {({ hovered }) =>
+                i === activeIndex ? (
+                  <Text
+                    bold
+                    backgroundColor={activeTabBg}
+                    color={theme.text.primary}
+                  >
+                    <Text color={theme.text.accent}>{'▏'}</Text>
+                    {` ${tab.label} `}
+                  </Text>
+                ) : (
+                  <Text
+                    color={hovered ? theme.text.primary : theme.text.secondary}
+                    backgroundColor={hovered ? hoverBg : undefined}
+                  >
+                    {` ${tab.label} `}
+                  </Text>
+                )
+              }
+            </MouseTarget>
           </Box>
         ))}
       </Box>

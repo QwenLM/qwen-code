@@ -6,6 +6,7 @@ import { SelectionCopyMenu } from './SelectionCopyMenu';
 import { SelectionCopyMenu as TranscriptSelectionCopyMenu } from './SelectionCopyMenu.transcript-stub';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import { TableComposerProvider } from '../table-selection/TableSelectionAction';
 
 let root: Root;
 let container: HTMLDivElement;
@@ -537,6 +538,68 @@ describe('SelectionCopyMenu', () => {
     });
   });
 
+  it('caps a selection forwarded to the session report at the field limit', async () => {
+    const openReport = vi.fn();
+    container = document.createElement('div');
+    portal = document.createElement('div');
+    document.body.append(container, portal);
+    root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <TableComposerProvider
+              value={{
+                scope: 'test',
+                enabled: false,
+                isCurrent: () => true,
+                editor: { current: null },
+                openReport,
+              }}
+            >
+              <SelectionCopyMenu
+                className="reply-body"
+                content="long reply"
+                enabled
+                messageId="reply"
+              >
+                <p>
+                  <strong>{'😀'.repeat(4500)}</strong>
+                </p>
+              </SelectionCopyMenu>
+            </TableComposerProvider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+    const strong = container.querySelector('strong')!;
+    const pointer = (type: string) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0 });
+      Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+      return event;
+    };
+    await act(async () => strong.dispatchEvent(pointer('pointerdown')));
+    const range = document.createRange();
+    range.selectNodeContents(strong);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    await act(async () => strong.dispatchEvent(pointer('pointerup')));
+    const button = [...portal.querySelectorAll('button')].find(
+      (item) => item.textContent === 'Add to session report',
+    )!;
+    expect(button).toBeDefined();
+    await act(async () => button.click());
+    expect(openReport).toHaveBeenCalledOnce();
+    const [[blocks]] = openReport.mock.calls;
+    expect(blocks).toEqual([
+      {
+        id: expect.any(String),
+        type: 'text',
+        title: 'Text',
+        text: '😀'.repeat(4000),
+      },
+    ]);
+  });
   it('supports touch long-press selection after pointercancel via selectionchange', async () => {
     const onQuote = vi.fn();
     mount(true, 'reply', 'en', { messageId: 'assistant-8', onQuote });

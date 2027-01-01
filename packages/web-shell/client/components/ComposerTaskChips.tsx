@@ -63,6 +63,7 @@ import {
 } from './composer/composerTaskHelpers';
 import { formatRuntime } from '../utils/formatRuntime';
 import { PrQuickSignalBadge } from './monitor/PrQuickSignalBadge';
+import { SubSessionProgress } from './panels/SubSessionProgress';
 import {
   buildSubSessionFleetEntries,
   fleetStatusNotes,
@@ -311,7 +312,9 @@ function FleetEntryStatus({
   switch (entry.bucket) {
     case 'waiting':
       return (
-        <span className={styles.waitingTag}>{t('tasks.waitingForInput')}</span>
+        <span className={styles.waitingTag}>
+          {t('sidebar.userInputNeededShort')}
+        </span>
       );
     case 'running': {
       const ms = Math.max(entry.task.runtimeMs, now - entry.task.startTime);
@@ -1167,7 +1170,6 @@ export const ComposerTaskChips = forwardRef<
                 type="button"
                 className={styles.fleetPanelButton}
                 data-testid="composer-fleet-open-overview"
-                aria-haspopup="dialog"
                 onClick={() => {
                   const trigger = chipRefs.current.get('session');
                   if (!trigger) return;
@@ -1351,6 +1353,7 @@ export const ComposerTaskChips = forwardRef<
                     </span>
                   </button>
                 )}
+                <SubSessionProgress entry={entry} />
               </div>
             );
           })}
@@ -1698,7 +1701,6 @@ export const ComposerTaskChips = forwardRef<
               className={styles.chip}
               data-kind="session-overview"
               data-testid="composer-fleet-open-overview"
-              aria-haspopup="dialog"
               title={t('sessionsOverview.title')}
               onKeyDown={(event) =>
                 handleChipKeyDown(

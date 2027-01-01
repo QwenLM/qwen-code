@@ -711,13 +711,14 @@ describe('ManagedFleetSection components', () => {
       tasksUnknown: false,
       recovery: undefined,
       tasks: {
-        total: 4,
-        activeTotal: 3,
+        total: 5,
+        activeTotal: 4,
         failedCount: 0,
         childAgents: 0,
         backgroundShells: 0,
         monitors: 1,
         workflows: 0,
+        delegations: 1,
         automationRuns: 1,
         channelDeliveries: 1,
         other: 0,
@@ -748,6 +749,13 @@ describe('ManagedFleetSection components', () => {
             stopRequested: true,
             updatedAt: Date.now() - 4_000,
           },
+          {
+            taskId: 'task-delegation',
+            kind: 'session_delegation',
+            state: 'running',
+            target: { sessionId: 'target-1', workspaceId: 'workspace-b' },
+            updatedAt: Date.now() - 5_000,
+          },
         ],
       },
     };
@@ -760,13 +768,14 @@ describe('ManagedFleetSection components', () => {
       error: null,
       reload: vi.fn(async () => undefined),
     };
+    const onOpenSession = vi.fn();
     renderWithProviders(
       <ManagedFleetSection
         fleet={fleet}
         statusFilter="all"
         searchQuery=""
         showSectionHeader={false}
-        onOpenSession={vi.fn()}
+        onOpenSession={onOpenSession}
       />,
       'zh-CN',
     );
@@ -812,6 +821,24 @@ describe('ManagedFleetSection components', () => {
       )?.textContent,
     ).toContain('未知状态');
     expect(drawer?.textContent).not.toContain('future_state');
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-task-item="task-delegation"]',
+      )?.textContent,
+    ).toContain('跨工作区委派');
+    expect(
+      container.querySelector(
+        '[data-web-shell-managed-task-pill="session_delegation"]',
+      )?.textContent,
+    ).toBe('1 个委派');
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-managed-task-open-target="target-1"]',
+        )
+        ?.click();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('target-1', 'workspace-b');
   });
 
   it('renders reused read-only PRs without creating Managed-scoped attention ack records', () => {

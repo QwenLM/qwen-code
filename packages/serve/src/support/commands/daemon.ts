@@ -171,6 +171,7 @@ interface StartArgs extends ManagedDatabaseCliOptionInput {
   'managed-data-dir'?: string | string[];
   'managed-approval-mode'?: string | string[];
   'managed-only'?: boolean;
+  team?: boolean;
 }
 
 interface TokenArgs {
@@ -462,7 +463,7 @@ export async function waitForDaemonReady(
   identityVerified: () => boolean = () => listenerIdentityVerified(record),
   probeManagedReady: (record: DaemonDiscoveryRecord) => Promise<boolean> = (
     candidate,
-  ) => probeManagedLocalFrontDoorReady(candidate, DETAIL_TIMEOUT_MS),
+  ) => probeManagedLocalFrontDoorReady(candidate, DETAIL_TIMEOUT_MS, false),
 ): Promise<DaemonDetailSummary | string> {
   const deadline = Date.now() + timeoutMs;
   const effectiveToken =
@@ -472,22 +473,22 @@ export async function waitForDaemonReady(
     if (!identityVerified()) {
       return 'daemon process exited before readiness';
     }
-    result = await fetchDetail(record, true);
+    const teamDaemon = Boolean(record.managedLocal?.team);
+    result = teamDaemon
+      ? 'Team setup could not be verified. Check the original team directory and sign in through the Web Shell.'
+      : await fetchDetail(record, true);
+    if (
+      record.managedLocal?.enabled &&
+      (teamDaemon ||
+        (!effectiveToken && result === DAEMON_DETAIL_AUTH_REQUIRED)) &&
+      (await probeManagedReady(record))
+    ) {
+      result = { status: 'ok', issues: [] };
+    }
     if (isDaemonReady(result)) {
       return identityVerified()
         ? result
         : 'daemon process exited before readiness';
-    }
-    if (
-      record.managedLocal?.enabled &&
-      !effectiveToken &&
-      result === DAEMON_DETAIL_AUTH_REQUIRED
-    ) {
-      if (await probeManagedReady(record)) {
-        return identityVerified()
-          ? { status: 'ok', issues: [] }
-          : 'daemon process exited before readiness';
-      }
     }
     if (Date.now() >= deadline) return result;
     await new Promise((resolve) => setTimeout(resolve, pollMs));
@@ -719,6 +720,7 @@ export function buildDaemonStartArgs(options: {
   managedDataDir?: string;
   managedApprovalMode?: DaemonDiscoveryManagedLocalApprovalMode;
   managedOnly?: boolean;
+  team?: boolean;
   managedDbUrl?: string;
   managedDbUsername?: string;
   managedDbPasswordFile?: string;
@@ -742,6 +744,7 @@ export function buildDaemonStartArgs(options: {
     appendManagedDatabaseStartArgs(childArgs, options);
     if (options.managedOnly) {
       childArgs.push('--managed-only');
+      if (options.team) childArgs.push('--team');
     } else {
       if (options.conversationsDir !== undefined) {
         childArgs.push('--conversations-dir', options.conversationsDir);
@@ -1101,6 +1104,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
           managedDataDir: managedConfig.managedDataDir,
           managedApprovalMode: managedConfig.managedApprovalMode,
           managedOnly: managedConfig.managedOnly,
+          team: argv.team,
           managedDbUrl: managedConfig.databaseUrl,
           managedDbUsername: managedConfig.databaseUsername,
           managedDbPasswordFile: managedConfig.databasePasswordFile,
@@ -1194,6 +1198,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
           return (await probeManagedLocalFrontDoorReady(
             candidate,
             DETAIL_TIMEOUT_MS,
+            false,
           ))
             ? ({ status: 'ok', issues: [] } as DaemonDetailSummary)
             : DAEMON_DETAIL_AUTH_REQUIRED;
@@ -2264,6 +2269,19 @@ export async function runDaemonRestart(
     );
     return 1;
   }
+  if (
+    record.managedLocal?.team &&
+    (!restarted.record.managedLocal?.team ||
+      !restarted.record.managedLocal.managedOnly ||
+      restarted.record.managedLocal.dataDirectory !==
+        record.managedLocal.dataDirectory ||
+      restarted.record.url !== record.url)
+  ) {
+    writeStderrLine(
+      'qwen daemon: replacement does not match the original team daemon. Check `qwen daemon status` and the original data directory.',
+    );
+    return 1;
+  }
   if (persistedToken !== undefined) {
     const explicitRestartToken = plan.env?.['QWEN_SERVER_TOKEN'];
     if (record.managedLocal?.enabled && !explicitRestartToken) {
@@ -2402,6 +2420,7 @@ const startCommand: CommandModule<unknown, StartArgs> = {
           describe:
             'Deployment default approval mode for --managed Hosted Sessions: "default" or "auto-edit"',
         })
+        .option('team', { type: 'boolean', hidden: true })
         .option('managed-only', {
           type: 'boolean',
           default: false,
