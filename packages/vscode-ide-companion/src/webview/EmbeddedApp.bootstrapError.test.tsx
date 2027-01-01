@@ -18,6 +18,17 @@ const mocks = vi.hoisted(() => ({
     getState: vi.fn(() => ({})),
     setState: vi.fn(),
   },
+  embeddedProps: { current: null as Record<string, unknown> | null },
+  rewindSession: vi.fn(async () => ({})),
+  listWorkspaceSessionsPage: vi.fn(async () => ({
+    sessions: [
+      {
+        sessionId: 'session-2',
+        workspaceCwd: '/workspace',
+        displayName: 'Second Session',
+      },
+    ],
+  })),
 }));
 
 vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => ({
@@ -37,7 +48,7 @@ vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => ({
   DaemonClient: class {
     workspaceByCwd() {
       return {
-        listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
+        listWorkspaceSessionsPage: mocks.listWorkspaceSessionsPage,
         activateSubscription: vi.fn(async () => ({})),
         updateSessionMetadata: vi.fn(async () => ({})),
         deleteSessionsData: vi.fn(async () => ({})),
@@ -50,11 +61,21 @@ vi.mock('@qwen-code/sdk/daemon', async (importOriginal) => ({
     getSubscriptionUserInfo = vi.fn();
     signOutSubscription = vi.fn(async () => ({}));
     setSessionModel = vi.fn(async () => ({}));
+    getRewindSnapshots = vi.fn(async () => ({ snapshots: [] }));
+    rewindSession = mocks.rewindSession;
   },
 }));
 
 vi.mock('@qwen-code/web-shell', () => ({
-  WebShellWithProviders: () => <div data-testid="web-shell-mounted" />,
+  WebShellWithProviders: (props: Record<string, unknown>) => {
+    mocks.embeddedProps.current = props;
+    const renderComposerHeader = props.renderComposerHeader as
+      | (() => React.ReactNode)
+      | undefined;
+    return (
+      <div data-testid="web-shell-mounted">{renderComposerHeader?.()}</div>
+    );
+  },
   QwenSubscriptionPanel: () => null,
 }));
 
@@ -70,6 +91,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.embeddedProps.current = null;
     delete document.body.dataset.qwenDaemonBaseUrl;
     delete document.body.dataset.qwenDaemonToken;
     delete document.body.dataset.qwenWorkspaceCwd;
@@ -80,6 +102,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await act(async () => {
       root.unmount();
     });
@@ -93,9 +116,12 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     });
   }
 
-  async function dispatchHostMessage(data: Record<string, unknown>) {
+  async function dispatchHostMessage(
+    data: Record<string, unknown>,
+    source: MessageEventSource | null = window.parent,
+  ) {
     await act(async () => {
-      window.dispatchEvent(new MessageEvent('message', { data }));
+      window.dispatchEvent(new MessageEvent('message', { data, source }));
     });
   }
 
@@ -113,8 +139,10 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     await renderEmbedded();
     mocks.vscode.postMessage.mockClear();
 
-    const stderrText =
-      'Error: Unknown hook tool "run_shell_command"\n  at ~/.qwen/settings.json:12';
+    const stderrText = [
+      'Settings name 0.28 tools:',
+      'hooks.PreToolUse[0].matcher: `run_shell_command` is a 0.28 tool name; use `Bash` instead.',
+    ].join('\n');
     await dispatchHostMessage({
       type: 'webShellBootstrapError',
       data: {
@@ -157,7 +185,32 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     );
   });
 
-  it('renders multiline stderr in runtime crash notice with Reload / View Logs and clears on recovery', async () => {
+  it('ignores webShellBootstrapError posted from a non-parent iframe source', async () => {
+    await renderEmbedded();
+
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    try {
+      await dispatchHostMessage(
+        {
+          type: 'webShellBootstrapError',
+          data: {
+            message: 'IFRAME_MESSAGE',
+            stderr: 'IFRAME_STDERR',
+          },
+        },
+        iframe.contentWindow,
+      );
+
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.textContent).not.toContain('IFRAME_MESSAGE');
+      expect(container.textContent).not.toContain('IFRAME_STDERR');
+    } finally {
+      iframe.remove();
+    }
+  });
+
+  it('renders non-dismissible runtime crash banner preserved across subsequent notices', async () => {
     await renderEmbedded();
     await dispatchHostMessage({
       type: 'webShellBootstrap',
@@ -186,6 +239,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     expect(alert?.textContent).toContain(
       'Qwen Code stopped unexpectedly (exit code 1).',
     );
+    expect(alert?.querySelector('button[aria-label="Dismiss"]')).toBeNull();
     const pre = container.querySelector(
       '[data-testid="host-notice-stderr"]',
     ) as HTMLPreElement | null;
@@ -193,6 +247,18 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     expect(pre?.textContent).toBe(stderrText);
     expect(pre?.style.whiteSpace).toBe('pre-wrap');
     expect(pre?.style.wordBreak).toBe('break-word');
+
+    // A later transient host error must not overwrite the crash banner.
+    await dispatchHostMessage({
+      type: 'error',
+      data: { message: 'later transient error' },
+    });
+    expect(
+      container.querySelector('[data-testid="host-notice-stderr"]')
+        ?.textContent,
+    ).toBe(stderrText);
+    expect(() => findButton('Reload')).not.toThrow();
+    expect(() => findButton('View Logs')).not.toThrow();
 
     await act(async () => {
       findButton('View Logs').click();
@@ -215,7 +281,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
       'Starting Qwen Code...',
     );
 
-    // If a new bootstrap succeeds after a crash banner, the banner stays cleared.
+    // Whitespace-only message falls back to boot.failed and clears on bootstrap.
     await dispatchHostMessage({
       type: 'webShellBootstrapError',
       data: { message: '   ', stderr: 'boom' },
@@ -236,5 +302,123 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     expect(
       container.querySelector('[data-testid="web-shell-mounted"]'),
     ).not.toBeNull();
+  });
+
+  it('clears switchingSessionId and editingMessage on Reload so stale state does not leak into the recovered shell', async () => {
+    vi.useFakeTimers();
+    await renderEmbedded();
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4101',
+        token: 'token-1',
+        workspaceCwd: '/workspace',
+        sessionId: 'session-1',
+        hostKind: 'view',
+      },
+    });
+
+    // Enter editing state via WebShell's transcript + edit request callback.
+    const onTranscriptChange = mocks.embeddedProps.current
+      ?.onTranscriptChange as ((blocks: unknown[]) => void) | undefined;
+    const onUserMessageEditRequest = mocks.embeddedProps.current
+      ?.onUserMessageEditRequest as
+      | ((turnIndex: number, content: string) => boolean)
+      | undefined;
+    expect(onUserMessageEditRequest).toBeTypeOf('function');
+    await act(async () => {
+      onTranscriptChange?.([
+        {
+          id: 'block-1',
+          kind: 'user',
+          text: 'original prompt',
+          promptId: 'daemon-p1',
+        },
+      ]);
+      onUserMessageEditRequest?.(0, 'original prompt');
+    });
+    expect(container.textContent).toContain('Editing message');
+
+    // Also open session history and start switching to session-2.
+    const historyBtn = container.querySelector(
+      'button[aria-label="Past conversations"]',
+    ) as HTMLButtonElement | null;
+    expect(historyBtn).not.toBeNull();
+    await act(async () => {
+      historyBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const sessionOption = Array.from(
+      container.querySelectorAll('[role="option"]'),
+    ).find((candidate) => candidate.textContent?.includes('Second Session')) as
+      | HTMLElement
+      | undefined;
+    expect(sessionOption).toBeDefined();
+    await act(async () => {
+      sessionOption?.click();
+    });
+    expect(historyBtn?.disabled).toBe(true);
+
+    // Re-enter edit state while switching so both states are active at crash time.
+    await act(async () => {
+      onUserMessageEditRequest?.(0, 'original prompt');
+    });
+    expect(container.textContent).toContain('Editing message');
+
+    // Crash while switching and editing, then click Reload and re-bootstrap.
+    await dispatchHostMessage({
+      type: 'webShellBootstrapError',
+      data: {
+        message: 'Qwen Code stopped unexpectedly (exit code 1).',
+        stderr: 'crash',
+      },
+    });
+    await act(async () => {
+      findButton('Reload').click();
+    });
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4102',
+        token: 'token-2',
+        workspaceCwd: '/workspace',
+        sessionId: 'session-1',
+        hostKind: 'view',
+      },
+    });
+
+    // Advance past SESSION_SWITCH_TIMEOUT_MS (15s) to verify no stale timer fires.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000);
+    });
+
+    const recoveredHistoryBtn = container.querySelector(
+      'button[aria-label="Past conversations"]',
+    ) as HTMLButtonElement | null;
+    const recoveredNewBtn = container.querySelector(
+      'button[aria-label="New session"]',
+    ) as HTMLButtonElement | null;
+    expect(recoveredHistoryBtn?.disabled).toBe(false);
+    expect(recoveredNewBtn?.disabled).toBe(false);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).not.toContain('Editing message');
+    expect(container.textContent).not.toContain('timed out');
+
+    const prepareSubmit = mocks.embeddedProps.current?.prepareSubmit as
+      | ((submission: {
+          prompt: string;
+          sessionId?: string;
+          inputAnnotations: unknown[];
+        }) => Promise<unknown>)
+      | undefined;
+    await act(async () => {
+      await prepareSubmit?.({
+        prompt: 'new normal prompt',
+        sessionId: 'session-1',
+        inputAnnotations: [],
+      });
+    });
+    expect(mocks.rewindSession).not.toHaveBeenCalled();
   });
 });

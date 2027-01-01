@@ -245,14 +245,17 @@ describe('WebViewProvider subprocess stderr and output logs', () => {
   it('forwards stderr from QwenDaemonStartupError in webShellBootstrapError', async () => {
     const { postMessage, messageHandler } = await setupProvider();
     const daemon = mocks.daemonInstances[0]!;
+    const stderrText = [
+      'Settings name 0.28 tools:',
+      'hooks.PreToolUse[0].matcher: `run_shell_command` is a 0.28 tool name; use `Bash` instead.',
+    ].join('\n');
     daemon.startImpl = async () => {
       throw new QwenDaemonStartupError(
         'Qwen daemon exited before startup (code=1, signal=null)',
         {
           code: 1,
           signal: null,
-          stderr:
-            'Invalid hook tool name "run_shell_command" in ~/.qwen/settings.json',
+          stderr: stderrText,
         },
       );
     };
@@ -263,8 +266,7 @@ describe('WebViewProvider subprocess stderr and output logs', () => {
       type: 'webShellBootstrapError',
       data: {
         message: 'Qwen daemon exited before startup (code=1, signal=null)',
-        stderr:
-          'Invalid hook tool name "run_shell_command" in ~/.qwen/settings.json',
+        stderr: stderrText,
       },
     });
   });
@@ -292,6 +294,28 @@ describe('WebViewProvider subprocess stderr and output logs', () => {
     });
   });
 
+  it('includes signal in crash summary and omits stderr when daemon is killed by signal', async () => {
+    const { postMessage, messageHandler } = await setupProvider();
+    await messageHandler({ type: 'webShellReady' });
+
+    const daemon = mocks.daemonInstances[0]!;
+    for (const listener of [...daemon.exitListeners]) {
+      listener({
+        code: null,
+        signal: 'SIGKILL',
+        stderr: '',
+      });
+    }
+
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'webShellBootstrapError',
+      data: {
+        message:
+          'Qwen Code stopped unexpectedly (signal SIGKILL). Reload the panel to restart it.',
+      },
+    });
+  });
+
   it('reveals the extension output channel on webShellShowOutput', async () => {
     const { messageHandler } = await setupProvider();
 
@@ -300,10 +324,11 @@ describe('WebViewProvider subprocess stderr and output logs', () => {
     expect(mocks.loggerShow).toHaveBeenCalledTimes(1);
   });
 
-  it('offers a View Logs action when direct ACP initialization fails', async () => {
+  it('offers a View Logs action and clamps long error text in the ACP warning toast', async () => {
     const { provider } = await setupProvider();
+    const longStderr = 'x'.repeat(1200);
     mocks.agentConnect.mockRejectedValueOnce(
-      new Error('Qwen ACP process failed to start\nCLI stderr: bad hook'),
+      new Error(`Qwen ACP process failed to start\nCLI stderr: ${longStderr}`),
     );
     mocks.showWarningMessage.mockResolvedValueOnce('View Logs');
 
@@ -316,9 +341,12 @@ describe('WebViewProvider subprocess stderr and output logs', () => {
     await Promise.resolve();
 
     expect(mocks.showWarningMessage).toHaveBeenCalledWith(
-      expect.stringContaining('CLI stderr: bad hook'),
+      expect.stringContaining('CLI stderr:'),
       'View Logs',
     );
+    const toastMessage = mocks.showWarningMessage.mock.calls[0]?.[0] ?? '';
+    expect(toastMessage.length).toBeLessThan(700);
+    expect(toastMessage).toContain('...');
     expect(mocks.loggerShow).toHaveBeenCalledTimes(1);
   });
 });

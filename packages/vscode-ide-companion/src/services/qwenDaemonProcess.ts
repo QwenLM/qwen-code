@@ -91,7 +91,7 @@ export class QwenDaemonProcess {
       this.boundWorkspaceCwd !== null &&
       this.boundWorkspaceCwd !== workspaceCwd
     ) {
-      this.dispose();
+      this.resetChildState();
       for (const listener of [...this.supersededListeners]) listener();
     }
     if (
@@ -216,7 +216,7 @@ export class QwenDaemonProcess {
         }
         this.startup = null;
         if (error || !baseUrl) {
-          this.dispose();
+          this.resetChildState();
           reject(error ?? new Error('Qwen daemon did not report its URL'));
           return;
         }
@@ -269,6 +269,11 @@ export class QwenDaemonProcess {
           return;
         }
         clearTimeout(timeout);
+        // Stop matching LISTENING_URL once the child has exited so a late
+        // stdout chunk draining before stderr ends cannot resolve start() with
+        // a dead process.
+        child.stdout?.removeListener('data', onStdout);
+        stdoutOutput = '';
         if (this.child !== child) {
           finish(new Error('Qwen daemon was superseded during startup'));
           return;
@@ -290,8 +295,7 @@ export class QwenDaemonProcess {
     return this.startup;
   }
 
-  dispose(): void {
-    this.disposeGeneration += 1;
+  private resetChildState(): void {
     this.detachStderrListener?.();
     this.detachStderrListener = null;
     this.child?.kill();
@@ -299,5 +303,10 @@ export class QwenDaemonProcess {
     this.runtime = null;
     this.startup = null;
     this.boundWorkspaceCwd = null;
+  }
+
+  dispose(): void {
+    this.disposeGeneration += 1;
+    this.resetChildState();
   }
 }

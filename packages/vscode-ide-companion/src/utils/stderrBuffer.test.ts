@@ -61,4 +61,28 @@ describe('StderrBuffer', () => {
     expect(output).not.toContain('live-secret-token-123456');
     expect(output).not.toContain('abcdef0123456789abcdef');
   });
+
+  it('drops an incomplete trailing multi-byte UTF-8 sequence without emitting U+FFFD', () => {
+    const buffer = new StderrBuffer(64);
+    buffer.append(Buffer.from('中文', 'utf8'));
+    // Append only the first 2 bytes of the 3-byte character "错".
+    buffer.append(Buffer.from('错', 'utf8').subarray(0, 2));
+
+    const output = buffer.toString();
+    expect(output).toBe('中文');
+    expect(output).not.toContain('\uFFFD');
+  });
+
+  it('strips ANSI escapes, bare CR progress frames, and bidi overrides', () => {
+    const buffer = new StderrBuffer();
+    buffer.append(
+      'Loading 10%\rLoading 99%\r\u001b[31mError:\u001b[0m see \u202ebin\n',
+    );
+
+    const output = buffer.toString();
+    expect(output).toBe('Error: see bin');
+    expect(output).not.toContain('\u001b');
+    expect(output).not.toContain('\u202e');
+    expect(output).not.toContain('Loading 10%');
+  });
 });

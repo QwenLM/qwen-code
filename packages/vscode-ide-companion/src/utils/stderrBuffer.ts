@@ -4,46 +4,120 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { stripVTControlCharacters } from 'node:util';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 
 export const DEFAULT_MAX_STDERR_BYTES = 4096;
+const MAX_CHUNK_FRAGMENTS = 64;
+
+/* oxlint-disable no-control-regex */
+const OSC_RE = /\u001b\][^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?/g;
+const OSC_8BIT_RE = /\u009d[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?/g;
+const STRING_SEQ_RE = /\u001b[PX^_][^\u001b\u009c]*(?:\u001b\\|\u009c)?/g;
+const STRING_SEQ_8BIT_RE =
+  /[\u0090\u0098\u009e\u009f][^\u001b\u009c]*(?:\u001b\\|\u009c)?/g;
+// Residual C0/C1 control chars (including DEL), preserving only LF (\n).
+const RESIDUAL_CONTROL_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
+/* oxlint-enable no-control-regex */
+const BIDI_OVERRIDE_RE = /[\u202a-\u202e\u2066-\u2069]/g;
+
+function utf8ExpectedLength(leadByte: number): number {
+  if (leadByte >= 0xc2 && leadByte <= 0xdf) return 2;
+  if (leadByte >= 0xe0 && leadByte <= 0xef) return 3;
+  if (leadByte >= 0xf0 && leadByte <= 0xf4) return 4;
+  return 1;
+}
+
+function sanitizeStderrText(raw: string): string {
+  const withoutStrings = raw
+    .replace(OSC_RE, '')
+    .replace(OSC_8BIT_RE, '')
+    .replace(STRING_SEQ_RE, '')
+    .replace(STRING_SEQ_8BIT_RE, '')
+    .replaceAll('\u0007', '');
+
+  const normalized = stripVTControlCharacters(withoutStrings)
+    .replace(/\r\n/g, '\n')
+    .replace(/\t/g, ' ');
+
+  const collapsed = normalized
+    .split('\n')
+    .map((line) => {
+      if (!line.includes('\r')) {
+        return line;
+      }
+      const segments = line.split('\r').filter((segment) => segment.length > 0);
+      return segments.length > 0 ? segments[segments.length - 1]! : '';
+    })
+    .join('\n');
+
+  return collapsed
+    .replace(RESIDUAL_CONTROL_RE, '')
+    .replace(BIDI_OVERRIDE_RE, '');
+}
 
 /**
- * Bounded byte buffer that retains only the trailing `maxBytes` of stderr
- * output so long-lived subprocesses cannot accumulate unbounded memory.
+ * Bounded UTF-8 byte buffer that retains only the trailing `maxBytes` of
+ * stderr output, strips ANSI/control/bidi sequences, and redacts credentials
+ * before text reaches extension UI or notifications.
  */
 export class StderrBuffer {
+  private readonly maxBytes: number;
   private chunks: Buffer[] = [];
+  private headOffset = 0;
   private totalBytes = 0;
 
-  constructor(private readonly maxBytes = DEFAULT_MAX_STDERR_BYTES) {}
+  constructor(maxBytes = DEFAULT_MAX_STDERR_BYTES) {
+    this.maxBytes = Math.max(0, Math.floor(maxBytes));
+  }
+
+  private retained(): Buffer[] {
+    if (this.chunks.length === 0) {
+      return [];
+    }
+    const head = this.chunks[0]!.subarray(this.headOffset);
+    return this.chunks.length === 1 ? [head] : [head, ...this.chunks.slice(1)];
+  }
 
   append(chunk: Buffer | string): void {
+    if (this.maxBytes === 0) {
+      return;
+    }
     const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
-    if (buf.length === 0 || this.maxBytes <= 0) {
+    if (buf.length === 0) {
       return;
     }
 
     if (buf.length >= this.maxBytes) {
-      // Copy the tail slice so we do not retain a larger parent slab buffer.
+      // Copy only the retained slice so an oversized incoming slab can be GC'd.
       this.chunks = [Buffer.from(buf.subarray(buf.length - this.maxBytes))];
+      this.headOffset = 0;
       this.totalBytes = this.maxBytes;
       return;
     }
 
-    this.chunks.push(buf);
+    this.chunks.push(Buffer.from(buf));
     this.totalBytes += buf.length;
 
-    while (this.totalBytes > this.maxBytes && this.chunks.length > 0) {
-      const overflow = this.totalBytes - this.maxBytes;
+    let excess = this.totalBytes - this.maxBytes;
+    while (excess > 0 && this.chunks.length > 0) {
       const head = this.chunks[0]!;
-      if (head.length <= overflow) {
+      const available = head.length - this.headOffset;
+      if (excess >= available) {
         this.chunks.shift();
-        this.totalBytes -= head.length;
+        this.headOffset = 0;
+        this.totalBytes -= available;
+        excess -= available;
       } else {
-        this.chunks[0] = Buffer.from(head.subarray(overflow));
-        this.totalBytes -= overflow;
+        this.headOffset += excess;
+        this.totalBytes -= excess;
+        excess = 0;
       }
+    }
+
+    if (this.chunks.length > MAX_CHUNK_FRAGMENTS) {
+      this.chunks = [Buffer.concat(this.retained(), this.totalBytes)];
+      this.headOffset = 0;
     }
   }
 
@@ -53,6 +127,7 @@ export class StderrBuffer {
 
   clear(): void {
     this.chunks = [];
+    this.headOffset = 0;
     this.totalBytes = 0;
   }
 
@@ -60,23 +135,40 @@ export class StderrBuffer {
     if (this.totalBytes === 0) {
       return '';
     }
-    let combined =
-      this.chunks.length === 1
-        ? this.chunks[0]!
-        : Buffer.concat(this.chunks, this.totalBytes);
-    // Drop leading UTF-8 continuation bytes (10xxxxxx) if trimming cut mid-char.
+    const parts = this.retained();
+    const raw =
+      parts.length === 1 ? parts[0]! : Buffer.concat(parts, this.totalBytes);
+
     let start = 0;
-    while (start < combined.length && (combined[start]! & 0xc0) === 0x80) {
+    while (start < raw.length && (raw[start]! & 0xc0) === 0x80) {
       start += 1;
     }
-    if (start > 0) {
-      combined = combined.subarray(start);
+
+    let end = raw.length;
+    const minCheck = Math.max(start, end - 3);
+    for (let i = end - 1; i >= minCheck; i -= 1) {
+      const byte = raw[i]!;
+      if ((byte & 0xc0) === 0x80) {
+        continue;
+      }
+      const expected = utf8ExpectedLength(byte);
+      if (expected > 1 && end - i < expected) {
+        end = i;
+      }
+      break;
     }
-    const text = combined.toString('utf8').trim();
-    if (!text) {
+
+    if (start >= end) {
       return '';
     }
-    return text
+
+    const sanitized = sanitizeStderrText(
+      raw.subarray(start, end).toString('utf8'),
+    ).trim();
+    if (!sanitized) {
+      return '';
+    }
+    return sanitized
       .split('\n')
       .map((line) => redactLogCredentials(line))
       .join('\n');

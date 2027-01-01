@@ -137,10 +137,14 @@ export function QwenOnboarding({
                   role="alert"
                   style={{
                     marginTop: 10,
+                    maxHeight: 160,
+                    overflowY: 'auto',
                     color: 'var(--vscode-errorForeground)',
                     fontSize: 11,
                     lineHeight: 1.45,
                     textAlign: 'left',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
                   }}
                 >
                   {error}
