@@ -311,6 +311,13 @@ class WorkspaceGitAccessTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void sessionWithoutWorktreeCannotSwitchBranchAtAccessLayer() {
+        Locator session = new Locator("session", null, null);
+        assertThat(resolve(session, "refs")).isNotNull();
+        scopeInvalid(session, "switchBranch");
+    }
+
+    @Test
     void linkedSessionRejectsSwitchBranchAcrossAccessMutationsAndRunnerEvenWithSwitchCapability() throws Exception {
         String cwd = readySessionWorktree();
         Locator session = new Locator("session", null, null);

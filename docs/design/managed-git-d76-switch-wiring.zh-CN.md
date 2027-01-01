@@ -5,7 +5,7 @@
 ## 状态
 
 - 阶段：Phase 3 — 本地工作区检出 `switchBranch` 装配（切片 D76）
-- 基线：切片 D74（`5207d142dbee1bc899bbbcf5eff52fe0320234fa`，`switchBranch` 计划守卫与本地执行器能力门控）
+- 基线：切片 D74（`5207d142dbee1bc899bbbcf5eff52fe0320234fa`；分支随后合入父分支的 `main` 更新 `4b110aa969b`，规范随之升到 `1.198.0`）
 - 默认状态：**默认关闭**（须由运维显式 opt-in 开启；绝不向会话工作区开放）
 
 ## 背景与动机
@@ -26,7 +26,7 @@
 - 在 `LinuxGitSupervisor` 中为纯离线 `gitRefs` + `operation == "switchBranch"` 写阶段引入受限的可写 `/checkout` 隔离模式，同时保证只读 `gitPlan`（`prepare`/`actual`）即使对 `switchBranch` 也严格保持 `--ro-bind /checkout` 只读。
 - 在 `WorkspaceGitFence` 中落实回合间隙干净即切策略：拦截全部未结算会话态，同时放行空闲 `ACTIVE` 会话。
 - 在 `WorkspaceGitMutations.handle` 写入 `pending` journal 行之前增加轻量空闲预检，避免写入脏行并直接透传可重试 `workspace_busy`，同时严格保留 `WorkspaceGitFence.acquire` 在 `ma_storage_owner FOR UPDATE` 事务内的权威 `requireIdle` 防 TOCTOU。
-- 允许 `git-index-operations` 显式 opt-in `switchBranch`（须同时包含 `preview` 与 `refs`，默认关闭），启用时按需校验 `workspaceGitSwitchPlan: 1`，仅按工作区维度投影 `switchBranch`（严禁在 `session` 投影暴露），并同步更新 OpenAPI `WebShellGitOperations`（`1.197.1`）及 Web Shell 生成类型。
+- 允许 `git-index-operations` 显式 opt-in `switchBranch`（须同时包含 `preview` 与 `refs`，默认关闭），启用时按需校验 `workspaceGitSwitchPlan: 1`，仅按工作区维度投影 `switchBranch`（严禁在 `session` 投影暴露），并同步更新 OpenAPI `WebShellGitOperations`（`1.198.1`）及 Web Shell 生成类型。
 
 ### 非目标
 
@@ -58,7 +58,7 @@
 
 - **扩展 `WorkspaceGitFence.requireIdle`**：在既有子工作区、控制派发、活跃回合、运行时会话、挂载操作与工具执行检查基础上，对共享同一 `(tenant_id, workspace_storage_id)` 的会话补充拦截（抛出可重试 `workspace_busy`）：
   - `ma_session.status = 'IMPORTING'`；
-  - `ma_turn.status = 'RECOVERY_BLOCKED'`（与 `ACCEPTED`、`RUNNING`、`CANCELLING` 并列）；
+  - `ma_turn.status = 'RECOVERY_BLOCKED'`（与 `ACCEPTED`、`RUNNING`、`CANCELLING` 并列；生产把 parked 回合写成 `RUNNING` + `*_recovery_blocked` 错误码，该状态属额外防御）；
   - `ma_user_message.state IN ('queued', 'claimed', 'recovery_blocked')`；
   - 未过期待审批 `ma_session_record`（`record_kind = 'ACTION' AND state = 'requested'`），以数据库时钟 `ManagedSchemaTime.SQL_NOW` 判定 `options_json.expiresAt > now`（缺失、非整型或畸形 JSON 一律失效关闭拦截；已过期 `expiresAt <= now` 或已结算动作放行）；
   - 未结 `SESSION_COMMAND`（`ma_request_receipt` 中 `namespace = 'SESSION_COMMAND' AND state = 'PENDING'`）。
@@ -66,6 +66,8 @@
 - **准入前轻量预检（`WorkspaceGitFence.checkIdle` + `WorkspaceGitMutations.handle`）**：
   - `WorkspaceGitMutations.handle` 在写变更将 `beforeAdmission` 置为 `false` 并调用 `journal.admit(...)` 之前调用 `fence.checkIdle(target.binding(), target.physicalId())`（只读 `preview`/`refs` 不受影响）。
   - 工作区繁忙或存在未结算会话态时直接抛出可重试的 `RuntimeBrokerException("workspace_busy")`，既不在 `ma_workspace_git_journal` 留下 `pending` 脏行，也不会被折叠为 `409 workspace_git_conflict`。
+  - 已准入的同一 `requestId` 会跳过该预检（`WorkspaceGitJournal.admitted`）并直接重放已记录结果：响应丢失后在新回合运行期间重试，仍返回缓存结果而非 `workspace_busy`。
+  - 预检是尽力而为：若回合在预检与 `acquire` 之间启动，仍会以 `409 workspace_git_conflict` 失败，并只留下可由同一 `requestId` 重放恢复的 `pending` 行。
   - `WorkspaceGitFence.acquire(...)` 内持有 `ma_storage_owner FOR UPDATE` 行锁的权威 `requireIdle` 完整保留，彻底防止预检与加锁之间的 TOCTOU 竞态。
 
 ### 3. 显式 opt-in 装配、能力投影与 OpenAPI 契约
@@ -80,7 +82,7 @@
   - `Scope.from(...)` 允许在 `git-index-operations` 中显式配置 `switchBranch`，但必须同时包含 `preview` 与 `refs`（默认关闭；联网操作继续拒绝）。
   - `workspaceGitWitness`（通过包级 `createWitness(Scope, LocalGitSupervisor)`）改用 D74 三参 `WorkspaceGitLocalRunner.requireCapabilities(capabilities, needsRefs, needsSwitch)`：仅当显式开启 `switchBranch` 时强制要求 `workspaceGitSwitchPlan: 1`，未开启时兼容既有 worker。
 - **OpenAPI 与 Web Shell 生成类型**：
-  - `managed-agent-public-api.openapi.json` 的 `WebShellGitOperations` 枚举新增 `"switchBranch"`，`info.version` 暂从 D74 的 `1.197.0` 升至 `1.197.1`（文件体积严格 `< 1 MiB`，`managed-surface.txt` 路径不变）。
+  - `managed-agent-public-api.openapi.json` 的 `WebShellGitOperations` 枚举新增 `"switchBranch"`，`info.version` 从 `1.198.0` 升至 `1.198.1`（父分支合入 `main` 后规范已从 `1.197.0` 推进到 `1.198.0`；文件体积严格 `< 1 MiB`，`managed-surface.txt` 路径不变）。
   - 同步更新 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` 中 `WebShellGitOperations` 单处枚举定义。
 
 ## 约束与不变量
@@ -88,6 +90,9 @@
 - `switchBranch` 默认关闭，必须通过 `git-index-operations` 显式配置（且同时包含 `preview` 与 `refs`）才可启用。
 - 原有 9 项操作永不获得可写 `/checkout` 挂载；只读 `gitPlan`（`prepare`/`actual`）始终运行在 `--ro-bind /checkout` 下。
 - 会话工作区与 `session` 能力投影永不暴露、也永不执行 `switchBranch`。
+- 运行时依赖：D73（#23730）提供的 Worker 宣告 `workspaceGitSwitchPlan: 1`；在其合入前，显式 opt-in 会失效关闭并禁用本地 Git witness（影响全部 LOCAL Git 操作，而不只是 `switchBranch`）。
+- 空闲切换假设部署在回合之间释放 runtime 会话；若某部署跨回合保活 runtime 会话，该 `ACTIVE` 会话整个生命周期都会报告 `workspace_busy`。
+- 目标树包含符号链接时不受支持：`WorkspaceGitAccess.checkTree` 拒绝检出中的任何符号链接，成功切入此类树后，后续访问校验会失效关闭并返回 `409 workspace_git_scope_invalid`；worker 侧的符号链接目标预检属后续工作，运维须保证切换目标不含符号链接。
 - 不引入数据库迁移、不新增对外 HTTP 路径；OpenAPI 文档严格小于 `1,048,576` 字节。
 
 ## 验收标准

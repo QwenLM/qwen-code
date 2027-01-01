@@ -6010,7 +6010,7 @@ export interface components {
             sessionId: string;
             command: string;
         };
-        /** @description Actor-specific hints for this exact checkout only. Each request rechecks authorization. */
+        /** @description Actor-specific hints for this exact checkout only. Each request rechecks authorization. Session worktree projections never include switchBranch. */
         WebShellGitOperations: ("preview" | "stage" | "unstage" | "commit" | "refs" | "createBranch" | "switchBranch" | "addRemote" | "setRemote" | "removeRemote")[];
         WebShellWorkspace: {
             workspaceId: string;
@@ -6453,7 +6453,7 @@ export interface components {
             cwdRelative: string;
         } | {
             /** @enum {string} */
-            operation: "createBranch" | "switchBranch";
+            operation: "createBranch";
             requestId: string;
             target: string;
             expectedHead: string;

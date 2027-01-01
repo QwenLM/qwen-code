@@ -126,15 +126,18 @@ public final class WorkspaceGitFence {
                 tenant, storage);
         refuse("SELECT 1 FROM ma_turn t JOIN ma_session s ON t.tenant_id = s.tenant_id AND t.session_id = s.session_id"
                 + " WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
                 + " AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING', 'RECOVERY_BLOCKED')",
                 tenant, storage);
         refuse("SELECT 1 FROM ma_user_message m JOIN ma_session s ON m.tenant_id = s.tenant_id"
                 + " AND m.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
                 + " AND m.state IN ('queued', 'claimed', 'recovery_blocked')",
                 tenant, storage);
         var pendingActions = jdbc.queryForList("SELECT r.options_json FROM ma_session_record r"
                 + " JOIN ma_session s ON r.tenant_id = s.tenant_id AND r.session_id = s.session_id"
                 + " WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
                 + " AND r.record_kind = 'ACTION' AND r.state = 'requested'",
                 String.class, tenant, storage);
         if (!pendingActions.isEmpty()) {
@@ -148,6 +151,7 @@ public final class WorkspaceGitFence {
         }
         refuse("SELECT 1 FROM ma_request_receipt c JOIN ma_session s ON c.tenant_id = s.tenant_id"
                 + " AND c.session_id = s.session_id WHERE s.tenant_id = ? AND s.workspace_storage_id = ?"
+                + " AND s.status NOT IN ('CLOSED', 'ARCHIVED', 'DELETED')"
                 + " AND c.namespace = 'SESSION_COMMAND' AND c.state = 'PENDING'",
                 tenant, storage);
         refuse("SELECT 1 FROM ma_runtime_session r LEFT JOIN ma_runtime_binding b ON b.binding_id = r.binding_id"
@@ -169,7 +173,7 @@ public final class WorkspaceGitFence {
                 return true;
             }
             var expiresAt = tree.path("expiresAt");
-            return !expiresAt.isIntegralNumber() || expiresAt.longValue() > now;
+            return !expiresAt.isIntegralNumber() || !expiresAt.canConvertToLong() || expiresAt.longValue() > now;
         } catch (IOException error) {
             return true;
         }

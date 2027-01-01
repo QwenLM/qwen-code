@@ -23,7 +23,7 @@ D74 intentionally does **not** modify:
 - `WorkspaceGitLocalRunner.REF_WRITES` (remains `["createBranch", "addRemote", "setRemote", "removeRemote"]`).
 - `packages/serve` or `packages/web-shell`.
 
-Production deployments therefore continue to reject `switchBranch` in `ManagedLocalGitConfiguration.Scope.from` and `WorkspaceGitService.handle` with `409 workspace_git_unsupported`.
+Production deployments therefore continue to reject `switchBranch` in `ManagedLocalGitConfiguration.Scope.from` and `WorkspaceGitService.handle` with `409 workspace_git_unsupported` **until [D76](managed-git-d76-switch-wiring.md) wires the explicit workspace-only opt-in**, which supersedes this paragraph.
 
 ## Design Decisions
 

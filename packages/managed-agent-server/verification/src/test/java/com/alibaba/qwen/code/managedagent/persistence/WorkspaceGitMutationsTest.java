@@ -974,5 +974,11 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         // Idle ACTIVE session allows switchBranch cleanly between turns.
         assertThat(handle(write)).isEqualTo(Map.of("operation", "switchBranch", "data", Map.of("v", 1, "head", NEXT)));
         assertThat(runs).isEqualTo(1);
+
+        // An already-admitted request replays its cached result even while a new turn runs.
+        tx.executeWithoutResult(status -> store.insertTurnCommand("tenant", "SUBMIT_TURN", "prompt-2", "digest",
+                session, List.of(), "payload", "actor"));
+        assertThat(handle(write)).isEqualTo(Map.of("operation", "switchBranch", "data", Map.of("v", 1, "head", NEXT)));
+        assertThat(runs).isEqualTo(1);
     }
 }

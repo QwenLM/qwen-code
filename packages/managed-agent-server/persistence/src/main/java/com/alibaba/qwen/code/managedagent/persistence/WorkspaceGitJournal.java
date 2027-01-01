@@ -149,6 +149,12 @@ public final class WorkspaceGitJournal {
         return find(tenant, actor, operationId, false).entry();
     }
 
+    /** Idempotent replay must bypass the pre-admission idle check and answer from the admitted row. */
+    public boolean admitted(String tenant, String actor, String requestId) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_git_journal"
+                + " WHERE tenant_id = ? AND actor_id = ? AND request_id = ?", Integer.class, tenant, actor, requestId) > 0;
+    }
+
     List<Entry> lockCloneJobs(int limit) {
         var jobs = rows("operation_kind IN ('cloneStart','cloneRetry') ORDER BY id LIMIT ? FOR UPDATE", limit);
         for (var row : jobs) {

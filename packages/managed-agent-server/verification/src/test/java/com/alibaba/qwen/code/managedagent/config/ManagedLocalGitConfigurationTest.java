@@ -148,6 +148,8 @@ class ManagedLocalGitConfigurationTest {
             unsupported.put("git-index-operations", invalid);
             assertThat(Scope.from(unsupported)).isNull();
         }
+        assertThat(WorkspaceGitService.OPERATIONS).containsExactly("preview", "stage", "unstage", "commit", "refs",
+                "createBranch", "switchBranch", "addRemote", "setRemote", "removeRemote");
     }
 
     @Test

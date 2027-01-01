@@ -23,7 +23,7 @@ D74 具体完成四项工作：
 - `WorkspaceGitLocalRunner.REF_WRITES`（保持为 `["createBranch", "addRemote", "setRemote", "removeRemote"]`）。
 - `packages/serve` 或 `packages/web-shell`。
 
-因此在生产装配下，`ManagedLocalGitConfiguration.Scope.from` 与 `WorkspaceGitService.handle` 仍会以 `409 workspace_git_unsupported` 拒绝 `switchBranch`。
+因此在生产装配下，`ManagedLocalGitConfiguration.Scope.from` 与 `WorkspaceGitService.handle` **在 [D76](managed-git-d76-switch-wiring.zh-CN.md) 接入工作区级显式 opt-in 之前**仍会以 `409 workspace_git_unsupported` 拒绝 `switchBranch`；D76 取代本段结论。
 
 ## 设计决策
 

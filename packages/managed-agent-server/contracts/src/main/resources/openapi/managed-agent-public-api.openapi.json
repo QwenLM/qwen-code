@@ -22183,7 +22183,7 @@
       },
       "WebShellGitOperations": {
         "type": "array",
-        "description": "Actor-specific hints for this exact checkout only. Each request rechecks authorization.",
+        "description": "Actor-specific hints for this exact checkout only. Each request rechecks authorization. Session worktree projections never include switchBranch.",
         "uniqueItems": true,
         "items": {
           "type": "string",
@@ -23394,7 +23394,7 @@
             "properties": {
               "operation": {
                 "type": "string",
-                "enum": ["createBranch", "switchBranch"]
+                "enum": ["createBranch"]
               },
               "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
               "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },

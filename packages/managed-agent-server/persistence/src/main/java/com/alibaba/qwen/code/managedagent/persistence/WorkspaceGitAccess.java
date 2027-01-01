@@ -210,6 +210,9 @@ public final class WorkspaceGitAccess {
 
     private Target checkout(String actor, Locator locator, String operation, String family, Scope scope,
             Path storage, String physical) throws IOException {
+        if ("switchBranch".equals(operation) && locator.sessionId() != null) {
+            throw WorkspaceGitProtocol.invalidScope();
+        }
         ContextBinding binding = scope.binding();
         String cwd = binding.getCwdRelative();
         Path root = storage.resolve(cwd).normalize();

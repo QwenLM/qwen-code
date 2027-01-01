@@ -213,7 +213,11 @@ class LinuxGitSupervisorTest {
                 "{\"root\":\"/etc\",\"gitRefs\":{\"protocolVersion\":1,\"operation\":\"switchBranch\"}}",
                 "{\"gitRefs\":{\"operation\":\"createBranch\",\"operation\":\"switchBranch\"}}",
                 "{\"gitRefs\":{\"operation\":\"switchBranch\"}}{\"gitPlan\":{}}",
-                "{\"gitRefs\":{\"operation\":\"switchBranch\",\"remoteUrl\":\"https://example.com/repo.git\"}}"
+                "{\"gitRefs\":{\"operation\":\"switchBranch\",\"remoteUrl\":\"https://example.com/repo.git\"}}",
+                "{\"operation\":\"actual\",\"gitRefs\":{\"operation\":\"switchBranch\"}}",
+                "{\"cwdRelative\":\"..\",\"gitRefs\":{\"operation\":\"switchBranch\"}}",
+                "{\"allowedRoots\":[\"/\"],\"gitRefs\":{\"operation\":\"switchBranch\"}}",
+                "{\"allowedRoots\":[\"/checkout\",\"/tmp\"],\"gitRefs\":{\"operation\":\"switchBranch\"}}"
         })
         void rejectsNonOfflineSwitchBranchPayloadsBeforeLaunch(String payload) throws IOException {
             withWorker("exit 0", supervisor -> {

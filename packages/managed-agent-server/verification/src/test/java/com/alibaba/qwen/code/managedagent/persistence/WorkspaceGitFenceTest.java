@@ -591,7 +591,7 @@ class WorkspaceGitFenceTest {
                 "{\"expiresAt\":" + (dbNow - 60_000L) + "}");
         fence.checkIdle(binding, physical);
         release(acquire());
-        jdbc.update("UPDATE ma_session_record SET state = 'settled', options_json = ? WHERE record_id = 'act-1'",
+        jdbc.update("UPDATE ma_session_record SET state = 'decided', options_json = ? WHERE record_id = 'act-1'",
                 "{\"expiresAt\":" + (dbNow + 60_000L) + "}");
         fence.checkIdle(binding, physical);
         release(acquire());
@@ -614,6 +614,18 @@ class WorkspaceGitFenceTest {
         busy(() -> fence.checkIdle(binding, physical));
         busy(this::acquire);
         jdbc.update("UPDATE ma_request_receipt SET state = 'COMPLETED' WHERE receipt_key = ?", "r".repeat(64));
+        fence.checkIdle(binding, physical);
+        release(acquire());
+
+        // Leftovers on a CLOSED session no longer block a clean workspace.
+        jdbc.update("UPDATE ma_user_message SET state = 'queued' WHERE message_id = 'msg-1'");
+        jdbc.update("UPDATE ma_turn SET status = 'RECOVERY_BLOCKED'");
+        jdbc.update("UPDATE ma_request_receipt SET state = 'PENDING' WHERE receipt_key = ?", "r".repeat(64));
+        jdbc.update("UPDATE ma_session_record SET state = 'requested', options_json = ? WHERE record_id = 'act-1'",
+                "{\"expiresAt\":" + (dbNow + 60_000L) + "}");
+        busy(() -> fence.checkIdle(binding, physical));
+        busy(this::acquire);
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = 'tenant' AND session_id = ?", session);
         fence.checkIdle(binding, physical);
         release(acquire());
     }
