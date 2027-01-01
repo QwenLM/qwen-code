@@ -20,6 +20,7 @@ import {
   TOP_LEVEL_USAGE,
 } from './top-level-options.js';
 import { getCliVersion } from '../utils/version.js';
+import { exitAfterStdout } from '../utils/flush-stdout.js';
 import { BWRAP_MIGRATION_MESSAGE } from './execution-sandbox-settings.js';
 import { isValidSessionId } from './session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
@@ -405,6 +406,9 @@ export async function parseArguments(): Promise<CliArgs> {
     // heap, and a second parse would run the subcommand handler again —
     // submitting (and billing) a duplicate batch job whose id the user never
     // sees.
+    if (result._[0] === 'sessions' && result._[1] === 'list') {
+      return exitAfterStdout(Number(process.exitCode ?? 0));
+    }
     process.exit(process.exitCode ?? 0);
   }
 
