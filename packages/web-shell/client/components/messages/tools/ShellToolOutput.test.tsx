@@ -848,6 +848,62 @@ describe('shell result presentation', () => {
     expect(container.textContent).toContain('Output');
   });
 
+  it.each([
+    {
+      name: 'failed outcome',
+      status: 'failed' as const,
+      rawOutput: result({ outcome: 'failed', output: '', exitCode: 1 }),
+    },
+    {
+      name: 'timed out outcome',
+      status: 'completed' as const,
+      rawOutput: result({ outcome: 'timed_out', output: '', exitCode: null }),
+    },
+    {
+      name: 'signal termination',
+      status: 'completed' as const,
+      rawOutput: result({ signal: 15, output: '', exitCode: null }),
+    },
+  ])(
+    'uses the standard shell card for an empty timed wait with $name',
+    ({ status, rawOutput }) => {
+      render(
+        tool('', {
+          status,
+          args: { command: 'sleep 5', description: 'Wait briefly' },
+          rawOutput,
+        }),
+      );
+      expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
+      expect(
+        container.querySelector('[data-shell-command-card]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[class*="shellFailure"]')).not.toBeNull();
+    },
+  );
+
+  it('keeps an active timed wait static in document export mode', () => {
+    render(
+      tool('', {
+        status: 'in_progress',
+        startTime: Date.now() - 5_000,
+        args: {
+          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
+          description: 'Wait 20s for rate limit',
+        },
+        rawOutput: undefined,
+      }),
+      true,
+    );
+    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
+    expect(container.querySelector('[data-timed-wait-progress]')).toBeNull();
+    expect(container.textContent).toContain('Running');
+    expect(container.textContent).not.toContain('Waiting');
+    expect(container.textContent).toContain('Planned');
+    expect(container.textContent).toContain('20s');
+    expect(container.textContent).not.toContain('left in wait');
+  });
+
   it('opens raw command details in document export mode for a completed timed wait', () => {
     render(
       tool('', {

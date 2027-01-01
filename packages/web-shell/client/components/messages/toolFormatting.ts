@@ -761,7 +761,7 @@ export interface ParsedTimedWait {
 }
 
 const TIMED_WAIT_COMMAND_RE =
-  /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/;
+  /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+#[^\r\n]*)?[ \t]*(?:\r?\n)?$/;
 
 export function parseTimedWaitCommand(
   command: unknown,

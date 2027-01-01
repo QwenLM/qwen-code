@@ -115,6 +115,14 @@ describe('timed wait parsing and duration formatting', () => {
     expect(parseTimedWaitCommand(command)).toBeUndefined();
   });
 
+  it('rejects long trailing whitespace without quadratic backtracking', () => {
+    const command = `sleep 1${' '.repeat(50_000)}X`;
+    const startedAt = performance.now();
+
+    expect(parseTimedWaitCommand(command)).toBeUndefined();
+    expect(performance.now() - startedAt).toBeLessThan(500);
+  });
+
   it('excludes background shell invocations from timed waits', () => {
     expect(
       getTimedWait(
