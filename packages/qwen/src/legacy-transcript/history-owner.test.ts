@@ -18,6 +18,8 @@ import { createQwenFramework } from '../framework-factory.js';
 import { holdCliHistoryOwner, withHistoryOwners } from './history-owner.js';
 
 vi.mock('@qwen-code/core', () => ({
+  // framework-factory statically imports a transport that extends this class.
+  ChatCompletionsTransport: class {},
   getConfigHomeDir: vi.fn(),
   HookRunner: class {},
 }));
