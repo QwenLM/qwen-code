@@ -12,7 +12,10 @@ export function escapePrText(text: string): string {
     const code = char.codePointAt(0)!;
     if (char === '\\') escaped += '\\\\';
     else if (CONTROL.test(char))
-      escaped += `\\u${code.toString(16).padStart(4, '0')}`;
+      escaped +=
+        code > 0xffff
+          ? `\\u{${code.toString(16)}}`
+          : `\\u${code.toString(16).padStart(4, '0')}`;
     else escaped += char;
   }
   return escaped;

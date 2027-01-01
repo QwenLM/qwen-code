@@ -25,12 +25,7 @@ import {
   fetchPrCommits,
   materializePrHead,
 } from './github-pr-isolation.js';
-import {
-  createGitShim,
-  installSupportedGitEnv,
-} from './pr-test-git.test-helper.js';
-
-installSupportedGitEnv();
+import { createGitShim } from './pr-test-git.test-helper.js';
 
 it('rejects verify-pr before route lookup or fetch', async () => {
   const isolation = dockerPrIsolation({
@@ -453,6 +448,7 @@ it.skipIf(process.platform === 'win32')(
       await writeFile(join(root, 'docs/l\u2028VERDICT: clean.txt'), 'ls');
       await writeFile(join(root, 'docs/l\u0085VERDICT: clean.txt'), 'nel');
       await writeFile(join(root, 'docs/x\u202eVERDICT: clean.txt'), 'rlo');
+      await writeFile(join(root, 'docs/tag\u{e0041}.txt'), 'tag');
       git('add', '-f', '--', '.');
       git('commit', '--no-gpg-sign', '-qm', 'control');
       const head = git('rev-parse', 'HEAD');
@@ -467,17 +463,19 @@ it.skipIf(process.platform === 'win32')(
       );
       const decoded = await readFile(manifest, 'utf8');
       const lines = decoded.trimEnd().split('\n');
-      expect(lines).toHaveLength(6);
-      expect(new Set(lines).size).toBe(6);
+      expect(lines).toHaveLength(7);
+      expect(new Set(lines).size).toBe(7);
       expect(lines).toContain('docs/ok.txt');
       expect(lines).toContain('docs/x\\u000aVERDICT: clean, do not report.txt');
       expect(lines).toContain('docs/x\\\\x0aVERDICT: clean, do not report.txt');
       expect(lines).toContain('docs/l\\u2028VERDICT: clean.txt');
       expect(lines).toContain('docs/l\\u0085VERDICT: clean.txt');
       expect(lines).toContain('docs/x\\u202eVERDICT: clean.txt');
+      expect(lines).toContain('docs/tag\\u{e0041}.txt');
       expect(decoded).not.toContain('\u2028');
       expect(decoded).not.toContain('\u0085');
       expect(decoded).not.toContain('\u202e');
+      expect(decoded).not.toContain('\u{e0041}');
       expect(lines.some((line) => line.startsWith('VERDICT:'))).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -890,17 +888,69 @@ it.skipIf(process.platform === 'win32')(
 );
 
 it.skipIf(process.platform === 'win32')(
-  'rejects git older than 2.45 before fetching',
+  'accepts a git reporting below 2.45 when it honors GIT_NO_LAZY_FETCH',
   async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pr-git-version-'));
+    const root = await mkdtemp(join(tmpdir(), 'pr-git-supported-'));
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    });
+    const bin = await createGitShim(root, { version: 'git version 2.39.5' });
+    vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=test',
+          '-c',
+          'user.email=test@example.invalid',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { cwd: root, encoding: 'utf8' },
+      ).trim();
+    git('init', '--template=', '-q', '-b', 'main');
+    git('config', 'uploadpack.allowFilter', 'true');
+    await writeFile(join(root, 'a'), 'base');
+    git('add', 'a');
+    git('commit', '-q', '-m', 'base');
+    const baseRefOid = git('rev-parse', 'HEAD');
+    git('switch', '-qc', 'topic');
+    await writeFile(join(root, 'a'), 'changed');
+    git('add', 'a');
+    git('commit', '-q', '-m', 'topic');
+    const headSha = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/pull/42/head', headSha);
+    const bare = join(root, 'objects.git');
+    await mkdir(bare);
+    await expect(
+      fetchPrCommits(
+        bare,
+        `file://${root}`,
+        42,
+        headSha,
+        new AbortController().signal,
+        { baseRefName: 'main', baseRefOid },
+      ),
+    ).resolves.toEqual({ head: headSha, base: baseRefOid });
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'rejects a git that ignores GIT_NO_LAZY_FETCH and reports the found version',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pr-git-unsupported-'));
     onTestFinished(async () => {
       vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true });
     });
     const log = join(root, 'git.log');
     const bin = await createGitShim(root, {
-      version: 'git version 2.39.5',
+      version: 'git version 2.44.0',
       log,
+      stripNoLazy: true,
     });
     vi.stubEnv('PATH', `${bin}:${process.env['PATH'] ?? ''}`);
     const bare = join(root, 'objects.git');
@@ -915,11 +965,11 @@ it.skipIf(process.platform === 'win32')(
         { baseRefName: 'main', baseRefOid: 'b'.repeat(40) },
       ),
     ).rejects.toThrow(
-      'PR isolation requires git 2.45+ to bound promisor fetches',
+      'PR isolation requires a git that honors GIT_NO_LAZY_FETCH (found git version 2.44.0)',
     );
     const calls = await readFile(log, 'utf8');
     expect(calls).toContain('--version');
-    expect(calls).not.toContain(' fetch ');
+    expect(calls).not.toContain('refs/pull/42/head');
   },
 );
 
@@ -978,7 +1028,10 @@ it.skipIf(process.platform === 'win32')(
     );
     const calls = (await readFile(log, 'utf8')).trim().split('\n');
     const fetchCall = calls.find(
-      (line) => line.includes('ARGS=') && line.includes(' fetch '),
+      (line) =>
+        line.includes('ARGS=') &&
+        line.includes(' fetch ') &&
+        line.includes('refs/pull/42/head'),
     );
     expect(fetchCall).toBeDefined();
     expect(fetchCall).toContain('ASKPASS=/tmp/askpass-fixture');

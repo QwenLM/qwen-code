@@ -16,6 +16,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { createAcpSessionBridge } from '@qwen-code/acp-bridge/bridge';
@@ -23,7 +24,6 @@ import {
   gitEnv,
   gitRemoteEnv,
 } from '@qwen-code/qwen-code-core/utils/git-branches.js';
-import { gitVersionSupportsNoLazyFetch } from '@qwen-code/qwen-code-core/utils/git-conflict-preflight.js';
 import { dockerPrChannel } from './github-pr-docker.js';
 import type { GitHubPrEventPayload } from './events.js';
 import { listenPrFlash } from './github-pr-flash.js';
@@ -488,6 +488,109 @@ async function assertChangedBlobsBounded(
   }
 }
 
+function probeStderr(error: unknown) {
+  if (typeof error === 'object' && error && 'stderr' in error) {
+    const stderr = (error as { stderr?: unknown }).stderr;
+    if (typeof stderr === 'string') return stderr;
+    if (Buffer.isBuffer(stderr)) return stderr.toString('utf8');
+  }
+  return error instanceof Error ? error.message : '';
+}
+
+async function probeNoLazyFetchSupport(
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+) {
+  const root = await mkdtemp(join(tmpdir(), 'pr-git-probe-'));
+  const probeEnv = {
+    ...env,
+    GIT_ALLOW_PROTOCOL: 'file',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
+  try {
+    const source = join(root, 'source');
+    const target = join(root, 'target');
+    await mkdir(source);
+    await mkdir(target);
+    const probeGit = async (cwd: string, args: string[]) =>
+      (
+        await execute(
+          'git',
+          [
+            '-c',
+            'core.hooksPath=/dev/null',
+            '-c',
+            'protocol.file.allow=always',
+            '-c',
+            'commit.gpgsign=false',
+            ...args,
+          ],
+          { cwd, env: probeEnv, signal, timeout: 30000 },
+        )
+      ).stdout.trim();
+    await probeGit(source, ['init', '--template=', '-q', '-b', 'main']);
+    await probeGit(source, ['config', 'uploadpack.allowFilter', 'true']);
+    await writeFile(join(source, 'probe.bin'), '0123456789abcdef');
+    await probeGit(source, [
+      '-c',
+      'user.name=probe',
+      '-c',
+      'user.email=probe@example.invalid',
+      'add',
+      'probe.bin',
+    ]);
+    await probeGit(source, [
+      '-c',
+      'user.name=probe',
+      '-c',
+      'user.email=probe@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'probe',
+    ]);
+    const [headOid, blobOid] = (
+      await probeGit(source, ['rev-parse', 'HEAD', 'HEAD:probe.bin'])
+    ).split('\n');
+    await probeGit(target, ['init', '--bare', '--template=', '.']);
+    await probeGit(target, [
+      'remote',
+      'add',
+      'origin',
+      pathToFileURL(source).href,
+    ]);
+    await probeGit(target, [
+      'fetch',
+      '-q',
+      '--no-tags',
+      '--filter=blob:limit=8',
+      '--depth=1',
+      'origin',
+      `${headOid}:refs/heads/probe`,
+    ]);
+    try {
+      await probeGit(target, [
+        '--no-replace-objects',
+        'cat-file',
+        '-e',
+        blobOid!,
+      ]);
+      return { supported: false as const };
+    } catch (error) {
+      if (
+        /lazy fetching disabled|could not fetch .* from promisor remote/i.test(
+          probeStderr(error),
+        )
+      )
+        return { supported: true as const };
+      throw error;
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 export async function fetchPrCommits(
   directory: string,
   remote: string,
@@ -522,11 +625,22 @@ export async function fetchPrCommits(
         { cwd: directory, env, signal, timeout: 120000 },
       )
     ).stdout.trim();
-  const versionOutput = await git('--version').catch(() => '');
-  if (!gitVersionSupportsNoLazyFetch(versionOutput))
+  let probe: { supported: boolean };
+  try {
+    probe = await probeNoLazyFetchSupport(env, signal);
+  } catch (error) {
+    const version = await git('--version').catch(() => 'unavailable');
+    const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
-      'PR isolation requires git 2.45+ to bound promisor fetches',
+      `PR isolation could not verify GIT_NO_LAZY_FETCH support (found ${version}): ${detail}`,
     );
+  }
+  if (!probe.supported) {
+    const version = await git('--version').catch(() => 'unavailable');
+    throw new Error(
+      `PR isolation requires a git that honors GIT_NO_LAZY_FETCH (found ${version})`,
+    );
+  }
   await git('init', '--bare', '--template=', '.');
   try {
     await git('remote', 'add', 'origin', remote);
