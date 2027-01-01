@@ -1028,7 +1028,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes on the merged tree (component CSS 2,079,859, local Node 26 build
 // 2,198,020), crossing the previous 2,198,047 ceiling by 37 bytes. Re-track
 // with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_084;
+// Compact Skill cards (#23143) add transcript-reachable ToolGroup/
+// toolFormatting/i18n and deferred-skill projection code. The merged tree
+// with main 602fad5e measures 2,203,165 injected JS bytes (component CSS
+// 2,083,124) on Linux Node 26.12.1, with the forbidden-input guard passing.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_165;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

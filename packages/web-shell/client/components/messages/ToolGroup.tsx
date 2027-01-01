@@ -217,7 +217,6 @@ function hasDetailView(tool: ACPToolCall): boolean {
     name === 'read' ||
     name === 'read_file' ||
     name === 'readfile' ||
-    isSkillToolName(name) ||
     isAdvisorToolName(name) ||
     isAskUserQuestionToolName(tool.toolName) ||
     isWorkflowToolName(name)
@@ -506,7 +505,7 @@ function ToolExpandedCard({
   status,
   children,
 }: {
-  title: string;
+  title?: string;
   action?: ReactNode;
   detail?: ReactNode;
   status?: ACPToolCall['status'];
@@ -514,18 +513,20 @@ function ToolExpandedCard({
 }) {
   return (
     <div className={styles.expandedCard}>
-      <div className={styles.expandedCardHeader}>
-        <span className={styles.expandedCardTitleRow}>
-          {status && <StatusIcon status={status} />}
-          <span className={styles.expandedCardTitle}>{title}</span>
-          {action}
-        </span>
-        {detail && (
-          <span className={styles.expandedCardDetail} dir="auto">
-            {detail}
+      {title !== undefined && (
+        <div className={styles.expandedCardHeader}>
+          <span className={styles.expandedCardTitleRow}>
+            {status && <StatusIcon status={status} />}
+            <span className={styles.expandedCardTitle}>{title}</span>
+            {action}
           </span>
-        )}
-      </div>
+          {detail && (
+            <span className={styles.expandedCardDetail} dir="auto">
+              {detail}
+            </span>
+          )}
+        </div>
+      )}
       {children && <div className={styles.expandedCardBody}>{children}</div>}
     </div>
   );
@@ -656,35 +657,46 @@ function GenericToolDetails({
 }) {
   const { t } = useI18n();
   const execSource = getExecSource(tool);
+  const skill = isSkillToolName(tool.toolName);
   const argumentsText = useMemo(
     () =>
-      execSource ??
-      (tool.args && Object.keys(tool.args).length > 0
-        ? stringifyValue(tool.args)
-        : ''),
-    [tool, execSource],
+      skill
+        ? getToolDescription(tool)
+        : (execSource ??
+          (tool.args && Object.keys(tool.args).length > 0
+            ? stringifyValue(tool.args)
+            : '')),
+    [tool, execSource, skill],
   );
   const resultText = useMemo(
     () =>
       planSubSessionResult(tool, t) ||
-      toolResultText(tool, !tool.wasCancelled) ||
-      (tool.wasCancelled
-        ? cancelledOutputText(tool.rawOutput)
-        : stringifyValue(tool.rawOutput)) ||
-      '',
-    [tool, t],
+      (skill
+        ? getToolResultSummary(tool) ||
+          (tool.status === 'failed' && !tool.wasCancelled
+            ? t('tool.status.failed')
+            : argumentsText || pending || cancelled
+              ? ''
+              : '—')
+        : toolResultText(tool, !tool.wasCancelled) ||
+          (tool.wasCancelled
+            ? cancelledOutputText(tool.rawOutput)
+            : stringifyValue(tool.rawOutput)) ||
+          ''),
+    [tool, t, skill, pending, cancelled, argumentsText],
   );
   const renderMode = useTranscriptRenderMode();
   const sessionId = useContext(McpAppSessionContext);
   const detailLoader = useContext(ToolDetailsContext);
   const dataResult = useMemo(
     () =>
+      !skill &&
       import.meta.env.MODE !== 'transcript' &&
       renderMode === 'interactive' &&
       !detailLoader
         ? acpDataResult(tool)
         : undefined,
-    [renderMode, detailLoader, tool],
+    [renderMode, detailLoader, tool, skill],
   );
   const documentMode = renderMode === 'document';
   const formatBudget = documentMode
@@ -938,26 +950,6 @@ function ExpandedAskUserQuestionOutput({ tool }: { tool: ACPToolCall }) {
   );
 }
 
-function ExpandedSkillOutput({ tool }: { tool: ACPToolCall }) {
-  const content =
-    getFirstToolContentText(tool) ||
-    (typeof tool.args?.args === 'string' && tool.args.args.trim()
-      ? tool.args.args.trim()
-      : (tool.title ?? ''));
-
-  return (
-    <pre className={styles.expandedOutput} dir="auto">
-      {content}
-    </pre>
-  );
-}
-
-function getFirstToolContentText(tool: ACPToolCall): string {
-  const block = tool.content?.[0];
-  if (block?.type !== 'content') return '';
-  return typeof block.content?.text === 'string' ? block.content.text : '';
-}
-
 export function getToolHeaderKind(tool: ACPToolCall): ToolHeaderKind {
   const name = tool.toolName.toLowerCase();
   if (isSubAgentToolCall(tool)) return 'agent';
@@ -1152,11 +1144,31 @@ function getSingleToolSummaryInfo(
   };
 }
 
+function inlineSkill(tool: ACPToolCall, canLoad: boolean) {
+  if (
+    isActiveToolStatus(tool.status) ||
+    tool.wasCancelled ||
+    tool.status === 'failed' ||
+    tool.toolResult
+  ) {
+    return false;
+  }
+  if (canLoad && (tool.args === undefined || tool.rawOutput === undefined)) {
+    return false;
+  }
+  const name = getToolDescription(tool);
+  const output = getToolResultSummary(tool);
+  const inlineText = name || output;
+  return !(name && output) && inlineText.length > 0 && inlineText.length <= 20;
+}
+
 function SingleToolSummary({
   tool,
+  hideDescription,
   workspaceCwd,
 }: {
   tool: ACPToolCall;
+  hideDescription: boolean;
   workspaceCwd?: string;
 }) {
   const { t, language } = useI18n();
@@ -1205,7 +1217,7 @@ function SingleToolSummary({
         {!info.hideDisplayName && (
           <span className={styles.lineName}>{info.displayName}</span>
         )}
-        <ToolHeaderExtra info={info} />
+        {!hideDescription && <ToolHeaderExtra info={info} />}
       </span>
     </>
   );
@@ -1671,6 +1683,7 @@ export const ToolLine = memo(function ToolLine({
 }: ToolLineProps) {
   const { t, language } = useI18n();
   const transcriptRenderMode = useTranscriptRenderMode();
+  const detailLoader = useContext(ToolDetailsContext);
   const subagentDetails = useSubagentDetails();
   const monitorDetails = useMonitorDetails();
   const { hostOwnsEditDiffPreview, renderToolHeaderExtra } =
@@ -1948,21 +1961,21 @@ export const ToolLine = memo(function ToolLine({
       : autofixSummary(tool, language);
   // Document exports carry a bounded, safe text preview. Keep the full answer
   // in an expanded row instead of reducing it to the one-line header summary.
+  const skill = isSkillToolName(tool.toolName);
+  const documentDetail = transcriptRenderMode === 'document' && expanded;
   const quotaDisplay =
-    tool.status === 'failed'
+    tool.status === 'failed' && !skill
       ? formatSubscriptionQuotaDisplay(tool.rawOutput, t)
       : undefined;
-  const baseResult =
-    quotaDisplay ??
-    planSubSessionResult(tool, t, !expanded) ??
-    (transcriptRenderMode === 'document' && expanded
-      ? (extractText(tool) ?? getToolResultSummary(tool))
-      : getToolResultSummary(tool));
-  const result =
-    quotaDisplay ??
-    (autofixText?.result && !(transcriptRenderMode === 'document' && expanded)
-      ? autofixText.result
-      : baseResult);
+  const result = skill
+    ? ''
+    : (quotaDisplay ??
+      (autofixText?.result && !documentDetail
+        ? autofixText.result
+        : undefined) ??
+      planSubSessionResult(tool, t, !expanded) ??
+      (documentDetail ? extractText(tool) : undefined) ??
+      getToolResultSummary(tool));
   const summaryShell = isShellToolName(tool.toolName);
   const autofixDescription = autofixText
     ? [
@@ -1974,7 +1987,7 @@ export const ToolLine = memo(function ToolLine({
     : '';
   const description = autofixDescription
     ? truncateText(autofixDescription, 160)
-    : summaryShell
+    : summaryShell || skill
       ? getToolSummaryDescription(tool, workspaceCwd)
       : fullDescription;
   const mcpSummary = formatMcpToolSummary(tool, t);
@@ -2027,14 +2040,18 @@ export const ToolLine = memo(function ToolLine({
         onOpen={onTurnOutputOpen}
       />
     ) : undefined;
-  // Every regular tool row expands on demand. Content controls only what the
-  // expanded card shows, never whether the user can open or close it —
-  // except while an opted-in host owns this pending Edit's diff preview.
+  const inlineOnly =
+    skill &&
+    !isForcedExpanded &&
+    !renderToolHeaderExtra &&
+    !userToggledRef.current &&
+    inlineSkill(tool, !!detailLoader);
   // When a long description is expanded we move it out of the header into a
   // wrapped block below, so the header drops its single-line copy.
   const descExpandable =
     !isTodo && !mcpSummary && isDescriptionExpandable(description);
-  const expandable = !isForcedExpanded && !locksPendingEditApproval;
+  const expandable =
+    !isForcedExpanded && !locksPendingEditApproval && !inlineOnly;
   const interactive =
     typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
     (opensMonitorDetails || expandable);
@@ -2076,10 +2093,16 @@ export const ToolLine = memo(function ToolLine({
   );
   // Contentless tools still get a titled card when the user opens them.
   const showExpandedSummaryPanel =
-    expanded && !detailView && (!isTodo || (!hasTodoList && !result));
+    expanded &&
+    !inlineOnly &&
+    !detailView &&
+    (!isTodo || (!hasTodoList && !result));
 
   return (
-    <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
+    <div
+      className={`${styles.line} ${skill ? styles.skillLine : ''}`}
+      data-transcript-tool-call-id={tool.callId}
+    >
       {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
         !hideHeader &&
         summaryOnly &&
@@ -2177,7 +2200,11 @@ export const ToolLine = memo(function ToolLine({
               // "Update Todos" description and the instant write duration would
               // only clutter the header next to the progress count.
               description:
-                isTodo || hideDescriptionInHeader ? '' : summaryDescription,
+                isTodo ||
+                hideDescriptionInHeader ||
+                (skill && showExpandedSummaryPanel && !renderToolHeaderExtra)
+                  ? ''
+                  : summaryDescription,
               elapsed: isTodo ? '' : elapsed,
               workspaceCwd,
             }}
@@ -2250,10 +2277,10 @@ export const ToolLine = memo(function ToolLine({
       {!mcpApp && showExpandedSummaryPanel && (
         <ToolDetails tool={tool} enabled={detailsVisible}>
           {(tool, notes) => {
-            const hasPayload = hasGenericPayload(tool);
+            const hasPayload = skill || hasGenericPayload(tool);
             return (
               <ToolExpandedCard
-                title={displayName}
+                title={skill ? undefined : displayName}
                 detail={
                   omitAutoMcpDetail ||
                   (hasPayload &&
@@ -2373,9 +2400,6 @@ export const ToolLine = memo(function ToolLine({
                     )}
                     {isAskUserQuestionToolName(tool.toolName) && (
                       <ExpandedAskUserQuestionOutput tool={tool} />
-                    )}
-                    {isSkillToolName(name) && (
-                      <ExpandedSkillOutput tool={tool} />
                     )}
                     {isAdvisor && (
                       <Markdown content={getAdvisorDisplayText(tool) ?? ''} />
@@ -2565,10 +2589,23 @@ export const ToolGroup = memo(function ToolGroup({
   const [monitorDetailsUnavailable, setMonitorDetailsUnavailable] =
     useState(false);
   const [chatExpanded, setChatExpanded] = useState(false);
-  const showGroupContent = documentMode ? documentExpanded : chatExpanded;
+  const userToggledGroupRef = useRef(false);
+  const detailLoader = useContext(ToolDetailsContext);
+  const { renderToolHeaderExtra } = useWebShellCustomization();
+  const singleTool = tools.length === 1 ? tools[0] : undefined;
+  const singleSkill = singleTool && isSkillToolName(singleTool.toolName);
+  const inlineOnly =
+    singleSkill &&
+    !documentMode &&
+    !thoughts?.length &&
+    !renderToolHeaderExtra &&
+    !userToggledGroupRef.current &&
+    inlineSkill(singleTool, !!detailLoader);
+  const showGroupContent = documentMode
+    ? documentExpanded
+    : chatExpanded && !inlineOnly;
   const monitorDetailsRequestRef = useRef<object | null>(null);
   const hasRunningTool = hasActiveAgents(tools);
-  const { renderToolHeaderExtra } = useWebShellCustomization();
   const commands =
     import.meta.env.MODE !== 'transcript' &&
     transcriptRenderMode === 'interactive' &&
@@ -2585,7 +2622,6 @@ export const ToolGroup = memo(function ToolGroup({
   // Single-tool identity stays available for the compact summary and the
   // subagent/monitor drawer shortcut even when thoughts are folded in; only
   // the force-expanded content dump is suppressed for thought groups.
-  const singleTool = tools.length === 1 ? tools[0] : undefined;
   const compactToolLines = !!thoughts?.length;
   const singleSubagent =
     singleTool && isSubAgentToolCall(singleTool) ? singleTool : undefined;
@@ -2636,8 +2672,13 @@ export const ToolGroup = memo(function ToolGroup({
   const singleMcpSummary = singleTool
     ? formatMcpToolSummary(singleTool, t)
     : null;
-  const showCollapsedMcpFailure =
-    !streamingThought && !commands && singleMcpSummary?.phase === 'failed';
+  const showSummaryFailure =
+    !streamingThought &&
+    !commands &&
+    (singleMcpSummary?.phase === 'failed' ||
+      (singleSkill &&
+        singleTool.status === 'failed' &&
+        !singleTool.wasCancelled));
   const hasApprovalTool =
     pendingApproval?.toolCallId &&
     tools.some((t) => toolContainsCallId(t, pendingApproval.toolCallId!));
@@ -2766,10 +2807,10 @@ export const ToolGroup = memo(function ToolGroup({
         <button
           ref={setRevealTarget}
           type="button"
-          disabled={documentMode}
+          disabled={documentMode || inlineOnly}
           aria-disabled={!!unavailableReason || undefined}
           tabIndex={documentMode ? -1 : undefined}
-          className={styles.chatSummary}
+          className={`${styles.chatSummary} ${singleSkill ? styles.skillLine : ''}`}
           onClick={() => {
             if (
               typeof __QWEN_HTML_EXPORT__ !== 'undefined' ||
@@ -2785,15 +2826,18 @@ export const ToolGroup = memo(function ToolGroup({
               tryOpenMonitorDetails();
               return;
             }
+            userToggledGroupRef.current = true;
             setChatExpanded((value) => !value);
           }}
           aria-expanded={
-            documentMode || opensToolDetails ? undefined : chatExpanded
+            documentMode || inlineOnly || opensToolDetails
+              ? undefined
+              : chatExpanded
           }
           title={
             unavailableReason
               ? t(unavailableReason)
-              : documentMode || opensToolDetails
+              : documentMode || inlineOnly || opensToolDetails
                 ? undefined
                 : showGroupContent
                   ? t('tool.collapseHint')
@@ -2820,7 +2864,7 @@ export const ToolGroup = memo(function ToolGroup({
               <ToolGroupIcon />
             )}
           </span>
-          {showCollapsedMcpFailure && <StatusIcon status="failed" />}
+          {showSummaryFailure && <StatusIcon status="failed" />}
           {singleTool &&
             !streamingThought &&
             !(compactToolLines && showGroupContent) &&
@@ -2832,7 +2876,7 @@ export const ToolGroup = memo(function ToolGroup({
               animateSummary && !(commands && !streamingThought)
                 ? styles.chatSummaryTextActive
                 : '',
-              showCollapsedMcpFailure ? styles.chatSummaryTextFailed : '',
+              showSummaryFailure ? styles.chatSummaryTextFailed : '',
             ]
               .filter(Boolean)
               .join(' ')}
@@ -2843,6 +2887,9 @@ export const ToolGroup = memo(function ToolGroup({
               <LiveCommandSummary commands={commands} />
             ) : singleTool ? (
               <SingleToolSummary
+                hideDescription={
+                  !!singleSkill && showGroupContent && !renderToolHeaderExtra
+                }
                 tool={singleTool}
                 workspaceCwd={workspaceCwd}
               />
@@ -2861,16 +2908,18 @@ export const ToolGroup = memo(function ToolGroup({
                 <BackgroundShellSummaryBadge tool={singleTool} />
               )}
           </span>
-          <span
-            className={
-              showGroupContent
-                ? styles.chatChevronDown
-                : commands && !streamingThought
-                  ? `${styles.chatChevronRight} ${styles.chatChevronRightLive}`
-                  : styles.chatChevronRight
-            }
-            aria-hidden="true"
-          />
+          {!inlineOnly && (
+            <span
+              className={
+                showGroupContent
+                  ? styles.chatChevronDown
+                  : commands && !streamingThought
+                    ? `${styles.chatChevronRight} ${styles.chatChevronRightLive}`
+                    : styles.chatChevronRight
+              }
+              aria-hidden="true"
+            />
+          )}
         </button>
         <TeamOpenActionRow
           tools={tools}

@@ -765,6 +765,34 @@ describe('toolFormatting', () => {
     ).toBe('qc-helper');
   });
 
+  it.each([
+    'secret token',
+    'text\nbody',
+    '/repo/private',
+    'C:\\Users',
+    'echo this',
+    { output: 'private' },
+  ])('omits unsafe Skill display %j', (rawOutput) => {
+    const call = tool({
+      toolName: 'Skill',
+      status: 'completed',
+      title: 'private',
+      args: { skill: '../private', args: 'echo this' },
+      rawOutput,
+    });
+    expect(getToolDescription(call)).toBe('');
+    expect(getToolResultSummary(call)).toBe('');
+  });
+
+  it('bounds Skill display without splitting code points', () => {
+    const call = tool({
+      toolName: 'skill',
+      status: 'completed',
+      rawOutput: '𠮷'.repeat(90),
+    });
+    expect(getToolResultSummary(call)).toBe('𠮷'.repeat(64) + '...');
+  });
+
   it('summarizes read_file rawOutput by line count', () => {
     expect(
       getToolResultSummary(

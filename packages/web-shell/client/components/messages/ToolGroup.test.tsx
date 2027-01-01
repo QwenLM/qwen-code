@@ -953,20 +953,21 @@ describe('tool result row direction', () => {
 describe('expanded tool text direction', () => {
   it.each([
     { toolName: 'ask_user_question', text: 'Answers: {"mode":"safe"}' },
-    { toolName: 'skill', text: 'نطاق المراجعة: src/components' },
+    { toolName: 'skill', text: 'نطاق المراجعة' },
   ])(
     'renders expanded $toolName output auto-direction',
     ({ toolName, text }) => {
       const container = renderToolLine(
         makeTool({
           toolName,
+          rawOutput: toolName === 'skill' ? text : undefined,
           content: [{ type: 'content', content: { type: 'text', text } }],
         }),
         { forceExpanded: true },
         {},
         'ar',
       );
-      const output = container.querySelector('pre[class*="expandedOutput"]');
+      const output = Array.from(container.querySelectorAll('pre')).at(-1);
       expect(output?.textContent).toBe(text);
       expect(output?.getAttribute('dir')).toBe('auto');
     },
@@ -3692,14 +3693,16 @@ describe('tool row rendering', () => {
     );
   });
 
-  it('shows complete skill content in the expanded card body', () => {
+  it('separates safe Skill input and display in the expanded card', () => {
     const container = renderToolLine(
       makeTool({
         toolName: 'skill',
         title: 'Skill: Use skill: "review" with args: "check the current diff"',
         args: {
           skill: 'review',
+          args: 'check the current diff',
         },
+        rawOutput: 'Review changes',
         content: [
           {
             type: 'content',
@@ -3719,10 +3722,34 @@ describe('tool row rendering', () => {
 
     act(() => header.click());
 
-    const output = container.querySelector('pre');
-    expect(output?.textContent).toBe(
-      'Base directory for this skill: /repo\n# Code Review',
+    expect(
+      Array.from(
+        container.querySelectorAll('section'),
+        (section) => section.textContent,
+      ),
+    ).toEqual(['Argumentsreview', 'ResultReview changes']);
+    expect(container.textContent?.match(/Skill/g)).toHaveLength(1);
+    expect(container.innerHTML).not.toMatch(
+      /current diff|Base directory|Code Review/,
     );
+  });
+
+  it('never falls back to Skill titles, queries or model content in documents', () => {
+    const call = makeTool({
+      toolName: 'Skill',
+      args: { query: 'private query' },
+      title: 'private title',
+      content: [
+        {
+          type: 'content',
+          content: { type: 'text', text: 'private instructions' },
+        },
+      ],
+    });
+    const container = renderToolGroup([call], {}, undefined, 'document');
+    expect(container.textContent).toContain('Result');
+    expect(container.querySelectorAll('section')).toHaveLength(1);
+    expect(container.innerHTML).not.toContain('private');
   });
 
   it('keeps running state for single todo summaries', () => {

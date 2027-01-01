@@ -1,9 +1,11 @@
 import type { ACPToolCall } from '../../adapters/types.js';
 import { isActiveToolStatus } from '../../adapters/toolClassification.js';
-import { isAskUserQuestionToolName } from '../../constants/toolNames.js';
+import {
+  isAskUserQuestionToolName,
+  isSkillToolName,
+} from '../../constants/toolNames.js';
 
-export { isAskUserQuestionToolName } from '../../constants/toolNames.js';
-export { isActiveToolStatus };
+export { isActiveToolStatus, isAskUserQuestionToolName, isSkillToolName };
 
 /**
  * Internal-tool-name → display-name lookup. This is a standalone copy of
@@ -536,8 +538,18 @@ export function getToolDescription(
   workspaceCwd?: string,
 ): string {
   if (isSkillToolName(tool.toolName)) {
-    const skillName = getStringArg(tool.args, 'skill');
-    if (skillName) return truncateText(skillName, MAX_DESCRIPTION_LENGTH);
+    const name = tool.args?.skill;
+    if (typeof name !== 'string') return '';
+    const normalized = name.normalize('NFKC');
+    return normalized.trim() === normalized &&
+      normalized.length > 0 &&
+      /^[\p{L}\p{M}\p{N}_:.+ /-]+$/u.test(normalized) &&
+      !normalized.startsWith('/') &&
+      !normalized.includes('..') &&
+      !normalized.includes('//') &&
+      !hasSensitiveSkillText(normalized)
+      ? truncateText(name, 128)
+      : '';
   }
   if (tool.toolName === GENERATED_UI_TOOL_NAME) {
     // The card title says what the view shows; the tool title only repeats
@@ -737,6 +749,11 @@ export function getToolSummaryDescription(
   tool: ACPToolCall,
   workspaceCwd?: string,
 ): string {
+  if (isSkillToolName(tool.toolName)) {
+    return [getToolDescription(tool), getToolResultSummary(tool)]
+      .filter(Boolean)
+      .join(' · ');
+  }
   if (!isShellToolName(tool.toolName)) {
     return getToolDescription(tool, workspaceCwd);
   }
@@ -818,7 +835,145 @@ export function getAdvisorDisplayText(tool: ACPToolCall): string | null {
   return extractRawOutputText(tool.rawOutput) ?? extractText(tool);
 }
 
+// Also screen short sk-/AIza values and single JWT segments before clipping.
+const SKILL_CREDENTIAL =
+  /(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|npm_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[A-Za-z0-9]{16}|AIza[A-Za-z0-9_-]{20,}|[A-Za-z]{2,10}_(?:live|test)_[A-Za-z0-9_]{16,}|sk-(?:proj-|ant-)[A-Za-z0-9_-]{4,}|(?<![\p{L}\p{N}])sk-[A-Za-z0-9_-]{4,}|eyJ[A-Za-z0-9_-]{10,})/iu;
+
+const SKILL_SENSITIVE =
+  /password|passwd|passphrase|passcode|secret|tokens?(?!-)|bearer|credential|authorization|cookie|private[ _-]?key|api[ _-]?key|skill\.md|\bauth\s*[:=]\s*\S+|\bpass\s*[:=]\s*(?=[^\s,;]*[A-Za-z])[^\s,;]+|\bp4ssw0rd\b|\b(?:auth|authentication|authenticator)\s+codes?\b|\b(?:auth|authentication|authenticator)[ _-]?codes?\b[^.\n]*?\d{3,}\b|\b(?:one[ _-]?time|verification|confirmation|security|access)\s+(?:pass)?codes?\b|\b(?:one[ _-]?time|verification|confirmation|security|access)[ _-]?(?:pass)?codes?\b[^.\n]*?\d{3,}\b|\b(?:recovery|backup|seed|mnemonic)[ _-]?(?:codes?|phrases?|words?)\b|\b(?:recovery\s+)?seed\s*[:=]|\byour\s+code\s+(?:is\s+)?\d{3,}\b|(?:密码|口令|令牌|密钥|凭证)\s*[:=]\s*\S+|\bssn\b\s*\d{3}[\s.-]?\d{2}[\s.-]?\d{4}\b|验证码|动态码|\b\d{3}-\d{2}-\d{4}\b|\b(?:\d{4}[ .-]?){3}\d{4}\b|\b\d(?:[ \t]+\d){7,}\b|\b\d{12,}\b|[\p{C}\p{Zl}\p{Zp}]/iu;
+
+function hasSensitiveOtp(text: string): boolean {
+  if (
+    /\b(?:totp|otp|2fa|mfa)\b[^.\n]{0,80}\b(?:is|are|was|were)\s+\d{3,}\b/iu.test(
+      text,
+    )
+  ) {
+    return true;
+  }
+  const policyBefore =
+    /\b(?:policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)(?:\s+notes?)?(?:\s+for)?(?:\s*(?:19|20)\d{2})?(?:\s*(?:,|and|&|[-/–—])\s*(?:19|20)\d{2})*\s*(?:,|and|&|[-/–—])?\s*$/i;
+  const policyAfter =
+    /^\s*(?:(?:,|and|&|[-/–—])\s*(?:19|20)\d{2}\b|(?:annual\s+reports?|policy|enrollment|release|guide|roadmap|rollout|plans?|budget|reports?|updates?|notes|strategy|schedule|checklist|review)\b)/i;
+  for (const keyword of text.matchAll(/\b(?:totp|otp|2fa|mfa)\b/giu)) {
+    const start = (keyword.index ?? 0) + keyword[0].length;
+    const window = text.slice(start, start + 96).split(/[.\n]/, 1)[0];
+    for (const digit of window.matchAll(/\b(\d{3,})\b/g)) {
+      if ((digit.index ?? 0) > 25) break;
+      if (!/^(?:19|20)\d{2}$/.test(digit[1])) return true;
+      const before = text.slice(keyword.index ?? 0, start + (digit.index ?? 0));
+      const after = text
+        .slice(start + (digit.index ?? 0) + digit[0].length)
+        .split(/[.\n]/, 1)[0];
+      if (
+        !/[:=]/.test(before) &&
+        !/\b(?:code|is|pin|pass|password|token|secret)\b/i.test(before) &&
+        (policyBefore.test(before) || policyAfter.test(after))
+      ) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSensitivePin(text: string): boolean {
+  for (const match of text.matchAll(
+    /\bpin\b\s*(?:(?:is|was|are|were)\b|[:=])?\s*(\d{3,})\b/giu,
+  )) {
+    if (!/^(?:19|20)\d{2}$/.test(match[1])) return true;
+    const tail = text
+      .slice((match.index ?? 0) + match[0].length)
+      .split(/[.\n]/, 1)[0];
+    const nextWord = /^\s+([\p{L}][\p{L}-]*)/u.exec(tail)?.[1] ?? '';
+    if (
+      /\bPIN\b/.test(match[0]) ||
+      /\b(?:is|was|are|were)\b|[:=]/i.test(match[0]) ||
+      !/^(?:roadmap|policy|policies|plans?|budget|release|notes?|guide|schedule|review|rollout|enrollment)$/i.test(
+        nextWord,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasSensitiveSkillText(text: string, prose = false): boolean {
+  if (
+    SKILL_CREDENTIAL.test(text) ||
+    SKILL_SENSITIVE.test(text) ||
+    hasSensitiveOtp(text) ||
+    hasSensitivePin(text) ||
+    (prose && /[a-z0-9]{32}/i.test(text))
+  ) {
+    return true;
+  }
+  for (const match of text.matchAll(
+    /\b(?:basic|ntlm|negotiate)\s+([A-Za-z0-9._~+/=-]{4,})/gi,
+  )) {
+    if (
+      match[1].length >= 20 ||
+      /[\d+/=]/.test(match[1]) ||
+      /[A-Z]/.test(match[1].slice(1))
+    ) {
+      return true;
+    }
+  }
+  return /\bdigest\s+(?:username|uri|realm|nonce|response)\b/i.test(text);
+}
+
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
+function foldSkillEcho(text: string) {
+  return text
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replaceAll('i\u0307', 'i')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// ACP rawOutput carries resultDisplay, not a guarantee of shareability.
+// Never fall back to model content or include free-form output in portable HTML.
+function skillDisplay(tool: ACPToolCall): string {
+  if (typeof __QWEN_HTML_EXPORT__ !== 'undefined') return '';
+  const raw = tool.rawOutput;
+  if (
+    tool.status !== 'completed' ||
+    tool.wasCancelled ||
+    typeof raw !== 'string' ||
+    raw.length > 1024
+  )
+    return '';
+  const text = raw.normalize('NFKC');
+  if (
+    hasSensitiveSkillText(text, true) ||
+    // Even when replay omits args, quoted output may contain a truncated query.
+    /["“‘]|(?:^|[\s([{:])['’][^'’]+['’]/u.test(text)
+  )
+    return '';
+  const normalized = foldSkillEcho(text);
+  for (const value of [tool.args?.args, tool.args?.query]) {
+    if (typeof value !== 'string') continue;
+    const needle = foldSkillEcho(value);
+    if (!needle) continue;
+    if (
+      normalized === needle ||
+      (needle.length >= 4 && normalized.includes(needle))
+    )
+      return '';
+  }
+  const preview = truncateText(raw.trim(), 64);
+  return /^[\p{L}\p{M}\p{N} .,，。、！？()（）!?:;'’_—–…-]+$/u.test(preview)
+    ? preview
+    : '';
+}
+
 export function getToolResultSummary(tool: ACPToolCall): string {
+  if (isSkillToolName(tool.toolName)) return skillDisplay(tool);
   if (tool.status !== 'completed' && tool.status !== 'failed') return '';
 
   const name = tool.toolName.toLowerCase();
@@ -1116,10 +1271,6 @@ export function isShellToolName(name: string): boolean {
     normalized === 'shell' ||
     normalized === 'execute_command'
   );
-}
-
-export function isSkillToolName(name: string): boolean {
-  return name.toLowerCase() === 'skill';
 }
 
 export function toolContainsCallId(

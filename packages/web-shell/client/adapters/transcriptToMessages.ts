@@ -12,7 +12,10 @@ import {
   splitInsightSegments,
   type ParsedInsight,
 } from '@qwen-code/qwen-code-core/utils/insight-segments.js';
-import { isAskUserQuestionToolName } from '../constants/toolNames.js';
+import {
+  isAskUserQuestionToolName,
+  isSkillToolName,
+} from '../constants/toolNames.js';
 import {
   isTaskExecutionMode,
   parseDaemonBackgroundTurn,
@@ -1721,6 +1724,14 @@ export function transcriptBlocksToDaemonMessages(
   }
 
   for (const tool of toolsByCallId.values()) {
+    // Skill previews can carry model instructions. Clear them after merging
+    // late tool names and output chunks so earlier text cannot reappear.
+    if (
+      safeToolProjection &&
+      (isSkillToolName(tool.toolName) || tool.toolName === 'tool_call')
+    ) {
+      tool.rawOutput = undefined;
+    }
     const permissionInfo = permissionToolInfoByCallId.get(tool.callId);
     if (tool.titleIsMachine === undefined && permissionInfo?.title) {
       tool.title = permissionInfo.title;
@@ -1992,7 +2003,12 @@ function mergeToolCall(
     target.title = source.title;
     target.titleIsMachine = source.titleIsMachine;
   }
-  target.toolName = source.toolName ?? target.toolName;
+  if (
+    source.toolName &&
+    (source.toolName !== 'unknown' || target.toolName === 'unknown')
+  ) {
+    target.toolName = source.toolName;
+  }
   target.generatedUiToolCallId =
     source.generatedUiToolCallId ?? target.generatedUiToolCallId;
   target.kind = source.kind ?? target.kind;
@@ -2139,8 +2155,11 @@ export function daemonToolBlockToToolCall(
     block.status === 'canceled';
   const forceBackgroundPending =
     isBackgroundAgent && (!safeToolProjection || !isComplete);
-  const toolName =
+  let toolName =
     resolveToolCallName(block.toolName, block.rawInput) || 'unknown';
+  if (!isSkillToolName(toolName) && isSkillTranscriptBlock(block)) {
+    toolName = 'skill';
+  }
   const answerTimestamp =
     block.status === 'completed' && isAskUserQuestionToolName(toolName)
       ? (block.completedAt ??
@@ -2161,7 +2180,10 @@ export function daemonToolBlockToToolCall(
       'in_progress',
     kind: inferToolKind(block.toolName, block.toolKind),
     rawOutput,
-    args: getToolArgs(block, safeToolProjection),
+    args:
+      safeToolProjection && isSkillToolName(toolName)
+        ? skillPreviewArgs(block)
+        : getToolArgs(block, safeToolProjection),
     executionMode: isTaskExecutionMode(executionMode)
       ? executionMode
       : undefined,
@@ -2195,6 +2217,87 @@ export function daemonToolBlockToToolCall(
     tool.endTime = undefined;
   }
   return tool;
+}
+
+function isSkillLabel(value: unknown): boolean {
+  return typeof value === 'string' && /\bskills?\b/i.test(value);
+}
+
+function previewMentionsSkill(
+  preview: DaemonToolTranscriptBlock['preview'],
+): boolean {
+  if (preview?.kind === 'generic') return isSkillLabel(preview.summary);
+  if (preview?.kind !== 'key_value') return false;
+  return preview.rows.some(
+    (row) =>
+      row.label === 'skill' ||
+      (row.label === 'name' && isSkillLabel(row.value)),
+  );
+}
+
+function structuredSkillIdentifier(rawInput: unknown): string | undefined {
+  const input = getRecord(rawInput);
+  if (!input) return undefined;
+  const name = input['name'];
+  if (typeof name === 'string' && !isSkillLabel(name)) return undefined;
+  const inner = getRecord(input['arguments']);
+  const value = inner?.['skill'];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function isDeferredSkillBlock(block: DaemonToolTranscriptBlock): boolean {
+  if (block.toolName !== 'tool_call') return false;
+  const rawInput = getRecord(block.rawInput);
+  if (
+    typeof rawInput?.['name'] === 'string' &&
+    (isSkillToolName(rawInput['name']) || isSkillLabel(rawInput['name']))
+  ) {
+    return true;
+  }
+  return (
+    previewMentionsSkill(block.preview) ||
+    structuredSkillIdentifier(block.rawInput) !== undefined
+  );
+}
+
+function isSkillTranscriptBlock(block: DaemonToolTranscriptBlock): boolean {
+  if (
+    (block.toolName !== undefined && isSkillToolName(block.toolName)) ||
+    isDeferredSkillBlock(block)
+  ) {
+    return true;
+  }
+  if (block.toolName !== undefined && block.toolName !== '') return false;
+  const rawName = getRecord(block.rawInput)?.['name'];
+  return (
+    (typeof rawName === 'string' && isSkillLabel(rawName)) ||
+    previewMentionsSkill(block.preview) ||
+    structuredSkillIdentifier(block.rawInput) !== undefined
+  );
+}
+
+function skillPreviewArgs(block: DaemonToolTranscriptBlock) {
+  const { preview, rawInput } = block;
+  const input = getRecord(rawInput);
+  if (preview?.kind === 'key_value') {
+    const skill = preview.rows.find((row) => row.label === 'skill')?.value;
+    if (skill) return { skill };
+    if (
+      preview.rows.some((row) => row.label === 'Query') &&
+      typeof input?.['query'] === 'string'
+    ) {
+      return undefined;
+    }
+  }
+  const resolved = resolveToolCallName(block.toolName, block.rawInput);
+  const nativeSkill =
+    block.toolName !== 'tool_call' &&
+    resolved !== undefined &&
+    isSkillToolName(resolved);
+  const inner = getRecord(input?.['arguments']);
+  const structured =
+    inner?.['skill'] ?? (nativeSkill ? input?.['skill'] : undefined);
+  return typeof structured === 'string' ? { skill: structured } : undefined;
 }
 
 function getToolArgs(
