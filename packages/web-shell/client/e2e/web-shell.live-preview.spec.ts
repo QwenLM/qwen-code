@@ -256,6 +256,24 @@ async function mockPreviewBridge(page: Page) {
   });
 }
 
+test('Escape cancels the address draft before closing the preview drawer', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  const address = page.getByRole('textbox', { name: 'Development URL' });
+  await expect(page.getByRole('dialog').filter({ has: address })).toBeVisible();
+  await openPreview(page, fixtureUrl);
+  const input = appFrame(page).getByRole('textbox');
+  await input.fill('still mounted');
+  await address.fill('');
+  await address.press('Escape');
+  await expect(address).toHaveValue(`${fixtureUrl}/`);
+  await expect(address).toBeFocused();
+  await expect(input).toHaveValue('still mounted');
+  await address.press('Escape');
+  await expect(address).toBeHidden();
+});
+
 test('reuses a blank preview unless explicitly creating another', async ({
   page,
 }) => {
@@ -344,6 +362,44 @@ test('keeps a live preview and its viewport across turns @smoke', async ({
   await openPreview(page, fixtureUrl);
   await first.click();
   await expect(frames).toHaveCount(2);
+});
+
+test('keeps the viewport trigger width stable across digit changes @smoke', async ({
+  page,
+}) => {
+  await openPreview(page, fixtureUrl);
+  const viewport = page.getByRole('button', { name: /^Viewport/ });
+  const width = () =>
+    viewport.evaluate((node) => node.getBoundingClientRect().width);
+  await expect(viewport).toHaveText(/× \d{3} · 100%$/);
+  const adaptiveWidth = await width();
+  await page.setViewportSize({ width: 1440, height: 1500 });
+  await expect(viewport).toHaveText(/× \d{4} · 100%$/);
+  expect(await width()).toBe(adaptiveWidth);
+
+  await page.getByRole('button', { name: 'Mobile width (390 px)' }).click();
+  await expect(viewport).toHaveText('390 × 844 · 100%');
+  const fitWidth = await width();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(viewport).toHaveText(/390 × 844 · \d{2}%$/);
+  expect(await width()).toBe(fitWidth);
+});
+
+test('keeps the mobile preview reachable in a short drawer @smoke', async ({
+  page,
+}) => {
+  await openPreview(page, fixtureUrl);
+  await page.getByRole('button', { name: 'Mobile width (390 px)' }).click();
+  await page.setViewportSize({ width: 667, height: 320 });
+  const frame = page.locator(
+    '[data-slot="drawer-content"] iframe[title="Web preview frame"]',
+  );
+  await expect(frame).toBeVisible();
+  await frame.scrollIntoViewIfNeeded();
+  await expect(frame).toBeInViewport({ ratio: 0.9 });
+  const input = appFrame(page).getByRole('textbox');
+  await input.click();
+  await expect(input).toBeFocused();
 });
 
 test('dismisses the viewport popover before cancelling inspection on Escape @smoke', async ({

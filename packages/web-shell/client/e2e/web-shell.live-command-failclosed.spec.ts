@@ -79,6 +79,11 @@ test('collapsed live command rows never render terminal output or a line count @
   const summary = page.locator('button[class*="chatSummary"]').first();
   await expect(summary).toBeVisible({ timeout: 30000 });
 
+  const ring = summary.locator('svg[data-slot="spinner"]');
+  await expect(ring).toHaveCSS('animation-duration', '1.15s');
+  await expect(ring).not.toHaveCSS('animation-name', 'none');
+  await expect(ring).toHaveCSS('width', '14px');
+  await expect(ring).toHaveCSS('stroke-width', '1.7px');
   const html = await summary.evaluate((el) => el.outerHTML);
   const text = await summary.innerText();
   const lineCountPattern =
@@ -143,6 +148,11 @@ test('collapsed live command rows never render terminal output or a line count @
   // level deeper.
   const firstTool = page.locator('[class*="lineExpandable"]').first();
   await firstTool.click();
+  const detailRing = page.locator('[class*="shellStatus"] svg').first();
+  await expect(detailRing).toHaveCSS('animation-duration', '1.15s');
+  await expect(detailRing).not.toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(detailRing).toHaveCSS('animation-name', 'none');
   await expect(
     page.locator('[class*="shellDetails"] > pre').first(),
   ).toContainText('supersecret');
