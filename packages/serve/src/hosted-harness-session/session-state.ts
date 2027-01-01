@@ -25,6 +25,7 @@ import type {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-skill-activation.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ManagedWakeTurnSettings } from '@qwen-code/qwen-code-core/managed-runtime/managed-turn-settings.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { SseAdmissionCaps } from '../daemon-status.js';
 import type { HostedActionParkRefusal } from '../hosted-action-parking.js';
@@ -264,6 +265,11 @@ export interface HostedSession {
   userInstructions?: string;
   /** The last host instructions a Turn read; each Turn names its own text. */
   hostInstructions?: { readonly digest: string; readonly text: string };
+  /** What the Store froze for the last Turn this Harness started itself. */
+  wakeSettings?: {
+    readonly promptId: string;
+    readonly value: ManagedWakeTurnSettings;
+  };
   monitorWake?: HostedMonitorWakeScheduler;
   /** The shared aftermath of a wake turn that died inside its attempt:
    * settles its run, its parked Runtime executions and the consume write,

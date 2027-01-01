@@ -12,6 +12,7 @@ import {
 } from 'node:crypto';
 import { z } from 'zod';
 import { checkBackupHealth } from './health.js';
+import { spaceStats } from './space-stats.js';
 import type { BackupStorage } from './storage.js';
 
 const HEADER = 'repository.json';
@@ -445,6 +446,18 @@ export class BackupService {
     if (unreadable && !snapshots.length)
       throw new Error('No readable backup manifests');
     return snapshots;
+  }
+
+  async listStats() {
+    const rows = [];
+    for await (const id of this.snapshotIds()) {
+      const metadata = await this.readManifest(id);
+      rows.push({
+        ...info(id, metadata),
+        logicalBytes: metadata.files.reduce((sum, file) => sum + file.size, 0),
+      });
+    }
+    return spaceStats(rows);
   }
 
   async restore(snapshotId: string): Promise<BackupFile[]> {

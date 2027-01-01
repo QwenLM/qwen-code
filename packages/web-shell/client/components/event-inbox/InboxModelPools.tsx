@@ -49,6 +49,19 @@ export function InboxModelPools({
   const { t, language } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
   const { copy, confirm } = inboxModelPoolMessages[language];
+  const maintenance = pools.filter((pool) => pool.purpose === 'maintenance');
+  const maintenanceConflict = pools.some(
+    (pool, i) =>
+      pool.purpose === 'maintenance' && errors.has(`pool:${i}:routing`),
+  );
+  let defaultHint: string | undefined;
+  if (!maintenanceConflict) {
+    if (maintenance.some((pool) => pool.costTier === 'flash')) {
+      defaultHint = 'flashDefault';
+    } else if (maintenance.length === 1 && maintenance[0].costTier === 'high') {
+      defaultHint = 'highDefault';
+    }
+  }
   const prefix = useId();
   const root = useRef<HTMLElement>(null);
   const focus = useRef<string | null>(null);
@@ -170,8 +183,17 @@ export function InboxModelPools({
         {label('pools')} ({pools.length}) · {label('poolStatus')}
       </h3>
       <p className="text-muted-foreground">{label('poolHint')}</p>
+      {maintenance.length > 0 && (
+        <p aria-live="polite">
+          {label('maintenancePreference')} {defaultHint && label(defaultHint)}{' '}
+          {label('samePoolOnly')}
+        </p>
+      )}
       {pools.map((pool, i) => {
         const { members, purpose } = pool;
+        const first = members.findIndex((member) => member.enabled);
+        const backup =
+          pool.allowFallback === false ? 'fallbackDisabled' : 'backupCandidate';
         const field = `pool:${i}`;
         const issue = Array.from(errors).find(([name]) =>
           name.startsWith(`${field}:`),
@@ -251,6 +273,7 @@ export function InboxModelPools({
                   {error(`${field}:enabled`)}
                 </div>
               )}
+              <p className="text-muted-foreground">{label('draftOrder')}</p>
               {members.map((member, j) => {
                 const path = `${field}:member:${j}`;
                 function update(next: typeof member) {
@@ -270,11 +293,24 @@ export function InboxModelPools({
                 return (
                   <fieldset
                     key={key(member)}
+                    aria-describedby={`${prefix}-${path}-order`}
                     className="grid min-w-0 gap-2 border-t pt-1"
                   >
                     <legend>
                       {label('member')} {j + 1}
                     </legend>
+                    <span
+                      id={`${prefix}-${path}-order`}
+                      className="text-muted-foreground"
+                    >
+                      {label(
+                        !member.enabled
+                          ? 'memberDisabled'
+                          : j === first
+                            ? 'firstCandidate'
+                            : backup,
+                      )}
+                    </span>
                     <div className="flex min-w-0 flex-wrap items-start gap-2">
                       <div className="min-w-0 flex-[2_1_16rem]">
                         <InboxModelPicker

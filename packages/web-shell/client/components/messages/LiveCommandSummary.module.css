@@ -63,6 +63,14 @@
   max-width: 24em;
 }
 
+.activity {
+  grid-column: 1 / -1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 0.95em;
+}
+
 .track {
   grid-area: 2 / 1;
   align-self: center;
