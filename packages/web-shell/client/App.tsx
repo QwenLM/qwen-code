@@ -26559,14 +26559,21 @@ export function App({
     (item: WebShellSidebarCustomItem) => {
       if (item.disabled) return false;
       if (item.renderContent && !canLeaveRef.current()) return false;
-      closeMobileDrawer();
+      const open = () => {
+        closeMobileDrawer();
+        if (item.renderContent) {
+          openCustomSidebarPanel(item.id, undefined);
+        }
+        item.onClick?.();
+      };
       if (item.renderContent) {
-        openCustomSidebarPanel(item.id, undefined);
+        guardLeave(open);
+      } else {
+        open();
       }
-      item.onClick?.();
       return true;
     },
-    [closeMobileDrawer, openCustomSidebarPanel],
+    [closeMobileDrawer, guardLeave, openCustomSidebarPanel],
   );
   useEffect(() => {
     if (activeCustomSidebarItemId === undefined) {

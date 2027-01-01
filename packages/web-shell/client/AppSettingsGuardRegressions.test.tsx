@@ -514,4 +514,52 @@ describe('App settings leave-guard regressions', () => {
       window.history.replaceState(null, '', '/');
     }
   });
+  it('defers custom sidebar item side effects until the settings guard allows them', async () => {
+    setFeatures([], [PRIMARY]);
+    const onClick = vi.fn();
+    const item = {
+      id: 'alpha',
+      label: 'Alpha',
+      icon: <span>A</span>,
+      panelKey: 'alpha-panel',
+      renderContent: () => <div data-testid="custom-alpha" />,
+      onClick,
+    };
+    const { container } = renderApp({
+      sidebar: {
+        primaryNav: {
+          items: ['newTask'] as const,
+          customItems: [item],
+        },
+      },
+    });
+    await flush();
+    await openSettings(container);
+    const selectCustomItem = testState.latestSidebarOnSelectCustomItem;
+    expect(selectCustomItem).toBeDefined();
+    const guard = captureGuard();
+    await act(async () => selectCustomItem?.(item));
+    await flush();
+    expect(guard.action).toBeDefined();
+    expect(onClick).not.toHaveBeenCalled();
+    await act(async () => guard.cancel?.());
+    await flush();
+    expect(onClick).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="custom-alpha"]')).toBeNull();
+    const nextGuard = captureGuard();
+    await act(async () => selectCustomItem?.(item));
+    await flush();
+    expect(nextGuard.action).toBeDefined();
+    expect(onClick).not.toHaveBeenCalled();
+    await act(async () => nextGuard.action?.());
+    await flush();
+    expect(onClick).toHaveBeenCalledTimes(1);
+    if (nextGuard.action) {
+      await act(async () => nextGuard.action?.());
+      await flush();
+    }
+    expect(
+      container.querySelector('[data-testid="custom-alpha"]'),
+    ).not.toBeNull();
+  });
 });
