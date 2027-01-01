@@ -9,7 +9,16 @@ import { ChevronRightIcon, ListTreeIcon } from 'lucide-react';
 import { describeCompactPrStatus } from '../SessionPrBadge';
 import { SessionPrStateIcon } from '../SessionPrStateIcon';
 import { selectStackMemberDeliveryPr } from '../sidebar/session-stack';
-import { isStackBlockingCard, type SessionCard } from './overview-model';
+import {
+  getStackMemberLabel,
+  isStackBlockingCard,
+  type SessionCard,
+} from './overview-model';
+import {
+  stackMemberSummary,
+  StackPrSignal,
+  useStackPrAttention,
+} from '../StackPrStatus';
 import { canOpenCardInSidePane } from './overview-side-session-model';
 import styles from './OverviewSideSessionPane.module.css';
 
@@ -30,6 +39,7 @@ export function OverviewSideStackBar({
   t: Translate;
 }) {
   const stack = card.stack;
+  useStackPrAttention(Boolean(stack));
   if (!stack) return null;
   const position = `${stack.stackPosition}/${stack.stackSize}`;
   const positionLabel = t('sessionsOverview.stackPosition', {
@@ -59,34 +69,24 @@ export function OverviewSideStackBar({
           const member = cardsById.get(sessionId);
           const current = sessionId === card.sessionId;
           const pr = selectStackMemberDeliveryPr(member?.prs);
-          const name = pr
-            ? `#${pr.number}`
-            : member?.label || sessionId.slice(0, 8);
+          const name = getStackMemberLabel(member, sessionId, pr);
           const prStatus = pr
             ? describeCompactPrStatus(sessionId, pr, t)
             : undefined;
-          const memberSummary = prStatus?.summary
-            ? `${name} · ${prStatus.summary}`
-            : name;
+          const memberSummary = stackMemberSummary(name, prStatus);
           const prIcon = pr ? (
             <SessionPrStateIcon state={pr.state} isDraft={prStatus?.isDraft} />
           ) : null;
-          const blockingDot = prStatus?.blockingSignal ? (
-            <span
-              className={`${styles.stackBarSignalDot} ${
-                prStatus.blockingSignal.tone === 'danger'
-                  ? styles.stackBarSignalDanger
-                  : styles.stackBarSignalWarning
-              }`}
-              data-web-shell-overview-side-stack-signal={
-                prStatus.blockingSignal.kind
-              }
-              data-pr-tone={prStatus.blockingSignal.tone}
-              aria-hidden="true"
-            />
-          ) : null;
           const navigable = Boolean(
             member && !current && canOpenCardInSidePane(member),
+          );
+          const signal = (
+            <StackPrSignal
+              sideBar
+              status={prStatus}
+              interactive={navigable}
+              className={styles.stackBarSignalDot}
+            />
           );
           return (
             <Fragment key={sessionId}>
@@ -105,7 +105,7 @@ export function OverviewSideStackBar({
                   title={memberSummary}
                 >
                   {prIcon}
-                  {name} ({t('sessionsOverview.stackCurrent')}){blockingDot}
+                  {name} ({t('sessionsOverview.stackCurrent')}){signal}
                 </span>
               ) : navigable && member ? (
                 <button
@@ -115,12 +115,17 @@ export function OverviewSideStackBar({
                   aria-label={t('sessionsOverview.stackMember', {
                     name: memberSummary,
                   })}
-                  title={memberSummary}
                   onClick={() => onNavigate(member)}
                 >
                   {prIcon}
-                  {name}
-                  {blockingDot}
+                  <span
+                    aria-hidden="true"
+                    title={memberSummary}
+                    className="truncate"
+                  >
+                    {name}
+                  </span>
+                  {signal}
                 </button>
               ) : (
                 <span
@@ -130,7 +135,7 @@ export function OverviewSideStackBar({
                 >
                   {prIcon}
                   {name}
-                  {blockingDot}
+                  {signal}
                 </span>
               )}
             </Fragment>

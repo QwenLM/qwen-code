@@ -78,6 +78,12 @@ describe('stackDeliveryUrl', () => {
     ['Pull/42/CHECKS/?tab=ci#summary', 'pull/42'],
     ['pull/42/files?diff=split#file', 'pull/42/files?diff=split#file'],
     ['pull/42/commits', 'pull/42/commits'],
+    ['pull/42.patch?download=1', 'pull/42'],
+    ['pull/42/files//?view=1', 'pull/42/files?view=1'],
+    ['pull/42/checks//', 'pull/42'],
+    ['pull/42.DIFF#top', 'pull/42'],
+    ['pull/43.patch', 'pull/43.patch'],
+    ['pull/42.patch/extra', 'pull/42.patch/extra'],
     ['pull/42/checks/123', 'pull/42/checks/123'],
     ['pull/43/checks', 'pull/43/checks'],
   ])('opens %s as %s', (path, expected) => {
@@ -850,6 +856,79 @@ describe('deriveSessionStacks — evidence scope and determinism', () => {
 });
 
 describe('sessionStackEntryLabel', () => {
+  it.each(['open', undefined] as const)(
+    'prefers the latest active delivery (%s) over a later merged PR',
+    (state) => {
+      const active = { ...pr(101), state };
+      const member = session('a', {
+        prs: [
+          { ...pr(100), state: 'open' },
+          active,
+          { ...pr(102), state: 'merged' },
+        ],
+      });
+      expect(selectStackMemberDeliveryPr(member.prs)).toBe(active);
+      expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#101');
+    },
+  );
+
+  it('falls back to the latest terminal delivery when none are active', () => {
+    const closed = { ...pr(102), state: 'closed' as const };
+    const member = session('a', {
+      prs: [{ ...pr(101), state: 'merged' }, closed],
+    });
+    expect(selectStackMemberDeliveryPr(member.prs)).toBe(closed);
+    expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#102');
+  });
+
+  it('keeps the latest snapshot per URL before preferring active deliveries', () => {
+    const merged = { ...pr(601), state: 'merged' as const };
+    const stale = { ...merged, url: `${merged.url}/`, state: 'open' as const };
+    const other = pr(601, { repo: 'https://github.com/other/repo' });
+    expect(selectStackMemberDeliveryPr([stale, merged])).toBe(merged);
+    expect(selectStackMemberDeliveryPr([other, stale, merged])).toBe(other);
+    const mismatched = { ...merged, number: 602 };
+    expect(selectStackMemberDeliveryPr([stale, mismatched])).toBe(stale);
+  });
+
+  it.each(['/checks', '/files', '/commits', '.patch', '.diff'])(
+    'ranks only the latest delivery across the %s and base URLs',
+    (suffix) => {
+      const base = pr(601);
+      const alias = { ...base, url: base.url + suffix };
+      for (const [older, newer] of [
+        [base, alias],
+        [alias, base],
+      ] as const) {
+        const merged = { ...newer, state: 'merged' as const };
+        const stale = { ...older, state: 'open' as const };
+        expect(selectStackMemberDeliveryPr([stale, merged])).toBe(merged);
+        const other = pr(601, { repo: 'https://enterprise.example/o/r' });
+        expect(selectStackMemberDeliveryPr([other, stale, merged])).toBe(other);
+      }
+    },
+  );
+
+  it.each([
+    { role: 'verify' },
+    { role: 'review' },
+    { source: 'review' },
+  ] as const)(
+    'keeps a delivery when a later binding for the same PR is %o',
+    (binding) => {
+      const delivery = pr(602);
+      const other = { ...delivery, ...binding };
+      expect(selectStackMemberDeliveryPr([delivery, other])).toBe(delivery);
+      expect(selectStackMemberDeliveryPr([other, delivery])).toBe(delivery);
+    },
+  );
+
+  it('labels the supplied delivery instead of selecting again', () => {
+    const selected = pr(101);
+    const member = session('a', { prs: [selected, pr(102)] });
+    expect(sessionStackEntryLabel(member, 'Untitled', selected)).toBe('#101');
+  });
+
   it('names the latest delivered PR, skipping reviewed and verified bindings', () => {
     const member = session('a', {
       prs: [

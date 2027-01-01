@@ -7199,9 +7199,10 @@ export function WebShellSidebar({
           data-web-shell-session-stack={`${stackInfo.stackPosition}/${stackInfo.stackSize}`}
           role="img"
           aria-label={stackPositionLabel}
-          title={stackPositionLabel}
         >
-          {stackInfo.stackPosition}/{stackInfo.stackSize}
+          <span aria-hidden="true" title={stackPositionLabel}>
+            {stackInfo.stackPosition}/{stackInfo.stackSize}
+          </span>
         </span>
       ) : null;
       const prBadge = (
