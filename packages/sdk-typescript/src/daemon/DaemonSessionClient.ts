@@ -1684,6 +1684,7 @@ export class DaemonSessionClient {
     opts: {
       includeSubSessions?: boolean;
       includeRemoteSubSessions?: boolean;
+      includeManagedSubSessions?: boolean;
       includeMonitorEvents?: boolean;
     } = {},
   ): Promise<DaemonSessionTasksStatus> {
@@ -1760,6 +1761,7 @@ export class DaemonSessionClient {
       | 'rerun'
       | 'delete-history'
       | 'run-saved'
+      | 'run-saved-with-budget'
       | 'run-script',
     input?: DaemonWorkflowActionInput,
   ): Promise<{

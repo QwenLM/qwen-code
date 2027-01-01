@@ -5,7 +5,7 @@
  */
 
 import { parse } from 'acorn';
-import type { Node } from 'acorn';
+import type { Node, Program } from 'acorn';
 import { simple } from 'acorn-walk';
 
 /**
@@ -30,10 +30,11 @@ export class WorkflowUnsupportedSyntaxError extends Error {
  * line ahead of the author's first line, which is taken off the reported
  * line number. A parse or walk failure is thrown, never waved through.
  */
-export function assertNoDynamicImport(wrappedSource: string): void {
+export function assertNoDynamicImport(wrappedSource: string) {
   let first: Node | undefined;
+  let ast: Program;
   try {
-    const ast = parse(wrappedSource, {
+    ast = parse(wrappedSource, {
       ecmaVersion: 'latest',
       sourceType: 'script',
       locations: true,
@@ -51,7 +52,7 @@ export function assertNoDynamicImport(wrappedSource: string): void {
       `${line}the script could not be checked for unsupported syntax: ${message}`,
     );
   }
-  if (!first) return;
+  if (!first) return ast;
   throw new WorkflowUnsupportedSyntaxError(
     `line ${first.loc!.start.line - 1}: dynamic import() is not supported in ` +
       'workflow scripts, so the script was refused before it ran. A workflow ' +
