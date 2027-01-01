@@ -7,7 +7,10 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { ReadableStream } from 'node:stream/web';
 import type { Agent, AgentSideConnection } from '@agentclientprotocol/sdk';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -131,6 +134,7 @@ vi.mock('./session/Session.js', () => ({
       getConfig: () => config,
       getDefaultReasoningConfig: () => undefined,
       getBackgroundTurn: () => undefined,
+      collectActiveWorkHolds: () => [],
       hasRunningBackgroundTasks: () => false,
       shouldHintAskUserQuestionRestore: () => false,
       takeQueuedPeerDeliveries: () => [],
@@ -232,6 +236,11 @@ describe('ACP agent session lifecycle: closeSession', () => {
     vi.mocked(loadCliConfig).mockImplementation(async (_s, argv, sessionCwd) =>
       makeMockConfig(sessionCwd ?? cwd, argv.sessionId ?? 'session-1'),
     );
+    // The mock transport never consumes stdin or releases its listeners.
+    const stdin = vi
+      .spyOn(Readable, 'toWeb')
+      .mockReturnValue(new ReadableStream());
+    return () => stdin.mockRestore();
   });
 
   afterEach(async () => {
@@ -309,6 +318,55 @@ describe('ACP agent session lifecycle: closeSession', () => {
       SessionEndReason.PromptInputExit,
       expect.any(AbortSignal),
     );
+  });
+
+  it.each([
+    ['channel', {}],
+    ['daemon', { cancelReason: 'user', drainTimeoutMs: 5000 }],
+    [
+      'idle-only user',
+      { cancelReason: 'user', onlyIfUnheld: true, drainTimeoutMs: 5000 },
+    ],
+  ] as const)(
+    'fires SessionEnd once before shutdown on explicit %s close',
+    async (_source, params) => {
+      const { agent, agentPromise, sessionId, config, fireSessionEndEvent } =
+        await openSessionWithEndHook();
+      await expect(
+        agent.extMethod!(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+          sessionId,
+          ...params,
+        }),
+      ).resolves.toMatchObject({ closed: true });
+      expect(fireSessionEndEvent).toHaveBeenCalledWith(
+        SessionEndReason.Other,
+        expect.any(AbortSignal),
+      );
+      expect(fireSessionEndEvent).toHaveBeenCalledBefore(
+        vi.mocked(config.shutdown),
+      );
+      transport.close();
+      await agentPromise;
+      expect(fireSessionEndEvent).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['idle cleanup', { onlyIfUnheld: true }],
+    ['abandoned session cleanup', { drainTimeoutMs: 5000 }],
+    ['deletion', { requireFlush: true, drainTimeoutMs: 5000 }],
+  ] as const)('skips SessionEnd on %s', async (_source, params) => {
+    const { agent, agentPromise, sessionId, fireSessionEndEvent } =
+      await openSessionWithEndHook();
+    await expect(
+      agent.extMethod!(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId,
+        ...params,
+      }),
+    ).resolves.toMatchObject({ closed: true });
+    transport.close();
+    await agentPromise;
+    expect(fireSessionEndEvent).not.toHaveBeenCalled();
   });
 
   it('shares the pending SessionEnd with a concurrent disconnect', async () => {

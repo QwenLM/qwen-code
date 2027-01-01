@@ -13914,24 +13914,32 @@ class QwenAgent implements Agent {
           );
         }
         const operationId = params['retirementOperationId'];
+        const onlyIfUnheld = params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true;
+        const requireFlush = params['requireFlush'] === true;
         if (
           operationId !== undefined &&
           (typeof operationId !== 'string' ||
             operationId.length !== 36 ||
-            params['requireFlush'] !== true ||
-            params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] !== true ||
+            !requireFlush ||
+            !onlyIfUnheld ||
             cancelReason !== undefined)
         )
           throw RequestError.invalidParams(
             undefined,
             'Invalid strict retirement request',
           );
+        // The daemon always sends a drain budget and marks client closes
+        // with 'user'. Channels close directly with just the session ID.
+        const explicitClose =
+          cancelReason === 'user' ||
+          (rawDrainTimeoutMs === undefined && !onlyIfUnheld && !requireFlush);
         const outcome = await this.closeStoredSession(sessionId, {
           retirement: operationId !== undefined,
           ...(cancelReason === 'user' ? { cancelReason } : {}),
-          requireFlush: params['requireFlush'] === true,
+          sessionEndReason: explicitClose ? SessionEndReason.Other : undefined,
+          requireFlush,
           skipTitleReanchor: params['skipTitleReanchor'] === true,
-          onlyIfUnheld: params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
+          onlyIfUnheld,
           ...(typeof rawDrainTimeoutMs === 'number'
             ? { drainTimeoutMs: rawDrainTimeoutMs }
             : {}),

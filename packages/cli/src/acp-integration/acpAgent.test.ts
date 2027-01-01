@@ -1053,7 +1053,7 @@ describe('runAcpAgent SessionEnd hooks', () => {
     expect(mockHookSystem.fireSessionEndEvent).toHaveBeenCalledTimes(1);
   });
 
-  it('aborts a SessionEnd hook after the shutdown budget', async () => {
+  it('reports a SessionEnd timeout even when the hook resolves on abort', async () => {
     mockHookSystem.fireSessionEndEvent.mockImplementation(
       (_reason: SessionEndReason, signal?: AbortSignal) =>
         new Promise<void>((resolve) => {
@@ -1075,6 +1075,11 @@ describe('runAcpAgent SessionEnd hooks', () => {
       await vi.waitFor(() => {
         expect(mockRunExitCleanup).toHaveBeenCalledTimes(1);
       });
+      expect(mockDebugLogger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'SessionEnd hook failed: SessionEnd hook did not complete within 30s',
+        ),
+      );
     } finally {
       vi.useRealTimers();
     }
