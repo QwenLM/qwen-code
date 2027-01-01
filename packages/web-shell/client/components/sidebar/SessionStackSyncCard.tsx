@@ -4,11 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isDaemonTurnError } from '@qwen-code/sdk/daemon';
+import { isDefinitelyRejectedPromptAdmission } from '../../utils/promptAdmission';
+import { useOptionalDaemonPromptSettled } from '../../daemon/session/DaemonSessionProvider';
+import { useHostSessionPrRefreshFactory } from './session-pr-refresh';
+import { prRepoKey } from './session-stack';
+import type { QueuedPrompt } from '../QueuedPromptDisplay';
 import { GitCompareArrowsIcon } from 'lucide-react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { useSessionCatalogQuery } from '../../session-catalog/session-catalog-hooks';
+import {
+  useSessionCatalogController,
+  useSessionCatalogQuery,
+} from '../../session-catalog/session-catalog-hooks';
 import type { SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
 import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
@@ -121,32 +130,85 @@ function useStackSessions(client: DaemonClient, session: DaemonSessionSummary) {
   return sessions;
 }
 
+type Admission = { promptId: string; completion: Promise<unknown> };
+type DispatchResult = void | 'queued' | 'uncertain' | Admission;
+
 export function dispatchRetarget(
   refused: string,
   enqueue: (() => boolean | void) | undefined,
-  send: (admitted: () => void) => Promise<unknown>,
-): Promise<void | 'queued'> {
+  send: (
+    admitted: (admission: { promptId: string }) => void,
+  ) => Promise<unknown>,
+): Promise<DispatchResult> {
   if (enqueue) {
     return enqueue() === false
       ? Promise.reject(new Error(refused))
       : Promise.resolve('queued');
   }
   // sendPrompt settles at turn end; acknowledge admission instead.
-  return new Promise<void>((resolve, reject) => {
-    void send(resolve).then(() => reject(new Error(refused)), reject);
+  return new Promise<DispatchResult>((resolve, reject) => {
+    const completion = send(({ promptId }) => {
+      queueMicrotask(() => resolve({ promptId, completion }));
+    });
+    void completion.then(
+      () => reject(new Error(refused)),
+      (error: unknown) => {
+        if (isDefinitelyRejectedPromptAdmission(error)) reject(error);
+        else resolve('uncertain');
+      },
+    );
   });
 }
 
+type Retarget = NonNullable<ReturnType<typeof pendingRetarget>>;
+type QueueItem = Pick<
+  QueuedPrompt,
+  'text' | 'serverPromptId' | 'serverState' | 'id' | 'sessionId'
+>;
 interface RetargetDispatch {
-  queuedPrompts?: readonly { text: string }[];
+  queuedPrompts?: readonly QueueItem[];
   onSendSyncFollowUp: (
     id: string,
     prompt: string,
     onAdmitted?: () => void,
-  ) => Promise<void | 'queued'>;
+  ) => Promise<DispatchResult>;
 }
 
-export function SessionRetargetBar({
+type Request = {
+  decision: Retarget;
+  phase:
+    | 'sending'
+    | 'queued'
+    | 'running'
+    | 'pending'
+    | 'failed'
+    | 'confirmed'
+    | 'uncertain';
+  promptId?: string;
+  admitted?: () => void;
+  instruction?: string;
+  queueId?: number;
+  accepted?: boolean;
+};
+
+export function SessionRetargetBar(
+  props: RetargetDispatch & {
+    client: DaemonClient;
+    session: DaemonSessionSummary;
+  },
+) {
+  return (
+    <RetargetBar
+      key={JSON.stringify([
+        props.session.workspaceCwd,
+        props.session.sessionId,
+      ])}
+      {...props}
+    />
+  );
+}
+
+function RetargetBar({
   client,
   session,
   queuedPrompts,
@@ -158,8 +220,162 @@ export function SessionRetargetBar({
     () => pendingRetarget(sessions, session),
     [sessions, session],
   );
-  if (!pending) return null;
-  const { upstreamPr, targetPr, from, to, lifecycle, repo } = pending;
+  const [request, setRequest] = useState<Request>();
+  const [verification, setVerification] = useState<
+    'checking' | 'unconfirmed'
+  >();
+  const checking = verification === 'checking';
+  const workspace = useOptionalWorkspaceRuntime();
+  const { refreshWorkspace } = useSessionCatalogController(client);
+  const capabilities = workspace?.capabilities;
+  const getRefresh = useHostSessionPrRefreshFactory({
+    client,
+    refreshWorkspace,
+    workspaceCapabilities: capabilities,
+    workspaces: capabilities?.workspaces,
+    features: capabilities?.features,
+  });
+  const refresh = getRefresh(session);
+  const matches = request?.instruction
+    ? queuedPrompts?.filter(
+        (item) =>
+          item.text === request.instruction &&
+          (!item.sessionId || item.sessionId === session.sessionId) &&
+          (request.queueId === undefined || item.id === request.queueId),
+      )
+    : undefined;
+  const queued = matches?.length === 1 ? matches[0] : undefined;
+  const promptId =
+    request?.promptId ??
+    (request?.accepted ? queued?.serverPromptId : undefined);
+  useOptionalDaemonPromptSettled((event) => {
+    if (
+      !promptId ||
+      event.sessionId !== session.sessionId ||
+      event.promptId !== promptId
+    )
+      return;
+    setRequest((current) =>
+      current &&
+      (current.phase === 'running' ||
+        current.phase === 'queued' ||
+        current.phase === 'pending') &&
+      current.decision === request?.decision
+        ? {
+            ...current,
+            phase: event.outcome === 'completed' ? 'pending' : 'failed',
+          }
+        : current,
+    );
+  });
+  useEffect(() => {
+    if (request?.phase !== 'queued') return;
+    if (queued) {
+      const running = !!promptId && queued.serverState === 'running';
+      if (
+        request.queueId !== queued.id ||
+        request.promptId !== promptId ||
+        running
+      ) {
+        setRequest({
+          ...request,
+          queueId: queued.id,
+          promptId,
+          phase: running ? 'running' : 'queued',
+        });
+      }
+    } else if (request.accepted) {
+      setRequest({ ...request, phase: 'pending' });
+    } else if (request.queueId !== undefined) {
+      setRequest(undefined);
+    }
+  }, [request, queued, promptId]);
+
+  const decision = request?.decision ?? pending;
+  if (!decision) return null;
+  const { upstreamPr, targetPr, from, to, lifecycle, repo } = decision;
+  const sameAction =
+    pending?.repo === repo &&
+    pending.targetPr.number === targetPr.number &&
+    pending.upstreamPr.number === upstreamPr.number &&
+    pending.from === from &&
+    pending.to === to;
+  const send = async (id: string, instruction: string) => {
+    const admitted = () =>
+      setRequest((current) =>
+        current?.admitted === admitted &&
+        (current.phase === 'sending' || current.phase === 'queued')
+          ? { ...current, accepted: true }
+          : current,
+      );
+    setVerification(undefined);
+    setRequest({ decision, phase: 'sending', admitted });
+    try {
+      const result = await onSendSyncFollowUp(id, instruction, admitted);
+      if (result === 'queued') {
+        setRequest((current) =>
+          current?.phase === 'sending'
+            ? { ...current, phase: 'queued', instruction }
+            : current,
+        );
+      } else if (result && result !== 'uncertain') {
+        setRequest({ decision, phase: 'running', promptId: result.promptId });
+        const settle = (failed: boolean) =>
+          setRequest((current) =>
+            current?.phase === 'running' && current.promptId === result.promptId
+              ? { ...current, phase: failed ? 'failed' : 'pending' }
+              : current,
+          );
+        void result.completion.then(
+          (value) =>
+            settle(
+              !!value &&
+                typeof value === 'object' &&
+                'stopReason' in value &&
+                (value.stopReason === 'cancelled' ||
+                  value.stopReason === 'error'),
+            ),
+          (error) => settle(isDaemonTurnError(error)),
+        );
+      } else {
+        setRequest({
+          decision,
+          phase: result === 'uncertain' ? 'uncertain' : 'pending',
+        });
+      }
+      return result;
+    } catch (error) {
+      setRequest(undefined);
+      throw error;
+    }
+  };
+  const check = async () => {
+    if (!refresh || checking) return;
+    setVerification('checking');
+    const pr = await refresh(targetPr).catch(() => undefined);
+    if (
+      pr?.number === targetPr.number &&
+      prRepoKey(pr) === repo &&
+      pr.baseRefName === to
+    ) {
+      setRequest({ decision, phase: 'confirmed' });
+      setVerification(undefined);
+    } else {
+      setVerification('unconfirmed');
+    }
+  };
+  const phase = request?.phase;
+  const labels = {
+    queued: 'queue.midTurnQueued',
+    running:
+      session.isWaitingForPermission || session.isWaitingForUserQuestion
+        ? 'sidebar.stackSync.waiting'
+        : 'sidebar.stackSync.running',
+    pending: 'sidebar.stackSync.sent',
+    failed: 'sidebar.stackSync.stopped',
+    uncertain: 'sidebar.stackSync.uncertain',
+    confirmed: 'sidebar.stackSync.confirmed',
+  };
   return (
     <div
       data-testid="session-retarget-bar"
@@ -171,28 +387,72 @@ export function SessionRetargetBar({
       <bdi
         dir="ltr"
         className="min-w-0 truncate font-mono text-muted-foreground"
-        title={from}
+        title={phase ? `${from} → ${to}` : from}
       >
-        #{targetPr.number} · {from}
+        #{targetPr.number} {phase ? `→ ${to}` : `· ${from}`}
       </bdi>
-      <StackSyncPanel
-        key={JSON.stringify([
-          session.workspaceCwd,
-          session.sessionId,
-          repo,
-          upstreamPr.number,
-          targetPr.number,
-          from,
-          to,
-          targetPr.activity?.headSha,
-          lifecycle.upstreamHeadSha,
-        ])}
-        downstream={{ target: session, lifecycle }}
-        retarget={pending}
-        queuedPrompts={queuedPrompts}
-        extraCount={0}
-        onSendSyncFollowUp={onSendSyncFollowUp}
-      />
+      {phase && phase !== 'sending' ? (
+        <>
+          <span role="status">
+            {t(labels[phase])}
+            {checking
+              ? ` · ${t('common.loading')}`
+              : (phase === 'pending' ||
+                  (verification === 'unconfirmed' && phase !== 'uncertain')) &&
+                ` · ${t('sidebar.stackSync.pending')}`}
+          </span>
+          {refresh && phase !== 'queued' && phase !== 'confirmed' && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={checking}
+              onClick={() => void check()}
+            >
+              {t('sidebar.stackSync.check')}
+            </Button>
+          )}
+          {phase === 'failed' && sameAction && (
+            <Button
+              size="sm"
+              disabled={checking}
+              onClick={() => setRequest(undefined)}
+            >
+              {t('sidebar.stackSync.retry')}
+            </Button>
+          )}
+          {!sameAction &&
+            !checking &&
+            (phase === 'confirmed' ||
+              (pending && phase !== 'queued' && phase !== 'running')) && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setRequest(undefined)}
+              >
+                {t('sidebar.stackSync.close')}
+              </Button>
+            )}
+        </>
+      ) : (
+        <StackSyncPanel
+          key={JSON.stringify([
+            session.workspaceCwd,
+            session.sessionId,
+            repo,
+            upstreamPr.number,
+            targetPr.number,
+            from,
+            to,
+            targetPr.activity?.headSha,
+            lifecycle.upstreamHeadSha,
+          ])}
+          downstream={{ target: session, lifecycle }}
+          retarget={decision}
+          queuedPrompts={queuedPrompts}
+          extraCount={0}
+          onSendSyncFollowUp={send}
+        />
+      )}
     </div>
   );
 }

@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { PromptRequest } from '@qwen-code/sdk/daemon';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
+  promptIdFor,
+  turnCompleteEvent,
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
@@ -16,6 +19,7 @@ for (const width of [1280, 375]) {
     await page.setViewportSize({ width, height: 800 });
     await page.emulateMedia({ colorScheme: width === 375 ? 'dark' : 'light' });
     const scenario = createWebShellDaemonScenario();
+    scenario.capabilities.features.push('session_pr_refresh');
     const target = scenario.sessions[0]!;
     const from = 'stack/sidebar-narrow-elm/05-title';
     target.displayName = 'Dependent PR';
@@ -80,6 +84,36 @@ for (const width of [1280, 375]) {
     expect(daemon.promptRequests()[0].body).toMatchObject({
       prompt: [{ type: 'text', text: expect.stringContaining('PR #42') }],
     });
-    await expect(bar).toContainText('Sync request sent');
+    await expect(bar).toContainText('Retarget in progress');
+    await page.screenshot({ path: testInfo.outputPath('running.png') });
+    await daemon.sendEvent(
+      turnCompleteEvent(
+        promptIdFor(daemon.promptRequests()[0]!.body as PromptRequest),
+        {
+          sessionId: connection.sessionId,
+        },
+      ),
+    );
+    await expect(bar).toContainText('Base unconfirmed');
+    await page.screenshot({ path: testInfo.outputPath('pending.png') });
+    let checks = 0;
+    await page.route('**/prs/42/refresh*', async (route) => {
+      const pr = { ...target.prs![0], baseRefName: 'release/1' };
+      if (++checks === 1) pr.url = 'https://github.com/other/widgets/pull/42';
+      else target.prs = [pr];
+      await route.fulfill({ json: { pr } });
+    });
+    const check = bar.getByRole('button', { name: 'Check base' });
+    await check.click();
+    await expect.poll(() => checks).toBe(1);
+    await expect(check).toBeEnabled();
+    await expect(bar).toContainText('Base unconfirmed');
+    await check.click();
+    await expect(bar.getByText('Remote base confirmed')).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath('confirmed.png'),
+      animations: 'disabled',
+    });
+    expect(daemon.promptRequests()).toHaveLength(1);
   });
 }
