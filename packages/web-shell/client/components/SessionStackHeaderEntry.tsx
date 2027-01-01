@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
-import { LayersIcon } from 'lucide-react';
+import { LayersIcon, TriangleAlertIcon } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -12,7 +12,17 @@ import {
   getSessionCatalogStore,
   markSessionCatalogDeleted,
 } from '../session-catalog/session-catalog-store';
-import { deriveSessionStacks } from './sidebar/session-stack';
+import {
+  deriveSessionStacks,
+  selectStackMemberDeliveryPr,
+} from './sidebar/session-stack';
+import { describeCompactPrStatus } from './SessionPrBadge';
+import { SessionPrStateIcon } from './SessionPrStateIcon';
+import {
+  stackMemberSummary,
+  StackPrStatusLabel,
+  useStackPrAttention,
+} from './StackPrStatus';
 import {
   isPermanentlyMissingSessionError,
   sessionStackEntryLabel,
@@ -127,13 +137,21 @@ export function SessionStackHeaderEntry({
         (candidate): candidate is DaemonSessionSummary =>
           candidate !== undefined,
       )
-      .map((upstream) => ({
-        upstream,
-        targetCwd: upstream.workspaceCwd || workspaceCwd,
-        name: sessionStackEntryLabel(upstream, t('sidebar.untitledSession'))
-          .replace(/\s+/g, ' ')
-          .trim(),
-      }));
+      .map((upstream) => {
+        const pr = selectStackMemberDeliveryPr(upstream.prs);
+        return {
+          upstream,
+          pr,
+          targetCwd: upstream.workspaceCwd || workspaceCwd,
+          name: sessionStackEntryLabel(
+            upstream,
+            t('sidebar.untitledSession'),
+            pr,
+          )
+            .replace(/\s+/g, ' ')
+            .trim(),
+        };
+      });
     const targetWorkspace = ordinaryWorkspaces.find((candidate) =>
       sameWorkspacePath(candidate.cwd, workspaceCwd),
     );
@@ -144,14 +162,7 @@ export function SessionStackHeaderEntry({
     const firstOpenable = openableUpstreams[0];
     return {
       short,
-      title:
-        openableUpstreams.length > 1
-          ? `${positionLabel} · ${t('chatHeader.chooseStackUpstream')}`
-          : firstOpenable
-            ? `${positionLabel} · ${t('chatHeader.openStackUpstream', {
-                name: firstOpenable.name,
-              })}`
-            : positionLabel,
+      positionLabel,
       upstreams: openableUpstreams,
       onOpen: firstOpenable
         ? () => openUpstream(firstOpenable.upstream, firstOpenable.targetCwd)
@@ -166,11 +177,50 @@ export function SessionStackHeaderEntry({
     workspaceCwd,
     openUpstream,
   ]);
+  useStackPrAttention(Boolean(entry?.upstreams.length));
   if (!entry) return null;
+  const upstreams = entry.upstreams.map((candidate) => {
+    const { upstream, pr, name } = candidate;
+    const peerIds = entry.upstreams
+      .filter((other) => other !== candidate && other.name === name)
+      .map((other) => other.upstream.sessionId);
+    const itemLabel = peerIds.length
+      ? `${name} (${uniqueShortPrefix(upstream.sessionId, peerIds)})`
+      : name;
+    const status = pr
+      ? describeCompactPrStatus(upstream.sessionId, pr, t)
+      : undefined;
+    const summary = stackMemberSummary(itemLabel, status)
+      .replace(/\s+/g, ' ')
+      .trim();
+    return { ...candidate, itemLabel, status, summary };
+  });
+  const title =
+    upstreams.length > 1
+      ? [
+          entry.positionLabel,
+          t('chatHeader.chooseStackUpstream'),
+          upstreams.map(({ summary }) => summary).join(', '),
+        ].join(' · ')
+      : upstreams[0]
+        ? `${entry.positionLabel} · ${t('chatHeader.openStackUpstream', { name: upstreams[0].summary })}`
+        : entry.positionLabel;
+  const directStatus =
+    upstreams.length === 1 ? upstreams[0]?.status : undefined;
   const label = (
     <>
-      <LayersIcon aria-hidden="true" />
-      <span className={styles.stackEntryLabel}>{entry.short}</span>
+      {directStatus?.blockingSignal ? (
+        <TriangleAlertIcon
+          aria-hidden="true"
+          className={directStatus.statusToneClass}
+          data-web-shell-stack-blocker={directStatus.blockingSignal.kind}
+        />
+      ) : (
+        <LayersIcon aria-hidden="true" className={styles.stackEntryLayers} />
+      )}
+      <span className={styles.stackEntryLabel} aria-hidden="true" title={title}>
+        {entry.short}
+      </span>
     </>
   );
   const upstreamMenu = entry.upstreams.length > 1 && (
@@ -180,8 +230,7 @@ export function SessionStackHeaderEntry({
           type="button"
           className={styles.stackEntry}
           data-testid="chat-header-session-stack"
-          aria-label={entry.title}
-          title={entry.title}
+          aria-label={title}
         >
           {label}
         </button>
@@ -190,28 +239,27 @@ export function SessionStackHeaderEntry({
         align="start"
         className="w-max min-w-48 max-w-[min(24rem,90vw)]"
       >
-        {entry.upstreams.map((candidate) => {
-          const peerIds = entry.upstreams
-            .filter(
-              (other) => other !== candidate && other.name === candidate.name,
-            )
-            .map((other) => other.upstream.sessionId);
-          const itemLabel =
-            candidate.name +
-            (peerIds.length > 0
-              ? ` (${uniqueShortPrefix(candidate.upstream.sessionId, peerIds)})`
-              : '');
-          return (
-            <DropdownMenuItem
-              key={candidate.upstream.sessionId}
-              onSelect={() =>
-                openUpstream(candidate.upstream, candidate.targetCwd)
-              }
-            >
-              <span className="min-w-0 break-words">{itemLabel}</span>
-            </DropdownMenuItem>
-          );
-        })}
+        {upstreams.map((candidate) => (
+          <DropdownMenuItem
+            key={candidate.upstream.sessionId}
+            aria-label={candidate.summary}
+            onSelect={() =>
+              openUpstream(candidate.upstream, candidate.targetCwd)
+            }
+          >
+            {candidate.pr && (
+              <SessionPrStateIcon
+                state={candidate.pr.state}
+                isDraft={candidate.status?.isDraft}
+              />
+            )}
+            <span className="min-w-0 wrap-anywhere">{candidate.itemLabel}</span>
+            <StackPrStatusLabel
+              status={candidate.status}
+              className="ms-auto max-w-[60%] text-xs wrap-anywhere"
+            />
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -221,8 +269,7 @@ export function SessionStackHeaderEntry({
       type="button"
       className={styles.stackEntry}
       data-testid="chat-header-session-stack"
-      aria-label={entry.title}
-      title={entry.title}
+      aria-label={title}
       onClick={entry.onOpen}
     >
       {label}
@@ -232,8 +279,7 @@ export function SessionStackHeaderEntry({
       role="img"
       className={`${styles.stackEntry} ${styles.stackEntryReadOnly}`}
       data-testid="chat-header-session-stack-readonly"
-      aria-label={entry.title}
-      title={entry.title}
+      aria-label={title}
     >
       {label}
     </span>

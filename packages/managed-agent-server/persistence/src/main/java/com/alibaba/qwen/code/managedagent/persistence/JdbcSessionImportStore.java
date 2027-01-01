@@ -270,6 +270,9 @@ public class JdbcSessionImportStore implements SessionImportStore {
         }
 
         ContextBinding binding = spec.workspaceBinding();
+        if (binding != null) {
+            WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, binding.getStorageId());
+        }
         try {
             jdbc.update(
                     "INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision,"
@@ -778,6 +781,12 @@ public class JdbcSessionImportStore implements SessionImportStore {
                 || record.claimUntil() <= now) {
             throw claimSuperseded();
         }
+    }
+
+    @Override
+    public boolean verifyStorageOpenForAdmission(String tenantId, String storageId) {
+        WorkspaceMigrationAdmission.requireOpen(jdbc, tenantId, storageId);
+        return SessionImportRows.isSshStorage(jdbc, tenantId, storageId);
     }
 
     private long databaseNow() {

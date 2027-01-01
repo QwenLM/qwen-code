@@ -18,9 +18,16 @@ import {
   capturedWakeSession,
   mockBrokerBroker,
 } from './hosted-harness-session-wake.test-helper.js';
+import {
+  mockApprovalTurn,
+  statusOf,
+} from './hosted-harness-session-suspension.test-helper.js';
 import { createHash, randomUUID } from 'node:crypto';
 import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
+import { HostedChildAgentSession } from './hosted-child-agent-session.js';
+import { HOSTED_TOOL_APPROVAL_POLICY } from './hosted-tool-approval.js';
+import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
 import { parseChildRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-record.js';
 
 const TOOL = 'create_sub_session';
@@ -262,5 +269,126 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
       run: { state: 'failed' },
     });
     await detach(server, clientId);
+  });
+
+  // Only the relay can end the wait, and it needs this Session loaded first.
+  it('answers the load of a Turn that starts the approved delegation again', async () => {
+    mockApprovalTurn();
+    const args = { workspace: 'other', prompt: 'Look.' };
+    const call = { id: 'call-1', name: TOOL, args };
+    state.model.mockImplementation(
+      async ({ toolTurn, resumeFromToolResults, signal }) => {
+        if (!resumeFromToolResults)
+          await toolTurn!.execute(
+            [
+              {
+                name: TOOL,
+                callId: call.id,
+                args,
+                isClientInitiated: false,
+                prompt_id: PROMPT_ID,
+              },
+            ],
+            [{ functionCall: call }],
+            'test-model',
+            signal,
+          );
+        return { text: 'resumed', model: 'test-model' };
+      },
+    );
+    state.delegationsDispatch.mockResolvedValue({
+      state: 'dispatched',
+      ...TARGET,
+    });
+    // The first owner dies between the record and the checkpoint.
+    const admit = HostedChildAgentSession.prototype.admitDelegation;
+    const interrupted = vi
+      .spyOn(HostedChildAgentSession.prototype, 'admitDelegation')
+      .mockImplementationOnce(async function (
+        this: HostedChildAgentSession,
+        launch,
+      ) {
+        await admit.call(this, launch);
+        throw new HostedToolRecoveryRequiredError('died');
+      });
+    try {
+      const definition = {
+        crossWorkspaceDelegation: true,
+        approvalMode: 'default',
+        approvalTimeoutMs: 60_000,
+      };
+      let server = await app(true);
+      let clientId = await create(server, definition);
+      const prompt = [{ type: 'text', text: 'delegate' }];
+      await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+        .set('X-Qwen-Client-Id', clientId)
+        .send({
+          prompt,
+          promptId: PROMPT_ID,
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+        })
+        .expect(202);
+      const { authority } = capturedWakeSession().managed;
+      const requested = await vi.waitFor(() => {
+        const event = authority
+          .eventsInSequenceRange(1, authority.committedSequence)
+          .find(({ kind }) => kind === 'action.changed');
+        expect(event).toBeDefined();
+        return event!;
+      });
+      await headers(
+        supertest(server).post(
+          `/session/${SESSION_ID}/actions/${requested.payload['requestId']}/resolve`,
+        ),
+      )
+        .set('X-Qwen-Client-Id', clientId)
+        .send({
+          optionId: 'allow',
+          inputRevision: 1,
+          policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
+        })
+        .expect(200);
+      await vi.waitFor(async () =>
+        expect((await statusOf(server, clientId)).body).toMatchObject({
+          hasActivePrompt: false,
+          recoveryBlocked: true,
+        }),
+      );
+      expect(state.delegationsDispatch).not.toHaveBeenCalled();
+      await capturedWakeSession().managed.close();
+
+      server = await app(true);
+      clientId = await load(server, {
+        crossWorkspaceDelegation: true,
+        passiveManagedRuntimeRecovery: true,
+      });
+      expect(state.delegationsDispatch).toHaveBeenCalledExactlyOnceWith(RUN);
+      expect((await statusOf(server, clientId)).body).toMatchObject({
+        hasActivePrompt: true,
+        recoveryBlocked: false,
+      });
+      await headers(
+        supertest(server).post(`/session/${SESSION_ID}/children/operations`),
+      )
+        .set('X-Qwen-Client-Id', clientId)
+        .send({
+          operationId: randomUUID(),
+          childRunId: RUN,
+          kind: 'fail',
+          stopReason: 'target_failed',
+          reason: null,
+          started: true,
+        })
+        .expect(202);
+      await vi.waitFor(async () =>
+        expect((await statusOf(server, clientId)).body).toMatchObject({
+          hasActivePrompt: false,
+          recoveryBlocked: false,
+        }),
+      );
+      await detach(server, clientId);
+    } finally {
+      interrupted.mockRestore();
+    }
   });
 });

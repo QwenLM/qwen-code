@@ -6,6 +6,7 @@
 
 // @vitest-environment jsdom
 import { act } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
@@ -16,7 +17,7 @@ const { actions, connection } = vi.hoisted(() => {
   const connection = {
     sessionId: 'a',
     supportedCommands: {
-      workflowToolFeatures: { runSavedArgs: false },
+      workflowToolFeatures: { runSavedArgs: false, runSavedBudget: false },
       savedWorkflows: [{ name: 'audit', source: 'project' }],
     },
   };
@@ -79,6 +80,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   connection.supportedCommands.workflowToolFeatures.runSavedArgs = false;
+  connection.supportedCommands.workflowToolFeatures.runSavedBudget = false;
 });
 
 async function confirmRun() {
@@ -153,6 +155,32 @@ it('leaves focus on another control when the launch finishes', async () => {
   expect(document.activeElement).toBe(create);
 });
 
+it('passes the budget and typed inputs to the previewed session', async () => {
+  connection.supportedCommands.workflowToolFeatures = {
+    runSavedArgs: true,
+    runSavedBudget: true,
+  };
+  actions.runSavedWorkflow.mockResolvedValueOnce({ started: true });
+  await show();
+  await act(async () => run().click());
+  const input = document.querySelector<HTMLInputElement>('fieldset input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, '2');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(actions.runSavedWorkflow).not.toHaveBeenCalled();
+  await confirmRun();
+  expect(actions.runSavedWorkflow).toHaveBeenCalledExactlyOnceWith(
+    'audit',
+    { dry: false },
+    { maxAgents: 2 },
+    'a',
+  );
+});
+
 it('requires confirmation for each parameterized attempt and classifies the rejection', async () => {
   connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
   await show();
@@ -166,9 +194,13 @@ it('requires confirmation for each parameterized attempt and classifies the reje
     await act(async () => run().click());
     expect(actions.runSavedWorkflow).toHaveBeenCalledTimes(attempt - 1);
     await confirmRun();
-    expect(actions.runSavedWorkflow).toHaveBeenNthCalledWith(attempt, 'audit', {
-      dry: false,
-    });
+    expect(actions.runSavedWorkflow).toHaveBeenNthCalledWith(
+      attempt,
+      'audit',
+      { dry: false },
+      undefined,
+      'a',
+    );
     if (attempt === 1) {
       expect(alert()?.textContent).toContain('busy');
       expect(document.body.textContent).not.toContain('secret-input');
@@ -280,5 +312,35 @@ it('drops a late rejection even after returning to the same session', async () =
   await act(async () => current.resolve({ started: false }));
   expect(alert()).not.toBeNull();
   await show('b');
+  expect(alert()).toBeNull();
+});
+
+it('closes an open saved-workflow preview on session change without dispatching or alerting', async () => {
+  connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
+  await show('a');
+  await act(async () => run().click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  // Commit the session change before passive effects clear `snapshot` so the
+  // preview's own session key must unmount the open dialog immediately.
+  connection.sessionId = 'b';
+  const actGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    flushSync(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage
+            onCreateViaChat={vi.fn()}
+            onWorkflowRunStarted={started}
+          />
+        </I18nProvider>,
+      );
+    });
+  } finally {
+    actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+  }
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => {});
+  expect(actions.runSavedWorkflow).not.toHaveBeenCalled();
   expect(alert()).toBeNull();
 });

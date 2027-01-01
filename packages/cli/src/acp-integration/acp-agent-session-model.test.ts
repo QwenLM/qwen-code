@@ -378,6 +378,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         agentStepId: true,
         workflowStepId: true,
         runSavedArgs: true,
+        runSavedBudget: true,
         runScript: true,
         nameOnly: false,
         retryHistorical: true,
