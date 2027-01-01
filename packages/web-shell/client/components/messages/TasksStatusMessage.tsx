@@ -514,6 +514,10 @@ export function TasksStatusMessage({
     setStep('list');
   }, [message.snapshot.sessionId]);
 
+  useEffect(() => {
+    if (!sessionCurrent) setPendingCancelId(null);
+  }, [sessionCurrent]);
+
   const selectedIndex = selectedTaskId
     ? tasks.findIndex((task) => task.id === selectedTaskId)
     : -1;
@@ -857,6 +861,7 @@ export function TasksStatusMessage({
       }
 
       if (event.key === 'x' && !event.ctrlKey && !event.metaKey) {
+        if (!sessionCurrent) return;
         event.preventDefault();
         event.stopPropagation();
         if (selectedTask) {
@@ -883,6 +888,7 @@ export function TasksStatusMessage({
   if (!documentMode && !isOpen) return null;
 
   const showCancelConfirm =
+    sessionCurrent &&
     pendingCancelId !== null &&
     selectedTask !== null &&
     pendingCancelId === selectedTask.id;
@@ -1213,7 +1219,7 @@ export function TasksStatusMessage({
             onOpenSubagent={onOpenSubagent}
             t={t}
             busy={busy}
-            showCancelConfirm={pendingCancelId === selectedTask.id}
+            showCancelConfirm={showCancelConfirm}
             onCancel={() => void handleCancel(selectedTask)}
             sourceWorkflowTask={findWorkflowSourceTask(selectedTask, allTasks)}
             workflowHistoryTasks={findWorkflowHistoryTasks(

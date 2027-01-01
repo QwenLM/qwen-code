@@ -64,6 +64,27 @@ async function open(result: unknown) {
   expect(run).not.toHaveBeenCalled();
   return document.querySelector('[role=dialog]')!;
 }
+async function refreshDetail(result: unknown) {
+  useActions.mockReturnValue({
+    readSavedWorkflow: vi.fn().mockResolvedValue(result),
+  });
+  await act(async () =>
+    root.render(
+      <WorkflowRunPreview
+        workflow={workflow}
+        startingName={null}
+        onRun={run}
+      />,
+    ),
+  );
+}
+async function selectModel(dialog: Element, value: string) {
+  const select = dialog.querySelector<HTMLSelectElement>('fieldset select')!;
+  await act(async () => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
 function confirm() {
   return Array.from(document.querySelectorAll('button')).find(
     (b) => b.textContent === 'Confirm run',
@@ -134,11 +155,7 @@ describe('saved workflow preview', () => {
     await fill(input, '2');
     await fill(concurrency, '1');
     await fill(tokens, '42');
-    await act(async () => {
-      const select = dialog.querySelector('select')!;
-      select.value = 'test:small';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await selectModel(dialog, 'test:small');
     await act(async () => confirm().click());
     expect(run).toHaveBeenCalledExactlyOnceWith('s', undefined, {
       maxAgents: 2,
@@ -147,6 +164,53 @@ describe('saved workflow preview', () => {
       defaultModel: 'test:small',
     });
   });
+  it.each([true, false])(
+    'blocks a removed default model until replaced or cleared (alternative available: %s)',
+    async (alternative) => {
+      const withModels = (...defaultModels: string[]) => ({
+        ...detail,
+        preview: { ...detail.preview, defaultModels },
+      });
+      const dialog = await open(withModels('test:old'));
+      const limit = dialog.querySelector<HTMLInputElement>('fieldset input')!;
+      await fill(dialog.querySelector('textarea')!, 'false');
+      await fill(limit, '2');
+      await selectModel(dialog, 'test:old');
+      await refreshDetail(withModels('test:new', 'test:old'));
+      expect(dialog.querySelector('select')?.value).toBe('test:old');
+      expect(confirm().disabled).toBe(false);
+
+      await refreshDetail(alternative ? withModels('test:new') : withModels());
+      expect(dialog.querySelector('select')?.value).toBe('test:old');
+      expect(dialog.querySelector('[role=alert]')?.textContent).toContain(
+        'no longer available',
+      );
+      expect(confirm().disabled).toBe(true);
+      await act(async () => confirm().click());
+      expect(run).not.toHaveBeenCalled();
+      if (alternative) {
+        await selectModel(dialog, 'test:new');
+        await act(async () => confirm().click());
+        expect(run).toHaveBeenCalledExactlyOnceWith('s', false, {
+          maxAgents: 2,
+          defaultModel: 'test:new',
+        });
+      } else {
+        connection.supportedCommands.workflowToolFeatures.runSavedBudget = false;
+        try {
+          await refreshDetail({ ...detail, preview: undefined });
+          await fill(limit, '');
+          expect(confirm().disabled).toBe(true);
+          await selectModel(dialog, '');
+          expect(dialog.querySelector('fieldset')).toBeNull();
+          await act(async () => confirm().click());
+          expect(run).toHaveBeenCalledExactlyOnceWith('s', false);
+        } finally {
+          connection.supportedCommands.workflowToolFeatures.runSavedBudget = true;
+        }
+      }
+    },
+  );
   it.each([
     [{ metaError: 'PRIVATE' }, 'metadata'],
     [{ preview: { ...detail.preview, error: 'syntax' } }, 'syntax'],
@@ -197,20 +261,7 @@ describe('saved workflow preview', () => {
   it('keeps drafts only while the input declaration stays the same', async () => {
     const topic = { name: 'topic', type: 'string', default: 'initial' };
     const dialog = await open({ ...detail, inputs: [topic] });
-    const refresh = async (inputs: unknown[]) => {
-      useActions.mockReturnValue({
-        readSavedWorkflow: vi.fn().mockResolvedValue({ ...detail, inputs }),
-      });
-      await act(async () =>
-        root.render(
-          <WorkflowRunPreview
-            workflow={workflow}
-            startingName={null}
-            onRun={run}
-          />,
-        ),
-      );
-    };
+    const refresh = (inputs: unknown[]) => refreshDetail({ ...detail, inputs });
     const draft = () => dialog.querySelector('textarea')!;
     await fill(draft(), 'edited');
     await refresh([{ default: 'initial', name: 'topic', type: 'string' }]);
