@@ -82,13 +82,14 @@ describe('ManagedWorkerToolConfig and createManagedToolSet', () => {
     );
   });
 
-  it('constructs all 9 admitted tools and executes write/read/edit/glob/shell cleanly', async () => {
+  it('constructs all 10 admitted tools and executes write/read/edit/glob/grep/shell cleanly', async () => {
     const dir = makeTempDir('managed-worker-tools-');
     const toolSet = createManagedToolSet(dir, 'session-tools', dir);
 
     expect([...toolSet.tools.keys()].sort()).toEqual([
       'edit',
       'glob',
+      'grep_search',
       'managed_automation_gate',
       'read_file',
       'record_artifact',
