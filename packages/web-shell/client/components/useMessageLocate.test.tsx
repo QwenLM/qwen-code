@@ -215,6 +215,59 @@ describe('useMessageLocate', () => {
     },
   );
 
+  it.each([
+    ['[link](https://example.org/alpha)', '6'],
+    ['![alpha](/images/x.png)', '6'],
+    ['$\\alpha$', '6'],
+    ['alpha', '1'],
+  ])('highlights the first visible raw hit after %s', (first, page) => {
+    const content =
+      `|A|\n|-|\n|${first}|\n` + '|other|\n'.repeat(499) + '|alpha|';
+    const h = mountHarness(content);
+    h.renderRow();
+    act(() => {
+      h.getApi().flashMessage(
+        {
+          messageId: 'a1',
+          searchMatch: createConversationSearchSnippet(content, 'alpha')!,
+        },
+        'row-a1',
+        1,
+        0,
+      );
+      vi.advanceTimersByTime(20);
+    });
+    tick();
+    expect(host.querySelector('input')?.value).toBe(page);
+    const [hit] = [...highlights.get('qwen-conversation-search')!.ranges];
+    expect(hit.toString()).toBe('alpha');
+  });
+
+  it('keeps the formula page when a hidden URL shares a row with an entity', () => {
+    const content =
+      '|A|\n|-|\n|$x^2$|\n' +
+      '|other|\n'.repeat(499) +
+      '|[link](https://example.org/x^2) x&#94;2|';
+    const h = mountHarness(content);
+    h.renderRow();
+    goToPage(2);
+    act(() => {
+      h.getApi().flashMessage(
+        {
+          messageId: 'a1',
+          searchMatch: createConversationSearchSnippet(content, 'x^2')!,
+        },
+        'row-a1',
+        1,
+        0,
+      );
+      vi.advanceTimersByTime(20);
+    });
+    tick();
+    expect(host.querySelector('input')?.value).toBe('1');
+    expect(host.querySelector('.katex-html')?.textContent).toBe('x2');
+  });
+
   it('reveals a raw formula search hit even when the visible text differs', () => {
     const content =
       '|A|\n|-|\n|x&#94;2|\n' +

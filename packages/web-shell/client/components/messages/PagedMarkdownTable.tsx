@@ -130,6 +130,7 @@ function tableTextRows(
   { source, offsets }: NonNullable<ReturnType<typeof indexLargeTable>>,
   imageText: ImageText,
   failedImages: ReadonlyMap<number, string>,
+  rawMatch?: string,
 ) {
   const parser = unified()
     .use(remarkParse)
@@ -143,14 +144,15 @@ function tableTextRows(
     value?: string;
     alt?: string | null;
     url?: string;
-    position?: { start: { offset?: number } };
+    position?: { start: { offset?: number }; end: { offset?: number } };
   };
   const headerStart = source.indexOf('|');
+  let row = 0;
   function inline(node: Inline, visible: boolean): string {
     if (visible && node.type === 'image')
       return (
         failedImages.get(
-          (offsets[search.length - 1] ?? headerStart) +
+          (offsets[row - 1] ?? headerStart) +
             (node.position?.start.offset ?? 0),
         ) ?? imageText(node.url ?? '', node.alt ?? '')
       );
@@ -170,13 +172,27 @@ function tableTextRows(
   const separator = lines.splice(1, 1)[0];
   const search: string[] = [];
   const copy: string[] = [];
-  for (const line of lines) {
+  for (; row < lines.length; row++) {
+    const line = lines[row];
+    if (rawMatch && !line.includes(rawMatch)) continue;
     const table =
       !plainTable.test(line) || possibleEmphasis.test(line)
         ? parser.parse(`${line}\n${separator}`).children[0]
         : undefined;
     const cells =
       table?.type === 'table' ? table.children[0].children : undefined;
+    if (rawMatch) {
+      // The raw and visible hits must belong to the same leaf, not a
+      // hidden URL and an unrelated decoded entity in the same cell.
+      const visible = (node: Inline): boolean =>
+        node.children?.some(visible) ??
+        (line
+          .slice(node.position?.start.offset, node.position?.end.offset)
+          .includes(rawMatch) &&
+          inline(node, true).includes(rawMatch));
+      if (!cells || cells.some(visible)) return { search, copy: '', hit: row };
+      continue;
+    }
     const values = cells
       ? cells.map((cell) => inline(cell, false))
       : line
@@ -240,6 +256,24 @@ export function PagedMarkdownTable({
       if (raw?.snippet === snippet && raw.matchStart === matchStart) {
         const offset = source.indexOf(match);
         while (offsets[target * size] <= offset) target++;
+        // Keep the original page for source-only math. Only another raw hit
+        // can displace it, not an entity that merely renders the same text.
+        let row = (target - 1) * size - 1;
+        while (offsets[row + 1] <= offset) row++;
+        const line = source.slice(offsets[row] ?? 0, offsets[row + 1]);
+        if (
+          target < pages &&
+          (!plainTable.test(line) || possibleEmphasis.test(line)) &&
+          source.includes(match, offsets[target * size])
+        ) {
+          const { hit } = tableTextRows(
+            table,
+            imageText,
+            images.failedImages,
+            match,
+          );
+          if (hit) target = Math.ceil(hit / size);
+        }
       } else {
         // Reply quotes include visible context, not the original inline markup.
         const rows = read().search;
