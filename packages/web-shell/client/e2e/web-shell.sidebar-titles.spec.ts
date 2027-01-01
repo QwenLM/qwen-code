@@ -6,6 +6,7 @@
 
 import { expect, test } from './utils/test';
 import { createWebShellDaemonScenario } from './utils/mockDaemon';
+import { openRecentActivity } from './utils/sidebar';
 import {
   gotoSession,
   installScenario,
@@ -148,8 +149,8 @@ test('narrow Recent rows ellipsize long tags before the toolbar @smoke', async (
     resolveBaseURL(testInfo),
   );
   await gotoSession(page, scenario, daemon, 'light');
-  const title = page
-    .getByTestId('recent-sessions')
+  const recent = await openRecentActivity(page);
+  const title = recent
     .locator('[data-web-shell-session-title]')
     .filter({ hasText: displayName });
   await title.hover();

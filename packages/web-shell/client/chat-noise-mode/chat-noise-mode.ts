@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { writeUiPreference } from '../config/desktop-ui-preferences';
+
 export const CHAT_NOISE_MODES = [
   'show-all',
   'hide-successful',
@@ -53,7 +55,7 @@ export function writeChatNoiseMode(next: ChatNoiseMode): ChatNoiseMode {
   fallbackMode = normalized;
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(CHAT_NOISE_MODE_STORAGE_KEY, normalized);
+      writeUiPreference(CHAT_NOISE_MODE_STORAGE_KEY, normalized);
       pendingMemoryMode = null;
     } catch {
       // Keep the in-memory override when localStorage is unavailable or full

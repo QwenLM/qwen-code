@@ -5,7 +5,43 @@
  */
 
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import type { ManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
+import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import { childKindLabel } from './hosted-child-agent-session.js';
+import { hostedCallKey } from './hosted-member-chain.js';
+
+/**
+ * The one derivation of the child run id shared by the launcher, the
+ * recovery probe and the gap fill: a wake turn's turn id already embeds
+ * its commissioning child run (`<childRunId>:accept:notify` or
+ * `<childRunId>:blocked:notify`), so using it verbatim as the launch base
+ * grows the next run id one suffix per hop and walks a chained helper
+ * into the 128-char lineage bound by the third hop. The replay-stable key
+ * needs determinism, not readability: collapse the wake turn's identity
+ * to a bounded digest of its own stable name — never grow across hops,
+ * always 17 chars plus the call id. Calls keyed verbatim for every other
+ * turn — re-driven batches and resumed Hook results both name the same
+ * run again and again.
+ */
+export function hostedChildRunIdFor(promptId: string, callId: string): string {
+  return hostedCallKey(promptId, callId);
+}
+
+export function parkHostedChild(
+  harness: ManagedHarnessHandle,
+  promptId: string,
+  { callId: functionCallId, name: toolName }: ToolCallRequestInfo,
+  modelMessageId: string,
+  routeRef: ManagedSessionDurableRef,
+) {
+  const childRunId = hostedChildRunIdFor(promptId, functionCallId);
+  return harness.commitAwaitAgent(
+    [{ childRunId, functionCallId, toolName, modelMessageId, consumed: false }],
+    { turnId: promptId, promptId },
+    { attemptId: modelMessageId, routeRef },
+  );
+}
 
 /**
  * The tool names whose never-started proof is the child-run ledger

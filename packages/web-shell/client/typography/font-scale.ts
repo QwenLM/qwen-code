@@ -5,6 +5,7 @@
  */
 
 import { CARE_MODE_MIN_FONT_SCALE } from '../care-mode/care-mode';
+import { writeUiPreference } from '../config/desktop-ui-preferences';
 
 export const FONT_SCALE_STORAGE_KEY = 'qwen-code-web-shell-font-scale';
 
@@ -281,7 +282,9 @@ export function writeStoredFontScalePreference(
   const target = storage !== undefined ? storage : getDefaultStorage();
   if (!target) return;
   try {
-    target.setItem(FONT_SCALE_STORAGE_KEY, preference);
+    if (storage === undefined)
+      writeUiPreference(FONT_SCALE_STORAGE_KEY, preference);
+    else target.setItem(FONT_SCALE_STORAGE_KEY, preference);
   } catch {
     // Storage may be unavailable or full in private browsing modes.
   }

@@ -1618,6 +1618,7 @@ export function createJavaManagedAgentProvider(
                   : {}),
                 artifactLibrary:
                   page.capabilities?.workspaceArtifactLibrary === true,
+                workspaceOrder: page.capabilities?.workspaceOrder === true,
               };
             },
             async get(workspaceId, request) {
@@ -1631,6 +1632,17 @@ export function createJavaManagedAgentProvider(
               client.renameWorkspace(workspaceId, displayName),
             removeWorkspace: (workspaceId) =>
               client.removeWorkspace(workspaceId),
+            async getOrder(request) {
+              const result = await client.getWorkspaceOrder(request.signal);
+              return result.workspaceIds;
+            },
+            async setOrder(workspaceIds, request) {
+              const result = await client.setWorkspaceOrder(
+                workspaceIds,
+                request.signal,
+              );
+              return result.workspaceIds;
+            },
             createWorkspace: (request, command) =>
               client.createWorkspace(
                 { ...request, idempotencyKey: command.idempotencyKey },
@@ -1703,6 +1715,37 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
+    sessionImports: {
+      create: (request, command) =>
+        client.createSessionImport(
+          {
+            ...request,
+            idempotencyKey: command.idempotencyKey,
+            requestId: managedRequestId(),
+          },
+          command.signal,
+        ),
+      refreshUploadUrls: (request, options) =>
+        client.refreshSessionImportUploadUrls(
+          { ...request, requestId: managedRequestId() },
+          options.signal,
+        ),
+      start: (request, options) =>
+        client.startSessionImport(
+          { ...request, requestId: managedRequestId() },
+          options.signal,
+        ),
+      get: (importId, options) =>
+        client.getSessionImport(
+          { importId, requestId: managedRequestId() },
+          options.signal,
+        ),
+      cancel: (importId, options) =>
+        client.cancelSessionImport(
+          { importId, requestId: managedRequestId() },
+          options.signal,
+        ),
+    },
     ...(options.discoverWorkspaceGit === true
       ? {
           gitDiscovery: {

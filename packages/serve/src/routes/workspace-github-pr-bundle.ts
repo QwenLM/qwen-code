@@ -14,6 +14,7 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerWorkspaceGitHubPrActionsRoutes } from './workspace-github-pr-actions.js';
+import { registerWorkspaceGitHubPrRetargetRoutes } from './workspace-github-pr-retarget.js';
 import {
   createWorkspacePrDecisionCache,
   registerWorkspaceGitHubPrDecisionRoutes,
@@ -63,6 +64,10 @@ interface ReportCacheEntry {
   storedAt: number;
   reports: unknown[];
   warnings: string[];
+}
+
+export interface WorkspacePrCacheLocals {
+  invalidateWorkspacePr?: (workspaceCwd: string, prNumber: number) => void;
 }
 
 export function registerWorkspaceGitHubPrRoutesBundle(
@@ -286,6 +291,8 @@ export function registerWorkspaceGitHubPrRoutesBundle(
       prNumber,
     );
   };
+  // The lazy router shares the parent app's locals with the session routes.
+  (app.locals as WorkspacePrCacheLocals).invalidateWorkspacePr = onPrMutated;
 
   registerWorkspaceGitHubPrDiscussionRoutes(app, {
     workspaceRegistry: deps.workspaceRegistry,
@@ -310,6 +317,13 @@ export function registerWorkspaceGitHubPrRoutesBundle(
   });
 
   registerWorkspaceGitHubPrActionsRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
+    onPrMutated,
+  });
+
+  registerWorkspaceGitHubPrRetargetRoutes(app, {
     workspaceRegistry: deps.workspaceRegistry,
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,

@@ -227,6 +227,8 @@ export const RU_PART6: Record<
   'toolGroup.summary.provideInformation': 'Предоставить сведения',
   'toolGroup.summary.askedQuestions': (v) =>
     `Задано ${v?.count ?? 0} ${ruPlural(v?.count, 'вопрос', 'вопроса', 'вопросов')}`,
+  'toolGroup.summary.waited': (v) =>
+    `Ожидание ${v?.count ?? 0} ${ruPlural(v?.count, 'раз', 'раза', 'раз')}`,
   'toolGroup.summary.otherTools': (v) =>
     `Вызвано ${v?.count ?? 0} ${ruPlural(v?.count, 'другой инструмент', 'других инструмента', 'других инструментов')}`,
   'toolGroup.running': (v) =>

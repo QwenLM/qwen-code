@@ -19,6 +19,11 @@ import {
   useResolvedWebShellSessions,
   useSidebarSessionCatalogQuery,
 } from '../../test/sidebarHarness';
+import {
+  continueGuardedNavigation,
+  hasUnsavedNavigationGuard,
+  registerUnsavedNavigationGuard,
+} from '../../unsaved-navigation-guard';
 
 const mocks = createSidebarMocks({
   connection: { capabilities: undefined },
@@ -226,5 +231,72 @@ describe('WebShellSidebar denied navigation guards', () => {
     expect(onOpenHome).not.toHaveBeenCalled();
     expect(onCollapsedChange).not.toHaveBeenCalled();
     expect(activityButton().getAttribute('aria-pressed')).toBe('false');
+  });
+});
+
+describe('WebShellSidebar unsaved navigation guard', () => {
+  it.each([
+    ['Scheduled Tasks', 'onOpenScheduledTasks'],
+    ['Plugins', 'onOpenPlugins'],
+    ['Settings', 'onOpenSettings'],
+  ] as const)(
+    'intercepts %s navigation while a guard is active and resumes after cleanup',
+    async (label, prop) => {
+      const handler = vi.fn(() =>
+        expect(hasUnsavedNavigationGuard()).toBe(false),
+      );
+      const guard = vi.fn<(proceed: () => void) => void>();
+      const unregister = registerUnsavedNavigationGuard(guard);
+      try {
+        renderSidebar({
+          layout: undefined,
+          activePage: undefined,
+          collapsed: false,
+          [prop]: handler,
+        });
+        await flushSidebar();
+        const button = container.querySelector<HTMLButtonElement>(
+          `button[aria-label="${label}"]`,
+        );
+        expect(button).not.toBeNull();
+        act(() => button!.click());
+        expect(handler).not.toHaveBeenCalled();
+        expect(guard).toHaveBeenCalledOnce();
+        act(() => continueGuardedNavigation(guard.mock.calls[0]![0]));
+        expect(handler).toHaveBeenCalledTimes(1);
+        unregister();
+        act(() => button!.click());
+        expect(handler).toHaveBeenCalledTimes(2);
+      } finally {
+        unregister();
+      }
+    },
+  );
+  it('intercepts New session creation while a guard is active', async () => {
+    const onNewSession = vi.fn().mockResolvedValue(true);
+    const guard = vi.fn<(proceed: () => void) => void>();
+    const unregister = registerUnsavedNavigationGuard(guard);
+    try {
+      renderSidebar({
+        layout: undefined,
+        activePage: undefined,
+        collapsed: false,
+        onNewSession,
+      });
+      const newSession = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="New session"]',
+      );
+      expect(newSession).not.toBeNull();
+      act(() => newSession!.click());
+      expect(onNewSession).not.toHaveBeenCalled();
+      expect(guard).toHaveBeenCalledOnce();
+      await act(async () => {
+        continueGuardedNavigation(guard.mock.calls[0]![0]);
+        await Promise.resolve();
+      });
+      expect(onNewSession).toHaveBeenCalledOnce();
+    } finally {
+      unregister();
+    }
   });
 });

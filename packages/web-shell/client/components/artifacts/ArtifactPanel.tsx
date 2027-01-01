@@ -63,6 +63,8 @@ import {
   NetworkIcon,
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { useTerminalRename } from './use-terminal-rename';
+import type { TerminalUnavailableHandler } from './terminal-tabs';
 import { SessionSourceNavigation } from '../sources/session-source-navigation';
 import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
@@ -215,7 +217,10 @@ import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
 import type { PreviewSources } from '../preview/web-preview-services';
-import { ArtifactsListPanel } from './ArtifactsListPanel';
+import {
+  ArtifactsListPanel,
+  useArtifactsListFilter,
+} from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
@@ -456,7 +461,10 @@ export type ArtifactPanelTab =
       kind: 'terminal';
       title: string;
       workspaceCwd?: string;
+      sessionId?: string;
       initialized?: boolean;
+      selectedAt?: number;
+      unavailable?: boolean;
     }
   | {
       id: string;
@@ -564,6 +572,7 @@ interface ArtifactPanelProps {
    */
   sessionArtifacts?: readonly DaemonSessionArtifact[];
   previewSources?: PreviewSources;
+  artifactTurnId?: string;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
   tabs: readonly ArtifactPanelTab[];
@@ -608,6 +617,10 @@ interface ArtifactPanelProps {
   onOpenChangeOverview?: () => void;
   /** Open an interactive terminal tab in this panel (shown as an empty-state action). */
   onOpenTerminal?: () => void;
+  onCreateTerminal?: () => void;
+  onRenameTerminal?: (id: string, title: string) => boolean | void;
+  onTerminalUnavailable?: TerminalUnavailableHandler;
+  onTerminalLive?: (id: string) => () => void;
   /** Open this session's trajectory tab (shown as an empty-state action). */
   onOpenTrajectory?: () => void;
   /**
@@ -870,6 +883,7 @@ export function ArtifactPanel({
   artifacts,
   sessionArtifacts,
   previewSources,
+  artifactTurnId,
   onOpenArtifact,
   tabs,
   activeTabId,
@@ -893,6 +907,10 @@ export function ArtifactPanel({
   changeOverviewAvailable = false,
   onOpenChangeOverview,
   onOpenTerminal,
+  onCreateTerminal,
+  onRenameTerminal,
+  onTerminalUnavailable,
+  onTerminalLive,
   onOpenTrajectory,
   trajectoryTabId,
   trajectoryNavigation,
@@ -998,6 +1016,14 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const artifactsTabScopeKey =
+    activeTab?.kind === 'artifacts'
+      ? `${workspaceCwd ?? ''}:${activeTab.id}`
+      : '';
+  const artifactListFilterProps = useArtifactsListFilter(
+    artifactsTabScopeKey,
+    currentSessionId ?? '',
+  );
   const {
     status: sideTaskStatus,
     onStatus,
@@ -1065,7 +1091,8 @@ export function ArtifactPanel({
   const hasArchivableSideTasks = sideTasks.some(
     (sideTask) => sideTask.archivable === true,
   );
-  const showTerminalMenuItem = Boolean(onOpenTerminal);
+  const terminalMenuAction = onCreateTerminal ?? onOpenTerminal;
+  const rename = useTerminalRename(activeTab, onRenameTerminal);
   const showWebPreviewMenuItem =
     items.includes('webPreview') && Boolean(onOpenWebPreview);
   const hasBlankPreview = tabs.some(
@@ -1216,6 +1243,10 @@ export function ArtifactPanel({
             : tab.kind === 'review' && !tab.title
               ? t('turnOutputs.review')
               : tab.title,
+      closeLabel:
+        tab.kind === 'terminal'
+          ? `${t('terminal.tabs.close')}: ${tab.title}`
+          : undefined,
       icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
       iconClassName:
         getArtifactPanelTabKind(tab) === 'artifact'
@@ -1265,10 +1296,10 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showTerminalMenuItem && (showChangesMenuItem || showSideTaskMenuItems)
+    ...(terminalMenuAction && (showChangesMenuItem || showSideTaskMenuItems)
       ? [{ key: 'sep-terminal', separator: true as const }]
       : []),
-    ...(showTerminalMenuItem
+    ...(terminalMenuAction
       ? [
           {
             key: 'terminal',
@@ -1279,11 +1310,14 @@ export function ArtifactPanel({
                 aria-hidden="true"
               />
             ),
-            label: t('terminal.title'),
-            onSelect: () => onOpenTerminal?.(),
+            label: onCreateTerminal
+              ? t('terminal.tabs.new')
+              : t('terminal.title'),
+            onSelect: () => terminalMenuAction(),
           },
         ]
       : []),
+    ...rename.items,
     ...(showWebPreviewMenuItem
       ? [
           {
@@ -1558,6 +1592,7 @@ export function ArtifactPanel({
       onSelectTab={onSelectTab}
       onCloseTab={onCloseTab}
       menuEntries={menuEntries}
+      menuTriggerRef={rename.menuTriggerRef}
       emptyActions={emptyActions}
       headerLeading={
         explainTask && onExplainTask ? (
@@ -1682,6 +1717,9 @@ export function ArtifactPanel({
             >
               <TerminalPanel
                 terminalId={tab.id}
+                unavailable={tab.unavailable}
+                onUnavailable={onTerminalUnavailable}
+                onLive={onTerminalLive}
                 cwd={tab.workspaceCwd ?? workspaceCwd}
                 active={tab.id === activeTab?.id}
                 enabled={tab.initialized !== false}
@@ -2048,10 +2086,20 @@ export function ArtifactPanel({
             />
           ) : activeTab.kind === 'artifacts' ? (
             <ArtifactsListPanel
-              key={activeTab.id}
+              key={artifactsTabScopeKey}
               sessionId={activeTab.sessionId}
-              artifacts={sessionArtifacts ?? artifacts}
+              currentTurnId={
+                activeTab.sessionId === currentSessionId
+                  ? artifactTurnId
+                  : undefined
+              }
+              artifacts={
+                currentSessionId && activeTab.sessionId !== currentSessionId
+                  ? []
+                  : (sessionArtifacts ?? artifacts)
+              }
               loading={loading}
+              {...artifactListFilterProps}
               onOpenArtifact={onOpenArtifact}
             />
           ) : activeTab.kind === 'pr' ? (
@@ -2143,7 +2191,10 @@ export function ArtifactPanel({
     </RightPanelShell>
   );
   return (
-    <TableComposerProvider value={panelComposer}>{panel}</TableComposerProvider>
+    <TableComposerProvider value={panelComposer}>
+      {panel}
+      {rename.dialog}
+    </TableComposerProvider>
   );
 }
 

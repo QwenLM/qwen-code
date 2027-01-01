@@ -36,6 +36,9 @@ export interface HostedMonitorWakeTurn {
    * a settle hook tell a channel turn apart.
    */
   readonly source?: string;
+  /** The Store's answer that it can never serve this turn's input: the turn
+   * ends without running, and `text` is empty. */
+  readonly unreadable?: unknown;
 }
 
 export type HostedMonitorWakeState = 'idle' | 'busy' | 'blocked';
@@ -44,6 +47,8 @@ export type HostedMonitorWakeState = 'idle' | 'busy' | 'blocked';
  * A durable-resource read that faulted after the Store's own retry: the
  * committed input is still owed, so the pump retries the read on its
  * cadence instead of parking the resident Session as terminally broken.
+ * A Store verdict that the resource itself is missing or unreadable rides
+ * here too until `isLostWakeInput` classifies it as terminal.
  */
 export class MonitorWakeTransientReadError extends Error {}
 
@@ -64,8 +69,9 @@ export function wakeHasPriorAttempt(
 export interface HostedMonitorWakeDeps {
   /**
    * The oldest pending monitor notification with its envelope text, or
-   * undefined when the Session owes none. Read failures must throw; a
-   * durable resource fault throws as {@link MonitorWakeTransientReadError}
+   * undefined when the Session owes none. An input the Store can never serve
+   * answers as `unreadable`. Other read failures must throw; a durable
+   * resource fault throws as {@link MonitorWakeTransientReadError}
    * and the pump retries it on its cadence, while anything else reports
    * through {@link failed}.
    */

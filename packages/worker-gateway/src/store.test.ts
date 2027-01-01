@@ -346,6 +346,65 @@ describe('SqliteGatewayStore', () => {
     }
   });
 
+  it('invalidates confirmed_drains via invalidate_drain_on_reuse when a stopped lease transitions back to RUNNING', () => {
+    const dbPath = createTempDbPath();
+    const store = new SqliteGatewayStore(dbPath);
+    const now = 1_700_000_000_000;
+    const storageRef = computeExternalStorageRef('worker-gateway', 'pwk_1', 1);
+
+    const makeLease = (leaseId: string, handle: string) => ({
+      filesDrain: true,
+      leaseId,
+      leaseTokenHash: sha256Hex(`token-${leaseId}`),
+      leaseEpoch: 1,
+      handle,
+      runtimeInstanceId: `rt-${leaseId}`,
+      runtimeIncarnation: `inc-${leaseId}`,
+      provisionRequestId: `prov-${leaseId}`,
+      identity: `ident-${leaseId}`,
+      tenantId: 'tenant-1',
+      actorId: 'actor-1',
+      workspaceId: 'pw_ws1',
+      nodeId: 'pwn_1',
+      canonicalRoot: '/Users/alice/My Project',
+      virtualMountRoot: '/personal/pw_ws1',
+      providerId: 'worker-gateway',
+      physicalKey: 'pwk_1',
+      registrationRevision: 1,
+      storageRef,
+      state: 'RUNNING' as const,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    try {
+      const lease1 = makeLease('lease-reuse-1', 'str:handle-reuse-1');
+      const lease2 = makeLease('lease-reuse-2', 'str:handle-reuse-2');
+      store.upsertLease(lease1);
+      store.upsertLease(lease2);
+
+      const receipt1 = '{"protocolVersion":2,"state":"drained","receipts":[]}';
+      const receipt2 = '{"protocolVersion":2,"state":"drained","other":true}';
+
+      expect(store.stopIfCurrent(lease1, now + 10, receipt1)).toBe(true);
+      expect(store.stopIfCurrent(lease2, now + 10, receipt2)).toBe(true);
+      expect(store.confirmedDrain(lease1.leaseId)).toBe(receipt1);
+      expect(store.confirmedDrain(lease2.leaseId)).toBe(receipt2);
+
+      // Updating a STOPPED lease while keeping state = STOPPED preserves its receipt.
+      store.updateLeaseState(lease1.leaseId, 'STOPPED', now + 20);
+      expect(store.confirmedDrain(lease1.leaseId)).toBe(receipt1);
+
+      // Transitioning back to RUNNING triggers invalidate_drain_on_reuse for only this lease.
+      store.updateLeaseState(lease1.leaseId, 'RUNNING', now + 30);
+      expect(store.findLeaseById(lease1.leaseId)?.state).toBe('RUNNING');
+      expect(store.confirmedDrain(lease1.leaseId)).toBeNull();
+      expect(store.confirmedDrain(lease2.leaseId)).toBe(receipt2);
+    } finally {
+      store.close();
+    }
+  });
+
   it('does not create filesystem parents for SQLite file: URIs', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-gateway-store-'));
     tempDirs.push(dir);

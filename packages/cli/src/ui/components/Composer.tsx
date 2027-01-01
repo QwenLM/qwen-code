@@ -50,7 +50,9 @@ export const Composer = ({
     config.getAuthType() === AuthType.QWEN_SUBSCRIPTION;
   const uiActions = useUIActions();
   const showInput =
-    uiState.isInputActive || uiState.isStatusLineDialogOpen || isBackgrounded;
+    uiState.isInputActive ||
+    uiState.isStatusLineDialogOpen ||
+    (isBackgrounded && uiState.isConfigInitialized);
   const { vimEnabled } = useVimModeState();
   const modBand = useModBand(config);
 

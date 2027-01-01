@@ -1027,6 +1027,8 @@ export function registerHostedSessionOpenRoutes({
     const stopMessages = body?.['stopMessages'] === true;
     const childWorkspaces = body?.['childWorkspaces'] === true;
     const childSnapshots = childWorkspaces && body?.['childSnapshots'] === true;
+    const sameWorkspaceWorktreeDelegation =
+      body?.['sameWorkspaceWorktreeDelegation'] === true;
     const crossWorkspaceDelegation =
       body?.['crossWorkspaceDelegation'] === true;
     if (
@@ -1455,7 +1457,7 @@ export function registerHostedSessionOpenRoutes({
       } else {
         resident.publicChildLaunchEnabled = launchEnabled;
         if (
-          crossWorkspaceDelegation &&
+          (crossWorkspaceDelegation || sameWorkspaceWorktreeDelegation) &&
           resident.childRuns &&
           (resident.shell || resident.backgroundLane)
         )
@@ -1466,6 +1468,8 @@ export function registerHostedSessionOpenRoutes({
       resident.childWorkspaces = childWorkspaces;
       resident.childSnapshots = childSnapshots;
       resident.crossWorkspaceDelegation = crossWorkspaceDelegation;
+      resident.sameWorkspaceWorktreeDelegation =
+        sameWorkspaceWorktreeDelegation;
       if (
         !resident.active &&
         brokerOptions &&
@@ -2527,6 +2531,7 @@ export function registerHostedSessionOpenRoutes({
         ...(childWorkspaces ? { childWorkspaces: true } : {}),
         ...(childSnapshots ? { childSnapshots: true } : {}),
         ...(crossWorkspaceDelegation ? { crossWorkspaceDelegation: true } : {}),
+        sameWorkspaceWorktreeDelegation,
         ...(toolProfile ? { toolProfile } : {}),
         ...(foregroundOnly ? { foregroundOnly: true } : {}),
         ...(askUserQuestionEnabled ? {} : { askUserQuestionEnabled: false }),
@@ -2864,6 +2869,7 @@ export function registerHostedSessionOpenRoutes({
           // agents only delegations use it: publicChildLaunchEnabled is off.
           if (
             attachesChildAgents ||
+            sameWorkspaceWorktreeDelegation ||
             crossWorkspaceDelegation ||
             session.managed.authority
               .extensionRecordsInDomain('child_run')

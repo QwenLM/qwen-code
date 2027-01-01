@@ -43,7 +43,20 @@ import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import { discardSubmittedPastedImages } from './pasted-image-uploads';
 import type { EditorHandle } from './useComposerCore';
 import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
+import {
+  contentHasDegradedMedia,
+  contentHasUnhydratedMedia,
+  contentToFiles,
+  contentToImages,
+  toStoreFiles,
+  toStoreImages,
+} from './useQueuedPrompts-media';
 import { onceCallback, removeInjectedFromQueue } from '../midTurnDedup';
+import {
+  queueOwnerKey,
+  QueueRemovalReceipts,
+  resolveStashKey,
+} from './queued-prompt-owner';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import { hasStaleLocalFile } from '../utils/composerTag';
 import { MAX_REPLY_QUOTES_PER_MESSAGE } from '../utils/reply-quote';
@@ -59,11 +72,11 @@ import type {
 import { filePromptReference } from '../daemon/session/prompt-attachments';
 import { readWorkspaceFileAsBlob } from '../components/artifacts/artifactUtils';
 import {
-  MAX_FILE_ATTACHMENT_DATA_BYTES,
-  normalizeImageMediaType,
-  normalizeTextMediaType,
-  sanitizeAttachmentName,
-} from '../utils/imageIngestion';
+  annotatedFile,
+  annotatedFiles,
+  queuedPromptHistoryOptions,
+} from './useQueuedPrompts-annotations';
+import { MAX_FILE_ATTACHMENT_DATA_BYTES } from '../utils/imageIngestion';
 
 interface RefBox<T> {
   current: T;
@@ -131,37 +144,6 @@ class PromptDispatchBlockedError extends Error {}
 
 const MAX_COMPLETED_PROMPT_IDS = 100;
 
-function queueOwnerKey(
-  workspaceCwd: string | undefined,
-  sessionId: string | undefined,
-): string | undefined {
-  return sessionId ? `${workspaceCwd ?? ''}\u0000${sessionId}` : undefined;
-}
-
-/**
- * Resolve the stash key holding `sessionId`'s prompts as of NOW.
- *
- * The workspace half of an owner key can resolve — or change — at any time, and
- * the owner-change effect relocates the whole stash onto the new key and
- * deletes the old one. A key captured when an insert started can therefore be
- * gone by the time that insert settles; writing through it would silently drop
- * the update. Session ids are unique (the same invariant the relocation itself
- * relies on), so any stash whose session half matches belongs to this session.
- */
-function resolveStashKey(
-  stash: ReadonlyMap<string, QueuedPrompt[]>,
-  capturedKey: string | undefined,
-  sessionId: string | undefined,
-): string | undefined {
-  if (capturedKey !== undefined && stash.has(capturedKey)) return capturedKey;
-  if (!sessionId) return capturedKey;
-  const suffix = `\u0000${sessionId}`;
-  for (const key of stash.keys()) {
-    if (key.endsWith(suffix)) return key;
-  }
-  return capturedKey;
-}
-
 function isLocallyHeldPrompt(prompt: QueuedPrompt): boolean {
   return (
     prompt.serverPromptId === undefined &&
@@ -191,74 +173,6 @@ function retireChainWhenDrained<T extends { tail: Promise<void> }>(
     ref.current = null;
   };
   void tail.then(settle, settle);
-}
-
-interface AnnotatedFiles {
-  displayText: string;
-  paths: string[];
-}
-
-function annotatedFiles(
-  text: string,
-  inputAnnotations: readonly DaemonInputAnnotation[] | undefined,
-): AnnotatedFiles | undefined {
-  if (!inputAnnotations || inputAnnotations.length === 0) {
-    return { displayText: text.trim(), paths: [] };
-  }
-  const leadingWhitespace = text.length - text.trimStart().length;
-  const trimmed = text.trim();
-  const ranges: Array<{ start: number; end: number }> = [];
-  const paths: string[] = [];
-  let previousEnd = 0;
-  for (const annotation of inputAnnotations) {
-    const start = annotation.start - leadingWhitespace;
-    const end = annotation.end - leadingWhitespace;
-    const metadata = annotation.reference.metadata;
-    // Local references must keep their annotations on the next-turn path.
-    // Only workspace files can be converted to mid-turn attachments.
-    if (metadata && typeof metadata === 'object' && 'localFile' in metadata) {
-      return undefined;
-    }
-    const fileKind =
-      metadata && typeof metadata === 'object' && 'fileKind' in metadata
-        ? metadata.fileKind
-        : undefined;
-    if (
-      annotation.reference.kind !== 'file' ||
-      (fileKind !== undefined && fileKind !== 'file') ||
-      !annotation.reference.value ||
-      start < previousEnd ||
-      start < 0 ||
-      end > trimmed.length ||
-      trimmed.slice(start, end) !== annotation.text
-    ) {
-      return undefined;
-    }
-    previousEnd = end;
-    if (normalizeImageMediaType('', annotation.reference.value)) {
-      ranges.push({ start, end });
-      paths.push(annotation.reference.value);
-    }
-  }
-  let displayText = trimmed;
-  for (const range of ranges.reverse()) {
-    displayText = `${displayText.slice(0, range.start)}${displayText.slice(range.end)}`;
-  }
-  return {
-    displayText: displayText.trim(),
-    paths,
-  };
-}
-
-function annotatedFile(filePath: string): PromptFile {
-  const name = sanitizeAttachmentName(filePath);
-  return {
-    name,
-    media_type:
-      normalizeImageMediaType('', name) ??
-      normalizeTextMediaType('', name) ??
-      'application/octet-stream',
-  };
 }
 
 type RefreshPendingPromptsResult =
@@ -301,117 +215,6 @@ function areQueuedPromptsEqual(
         (other.inputAnnotations?.length ?? 0)
     );
   });
-}
-
-function toStoreImages(
-  images: readonly PromptImage[] | undefined,
-): Array<{ data: string; mimeType: string }> | undefined {
-  if (!images || images.length === 0) return undefined;
-  return images.map((image) => ({
-    data: image.data,
-    mimeType: image.media_type || 'image/*',
-  }));
-}
-
-/**
- * Recover queued-row images from a reconciliation snapshot's media blocks.
- * After a page refresh the in-memory pending admission is gone, so the daemon
- * snapshot is the only source left for the attachments.
- */
-function contentToImages(
-  content: readonly PromptContentBlock[] | undefined,
-): PromptImage[] | undefined {
-  if (!content || content.length === 0) return undefined;
-  const images: PromptImage[] = [];
-  for (const block of content) {
-    if (typeof block !== 'object' || block === null) continue;
-    const record = block as Record<string, unknown>;
-    if (record['type'] !== 'image') continue;
-    const data = record['data'];
-    const mimeType = record['mimeType'];
-    if (typeof data === 'string') {
-      images.push({
-        data,
-        media_type: typeof mimeType === 'string' ? mimeType : 'image/*',
-      });
-    }
-  }
-  return images.length > 0 ? images : undefined;
-}
-
-function contentToFiles(
-  content: readonly PromptContentBlock[] | undefined,
-): PromptFile[] | undefined {
-  if (!content || content.length === 0) return undefined;
-  const files: PromptFile[] = [];
-  for (const block of content) {
-    if (typeof block !== 'object' || block === null) continue;
-    const record = block as Record<string, unknown>;
-    if (
-      record['type'] !== 'resource' ||
-      typeof record['attachmentId'] !== 'string'
-    ) {
-      continue;
-    }
-    files.push({
-      name: record['attachmentId'],
-      attachmentId: record['attachmentId'],
-      media_type:
-        typeof record['mimeType'] === 'string'
-          ? record['mimeType']
-          : 'application/octet-stream',
-      ...(typeof record['size'] === 'number' ? { size: record['size'] } : {}),
-    });
-  }
-  return files.length > 0 ? files : undefined;
-}
-
-// The SDK substitutes this text block for a attachment reference it could not
-// hydrate (DaemonSessionClient.hydrateBlock); keep in sync with the SDK.
-const MEDIA_UNAVAILABLE_PLACEHOLDER = '[Attachment is no longer available]';
-
-function contentHasDegradedMedia(
-  content: readonly PromptContentBlock[] | undefined,
-): boolean {
-  if (!content || content.length === 0) return false;
-  return content.some((block) => {
-    if (typeof block !== 'object' || block === null) return false;
-    const record = block as Record<string, unknown>;
-    return (
-      record['type'] === 'text' &&
-      record['text'] === MEDIA_UNAVAILABLE_PLACEHOLDER
-    );
-  });
-}
-
-// A transient hydration failure (anything but 404/410) returns the raw
-// reference block — an image-shaped block without string `data` — instead of
-// the placeholder (DaemonSessionClient.hydrateBlock). Treat it as provisional
-// degradation: the daemon still holds the blob, so a later hydrated snapshot
-// upgrades the row back, while editing it must stay blocked.
-function contentHasUnhydratedMedia(
-  content: readonly PromptContentBlock[] | undefined,
-): boolean {
-  if (!content || content.length === 0) return false;
-  return content.some((block) => {
-    if (typeof block !== 'object' || block === null) return false;
-    const record = block as Record<string, unknown>;
-    return (
-      (record['type'] === 'image' && typeof record['data'] !== 'string') ||
-      (record['type'] === 'resource' &&
-        typeof record['attachmentId'] === 'string')
-    );
-  });
-}
-
-function toStoreFiles(
-  files: readonly PromptFile[] | undefined,
-): Array<{ name: string; mimeType: string }> | undefined {
-  if (!files || files.length === 0) return undefined;
-  return files.map((file) => ({
-    name: file.name,
-    mimeType: file.media_type || 'text/plain',
-  }));
 }
 
 // The daemon renders a text-less prompt with an image block as this
@@ -523,6 +326,8 @@ export interface UseQueuedPromptsResult {
     submittedPrompt?: string,
     extraBlocks?: readonly PromptContentBlock[],
     promptLink?: PromptLinkSubmissionMeta,
+    suppressInputHistory?: boolean,
+    options?: { restoreOnFailure?: boolean; onRemoved?: () => void },
   ) => boolean;
   removeQueuedPrompt: (id: number) => void;
   insertQueuedPrompt: (id: number) => Promise<void>;
@@ -625,6 +430,7 @@ export function useQueuedPrompts({
       ownerTokenRef.current === token && token.snapshot.isCurrent(),
   );
   const queuedPromptsOwnerRef = useRef(ownerToken);
+  const removalReceipts = useRef(new QueueRemovalReceipts());
   /**
    * Prompts the serial release chain has stamped `submitting` but not yet
    * handed to `submitPendingPrompt`. Each link drops its own id as it fires,
@@ -1069,6 +875,10 @@ export function useQueuedPrompts({
           id: nextQueuedPromptIdRef.current++,
           sessionId: targetSessionId,
           text: serverPrompt.text,
+          onRemoved: removalReceipts.current.take(
+            targetSessionId,
+            serverPrompt.promptId,
+          ),
           ...(serverImages ? { images: serverImages } : {}),
           ...(serverFiles ? { files: serverFiles } : {}),
           serverPromptId: serverPrompt.promptId,
@@ -1657,6 +1467,10 @@ export function useQueuedPrompts({
           id: nextQueuedPromptIdRef.current++,
           sessionId: targetSessionId,
           text: message.text,
+          onRemoved: removalReceipts.current.take(
+            targetSessionId,
+            message.messageId,
+          ),
           ...(images ? { images } : {}),
           ...(files ? { files } : {}),
           // A hydration-failure placeholder in the snapshot means the row's
@@ -1763,6 +1577,10 @@ export function useQueuedPrompts({
         pendingResult.status === 'refreshed',
       );
       pruneMissingMidTurnRows(waitingIds, targetSessionId);
+      // Both queues have now reattached receipts for every surviving row.
+      if (pendingResult.status === 'refreshed') {
+        removalReceipts.current.reconciled(targetSessionId);
+      }
       return snapshot;
     },
     [
@@ -1811,7 +1629,11 @@ export function useQueuedPrompts({
   }, [reportError, t]);
 
   const restoreQueuedPromptsToEditor = useCallback(
-    (prompts: readonly QueuedPrompt[], targetSessionId?: string): boolean => {
+    (
+      prompts: readonly QueuedPrompt[],
+      targetSessionId?: string,
+      options?: { skipSystemPrompts?: boolean },
+    ): boolean => {
       if (
         !isCurrentOwnerTokenRef.current(ownerTokenRef.current) ||
         (targetSessionId !== undefined &&
@@ -1819,11 +1641,15 @@ export function useQueuedPrompts({
       ) {
         return false;
       }
+      const restorable = options?.skipSystemPrompts
+        ? prompts.filter((prompt) => prompt.restoreToDraft !== false)
+        : prompts;
+      if (restorable.length === 0) return false;
       const editor = editorRef.current;
       if (!editor) return false;
       return restoreQueuedPromptsIntoEditor({
         editor,
-        prompts,
+        prompts: restorable,
         restoredPromptIds: restoredPromptIdsRef.current,
         onRestorePromptLink: onRestorePromptLinkRef.current,
       });
@@ -1873,6 +1699,8 @@ export function useQueuedPrompts({
                 prompt.midTurnMessageId === undefined) ||
               prompt.midTurnFailedAction === 'edit',
           ),
+          undefined,
+          { skipSystemPrompts: true },
         );
         if (previousOwnerKey) {
           heldPromptsByOwnerRef.current.delete(previousOwnerKey);
@@ -1883,6 +1711,12 @@ export function useQueuedPrompts({
         pendingMidTurnAdmissionsRef.current.clear();
         clearedUnconfirmedPromptIdsRef.current.clear();
       }
+    }
+    if (previousOwner.sessionId) {
+      removalReceipts.current.stash(
+        previousOwner.sessionId,
+        queuedPromptsRef.current,
+      );
     }
     if (previousOwnerKey) {
       const heldPrompts = queuedPromptsRef.current
@@ -1944,7 +1778,9 @@ export function useQueuedPrompts({
         prompt.midTurnFailedAction === 'edit',
     );
     if (interruptedPrompts.length > 0) {
-      restoreQueuedPromptsToEditorRef.current(interruptedPrompts);
+      restoreQueuedPromptsToEditorRef.current(interruptedPrompts, undefined, {
+        skipSystemPrompts: true,
+      });
     }
     queuedPromptsOwnerRef.current = ownerToken;
     const nextOwnerKey = queueOwnerKey(workspaceCwd, sessionId);
@@ -1977,7 +1813,9 @@ export function useQueuedPrompts({
       }
     }
     if (nextOwnerKey && stoppedHeldOwnersRef.current.delete(nextOwnerKey)) {
-      restoreQueuedPromptsToEditorRef.current(heldPrompts);
+      restoreQueuedPromptsToEditorRef.current(heldPrompts, undefined, {
+        skipSystemPrompts: true,
+      });
       heldPromptsByOwnerRef.current.delete(nextOwnerKey);
       heldPrompts = [];
     }
@@ -2284,6 +2122,12 @@ export function useQueuedPrompts({
         }
         if (!midTurn?.started)
           midTurnAdmissionCallbacksRef.current.delete(promptId);
+        const row = queuedPromptsRef.current.find(
+          (item) => (item.serverPromptId ?? item.midTurnMessageId) === promptId,
+        );
+        const onRemoved =
+          row?.onRemoved ?? removalReceipts.current.take(sessionId, promptId);
+        onRemoved?.();
         hideSettledServerPrompt(promptId);
         const callback = completionCallbacksRef.current.get(promptId);
         completionCallbacksRef.current.delete(promptId);
@@ -2332,6 +2176,27 @@ export function useQueuedPrompts({
       submitAbortControllersRef.current.set(localId, submitAbort);
       let admissionStarted = false;
       let refreshedInBody = false;
+      const keepRemovalReceipt = (serverPromptId: string) => {
+        if (!targetSessionId || !prompt.onRemoved) return;
+        const existing = queuedPromptsRef.current.find(
+          (item) => item.serverPromptId === serverPromptId,
+        );
+        if (existing) {
+          if (!existing.onRemoved) {
+            const next = queuedPromptsRef.current.map((item) =>
+              item === existing
+                ? { ...item, onRemoved: prompt.onRemoved }
+                : item,
+            );
+            queuedPromptsRef.current = next;
+            setQueuedPrompts(next);
+          }
+          return;
+        }
+        removalReceipts.current.stash(targetSessionId, [
+          { ...prompt, serverPromptId },
+        ]);
+      };
 
       if (!canQueryPendingPromptsRef.current) {
         // Hosts without native queue routes use the same streaming send as
@@ -2347,6 +2212,7 @@ export function useQueuedPrompts({
         return sessionActions
           .sendPrompt(prompt.text, {
             submittedPrompt: prompt.submittedPrompt,
+            ...queuedPromptHistoryOptions(prompt.suppressInputHistory),
             ...(prompt.promptLink ?? {}),
             images: prompt.images,
             files: prompt.files,
@@ -2397,7 +2263,9 @@ export function useQueuedPrompts({
               !admissionStarted &&
               !(error instanceof PromptDispatchBlockedError)
             ) {
-              restoreQueuedPromptsToEditor([prompt], targetSessionId);
+              restoreQueuedPromptsToEditor([prompt], targetSessionId, {
+                skipSystemPrompts: true,
+              });
             }
             reportError(error, t('queue.queueFailed'));
           })
@@ -2417,6 +2285,7 @@ export function useQueuedPrompts({
           ...(prompt.submittedPrompt !== undefined
             ? { submittedPrompt: prompt.submittedPrompt }
             : {}),
+          ...queuedPromptHistoryOptions(prompt.suppressInputHistory),
           ...(prompt.promptLink ?? {}),
           images: prompt.images,
           files: prompt.files,
@@ -2433,11 +2302,12 @@ export function useQueuedPrompts({
           if (submitAbortControllersRef.current.get(localId) === submitAbort) {
             submitAbortControllersRef.current.delete(localId);
           }
-          if (
+          const accepted =
             !result.removedAfterAbort &&
-            native.lifecycle.get(result.promptId) !== 'removed'
-          ) {
+            native.lifecycle.get(result.promptId) !== 'removed';
+          if (accepted) {
             runAdmitted?.();
+            keepRemovalReceipt(result.promptId);
           }
           if (
             !isCurrentOwnerTokenRef.current(ownerToken) ||
@@ -3009,11 +2879,12 @@ export function useQueuedPrompts({
             typeof error === 'object' && error !== null
               ? (error as { admittedPromptId?: unknown }).admittedPromptId
               : undefined;
-          if (
+          const admitted =
             typeof admittedPromptId === 'string' &&
-            native.lifecycle.get(admittedPromptId) !== 'removed'
-          ) {
+            native.lifecycle.get(admittedPromptId) !== 'removed';
+          if (admitted && typeof admittedPromptId === 'string') {
             runAdmitted?.();
+            keepRemovalReceipt(admittedPromptId);
           }
           if (
             !isCurrentOwnerTokenRef.current(ownerToken) ||
@@ -3091,7 +2962,9 @@ export function useQueuedPrompts({
             !admissionStarted &&
             !(error instanceof PromptDispatchBlockedError)
           ) {
-            restoreQueuedPromptsToEditor([prompt], targetSessionId);
+            restoreQueuedPromptsToEditor([prompt], targetSessionId, {
+              skipSystemPrompts: true,
+            });
           }
           // A message now visible in the transcript was admitted and started,
           // so a queue-failure toast beside it would be false — the reason
@@ -3222,8 +3095,11 @@ export function useQueuedPrompts({
       submittedPrompt?: string,
       extraBlocks?: readonly PromptContentBlock[],
       promptLink?: PromptLinkSubmissionMeta,
+      suppressInputHistory = false,
+      options?: { restoreOnFailure?: boolean; onRemoved?: () => void },
     ) => {
       const onAdmittedOnce = onceCallback(onAdmitted);
+      const keepOutOfDraft = options?.restoreOnFailure === false;
       const trimmed = text.trim();
       if (
         !trimmed &&
@@ -3267,6 +3143,7 @@ export function useQueuedPrompts({
         (fileList.length === 0 || canSendMidTurnFiles) &&
         annotated !== undefined &&
         (annotatedFileList.length === 0 || canSendMidTurnAnnotatedFiles) &&
+        !suppressInputHistory &&
         !isCommandPrompt(trimmed, shellCommandEnabled);
       const midTurnMessageId =
         shouldInsertMidTurn && canQueryMidTurn
@@ -3304,6 +3181,8 @@ export function useQueuedPrompts({
           payloadCompleteness:
             annotatedFileList.length > 0 ? 'summary-only' : 'complete',
           onAdmitted: midTurnAdmitted,
+          onRemoved: onceCallback(options?.onRemoved),
+          ...(keepOutOfDraft ? { restoreToDraft: false } : {}),
         };
         pendingMidTurnAdmissionsRef.current.set(midTurnMessageId, {
           prompt: pendingAdmission,
@@ -3594,7 +3473,11 @@ export function useQueuedPrompts({
                 // leaking it across the session switch.
                 if (pendingAdmissionStillOwned) {
                   if (!(error instanceof PromptDispatchBlockedError)) {
-                    restoreQueuedPromptsToEditor([restoreAdmission], undefined);
+                    restoreQueuedPromptsToEditor(
+                      [restoreAdmission],
+                      undefined,
+                      { skipSystemPrompts: true },
+                    );
                   }
                   reportError(error, t('queue.queueFailed'));
                 }
@@ -3620,6 +3503,7 @@ export function useQueuedPrompts({
                 restoreQueuedPromptsToEditor(
                   [restoreAdmission],
                   targetSessionId,
+                  { skipSystemPrompts: true },
                 );
               }
               reportError(error, t('queue.queueFailed'));
@@ -3681,6 +3565,7 @@ export function useQueuedPrompts({
       const prompt: QueuedPrompt = {
         ...(submittedPrompt !== undefined ? { submittedPrompt } : {}),
         ...(promptLink ? { promptLink } : {}),
+        ...(suppressInputHistory ? { suppressInputHistory: true } : {}),
         id: nextQueuedPromptIdRef.current++,
         sessionId: targetSessionId,
         text: trimmed,
@@ -3691,6 +3576,8 @@ export function useQueuedPrompts({
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
         onComplete,
         onAdmitted: onAdmittedOnce,
+        onRemoved: onceCallback(options?.onRemoved),
+        ...(keepOutOfDraft ? { restoreToDraft: false } : {}),
         payloadCompleteness: 'complete',
         ...(holdQueuedPromptsLocallyRef.current
           ? {}
@@ -4027,6 +3914,7 @@ export function useQueuedPrompts({
           },
         );
         removingPromptIds.delete(target.serverPromptId);
+        if (result.removed) target.onRemoved?.();
         if (!isCurrentOwnerTokenRef.current(ownerToken)) return result.removed;
         if (!result.removed) {
           setQueuedPromptFlags(target.id, {
@@ -4124,6 +4012,7 @@ export function useQueuedPrompts({
           { sessionId: target.sessionId },
         );
         if (result.removed) {
+          target.onRemoved?.();
           await Promise.allSettled(
             (target.files ?? []).flatMap((file) =>
               file.attachmentId
@@ -4805,6 +4694,7 @@ export function useQueuedPrompts({
               sessionId: prompt.sessionId,
             });
             if (result.removed) {
+              prompt.onRemoved?.();
               completionCallbacksRef.current.delete(promptId);
               pendingEchoByPromptIdRef.current.delete(promptId);
               startedDuringRemovalRef.current.delete(promptId);

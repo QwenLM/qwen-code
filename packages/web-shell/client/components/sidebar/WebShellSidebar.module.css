@@ -1460,6 +1460,10 @@ button.livePendingSession:hover {
   --more-indent: 44px;
 }
 
+.compactTreeRow + .showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 30px;
+}
+
 .selectionRow + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 60px;
 }
@@ -2089,6 +2093,37 @@ button.livePendingSession:hover {
 /* Let sidebarPulse's 18px box-shadow halo fade round past the 14px icon slot. */
 .sessionDetailsRow .sessionDetailsStatusDot {
   overflow: visible;
+}
+
+.sessionDetailsRow .sessionDetailsStackMember {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.sessionDetailsRow .sessionDetailsStackMember svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
+.sessionDetailsRow .sessionDetailsStackSignalDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+  overflow: visible;
+}
+
+.sessionDetailsStackSignalDot[data-pr-tone='danger'] {
+  background: var(--destructive, #ef4444);
+}
+
+.sessionDetailsStackSignalDot[data-pr-tone='warning'] {
+  background: var(--warning-color, #f59e0b);
 }
 
 /* Match the session-row badge text: neutral muted tone, not the global link
@@ -2985,6 +3020,16 @@ button.livePendingSession:hover {
   background-clip: padding-box;
 }
 
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .sessionSecondaryMeta
+  [data-web-shell-retarget-shortcut] {
+  min-width: 36px;
+  min-height: 36px;
+  height: 36px;
+  border-block: 8px solid transparent;
+  background-clip: padding-box;
+}
+
 .sessionSecondaryMeta .sessionSourceIcon {
   width: 18px;
   height: var(--session-secondary-meta-height);
@@ -3238,6 +3283,14 @@ button.livePendingSession:hover {
   .detailedRow:not([data-has-tree-toggle='true'])
   .sessionSecondaryMeta
   > [data-web-shell-pr-badge] {
+  margin-block-end: 0;
+  border-block-width: 3px 13px;
+}
+
+.sidebar[data-action-sheet]:not([data-ultra-narrow])
+  .detailedRow:not([data-has-tree-toggle='true'])
+  .sessionSecondaryMeta
+  > [data-web-shell-retarget-shortcut] {
   margin-block-end: 0;
   border-block-width: 3px 13px;
 }

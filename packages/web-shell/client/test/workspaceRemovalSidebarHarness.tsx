@@ -133,6 +133,9 @@ export const sessionCatalogController = {
 
 export const workspace = {
   baseUrl: '',
+  get workspaceCwd() {
+    return workspace.capabilities?.workspaceCwd ?? '/tmp/project';
+  },
   capabilities: undefined as
     | {
         qwenCodeVersion: string;

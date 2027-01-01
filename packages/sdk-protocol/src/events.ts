@@ -286,6 +286,8 @@ export interface DaemonModelSwitchedData {
   previousModelId?: string;
   modelLabel?: string;
   previousModelLabel?: string;
+  /** Selected before the first prompt; sync state even if a local echo is already visible. */
+  initialSelection?: boolean;
   reconciled?: boolean;
   subscriptionSignedOut?: boolean;
   [key: string]: unknown;
