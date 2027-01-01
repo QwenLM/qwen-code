@@ -479,10 +479,13 @@ describe('WebPreviewPanel route recovery', () => {
     });
     await act(async () => findButton('Inspect')!.click());
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
-    const consumeEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') event.preventDefault();
+    let preventedBeforeDocumentHandler = false;
+    const observeEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        preventedBeforeDocumentHandler = event.defaultPrevented;
+      }
     };
-    document.addEventListener('keydown', consumeEscape, true);
+    document.addEventListener('keydown', observeEscape, true);
     try {
       const event = new KeyboardEvent('keydown', {
         key: 'Escape',
@@ -492,10 +495,40 @@ describe('WebPreviewPanel route recovery', () => {
       await act(async () => {
         document.body.dispatchEvent(event);
       });
+      expect(preventedBeforeDocumentHandler).toBe(true);
       expect(event.defaultPrevented).toBe(true);
       expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');
     } finally {
-      document.removeEventListener('keydown', consumeEscape, true);
+      document.removeEventListener('keydown', observeEscape, true);
+    }
+  });
+
+  it('ignores composing IME Escape in the host listener without a draft', async () => {
+    mockBridgeFetch();
+    await mountPanel();
+    await act(async () => findButton('Console')!.click());
+    const contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
+    await act(async () => findButton('Inspect')!.click());
+    const input = container!.querySelector('input')!;
+    expect(input.dataset.webPreviewDraft).toBe('false');
+    for (const keyCode of [undefined, 229]) {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        isComposing: keyCode === undefined,
+        bubbles: true,
+        cancelable: true,
+      });
+      if (keyCode !== undefined) {
+        Object.defineProperty(event, 'keyCode', { value: keyCode });
+      }
+      await act(async () => {
+        input.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('true');
     }
   });
 
@@ -505,7 +538,6 @@ describe('WebPreviewPanel route recovery', () => {
       mockBridgeFetch();
       await mountPanel();
       await act(async () => findButton('Console')!.click());
-      fakeBridgeWindow();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(10_000);
       });
@@ -513,11 +545,14 @@ describe('WebPreviewPanel route recovery', () => {
         'Could not start',
       );
       expect(findButton('Retry capture')).toBeDefined();
+      const frameBefore = container!.querySelector('iframe');
+      expect(frameBefore).not.toBeNull();
       await act(async () => {
         container!
           .querySelector<HTMLButtonElement>('[aria-label="Refresh preview"]')!
           .click();
       });
+      expect(container!.querySelector('iframe')).not.toBe(frameBefore);
       expect(container!.querySelector('[role="alert"]')).toBeNull();
       expect(findButton('Retry capture')).toBeUndefined();
     } finally {
