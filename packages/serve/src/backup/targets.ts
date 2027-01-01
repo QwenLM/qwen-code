@@ -49,6 +49,45 @@ export function protectedBackupRoots(roots: BackupRoots): string[] {
   return [...paths];
 }
 
+export async function openBackupTarget(
+  target: BackupTarget,
+  protectedRoots: readonly string[],
+  signal?: AbortSignal,
+): Promise<BackupService> {
+  const { repositoryId } = target;
+  const storage =
+    target.type === 'directory'
+      ? await DirectoryBackupStorage.open({
+          directory: target.directory,
+          repositoryId,
+          protectedRoots,
+        })
+      : new OssBackupStorage(
+          {
+            bucket: target.bucket,
+            region: target.region,
+            prefix: target.prefix,
+            repositoryId,
+            credentials: await target.loadCredentials(),
+          },
+          signal
+            ? (url, init) =>
+                fetch(url, {
+                  ...init,
+                  signal: init?.signal
+                    ? AbortSignal.any([signal, init.signal])
+                    : signal,
+                })
+            : undefined,
+        );
+  const key = await target.loadRecoveryKey();
+  try {
+    return await BackupService.open(storage, repositoryId, key);
+  } finally {
+    key.fill(0);
+  }
+}
+
 export function createBackupScheduler(
   targets: readonly BackupTarget[],
   roots: BackupRoots,
@@ -68,40 +107,17 @@ export function createBackupScheduler(
   return new BackupScheduler(
     targets.map((input) => {
       const target = { ...input };
-      const { id, name, type, intervalMinutes, repositoryId } = target;
+      const { id, name, type, intervalMinutes } = target;
       return {
         id,
         name,
         type,
         intervalMinutes,
         async run(signal: AbortSignal) {
-          const storage =
-            target.type === 'directory'
-              ? await DirectoryBackupStorage.open({
-                  directory: target.directory,
-                  repositoryId,
-                  protectedRoots,
-                })
-              : new OssBackupStorage(
-                  {
-                    bucket: target.bucket,
-                    region: target.region,
-                    prefix: target.prefix,
-                    repositoryId,
-                    credentials: await target.loadCredentials(),
-                  },
-                  (url, init) =>
-                    fetch(url, {
-                      ...init,
-                      signal: init?.signal
-                        ? AbortSignal.any([signal, init.signal])
-                        : signal,
-                    }),
-                );
-          const service = await BackupService.open(
-            storage,
-            repositoryId,
-            await target.loadRecoveryKey(),
+          const service = await openBackupTarget(
+            target,
+            protectedRoots,
+            signal,
           );
           await service.createStream(
             streamBackupFiles({

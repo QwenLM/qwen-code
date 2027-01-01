@@ -9,6 +9,9 @@ import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
 import {
+  isValidOssBucket,
+  isValidOssPrefix,
+  isValidOssRegion,
   MAX_OSS_PREFIX_BYTES,
   OssBackupStorage,
   ossCredentialsSchema,
@@ -35,7 +38,12 @@ import { resolvePersistedHistoryRuntimeBaseDir } from '@qwen-code/serve/session-
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { diagnoseBackup } from './backup-doctor.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
-import { backupStatus, configuredStatus } from './backup-status.js';
+import {
+  backupStatus,
+  configuredStatus,
+  isHealthyBackupStatus,
+  type BackupStatusResult,
+} from './backup-status.js';
 import { commandMetadata } from './command-metadata.js';
 
 async function sourceRoots(needsContext: boolean) {
@@ -329,11 +337,13 @@ function writeResult(result: unknown) {
   );
 }
 
-async function run(options: Exclude<Options, { action: 'status' }>) {
-  await execute(options);
+function statusReport(targets: readonly BackupStatusResult[]) {
+  if (targets.some(({ status }) => !isHealthyBackupStatus(status)))
+    process.exitCode = 1;
+  return { verification: 'manifests-only' as const, targets };
 }
 
-async function execute(options: Options) {
+async function run(options: Options) {
   const { action, repositoryId, keyFile, ossRegion, ossCredentialsFile } =
     options;
   const target = 'from' in options ? options.from : options.to;
@@ -345,6 +355,7 @@ async function execute(options: Options) {
     );
   }
   let step = 'validate repository ID and target';
+  let statusTarget = false;
   try {
     step = 'validate --key-file';
     if (typeof keyFile !== 'string' || !keyFile) {
@@ -493,6 +504,16 @@ async function execute(options: Options) {
         step = `validate OSS prefix length (max ${MAX_OSS_PREFIX_BYTES} bytes)`;
         throw new Error();
       }
+      if (
+        !isValidOssBucket(oss[1]) ||
+        !isValidOssRegion(ossRegion) ||
+        !isValidOssPrefix(oss[2])
+      ) {
+        step =
+          'validate OSS location, --oss-region and private --oss-credentials-file';
+        throw new Error();
+      }
+      statusTarget = action === 'status';
       step =
         'validate OSS location, --oss-region and private --oss-credentials-file';
       const bytes = await privateFile(ossCredentialsFile, excluded, true);
@@ -511,6 +532,7 @@ async function execute(options: Options) {
         bytes.fill(0);
       }
     }
+    statusTarget = action === 'status';
     step = 'read private 32-byte key file outside data and backup directories';
     const generate = action === 'init' && options.generateKey === true;
     const key = generate
@@ -596,7 +618,8 @@ async function execute(options: Options) {
         if (!result.ok) process.exitCode = 1;
         break;
       case 'status':
-        return backupStatus(service);
+        result = statusReport([await backupStatus(service)]);
+        break;
       case 'list':
         if (options.stats === true) {
           step = 'compute logical bytes from all listed manifests';
@@ -652,9 +675,14 @@ async function execute(options: Options) {
       default:
         throw new Error('Unknown backup action');
     }
+    statusTarget = false;
     step = 'write result';
-    return await writeResult(result);
+    await writeResult(result);
   } catch (cause) {
+    if (statusTarget) {
+      await writeResult(statusReport([{ status: 'unavailable' }]));
+      return;
+    }
     // OSS hides transport diagnostics, which is the only thing that can carry
     // a credential or provider text. Argument validation is composed here from
     // the operator's own flags, so hiding it leaves them with no reason at all
@@ -749,8 +777,8 @@ export const backupCommand: CommandModule = {
               'oss-credentials-file',
             ]),
         async ({ backupConfig, from, repositoryId, keyFile, ...args }) => {
-          let targets;
           if (backupConfig !== undefined) {
+            let targets: BackupStatusResult[];
             try {
               const { roots } = await sourceRoots(false);
               targets = await configuredStatus(backupConfig, [
@@ -760,27 +788,20 @@ export const backupCommand: CommandModule = {
             } catch {
               throw new Error('Cannot load private --backup-config');
             }
-          } else {
-            if (!from || !repositoryId || !keyFile)
-              throw new Error(
-                'Specify --from, --repository-id and --key-file or --backup-config',
-              );
-            const result = await execute({
-              ...args,
-              action: 'status',
-              from,
-              repositoryId,
-              keyFile,
-            }).catch(() => undefined);
-            targets = [result ?? { status: 'unavailable' }];
+            await writeResult(statusReport(targets));
+            return;
           }
-          if (
-            targets.some(
-              ({ status }) => !['available', 'fresh'].includes(status),
-            )
-          )
-            process.exitCode = 1;
-          await writeResult({ verification: 'manifests-only', targets });
+          if (!from || !repositoryId || !keyFile)
+            throw new Error(
+              'Specify --from, --repository-id and --key-file or --backup-config',
+            );
+          await run({
+            ...args,
+            action: 'status',
+            from,
+            repositoryId,
+            keyFile,
+          });
         },
       )
       .command(

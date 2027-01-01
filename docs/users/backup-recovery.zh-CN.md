@@ -106,8 +106,8 @@ qwen backup status --backup-config /srv/private/schedule.json
 JSON 报告标明 `"verification": "manifests-only"`。请按配置顺序逐项对应 `targets`，报告不含名称或目标 ID。`snapshotCount` 只统计通过认证的清单。`latest` 给出最新一份的 `snapshotId`、`createdAt` 和 `ageSeconds`。比较的是创建时间而非完成时间，手动快照和 Managed 快照也算在内。结果不反映守护进程运行状态、下次执行时间或历史失败记录。
 
 - **退出 0**：直接查询时为 `available`（不设时限），或配置中的所有目标均为 `fresh`。距最新快照创建超过 `intervalMinutes` 分钟才为 `stale`。`ageSeconds` 虽向下取整，判断仍精确到毫秒。
-- **退出 1，有报告**：任一目标为 `stale`、`empty`（无快照）、`incomplete`（跳过部分清单，或时间戳在未来，后一种情况显示 `"ageSeconds": null`）或 `unavailable`（例如密钥错误、缺少 OSS 参数、OSS 凭据无效或过期、`intervalMinutes` 无效、存储出错或清单全部不可读）。`unavailable` 不含计数或错误详情，后续目标仍会检查。
-- **退出 1，无报告**：直接查询时检查是否缺少 `--from`、`--repository-id` 或 `--key-file`。这些参数及 OSS 参数均不能与 `--backup-config` 混用。出现 `Cannot load private --backup-config` 时，请检查私有调度配置文件和共用的数据根目录。
+- **退出 1，有报告**：任一目标为 `stale`、`empty`（无快照）、`incomplete`（跳过部分清单，或时间戳在未来，后一种情况显示 `"ageSeconds": null`）或 `unavailable`（例如密钥错误或不可读、OSS 凭据无效或过期、存储出错或清单全部不可读；在 `--backup-config` 模式下，单个目标的失败如 `intervalMinutes` 无效仍各自隔离为 `unavailable`）。`unavailable` 不含计数或错误详情，后续目标仍会检查。
+- **退出 1，无报告**：直接查询时检查是否缺少或传入非法的仓库/OSS 参数（`--from`、`--repository-id`、`--key-file`、`--oss-region`、`--oss-credentials-file`），或共享数据根目录检查失败。这些参数均不能与 `--backup-config` 混用。出现 `Cannot load private --backup-config` 时，请检查私有调度配置文件和共用的数据根目录。
 
 **该恢复哪份快照？** [用 `list`](#恢复到新目录) 比较 `snapshotId`、`createdAt`、`sources` 和 `fileCount`。数组不按日期排序。退出 0 既可能返回空数组 `[]`，也可能只返回部分结果并在 stderr 告警。只有取回清单后解码或校验失败才能跳过。若全部清单都被跳过、已列出的清单消失、存储或分页出错，`list` 退出 1。
 
