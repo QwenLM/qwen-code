@@ -67,6 +67,9 @@ it('does not mark a terminal unavailable when its runtime fails, and retries aft
     vi.fn(() => 1),
   );
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(hover: none) and (pointer: coarse)',
+  }));
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -88,6 +91,9 @@ it('does not mark a terminal unavailable when its runtime fails, and retries aft
   expect(container.querySelector('[role="alert"]')?.textContent).toBe(
     'common.failedToLoad',
   );
+  const retry = container.querySelector<HTMLButtonElement>('button')!;
+  expect(retry.classList.contains('h-[44px]')).toBe(true);
+  expect(retry.classList.contains('min-w-[44px]')).toBe(true);
 
   act(() => root!.render(null));
   vi.doMock('./terminal-runtime', () => ({ styles: '' }));

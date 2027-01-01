@@ -182,12 +182,13 @@ describe('useVisualViewportInset', () => {
     });
     class FakeResizeObserver {
       static instances: FakeResizeObserver[] = [];
-      observed: Element[] = [];
+      observed: Array<{ target: Element; options?: ResizeObserverOptions }> =
+        [];
       constructor(private readonly callback: ResizeObserverCallback) {
         FakeResizeObserver.instances.push(this);
       }
-      observe(target: Element) {
-        this.observed.push(target);
+      observe(target: Element, options?: ResizeObserverOptions) {
+        this.observed.push({ target, options });
       }
       unobserve() {}
       disconnect() {
@@ -201,7 +202,9 @@ describe('useVisualViewportInset', () => {
     const ref = { current: root };
     const { unmount } = renderHook(() => useVisualViewportInset(ref, true));
     expect(FakeResizeObserver.instances).toHaveLength(1);
-    expect(FakeResizeObserver.instances[0]!.observed).toEqual([root]);
+    expect(FakeResizeObserver.instances[0]!.observed).toEqual([
+      { target: root, options: { box: 'border-box' } },
+    ]);
     expect(
       root.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
     ).toBe('0px');

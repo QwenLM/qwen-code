@@ -46,7 +46,7 @@ export function useVisualViewportInset(
       typeof ResizeObserver === 'undefined'
         ? undefined
         : new ResizeObserver(() => sync());
-    observer?.observe(root);
+    observer?.observe(root, { box: 'border-box' });
     sync();
     viewport.addEventListener('resize', sync);
     viewport.addEventListener('scroll', sync);

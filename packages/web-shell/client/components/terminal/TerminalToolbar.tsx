@@ -110,15 +110,22 @@ export function TerminalToolbar({
     generation.current++;
   }
 
-  async function copy(text: string) {
+  async function copy(
+    text: string,
+    options: { feedback?: boolean; refocus?: boolean } = {},
+  ) {
     if (!text) return;
+    const keepOverlayFocus =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof Element &&
+      document.activeElement.closest('[data-terminal-ai]') !== null;
     try {
       await writeClipboardText(text);
-      setFeedback('terminal.surface.copied');
+      if (options.feedback !== false) setFeedback('terminal.surface.copied');
     } catch {
-      setFeedback('terminal.surface.clipboard');
+      if (options.feedback !== false) setFeedback('terminal.surface.clipboard');
     }
-    term.focus();
+    if (options.refocus !== false && !keepOverlayFocus) term.focus();
   }
 
   function paste(text: string) {
@@ -165,14 +172,20 @@ export function TerminalToolbar({
         event.altKey ||
         !(event.metaKey || (event.ctrlKey && event.shiftKey)) ||
         (event.target instanceof Element &&
-          event.target.closest('[data-terminal-ai]'))
+          event.target.closest('[data-terminal-ai] textarea'))
       )
         return;
+      const inOverlay =
+        event.target instanceof Element &&
+        event.target.closest('[data-terminal-ai]') !== null;
       const letter = event.key.toLowerCase();
       if (letter === 'f' || event.code === 'KeyF') {
         openSearch();
       } else if (letter === 'c' || event.code === 'KeyC') {
-        void copy(term.getSelection());
+        void copy(term.getSelection(), {
+          feedback: !inOverlay,
+          refocus: !inOverlay,
+        });
       } else {
         return;
       }

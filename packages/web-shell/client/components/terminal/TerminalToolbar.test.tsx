@@ -292,11 +292,13 @@ it('closes search from its X without discarding a visible preview', () => {
   act(() => term.element.dispatchEvent(paste));
   click('search');
   expect(host.querySelector('input')).not.toBeNull();
+  term.focus.mockClear();
   act(() =>
     host
       .querySelector<HTMLButtonElement>('[aria-label="common.close"]')!
       .click(),
   );
+  expect(term.focus).not.toHaveBeenCalled();
   expect(host.querySelector('input')).toBeNull();
   expect(host.querySelector('pre')?.textContent).toBe('a\nb');
   expect(document.activeElement).toBe(
@@ -312,6 +314,28 @@ it('closes search from its X without discarding a visible preview', () => {
       .click(),
   );
   expect(host.querySelector('input')).toBeNull();
+});
+
+it('keeps preview Cancel focused when the desktop search shortcut reopens search', () => {
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'a\nb' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  const cancel = host.querySelector<HTMLButtonElement>(
+    '[role="group"] button',
+  )!;
+  click('search');
+  expect(host.querySelector('input')).not.toBeNull();
+  expect(document.activeElement).toBe(cancel);
+  const selectSpy = vi.spyOn(HTMLInputElement.prototype, 'select');
+  try {
+    expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(cancel);
+  } finally {
+    selectSpy.mockRestore();
+  }
 });
 
 it('keeps desktop paste available while search is open', async () => {
@@ -390,7 +414,7 @@ it('keeps preview focus over search and returns to search when the preview close
   )!;
   expect(document.activeElement).toBe(cancel);
   click('search');
-  const search = host.querySelector('input')!;
+  expect(host.querySelector('input')).not.toBeNull();
   expect(document.activeElement).toBe(cancel);
   // Toggling search closed keeps the preview and Cancel; reopening keeps Cancel.
   click('search');
@@ -508,13 +532,25 @@ it('keeps toolbar controls compact on desktop', () => {
   }
 });
 
+it('keeps keyboard focus on Ctrl while opening and closing the letter picker', () => {
+  touch();
+  const ctrl = host.querySelector<HTMLButtonElement>('[aria-label="Ctrl"]')!;
+  ctrl.focus();
+  tap('Ctrl');
+  expect(ctrl.getAttribute('aria-pressed')).toBe('true');
+  expect(document.activeElement).toBe(ctrl);
+  tap('Ctrl');
+  expect(ctrl.getAttribute('aria-pressed')).toBe('false');
+  expect(document.activeElement).toBe(ctrl);
+});
+
 it('wraps all 26 Ctrl letters in a grid and sends one-shot Ctrl+Z', () => {
   touch();
   tap('Ctrl');
   expect(host.querySelectorAll('[aria-label^="Ctrl+"]')).toHaveLength(26);
   const strip = host.querySelector('[aria-label="Ctrl+A"]')!.parentElement!;
   expect(strip.className).toContain('grid');
-  expect(strip.className).toContain('minmax(2.75rem,1fr)');
+  expect(strip.className).toContain('minmax(44px,1fr)');
   expect(strip.className).not.toContain('overflow-x-auto');
   tap('Ctrl+Z');
   expect(term.input).toHaveBeenLastCalledWith('\x1a', true);
