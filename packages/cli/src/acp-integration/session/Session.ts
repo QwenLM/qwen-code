@@ -12545,14 +12545,18 @@ export class Session implements SessionContext {
     );
   }
 
+  #shouldSkipAvailableCommandsUpdate(): boolean {
+    if (this.disposed) return true;
+    this.availableCommandsDeferred = this.#isAutomaticWorkHeld();
+    return this.availableCommandsDeferred;
+  }
+
   private sendAvailableCommandsUpdateOrThrow(): Promise<void> {
     const pending = this.availableCommandsUpdateTail.then(async () => {
-      if (this.disposed) return;
-      this.availableCommandsDeferred = this.#isAutomaticWorkHeld();
-      if (this.availableCommandsDeferred) return;
+      if (this.#shouldSkipAvailableCommandsUpdate()) return;
       const { availableCommands, availableSkills, availableSkillDetails } =
         await this.buildAvailableCommandsSnapshot();
-      if (this.disposed || this.#isAutomaticWorkHeld()) return;
+      if (this.#shouldSkipAvailableCommandsUpdate()) return;
       this.config.refreshWorkflowMode?.();
       const update: SessionUpdate = {
         sessionUpdate: 'available_commands_update',
@@ -12571,13 +12575,12 @@ export class Session implements SessionContext {
         .digest('hex');
       if (
         hash === this.lastSuccessfulAvailableCommandsHash ||
-        this.disposed ||
-        this.#isAutomaticWorkHeld()
+        this.#shouldSkipAvailableCommandsUpdate()
       ) {
         return;
       }
       await this.sendUpdate(update);
-      if (this.disposed || this.#isAutomaticWorkHeld()) return;
+      if (this.#shouldSkipAvailableCommandsUpdate()) return;
       this.lastSuccessfulAvailableCommandsHash = hash;
     });
     this.availableCommandsUpdateTail = pending.catch(() => undefined);
