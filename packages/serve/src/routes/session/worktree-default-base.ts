@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { probeExistingGitIndexLock } from '@qwen-code/qwen-code-core/services/git-index-lock.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { gitVersionSupportsNoLazyFetch } from '@qwen-code/qwen-code-core/utils/git-conflict-preflight.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { DaemonLogger } from '../../daemon-logger.js';
 
@@ -295,12 +296,7 @@ async function hasUnsafePartialCloneLazyFetch(
 ): Promise<boolean> {
   const version = await runGit(workspaceCwd, ['--version'], gitOpts);
   if (!version.ok) return false;
-  const match = /^git version (\d+)\.(\d+)/.exec(version.stdout.trim());
-  if (match) {
-    const major = Number(match[1]);
-    const minor = Number(match[2]);
-    if (major > 2 || (major === 2 && minor >= 45)) return false;
-  }
+  if (gitVersionSupportsNoLazyFetch(version.stdout)) return false;
   const extension = await runGit(
     workspaceCwd,
     ['config', '--get', 'extensions.partialclone'],

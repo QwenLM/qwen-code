@@ -21,6 +21,9 @@ import { PRIVATE_RELAUNCH_ENV_PROVENANCE } from '@qwen-code/settings/utils/env-p
 import { expect, it, vi, onTestFinished } from 'vitest';
 import { dockerPrArgs, dockerPrChannel } from './github-pr-docker.js';
 import { dockerPrIsolation } from './github-pr-isolation.js';
+import { installSupportedGitEnv } from './pr-test-git.test-helper.js';
+
+installSupportedGitEnv();
 
 it('builds hardened Docker args and rejects unsafe configuration', async () => {
   const options = {
@@ -127,8 +130,8 @@ exit 1
     const output = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
     expect(output).toContain('qwen serve: PR container');
     expect(output).toContain('FORGED');
-    expect(output).toContain('\\x1b');
-    expect(output).toContain('\\x0a');
+    expect(output).toContain('\\u001b');
+    expect(output).toContain('\\u000a');
     expect(output).not.toContain('\x1b');
     expect(output.split('\n').filter(Boolean)).toHaveLength(1);
     await channel.kill().catch(() => {});
