@@ -99,6 +99,9 @@ vi.mock('../hooks/useApprovalModes', async () => {
 });
 
 const editorAddTags = vi.hoisted(() => vi.fn());
+const editorInsertQuote = vi.hoisted(() =>
+  vi.fn((_tag: { kind?: string; serialized?: string }) => true),
+);
 const editorCarryDraft = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
@@ -522,6 +525,7 @@ type MockComposerHandle = {
   clear: () => void;
   carryDraftToWorkspace: (nextScopeKey: string | undefined) => Promise<void>;
   addTags: (tags: unknown, options?: unknown) => void;
+  insertQuote: (tag: { kind?: string; serialized?: string }) => boolean;
   hasAttachments: () => boolean;
   hasInput: () => boolean;
   insertText: (text: string) => void;
@@ -1243,6 +1247,14 @@ const {
       capturedHostOwnsArtifactPreview: undefined as boolean | undefined,
       capturedAssistantFeedback: undefined as
         | WebShellAssistantFeedbackOptions
+        | undefined,
+      latestQuoteToComposer: undefined as
+        | ((text: string) => void)
+        | null
+        | undefined,
+      latestAskInSideTask: undefined as
+        | ((text: string) => void)
+        | null
         | undefined,
       messageListIsMessageSettled: undefined as
         | ((messageId: string) => boolean | undefined)
@@ -2135,6 +2147,7 @@ vi.mock('../components/ChatEditor', async () => {
               ),
             hasInput: () => testState.prompt.trim().length > 0,
             addTags: editorAddTags,
+            insertQuote: editorInsertQuote,
             carryDraftToWorkspace: editorCarryDraft,
             insertText: editorInsertText,
             selectFollowupChip: (text, commitAccepted) => {
@@ -2288,6 +2301,12 @@ vi.mock('../components/TranscriptViewport', async () => {
   const { useInteractionBlocker } = await import('../interactionBlockContext');
   const { useSubagentDetails } = await import('../subagentDetailsContext');
   const { useOpenTurnCalls } = await import('../turnCallsContext');
+  const { QuoteToComposerContext } = await import(
+    '../components/messages/quoteToComposerContext'
+  );
+  const { AskInSideTaskContext } = await import(
+    '../components/messages/askInSideTaskContext'
+  );
   const { useDaemonStatusCards } = await import(
     '../components/messages/daemon-status-cards-context'
   );
@@ -2341,6 +2360,10 @@ vi.mock('../components/TranscriptViewport', async () => {
       ref: React.ForwardedRef<{ scrollToBottom: () => void }>,
     ) {
       testState.latestMessageListProps = props;
+      testState.latestQuoteToComposer = React.useContext(
+        QuoteToComposerContext,
+      );
+      testState.latestAskInSideTask = React.useContext(AskInSideTaskContext);
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
       testState.openSessionFromReply = useSubagentDetails()?.onOpenSession;
       testState.openTurnCalls = useOpenTurnCalls();
@@ -5039,6 +5062,8 @@ beforeEach(() => {
   testState.latestTaskChipsSubSessionFleet = null;
   testState.latestTaskChipsTaskSnapshotAt = undefined;
   testState.latestMessageListProps = null;
+  testState.latestQuoteToComposer = undefined;
+  testState.latestAskInSideTask = undefined;
   testState.backgroundDetails = undefined;
   testState.openSessionFromReply = undefined;
   testState.openTurnCalls = undefined;
@@ -5131,6 +5156,7 @@ beforeEach(() => {
   editorRestoreFiles.mockClear();
   editorRestoreInputAnnotations.mockClear();
   editorInsertText.mockClear();
+  editorInsertQuote.mockClear();
   mockStore.appendLocalUserMessage.mockReset();
   settingsReload.mockClear();
   settingsReload.mockResolvedValue(undefined);
@@ -5512,6 +5538,7 @@ export {
   editorFocus,
   editorSaveDraftHistory,
   editorInsertText,
+  editorInsertQuote,
   editorRestoreImages,
   editorRestoreFiles,
   editorRestoreInputAnnotations,

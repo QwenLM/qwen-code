@@ -371,6 +371,9 @@ import {
 } from './components/messages/image-proxy-auth';
 import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
+import { AskInSideTaskContext } from './components/messages/askInSideTaskContext';
+import { QuoteToComposerContext } from './components/messages/quoteToComposerContext';
+import { insertQuoteIntoComposer } from './utils/quoteReference';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
   resolveComposerSubmission,
@@ -6357,6 +6360,7 @@ export function App({
       initialPrompt?: string,
       detailsRequestId?: string,
       existingChildSessionId?: string,
+      initialQuote?: string,
     ) => {
       const parentSessionId = connection.sessionId;
       if (!parentSessionId || !sideTasksAvailable) return false;
@@ -6426,6 +6430,11 @@ export function App({
               ...(initialPrompt?.trim()
                 ? { initialPrompt: initialPrompt.trim() }
                 : {}),
+              // New children only: the pane seeds this into the composer as
+              // a quote chip (never sent) once the child settles empty.
+              ...(initialQuote?.trim()
+                ? { initialQuote: initialQuote.trim() }
+                : {}),
             }),
       };
       setArtifactPanelTabs((tabs) => {
@@ -6458,6 +6467,14 @@ export function App({
     }
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
+  // Selection-menu entry: the quote lands in the new side task's composer as
+  // a chip; the user writes the prompt (no auto-send).
+  const askInSideTaskFromSelection = useCallback(
+    (text: string) => {
+      createSideTask(undefined, undefined, undefined, text);
+    },
+    [createSideTask],
+  );
   const openWebPreviewTab = useCallback(() => {
     const id = `web-preview:${randomUUID()}`;
     setArtifactPanelTabs((tabs) => [
@@ -10499,6 +10516,9 @@ export function App({
   }, []);
   const restoreConversationSearchFocus = useCallback(() => {
     editorRef.current?.focus();
+  }, []);
+  const handleQuoteSelection = useCallback((text: string) => {
+    insertQuoteIntoComposer(editorRef.current, text);
   }, []);
   const notifiedComposerReadyRef = useRef<WeakSet<EditorHandle> | null>(null);
   const publicComposerApiRef = useRef<WebShellComposerApi>(emptyComposerApi);
@@ -31611,6 +31631,12 @@ export function App({
                   )}
                   <WebShellCustomizationProvider value={mainChatCustomization}>
                     <McpAppVisibilityContext.Provider value={chatActive && !showMissingSessionState}>
+                      {/* The Ask action is scoped to the main chat surface:
+                          panes publish null over this context, and surfaces
+                          outside the chat subtree see no creator at all. */}
+                      <AskInSideTaskContext.Provider
+                        value={sideTasksAvailable ? askInSideTaskFromSelection : null}
+                      >
                       <ChatSurface
                         controller={mainSurfaceController}
                         tableComposer={tableComposer}
@@ -31648,6 +31674,13 @@ export function App({
                           sideTasksAvailable ? handleAskUserDetails : undefined
                         }
                         transcriptContent={
+                          <QuoteToComposerContext.Provider
+                            value={
+                              approvalOverlayActive
+                                ? null
+                                : handleQuoteSelection
+                            }
+                          >
                         <InteractionBlockContext.Provider
                           value={registerInteractionBlocker}
                         >
@@ -31951,6 +31984,7 @@ export function App({
                             );
                           })()}
                         </InteractionBlockContext.Provider>
+                          </QuoteToComposerContext.Provider>
                         }
                         footerRef={footerRef}
                         footerStyle={contentStyle}
@@ -32778,6 +32812,7 @@ export function App({
                           </>
                         }
                       />
+                      </AskInSideTaskContext.Provider>
                     </McpAppVisibilityContext.Provider>
                   </WebShellCustomizationProvider>
                 </div>

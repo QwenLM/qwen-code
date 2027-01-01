@@ -134,6 +134,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // JS bytes against its own base 7bdee4b1cb (#19878), the +1,773 over #19560
 // being those keys plus the web-shell drift up to that base. After merging
 // `bf3a00d2331` (#19849) the same tree measures 2,193,666 — the extra 526 bytes
+// are that merge's own catalog keys, absorbed by the existing margin, so the
+// constant below is deliberately left at this change's own measurement.
+// The quote-chip and side-task question catalog entries (#14204:
+// `assistant.quoteToComposer`, `assistant.askInSideTask`,
+// `composer.quote.shellMode`, and `composer.quote.blocksShellMode` across
+// en/zh-CN; third-party input mix unchanged, FORBIDDEN_DOCUMENT_INPUTS
+// passes) measure 2,194,638 injected JS bytes on this merged tree; retain the
+// derived 713 / 1,713 byte warning and ceiling margins below.
 // are that merge's own catalog keys, absorbed by the existing margin, so that
 // change deliberately left the constant at its own measurement.
 // Streaming cross-session search (ten `sidebar.search*` keys across
@@ -1012,15 +1020,25 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
 // inputs unchanged and the forbidden-input guard passing. Re-track with the
 // same 713 / 1,713 margins.
-// Keeping the main prompt answer visible when later background updates land
-// (#23155) adds transcript-reachable background-marker ownership helpers in
-// background-turn.ts wired into MessageList.tsx's applyTurnCollapse. CI's
-// Build lane (Linux, Node 22.23.4) measures 2,196,334 injected JS bytes on
-// head 884870e69a5 against 2,195,535 on merged main 089d431c11e (+799),
-// component CSS unchanged at 2,075,631, forbidden-input guard passing, and
-// third-party top inputs unchanged. Re-track with the same 713 / 1,713
-// margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_334;
+// Merging main 215e8d1e33d with the #14204 reply selection quote chips
+// measures 2,195,389 JS bytes (+855) and 2,075,596 component CSS bytes (+303)
+// on this host (macOS arm64, Node 26.13.0) over the 2,194,534 JS / 2,075,293
+// CSS main-alone row, third-party top inputs unchanged and the
+// forbidden-input guard passing. Re-track with the same 713 / 1,713 margins.
+// Merging main de5734345600 (daemon-first Swarm orchestration UI panel,
+// daemon memory/Worker docs, and test deflakes on top of the row above)
+// measures 2,196,390 JS bytes (+1,001) and 2,075,934 component CSS bytes
+// (+338) on this host (macOS arm64, Node 26.13.0), third-party top inputs
+// unchanged and the forbidden-input guard passing. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 5886cab2c9a (release 0.35.0, Event Inbox model settings
+// rework, session overview running tasks, and the #23155 background-marker
+// ownership helpers on top of the row above) measures 2,198,682 JS bytes
+// (+856) and 2,075,086 component CSS bytes (+303) on this host (macOS arm64,
+// Node 26.13.0) over the 2,197,826 JS / 2,074,783 CSS main-alone row,
+// third-party top inputs unchanged and the forbidden-input guard passing.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_682;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

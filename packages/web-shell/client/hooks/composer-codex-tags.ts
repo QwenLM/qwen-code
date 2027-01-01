@@ -82,6 +82,8 @@ export function normalizeDraftTags(
   ): WebShellComposerTag | undefined {
     if (isCodexTag(tag)) return normalizeStoredCodexTag(tag);
     if (tag.kind === 'file' && persistFiles) return tag;
+    // A quote chip always round-trips the draft, like a file reference.
+    if (tag.kind === 'quote') return tag;
     if (!mixed) return undefined;
     // Keep the chip removable and the mixed selection invalid without storing its payload.
     const { id, kind, label, value, serialized } = tag;

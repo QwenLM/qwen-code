@@ -66,9 +66,11 @@ export function restorableDraftTags(
   persistFileReferences: boolean,
 ): WebShellComposerTag[] {
   if (hasCodexReference(draft)) return draft.tags;
+  // Without persistFileReferences only quote chips round-trip the draft:
+  // file references are never stored in it.
   return persistFileReferences
-    ? draft.tags.filter((tag) => tag.kind === 'file')
-    : [];
+    ? draft.tags.filter((tag) => tag.kind === 'file' || tag.kind === 'quote')
+    : draft.tags.filter((tag) => tag.kind === 'quote');
 }
 
 export function loadComposerDraftData(

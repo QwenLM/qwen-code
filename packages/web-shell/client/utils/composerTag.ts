@@ -383,7 +383,9 @@ export function validDraftReferences(
       end <= draft.text.length &&
       (tag.kind === 'file'
         ? allowFiles
-        : allowCustom || (allowBuiltinCodex && tag.id === 'builtin:codex')) &&
+        : tag.kind === 'quote' ||
+          allowCustom ||
+          (allowBuiltinCodex && tag.id === 'builtin:codex')) &&
       draft.text.slice(start, end) === getComposerTagSerialized(tag),
   );
 }

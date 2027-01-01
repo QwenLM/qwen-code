@@ -134,6 +134,12 @@ export { computeCaretTarget } from './composer-caret-target';
 import { cssUrlValue } from '../utils/cssUrlVar';
 import type { ReplyQuote } from '../utils/reply-quote';
 import {
+  QUOTE_FENCE_OPEN,
+  breakQuoteFenceFollowup,
+  buildQuoteReferenceTag,
+  findQuoteFenceRanges,
+} from '../utils/quoteReference';
+import {
   nextSlashSelectionIndex,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
@@ -785,6 +791,10 @@ export function getInlineComposerTags(view: EditorView): WebShellComposerTag[] {
   return tags;
 }
 
+function isQuoteComposerTag(tag: WebShellComposerTag): boolean {
+  return tag.kind === 'quote';
+}
+
 function hasInlineComposerTags(view: EditorView): boolean {
   const tags = view.state.field(inlineComposerTagField, false);
   if (!tags) return false;
@@ -863,6 +873,22 @@ export interface EditorHandle extends WebShellComposerApi {
   getInlineTagPlacements?(): readonly InlineTagPlacement[];
   restoreInlineTags?(tags: readonly WebShellComposerTag[]): void;
   restoreInlineTagPlacements?(placements: readonly InlineTagPlacement[]): void;
+  /**
+   * Quote to composer: a synchronous user gesture, so unlike end-placed
+   * `addTags` it puts the chip on its own line at the document end, with
+   * the user's next command on its own line after it, moves the caret
+   * after it and scrolls it into view. Declines with `false` while the
+   * composer is disabled, and in shell mode, where the draft runs as a
+   * shell command and the fence's `<`/`>` would become redirects. The
+   * asynchronous ask-in-side-task delivery passes `{ focus: false }` so a
+   * quote arriving seconds after the click never steals focus or the
+   * viewport from the control the user moved to — the rule the end-placed
+   * `addTags` completions already follow.
+   */
+  insertQuote?(
+    tag: WebShellComposerTag,
+    options?: { focus?: boolean },
+  ): boolean;
 }
 
 // ---- Compartments (shared) ----
@@ -1969,15 +1995,48 @@ export function useComposerCore(
     resolveComposerTagIcon,
   ]);
 
+  const emitImageIngestionNotice = useCallback(
+    (tone: 'warning' | 'error', message: string) => {
+      const handler = onImageIngestionNoticeRef.current;
+      if (handler) {
+        try {
+          handler(tone, message);
+        } catch (error) {
+          console.error('[WebShell] image ingestion notice failed', error);
+        }
+      } else if (tone === 'error') {
+        console.error(message);
+      } else {
+        console.warn(message);
+      }
+    },
+    [],
+  );
+  // A quote chip shows its fragment but carries the `<quoted-message>` fence,
+  // which a shell reads as redirections and comments. A draft holding one
+  // must not become a shell command line, so shell mode waits for its removal.
+  const draftHasQuote = useCallback(() => {
+    if (composerTagsRef.current.some(isQuoteComposerTag)) return true;
+    const view = viewRef.current;
+    return !!view && getInlineComposerTags(view).some(isQuoteComposerTag);
+  }, []);
   const toggleShellMode = useCallback(() => {
     if (!shellModeEnabledRef.current) return;
+    if (!shellModeRef.current && draftHasQuote()) {
+      emitImageIngestionNotice('warning', t('composer.quote.blocksShellMode'));
+      return;
+    }
     setShellMode((value) => !value);
     viewRef.current?.focus();
-  }, [setShellMode]);
+  }, [draftHasQuote, emitImageIngestionNotice, setShellMode, t]);
   const enterShellModeFromBang = useCallback(() => {
+    if (!oneShotShellModeRef.current) {
+      toggleShellMode();
+      return;
+    }
     setShellMode(true);
     viewRef.current?.focus();
-  }, [setShellMode]);
+  }, [setShellMode, toggleShellMode]);
   const shellInput = useComposerShellModeInput({
     viewRef,
     mobileTextRef,
@@ -2260,23 +2319,6 @@ export function useComposerCore(
       }
     },
     [commitDraftAttachments],
-  );
-  const emitImageIngestionNotice = useCallback(
-    (tone: 'warning' | 'error', message: string) => {
-      const handler = onImageIngestionNoticeRef.current;
-      if (handler) {
-        try {
-          handler(tone, message);
-        } catch (error) {
-          console.error('[WebShell] image ingestion notice failed', error);
-        }
-      } else if (tone === 'error') {
-        console.error(message);
-      } else {
-        console.warn(message);
-      }
-    },
-    [],
   );
   // True while the user is paging through input history and has not typed
   // since. Unlike history.isNavigating() (which stays set until submit), this
@@ -2715,11 +2757,17 @@ export function useComposerCore(
       previewTextsRef.current,
     );
     const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
+    const quotePlacements = inlineTags.filter(
+      ({ tag }) => tag.kind === 'quote',
+    );
+    const topQuoteTags = composerTagsRef.current.filter(isQuoteComposerTag);
     const tags = composerTagsRef.current;
     if (
       !persistFiles &&
       !persistCustom &&
       !suppressSessionSuggestion &&
+      quotePlacements.length === 0 &&
+      topQuoteTags.length === 0 &&
       !valueIndices &&
       !codexDraft.hasCodexReference({ tags, inlineTags })
     )
@@ -2732,12 +2780,30 @@ export function useComposerCore(
     return {
       suppressSessionSuggestion: suppressSessionSuggestion || undefined,
       previewValueIndices: valueIndices,
-      ...codexDraft.normalizeDraftTags({ inlineTags, tags }, persistFiles),
+      ...codexDraft.normalizeDraftTags(
+        {
+          inlineTags: persistFiles
+            ? inlineTags.filter(
+                ({ tag }) => tag.kind === 'file' || tag.kind === 'quote',
+              )
+            : quotePlacements,
+          tags: persistFiles
+            ? composerTagsRef.current.filter(
+                (tag) => tag.kind === 'file' || tag.kind === 'quote',
+              )
+            : composerTagsRef.current.filter(isQuoteComposerTag),
+        },
+        persistFiles,
+      ),
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
           ? [
               ...inlineTags
-                .filter(({ tag }) => codexDraft.isCustomDraftInlineTag(tag))
+                .filter(
+                  ({ tag }) =>
+                    tag.kind !== 'quote' &&
+                    codexDraft.isCustomDraftInlineTag(tag),
+                )
                 .map(({ start, end }) => ({ start, end })),
               ...(pending?.draft.customInlineRanges?.flatMap((range) =>
                 mapPendingDraftRange(range, pending, pendingText),
@@ -4181,10 +4247,11 @@ export function useComposerCore(
     ) {
       return true;
     }
-    const text =
+    const text = breakQuoteFenceFollowup(
       tagsOverride === undefined
         ? replaceInlineTagPlacements(rawText, normalizedInlineTags)
-        : rawText;
+        : rawText,
+    );
     const handledSlashCommandNames = new Set([
       ...commandsRef.current.map((command) => command.name.toLowerCase()),
       ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
@@ -4225,6 +4292,20 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
+
+    // A `!` prompt runs as a shell command. Whatever put a quote into it (a
+    // host's addTags, a typed leading `!`, a recalled prompt that holds the
+    // fence as plain text), the fence must not reach the shell; the draft
+    // stays as is for the user to edit.
+    if (
+      promptText.startsWith('!') &&
+      (promptText.includes(QUOTE_FENCE_OPEN) ||
+        tags.some(isQuoteComposerTag) ||
+        normalizedInlineTags.some(({ tag }) => isQuoteComposerTag(tag)))
+    ) {
+      emitImageIngestionNotice('warning', t('composer.quote.blocksShellMode'));
+      return true;
+    }
     const localHistoryOnly = Boolean(asset) || hasSnapshot;
     const historyText = localHistoryOnly
       ? quoteState.encodeHistory(
@@ -5308,6 +5389,43 @@ export function useComposerCore(
           return false;
         }),
         EditorView.domEventHandlers({
+          paste(event, view) {
+            // A cut quote chip comes back as its serialized fence text;
+            // rehydrate it into a chip instead of leaving the raw tags as
+            // text. Extension handlers run before the built-in paste, so
+            // returning true keeps CodeMirror's plain insert off the fence.
+            const data = event.clipboardData;
+            if (
+              !data ||
+              view.state.readOnly ||
+              disabledRef.current ||
+              shellModeRef.current
+            )
+              return false;
+            const text = data.getData('text/plain');
+            if (!text) return false;
+            const fences = findQuoteFenceRanges(text);
+            if (fences.length === 0) return false;
+            const tags = fences.map((fence) =>
+              buildQuoteReferenceTag(fence.fragment),
+            );
+            if (tags.some((tag) => tag === null)) return false;
+            const { from, to } = view.state.selection.main;
+            view.dispatch({
+              changes: { from, to, insert: text },
+              effects: fences.map((fence, i) =>
+                addInlineTagEffect.of({
+                  from: from + fence.from,
+                  to: from + fence.to,
+                  tag: resolveComposerTagIcon(tags[i]!),
+                }),
+              ),
+              selection: { anchor: from + text.length },
+              userEvent: 'input.paste',
+              scrollIntoView: true,
+            });
+            return true;
+          },
           ...shellInput.domEventHandlers,
           blur(event) {
             closeSlashMenu();
@@ -6817,6 +6935,62 @@ export function useComposerCore(
     },
     [resolveComposerTagIcon],
   );
+
+  const insertQuote = useCallback(
+    (tag: WebShellComposerTag, options?: { focus?: boolean }): boolean => {
+      if (disabledRef.current) return false;
+      if (shellModeRef.current) {
+        emitImageIngestionNotice('warning', t('composer.quote.shellMode'));
+        return false;
+      }
+      // The textarea backend has no inline chips: the quote rides as a top
+      // tag, like every other inline request there.
+      if (isTouchComposer) {
+        addTags([tag]);
+        return true;
+      }
+      const view = viewRef.current;
+      if (!view) return false;
+      // The synchronous gesture callers focus the composer; the
+      // asynchronous ask-in-side-task delivery opts out, so a quote that
+      // arrives seconds after the click never steals focus — or the
+      // viewport — from the control the user moved to (the rule the
+      // end-placed upload completions above already follow).
+      const focus = options?.focus !== false;
+      const { doc } = view.state;
+      const tagText = serializeComposerTag(tag);
+      // Line breaks stay document text outside the chip range: the chip's
+      // slice must equal its serialized form for the submit annotations,
+      // and the trailing break keeps the user's next command on its own
+      // line.
+      const lineBreak =
+        doc.length === 0 || doc.sliceString(doc.length - 1) === '\n'
+          ? ''
+          : '\n';
+      const from = doc.length + lineBreak.length;
+      const insert = `${lineBreak}${tagText}\n`;
+      view.dispatch({
+        changes: { from: doc.length, insert },
+        effects: addInlineTagEffect.of({
+          from,
+          to: from + tagText.length,
+          tag: resolveComposerTagIcon(tag),
+        }),
+        selection: { anchor: doc.length + insert.length },
+        scrollIntoView: focus,
+      });
+      if (focus) view.focus();
+      return true;
+    },
+    [
+      addTags,
+      emitImageIngestionNotice,
+      isTouchComposer,
+      resolveComposerTagIcon,
+      t,
+    ],
+  );
+
   const removeTopTag = useCallback(
     (id: string) => {
       if (assetRef.current?.id === id) return clearAsset();
@@ -7617,6 +7791,7 @@ export function useComposerCore(
       getFiles: () => pastedFilesRef.current,
       restoreInputAnnotations,
       retainDraftDuringSessionCreation,
+      insertQuote,
       carryDraftToWorkspace,
       submit,
       selectFollowupChip,
@@ -7635,6 +7810,7 @@ export function useComposerCore(
     replaceTextRange,
     hasAttachments,
     hasInput,
+    insertQuote,
     insertText,
     quoteState.addReplyQuote,
     quoteState.restoreReplyQuotes,

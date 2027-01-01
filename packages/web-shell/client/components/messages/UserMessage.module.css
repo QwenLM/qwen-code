@@ -526,6 +526,18 @@
   opacity: 1;
 }
 
+.messageTagQuote {
+  max-width: 100%;
+}
+
+.messageTagQuote .messageTagValue {
+  max-width: none;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-word;
+}
+
 /* Keep in sync with COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX in UserMessage.tsx. */
 .chatContentCollapsed {
   max-height: 400px;

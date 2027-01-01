@@ -6,7 +6,7 @@ import {
 import { MAX_REPLY_QUOTE_CONTEXT_LENGTH } from './reply-quote';
 
 const IGNORED = CONVERSATION_VISIBLE_TEXT_SKIP_SELECTOR;
-const BLOCKS = /^(P|H[1-6]|DIV|SECTION|BLOCKQUOTE|UL|OL|LI|PRE|TR)$/;
+const BLOCKS = /^(P|H[1-6]|DIV|SECTION|BLOCKQUOTE|UL|OL|LI|PRE|TR|DT|DD)$/;
 
 export function getReplySelectionRange(body: HTMLElement): Range | null {
   const root = body.getRootNode() as Document | ShadowRoot;
