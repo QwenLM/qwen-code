@@ -26,6 +26,7 @@ const MAX_CONFIG_SCAN_BYTES = 256 * 1024;
 const MAX_WORKTREE_GITDIR_ENTRIES = 2_000;
 const MAX_WORKTREE_GITDIR_DEPTH = 16;
 const MAX_METADATA_ENTRIES = 20_000;
+const MAX_REF_METADATA_DIRS = 100_000;
 const MAX_METADATA_DEPTH = 32;
 const MAX_OBJECTS_DIRECT_ENTRIES = 512;
 const ALTERNATES = ['objects/info/alternates', 'objects/info/http-alternates'];
@@ -173,20 +174,32 @@ async function walkNoSymlinkTree(
   maxDepth: number,
   budget: { remaining: number },
   deadline: number,
+  countRegularFiles = true,
 ): Promise<void> {
   requireValid(Date.now() <= deadline);
   const rootInfo = await lstatOptional(rootDir);
   if (!rootInfo) return;
   await requireRealDir(rootDir, rootInfo);
+  let seen = 0;
   const visit = async (dir: string, depth: number): Promise<void> => {
     requireValid(Date.now() <= deadline);
     for await (const entry of await fs.opendir(dir)) {
-      requireValid(--budget.remaining >= 0 && !entry.name.includes('\uFFFD'));
+      if ((++seen & 0x3ff) === 0) requireValid(Date.now() <= deadline);
+      requireValid(!entry.name.includes('\uFFFD'));
+      if (entry.isFile()) {
+        if (countRegularFiles) requireValid(--budget.remaining >= 0);
+        continue;
+      }
       const child = path.join(dir, entry.name);
       const info = await lstatOptional(child);
-      if (!info || info.isFile()) continue;
+      if (!info) continue;
+      if (info.isFile()) {
+        if (countRegularFiles) requireValid(--budget.remaining >= 0);
+        continue;
+      }
       requireValid(
-        info.isDirectory() &&
+        --budget.remaining >= 0 &&
+          info.isDirectory() &&
           depth + 1 <= maxDepth &&
           (await fs.realpath(child)) === child,
       );
@@ -296,10 +309,13 @@ export async function scanPersonalWorkerGitConfig(
   layout: PersonalWorkerGitLayout,
   deadline: number,
   signal?: AbortSignal,
+  options?: { readonly worktreeFilesOnly?: boolean },
 ): Promise<void> {
   const { repoRoot, commonDir, gitDir } = layout;
   const files: Array<[string, boolean]> = [
-    [path.join(commonDir, 'config'), true],
+    ...(options?.worktreeFilesOnly
+      ? []
+      : ([[path.join(commonDir, 'config'), true]] as Array<[string, boolean]>)),
     [path.join(gitDir, 'config.worktree'), false],
     ...(gitDir === commonDir
       ? []
@@ -432,19 +448,21 @@ export async function resolvePersonalWorkerGitLayout(
     await pinnedOptionalFile(path.join(logsDir, 'HEAD'));
   }
   const budget = { remaining: MAX_METADATA_ENTRIES };
-  for (const sub of [
-    'info',
-    'refs',
-    'reftable',
-    'logs/refs',
-    'objects/info',
-    'objects/pack',
-  ])
+  for (const sub of ['info', 'reftable', 'objects/info', 'objects/pack'])
     await walkNoSymlinkTree(
       path.join(commonDir, sub),
       MAX_METADATA_DEPTH,
       budget,
       deadline,
+    );
+  const refDirBudget = { remaining: MAX_REF_METADATA_DIRS };
+  for (const sub of ['refs', 'logs/refs'])
+    await walkNoSymlinkTree(
+      path.join(commonDir, sub),
+      MAX_METADATA_DEPTH,
+      refDirBudget,
+      deadline,
+      false,
     );
 
   const kind = isMain ? 'main-repo' : 'linked-worktree';

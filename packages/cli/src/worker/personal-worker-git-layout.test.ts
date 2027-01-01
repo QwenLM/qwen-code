@@ -326,6 +326,19 @@ describe('personal-worker-git-layout', () => {
       ).rejects.toThrow();
       rmSync(join(gitDir, 'objects'), { recursive: true, force: true });
     }
+
+    // 11. Fabricated worktree gitdir outside <commonDir>/worktrees/<name> even with valid commondir & back-pointer (pins M3/M16).
+    const fakeGitDir = join(allowed, 'fake-gitdir', 'worktrees', 'evil');
+    const fakeWt = join(allowed, 'fake-wt');
+    mkdirSync(fakeGitDir, { recursive: true });
+    mkdirSync(fakeWt, { recursive: true });
+    writeFileSync(join(fakeWt, '.git'), `gitdir: ${fakeGitDir}\n`);
+    writeFileSync(join(fakeGitDir, 'commondir'), `${commonDir}\n`);
+    writeFileSync(join(fakeGitDir, 'gitdir'), `${fakeWt}/.git\n`);
+    writeFileSync(join(fakeGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    await expect(
+      resolvePersonalWorkerGitLayout(fakeWt, [allowed], deadline()),
+    ).rejects.toThrow();
   });
 
   it('rejects pointer syntax smuggling and oversized or invalid UTF-8 pointer files', async () => {

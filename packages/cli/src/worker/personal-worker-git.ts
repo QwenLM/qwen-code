@@ -361,7 +361,11 @@ export async function runPersonalWorkerWorkspaceGit(options: {
       const readerFn = options.read ?? readWorkspaceGit;
       let gitResult: Record<string, unknown>;
       try {
-        await scanPersonalWorkerGitConfig(beforeLayout, deadline);
+        if (beforeLayout.kind === 'linked-worktree') {
+          await scanPersonalWorkerGitConfig(beforeLayout, deadline, undefined, {
+            worktreeFilesOnly: true,
+          });
+        }
         const readResult = await readerFn(repoRoot, query, deadline, {
           allowOverriddenHooksPath: true,
           allowOfflinePartialClone: true,
