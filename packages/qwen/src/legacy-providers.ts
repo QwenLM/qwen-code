@@ -428,8 +428,7 @@ export const AUX_MODEL_ROUTING_KEYS = [
 export function applyAuxModelRouting(
   providers: SettingsRoot,
   root: SettingsRoot,
-): boolean {
-  let changed = false;
+): void {
   for (const [key, purposes] of AUX_MODEL_ROUTING_KEYS) {
     const selector = root[key];
     if (!isNonEmptyString(selector)) continue;
@@ -449,9 +448,7 @@ export function applyAuxModelRouting(
         ...Object.fromEntries(updates),
       },
     };
-    changed = true;
   }
-  return changed;
 }
 
 /** compactionModel and fastModel -> providers.<id>.routing */

@@ -76,13 +76,15 @@ describe('createWorkspaceResourceHandler', () => {
       [404, procStatus({ ppid: 500, state: 'Z (zombie)', vmRssKb: 100 })],
       [505, procStatus({ ppid: 500, state: 'X (dead)', vmRssKb: 100 })],
       [606, procStatus({ ppid: 500, vmRssKb: 512 })],
-      [707, procStatus({ ppid: 500, vmRssKb: 128 })],
+      [707, procStatus({ ppid: 500, vmRssKb: 0 })],
+      [2_000_000_099, procStatus({ ppid: 500, vmRssKb: 64 })],
     ]);
+    const readProcStatus = vi.fn((pid: number) => statusByPid.get(pid));
 
     const handler = createWorkspaceResourceHandler({
       platform: 'linux',
       selfPid: 500,
-      readProcStatus: (pid) => statusByPid.get(pid),
+      readProcStatus,
       listSessionTasks: () => [
         {
           sessionId: 'session-1',
@@ -165,9 +167,10 @@ describe('createWorkspaceResourceHandler', () => {
         pid: 707,
         sessionId: 'session-2',
         agentId: null,
-        rssBytes: 128 * 1024,
+        rssBytes: 0,
       },
     ]);
+    expect(readProcStatus).not.toHaveBeenCalledWith(2_000_000_099);
   });
 
   it('caps shellRoots at 32 entries on Linux and returns empty array when none are active', () => {

@@ -279,4 +279,64 @@ describe('QwenSettingsService auxiliary model routing hot-sync', () => {
       fixture.cleanup();
     }
   });
+
+  it('allows a higher-layer fastModel to override lower-layer explicit provider routing', () => {
+    const fixture = createFixture(true);
+    try {
+      const localFile = join(
+        fixture.root,
+        'repo',
+        '.qwen',
+        'settings.local.json',
+      );
+      writeFileSync(
+        fixture.userFile,
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'gpt-4o', baseUrl: 'https://api.example/v1', envKey: 'K' },
+              {
+                id: 'gpt-4o-mini',
+                baseUrl: 'https://api.example/v1',
+                envKey: 'K',
+              },
+            ],
+          },
+        }),
+      );
+      writeFileSync(
+        fixture.projectFile,
+        JSON.stringify({
+          providers: {
+            openai: {
+              protocol: 'openai',
+              baseUrl: 'https://api.example/v1',
+              apiKey: '${K}',
+              models: [{ model: 'gpt-4o' }, { model: 'gpt-4o-mini' }],
+              routing: { utility: 'gpt-4o-mini' },
+            },
+          },
+        }),
+      );
+      writeFileSync(
+        localFile,
+        JSON.stringify({
+          fastModel: 'openai:gpt-4o',
+        }),
+      );
+
+      const loaded = fixture.resolve();
+      const providers = loaded.merged.providers as Record<
+        string,
+        { routing?: Record<string, string> }
+      >;
+      expect(providers['openai']?.routing).toEqual({
+        utility: 'gpt-4o',
+        session_title: 'gpt-4o',
+        summary: 'gpt-4o',
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
 });
