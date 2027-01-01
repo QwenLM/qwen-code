@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createRef } from 'react';
+import { act, createRef, useLayoutEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -425,8 +425,17 @@ it.each([
 
 it('mounts the focusable heading before the catalog resolves', async () => {
   const target = provider();
-  target.extensions.list.mockReturnValueOnce(new Promise(() => {}));
+  target.extensions.list.mockReturnValue(new Promise(() => {}));
   const ref = createRef<HTMLHeadingElement>();
+  // The panel focuses from a layout effect, so the heading must already be
+  // attached when layout effects of the same commit run.
+  const phases: (string | undefined)[] = [];
+  function LayoutProbe() {
+    useLayoutEffect(() => {
+      phases.push(ref.current?.tagName);
+    }, []);
+    return null;
+  }
   await act(async () =>
     root.render(
       <I18nProvider language="en">
@@ -439,10 +448,11 @@ it('mounts the focusable heading before the catalog resolves', async () => {
           onClose={vi.fn()}
           initialFocusRef={ref}
         />
+        <LayoutProbe />
       </I18nProvider>,
     ),
   );
-  // The panel focuses once at mount, so the heading has to exist by then.
+  expect(phases).toEqual(['H2']);
   expect(ref.current).not.toBeNull();
   expect(ref.current!.tagName).toBe('H2');
   expect(ref.current!.tabIndex).toBe(-1);
