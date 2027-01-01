@@ -720,11 +720,6 @@ export const RU_PART3: Record<
   'webPreview.entryAddress':
     'Начальный адрес · Переходы не отслеживаются. Если предпросмотр остаётся пустым, страница может запрещать встраивание — откройте её во внешнем окне.',
   'webPreview.currentAddress': 'Текущий адрес · Переход перезагрузит страницу.',
-  'webPreview.services.heading': 'Открыть предпросмотр из этого сеанса',
-  'webPreview.services.monitor': 'Вывод задачи',
-  'webPreview.services.published': 'Опубликовано',
-  'webPreview.services.local':
-    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.open': 'Открыть',
   'webPreview.refresh': 'Обновить превью',
   'webPreview.desktop': 'Ширина для компьютера',
@@ -747,6 +742,13 @@ export const RU_PART3: Record<
     'Живая страница. Ссылка из более раннего сообщения покажет текущее содержимое, а не сохранённую версию.',
   'webPreview.invalidUrl':
     'Укажите отдельный HTTP/HTTPS-адрес разработки с именем хоста или IPv4, без учётных данных. Адреса Web Shell и демона превьюить нельзя.',
+  'webPreview.reuse': 'Использовать пустое превью',
+  'webPreview.new': 'Новое веб-превью',
+  'webPreview.services.heading': 'Открыть превью из этой сессии',
+  'webPreview.services.monitor': 'Вывод задачи',
+  'webPreview.services.published': 'Опубликовано',
+  'webPreview.services.local':
+    'localhost и 127.0.0.1 указывают на устройство этого браузера, а не на удалённое рабочее пространство.',
   'webPreview.inspect': 'Инспектор',
   'webPreview.inspectHint':
     'Нажмите на любой элемент превью, чтобы отправить его селектор и HTML в чат',

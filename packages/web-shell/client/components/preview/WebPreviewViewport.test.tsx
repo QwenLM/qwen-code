@@ -482,6 +482,15 @@ describe('WebPreviewViewport', () => {
       'Viewport: 1440 × 900 · 50%',
     );
 
+    await setInputValue(input, '960');
+    await act(async () => {
+      buttonByText(content, '50%')!.click();
+    });
+    expect(input.value).toBe('1440');
+    expect(trigger.getAttribute('aria-label')).toBe(
+      'Viewport: 1440 × 900 · 50%',
+    );
+
     await setInputValue(input, '777');
     await act(async () => {
       trigger.click();

@@ -12,9 +12,13 @@ import { isLocalDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
-import { isImeComposingEscape } from '../overlays/overlay-stack';
+import {
+  dispatchOverlayEscape,
+  hasOpenOverlay,
+  isImeComposingEscape,
+} from '../overlays/overlay-stack';
 import { useWebShellPortalRoot } from '../../portalRoot';
-import { hasOpenOverlaySurface } from '../../utils/dom';
+import { hasOpenOverlaySurface, isEditableTarget } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
@@ -186,6 +190,8 @@ export function WebPreviewPanel({
       }
       setBridgeSession(undefined);
       setReadySession(undefined);
+    } else {
+      setBridgeFailed(false);
     }
     setRevision((value) => value + 1);
   }
@@ -317,48 +323,50 @@ export function WebPreviewPanel({
 
   // The frame's own Escape handler only fires while the frame holds focus, and
   // focus leaves it on every pick and on a toolbar click, so the host cancels
-  // here too; the effect above re-syncs the frame.
+  // here too; the effect above re-syncs the frame. This listens on window
+  // bubble so closer Escape consumers run first, and defers editable targets a
+  // turn for delayed keyboard-scope listeners.
+  const panelRef = useRef<HTMLElement | null>(null);
   const portalRoot = useWebShellPortalRoot();
   useEffect(() => {
     if (!inspecting) return undefined;
-    const escapeTarget = (event: KeyboardEvent) =>
-      event.composedPath?.()[0] ?? event.target;
-    const isEditable = (target: EventTarget | null) =>
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement;
+    let disposed = false;
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = escapeTarget(event);
+      const target = event.composedPath?.()[0] ?? event.target;
+      const addressHasDraft =
+        target instanceof HTMLInputElement &&
+        target.dataset.webPreviewAddress === 'true' &&
+        target.dataset.webPreviewDraft === 'true';
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
-        isEditable(target) ||
         isImeComposingEscape(event) ||
-        hasOpenOverlaySurface(portalRoot, target)
+        addressHasDraft ||
+        !panelRef.current ||
+        panelRef.current.closest('[hidden]')
       ) {
         return;
       }
-      event.preventDefault();
-      setInspecting(false);
-    };
-    const onBubbleKeyDown = (event: KeyboardEvent) => {
-      const target = escapeTarget(event);
-      if (
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        !isEditable(target) ||
-        isImeComposingEscape(event) ||
-        hasOpenOverlaySurface(portalRoot, target)
-      ) {
+      if (hasOpenOverlay()) {
+        dispatchOverlayEscape(event);
         return;
       }
-      event.preventDefault();
-      setInspecting(false);
+      if (hasOpenOverlaySurface(portalRoot, target)) return;
+      const cancelInspect = () => {
+        if (disposed || event.defaultPrevented) return;
+        event.preventDefault();
+        setInspecting(false);
+      };
+      if (isEditableTarget(target)) {
+        queueMicrotask(cancelInspect);
+        return;
+      }
+      cancelInspect();
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keydown', onBubbleKeyDown);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('keydown', onBubbleKeyDown);
+      disposed = true;
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [inspecting, portalRoot]);
 
@@ -435,6 +443,7 @@ export function WebPreviewPanel({
 
   return (
     <section
+      ref={panelRef}
       className="flex h-full min-h-0 flex-col gap-3 bg-background text-foreground"
       data-web-shell-web-preview
       aria-label={t('webPreview.title')}

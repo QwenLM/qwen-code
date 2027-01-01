@@ -6,7 +6,14 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, useState, type ReactNode } from 'react';
+import {
+  act,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
@@ -29,6 +36,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../ui/select';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../ui/tooltip';
+import { overlayStack, useOverlayLayer } from '../overlays/overlay-stack';
 import { PREVIEW_BRIDGE_CHANNEL } from './preview-bridge';
 import { WebPreviewPanel } from './WebPreviewPanel';
 
@@ -54,6 +68,7 @@ afterEach(() => {
   container = undefined;
   for (const node of added) node.remove();
   added.length = 0;
+  overlayStack.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -62,6 +77,10 @@ function findButton(label: string, scope: ParentNode = document) {
   return Array.from(scope.querySelectorAll('button')).find(
     (button) => button.textContent?.trim() === label,
   );
+}
+
+function inspectPressed() {
+  return findButton('Inspect', container!)!.getAttribute('aria-pressed');
 }
 
 function mockBridgeFetch() {
@@ -157,17 +176,17 @@ async function mountInspecting({
   });
 }
 
-function pressEscape(target: EventTarget, composed = false) {
-  return act(async () => {
-    target.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        composed,
-        cancelable: true,
-      }),
-    );
+async function pressEscape(target: EventTarget, composed = false) {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    composed,
+    cancelable: true,
   });
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event;
 }
 
 function AlertDialogHost() {
@@ -231,6 +250,117 @@ function DropdownHost() {
   );
 }
 
+function TooltipHost() {
+  const [open, setOpen] = useState(false);
+  return (
+    <TooltipProvider delayDuration={0}>
+      <button type="button" onClick={() => setOpen(true)}>
+        Open tooltip
+      </button>
+      <Tooltip open={open} onOpenChange={setOpen}>
+        <TooltipTrigger asChild>
+          <button type="button">Tooltip target</button>
+        </TooltipTrigger>
+        <TooltipContent>Helpful hint</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
+function EditableClosers() {
+  const [closes, setCloses] = useState(0);
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    setCloses((count) => count + 1);
+  };
+  return (
+    <>
+      <div className="cm-editor">
+        <div
+          className="cm-content"
+          contentEditable
+          suppressContentEditableWarning
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+        >
+          Composer draft
+        </div>
+      </div>
+      <div data-keyboard-scope onKeyDown={onKeyDown}>
+        <button type="button">Scoped action</button>
+      </div>
+      <output data-testid="editable-closes">{closes}</output>
+    </>
+  );
+}
+
+function BubbleCloserHost() {
+  const [closes, setCloses] = useState(0);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const button = buttonRef.current;
+    if (!button) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setCloses((count) => count + 1);
+    };
+    button.addEventListener('keydown', onKeyDown);
+    return () => button.removeEventListener('keydown', onKeyDown);
+  }, []);
+  return (
+    <>
+      <button ref={buttonRef} type="button">
+        Bubble closer
+      </button>
+      <div role="alertdialog" aria-label="Pending approval">
+        <button
+          type="button"
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            setCloses((count) => count + 1);
+          }}
+        >
+          Reject approval
+        </button>
+      </div>
+      <output data-testid="bubble-closes">{closes}</output>
+    </>
+  );
+}
+
+function OverlayLayerHost({ onEscape }: { onEscape: () => void }) {
+  useOverlayLayer({
+    id: 'preview-escape-test-overlay',
+    band: 'modal',
+    onEscape,
+  });
+  return (
+    <div role="dialog" aria-label="Fullscreen artifact panel">
+      <button type="button">Fullscreen action</button>
+    </div>
+  );
+}
+
+const tooltipFixtures: Array<[string, (node: HTMLElement) => void]> = [
+  [
+    'tooltip content',
+    (node) => {
+      node.dataset['slot'] = 'tooltip-content';
+      node.dataset['state'] = 'delayed-open';
+    },
+  ],
+  [
+    'composer tag tooltip',
+    (node) => {
+      node.setAttribute('data-web-shell-composer-tag-tooltip', '');
+      node.dataset['state'] = 'instant-open';
+    },
+  ],
+];
+
 async function expectOverlayDismissedBeforeInspect(
   openLabel: string,
   slot: string,
@@ -242,15 +372,13 @@ async function expectOverlayDismissedBeforeInspect(
     `[data-slot="${slot}"][data-state="open"]`,
   );
   expect(overlay).not.toBeNull();
-  await pressEscape(overlay!);
+  const closeEvent = await pressEscape(overlay!);
+  expect(closeEvent.defaultPrevented).toBe(true);
   expect(document.querySelector(`[data-slot="${slot}"]`)).toBeNull();
-  expect(findButton('Inspect', container!)!.getAttribute('aria-pressed')).toBe(
-    'true',
-  );
-  await pressEscape(document.body);
-  expect(findButton('Inspect', container!)!.getAttribute('aria-pressed')).toBe(
-    'false',
-  );
+  expect(inspectPressed()).toBe('true');
+  const cancelEvent = await pressEscape(document.body);
+  expect(cancelEvent.defaultPrevented).toBe(true);
+  expect(inspectPressed()).toBe('false');
 }
 
 describe('WebPreviewPanel overlay Escape ordering', () => {
@@ -275,17 +403,51 @@ describe('WebPreviewPanel overlay Escape ordering', () => {
     );
     expect(popover).not.toBeNull();
     const popoverButton = popover!.querySelector<HTMLButtonElement>('button')!;
-    await pressEscape(popoverButton, true);
+    const closeEvent = await pressEscape(popoverButton, true);
+    expect(closeEvent.defaultPrevented).toBe(true);
     expect(
       portalRoot.querySelector('[data-slot="popover-content"]'),
     ).toBeNull();
-    expect(
-      findButton('Inspect', container!)!.getAttribute('aria-pressed'),
-    ).toBe('true');
-    await pressEscape(document.body);
-    expect(
-      findButton('Inspect', container!)!.getAttribute('aria-pressed'),
-    ).toBe('false');
+    expect(inspectPressed()).toBe('true');
+    const cancelEvent = await pressEscape(document.body);
+    expect(cancelEvent.defaultPrevented).toBe(true);
+    expect(inspectPressed()).toBe('false');
+  });
+
+  it('defers body Escape for an open overlay only visible in the shadow portal root', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    added.push(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const portalRoot = document.createElement('div');
+    shadow.append(portalRoot);
+    await mountInspecting({ portalRoot });
+    const overlay = document.createElement('div');
+    overlay.dataset['slot'] = 'popover-content';
+    overlay.dataset['state'] = 'open';
+    portalRoot.append(overlay);
+    const event = await pressEscape(document.body);
+    expect(event.defaultPrevented).toBe(false);
+    expect(inspectPressed()).toBe('true');
+  });
+
+  it('defers Escape targeting an open overlay inside a shadow root outside the panel portal', async () => {
+    await mountInspecting();
+    const host = document.createElement('div');
+    document.body.append(host);
+    added.push(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const overlay = document.createElement('div');
+    overlay.dataset['slot'] = 'popover-content';
+    overlay.dataset['state'] = 'open';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Shadow overlay action';
+    overlay.append(button);
+    shadow.append(overlay);
+    const event = await pressEscape(button, true);
+    expect(event.defaultPrevented).toBe(false);
+    expect(inspectPressed()).toBe('true');
   });
 
   it('cancels inspection when only a closed popover content remains mounted', async () => {
@@ -295,10 +457,17 @@ describe('WebPreviewPanel overlay Escape ordering', () => {
     closed.dataset['state'] = 'closed';
     document.body.append(closed);
     added.push(closed);
-    await pressEscape(document.body);
-    expect(
-      findButton('Inspect', container!)!.getAttribute('aria-pressed'),
-    ).toBe('false');
+    const event = await pressEscape(document.body);
+    expect(event.defaultPrevented).toBe(true);
+    expect(inspectPressed()).toBe('false');
+  });
+
+  it('ignores Escape while the preview panel is hidden', async () => {
+    await mountInspecting();
+    container!.hidden = true;
+    const event = await pressEscape(document.body);
+    expect(event.defaultPrevented).toBe(false);
+    expect(inspectPressed()).toBe('true');
   });
 
   it('closes an open AlertDialog before cancelling inspection', async () => {
@@ -320,5 +489,196 @@ describe('WebPreviewPanel overlay Escape ordering', () => {
       'Open dropdown',
       'dropdown-menu-content',
     );
+  });
+
+  it('closes an open tooltip before cancelling inspection', async () => {
+    await mountInspecting({ extra: <TooltipHost /> });
+    await act(async () => {
+      findButton('Open tooltip')!.click();
+    });
+    const tooltip = document.querySelector<HTMLElement>(
+      '[data-slot="tooltip-content"]',
+    );
+    expect(tooltip).not.toBeNull();
+    const event = await pressEscape(tooltip!);
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
+    expect(inspectPressed()).toBe('true');
+  });
+
+  it.each(tooltipFixtures)(
+    'defers body Escape while %s is open',
+    async (_label, decorate) => {
+      await mountInspecting();
+      const fixture = document.createElement('div');
+      decorate(fixture);
+      document.body.append(fixture);
+      added.push(fixture);
+      const event = await pressEscape(document.body);
+      expect(event.defaultPrevented).toBe(false);
+      expect(inspectPressed()).toBe('true');
+    },
+  );
+
+  it('dispatches Escape to a registered overlay layer before cancelling inspection', async () => {
+    const onEscape = vi.fn();
+    await mountInspecting({ extra: <OverlayLayerHost onEscape={onEscape} /> });
+    const event = await pressEscape(findButton('Fullscreen action')!);
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    expect(inspectPressed()).toBe('true');
+  });
+
+  it('lets React and native bubble closer handlers consume Escape first', async () => {
+    await mountInspecting({ extra: <BubbleCloserHost /> });
+    const first = await pressEscape(findButton('Bubble closer')!);
+    expect(first.defaultPrevented).toBe(true);
+    expect(
+      container!.querySelector('[data-testid="bubble-closes"]')!.textContent,
+    ).toBe('1');
+    expect(inspectPressed()).toBe('true');
+
+    const second = await pressEscape(findButton('Reject approval')!);
+    expect(second.defaultPrevented).toBe(true);
+    expect(
+      container!.querySelector('[data-testid="bubble-closes"]')!.textContent,
+    ).toBe('2');
+    expect(inspectPressed()).toBe('true');
+  });
+
+  it('lets editable and keyboard-scoped closer handlers consume Escape first', async () => {
+    await mountInspecting({ extra: <EditableClosers /> });
+    const first = await pressEscape(
+      container!.querySelector<HTMLElement>('.cm-content')!,
+    );
+    expect(first.defaultPrevented).toBe(true);
+    expect(
+      container!.querySelector('[data-testid="editable-closes"]')!.textContent,
+    ).toBe('1');
+    expect(inspectPressed()).toBe('true');
+
+    const second = await pressEscape(findButton('Scoped action')!);
+    expect(second.defaultPrevented).toBe(true);
+    expect(
+      container!.querySelector('[data-testid="editable-closes"]')!.textContent,
+    ).toBe('2');
+    expect(inspectPressed()).toBe('true');
+  });
+
+  it('cancels inspection when editable and keyboard-scoped targets do not consume Escape', async () => {
+    await mountInspecting({
+      extra: (
+        <>
+          <div className="cm-editor">
+            <div
+              className="cm-content"
+              contentEditable
+              suppressContentEditableWarning
+              tabIndex={0}
+            >
+              Composer draft
+            </div>
+          </div>
+          <div data-keyboard-scope>
+            <button type="button">Scoped action</button>
+          </div>
+        </>
+      ),
+    });
+    const first = await pressEscape(
+      container!.querySelector<HTMLElement>('.cm-content')!,
+    );
+    expect(first.defaultPrevented).toBe(true);
+    expect(inspectPressed()).toBe('false');
+
+    await act(async () => {
+      findButton('Inspect', container!)!.click();
+    });
+    expect(inspectPressed()).toBe('true');
+    const second = await pressEscape(findButton('Scoped action')!);
+    expect(second.defaultPrevented).toBe(true);
+    expect(inspectPressed()).toBe('false');
+  });
+
+  it('keeps inspection armed when a shadow-root editable control consumes Escape', async () => {
+    await mountInspecting();
+    const host = document.createElement('div');
+    document.body.append(host);
+    added.push(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const editor = document.createElement('div');
+    editor.className = 'cm-editor';
+    const content = document.createElement('div');
+    content.className = 'cm-content';
+    content.setAttribute('contenteditable', 'true');
+    content.tabIndex = 0;
+    let closes = 0;
+    content.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      closes += 1;
+    });
+    editor.append(content);
+    shadow.append(editor);
+    const event = await pressEscape(content, true);
+    expect(closes).toBe(1);
+    expect(event.defaultPrevented).toBe(true);
+    expect(inspectPressed()).toBe('true');
+  });
+
+  it('defers keyboard-scoped Escape to a later window listener', async () => {
+    await mountInspecting({
+      extra: (
+        <div data-keyboard-scope>
+          <button type="button">Scoped action</button>
+        </div>
+      ),
+    });
+    let closes = 0;
+    const lateHandler = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      closes += 1;
+    };
+    window.addEventListener('keydown', lateHandler);
+    try {
+      const event = await pressEscape(findButton('Scoped action')!);
+      expect(closes).toBe(1);
+      expect(event.defaultPrevented).toBe(true);
+      expect(inspectPressed()).toBe('true');
+    } finally {
+      window.removeEventListener('keydown', lateHandler);
+    }
+  });
+
+  it('defers shadow-root editable Escape via composedPath to a later window listener', async () => {
+    await mountInspecting();
+    const host = document.createElement('div');
+    document.body.append(host);
+    added.push(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    const editor = document.createElement('div');
+    editor.className = 'cm-editor';
+    const content = document.createElement('div');
+    content.className = 'cm-content';
+    content.setAttribute('contenteditable', 'true');
+    content.tabIndex = 0;
+    editor.append(content);
+    shadow.append(editor);
+    let closes = 0;
+    const lateHandler = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      closes += 1;
+    };
+    window.addEventListener('keydown', lateHandler);
+    try {
+      const event = await pressEscape(content, true);
+      expect(closes).toBe(1);
+      expect(event.defaultPrevented).toBe(true);
+      expect(inspectPressed()).toBe('true');
+    } finally {
+      window.removeEventListener('keydown', lateHandler);
+    }
   });
 });
