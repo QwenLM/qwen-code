@@ -970,8 +970,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         return createWorkspaceSession(tenantId, actorId,
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 "qwen-code", null, title, null, List.of(new InputBlock("input_text", prompt)),
-                Objects.requireNonNull(selection), approvalMode, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null, origin);
+                Objects.requireNonNull(selection), approvalMode, null, null, null, null,
+                origin.localProject() == null ? null : new SessionWorktreeService.Request(null),
+                null, null, null, null, null, null, null, null, null, null, origin);
     }
 
     /**
@@ -1194,7 +1195,8 @@ public class ManagedAgentService implements UserMessagePolicy {
             throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
         }
         SessionWorktreeStore.Plan worktreePlan = worktree == null ? null
-                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree);
+                : delegation == null ? sessionWorktrees.preflight(tenantId, actorId, selection, worktree)
+                : sessionWorktrees.preflight(tenantId, actorId, selection, worktree, delegation.localProject());
         ExtensionPackages.Selection extensionSelection = null;
         if (extensionPins != null) {
             if (extensionPackages == null) {

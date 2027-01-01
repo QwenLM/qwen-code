@@ -112,6 +112,7 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       sessionId?: string;
       onSelectSession: (id: string | undefined, workspaceId?: string) => void;
       onOpenSession?: (id: string, workspaceId?: string) => void;
+      onOpenExtensions?: () => void;
       workspaceId?: string;
       onSelectWorkspace?: (workspaceId: string) => void;
       daemonWorkspaces?: WorkspaceSelectorOption[];
@@ -216,6 +217,9 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
           >
             Resolve Managed workspace
           </button>
+          {props.onOpenExtensions && (
+            <button onClick={props.onOpenExtensions}>Managed extensions</button>
+          )}
           <button onClick={() => props.onSessionWorkspaceChange?.(null)}>
             Resolve unbound Managed workspace
           </button>
