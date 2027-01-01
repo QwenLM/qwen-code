@@ -75,9 +75,7 @@ export function permissionRulesFromStartup(
     );
     // A preset names the whole built-in set, so it restricts nothing.
     if (!isPreset) {
-      const kept = new Set(
-        core.map((rule) => permissionRuleValueFromString(rule).toolName),
-      );
+      const kept = new Set(core);
       // CodeMode's asynchronous results require its companion. Expand only
       // the implicit allowlist; explicit disallowedTools still take precedence.
       if (kept.has(CODE_MODE_TOOL_NAME)) {
