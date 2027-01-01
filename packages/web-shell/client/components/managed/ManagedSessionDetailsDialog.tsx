@@ -165,26 +165,25 @@ export function useManagedSessionDetails(props: {
     );
   }, [activeTarget, liveSession, scopeToken]);
 
-  // The snapshot bridges a transient remount, not a permanent removal: close
-  // once the session has stayed absent from every list long enough that a
-  // refetched page would have carried it.
-  const liveSessionRef = useRef(liveSession);
-  liveSessionRef.current = liveSession;
+  // Presence must come from the lists: a selected session keeps its last
+  // `/sessions/get` summary after a delete elsewhere, so `liveSession` alone
+  // would keep a removed session on screen forever.
+  const presentInLists = activeTarget
+    ? mergedSessions.some(
+        (item) => item.sessionId === activeTarget.sessionId,
+      ) ||
+      archivedSessions.some((item) => item.sessionId === activeTarget.sessionId)
+    : false;
+  const presentRef = useRef(presentInLists);
+  presentRef.current = presentInLists;
   useEffect(() => {
-    if (!activeTarget || liveSession) return;
+    if (!activeTarget || presentInLists) return;
     const missingId = activeTarget.sessionId;
     const timer = setTimeout(() => {
-      setOpenTarget((current) =>
-        current &&
-        current.scopeToken === scopeToken &&
-        current.sessionId === missingId &&
-        !liveSessionRef.current
-          ? null
-          : current,
-      );
+      if (!presentRef.current) closeTargetRef.current(missingId);
     }, OPEN_TARGET_MISSING_GRACE_MS);
     return () => clearTimeout(timer);
-  }, [activeTarget, liveSession, scopeToken]);
+  }, [activeTarget, presentInLists, scopeToken]);
 
   const openDetails = useCallback(
     (session: ManagedAgentSessionSummary, trigger?: HTMLElement | null) => {
@@ -199,12 +198,11 @@ export function useManagedSessionDetails(props: {
     [scopeToken],
   );
 
-  const closeDetails = useCallback(() => {
+  const closeTarget = useCallback((sessionId: string | null) => {
     // The trigger can be removed while the dialog is open (archive, delete, a
     // list remount), which would drop focus to the body. Fall back to the
     // session's row, then to the sidebar list itself.
     const trigger = restoreFocusRef.current;
-    const sessionId = pendingSessionRef.current;
     if (sessionId && (!trigger || !trigger.isConnected)) {
       restoreFocusRef.current =
         document.querySelector<HTMLElement>(
@@ -213,6 +211,13 @@ export function useManagedSessionDetails(props: {
     }
     setOpenTarget(null);
   }, []);
+  const closeTargetRef = useRef(closeTarget);
+  closeTargetRef.current = closeTarget;
+
+  const closeDetails = useCallback(
+    () => closeTarget(pendingSessionRef.current),
+    [closeTarget],
+  );
 
   const getRefreshPrsAction = useCallback(
     (session: ManagedAgentSessionSummary) =>

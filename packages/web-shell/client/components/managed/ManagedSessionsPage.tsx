@@ -3508,10 +3508,12 @@ function ManagedSessionsContent({
                   }
                 >
                   {sessionDetails.unread.has(session.sessionId) && (
-                    <SessionStatusIcon
-                      kind="unread"
-                      label={t('sidebar.completedUnread')}
-                    />
+                    <span
+                      className="inline-flex w-4 shrink-0 justify-center"
+                      aria-hidden="true"
+                    >
+                      <SessionStatusIcon kind="unread" decorative rowHooks />
+                    </span>
                   )}
                   <span className="min-w-0">
                     <span className="block truncate">

@@ -40,7 +40,7 @@
   - Worktree 徽标与 props 装配（`details`、`disablePrActions`、`variant`、`resetSignal`）仍由各入口传入，4 处传值保持一致。
   - 处于等待审批/提问、活跃重试或仅后台运行态时，不传 `statusLabel` 覆盖，让 `SessionDetailsContent` 按本地一致的优先级与 `· 后台运行中` 标记渲染；其余态（含 `Failed` / `Completed`，其中 `hasTurnError` 与 `completedUnread` 仍驱动共享状态点）保留托管本地化文案，避免落入本地的 `0 个客户端` 兜底。
   - 严格对齐本地会话已有区块，不堆叠额外托管元数据标签。
-- **完成未读追踪（`use-managed-completed-unread.ts`）**：当非当前选中托管会话由运行态转为 `completed` 时标记未读；选中、重新运行、归档或移除时清除。侧栏行直接渲染与本地一致的未读圆点（运行中时运行环优先），无需悬停即可看到完成状态。
+- **完成未读追踪（`use-managed-completed-unread.ts`）**：当非当前选中托管会话由运行态转为 `completed` 时标记未读；被选中、重新运行、归档、关闭或失败时清除。仅因快照省略（「归档/活跃」筛选会清空列表）不算删除：既不清标记，也不擦除判定所需的 phase 基线，因此切换筛选后才完成的会话仍会被标记。侧栏行直接渲染与本地一致的未读圆点（运行中时运行环优先），无需悬停即可看到完成状态。
 - **同时间戳目录合并（`managed-sidebar-bridge.ts`）**：列表轮询的 `updatedAt` 与缓存行相同时按 `lastSequence` 合并；序号也相同时退化为字段合并，并以缓存行为基底。排队数、后台任务、子会话与 PR 由入站行刷新，入站行不再上报时即移除（缺省即零的契约）；`retryStatus` 仅在合并后的行仍处于运行态时保留；`lastTurnStartedAt` 只向前推进。这样慢轮询不会抹掉更新的指标或 PR 状态。
 - **菜单与面板补齐**：
   - 桌面 `ManagedSessionActions`（侧栏行 `⋮`；会话头部保留原菜单）：补齐**「详情」**（打开内嵌 `SessionDetailsContent` 的 `ManagedSessionDetailsDialog`）与**「复制链接」**（保留部署 base path 与白名单 `managedProvider` 的 `?managed=1&managedSession=<id>` 链接），统一 lucide 图标、分组分隔线和删除危险态样式。

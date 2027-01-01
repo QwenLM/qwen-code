@@ -709,6 +709,7 @@ export function SessionDetailsContent({
   const effectiveStackSessions = stackSessions ?? cachedCatalogSessions;
   const workspaceRuntime = useOptionalWorkspaceRuntime();
   const workspaceRetargetAvailable =
+    !disablePrActions &&
     workspaceRuntime?.capabilities?.features?.includes(
       SESSION_PR_RETARGET_FEATURE,
     ) === true;

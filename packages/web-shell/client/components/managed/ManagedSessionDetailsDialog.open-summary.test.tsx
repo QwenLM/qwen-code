@@ -127,9 +127,9 @@ it('closes once the session stays gone past the grace window', async () => {
       sessions: rows,
       searchSessions: rows,
       archivedSessions: [],
-      // A target that is not the selected session has no open summary, so the
-      // lists are its only source of truth.
-      openSummary: undefined,
+      // The selected session keeps its last /sessions/get summary after a
+      // delete elsewhere, so presence must come from the lists.
+      openSummary: STABLE_OPEN_SUMMARY,
       activeSessionId: undefined,
       provider: STABLE_PROVIDER,
       clientId: 'c1',
