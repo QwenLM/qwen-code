@@ -98,6 +98,7 @@ describe('agent launch approval', () => {
             {
               ...tool,
               toolName: 'run_shell_command',
+              status: 'in_progress' as const,
               autoApproval: snapshot({ result }),
             },
           ],
@@ -173,6 +174,335 @@ describe('agent launch approval', () => {
       ).toContain('Reviewing · Fast');
     },
   );
+
+  it('keeps the terminal summary badge while the remaining foreground tool runs', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const group = (autoApproval: AutoApprovalSnapshot) => (
+      <ToolGroup
+        tools={[
+          { ...tool, toolName: 'read_file' },
+          {
+            callId: 'shell',
+            toolName: 'run_shell_command',
+            status: 'in_progress' as const,
+            args: { command: 'echo private-argument' },
+            autoApproval,
+          },
+        ]}
+      />
+    );
+    const view = render(
+      group(
+        snapshot({
+          id: 'shell-review',
+          result: 'reviewing',
+          stages: [
+            {
+              stage: 'fast',
+              model: 'fast-model',
+              status: 'running',
+              startedAt: 1000,
+            },
+          ],
+        }),
+      ),
+    );
+    const summary = view.querySelector<HTMLButtonElement>(
+      'button[aria-expanded="false"]',
+    )!;
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    expect(summary.textContent).toContain('Reviewing · Fast');
+    act(() =>
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          {group(
+            snapshot({
+              id: 'shell-review',
+              source: 'policy',
+              result: 'approved',
+            }),
+          )}
+        </I18nProvider>,
+      ),
+    );
+    expect(summary.textContent).toContain('Approved · Fast');
+  });
+
+  it.each([false, true])(
+    'omits the summary badge for a completed reviewing agent (compact: %s)',
+    (compactSummary) => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1000);
+      const view = render(
+        <ToolGroup
+          compactSummary={compactSummary}
+          tools={[
+            {
+              ...tool,
+              callId: 'agent-review-done',
+              status: 'completed',
+              autoApproval: snapshot({
+                id: 'stale-review',
+                result: 'reviewing',
+                stages: [
+                  {
+                    stage: 'fast',
+                    model: 'fast-model',
+                    status: 'running',
+                    startedAt: 1000,
+                  },
+                ],
+              }),
+            },
+            { ...tool, callId: 'agent-plain', autoApproval: undefined },
+          ]}
+        />,
+      );
+      act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+      const summary = view.querySelector<HTMLButtonElement>(
+        'button[aria-expanded="false"]',
+      )!;
+      expect(summary.textContent).toContain(
+        compactSummary ? 'Ran 2 agents' : 'Called 2 other tools',
+      );
+      expect(
+        summary.querySelector('[data-testid="auto-approval-status"]'),
+      ).toBeNull();
+    },
+  );
+
+  it('omits the badge for a completed single tool with a stale reviewing snapshot', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const view = render(
+      <ToolGroup
+        tools={[
+          {
+            ...tool,
+            callId: 'single-done',
+            status: 'completed',
+            autoApproval: snapshot({
+              id: 'stale-single-review',
+              result: 'reviewing',
+              stages: [
+                {
+                  stage: 'fast',
+                  model: 'fast-model',
+                  status: 'running',
+                  startedAt: 1000,
+                },
+              ],
+            }),
+          },
+        ]}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    act(() =>
+      view
+        .querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+        .click(),
+    );
+    expect(
+      view.querySelector('[data-testid="auto-approval-status"]'),
+    ).toBeNull();
+    expect(view.textContent).not.toContain('Reviewing');
+  });
+
+  it('omits the ToolGroup summary badge for completed or background reviewing calls', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const reviewingSnapshot = (id: string) =>
+      snapshot({
+        id,
+        result: 'reviewing',
+        stages: [
+          {
+            stage: 'fast',
+            model: 'fast-model',
+            status: 'running',
+            startedAt: 1000,
+          },
+        ],
+      });
+    const view = render(
+      <ToolGroup
+        tools={[
+          {
+            ...tool,
+            callId: 'agent-review-done',
+            status: 'completed',
+            autoApproval: reviewingSnapshot('stale-review'),
+          },
+          {
+            ...tool,
+            callId: 'agent-bg',
+            status: 'in_progress',
+            executionMode: 'background' as const,
+            autoApproval: reviewingSnapshot('bg-review'),
+          },
+        ]}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    const summary = view.querySelector<HTMLButtonElement>(
+      'button[aria-expanded="false"]',
+    )!;
+    expect(
+      summary.querySelector('[data-testid="auto-approval-status"]'),
+    ).toBeNull();
+  });
+
+  it('omits the parallel summary badge for completed or background agents', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const view = render(
+      <ParallelAgentsGroup
+        agents={[
+          {
+            ...tool,
+            callId: 'agent-review-done',
+            status: 'completed',
+            autoApproval: snapshot({
+              id: 'stale-review',
+              result: 'reviewing',
+              stages: [
+                {
+                  stage: 'fast',
+                  model: 'fast-model',
+                  status: 'running',
+                  startedAt: 1000,
+                },
+              ],
+            }),
+          },
+          {
+            ...tool,
+            callId: 'agent-bg',
+            status: 'in_progress',
+            executionMode: 'background' as const,
+            autoApproval: snapshot({
+              id: 'bg-review',
+              result: 'reviewing',
+              stages: [
+                {
+                  stage: 'fast',
+                  model: 'fast-model',
+                  status: 'running',
+                  startedAt: 1000,
+                },
+              ],
+            }),
+          },
+        ]}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    const summary = view.querySelector('button')!;
+    expect(summary.textContent).toContain('1/2');
+    expect(
+      summary.querySelector('[data-testid="auto-approval-status"]'),
+    ).toBeNull();
+  });
+
+  it('keeps a terminal parallel badge for the only foreground active agent', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+    const active = (autoApproval: AutoApprovalSnapshot, callId: string) => ({
+      ...tool,
+      callId,
+      status: 'in_progress' as const,
+      autoApproval,
+    });
+    const done = {
+      ...tool,
+      callId: 'agent-done',
+      status: 'completed' as const,
+      autoApproval: undefined,
+    };
+    const view = render(
+      <ParallelAgentsGroup
+        agents={[
+          done,
+          active(
+            snapshot({
+              id: 'parallel-review',
+              result: 'reviewing',
+              stages: [
+                {
+                  stage: 'fast',
+                  model: 'fast-model',
+                  status: 'running',
+                  startedAt: 1000,
+                },
+              ],
+            }),
+            'agent-active',
+          ),
+        ]}
+      />,
+    );
+    const summary = view.querySelector('button')!;
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    expect(
+      summary.querySelector('[data-testid="auto-approval-status"]')
+        ?.textContent,
+    ).toContain('Reviewing · Fast');
+    act(() =>
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <ParallelAgentsGroup
+            agents={[
+              done,
+              active(
+                snapshot({
+                  id: 'parallel-review',
+                  source: 'policy',
+                  result: 'approved',
+                }),
+                'agent-active',
+              ),
+            ]}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(
+      summary.querySelector('[data-testid="auto-approval-status"]')
+        ?.textContent,
+    ).toContain('Approved · Fast');
+
+    const twoActive = render(
+      <ParallelAgentsGroup
+        agents={[
+          active(
+            snapshot({
+              id: 'review-a',
+              result: 'reviewing',
+              stages: [
+                {
+                  stage: 'fast',
+                  model: 'fast-model',
+                  status: 'running',
+                  startedAt: 1000,
+                },
+              ],
+            }),
+            'agent-a',
+          ),
+          active(
+            snapshot({ id: 'review-b', source: 'policy', result: 'approved' }),
+            'agent-b',
+          ),
+        ]}
+      />,
+    );
+    act(() => vi.advanceTimersByTime(AUTO_APPROVAL_REVIEWING_DELAY_MS));
+    expect(
+      twoActive.querySelector('[data-testid="auto-approval-status"]'),
+    ).toBeNull();
+  });
 
   it('keeps a reviewing parallel subagent badge visible after expanding a compact group', () => {
     vi.useFakeTimers();

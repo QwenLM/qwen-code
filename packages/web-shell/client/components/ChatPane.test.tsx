@@ -4646,24 +4646,31 @@ describe('ChatPane', () => {
   it('dispatches one Auto notice per entry in this pane', async () => {
     connectionState.currentMode = 'default';
     render();
-    const select = async (mode: string, count: number) => {
-      await act(async () => latestChatEditorProps.onSelectMode(mode));
-      connectionState.currentMode = mode;
+    const enabledNotices = () =>
+      transcriptDispatch.mock.calls
+        .flatMap(([events]) => events)
+        .filter(
+          (e) => e.type === 'status' && e.text.startsWith('Auto mode enabled.'),
+        );
+    const step = async (mode: string, toggle: boolean, count: number) => {
+      await act(async () =>
+        toggle
+          ? latestChatEditorProps.onTogglePlan()
+          : latestChatEditorProps.onSelectMode(mode),
+      );
+      const next =
+        toggle && connectionState.currentMode !== 'plan' ? 'plan' : mode;
+      connectionState.currentMode = next;
+      connectionState.planExecutionMode = next === 'plan' ? mode : undefined;
       rerender();
-      expect(
-        transcriptDispatch.mock.calls
-          .flatMap(([events]) => events)
-          .filter(
-            (event) =>
-              event.type === 'status' &&
-              event.text.startsWith('Auto mode enabled.'),
-          ),
-      ).toHaveLength(count);
+      expect(enabledNotices()).toHaveLength(count);
     };
-    await select('auto', 1);
-    await select('auto', 1);
-    await select('default', 1);
-    await select('auto', 2);
+    await step('auto', false, 1);
+    await step('auto', false, 1);
+    await step('default', false, 1);
+    await step('auto', false, 2);
+    await step('auto', true, 2);
+    await step('auto', true, 2);
   });
 
   it("drives THIS pane's approval mode when one is picked", () => {

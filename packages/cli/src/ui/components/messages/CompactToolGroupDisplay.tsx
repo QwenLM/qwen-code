@@ -125,7 +125,7 @@ export function CompactApproval({
     ...tool,
     autoApproval: clampAutoApproval(tool.autoApproval),
   }));
-  const [, refresh] = React.useReducer((n: number) => n + 1, 0);
+  const [tick, refresh] = React.useReducer((n: number) => n + 1, 0);
   const now = Date.now();
   let next = Infinity;
   for (const { autoApproval } of clampedCalls) {
@@ -139,7 +139,7 @@ export function CompactApproval({
     if (!Number.isFinite(next)) return;
     const timer = setTimeout(refresh, Math.max(0, next - Date.now()));
     return () => clearTimeout(timer);
-  }, [next, now]);
+  }, [next, tick]);
   const approval = autoApprovalGroupDisplay(clampedCalls, now);
   if (!approval) return null;
   return (

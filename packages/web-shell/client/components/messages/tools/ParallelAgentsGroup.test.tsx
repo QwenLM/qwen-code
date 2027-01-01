@@ -1318,6 +1318,11 @@ describe('ParallelAgentsGroup activity rendering', () => {
     ).toBeNull();
     expect(pendingRow.tagName).toBe('DIV');
     expect(pendingRow.textContent).toContain('Fallback');
+    expect(
+      groupSummary(container).querySelector(
+        '[data-testid="auto-approval-status"]',
+      ),
+    ).toBeNull();
     expect(container.querySelector('details')).toBeNull();
 
     // The sibling whose approval is not pending stays fully interactive.
