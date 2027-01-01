@@ -219,9 +219,6 @@ describe('SessionStatusIcon glyphs', () => {
     expect(svgClass).toContain('animate-spin');
     expect(svgClass).toContain('[animation-duration:1.15s]');
     expect(svgClass).toContain('motion-reduce:animate-none');
-    for (const child of svg!.querySelectorAll('*')) {
-      expect(child.getAttribute('stroke-width')).toBeNull();
-    }
   });
 
   it('omits row-level selector hooks when rowHooks is false (details popover)', () => {

@@ -34,25 +34,48 @@ it('keeps the workflow ring at 9px and freezes it in documents', () => {
       'utf8',
     ),
   );
-  function declarations(selector: string) {
-    const values: Record<string, string> = {};
-    root.walkRules(selector, (rule) => {
-      if (rule.parent !== root) return;
+  const declarations: Array<{
+    selector: string;
+    prop: string;
+    value: string;
+    topLevel: boolean;
+  }> = [];
+  root.walkRules((rule) => {
+    for (const selector of rule.selectors) {
+      if (!selector.includes('.runningRing')) continue;
       rule.walkDecls((decl) => {
-        values[decl.prop] = decl.value;
+        declarations.push({
+          selector,
+          prop: decl.prop,
+          value: decl.value,
+          topLevel: rule.parent === root,
+        });
       });
-    });
-    return values;
-  }
-  expect(declarations('.nodeState .runningRing')).toMatchObject({
-    width: '9px',
-    height: '9px',
+    }
   });
+  const sizes = declarations.filter(
+    (decl) => decl.prop === 'width' || decl.prop === 'height',
+  );
+  expect(sizes.every((decl) => decl.value === '9px')).toBe(true);
+  for (const prop of ['width', 'height']) {
+    expect(
+      sizes.some(
+        (decl) => decl.topLevel && decl.prop === prop && decl.value === '9px',
+      ),
+    ).toBe(true);
+  }
+  const animations = declarations.filter(
+    (decl) => decl.prop === 'animation' || decl.prop === 'animation-name',
+  );
+  expect(animations.length).toBeGreaterThan(0);
   expect(
-    declarations(
-      ":global([data-transcript-render-mode='document']) .runningRing",
-    ).animation,
-  ).toBe('none');
+    animations.every(
+      (decl) =>
+        decl.topLevel &&
+        decl.selector.includes("[data-transcript-render-mode='document']") &&
+        decl.value === 'none',
+    ),
+  ).toBe(true);
 });
 
 describe('Workflow toolbar disabled hover contracts', () => {

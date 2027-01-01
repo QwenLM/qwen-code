@@ -1918,9 +1918,9 @@ test('mobile stop remains reachable with a queued draft @smoke', async ({
   const squareColor = await square.evaluate(
     (icon) => getComputedStyle(icon).backgroundColor,
   );
-  expect(
-    await ring.locator('path').evaluate((el) => getComputedStyle(el).stroke),
-  ).toBe(squareColor);
+  expect(await ring.evaluate((el) => getComputedStyle(el).color)).toBe(
+    squareColor,
+  );
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeEnabled();
   await stop.tap();
   await expect

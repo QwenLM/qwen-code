@@ -232,7 +232,7 @@ describe('SessionAgentLiveRuns', () => {
     expect(node.textContent).toContain('Partial answer');
     expect(node.textContent).toContain('Read: a.ts');
     expect(
-      node.querySelector('ol .animate-spin[aria-label="Running"]'),
+      node.querySelector('ol [data-running-ring][aria-label="Running"]'),
     ).not.toBeNull();
     expect(node.querySelector('[data-running]')?.textContent).toBe(
       'Read: a.ts',
@@ -553,10 +553,10 @@ describe('squad engagements', () => {
       ['replied', 'Bbob', 'replied'],
     ]);
     expect(
-      bar?.querySelector('[data-state="working"] .animate-spin'),
+      bar?.querySelector('[data-state="working"] [data-running-ring]'),
     ).toBeTruthy();
     expect(
-      bar?.querySelector('[data-state="replied"] .animate-spin'),
+      bar?.querySelector('[data-state="replied"] [data-running-ring]'),
     ).toBeNull();
     // A member's avatar takes its agent's color, as on its replies.
     expect(

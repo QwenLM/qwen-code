@@ -44,7 +44,16 @@ describe('RunningRingIcon', () => {
     expect(ring.querySelector('path')?.getAttribute('stroke-linecap')).toBe(
       'round',
     );
+    expect(ring.querySelector('circle')?.getAttribute('stroke')).toBe(
+      'currentColor',
+    );
+    expect(ring.querySelector('path')?.getAttribute('stroke')).toBe(
+      'currentColor',
+    );
     expect(ring.getAttribute('stroke-width')).toBe('1.7');
+    for (const child of ring.querySelectorAll('*')) {
+      expect(child.getAttribute('stroke-width')).toBeNull();
+    }
     expect(ring.getAttribute('width')).toBe('14');
     expect(ring.getAttribute('height')).toBe('14');
   });
