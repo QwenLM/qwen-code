@@ -219,6 +219,44 @@ it('keeps a task restored while another parent is active when returning', async 
   ).toEqual(expect.arrayContaining(['Alpha', 'Beta']));
 });
 
+it('places a restored task at its authoritative continuation position', async () => {
+  const { more } = await setup();
+  const archivedTask = {
+    sessionId: second.sessionId,
+    title: second.displayName,
+    workspaceCwd: '/tmp/project',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    unarchiveSessionsData: vi.fn(async () => ({
+      unarchived: [archivedTask.sessionId],
+      alreadyActive: [],
+      resolvedConflicts: [],
+      notFound: [],
+      errors: [],
+    })),
+  });
+  await act(async () => {
+    await testState.latestArtifactPanelProps!.onUnarchiveSideTasks!([
+      archivedTask,
+    ]);
+    await flush();
+  });
+  more.mockResolvedValueOnce({
+    sessions: [
+      { sessionId: 'x', displayName: 'X' },
+      second,
+      { sessionId: 'y', displayName: 'Y' },
+    ],
+  });
+  await act(async () => item('Load more')!.click());
+  await flush();
+  expect(
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+  ).toEqual(['Alpha', 'X', 'Beta', 'Y']);
+});
+
 it('retains results on failure, retries the same page once and stops a repeated cursor', async () => {
   const { more } = await setup();
   more.mockRejectedValueOnce(new Error('offline'));
