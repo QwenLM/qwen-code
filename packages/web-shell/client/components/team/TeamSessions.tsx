@@ -105,7 +105,7 @@ export function TeamSessions({
       const { signal } = controller;
       setBusy(true);
       setFailed(false);
-      setNotice(undefined);
+      if (action !== 'read') setNotice(undefined);
       if (action !== 'chat') setSending(undefined);
       try {
         const response = await fetch(`/team/workspaces/sessions/${action}`, {
@@ -194,6 +194,7 @@ export function TeamSessions({
         const page = items.map(message).filter((m) => m.text);
         setMessages((previous) => (next ? [...page, ...previous] : page));
         setOlder(hasMore ? nextCursor : undefined);
+        if (!next) setNotice(undefined);
       },
     );
   }
@@ -240,7 +241,7 @@ export function TeamSessions({
       ? copy.confirmStop(title(session), workspace)
       : copy.confirmShare(title(session), workspace);
     if (!window.confirm(question)) return;
-    void run<{ shared: boolean }>(
+    void run<{ shared: boolean; canChat?: boolean }>(
       'share',
       { sessionId, shared: !shared },
       (result) => {
@@ -249,7 +250,7 @@ export function TeamSessions({
           previous.flatMap((s) => {
             if (s.sessionId !== sessionId) return [s];
             return s.mine || result.shared
-              ? [{ ...s, shared: result.shared }]
+              ? [{ ...s, shared: result.shared, canChat: result.canChat }]
               : [];
           }),
         );
@@ -324,7 +325,11 @@ export function TeamSessions({
                   {text.length} / {maxLength}
                 </span>
                 {notice === 'conflict' ? (
-                  <Button type="button" onClick={() => read(selected)}>
+                  <Button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => read(selected)}
+                  >
                     {copy.refreshSession}
                   </Button>
                 ) : sending ? (

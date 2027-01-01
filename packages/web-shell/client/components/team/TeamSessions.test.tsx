@@ -188,6 +188,22 @@ it('confirms workspace scope in both directions and trusts only the returned sta
   );
 });
 
+it.each([true, false, undefined])(
+  'uses the current chat capability after stopping sharing (%s)',
+  async (canChat) => {
+    vi.stubGlobal('confirm', () => true);
+    reply({ data: [{ ...mine, shared: true, canChat: false }] });
+    open(true);
+    reply({ shared: false, canChat });
+    fireEvent.click(await screen.findByText('Stop sharing'));
+    await screen.findByText('Mine · Private');
+    reply({ items: [] });
+    fireEvent.click(screen.getByText('Read'));
+    await screen.findByText('No text messages');
+    expect(!!screen.queryByRole('textbox')).toBe(canChat === true);
+  },
+);
+
 it('renders localized text chat controls only when private session chat is allowed', async () => {
   reply({ data: [{ ...mine, canChat: true }] });
   open(true, 'zh-CN');

@@ -69,8 +69,7 @@ public class ManagedLocalWorkspaceSessionsController {
                 || !(body.get("shared") instanceof Boolean shared)) {
             throw invalidRequest();
         }
-        sessions.share(caller, workspace, session, shared);
-        return Map.of("shared", shared);
+        return sessions.share(caller, workspace, session, shared);
     }
 
     @PostMapping(value = CHAT_CONTEXT, consumes = "application/json")

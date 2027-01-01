@@ -227,10 +227,10 @@ class ManagedLocalWorkspaceSessionsTest {
         insert("d", "w", false);
         var first = controller.query(READER, QUERY);
         assertThat(first).isEqualTo(Map.of("data", List.of(Map.of("sessionId", "c", "title", "c", "mine", false,
-                "shared", true, "canShare", false)), "hasMore", true, "nextCursor", "c"));
+                "shared", true, "canShare", false, "canChat", false)), "hasMore", true, "nextCursor", "c"));
         assertThat(controller.query(READER, Map.of("workspaceId", "w", "limit", 1, "cursor", first.get("nextCursor"))))
                 .isEqualTo(Map.of("data", List.of(Map.of("sessionId", "d", "title", "d", "mine", false,
-                        "shared", true, "canShare", false)), "hasMore", false));
+                        "shared", true, "canShare", false, "canChat", false)), "hasMore", false));
         hidden(() -> controller.read(READER, Map.of("workspaceId", "w", "sessionId", "b", "limit", 1)));
         hidden(() -> controller.share(CREATOR, Map.of("workspaceId", "w", "sessionId", "b", "shared", false)));
         verifyNoInteractions(service);
@@ -271,11 +271,11 @@ class ManagedLocalWorkspaceSessionsTest {
     @Test
     void onlyCreatorWithOperatorGrantCanToggleSharingAndEachRequestRechecksAccess() {
         assertThat(controller.query(CREATOR, QUERY)).isEqualTo(Map.of("data", List.of(Map.of("sessionId", "a",
-                "title", "a", "mine", true, "shared", false, "canShare", true)), "hasMore", false));
+                "title", "a", "mine", true, "shared", false, "canShare", true, "canChat", true)), "hasMore", false));
         assertThat(controller.query(ADMIN, QUERY)).isEqualTo(Map.of("data", List.of(), "hasMore", false));
         hidden(() -> controller.share(ADMIN, SHARE));
         hidden(() -> controller.read(ADMIN, READ));
-        assertThat(controller.share(CREATOR, SHARE)).isEqualTo(Map.of("shared", true));
+        assertThat(controller.share(CREATOR, SHARE)).isEqualTo(Map.of("shared", true, "canChat", false));
         controller.share(CREATOR, SHARE);
         assertThat(jdbc.queryForObject("SELECT version FROM ma_session", Long.class)).isEqualTo(1L);
         var close = Map.<String, Object>of("workspaceId", "w", "sessionId", "a", "shared", false);
@@ -283,9 +283,9 @@ class ManagedLocalWorkspaceSessionsTest {
         members.set(ADMIN, "w", "author", "READER");
         forbidden(() -> controller.share(CREATOR, close));
         assertThat(controller.query(CREATOR, QUERY)).isEqualTo(Map.of("data", List.of(Map.of("sessionId", "a",
-                "title", "a", "mine", true, "shared", true, "canShare", false)), "hasMore", false));
+                "title", "a", "mine", true, "shared", true, "canShare", false, "canChat", false)), "hasMore", false));
         members.set(ADMIN, "w", "author", "OPERATOR");
-        assertThat(controller.share(CREATOR, close)).isEqualTo(Map.of("shared", false));
+        assertThat(controller.share(CREATOR, close)).isEqualTo(Map.of("shared", false, "canChat", true));
         hidden(() -> controller.read(READER, READ));
         controller.share(CREATOR, SHARE);
         members.set(ADMIN, "w", "author", "NONE");
@@ -293,6 +293,20 @@ class ManagedLocalWorkspaceSessionsTest {
         hidden(() -> controller.read(CREATOR, READ));
         hidden(() -> controller.share(CREATOR, close));
         verifyNoInteractions(service);
+    }
+
+    @Test
+    void closedSessionsStayReadableAndShareableWithoutChat() {
+        createStream();
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED'");
+        var api = transcriptApi();
+        assertThat(api.query(CREATOR, QUERY)).containsEntry("data", List.of(Map.of("sessionId", "a",
+                "title", "a", "mine", true, "shared", false, "canShare", true, "canChat", false)));
+        assertThat(api.read(CREATOR, READ)).containsEntry("items", List.of());
+        api.share(CREATOR, SHARE);
+        assertThat(api.share(CREATOR, Map.of("workspaceId", "w", "sessionId", "a", "shared", false)))
+                .isEqualTo(Map.of("shared", false, "canChat", false));
+        hidden(() -> api.chatContext(CREATOR, CHAT));
     }
 
     @Test

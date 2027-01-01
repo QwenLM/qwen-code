@@ -27,7 +27,8 @@ import java.util.function.Supplier;
 @Repository
 @Profile("managed-local")
 public class ManagedLocalWorkspaceSessions {
-    private static final String VISIBLE = "SELECT session_id, title, creator_actor_key, owner_only, id, version FROM ma_session"
+    private static final String VISIBLE = "SELECT session_id, title, creator_actor_key, owner_only, id, version, status"
+            + " FROM ma_session"
             + " WHERE tenant_id = ? AND workspace_id = ? AND workspace_generation = ? AND workspace_storage_id = ?"
             + " AND session_kind = 'PUBLIC' AND status <> 'DELETED' AND deleted_at IS NULL AND retired_at IS NULL"
             + " AND parent_session_id IS NULL AND root_session_id IS NULL AND parent_child_run_id IS NULL"
@@ -58,10 +59,13 @@ public class ManagedLocalWorkspaceSessions {
             var rows = jdbc.query(VISIBLE + " AND session_id > ? ORDER BY session_id LIMIT ?",
                     (row, index) -> {
                         boolean mine = caller.actorId().equals(row.getString("creator_actor_key"));
+                        boolean canShare = mine && binding.access().atLeast(WorkspaceAccess.OPERATOR);
+                        boolean shared = !row.getBoolean("owner_only");
                         String title = row.getString("title");
                         return Map.<String, Object>of("sessionId", row.getString("session_id"),
-                                "title", title == null ? "" : title, "shared", !row.getBoolean("owner_only"),
-                                "mine", mine, "canShare", mine && binding.access().atLeast(WorkspaceAccess.OPERATOR));
+                                "title", title == null ? "" : title, "shared", shared,
+                                "mine", mine, "canShare", canShare,
+                                "canChat", canShare && !shared && "ACTIVE".equals(row.getString("status")));
                     }, caller.tenantId(), workspace, binding.generation(), binding.storage(), caller.actorId(),
                     cursor == null ? "" : cursor, limit + 1);
             if (rows.size() <= limit) {
@@ -80,12 +84,13 @@ public class ManagedLocalWorkspaceSessions {
         });
     }
 
-    public void share(TenantContext caller, String workspace, String session, boolean shared) {
-        transaction.executeWithoutResult(status -> {
-            requireSession(caller, workspace, session, true);
+    public Map<String, Boolean> share(TenantContext caller, String workspace, String session, boolean shared) {
+        return transaction.execute(status -> {
+            var current = requireSession(caller, workspace, session, true);
             jdbc.update("UPDATE ma_session SET owner_only = ?, version = version + 1, gmt_modified = "
                     + ManagedSchemaTime.SQL_NOW + " WHERE tenant_id = ? AND session_id = ? AND owner_only = ?",
                     shared ? 0 : 1, caller.tenantId(), session, shared ? 1 : 0);
+            return Map.of("shared", shared, "canChat", !shared && current.active());
         });
     }
 
@@ -169,20 +174,25 @@ public class ManagedLocalWorkspaceSessions {
     private record ChatState(String version, long tail) {
     }
 
-    private void requireSession(TenantContext caller, String workspace, String session, boolean share) {
+    private record SessionState(String creator, boolean active) {
+    }
+
+    private SessionState requireSession(TenantContext caller, String workspace, String session, boolean share) {
         Binding binding = requireWorkspace(caller, workspace);
-        List<String> creators = validSessionId(session)
+        List<SessionState> rows = validSessionId(session)
                 ? jdbc.query(VISIBLE + " AND session_id = ?" + (share ? " FOR UPDATE" : JdbcLockClauses.share(jdbc)),
-                        (row, index) -> row.getString("creator_actor_key"), caller.tenantId(), workspace,
-                        binding.generation(), binding.storage(), caller.actorId(), session)
+                        (row, index) -> new SessionState(row.getString("creator_actor_key"),
+                                "ACTIVE".equals(row.getString("status"))),
+                        caller.tenantId(), workspace, binding.generation(), binding.storage(), caller.actorId(), session)
                 : List.of();
-        if (creators.isEmpty()) {
+        if (rows.isEmpty()) {
             throw new ManagedAgentException(404, "session_not_found", "Session not found.");
         }
         if (share && (!binding.access().atLeast(WorkspaceAccess.OPERATOR)
-                || !caller.actorId().equals(creators.getFirst()))) {
+                || !caller.actorId().equals(rows.getFirst().creator()))) {
             throw new ManagedAgentException(403, "share_forbidden", "Session sharing is not permitted.");
         }
+        return rows.getFirst();
     }
 
     private Binding requireWorkspace(TenantContext caller, String workspace) {

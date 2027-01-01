@@ -111,17 +111,15 @@ export function mountTeamWorkspaces(
         if (role !== 'OPERATOR') revokeChat(actorId, workspaceId);
       }
       const result = await response.json();
-      if (
-        revokeChat &&
-        endpoint === '/workspaces/sessions/query' &&
-        user.role === 'MEMBER' &&
-        Array.isArray(result?.data)
-      ) {
-        for (const item of result.data)
-          item.canChat =
-            item.mine === true &&
-            item.canShare === true &&
-            item.shared === false;
+      if (!revokeChat || user.role !== 'MEMBER') {
+        if (
+          endpoint === '/workspaces/sessions/query' &&
+          Array.isArray(result?.data)
+        ) {
+          for (const item of result.data) delete item.canChat;
+        } else if (endpoint === '/workspaces/sessions/share') {
+          delete result.canChat;
+        }
       }
       res.status(response.status).json(result);
     });

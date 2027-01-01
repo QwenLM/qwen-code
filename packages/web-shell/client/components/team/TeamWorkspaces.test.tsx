@@ -272,7 +272,7 @@ it('limits plain text by UTF-16 units and reads the transcript only after saved:
   expect(request.mock.calls[5]?.[0]).toBe('/team/workspaces/sessions/read');
 });
 
-it.each([200, 409])(
+it.each([200, 409, 404])(
   'cancels by the original request ID and handles status %i',
   async (status) => {
     await openReader();
@@ -300,14 +300,28 @@ it.each([200, 409])(
     await act(async () => chat.resolve(Response.json({ saved: true })));
     expect(request).toHaveBeenCalledTimes(5);
     expect(screen.queryByText(/sensitive/)).toBeNull();
-    if (status === 409) {
+    if (status !== 200) {
       expect(screen.getByRole('alert').textContent).toMatch(
         /Not cancelled.*Refresh/,
+      );
+      request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      fireEvent.click(screen.getByText('Refresh session'));
+      await screen.findByText('Request failed. Please try again.');
+      expect(screen.queryByText('Send')).toBeNull();
+      expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+        'Hello',
       );
       reply({ items: [] });
       fireEvent.click(screen.getByText('Refresh session'));
       await screen.findByText('No text messages');
-      expect(request.mock.calls[5]?.[0]).toBe('/team/workspaces/sessions/read');
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: 'Send' })
+          .disabled,
+      ).toBe(false);
+      expect(request.mock.calls.slice(5).map(([path]) => path)).toEqual([
+        '/team/workspaces/sessions/read',
+        '/team/workspaces/sessions/read',
+      ]);
     } else {
       expect(screen.getByText('Cancelled.')).toBeTruthy();
     }
