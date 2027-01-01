@@ -1,4 +1,4 @@
--- Managed Agent schema V29: partition scheduled discovery, recovery and backlog by virtual shard.
+-- Managed Agent schema V30: partition scheduled discovery, recovery and backlog by virtual shard.
 ALTER TABLE ma_schedule
     ADD COLUMN shard_id INT UNSIGNED NOT NULL DEFAULT 0
         COMMENT 'Virtual shard from the first hex byte of a generated schedule ID.';

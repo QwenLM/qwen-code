@@ -116,7 +116,9 @@ public interface AutomationLedgerStore {
     public record DeliveryBacklog(long pending, long oldestCreatedAt,
             long readyPressure, Map<String, Long> byTenant) {}
 
-    AutomationShards renewScheduler(String owner, long leaseMillis);
+    AutomationShards schedulerShards(String owner);
+
+    void renewScheduler(String owner, long leaseMillis);
 
     default List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
             Set<String> saturatedTenants, boolean initializeFirst, DueCursor after) {

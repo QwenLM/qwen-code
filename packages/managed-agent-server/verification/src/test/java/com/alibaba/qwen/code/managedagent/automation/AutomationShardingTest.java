@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import org.flywaydb.core.Flyway;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
@@ -68,7 +69,7 @@ class AutomationShardingTest {
         }
         schema.freshManagedSchema(source).migrate(Flyway.configure().dataSource(source)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load());
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(29);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(30);
         assertThat(jdbc.queryForList("SELECT s.shard_id FROM ma_schedule s JOIN ma_schedule_occurrence o"
                 + " ON s.tenant_id = o.tenant_id AND s.schedule_id = o.schedule_id AND s.shard_id = o.shard_id"
                 + " WHERE s.watermark_slot = ? AND s.next_fire_at = ? AND s.fence = 7 AND o.fence = 7"
@@ -125,6 +126,63 @@ class AutomationShardingTest {
                 .containsExactly(prefix + "4");
     }
 
+    private AutomationScannerTest.FakeConnector recordingConnector(List<String> calls) {
+        return new AutomationScannerTest.FakeConnector(new AutomationHarnessFake()) {
+            @Override
+            public Map<String, Object> runAutomationOperation(String tenant, String session, Map<String, Object> body) {
+                assertThat(body.get("kind")).isEqualTo("fire_run");
+                assertThat(body.get("occurrenceKey")).isEqualTo(SLOT);
+                calls.add((String) body.get("scheduleId"));
+                return Map.of("operationId", body.get("operationId"), "state", "settled");
+            }
+        };
+    }
+
+    @Test
+    void failedDiscoveryLetsAPeerTakeOverWhileTheOwnerKeepsScanning() {
+        var jdbc = freshLedger();
+        var store = new JdbcAutomationLedgerStore(jdbc);
+        store.renewScheduler("a", 60_000);
+        store.renewScheduler("b", 600_000);
+        int shard = store.schedulerShards("b").ids().getFirst();
+        String id = "asch_%02x".formatted(shard);
+        arm(jdbc, id, DUE);
+        jdbc.update("UPDATE ma_schedule SET shard_id = ?", shard);
+        var settings = new ManagedAgentProperties.Automation();
+        settings.setShardingEnabled(true);
+        var calls = new ArrayList<String>();
+        var connector = recordingConnector(calls);
+        var failing = new JdbcAutomationLedgerStore(jdbc) {
+            int attempts;
+
+            @Override
+            public DeliveryBacklog deliveryBacklog(long now, long capacity, AutomationShards shards) {
+                if (++attempts <= 2) {
+                    throw new QueryTimeoutException("backlog timeout");
+                }
+                return super.deliveryBacklog(now, capacity, shards);
+            }
+        };
+        var owner = new AutomationScanner(failing, connector, settings, () -> DUE, "b");
+        var survivor = new AutomationScanner(store, connector, settings, () -> DUE, "a");
+        String heartbeat = "SELECT lease_until FROM ma_automation_scheduler WHERE node_id = 'b'";
+        Long expiry = jdbc.queryForObject(heartbeat, Long.class);
+        owner.scan();
+        assertThat(jdbc.queryForObject(heartbeat, Long.class)).isEqualTo(expiry);
+        survivor.scan();
+        assertThat(calls).isEmpty();
+        jdbc.update("UPDATE ma_automation_scheduler SET lease_until = 0 WHERE node_id = 'b'");
+        owner.scan();
+        assertThat(failing.attempts).isEqualTo(2);
+        assertThat(store.schedulerShards("a")).isEqualTo(AutomationShards.ALL);
+        survivor.scan();
+        assertThat(jdbc.queryForList("SELECT outcome FROM ma_schedule_occurrence WHERE schedule_id = ?"
+                + " AND occurrence_key = ?", String.class, id, SLOT)).containsExactly("fired");
+        owner.scan();
+        assertThat(store.schedulerShards("a").ids()).doesNotContain(shard);
+        assertThat(calls).containsExactly(id);
+    }
+
     @Test
     void survivorTakesOverHeldDeliveriesWithoutBlockingItsOwnTenantOrDuplicatingTheSlot() {
         var jdbc = freshLedger();
@@ -144,17 +202,10 @@ class AutomationShardingTest {
         settings.setScannerThreads(1);
         settings.setScannerQueueCapacity(1);
         var calls = new ArrayList<String>();
-        var connector = new AutomationScannerTest.FakeConnector(new AutomationHarnessFake()) {
-            @Override
-            public Map<String, Object> runAutomationOperation(String tenant, String session, Map<String, Object> body) {
-                assertThat(body.get("kind")).isEqualTo("fire_run");
-                assertThat(body.get("occurrenceKey")).isEqualTo(SLOT);
-                calls.add((String) body.get("scheduleId"));
-                return Map.of("operationId", body.get("operationId"), "state", "settled");
-            }
-        };
+        var connector = recordingConnector(calls);
         var store = new JdbcAutomationLedgerStore(jdbc);
-        assertThat(store.renewScheduler("a", 60_000)).isEqualTo(AutomationShards.ALL);
+        store.renewScheduler("a", 60_000);
+        assertThat(store.schedulerShards("a")).isEqualTo(AutomationShards.ALL);
         var survivor = new AutomationScanner(store, connector, settings, () -> DUE, "a");
         var held = new ArrayList<Runnable>();
         var other = new AutomationScanner(new JdbcAutomationLedgerStore(jdbc), connector,

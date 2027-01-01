@@ -289,13 +289,11 @@ public class JdbcAutomationLedgerStore implements AutomationLedgerStore {
      * The tenant's definitions in Workspaces the actor may read, newest first: the page is cut
      * after the grant, so no cursor names a definition the caller cannot see.
      */
-    public SchedulePage listReadableSchedules(String tenantId, String actorId,
-            ScheduleCursor cursor, int limit) {
+    public SchedulePage listReadableSchedules(String tenantId, String actorId, ScheduleCursor cursor, int limit) {
         return AutomationScheduleQueries.listReadable(jdbc, AutomationLedgerRows.SCHEDULE, tenantId, actorId, cursor, limit);
     }
 
-    public SchedulePage listSessionSchedules(String tenantId, String sessionId,
-            ScheduleCursor cursor, int limit) {
+    public SchedulePage listSessionSchedules(String tenantId, String sessionId, ScheduleCursor cursor, int limit) {
         return AutomationScheduleQueries.listSession(jdbc, AutomationLedgerRows.SCHEDULE, tenantId, sessionId, cursor, limit);
     }
 
@@ -310,8 +308,12 @@ public class JdbcAutomationLedgerStore implements AutomationLedgerStore {
         return AutomationScheduleQueries.findArmed(jdbc, AutomationLedgerRows.SCHEDULE, STATE_LIVE, limit);
     }
 
-    public AutomationShards renewScheduler(String owner, long leaseMillis) {
-        return AutomationScheduleQueries.renewScheduler(jdbc, owner, leaseMillis);
+    public AutomationShards schedulerShards(String owner) {
+        return AutomationScheduleQueries.schedulerShards(jdbc, owner);
+    }
+
+    public void renewScheduler(String owner, long leaseMillis) {
+        AutomationScheduleQueries.renewScheduler(jdbc, owner, leaseMillis);
     }
 
     public List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
@@ -330,8 +332,7 @@ public class JdbcAutomationLedgerStore implements AutomationLedgerStore {
     }
 
     /** Claims one definition for a scanner. */
-    public long claim(String tenantId, String scheduleId, String owner,
-            long leaseMillis, long now) {
+    public long claim(String tenantId, String scheduleId, String owner, long leaseMillis, long now) {
         return AutomationScheduleQueries.claim(jdbc, tenantId, scheduleId, owner, leaseMillis, now);
     }
 

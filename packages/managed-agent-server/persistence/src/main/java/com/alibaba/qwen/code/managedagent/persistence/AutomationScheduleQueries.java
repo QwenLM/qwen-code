@@ -142,16 +142,21 @@ final class AutomationScheduleQueries {
         return count == null ? 0 : count;
     }
 
-    static AutomationShards renewScheduler(JdbcTemplate jdbc, String owner, long leaseMillis) {
+    static AutomationShards schedulerShards(JdbcTemplate jdbc, String owner) {
+        List<String> owners = new ArrayList<>(jdbc.queryForList("SELECT node_id FROM ma_automation_scheduler"
+                + " WHERE lease_until >= " + ManagedSchemaTime.SQL_NOW + " AND node_id <> ?", String.class, owner));
+        // Include a joining scanner locally before advertising it to other scanners.
+        owners.add(owner);
+        return AutomationShards.ownedBy(owners, owner);
+    }
+
+    static void renewScheduler(JdbcTemplate jdbc, String owner, long leaseMillis) {
         String now = ManagedSchemaTime.SQL_NOW;
         jdbc.update("INSERT INTO ma_automation_scheduler (node_id, lease_until, gmt_create, gmt_modified)"
                         + " VALUES (?, LEAST(" + now + " + ?, " + Long.MAX_VALUE + "), " + now + ", " + now + ")"
                         + " ON DUPLICATE KEY UPDATE lease_until = VALUES(lease_until), gmt_modified = VALUES(gmt_modified)",
                 owner, leaseMillis);
         jdbc.update("DELETE FROM ma_automation_scheduler WHERE lease_until < " + now + " LIMIT 100");
-        List<String> owners = jdbc.queryForList("SELECT node_id FROM ma_automation_scheduler"
-                + " WHERE lease_until >= " + now + " ORDER BY node_id", String.class);
-        return AutomationShards.ownedBy(owners, owner);
     }
 
     private static String shardFilter(AutomationShards shards, String prefix, List<Object> args) {

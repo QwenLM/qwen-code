@@ -137,7 +137,17 @@ public class AutomationScanner {
             return;
         }
         try {
-            submit(clock.get());
+            long now = clock.get();
+            if (!settings.isShardingEnabled()) {
+                submit(now, AutomationShards.ALL);
+                return;
+            }
+            AutomationShards shards = store.schedulerShards(owner);
+            if (!shards.isEmpty()) {
+                submit(now, shards);
+            }
+            // A failing discovery must not keep healthy peers off these shards.
+            store.renewScheduler(owner, settings.getLease().toMillis());
         } catch (RuntimeException error) {
             LOG.warn("automation scan failed failure={}", error.getMessage(),
                     error);
@@ -149,12 +159,7 @@ public class AutomationScanner {
     // would replay a rejected first page forever; wrap within the new set.
     private AutomationLedgerStore.DueCursor afterDue;
 
-    private void submit(long now) {
-        AutomationShards shards = settings.isShardingEnabled()
-                ? store.renewScheduler(owner, settings.getLease().toMillis()) : AutomationShards.ALL;
-        if (shards.isEmpty()) {
-            return;
-        }
+    private void submit(long now, AutomationShards shards) {
         long capacity = (long) settings.getScannerThreads() + settings.getScannerQueueCapacity();
         var backlog = store.deliveryBacklog(now, capacity, shards);
         long remaining = Math.max(0, 2 * capacity - backlog.readyPressure());
