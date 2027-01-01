@@ -60,12 +60,15 @@ describe('resumeRequirements', () => {
       calls: names.map((name) => ({ call: { name, args: {} } })),
     }) as never;
 
-  it('treats an info-only plan as local', () => {
-    expect(resumeRequirements(plan('get_worker_info'))).toEqual({
-      infoOnly: true,
-      needsRuntime: false,
-    });
-  });
+  it.each(['get_worker_info', 'list_sub_sessions'])(
+    'treats a %s plan as local',
+    (name) => {
+      expect(resumeRequirements(plan(name))).toEqual({
+        infoOnly: true,
+        needsRuntime: false,
+      });
+    },
+  );
 
   it('keeps a runtime requirement for a mixed plan', () => {
     expect(resumeRequirements(plan('get_worker_info', 'edit'))).toEqual({

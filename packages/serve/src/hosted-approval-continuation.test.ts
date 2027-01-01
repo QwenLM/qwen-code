@@ -176,6 +176,15 @@ function nativeContinuationFixture(
   };
 }
 
+it('rejects saved list_sub_sessions inputs with arguments', async () => {
+  const fixture = nativeContinuationFixture(['list_sub_sessions'], {
+    toolProfile: 'hosted-workspace-shell/1',
+  });
+  await expect(fixture.read()).rejects.toThrow(
+    'Saved native request is invalid.',
+  );
+});
+
 it('does not borrow another approval continuation when a batch approval has none', async () => {
   const fixture = nativeContinuationFixture(['read_file', 'read_file']);
   const continuationRef = fixture.publish(
@@ -524,14 +533,16 @@ it.each(
     )
     .concat(
       ['allow', 'deny'].flatMap((decision) =>
-        ['skill', 'create_sub_session'].map((publicTool) => ({
-          decision,
-          promptId: randomUUID(),
-          round: 1,
-          planMode: false,
-          profile: 'hosted-workspace-shell/1',
-          publicTool,
-        })),
+        ['skill', 'create_sub_session', 'list_sub_sessions'].map(
+          (publicTool) => ({
+            decision,
+            promptId: randomUUID(),
+            round: 1,
+            planMode: false,
+            profile: 'hosted-workspace-shell/1',
+            publicTool,
+          }),
+        ),
       ),
     )
     .concat(
@@ -774,14 +785,16 @@ it.each(
                     prompt: 'review the file',
                     completion: 'sent',
                   }
-                : publicTool === 'run_shell_command'
-                  ? { command: 'printf once' }
-                  : publicTool === 'web_fetch'
-                    ? { url: 'https://example.com/docs', prompt: 'Summarize' }
-                    : {
-                        file_path: 'original.txt',
-                        content: 'one original batch',
-                      },
+                : publicTool === 'list_sub_sessions'
+                  ? {}
+                  : publicTool === 'run_shell_command'
+                    ? { command: 'printf once' }
+                    : publicTool === 'web_fetch'
+                      ? { url: 'https://example.com/docs', prompt: 'Summarize' }
+                      : {
+                          file_path: 'original.txt',
+                          content: 'one original batch',
+                        },
         isClientInitiated: false,
         prompt_id: promptId,
       };
@@ -945,7 +958,11 @@ it.each(
             expect(commandExecute).toHaveBeenCalledTimes(1);
           }
         }
-        if (publicTool === 'create_sub_session' && decision === 'allow') {
+        if (
+          (publicTool === 'create_sub_session' ||
+            publicTool === 'list_sub_sessions') &&
+          decision === 'allow'
+        ) {
           const delegate = vi.fn().mockResolvedValue({
             state: 'dispatched',
             targetSessionId: 'target-session',
@@ -986,10 +1003,22 @@ it.each(
             1,
             new AbortController().signal,
           );
-          expect(JSON.stringify(result)).toContain('target-session');
-          expect(delegate).toHaveBeenCalledExactlyOnceWith(
-            `${promptId}:${call.callId}`,
-          );
+          if (publicTool === 'list_sub_sessions') {
+            expect(descriptor).not.toHaveProperty('inputRef');
+            expect(result[0].functionResponse?.response).toMatchObject({
+              tasks: [],
+              truncated: false,
+              executionStatus: 'success',
+            });
+            expect(delegate).not.toHaveBeenCalled();
+            expect(prepare).not.toHaveBeenCalled();
+            expect(execute).not.toHaveBeenCalled();
+          } else {
+            expect(JSON.stringify(result)).toContain('target-session');
+            expect(delegate).toHaveBeenCalledExactlyOnceWith(
+              `${promptId}:${call.callId}`,
+            );
+          }
         }
         if (publicShell && publicTool === 'run_shell_command') {
           expect(saved!.plan.calls[0].publicationId).toMatch(

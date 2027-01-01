@@ -36,11 +36,13 @@ final class AgentTurnExecution {
     private final JdbcJournalPacks packs;
     private final Duration leaseDuration;
     private final TransactionTemplate turnTx;
+    private final JdbcLocalDelivery deliveries;
 
     AgentTurnExecution(AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
             AgentSessionCommands sessionCommands, AgentStoreRows storeRows, JdbcTemplate jdbc,
             ObjectMapper objectMapper, Clock clock, JdbcJournalPacks packs, Duration leaseDuration,
-            TransactionTemplate turnTx) {
+            TransactionTemplate turnTx, JdbcLocalDelivery deliveries) {
+        this.deliveries = deliveries;
         this.eventJournal = eventJournal;
         this.messageProjection = messageProjection;
         this.sessionCommands = sessionCommands;
@@ -505,22 +507,18 @@ final class AgentTurnExecution {
             return;
         }
         long now = clock.millis();
-        HarnessEvent terminal = null;
-        for (int index = 0; index < accepted.size(); index++) {
-            HarnessEvent event = accepted.get(index);
-            if (event.projection() != null && event.projection().terminal()) {
-                if (terminal != null || index != accepted.size() - 1) {
-                    requireLeaseLive(turn, owner);
-                    throw new IllegalArgumentException("Terminal Harness event must end the batch");
-                }
-                terminal = event;
-            }
+        if (accepted.subList(0, accepted.size() - 1).stream().anyMatch(e -> e.projection() != null && e.projection().terminal())) {
+            requireLeaseLive(turn, owner);
+            throw new IllegalArgumentException("Terminal Harness event must end the batch");
         }
+        ProjectedEvent last = accepted.getLast().projection();
+        ProjectedEvent terminal = last != null && last.terminal() ? last : null;
+        deliveries.freeze(turn, terminal, lastSourceId);
         int updated = terminal == null
                 ? updateHarnessCursor(tenantId, sessionId, turnId, owner,
                         eventEpoch, lastSourceId, lastDeltaId, now)
                 : completeHarnessTurn(tenantId, sessionId, turnId, owner,
-                        eventEpoch, lastSourceId, lastDeltaId, terminal.projection(), now);
+                        eventEpoch, lastSourceId, lastDeltaId, terminal, now);
         if (updated != 1) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }

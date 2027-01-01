@@ -61,6 +61,10 @@ public interface SessionDelegationStore {
 
     Row find(String tenantId, String sessionId, String childRunId);
 
+    default boolean ownsLocalTarget(String tenant, String session, String target, ContextBinding project) {
+        return false;
+    }
+
     default ContextBinding localProject(String tenantId, String sessionId) { return null; }
 
     /**
