@@ -361,9 +361,9 @@ describe('useAtMentionMenu', () => {
   it('can disable all built-in @ providers', () => {
     mount({ builtinProviders: false });
 
-    act(() => latest!.refreshForView(makeView('@')));
+    act(() => expect(latest!.refreshForView(makeView('@'))).toBe(false));
 
-    expect(latest!.state?.providers).toEqual([]);
+    expect(latest!.state).toBeNull();
   });
 
   it('can whitelist built-in @ providers', () => {
@@ -714,9 +714,9 @@ describe('useAtMentionMenu', () => {
       ],
     });
 
-    act(() => latest!.refreshForView(makeView('@')));
+    act(() => expect(latest!.refreshForView(makeView('@'))).toBe(false));
 
-    expect(latest!.state?.providers).toEqual([]);
+    expect(latest!.state).toBeNull();
     expect(error).toHaveBeenCalledWith(
       '[@mention] duplicate provider id="files" ignored',
     );

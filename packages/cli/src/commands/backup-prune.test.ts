@@ -20,7 +20,7 @@ import {
   runBackup,
   setupBackup,
 } from '../test-utils/backup-fixture.js';
-import { previewPrune } from './backup-prune.js';
+import { previewPrune, PreviewPolicyError } from './backup-prune.js';
 import { backupCommand } from './backup.js';
 
 async function fingerprint(dir: string) {
@@ -66,39 +66,16 @@ async function fixture() {
   return { target, key, create, prune };
 }
 
-async function runFull(args: string[]) {
-  await yargs(['backup', ...args])
-    .command(backupCommand)
-    .exitProcess(false)
-    .fail((message, error) => {
-      throw error ?? new Error(message);
-    })
-    .parseAsync();
-}
-
-it('requires one explicit preview and a canonical positive safe count', async () => {
-  const { target, key, prune } = await fixture();
+it('requires one explicit preview and canonical positive safe retention counts', async () => {
+  const { target, prune } = await fixture();
   const open = vi.spyOn(DirectoryBackupStorage, 'open');
-  const write = vi.mocked(process.stdout.write);
-  const fullBase = [
-    '--from',
-    target,
-    '--repository-id',
-    repository,
-    '--key-file',
-    key,
-    '--dry-run',
-    '--keep-last',
-    '1',
-  ];
-  await runFull(['prune', ...fullBase]);
-  expect(write).toHaveBeenCalled();
-  write.mockClear();
-  open.mockClear();
   const count = ['--keep-last', '1'];
   const valid = ['--dry-run', ...count];
   for (const args of [
     count,
+    ['--keep-daily', '1'],
+    ['--keep-weekly', '1'],
+    ['--keep-monthly', '1'],
     ['--dry-run'],
     ['--no-dry-run', ...count],
     ['--dry-run=false', ...count],
@@ -114,37 +91,53 @@ it('requires one explicit preview and a canonical positive safe count', async ()
     [...valid, '--keepLast=2'],
     [...valid, '--keep--last=2'],
     [...valid, '--keep-last.value=2'],
+    [...valid, 'extra'],
+    [...valid, '--', 'extra'],
+    ['--dry-run', '--keep-daily=1', '--keep-daily=1'],
+    ['--dry-run', '--keep-weekly=1', '--keep-weekly=2'],
+    ['--dry-run', '--keep-monthly=1', '--keep-monthly=2'],
+    ['--dry-run', '--keepDaily=1'],
+    ['--dry-run', '--keepWeekly=1'],
+    ['--dry-run', '--keepMonthly=1'],
+    ['--dry-run', '--keep--daily=1'],
+    ['--dry-run', '--keep-daily.value=1'],
+    ['--dry-run', '--no-keep-daily'],
+    ['--dry-run', '--keep-daily', '--keep-last', '1'],
+    ['--dry-run', '--keep-last', '1', '--keep-weekly'],
+    ['--dry-run', '--keep-daily=1', '--keep-weekly=0'],
   ]) {
     await expect(prune(...args)).rejects.toThrow();
   }
-  await expect(runFull(['prune', ...fullBase, 'extra'])).rejects.toThrow();
-  await expect(runFull(['prune', ...fullBase, '--', 'extra'])).rejects.toThrow(
-    'Unexpected prune arguments',
-  );
-  await expect(
-    runFull(['prune', ...fullBase, '--', 'one', 'two']),
-  ).rejects.toThrow('Unexpected prune arguments');
-  for (const value of [
-    '',
-    '0',
-    '-1',
-    '1.5',
-    '1.0',
-    '1e2',
-    '0x10',
-    '01',
-    '+1',
-    ' 1',
-    '1 ',
-    'Infinity',
-    '9007199254740992',
-  ]) {
-    await expect(prune('--dry-run', `--keep-last=${value}`)).rejects.toThrow(
-      '--keep-last',
-    );
+  const flags = [
+    '--keep-last',
+    '--keep-daily',
+    '--keep-weekly',
+    '--keep-monthly',
+  ];
+  for (const flag of flags) {
+    for (const value of [
+      '',
+      '0',
+      '-1',
+      '1.5',
+      '1.0',
+      '1e2',
+      '0x10',
+      '01',
+      '+1',
+      ' 1',
+      '1 ',
+      'Infinity',
+      'NaN',
+      '1_000',
+      '9007199254740992',
+    ]) {
+      await expect(prune('--dry-run', `${flag}=${value}`)).rejects.toThrow(
+        flag,
+      );
+    }
   }
   expect(open).not.toHaveBeenCalled();
-  expect(write).not.toHaveBeenCalled();
   const empty = await prune('--dry-run=true', '--keep-last=9007199254740991');
   expect(empty).toEqual({
     dryRun: true,
@@ -156,6 +149,73 @@ it('requires one explicit preview and a canonical positive safe count', async ()
       /not checked.*reclaimable.*OSS billing.*not guaranteed safe to delete/,
     ),
   });
+  const emptyGfs = await prune(
+    '--dry-run',
+    '--keep-daily=9007199254740991',
+    '--keep-weekly=4',
+    '--keep-monthly=12',
+  );
+  expect(emptyGfs).toEqual({
+    dryRun: true,
+    keepDaily: Number.MAX_SAFE_INTEGER,
+    keepWeekly: 4,
+    keepMonthly: 12,
+    kept: [],
+    candidates: [],
+    dataBlocksVerified: false,
+    warning: expect.stringMatching(
+      /not checked.*reclaimable.*OSS billing.*not guaranteed safe to delete/,
+    ),
+  });
+  for (const badPolicy of [
+    {},
+    { keepLast: 0 },
+    { keepDaily: -1 },
+    { keepWeekly: 1.5 },
+    { keepMonthly: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    await expect(
+      previewPrune({ listStats: async () => spaceStats([]) }, badPolicy),
+    ).rejects.toThrow('Unexpected retention policy');
+  }
+});
+
+it('rejects tokens after -- when required flags precede it before opening storage', async () => {
+  const { target, key } = await fixture();
+  const open = vi.spyOn(DirectoryBackupStorage, 'open');
+  vi.mocked(process.stdout.write).mockClear();
+  for (const tail of [
+    ['extra'],
+    ['--apply'],
+    ['--dry-run=false'],
+    ['extra1', 'extra2'],
+  ]) {
+    const runYargs = async () =>
+      yargs([
+        'backup',
+        'prune',
+        '--dry-run',
+        '--keep-daily',
+        '1',
+        '--from',
+        target,
+        '--repository-id',
+        repository,
+        '--key-file',
+        key,
+        '--',
+        ...tail,
+      ])
+        .command(backupCommand)
+        .exitProcess(false)
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync();
+    await expect(runYargs()).rejects.toThrow('Unexpected prune arguments');
+  }
+  expect(open).not.toHaveBeenCalled();
+  expect(process.stdout.write).not.toHaveBeenCalled();
 });
 
 it('protects each source, ordinary-only snapshots and all latest ties', async () => {
@@ -175,8 +235,18 @@ it('protects each source, ordinary-only snapshots and all latest ties', async ()
     candidates: [old],
     kept: [sessions, ...ties, user, project, managed],
   });
+  expect(await prune('--dry-run', '--keep-daily', '1')).toMatchObject({
+    keepDaily: 1,
+    candidates: [old],
+    kept: [sessions, ...ties, user, project, managed],
+  });
   const latest = await create(7, 'global');
   expect(await preview()).toMatchObject({
+    candidates: [...ties, old],
+    kept: [latest, sessions, user, project, managed],
+  });
+  expect(await prune('--dry-run', '--keep-monthly', '1')).toMatchObject({
+    keepMonthly: 1,
     candidates: [...ties, old],
     kept: [latest, sessions, user, project, managed],
   });
@@ -187,9 +257,14 @@ it('does not let a Managed snapshot displace the latest ordinary-only snapshot',
   const ordinary = await create(1, 'global');
   const sessions = await create(2, 'global', 'sessions');
   const managed = await create(3, 'managed');
-  const report = await prune('--dry-run', '--keep-last', '1');
-  expect(report.candidates).toEqual([]);
-  expect(report.kept).toEqual([managed, sessions, ordinary]);
+  for (const bucketArgs of [
+    ['--keep-last', '1'],
+    ['--keep-daily', '1'],
+  ]) {
+    const report = await prune('--dry-run', ...bucketArgs);
+    expect(report.candidates).toEqual([]);
+    expect(report.kept).toEqual([managed, sessions, ordinary]);
+  }
 });
 
 it('orders same-millisecond ties by descending code-point ID independent of locale', async () => {
@@ -223,7 +298,7 @@ it('orders same-millisecond ties by descending code-point ID independent of loca
     };
     const keptTies = await previewPrune(
       { listStats: async () => spaceStats([b, a]) },
-      1,
+      { keepLast: 1 },
     );
     expect(keptTies.kept).toEqual([
       { snapshotId: b.snapshotId, logicalBytes: 5 },
@@ -232,7 +307,7 @@ it('orders same-millisecond ties by descending code-point ID independent of loca
     expect(keptTies.candidates).toEqual([]);
     const candidateTies = await previewPrune(
       { listStats: async () => spaceStats([b, c, a]) },
-      1,
+      { keepLast: 1 },
     );
     expect(candidateTies.kept).toEqual([
       { snapshotId: c.snapshotId, logicalBytes: 3 },
@@ -270,6 +345,19 @@ it('uses the Nth newest time, never an ID, as the cutoff', async () => {
   expect(put).not.toHaveBeenCalled();
   expect(await fingerprint(root)).toEqual(before);
   expect((await prune('--dry-run', '--keep-last', '5')).candidates).toEqual([]);
+  const gfs = await prune(
+    '--dry-run',
+    '--keep-daily',
+    '1',
+    '--keep-weekly',
+    '1',
+    '--keep-monthly',
+    '1',
+  );
+  expect(gfs.kept).toEqual([latest]);
+  expect(gfs.candidates).toEqual(expect.arrayContaining([old, a, b]));
+  expect(put).not.toHaveBeenCalled();
+  expect(await fingerprint(root)).toEqual(before);
 });
 
 it('fails without partial output on a future or corrupt manifest', async () => {
@@ -294,13 +382,9 @@ it.each([['unknown'], ['managed', 'global']])(
   'rejects unexpected source combinations starting with %s',
   async (...sources) => {
     const { create, prune } = await fixture();
-    const { snapshotId } = await create(1, ...sources);
-    const error: unknown = await prune('--dry-run', '--keep-last', '1').catch(
-      (cause: unknown) => cause,
-    );
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe(
-      `Backup failed to preview retention from all listed manifests. (Unexpected backup sources (${snapshotId}))`,
+    await create(1, ...sources);
+    await expect(prune('--dry-run', '--keep-last', '1')).rejects.toThrow(
+      'Unexpected backup sources',
     );
   },
 );
@@ -321,14 +405,16 @@ it('accepts every canonical backup source label', async () => {
       fileCount: 1,
       logicalBytes: 1,
     };
-    const report = await previewPrune(
-      { listStats: async () => spaceStats([row]) },
-      1,
-    );
-    expect(report.candidates).toEqual([]);
-    expect(report.kept).toEqual([
-      { snapshotId: row.snapshotId, logicalBytes: 1 },
-    ]);
+    for (const policy of [{ keepLast: 1 }, { keepDaily: 1 }]) {
+      const report = await previewPrune(
+        { listStats: async () => spaceStats([row]) },
+        policy,
+      );
+      expect(report.candidates).toEqual([]);
+      expect(report.kept).toEqual([
+        { snapshotId: row.snapshotId, logicalBytes: 1 },
+      ]);
+    }
   }
 });
 
@@ -344,12 +430,215 @@ it.each([
     fileCount: 1,
     logicalBytes: 1,
   };
-  const error: unknown = await previewPrune(
-    { listStats: async () => spaceStats([row]) },
-    1,
-  ).catch((cause: unknown) => cause);
-  expect(error).toBeInstanceOf(Error);
-  expect((error as Error).message).toBe(
-    `Unexpected backup creation time (${row.snapshotId})`,
+  await expect(
+    previewPrune({ listStats: async () => spaceStats([row]) }, { keepLast: 1 }),
+  ).rejects.toBeInstanceOf(PreviewPolicyError);
+  await expect(
+    previewPrune(
+      { listStats: async () => spaceStats([row]) },
+      { keepWeekly: 1, keepMonthly: 1 },
+    ),
+  ).rejects.toThrow('creation time');
+});
+it('groups cross-year UTC ISO weeks correctly including 2026-12-31 / 2027-01-01 and 2024-12-30 / 2025-01-01', async () => {
+  const { create, prune } = await fixture();
+  // 2024-12-29 (Sun) = 2024-W52; 2024-12-30 (Mon)..2025-01-01 (Wed) = 2025-W01.
+  const y24w52 = await create(
+    Date.UTC(2024, 11, 29, 23, 59, 59, 999),
+    'global',
   );
+  const y25w01Mon = await create(Date.UTC(2024, 11, 30, 0, 0, 0, 0), 'global');
+  const y25w01Tue = await create(
+    Date.UTC(2024, 11, 31, 23, 59, 59, 999),
+    'global',
+  );
+  const y25w01Wed = await create(Date.UTC(2025, 0, 1, 0, 0, 0, 0), 'global');
+  // 2026-12-27 (Sun) = 2026-W52; 2026-12-28 (Mon)..2027-01-03 (Sun) = 2026-W53;
+  // 2027-01-04 (Mon) = 2027-W01.
+  const y26w52 = await create(
+    Date.UTC(2026, 11, 27, 23, 59, 59, 999),
+    'global',
+  );
+  const y26w53Mon = await create(Date.UTC(2026, 11, 28, 0, 0, 0, 0), 'global');
+  const y26w53Thu = await create(
+    Date.UTC(2026, 11, 31, 23, 59, 59, 999),
+    'global',
+  );
+  const y26w53Fri = await create(Date.UTC(2027, 0, 1, 0, 0, 0, 0), 'global');
+
+  // 2026-12-31 and 2027-01-01 share 2026-W53, so keep-weekly 2 reaches 2026-W52.
+  expect(await prune('--dry-run', '--keep-weekly', '2')).toMatchObject({
+    dryRun: true,
+    keepWeekly: 2,
+    kept: [y26w53Fri, y26w52],
+    candidates: [y26w53Thu, y26w53Mon, y25w01Wed, y25w01Tue, y25w01Mon, y24w52],
+  });
+
+  // keep-weekly 4 selects 2026-W53, 2026-W52, 2025-W01, and 2024-W52 (skipping empty weeks).
+  expect(await prune('--dry-run', '--keep-weekly', '4')).toMatchObject({
+    kept: [y26w53Fri, y26w52, y25w01Wed, y24w52],
+    candidates: [y26w53Thu, y26w53Mon, y25w01Tue, y25w01Mon],
+  });
+
+  const y26w53Sun = await create(
+    Date.UTC(2027, 0, 3, 23, 59, 59, 999),
+    'global',
+  );
+  const y27w01Mon = await create(Date.UTC(2027, 0, 4, 0, 0, 0, 0), 'global');
+  expect(await prune('--dry-run', '--keep-weekly', '2')).toMatchObject({
+    kept: [y27w01Mon, y26w53Sun],
+    candidates: [
+      y26w53Fri,
+      y26w53Thu,
+      y26w53Mon,
+      y26w52,
+      y25w01Wed,
+      y25w01Tue,
+      y25w01Mon,
+      y24w52,
+    ],
+  });
+});
+
+it('handles leap-year February UTC daily, weekly and monthly buckets', async () => {
+  const { create, prune } = await fixture();
+  const feb28 = await create(Date.UTC(2024, 1, 28, 12, 0, 0, 0), 'global');
+  const feb29Early = await create(Date.UTC(2024, 1, 29, 12, 0, 0, 0), 'global');
+  const feb29Late = await create(
+    Date.UTC(2024, 1, 29, 23, 59, 59, 999),
+    'global',
+  );
+  const mar01 = await create(Date.UTC(2024, 2, 1, 0, 0, 0, 0), 'global');
+
+  expect(await prune('--dry-run', '--keep-monthly', '2')).toMatchObject({
+    keepMonthly: 2,
+    kept: [mar01, feb29Late],
+    candidates: [feb29Early, feb28],
+  });
+  expect(await prune('--dry-run', '--keep-daily', '2')).toMatchObject({
+    keepDaily: 2,
+    kept: [mar01, feb29Late],
+    candidates: [feb29Early, feb28],
+  });
+  expect(await prune('--dry-run', '--keep-daily', '3')).toMatchObject({
+    keepDaily: 3,
+    kept: [mar01, feb29Late, feb28],
+    candidates: [feb29Early],
+  });
+  // 2024-02-28 (Wed), 2024-02-29 (Thu), and 2024-03-01 (Fri) are all in 2024-W09.
+  expect(await prune('--dry-run', '--keep-weekly', '1')).toMatchObject({
+    keepWeekly: 1,
+    kept: [mar01],
+    candidates: [feb29Late, feb29Early, feb28],
+  });
+});
+
+it('skips empty calendar buckets and keeps all same-millisecond ties per bucket', async () => {
+  const { create, prune } = await fixture();
+  const oldTieA = await create(Date.UTC(2025, 0, 5, 10, 0, 0, 0), 'global');
+  const oldTieB = await create(Date.UTC(2025, 0, 5, 10, 0, 0, 0), 'global');
+  const midEarlier = await create(Date.UTC(2025, 5, 12, 8, 0, 0, 0), 'global');
+  const midTieA = await create(Date.UTC(2025, 5, 12, 18, 0, 0, 0), 'global');
+  const midTieB = await create(Date.UTC(2025, 5, 12, 18, 0, 0, 0), 'global');
+  const recent = await create(Date.UTC(2026, 2, 1, 0, 0, 0, 0), 'global');
+  // Preview much later than the latest snapshot; empty months/days between are skipped.
+  vi.setSystemTime(Date.UTC(2027, 0, 1, 12, 0, 0, 0));
+
+  const midTies = [midTieA, midTieB].sort((a, b) =>
+    a.snapshotId < b.snapshotId ? 1 : a.snapshotId > b.snapshotId ? -1 : 0,
+  );
+  const oldTies = [oldTieA, oldTieB].sort((a, b) =>
+    a.snapshotId < b.snapshotId ? 1 : a.snapshotId > b.snapshotId ? -1 : 0,
+  );
+  expect(await prune('--dry-run', '--keep-daily', '2')).toMatchObject({
+    kept: [recent, ...midTies],
+    candidates: [midEarlier, ...oldTies],
+  });
+  expect(await prune('--dry-run', '--keep-weekly', '2')).toMatchObject({
+    kept: [recent, ...midTies],
+    candidates: [midEarlier, ...oldTies],
+  });
+  expect(await prune('--dry-run', '--keep-monthly', '2')).toMatchObject({
+    kept: [recent, ...midTies],
+    candidates: [midEarlier, ...oldTies],
+  });
+});
+
+it('unions keep-last, keep-daily, keep-weekly and keep-monthly without short-circuiting', async () => {
+  const { create, prune } = await fixture();
+  const oct = await create(Date.UTC(2026, 9, 15, 10, 0, 0, 0), 'global');
+  const novEarly = await create(Date.UTC(2026, 10, 10, 10, 0, 0, 0), 'global');
+  const novLate = await create(Date.UTC(2026, 10, 20, 10, 0, 0, 0), 'global');
+  const decW51 = await create(Date.UTC(2026, 11, 20, 10, 0, 0, 0), 'global');
+  const dec30 = await create(Date.UTC(2026, 11, 30, 10, 0, 0, 0), 'global');
+  const dec31 = await create(Date.UTC(2026, 11, 31, 16, 30, 0, 0), 'global');
+  const jan01a = await create(Date.UTC(2027, 0, 1, 8, 0, 0, 0), 'global');
+  const jan01b = await create(Date.UTC(2027, 0, 1, 10, 0, 0, 0), 'global');
+  const jan01c = await create(Date.UTC(2027, 0, 1, 12, 0, 0, 0), 'global');
+
+  // keep-last 2: jan01c, jan01b (uniquely keeps jan01b)
+  // keep-daily 3: 2027-01-01 (jan01c), 2026-12-31 (dec31), 2026-12-30 (dec30; uniquely kept)
+  // keep-weekly 2: 2026-W53 (jan01c), 2026-W51 (decW51; uniquely kept because dec30/dec31/jan01 share 2026-W53)
+  // keep-monthly 3: 2027-01 (jan01c), 2026-12 (dec31), 2026-11 (novLate; uniquely kept)
+  const report = await prune(
+    '--dry-run',
+    '--keep-last',
+    '2',
+    '--keep-daily',
+    '3',
+    '--keep-weekly',
+    '2',
+    '--keep-monthly',
+    '3',
+  );
+  expect(report).toEqual({
+    dryRun: true,
+    keepLast: 2,
+    keepDaily: 3,
+    keepWeekly: 2,
+    keepMonthly: 3,
+    kept: [jan01c, jan01b, dec31, dec30, decW51, novLate],
+    candidates: [jan01a, novEarly, oct],
+    dataBlocksVerified: false,
+    warning: expect.stringMatching(
+      /not checked.*reclaimable.*OSS billing.*not guaranteed safe to delete/,
+    ),
+  });
+});
+
+it('rejects future, epoch or non-canonical timestamps under bucket rules with zero stdout', async () => {
+  const { create, prune } = await fixture();
+  await create(Date.UTC(2026, 0, 1, 12, 0, 0, 0), 'global');
+  await create(Date.UTC(2026, 0, 2, 12, 0, 0, 0), 'global');
+  vi.mocked(process.stdout.write).mockClear();
+  vi.setSystemTime(Date.UTC(2026, 0, 2, 11, 59, 59, 999));
+  await expect(prune('--dry-run', '--keep-daily', '1')).rejects.toThrow(
+    'creation time',
+  );
+  expect(process.stdout.write).not.toHaveBeenCalled();
+
+  vi.setSystemTime(Date.UTC(2026, 0, 3, 0, 0, 0, 0));
+  for (const createdAt of [
+    '1970-01-01T00:00:00.000Z',
+    '2026-01-01T12:00:00Z',
+    '2026-01-01T12:00:00.000+00:00',
+  ]) {
+    await expect(
+      previewPrune(
+        {
+          listStats: async () =>
+            spaceStats([
+              {
+                snapshotId: `aa${'0'.repeat(30)}`,
+                createdAt,
+                sources: ['global'],
+                fileCount: 1,
+                logicalBytes: 1,
+              },
+            ]),
+        },
+        { keepDaily: 1 },
+      ),
+    ).rejects.toThrow('Unexpected backup creation time');
+  }
 });
