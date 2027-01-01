@@ -173,6 +173,25 @@ describe('useManagedWorkspaceOrder', () => {
     expect(current.canReorder).toBe(true);
   });
 
+  it('drops a retry read that resolves after a save commits', async () => {
+    const retry = deferred<string[]>();
+    setOrder.mockResolvedValueOnce(['ws-c', 'ws-a', 'ws-b']);
+    const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+
+    getOrder.mockReturnValueOnce(retry.promise);
+    rerender(1);
+    await act(async () => {
+      await current.saveOrder(['ws-c', 'ws-a', 'ws-b']);
+    });
+    expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
+
+    await act(async () => {
+      retry.resolve(['ws-b', 'ws-a']);
+    });
+    expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
+  });
+
   it('does not abort an in-flight save when the host bumps the revision', async () => {
     const pending = deferred<string[]>();
     setOrder.mockReturnValueOnce(pending.promise);

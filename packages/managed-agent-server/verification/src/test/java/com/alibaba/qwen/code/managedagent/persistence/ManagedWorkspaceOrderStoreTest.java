@@ -304,6 +304,26 @@ class ManagedWorkspaceOrderStoreTest {
         assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-1");
     }
 
+    @Test
+    void acceptsAnIdenticalRewriteWhenTheDriverReportsAffectedRows() {
+        seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        store.set("tenant-a", "actor-a", List.of("ws-1"));
+        var affectedRows = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public int update(String sql, Object... arguments) {
+                if (sql.startsWith("UPDATE ma_actor_workspace_order")) {
+                    // useAffectedRows=true reports unchanged rows as zero.
+                    return 0;
+                }
+                return super.update(sql, arguments);
+            }
+        };
+        var rerun = new ManagedWorkspaceOrderStore(affectedRows,
+                new JdbcManagedWorkspaceRegistry(affectedRows));
+
+        assertThat(rerun.set("tenant-a", "actor-a", List.of("ws-1"))).containsExactly("ws-1");
+    }
+
     private void seedWorkspace(String tenantId, String workspaceId, String actorId, String role) {
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, display_name, workspace_generation,"

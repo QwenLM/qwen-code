@@ -97,6 +97,7 @@ export function useManagedWorkspaceOrder({
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const saveSignalsRef = useRef(new Set<AbortController>());
+  const saveGenerationRef = useRef(0);
 
   // A revision retry only supersedes the read; a provider switch also cancels
   // any save still in flight so the old scope cannot land in the new one.
@@ -116,6 +117,7 @@ export function useManagedWorkspaceOrder({
     const controller = new AbortController();
     const { signal } = controller;
     const saveSeq = saveSeqRef.current;
+    const saveGeneration = saveGenerationRef.current;
     saveChainRef.current = Promise.resolve(true);
     const previous = stateRef.current;
     // A revision retries the read. Keep the order already on screen so the
@@ -127,7 +129,13 @@ export function useManagedWorkspaceOrder({
     if (retained) setState({ source, signal, order: retained, loaded: true });
     const finish = (order: string[], loaded: boolean) => {
       // A save issued after this read started owns the order now.
-      if (signal.aborted || saveSeqRef.current !== saveSeq) return;
+      if (
+        signal.aborted ||
+        saveSeqRef.current !== saveSeq ||
+        saveGenerationRef.current !== saveGeneration
+      ) {
+        return;
+      }
       committedRef.current = order;
       setState({ source, signal, order, loaded });
     };
@@ -176,10 +184,12 @@ export function useManagedWorkspaceOrder({
             });
             if (saveSignal.aborted) return false;
             committedRef.current = normalizeOrderKeys(saved);
+            saveGenerationRef.current += 1;
             publish(committedRef.current);
           } else {
             writeManagedWorkspaceOrder(source.scope, next);
             committedRef.current = next;
+            saveGenerationRef.current += 1;
           }
           return true;
         } catch (error) {

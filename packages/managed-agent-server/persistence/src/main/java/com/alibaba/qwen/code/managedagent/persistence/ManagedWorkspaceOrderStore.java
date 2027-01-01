@@ -78,6 +78,11 @@ public class ManagedWorkspaceOrderStore {
             if (updateRow(tenantId, actorId, encoded, now) > 0) {
                 return;
             }
+            // With useAffectedRows=true an identical rewrite also reports zero,
+            // so the row's existence decides whether this was the first write.
+            if (rowExists(tenantId, actorId)) {
+                return;
+            }
             try {
                 jdbc.update(
                         "INSERT INTO ma_actor_workspace_order"
@@ -87,12 +92,21 @@ public class ManagedWorkspaceOrderStore {
                 return;
             } catch (DuplicateKeyException race) {
                 if (attempt == 1
-                        && updateRow(tenantId, actorId, encoded, now) == 0) {
+                        && updateRow(tenantId, actorId, encoded, now) == 0
+                        && !rowExists(tenantId, actorId)) {
                     throw new ManagedAgentException(409, "workspace_order_conflict",
                             "The workspace order changed concurrently; retry.");
                 }
             }
         }
+    }
+
+    private boolean rowExists(String tenantId, String actorId) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_actor_workspace_order"
+                        + " WHERE tenant_id = ? AND actor_key = ?",
+                Integer.class, tenantId, actorId);
+        return count != null && count > 0;
     }
 
     private int updateRow(String tenantId, String actorId, String encoded, long now) {
