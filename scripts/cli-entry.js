@@ -370,8 +370,14 @@ if (
   !hasFlag('--acp', '--experimental-acp')
 ) {
   process.env['QWEN_LEGACY_ENGINE_WARNED'] = '1';
+  const legacyWarning =
+    'qwen: warning: --engine=legacy / QWEN_ENGINE=legacy is a temporary 1.x prerelease fallback and will be removed in 1.x. Do not depend on it long term.';
+  const useAnsiYellow =
+    Boolean(process.stderr.isTTY) &&
+    !process.env['NO_COLOR'] &&
+    process.env['TERM'] !== 'dumb';
   process.stderr.write(
-    'qwen: warning: --engine=legacy / QWEN_ENGINE=legacy is a temporary 1.x prerelease fallback and will be removed in 1.x. Do not depend on it long term.\n',
+    `${useAnsiYellow ? `\x1b[33m${legacyWarning}\x1b[0m` : legacyWarning}\n`,
   );
 }
 

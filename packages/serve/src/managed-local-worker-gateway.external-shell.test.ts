@@ -235,6 +235,9 @@ describe('managed-local external-workspace Shell opt-in', () => {
       overlayEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED'],
     ).toBe('true');
     expect(
+      overlayEnv['QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED'],
+    ).toBe('true');
+    expect(
       overlayEnv['QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED'],
     ).toBe('true');
     expect(
