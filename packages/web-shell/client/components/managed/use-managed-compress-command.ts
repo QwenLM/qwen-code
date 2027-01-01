@@ -1,0 +1,169 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useEffect, useRef } from 'react';
+import type { PromptFile, PromptImage } from '../../adapters/promptTypes';
+import type {
+  ComposerSubmitCommit,
+  ComposerSubmitMetadata,
+} from '../../hooks/useComposerCore';
+import { useI18n } from '../../i18n';
+import { SLASH_COMMAND_PATTERN } from '../../utils/slash-command-action';
+import { hasComposerSubmissionAttachments } from '../composer/composer-compression-strip-policy';
+import type { ManagedAgentProvider } from './managed-agent-provider';
+import type { useManagedContextCompression } from './use-managed-context-compression';
+import type { useManagedSkills } from './use-managed-skills';
+
+export function useManagedCompressCommand({
+  provider,
+  clientId,
+  sessionId,
+  interactive,
+  active,
+  busy,
+  compression,
+  skills,
+  isSelected,
+  hasPending,
+  hasAttachments,
+  notify,
+}: {
+  provider: ManagedAgentProvider;
+  clientId: string;
+  sessionId: string | undefined;
+  interactive: boolean;
+  active: boolean | undefined;
+  busy: boolean;
+  compression: ReturnType<typeof useManagedContextCompression>;
+  skills: ReturnType<typeof useManagedSkills>;
+  isSelected: () => boolean;
+  hasPending: () => boolean;
+  hasAttachments: () => boolean;
+  notify: (tone: 'error', message: string) => void;
+}) {
+  const { t, language } = useI18n();
+  const skillCheck = useRef<AbortController | undefined>(undefined);
+  useEffect(
+    () => () => {
+      skillCheck.current?.abort();
+      skillCheck.current = undefined;
+    },
+    [
+      provider,
+      clientId,
+      sessionId,
+      interactive,
+      active,
+      busy,
+      compression.blocked,
+    ],
+  );
+
+  const commands =
+    compression.supported &&
+    (!skills.supported || skills.loaded) &&
+    !skills.skills.some(({ name }) => name === 'compress')
+      ? [
+          {
+            name: 'compress',
+            description: t('contextUsage.compress'),
+            source: 'builtin-command' as const,
+            displayCategory: 'system' as const,
+          },
+        ]
+      : [];
+
+  function canResume(metadata?: ComposerSubmitMetadata) {
+    return (
+      isSelected() && !hasPending() && metadata?.isCurrentDraft?.() !== false
+    );
+  }
+
+  function handle(
+    submittedText: string,
+    disabled: boolean,
+    commit?: ComposerSubmitCommit,
+    images?: PromptImage[],
+    files?: PromptFile[],
+    metadata?: ComposerSubmitMetadata,
+  ) {
+    if (!sessionId || metadata?.shellMode || hasPending()) return;
+    // Tags and reply quotes can prefix the wire text before it reaches us.
+    const text = (metadata?.draftText ?? submittedText).trim();
+    const command = SLASH_COMMAND_PATTERN.exec(text)?.[1];
+    if (command?.toLowerCase() !== 'compress') return;
+    if (!isSelected() || compression.isBlocked() || skillCheck.current)
+      return true;
+    if (skills.skills.some(({ name }) => name === command)) return;
+    return dispatch(sessionId);
+
+    async function dispatch(target: string) {
+      if (provider.skills && !skills.loaded) {
+        // Paste and history recall can bypass the lazy slash menu entirely.
+        const check = new AbortController();
+        skillCheck.current = check;
+        try {
+          const result = await provider.skills.list(target, {
+            clientId,
+            signal: check.signal,
+          });
+          if (check.signal.aborted || !canResume(metadata)) return true;
+          if (result.skills.some(({ name }) => name === command)) return false;
+        } catch {
+          if (!check.signal.aborted && metadata?.isCurrentDraft?.() !== false)
+            notify('error', t('managed.creationSkillsUnavailable'));
+          return true;
+        } finally {
+          if (skillCheck.current === check) skillCheck.current = undefined;
+        }
+      }
+      if (
+        hasComposerSubmissionAttachments(images, files, metadata) ||
+        metadata?.draftTags?.length ||
+        metadata?.draftReplyQuotes?.length ||
+        metadata?.draftInputAnnotations?.length ||
+        metadata?.assetReference ||
+        hasAttachments()
+      ) {
+        notify('error', t('composerCompression.attachmentsUnsupported'));
+      } else if (text.length > '/compress'.length) {
+        notify(
+          'error',
+          {
+            en: 'Managed sessions do not support custom instructions for /compress. Use /compress by itself.',
+            'zh-CN':
+              '托管会话的 /compress 不支持自定义指令。请单独输入 /compress。',
+            'zh-TW':
+              '受管會話的 /compress 不支援自訂指令。請單獨輸入 /compress。',
+            ru: 'В управляемом сеансе /compress не принимает инструкции. Введите только /compress.',
+            ar: 'لا تدعم الجلسات المُدارة تعليمات مخصصة مع ‎/compress. أدخل ‎/compress وحده.',
+            ja: '管理セッションの /compress はカスタム指示に対応していません。/compress のみを入力してください。',
+          }[language],
+        );
+      } else if (!compression.controls?.canCompress || disabled) {
+        notify(
+          'error',
+          t(
+            active
+              ? 'managed.compression.busy'
+              : 'contextUsage.compressUnavailable',
+          ),
+        );
+      } else {
+        const outcome = await compression.controls.compress();
+        if (
+          (outcome === 'compressed' || outcome === 'noop') &&
+          isSelected() &&
+          metadata?.isCurrentDraft?.() !== false
+        )
+          commit?.();
+      }
+      return true;
+    }
+  }
+
+  return { commands, handle, canResume };
+}

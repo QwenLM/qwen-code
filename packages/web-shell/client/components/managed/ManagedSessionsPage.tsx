@@ -5,8 +5,7 @@ import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
 import { startsWithShellBang } from '../composer/shell-mode-input';
-import { hasComposerSubmissionAttachments } from '../composer/composer-compression-strip-policy';
-import { SLASH_COMMAND_PATTERN } from '../../utils/slash-command-action';
+import { useManagedCompressCommand } from './use-managed-compress-command';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
@@ -2393,26 +2392,21 @@ function ManagedSessionsContent({
     }
   }
 
-  const offerCompress =
-    compression.supported &&
-    (!skills.supported || skills.loaded) &&
-    !skills.skills.some(({ name }) => name === 'compress');
-  const compressSkillCheck = useRef<AbortController | undefined>(undefined);
-  useEffect(
-    () => () => {
-      compressSkillCheck.current?.abort();
-      compressSkillCheck.current = undefined;
-    },
-    [
-      provider,
-      clientId,
-      sessionId,
-      interactive,
-      active,
-      busy,
-      compression.blocked,
-    ],
-  );
+  const compressCommand = useManagedCompressCommand({
+    provider,
+    clientId,
+    sessionId,
+    interactive,
+    active,
+    busy,
+    compression,
+    skills,
+    isSelected: () => selection.current === sessionId,
+    hasPending: () =>
+      Boolean(pendingRef.current || hasPendingActionsRef.current),
+    hasAttachments: () => Boolean(composerRef.current?.hasAttachments?.()),
+    notify: composerStatus.notify,
+  });
 
   async function submit(
     submittedText = text,
@@ -2425,104 +2419,18 @@ function ManagedSessionsContent({
     if (hasPendingActionsRef.current) return;
     const retryTurn = options?.retryTurn === true;
     composerStatus.clear();
-    // Tags and reply quotes can prefix the wire text before it reaches us.
-    const draft = (metadata?.draftText ?? submittedText).trim();
-    const command = SLASH_COMMAND_PATTERN.exec(draft)?.[1];
-    const isCompress =
-      sessionId &&
-      !pendingRef.current &&
+    const handling =
       !retryTurn &&
-      !metadata?.shellMode &&
-      command?.toLowerCase() === 'compress';
-    if (
-      isCompress &&
-      (selection.current !== sessionId ||
-        compression.isBlocked() ||
-        compressSkillCheck.current)
-    )
+      compressCommand.handle(
+        submittedText,
+        composerDisabled,
+        commit,
+        images,
+        files,
+        metadata,
+      );
+    if (handling && ((await handling) || !compressCommand.canResume(metadata)))
       return;
-    let catalog = skills.skills;
-    if (isCompress && provider.skills && !skills.loaded) {
-      // Paste and history recall can bypass the lazy slash menu entirely.
-      const check = new AbortController();
-      compressSkillCheck.current = check;
-      try {
-        const result = await provider.skills.list(sessionId, {
-          clientId,
-          signal: check.signal,
-        });
-        catalog = result.skills;
-      } catch {
-        if (!check.signal.aborted && metadata?.isCurrentDraft?.() !== false)
-          composerStatus.notify(
-            'error',
-            t('managed.creationSkillsUnavailable'),
-          );
-        return;
-      } finally {
-        if (compressSkillCheck.current === check)
-          compressSkillCheck.current = undefined;
-      }
-      if (
-        check.signal.aborted ||
-        selection.current !== sessionId ||
-        pendingRef.current ||
-        hasPendingActionsRef.current ||
-        metadata?.isCurrentDraft?.() === false
-      )
-        return;
-    }
-    if (isCompress && !catalog.some(({ name }) => name === command)) {
-      if (
-        hasComposerSubmissionAttachments(images, files, metadata) ||
-        metadata?.draftTags?.length ||
-        metadata?.draftReplyQuotes?.length ||
-        metadata?.draftInputAnnotations?.length ||
-        metadata?.assetReference ||
-        composerRef.current?.hasAttachments?.()
-      ) {
-        composerStatus.notify(
-          'error',
-          t('composerCompression.attachmentsUnsupported'),
-        );
-        return;
-      }
-      if (draft.length > '/compress'.length) {
-        composerStatus.notify(
-          'error',
-          {
-            en: 'Managed sessions do not support custom instructions for /compress. Use /compress by itself.',
-            'zh-CN':
-              '托管会话的 /compress 不支持自定义指令。请单独输入 /compress。',
-            'zh-TW':
-              '受管會話的 /compress 不支援自訂指令。請單獨輸入 /compress。',
-            ru: 'В управляемом сеансе /compress не принимает инструкции. Введите только /compress.',
-            ar: 'لا تدعم الجلسات المُدارة تعليمات مخصصة مع ‎/compress. أدخل ‎/compress وحده.',
-            ja: '管理セッションの /compress はカスタム指示に対応していません。/compress のみを入力してください。',
-          }[language],
-        );
-        return;
-      }
-      if (!compression.controls?.canCompress || composerDisabled) {
-        composerStatus.notify(
-          'error',
-          t(
-            active
-              ? 'managed.compression.busy'
-              : 'contextUsage.compressUnavailable',
-          ),
-        );
-        return;
-      }
-      const outcome = await compression.controls.compress();
-      if (
-        (outcome === 'compressed' || outcome === 'noop') &&
-        selection.current === sessionId &&
-        metadata?.isCurrentDraft?.() !== false
-      )
-        commit?.();
-      return;
-    }
     if (
       !pendingRef.current &&
       !retryTurn &&
@@ -4570,16 +4478,7 @@ function ManagedSessionsContent({
                 }
                 commands={[
                   ...skills.commands,
-                  ...(offerCompress
-                    ? [
-                        {
-                          name: 'compress',
-                          description: t('contextUsage.compress'),
-                          source: 'builtin-command',
-                          displayCategory: 'system' as const,
-                        },
-                      ]
-                    : []),
+                  ...compressCommand.commands,
                   ...(sideQueries.available('btw')
                     ? [
                         {
