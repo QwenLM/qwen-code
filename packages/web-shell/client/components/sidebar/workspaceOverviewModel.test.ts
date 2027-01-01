@@ -795,8 +795,9 @@ describe('formatOverviewValue', () => {
     ).toBeUndefined();
   });
 
-  it('labels a managed extension count once and keeps channels numeric', () => {
-    const t = (key: string) => `T(${key})`;
+  it('shows a managed extension count without a label prefix', () => {
+    const t = (key: string, vars?: Record<string, string | number>) =>
+      vars ? `${key}:${JSON.stringify(vars)}` : `T(${key})`;
     expect(
       overviewDetail(
         t as never,
@@ -804,6 +805,13 @@ describe('formatOverviewValue', () => {
         'extensions',
       ),
     ).toBe('3');
+    expect(
+      overviewDetail(
+        t as never,
+        { extensions: { total: 3, active: 2 }, fetchedAt: 1 },
+        'extensions',
+      ),
+    ).toBe('sidebar.overview.extensionsDetail:{"total":3,"active":2}');
     expect(
       overviewDetail(
         t as never,

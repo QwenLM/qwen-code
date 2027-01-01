@@ -209,3 +209,41 @@ it('keeps a supported empty catalog actionable on the details card', async () =>
   expect(cardRow()?.tagName).toBe('BUTTON');
   expect(cardRow()?.textContent).toContain('0');
 });
+
+it('skips extension reads on a workspace that is not active', async () => {
+  listed = [{ workspaceId: 'a', state: 'draining' }];
+  list.mockResolvedValue(empty);
+  await render();
+  await toggle();
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="menu"]')).not.toBeNull(),
+  );
+  expect(action()).toBeUndefined();
+  expect(list).not.toHaveBeenCalled();
+  await act(async () =>
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="menu"]')).toBeNull(),
+  );
+  await focusHeader();
+  expect(cardRow()).toBeNull();
+  expect(list).not.toHaveBeenCalled();
+});
+
+it('shows the details count on a workspace that only blocks removal', async () => {
+  listed = [
+    {
+      workspaceId: 'a',
+      state: 'active',
+      capabilities: { remove: false, blocked: true },
+    },
+  ];
+  list.mockResolvedValue(empty);
+  await render();
+  await focusHeader();
+  expect(cardRow()?.tagName).toBe('BUTTON');
+  expect(cardRow()?.textContent).toContain('0');
+});
