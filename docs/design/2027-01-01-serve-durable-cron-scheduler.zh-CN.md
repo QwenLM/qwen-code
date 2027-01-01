@@ -86,6 +86,7 @@
 - 未合并的 PR `#23431` 正在修改任务文件位置与锁；本实现完全通过 `cronTasksFile` / `cronTasksLock` 读写，不写死路径。
 - 新子进程下带 `gate` 的任务在第二个 PR 落地前不会自动触发。
 - 新子进程下渠道投递在 channel 接入前不会自动外发。
+- 不支持在 `qwen serve` 运行同一 workspace 的同时，用旧版 TUI `--resume <sessionId>` 恢复已绑定持久任务的 daemon 会话：旧版 `'session'` 模式对 `boundSessionId === sessionId` 的任务不走会话级锁（与此前旧子进程 keepalive 共存时的行为一致），两边会在同一时间槽各自触发。
 
 ## 验证计划
 

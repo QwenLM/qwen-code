@@ -651,4 +651,53 @@ describe('startDaemonScheduledTaskScheduler', () => {
     const failedRec = after.find((t) => t.id === 'recfail1');
     expect(failedRec?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
   });
+
+  it('restores a per_run one-shot when fresh-session creation and fallback both fail before admission', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'prunfail',
+          cron: '* * * * *',
+          prompt: 'One-shot per_run fallback fail',
+          recurring: false,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-owner',
+          sessionMode: 'per_run',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    fake.bridge.spawnOrAttach = vi.fn(async () => {
+      throw new Error('fresh session spawn failed');
+    });
+    fake.bridge.sendPrompt = vi.fn(async () => {
+      throw new Error('fallback pre-admission failure');
+    });
+
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: async () => {
+        throw new Error('owner session restore failed');
+      },
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    await controller.stopAndRelease();
+
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    const restored = after.find((t) => t.id === 'prunfail');
+    expect(restored).toBeDefined();
+    expect(restored?.enabled).toBe(false);
+    expect(restored?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
+  });
 });

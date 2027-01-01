@@ -761,14 +761,20 @@ class DaemonCronDeleteTool extends BaseDeclarativeTool<
 }
 
 function createDaemonCronCreateChecker(): HostToolChecker {
+  const nonDurableChecker = alwaysAllowChecker(
+    CRON_CREATE_TOOL_NAME,
+    'cron_create_default.allow',
+  );
   return {
-    check(input: Record<string, unknown>) {
+    check(input: Record<string, unknown>, ctx) {
       const durable = input['durable'] === true;
       if (!durable) {
+        if (ctx) {
+          return nonDurableChecker.check(input, ctx);
+        }
         return {
           kind: 'allow' as const,
-          reason: {
-            message: 'Session-only scheduled tasks are allowed by default',
+          extra: {
             decisionPoint: 'cron_create_default.allow',
           },
         };

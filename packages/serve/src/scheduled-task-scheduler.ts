@@ -415,12 +415,8 @@ export function startDaemonScheduledTaskScheduler(
             : `qwen serve: scheduled task ${job.id} could not create a fresh session, falling back to bound session: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      await record(
-        requiresFreshSessionRouting || cancelled
-          ? { dispatchFailed: true }
-          : { sessionId: ownerSessionId, dispatchFailed: true },
-      );
       if (requiresFreshSessionRouting || cancelled) {
+        await record({ dispatchFailed: true });
         await restoreOneShot();
         return;
       }
@@ -436,7 +432,10 @@ export function startDaemonScheduledTaskScheduler(
           },
         );
       } finally {
-        if (!fallbackAdmitted) {
+        if (fallbackAdmitted) {
+          await record({ sessionId: ownerSessionId, dispatchFailed: true });
+        } else {
+          await record({ dispatchFailed: true });
           await restoreOneShot();
         }
       }

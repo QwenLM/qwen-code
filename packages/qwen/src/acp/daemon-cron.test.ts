@@ -149,18 +149,18 @@ describe('DaemonCronPlugin', () => {
       prompt: 'ping',
       durable: false,
     } as Record<string, unknown>);
-    expect(nonDurableDecision).toMatchObject({
+    expect(nonDurableDecision).toEqual({
       kind: 'allow',
-      reason: { decisionPoint: 'cron_create_default.allow' },
+      extra: { decisionPoint: 'cron_create_default.allow' },
     });
 
     const defaultDecision = checker!.check({
       cron: '*/5 * * * *',
       prompt: 'ping',
     } as Record<string, unknown>);
-    expect(defaultDecision).toMatchObject({
+    expect(defaultDecision).toEqual({
       kind: 'allow',
-      reason: { decisionPoint: 'cron_create_default.allow' },
+      extra: { decisionPoint: 'cron_create_default.allow' },
     });
   });
 

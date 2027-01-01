@@ -86,6 +86,7 @@ Out of scope:
 - PR `#23431` is open and changes durable task storage location and locking; all file access goes exclusively through `cronTasksFile` / `cronTasksLock` helpers to avoid path coupling.
 - Gated tasks do not fire automatically under the new child until PR 2 implements serve-side gate execution.
 - Channel delivery targets are not forwarded under the new child until channel integration lands for `packages/qwen`.
+- Resuming a daemon-bound scheduled-task session in legacy TUI (`--resume <sessionId>`) while `qwen serve` is actively running on the same workspace is not supported: legacy `'session'` mode fires tasks matching `boundSessionId === sessionId` without a per-session lock (unchanged from existing legacy keepalive coexistence), so both processes would trigger the same bound slot.
 
 ## Validation Plan
 
