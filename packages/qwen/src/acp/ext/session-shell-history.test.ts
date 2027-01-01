@@ -671,6 +671,37 @@ describe('createSessionShellHistoryController', () => {
     ).rejects.toThrow('ENOSPC_CLOSE');
   });
 
+  it('waits for an interrupted turn to settle when flushBeforeClose is called with waitForIdle', async () => {
+    const h = createHarness({ busy: true });
+
+    await h.controller.handle({
+      sessionId: 'sess-close-wait',
+      command: 'echo mid-turn-close',
+      output: 'close-out',
+      exitCode: 0,
+    });
+    expect(h.controller.hasPending('sess-close-wait')).toBe(true);
+
+    let done = false;
+    const flushing = h.controller
+      .flushBeforeClose('sess-close-wait', { waitForIdle: true })
+      .then(() => {
+        done = true;
+      });
+    await Promise.resolve();
+    expect(done).toBe(false);
+    expect(h.getMessages()).toHaveLength(0);
+
+    h.setBusy(false);
+    h.controller.onTurnSettled('sess-close-wait');
+    await flushing;
+
+    expect(done).toBe(true);
+    expect(h.getMessages()).toHaveLength(1);
+    expect(h.recordedBatches).toHaveLength(1);
+    expect(h.controller.hasPending('sess-close-wait')).toBe(false);
+  });
+
   it('flushes deferred entries after onTurnResult even when busy clears asynchronously', async () => {
     vi.useFakeTimers();
     try {

@@ -1295,7 +1295,22 @@ export class QwenAcpServer extends AcpServer {
               .persistSessionCheckpoint();
           },
           close: async (sessionId) => {
-            await this.sessionShellHistory.flushBeforeClose(sessionId);
+            if (this.sessionShellHistory.hasPending(sessionId)) {
+              const session = this.getLiveSession(sessionId);
+              const busy =
+                (this.activePrompts.get(normalizeSessionId(sessionId))?.size ??
+                  0) > 0 ||
+                session?.isTurnRunning?.() === true ||
+                (session?.queuedCommandUuids?.().length ?? 0) > 0;
+              if (busy) {
+                await this.cancel({ sessionId }).catch(() => {});
+                await this.sessionShellHistory.flushBeforeClose(sessionId, {
+                  waitForIdle: true,
+                });
+              } else {
+                await this.sessionShellHistory.flushBeforeClose(sessionId);
+              }
+            }
             this.sessionMcpApp.cancelSession(sessionId);
             const registry = this.getLiveTaskRegistry(
               this.getLiveSession(sessionId),

@@ -79,9 +79,10 @@ export interface SessionShellHistoryController {
   beginRewind(sessionId: string): Promise<void>;
   endRewind(sessionId: string): void;
   onRewound(sessionId: string): void;
+  hasPending(sessionId: string): boolean;
   flushBeforeClose(
     sessionId: string,
-    options?: { throwOnError?: boolean },
+    options?: { throwOnError?: boolean; waitForIdle?: boolean },
   ): Promise<void>;
   cleanupSession(sessionId: string): void;
 }
@@ -626,11 +627,25 @@ export function createSessionShellHistoryController(
       state.pending.length = 0;
       wakeIdleWaiters(state);
     },
+    hasPending(rawSessionId) {
+      const sessionId = normalizeSessionId(rawSessionId);
+      const state = states.get(sessionId);
+      return Boolean(state && (state.pending.length > 0 || state.flushPromise));
+    },
     async flushBeforeClose(rawSessionId, options) {
       const sessionId = normalizeSessionId(rawSessionId);
       const state = states.get(sessionId);
       if (!state) return;
       const throwOnError = options?.throwOnError === true;
+      if (
+        options?.waitForIdle === true &&
+        state.pending.length > 0 &&
+        host.isLive(sessionId) &&
+        !state.rewinding &&
+        isBusyNow(sessionId, state)
+      ) {
+        await waitForKernelIdle(sessionId, state);
+      }
       if (state.flushPromise) {
         if (throwOnError) {
           await state.flushPromise;

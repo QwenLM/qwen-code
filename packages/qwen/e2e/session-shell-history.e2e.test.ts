@@ -31,6 +31,7 @@ import {
 import type { Sandbox } from './helpers/sandbox.js';
 
 const SHELL_HISTORY = SERVE_CONTROL_EXT_METHODS.sessionShellHistory;
+const SESSION_CLOSE = SERVE_CONTROL_EXT_METHODS.sessionClose;
 const REWIND_SNAPSHOTS = 'qwen/status/session/rewind_snapshots';
 const CAPABILITY = 'shell-history-e2e-cap';
 
@@ -445,7 +446,69 @@ describe('qwen/control/session/shell_history E2E', () => {
     expect(nextPayload).toContain('CANCEL-TURN-OUT');
   });
 
-  it('preserves file read state for Edit and works after /compact', async () => {
+  it('persists a mid-turn queued record on graceful session close and keeps history valid after reload', async () => {
+    const sandbox = await newSandbox();
+    const targetFile = path.join(sandbox.project, 'close-midturn.txt');
+    const fake = await startFakeModel([
+      reply('TURN-1-OK'),
+      toolCall('Write', { file_path: targetFile, content: 'pending\n' }),
+      reply('TURN-3-AFTER-CLOSE'),
+    ]);
+    onTestFinished(() => fake.close());
+
+    let permissionArrived!: () => void;
+    const permissionReady = new Promise<void>((resolve) => {
+      permissionArrived = resolve;
+    });
+    const neverAllow = new Promise<string>(() => {});
+
+    let child = await spawnAcpChild(sandbox, fake.baseUrl, {
+      onPermission: async () => {
+        permissionArrived();
+        return neverAllow;
+      },
+    });
+    const { sessionId } = await child.connection.newSession({
+      cwd: sandbox.project,
+      mcpServers: [],
+    });
+
+    await child.ask(sessionId, 'Q-BEFORE-CLOSE');
+    const parkedTurn = child
+      .ask(sessionId, 'Q-PARKED-FOR-CLOSE')
+      .catch(() => {});
+    await permissionReady;
+
+    expect(
+      await child.connection.extMethod(SHELL_HISTORY, {
+        sessionId,
+        command: 'echo CLOSE-MIDTURN-CMD',
+        output: 'CLOSE-MIDTURN-OUT',
+        exitCode: 0,
+      }),
+    ).toEqual({ sessionId, injected: true });
+
+    const closeRes = await child.connection.extMethod(SESSION_CLOSE, {
+      sessionId,
+      requireFlush: true,
+    });
+    expect(closeRes).toMatchObject({ sessionId, closed: true });
+    await parkedTurn;
+    await child.kill();
+
+    child = await spawnAcpChild(sandbox, fake.baseUrl);
+    await child.connection.loadSession({
+      sessionId,
+      cwd: sandbox.project,
+      mcpServers: [],
+    });
+    await child.ask(sessionId, 'Q-AFTER-CLOSE-RELOAD');
+    const reloadedPayload = JSON.stringify(fake.requests.at(-1)!.messages);
+    expect(reloadedPayload).toContain('CLOSE-MIDTURN-CMD');
+    expect(reloadedPayload).toContain('CLOSE-MIDTURN-OUT');
+  });
+
+  it('preserves file read deduplication and Edit baseline, and works after /compact', async () => {
     const sandbox = await newSandbox();
     const targetFile = path.join(sandbox.project, 'editable.txt');
     await fs.writeFile(targetFile, 'old line\n');
@@ -454,7 +517,8 @@ describe('qwen/control/session/shell_history E2E', () => {
       // Turn 1: Read file
       toolCall('Read', { file_path: targetFile }),
       reply('READ-DONE'),
-      // Turn 2 (after shell_history): Edit file without re-reading
+      // Turn 2 (after shell_history): re-Read unchanged file (must dedup), then Edit
+      toolCall('Read', { file_path: targetFile }),
       toolCall('Edit', {
         file_path: targetFile,
         old_string: 'old line',
@@ -484,7 +548,10 @@ describe('qwen/control/session/shell_history E2E', () => {
       output: 'OK',
       exitCode: 0,
     });
-    await child.ask(sessionId, 'edit editable.txt');
+    await child.ask(sessionId, 're-read then edit editable.txt');
+    // The second Read after shell_history must still hit Read dedup via preserved readMtimeMs.
+    const postSecondRead = JSON.stringify(fake.requests[3]!.messages);
+    expect(postSecondRead).toContain('unchanged since your last Read');
     expect(await fs.readFile(targetFile, 'utf8')).toBe('new line\n');
 
     await child.ask(sessionId, '/compact');
