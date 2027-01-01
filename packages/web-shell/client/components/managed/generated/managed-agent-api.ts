@@ -5259,7 +5259,7 @@ export interface components {
             prs?: components["schemas"]["WebShellSessionPr"][];
             /** @description Prompts admitted but not yet started for this Session. Absent when zero or when the Session is not ACTIVE. */
             queuedMessageCount?: number;
-            /** @description True while a background shell, monitor, child agent or workflow record is pending, running, waiting or degraded. Absent when false or when the Session is not ACTIVE. */
+            /** @description True while a background shell, monitor, child agent or workflow record is in any non-terminal task state (not completed, failed, cancelled or recovery_blocked). Absent when false or when the Session is not ACTIVE. */
             hasRunningBackgroundTasks?: boolean;
             /** @description Visible public child Sessions this actor may open. Absent when zero. */
             childSessionCount?: number;

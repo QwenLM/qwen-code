@@ -21413,7 +21413,7 @@
           },
           "hasRunningBackgroundTasks": {
             "type": "boolean",
-            "description": "True while a background shell, monitor, child agent or workflow record is pending, running, waiting or degraded. Absent when false or when the Session is not ACTIVE."
+            "description": "True while a background shell, monitor, child agent or workflow record is in any non-terminal task state (not completed, failed, cancelled or recovery_blocked). Absent when false or when the Session is not ACTIVE."
           },
           "childSessionCount": {
             "type": "integer",

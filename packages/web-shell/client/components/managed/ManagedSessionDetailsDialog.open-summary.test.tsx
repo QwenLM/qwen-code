@@ -118,3 +118,73 @@ it('settles the snapshot for an open session instead of looping, and still track
     container.remove();
   }
 });
+
+it('falls back to the live row when the trigger is gone at close time', async () => {
+  let details: ReturnType<typeof useManagedSessionDetails> | undefined;
+  const rows = [summary({ pendingApproval: false, pendingQuestion: false })];
+
+  function Probe() {
+    details = useManagedSessionDetails({
+      sessions: rows,
+      searchSessions: rows,
+      archivedSessions: [],
+      openSummary: STABLE_OPEN_SUMMARY,
+      activeSessionId: undefined,
+      provider: STABLE_PROVIDER,
+      clientId: 'c1',
+      workspaceLabels: STABLE_LABELS,
+      portalRoot: null,
+      getPrActions: () => ({}),
+    });
+    return (
+      <>
+        <nav data-managed-sessions-nav>
+          <button
+            type="button"
+            onClick={(event) =>
+              details?.openDetails(rows[0]!, event.currentTarget)
+            }
+          >
+            open
+          </button>
+          <div data-managed-session-id="s1" role="button" tabIndex={0}>
+            row
+          </div>
+        </nav>
+        {details.dialog}
+      </>
+    );
+  }
+
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      );
+    });
+    const trigger = container.querySelector('button')!;
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    // The row and its menu button disappear while the dialog is open.
+    trigger.remove();
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      document.activeElement?.getAttribute('data-managed-session-id'),
+    ).toBe('s1');
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});

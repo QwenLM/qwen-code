@@ -21,7 +21,7 @@
   - `retryCount`：仅当轮次处于活跃态（`ACCEPTED` / `RUNNING`）、非恢复阻塞、非 Action 驻留（`HARNESS_ACTION_PARKED`）且 `consecutiveFailures > 0` 时返回当前连续重试次数（使用 `consecutiveFailures` 而非累计 `retryCount`，避免恢复后正常流式执行的轮次误报重试）。
   - `retryAfter`：处于重试退避时的下次重试时间戳（epoch ms）。一旦该时刻已过就不再输出（已被领取的重试在其 `retry_after` 到期后仍会保留该列，直到 Harness 受理该轮次）；Action 驻留轮次不透出内部 `wakeUntil`。
   - 刻意不透出内部诊断列 `ma_turn.error_message`，客户端仅消费已有的安全公开 `errorCode`。
-  - **零新增 SQL**：`findLatestTurns` 直接从同一行 `ma_turn` 投影 `retry_count, consecutive_failures, retry_after`。
+  - **零新增 SQL**：`findLatestTurns` 直接从同一行 `ma_turn` 投影 `consecutive_failures, retry_after`。
 - **`WebShellSession` 增补 3 个可选字段（`@JsonInclude(NON_NULL)`）**，并在 `withRecovery`、`withAttention`、`withWorktree`、`withPrs` 与 `withSummaryMetrics` 中完整保留：
   - `queuedMessageCount`：`ACTIVE` 会话在 `ma_user_message` 中 `state = 'queued'` 的条数（为 0 或非活跃会话时省略）。
   - `hasRunningBackgroundTasks`：`ACTIVE` 会话在 `ma_session_record` 中存在 `record_kind = 'DOMAIN'`、`domain IN ('child_run', 'monitor_run')`、`task_kind IN ('background_shell', 'monitor', 'child_agent', 'workflow')` 且 `task_state` 不在 `('completed', 'failed', 'cancelled', 'recovery_blocked')` 中时为 `true`（未来新增的非终态默认计入；否则或非活跃会话省略）。
@@ -41,7 +41,7 @@
   - 处于等待审批/提问、活跃重试或仅后台运行态时，不传 `statusLabel` 覆盖，让 `SessionDetailsContent` 按本地一致的优先级与 `· 后台运行中` 标记渲染；其余态（含 `Failed` / `Completed`，其中 `hasTurnError` 与 `completedUnread` 仍驱动共享状态点）保留托管本地化文案，避免落入本地的 `0 个客户端` 兜底。
   - 严格对齐本地会话已有区块，不堆叠额外托管元数据标签。
 - **完成未读追踪（`use-managed-completed-unread.ts`）**：当非当前选中托管会话由运行态转为 `completed` 时标记未读；选中、重新运行、归档或移除时清除。侧栏行直接渲染与本地一致的未读圆点（运行中时运行环优先），无需悬停即可看到完成状态。
-- **同时间戳目录合并（`managed-sidebar-bridge.ts`）**：列表轮询的 `updatedAt` 与缓存行相同时按 `lastSequence` 合并；序号也相同则只用入站行实际携带的字段覆盖缓存，仅在入站 phase 不再是运行态时移除 `retryStatus` / `lastTurnStartedAt`，避免慢轮询抹掉更新的指标或 PR 状态。
+- **同时间戳目录合并（`managed-sidebar-bridge.ts`）**：列表轮询的 `updatedAt` 与缓存行相同时按 `lastSequence` 合并；序号也相同时退化为字段合并，并以缓存行为基底。排队数、后台任务、子会话与 PR 由入站行刷新，入站行不再上报时即移除（缺省即零的契约）；`retryStatus` 仅在合并后的行仍处于运行态时保留；`lastTurnStartedAt` 只向前推进。这样慢轮询不会抹掉更新的指标或 PR 状态。
 - **菜单与面板补齐**：
   - 桌面 `ManagedSessionActions`（侧栏行 `⋮`；会话头部保留原菜单）：补齐**「详情」**（打开内嵌 `SessionDetailsContent` 的 `ManagedSessionDetailsDialog`）与**「复制链接」**（保留部署 base path 与白名单 `managedProvider` 的 `?managed=1&managedSession=<id>` 链接），统一 lucide 图标、分组分隔线和删除危险态样式。
   - 触屏 `ManagedTouchActions`：在 `SidebarActionSheet.details` 嵌入 `<SessionDetailsContent variant="sheet" />`（保留导出中/生命周期提示），为全部操作项补齐图标。
