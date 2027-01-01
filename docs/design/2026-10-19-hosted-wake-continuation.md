@@ -31,8 +31,13 @@ The small input resource contains an instruction, `interruptedTurnId`, and
 `notificationTurnId`. The latter always identifies the root notification.
 Its original resource supplies the notification text when the pump reads
 the continuation; the payload is not copied or recursively wrapped.
-Resource read failures follow the pump's transient-read retry. Invalid
-identity or source fails closed.
+Resource read failures follow the pump's transient-read retry, which logs
+the wait once per Turn. When the Store answers that the resource is missing
+or corrupt, no retry can help: the continuation ends with the stop reason
+`input_unreadable`, and the next input follows. One that has not started
+ends without running. One that died inside its attempt is settled by the
+crash recovery, which admits no further continuation. Invalid identity or
+source fails closed.
 
 If admission fails, the old input stays pending and recovery stays blocked.
 If the process dies after admission but before settlement, the next owner

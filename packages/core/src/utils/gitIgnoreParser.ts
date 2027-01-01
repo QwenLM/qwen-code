@@ -34,13 +34,22 @@ export class GitIgnoreParser implements GitIgnoreFilter {
   // the start of a lookup.
   private leafCache: Map<string, ReturnType<typeof ignore>> = new Map();
 
-  constructor(projectRoot: string) {
+  constructor(
+    projectRoot: string,
+    private readonly followSymlinks = true,
+  ) {
     this.projectRoot = path.resolve(projectRoot);
   }
 
   private loadPatternsForFile(patternsFilePath: string): string[] {
     let content: string;
     try {
+      if (
+        !this.followSymlinks &&
+        fs.realpathSync.native(patternsFilePath) !== patternsFilePath
+      ) {
+        return [];
+      }
       content = fs.readFileSync(patternsFilePath, 'utf-8');
     } catch (_error) {
       return [];

@@ -42,7 +42,7 @@ The daemon log is written to `~/Library/Logs/com.alibaba.qwen-code/desktop-runti
 tail -f ~/Library/Logs/com.alibaba.qwen-code/desktop-runtime.log
 ```
 
-The desktop state (saved workspace, window position, zoom factor) is stored in `~/Library/Application Support/com.alibaba.qwen-code/desktop-state.json`.
+On macOS, `~/Library/Application Support/com.alibaba.qwen-code/desktop-state.json` stores the workspace, window position, zoom factor and selected Web Shell UI preferences. Desktop restores those preferences before rendering the Web Shell on a new daemon port. See the [preference design](../../docs/design/desktop-ui-preferences.md) for the storage and access rules.
 
 ### WebView DevTools
 

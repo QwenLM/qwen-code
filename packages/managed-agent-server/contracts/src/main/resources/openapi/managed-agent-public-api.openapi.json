@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.196.0",
+    "version": "1.197.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [{ "url": "/" }],
@@ -4779,6 +4779,88 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/order/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellQueryWorkspaceOrder",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Returns the authenticated actor's saved Managed Workspace presentation order, filtered in order to Workspaces the actor can currently read. Returns an empty list when no order has been saved. Unreadable, revoked and removed Workspace IDs are silently omitted from the answer; reading only filters, so it never rewrites the saved order and a Workspace restored before the next save keeps its rank.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceOrderQueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Normalized actor-scoped Managed Workspace presentation order.",
+            "headers": {
+              "Cache-Control": {
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceOrder"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspaces/order/set": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellSetWorkspaceOrder",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Replaces the authenticated actor's saved Managed Workspace presentation order with up to 1000 Workspace IDs of at most 128 characters each. Deduplicates IDs preserving first occurrence and silently omits Workspaces the actor cannot read or that are removed, without disclosing existence. Submitting an empty array clears the saved order.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspaceOrderSetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Persisted normalized actor-scoped Managed Workspace presentation order.",
+            "headers": {
+              "Cache-Control": {
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspaceOrder"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": {
+            "$ref": "#/components/responses/Conflict",
+            "description": "workspace_order_conflict when a concurrent removal of this actor's saved order raced the write so the retry could not persist it; nothing is persisted and the request can be retried. Concurrent saves do not conflict: the last completed save wins and returns 200."
+          },
           "413": { "$ref": "#/components/responses/PayloadTooLarge" }
         }
       }
@@ -25084,6 +25166,46 @@
         },
         "x-qwen-implementation-status": "implemented"
       },
+      "WebShellWorkspaceOrder": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceIds"],
+        "properties": {
+          "workspaceIds": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspaceOrderQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {},
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspaceOrderSetRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workspaceIds"],
+        "properties": {
+          "workspaceIds": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
       "WebShellWorkspacePage": {
         "type": "object",
         "additionalProperties": false,
@@ -25149,6 +25271,10 @@
               "workspaceArtifactLibrary": {
                 "type": "boolean",
                 "description": "Supports the workspace-wide artifact query across bound Sessions. Missing or false means unsupported; current actor and Workspace read-grant checks still apply."
+              },
+              "workspaceOrder": {
+                "type": "boolean",
+                "description": "Supports per-actor Managed Workspace sidebar presentation order query and update endpoints. Missing or false means unsupported."
               }
             },
             "x-qwen-implementation-status": "partial"

@@ -742,6 +742,15 @@ class RuntimeExternalWorkspaceDrainTest {
         verifyExternalRelease(source, WorkspaceExecutionProfile.CAPABILITY_DIGEST, false, false, "normal");
     }
 
+    @Test
+    void closeCancelledShellWaiterKeepsTheOriginalOwner() {
+        verifyCancelledShellClose(newDataSource());
+    }
+
+    static void verifyCancelledShellClose(DataSource source) {
+        verifyExternalRelease(source, WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, false, false, "normal");
+    }
+
     static void verifySharedExternalRetirementWithDeletedSession(DataSource source, boolean extensionProfile) {
         String digest = extensionProfile ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                 : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
@@ -793,14 +802,16 @@ class RuntimeExternalWorkspaceDrainTest {
         org.mockito.Mockito.when(admission.externalExtensionsAllowed(org.mockito.ArgumentMatchers.any())).thenReturn(true);
         org.springframework.test.util.ReflectionTestUtils.setField(ownership, "externalAdmission", admission);
         var registrations = new ExternalStorageRegistrationStore(jdbc, manager);
+        boolean personal = idleRelease || shell;
         registrations.registerExternalStorage("tenant", "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
-                idleRelease ? new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace",
+                personal ? new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace",
                         "session", "local-user", true, null)
                         : new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
-        byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", idleRelease ? "local-user" : "owner");
+        String actor = personal ? "local-user" : "owner";
+        byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", actor);
         new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant", "workspace", "Name", idleRelease ? "local-user" : "owner", "materialize", null);
+                .materialize("tenant", "workspace", "Name", actor, "materialize", null);
         for (String id : List.of("s1", "s2")) {
             jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                     + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
@@ -971,6 +982,7 @@ class RuntimeExternalWorkspaceDrainTest {
                     if (fault.equals("successor")) {
                         assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-next", "bootstrap")));
                     } else if (shell) {
+                        assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-cancelled", "bootstrap")));
                         assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-2", "bootstrap")));
                     }
                     assertTrue(ownership.hasHolder(binding));
@@ -982,6 +994,22 @@ class RuntimeExternalWorkspaceDrainTest {
                     jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=TRUE WHERE runtime_session_id='rs-1'");
                     assertFalse(service.isIdleBinding("tenant", id, generation));
                     jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=FALSE WHERE runtime_session_id='rs-1'");
+                    if (shell) {
+                        jdbc.update("""
+                                INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id,
+                                    tenant_id, session_id, target_kind, target_id, request_digest, request_json, phase,
+                                    state, gmt_create, gmt_modified) VALUES
+                                ('out', 'PUBLICATION', 'pub', 'OUTPUT_FINISH', 'out', 'tenant', 's1', 'OUTPUT_CAPTURE',
+                                    'pub', 'digest', '{}', 'VERIFYING', 'PENDING', 1, 1),
+                                ('view', 'SESSION', 's1', 'TOOL_RESULT_PROJECTION', 'view', 'tenant', 's1', 'TOOL_EXECUTION',
+                                    'exec-write', 'digest', '{}', 'PROJECTING', 'PENDING', 1, 1)
+                                """);
+                        assertFalse(service.isIdleBinding("tenant", id, generation));
+                        jdbc.update("UPDATE ma_operation SET state='SUCCEEDED' WHERE operation_id='out'");
+                        jdbc.update("UPDATE ma_operation SET state='LEASED', claim_until=123 WHERE operation_id='view'");
+                        assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
+                        jdbc.update("UPDATE ma_operation SET state='PENDING', claim_until=NULL WHERE operation_id='view'");
+                    }
                     assertEquals(0, stopAttempts.get());
                     assertTrue(service.isIdleBinding("tenant", id, generation));
                     if (shell) {
@@ -1035,8 +1063,25 @@ class RuntimeExternalWorkspaceDrainTest {
                     var other = service.acquire("s2", "rs-2", "bootstrap").toCompletableFuture().join();
                     assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
                     assertTrue(service.release("s2", "rs-2").toCompletableFuture().join());
+                    if (shell) {
+                        assertFalse(service.isIdleBinding("tenant", other.getBindingId(), other.getRuntimeGeneration()));
+                        jdbc.update("""
+                                INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,
+                                    status, gmt_create, gmt_modified)
+                                VALUES ('tenant', 's2', 'cancelled', 'rs-cancelled', '[]', 'digest', 'CANCELLED', 1, 1)
+                                """);
+                        assertTrue(service.isIdleBinding("tenant", other.getBindingId(), other.getRuntimeGeneration()));
+                        assertEquals(RuntimeSessionRecord.State.ACQUIRING, sessions.findById(scope, "rs-cancelled").getState());
+                        jdbc.update("UPDATE ma_runtime_session SET mount_operation_id='mount' WHERE runtime_session_id='rs-cancelled'");
+                        assertFalse(service.releaseIdleBinding("tenant", "external/" + other.getBindingId(), other.getRuntimeGeneration())
+                                .toCompletableFuture().join());
+                        jdbc.update("UPDATE ma_runtime_session SET mount_operation_id=NULL WHERE runtime_session_id='rs-cancelled'");
+                    }
                     assertTrue(service.releaseIdleBinding("tenant", "external/" + other.getBindingId(), other.getRuntimeGeneration())
                             .toCompletableFuture().join());
+                    if (shell) {
+                        assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-cancelled").getState());
+                    }
                     var next = service.acquire("s1", "rs-new", "bootstrap").toCompletableFuture().join();
                     assertFalse(id.equals(next.getBindingId()));
                     assertTrue(next.getRuntimeGeneration() > generation);
@@ -1052,6 +1097,29 @@ class RuntimeExternalWorkspaceDrainTest {
                     assertTrue(service.release("s2", "rs-2").toCompletableFuture().join());
                     assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-2").getState());
                     assertEquals(owner, jdbc.queryForMap("SELECT * FROM ma_storage_owner"));
+                    if (shell) {
+                        var waiter = sessions.findById(scope, "rs-2");
+                        jdbc.update("UPDATE ma_session SET status = 'CLOSING' WHERE session_id = 's2'");
+                        service.requestHarnessDrain("tenant", "s2");
+                        assertEquals("workspace_busy", retryFailure(service.drainHarnessSession("tenant", "s2")));
+                        jdbc.update("""
+                                INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,
+                                    status, gmt_create, gmt_modified)
+                                VALUES ('tenant', 's2', 'cancelled', 'rs-2', '[]', 'digest', 'CANCELLED', 1, 1)
+                                """);
+                        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = ? WHERE runtime_session_id = 'rs-2'",
+                                owner.get("physical_id"));
+                        assertEquals("workspace_busy", retryFailure(service.drainHarnessSession("tenant", "s2")));
+                        assertNull(bindings.findById(waiter.getBindingId()).getDrainReceipt());
+                        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL WHERE runtime_session_id = 'rs-2'");
+                        service.drainHarnessSession("tenant", "s2").toCompletableFuture().join();
+                        var stopped = bindings.findById(waiter.getBindingId());
+                        assertEquals(RuntimeBindingRecord.State.RELEASED, stopped.getState());
+                        assertTrue(stopped.getDrainReceipt().matches(stopped));
+                        assertEquals(owner, jdbc.queryForMap("SELECT * FROM ma_storage_owner"));
+                        var next = service.acquire("s1", "rs-next", "bootstrap").toCompletableFuture().join();
+                        assertEquals(binding.getBindingId(), next.getBindingId());
+                    }
                     return;
                 }
                 String writePayload = "{\"toolName\":\"write_file\",\"input\":{\"file_path\":\"a.txt\",\"content\":\"hi\"}}";

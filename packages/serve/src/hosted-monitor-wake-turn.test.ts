@@ -170,6 +170,67 @@ describe('withChildAgentConsumption', () => {
     );
   });
 
+  it('ends a turn without its input, and asks for nothing else first', async () => {
+    const { session, agents } = world();
+    const cancelled = vi.fn();
+    const readSettings = vi.fn();
+    const execute = vi.fn();
+    const runTurn = withChildAgentConsumption(
+      createMonitorWakeRunTurn({
+        session,
+        sessionId: 'session-1',
+        cwd: '/work',
+        executeHostedTurn: execute,
+        busy: () => false,
+        needsRecovery: () => false,
+        writeStderr: () => {},
+        cancelled,
+        readSettings,
+      }),
+      session,
+    );
+    const turn = { ...TURN, text: '', unreadable: new Error('gone') };
+    session.managed.sink.write.mockRejectedValueOnce(new Error('offline'));
+    await expect(runTurn(turn)).resolves.toBe('busy');
+    await expect(runTurn(turn)).resolves.toBe('settled_incomplete');
+    expect(session.managed.sink.write).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        subtype: 'turn_result',
+        systemPayload: expect.objectContaining({
+          promptId: TURN.turnId,
+          state: 'error',
+          stopReason: 'input_unreadable',
+        }),
+      }),
+    );
+    for (const call of [cancelled, readSettings, execute, agents.markConsumed])
+      expect(call).not.toHaveBeenCalled();
+    expect(session.blocked).toBe(false);
+  });
+
+  it('leaves a started turn without its input to the crash recovery', async () => {
+    const { session } = world();
+    session.managed.sink.project.mockResolvedValue([
+      { daemonPromptId: TURN.turnId } as unknown as ChatRecord,
+    ]);
+    const resumeInterrupted = vi.fn();
+    const runTurn = createMonitorWakeRunTurn({
+      session,
+      sessionId: 'session-1',
+      cwd: '/work',
+      executeHostedTurn: vi.fn(),
+      busy: () => false,
+      needsRecovery: () => false,
+      writeStderr: () => {},
+      resumeInterrupted,
+    });
+    await expect(
+      runTurn({ ...TURN, text: '', unreadable: new Error('gone') }),
+    ).resolves.toBe('recovery');
+    expect(resumeInterrupted).not.toHaveBeenCalled();
+    expect(session.managed.sink.write).not.toHaveBeenCalled();
+  });
+
   it('rechecks cancellation after awaiting the attempt read', async () => {
     const { session } = world();
     let cancelled = false;

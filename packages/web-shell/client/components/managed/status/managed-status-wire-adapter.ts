@@ -286,6 +286,8 @@ export function adaptManagedStatusSummary(raw: unknown): ManagedStatusSummary {
     quotas,
     workspaces,
     channels,
+    channelsIncomplete:
+      !Array.isArray(obj['channels']) || channels.length !== channelsRaw.length,
     schedulesSummary: {
       enabledCount,
       blockedCount,

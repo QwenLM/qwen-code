@@ -284,6 +284,7 @@ export type HistoryItemError = HistoryItemBase & {
 export type HistoryItemWarning = HistoryItemBase & {
   type: 'warning';
   text: string;
+  presentation?: 'startup-warning';
 };
 
 export type HistoryItemSuccess = HistoryItemBase & {
