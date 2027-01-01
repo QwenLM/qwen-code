@@ -500,6 +500,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
         ...strParam(q, 'itemKey'),
         ...strParam(q, 'part'),
         ...numParam(q, 'maxBytes'),
+        ...strParam(q, 'snapshotRevision'),
       }),
     },
   },

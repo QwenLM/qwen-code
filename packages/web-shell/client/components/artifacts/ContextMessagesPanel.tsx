@@ -208,7 +208,7 @@ export function ContextMessagesPanel({
   };
 
   const toggleEntry = (index: number) => {
-    if (selected?.index === index && selected.part === undefined) {
+    if (selected?.index === index) {
       detailRef.current += 1;
       setSelected(null);
       return;
@@ -359,6 +359,40 @@ export function ContextMessagesPanel({
                 </button>
                 {active && (
                   <div className="mt-2 flex flex-col gap-2 border-t border-border/60 pt-2">
+                    {entry.parts.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        <Button
+                          type="button"
+                          size="sm"
+                          aria-pressed={selected.part === undefined}
+                          variant={
+                            selected.part === undefined ? 'outline' : 'ghost'
+                          }
+                          onClick={() => void fetchItem(entry.index)}
+                        >
+                          {copy.showAllParts}
+                        </Button>
+                        {entry.parts.map((part) => (
+                          <Button
+                            key={part.partIndex}
+                            type="button"
+                            size="sm"
+                            aria-pressed={selected.part === part.partIndex}
+                            variant={
+                              selected.part === part.partIndex
+                                ? 'outline'
+                                : 'ghost'
+                            }
+                            onClick={() =>
+                              void fetchItem(entry.index, part.partIndex)
+                            }
+                          >
+                            {part.partIndex}: {copy.parts[part.kind]} · ≈{' '}
+                            {part.estimatedTokens}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
                     {selected.loading ? (
                       <div role="status" className="text-xs">
                         {t('common.loading')}
@@ -390,16 +424,6 @@ export function ContextMessagesPanel({
                             value={selected.item.content}
                             label={selected.item.title}
                           />
-                          {selected.part !== undefined && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => void fetchItem(entry.index)}
-                            >
-                              {copy.showAllParts}
-                            </Button>
-                          )}
                         </div>
                         {selected.item.subtitle && (
                           <div className="text-xs text-muted-foreground">
@@ -423,28 +447,6 @@ export function ContextMessagesPanel({
                         >
                           {selected.item.content}
                         </pre>
-                        {entry.parts.length > 0 && (
-                          <div className="flex flex-wrap gap-1">
-                            {entry.parts.map((part) => (
-                              <Button
-                                key={part.partIndex}
-                                type="button"
-                                size="sm"
-                                variant={
-                                  selected.part === part.partIndex
-                                    ? 'outline'
-                                    : 'ghost'
-                                }
-                                onClick={() =>
-                                  void fetchItem(entry.index, part.partIndex)
-                                }
-                              >
-                                {part.partIndex}: {copy.parts[part.kind]} · ≈{' '}
-                                {part.estimatedTokens}
-                              </Button>
-                            ))}
-                          </div>
-                        )}
                       </>
                     ) : null}
                   </div>

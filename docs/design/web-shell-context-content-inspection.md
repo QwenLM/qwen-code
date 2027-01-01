@@ -84,6 +84,7 @@ Notes:
 1. **`packages/sdk-typescript/src/daemon/capabilities.ts`**:
    - Phase 1 adds `session_context_usage_content: { since: 'v1' }`.
    - Phase 2 adds `session_context_usage_messages: { since: 'v1' }`.
+   - The 0.x CLI opts into both inspection methods. Until the new child implements them, its daemon exposes only the usage summary. Startup, runtime discovery and ACP initialization use the same host capability.
 2. **`packages/serve/src/capability-parity.ts`**:
    - Both tags are registered with `NO_MANAGED_EQUIVALENT('Managed diagnostics snapshots carry bounded token aggregates only and do not expose raw session prompt or history payloads')`.
 3. **`packages/web-shell/client/daemon/chat-capabilities.ts`**:
@@ -435,7 +436,7 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
 1. **Compressed prefix detection**: Run `getStartupContextLength(history, { includeCompressed: true })` minus `preludeLength` to mark leading compressed summary + model ack + post-compact attachment/bridge entries (`isCompressedPrefix: true`, `kind: 'compressed_summary'` or `'post_compact_attachment'`).
 2. **Structural reminders & notifications**:
    - Entries matching `isSystemReminderContent(entry)` -> `kind: 'system_reminder'`.
-   - Entries whose text parts contain `<task-notification>` envelopes -> `kind: 'task_notification'`.
+   - Classify a user entry as `task_notification` only when it contains complete notification envelopes and optional reminders. Mixed prompts keep their user or tool classification and remain discoverable by notification part. Quoting an opening tag alone has no effect.
    - Individual parts carrying `AUTO_MEMORY_RECALL_METADATA` -> part `kind: 'memory_recall'`.
 3. **Tool calls & tool responses**:
    - Entries containing `functionCall` parts -> `kind: 'tool_call'` (part label: tool name).
@@ -463,6 +464,7 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
   - Clicking an entry expands an inline read-only detail drawer (or opens a read-only preview tab via a secondary "Open in tab" button) that fetches `GET /session/:id/context-usage/item?category=messages&itemKey=<index>` on demand.
   - Every message item/part request carries the `snapshotRevision` from the loaded index; if the fingerprint no longer matches, the server rejects the read as 404 and the panel shows an unavailable/refresh prompt instead of returning a possibly misaligned message. The revision is a count-based fingerprint (window shape and total tokens), so a same-shape substitution that keeps all counted dimensions identical is not detected.
   - For multi-part entries (e.g., a user turn with prepended reminders or a turn with multiple `functionResponse` parts), each part row can be fetched individually via `part=<partIndex>` so one large part does not consume the `256 KiB` budget for sibling parts.
+  - Keep part controls mounted through loading, failure and retry so keyboard focus stays on the chosen control. REST, ACP HTTP and ACP WebSocket carry the same snapshot revision.
   - Includes a Copy button and truncation notice (`Showing first X KB of Y KB`) when `truncated === true`.
 
 ## 7. Key Design Decisions & Rationale

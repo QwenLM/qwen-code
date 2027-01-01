@@ -84,6 +84,7 @@ Web Shell 的上下文面板（`ContextUsagePanel` / `ContextUsageMessage`）已
 1. **`packages/sdk-typescript/src/daemon/capabilities.ts`**：
    - 第一期新增 `session_context_usage_content: { since: 'v1' }`。
    - 第二期新增 `session_context_usage_messages: { since: 'v1' }`。
+   - 0.x CLI 显式启用两种检查方法。新子进程实现这些方法前，其守护进程只公布用量摘要。启动阶段、运行时能力查询和 ACP 初始化均使用同一个宿主能力标记。
 2. **`packages/serve/src/capability-parity.ts`**：
    - 两个标签均登记为 `NO_MANAGED_EQUIVALENT('Managed diagnostics snapshots carry bounded token aggregates only and do not expose raw session prompt or history payloads')`。
 3. **`packages/web-shell/client/daemon/chat-capabilities.ts`**：
@@ -435,7 +436,7 @@ export interface ContextInspectRequest {
 1. **压缩前缀识别**：以 `getStartupContextLength(history, { includeCompressed: true }) - preludeLength` 标识开头的压缩摘要、模型确认及压缩后保留附件/桥梁提醒（`isCompressedPrefix: true`，`kind` 为 `'compressed_summary'` 或 `'post_compact_attachment'`）。
 2. **结构化提醒与后台通知**：
    - 满足 `isSystemReminderContent(entry)` 的条目 → `kind: 'system_reminder'`。
-   - 含 `<task-notification>` 包裹文本的条目 → `kind: 'task_notification'`。
+   - 只有由完整通知和可选提醒组成的用户条目才归为 `task_notification`。混合消息保留用户或工具分类，仍可通过通知片段筛选。仅引用开始标签不影响分类。
    - 带 `AUTO_MEMORY_RECALL_METADATA` 标记的 part → part `kind: 'memory_recall'`。
 3. **工具调用与工具返回**：
    - 含 `functionCall` 的条目 → `kind: 'tool_call'`（part 标签为工具名）。
@@ -463,6 +464,7 @@ export interface ContextInspectRequest {
   - 点击条目展开内联只读详情区（并可提供“在新标签页打开”次级操作），按需调用 `GET /session/:id/context-usage/item?category=messages&itemKey=<index>`。
   - 每次读取消息条目或单个 part 时都会携带已加载索引的 `snapshotRevision`；若指纹不再匹配，服务端按 404 拒绝读取，界面提示刷新而不是返回可能错位的消息。该版本是基于计数的指纹（窗口形状与总估算 token），若替换前后所有计数维度完全相同（同形状替换）则不会被察觉。
   - 对于多 part 条目（如前置了 reminder 的用户轮次、或含多个 `functionResponse` 的条目），支持点击单个 part 以 `part=<partIndex>` 单独拉取，避免一个超大 part 挤占同条其他 part 的 `256 KiB` 限额。
+  - 加载、失败和重试时保持片段按钮挂载，让键盘焦点停留在所选按钮。REST、ACP HTTP 和 ACP WebSocket 传递相同的快照版本。
   - 提供一键复制按钮，并在 `truncated === true` 时显示明确截断提示（如“仅展示前 X KB，共 Y KB”）。
 
 ## 7. 关键设计决策与权衡

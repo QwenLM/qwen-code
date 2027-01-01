@@ -89,6 +89,19 @@ describe('createServeApp', () => {
       // predicate must be false, otherwise the tag would fail the
       // "default-off" property baseline tags get for free.
       for (const [feature, predicate] of CONDITIONAL_SERVE_FEATURES) {
+        if (
+          feature === 'session_context_usage_content' ||
+          feature === 'session_context_usage_messages'
+        ) {
+          expect(predicate({})).toBe(false);
+          expect(getAdvertisedServeFeatures()).not.toContain(feature);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              contextInspectionAvailable: true,
+            }),
+          ).toContain(feature);
+          continue;
+        }
         if (feature === 'workspace_session_transfer_v1') {
           expect(getAdvertisedServeFeatures()).toContain(feature);
           for (const toggles of [

@@ -12,6 +12,10 @@ import {
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { isAutoMemoryRecallPart } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import {
+  isDeliveredNotificationTurn,
+  isTaskNotificationEnvelope,
+} from '@qwen-code/qwen-code-core/services/api-user-prompt.js';
+import {
   estimatePartChars,
   TOKEN_TO_CHAR_RATIO,
 } from '@qwen-code/qwen-code-core/services/compactionInputSlimming.js';
@@ -178,6 +182,7 @@ interface ProjectionContext {
 function projectPart(
   part: Part,
   partIndex: number,
+  role: ContextMessageIndexEntry['role'],
   ctx: ProjectionContext,
 ): ProjectedPart {
   const { resolved } = ctx;
@@ -195,7 +200,7 @@ function projectPart(
     if (isAutoMemoryRecallPart(part)) {
       kind = 'memory_recall';
       label = 'Memory recall';
-    } else if (part.text.includes('<task-notification>')) {
+    } else if (role === 'user' && isTaskNotificationEnvelope(part.text)) {
       kind = 'task_notification';
       label = 'Task notification';
     } else if (isWrappedSystemReminderPart(part)) {
@@ -288,14 +293,15 @@ function classifyEntry(
 ): ContextMessageKind {
   const hasFunctionCall = parts.some((p) => p.kind === 'function_call');
   const hasFunctionResponse = parts.some((p) => p.kind === 'function_response');
-  const hasTaskNotification = parts.some((p) => p.kind === 'task_notification');
   if (index < compressedPrefixLength) {
     if (index < 2) return 'compressed_summary';
     if (hasFunctionCall) return 'tool_call';
     if (hasFunctionResponse) return 'tool_response';
     return 'post_compact_attachment';
   }
-  if (hasTaskNotification) return 'task_notification';
+  if (role === 'user' && isDeliveredNotificationTurn(source)) {
+    return 'task_notification';
+  }
   if (isSystemReminderContent(source)) return 'system_reminder';
   if (hasFunctionCall) return 'tool_call';
   if (hasFunctionResponse) return 'tool_response';
@@ -324,7 +330,7 @@ function projectContextMessages(resolved: ResolvedContextSnapshot): {
             ? 'model'
             : 'unknown';
       const parts = (source.parts ?? []).map((part, partIndex) =>
-        projectPart(part, partIndex, ctx),
+        projectPart(part, partIndex, role, ctx),
       );
       const kind = classifyEntry(
         index,

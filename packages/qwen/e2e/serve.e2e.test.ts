@@ -152,6 +152,18 @@ describe('qwen serve', () => {
       expect(created.status).toBe(200);
       expect(await created.json()).toMatchObject({ sessionId: ID });
 
+      const capabilities = await fetch(`${url}/capabilities`);
+      expect(capabilities.status).toBe(200);
+      const { features } = (await capabilities.json()) as {
+        features: string[];
+      };
+      expect(features).toContain('session_context_usage');
+      expect(features).not.toContain('session_context_usage_content');
+      expect(features).not.toContain('session_context_usage_messages');
+      expect((await fetch(`${url}/session/${ID}/context-usage`)).status).toBe(
+        200,
+      );
+
       const home = await fetch(url, { headers: { accept: 'text/html' } });
       expect(home.status).toBe(200);
       const html = await home.text();

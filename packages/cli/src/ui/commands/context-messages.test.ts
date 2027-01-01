@@ -216,6 +216,40 @@ it('classifies the effective window and aligns billed tokens with collective usa
   expect(JSON.stringify(status)).not.toContain('sig-private');
 });
 
+it('distinguishes quoted tags and mixed prompts from delivered notifications', async () => {
+  const notification = { text: '<task-notification>done</task-notification>' };
+  const config = fixture([
+    { role: 'user', parts: [{ text: 'What is <task-notification>?' }] },
+    {
+      role: 'model',
+      parts: [
+        { text: 'Look up <task-notification>' },
+        { functionCall: { name: 'read_file', args: {} } },
+      ],
+    },
+    { role: 'user', parts: [notification, { text: 'Continue' }] },
+    {
+      role: 'user',
+      parts: [{ text: wrapSystemReminder('Plan mode') }, notification],
+    },
+    { role: 'model', parts: [notification] },
+  ]);
+  const { entries } = await readContextUsageMessages(config);
+  expect(entries.map((entry) => entry.kind)).toEqual([
+    'user',
+    'tool_call',
+    'user',
+    'task_notification',
+    'model',
+  ]);
+  expect(entries[2].parts[0].kind).toBe('task_notification');
+  expect(entries[2].previewText).toBe('Continue');
+  const reminders = await readContextUsageMessages(config, {
+    filter: 'reminder',
+  });
+  expect(reminders.entries.map((entry) => entry.index)).toEqual([2, 3]);
+});
+
 it('filters, sorts and paginates the message index', async () => {
   const config = fixture(historyFixture());
   const compressed = await readContextUsageMessages(config, {

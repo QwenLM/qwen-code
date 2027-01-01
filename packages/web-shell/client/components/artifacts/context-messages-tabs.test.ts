@@ -25,7 +25,10 @@ describe('restoreContextMessagesTab', () => {
       restoreContextMessagesTab(
         { ...tab, sessionId: '' },
         'sess',
-        {} as DaemonSessionActions,
+        {
+          getContextUsageMessages: vi.fn(),
+          getContextUsageItem: vi.fn(),
+        } as unknown as DaemonSessionActions,
         {} as never,
       ),
     ).toBeUndefined();
@@ -85,16 +88,25 @@ describe('restoreContextMessagesTab', () => {
     expect(primaryItem).not.toHaveBeenCalled();
   });
 
-  it('drops a secondary-owner tab when the daemon lacks message inspection', () => {
-    expect(
-      restoreContextMessagesTab(
-        { ...tab, sessionId: 'pane-session' },
-        'primary',
-        { getContextUsage: vi.fn() } as unknown as DaemonSessionActions,
-        {} as never,
-      ),
-    ).toBeUndefined();
-  });
+  it.each(['primary', 'pane-session'])(
+    'drops the saved tab for %s if either reader is unavailable',
+    (sessionId) => {
+      for (const actions of [
+        {},
+        { getContextUsageMessages: vi.fn() },
+        { getContextUsageItem: vi.fn() },
+      ]) {
+        expect(
+          restoreContextMessagesTab(
+            { ...tab, sessionId },
+            'primary',
+            actions as DaemonSessionActions,
+            {} as never,
+          ),
+        ).toBeUndefined();
+      }
+    },
+  );
 
   it('rebinds secondary context usage actions to the saved session', async () => {
     const primaryMessages = vi.fn();

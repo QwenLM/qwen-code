@@ -2277,6 +2277,7 @@ export function currentServeFeaturesForRunQwenServe(
   featureOptions: trustedChannels.ServeFeatureOptions = {},
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
+    contextInspectionAvailable: getServeHost().supportsContextInspection,
     executionSandboxEnabled: featureOptions.executionSandboxEnabled === true,
     hostedHarness: opts.profile === 'hosted-harness',
     requireAuth: opts.requireAuth === true,

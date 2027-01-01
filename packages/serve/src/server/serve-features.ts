@@ -9,6 +9,7 @@ import { SUPPORTED_LANGUAGES } from '../support/i18n/index.js';
 import { hasConfiguredBatchVoiceTranscriptionModel } from '../support/services/voice-service.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
+import { getServeHost } from '../host.js';
 import {
   getAdvertisedServeFeatures,
   isSessionPrRefreshEnabledByEnv,
@@ -166,6 +167,7 @@ export function createServeFeatures(
       const currentAcpHttpEnabled =
         acpHttpEnabled ?? resolveAcpHttpEnabled(env as NodeJS.ProcessEnv);
       return getAdvertisedServeFeatures(undefined, {
+        contextInspectionAvailable: getServeHost().supportsContextInspection,
         executionSandboxEnabled: sandboxed,
         sessionTransferDisabled: deps.sessionTransferDisabled,
         sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),

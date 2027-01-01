@@ -96,6 +96,7 @@ import {
 
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import { dispatchContextUsageRequest } from './context-usage-dispatch.js';
+import { getServeHost } from '../host.js';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import {
   isReservedLiveSessionSource,
@@ -554,9 +555,16 @@ const WORKSPACE_GENERATION_MUTATION_METHODS = new Set<string>([
 function advertisedQwenVendorMethods(
   sessionShellCommandEnabled: boolean,
 ): string[] {
-  return ALL_QWEN_VENDOR_METHODS.filter(
-    (method) => sessionShellCommandEnabled || method !== SESSION_SHELL_METHOD,
-  );
+  const inspection = getServeHost().supportsContextInspection;
+  return ALL_QWEN_VENDOR_METHODS.filter((method) => {
+    if (
+      method === `${QWEN_METHOD_NS}session/context_usage_item` ||
+      method === `${QWEN_METHOD_NS}session/context_usage_messages`
+    ) {
+      return inspection;
+    }
+    return sessionShellCommandEnabled || method !== SESSION_SHELL_METHOD;
+  });
 }
 
 /**

@@ -1290,6 +1290,27 @@ describe('acpRouteTable – query param coercion', () => {
     });
   });
 
+  it.each(['', '&part=0'])(
+    'forwards the message revision for item reads%s',
+    (part) => {
+      expect(
+        extract(
+          `/session/s1/context-usage/item?category=messages&itemKey=2${part}&snapshotRevision=v1%3A4%3A3%3A120%3A1`,
+          'GET',
+        ),
+      ).toEqual({
+        method: '_qwen/session/context_usage_item',
+        params: {
+          sessionId: 's1',
+          category: 'messages',
+          itemKey: '2',
+          ...(part && { part: '0' }),
+          snapshotRevision: 'v1:4:3:120:1',
+        },
+      });
+    },
+  );
+
   it('GET context-usage coerces detail to the boolean true', () => {
     const { method, params } = extract(
       '/session/s1/context-usage?detail=true',

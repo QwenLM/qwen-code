@@ -55,20 +55,14 @@ export function restoreContextMessagesTab(
   sessionActions: DaemonSessionActions,
   client: ContextUsageClient,
 ): ContextMessagesTab | undefined {
-  if (!tab.sessionId) return undefined;
   const sessionId = tab.sessionId;
+  const {
+    getContextUsageMessages: readMessages,
+    getContextUsageItem: readItem,
+  } = sessionActions;
+  if (!sessionId || !readMessages || !readItem) return undefined;
   if (sessionId === connectionSessionId) {
-    return {
-      ...tab,
-      readMessages: sessionActions.getContextUsageMessages,
-      readItem: sessionActions.getContextUsageItem,
-    };
-  }
-  if (
-    !sessionActions.getContextUsageMessages ||
-    !sessionActions.getContextUsageItem
-  ) {
-    return undefined;
+    return { ...tab, readMessages, readItem };
   }
   return {
     ...tab,

@@ -218,6 +218,47 @@ describe('ContextMessagesPanel', () => {
     );
   });
 
+  it('keeps keyboard focus on the chosen part during reads and retries', async () => {
+    let resolvePart!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resolvePart = resolve;
+    });
+    const readItem = vi
+      .fn()
+      .mockResolvedValueOnce(item)
+      .mockImplementationOnce(async () => {
+        await pending;
+        return { ...item, item: { ...item.item, part: '1', content: 'media' } };
+      })
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce(item);
+    const { container } = render(
+      <ContextMessagesPanel
+        sessionId="sess"
+        readMessages={vi.fn().mockResolvedValue(status())}
+        readItem={readItem}
+      />,
+    );
+    await act(async () => {});
+    await act(async () => buttonByText(container, '#0')!.click());
+    const part = buttonByText(container, '1: Media')!;
+    part.focus();
+    await act(async () => part.click());
+    expect(document.activeElement).toBe(part);
+    expect(container.querySelector('pre')).toBeNull();
+    await act(async () => resolvePart());
+    expect(document.activeElement).toBe(part);
+    expect(container.querySelector('pre')?.textContent).toBe('media');
+    const all = buttonByText(container, 'All parts')!;
+    all.focus();
+    await act(async () => all.click());
+    expect(container.textContent).toContain('Message unavailable');
+    expect(document.activeElement).toBe(all);
+    await act(async () => all.click());
+    expect(document.activeElement).toBe(all);
+    expect(container.querySelector('pre')?.textContent).toBe(item.item.content);
+  });
+
   it('reloads on filter, sort and refresh changes', async () => {
     const readMessages = vi.fn().mockResolvedValue(status());
     const readItem = vi.fn();

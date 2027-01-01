@@ -31,6 +31,7 @@ export {
  */
 export interface AdvertiseFeatureToggles {
   hostedHarness?: boolean;
+  contextInspectionAvailable?: boolean;
   sessionTransferDisabled?: boolean;
   requireAuth?: boolean;
   turnExtensionStoreLeaseAvailable?: boolean;
@@ -163,6 +164,14 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => !toggles.hostedHarness && !toggles.sessionTransferDisabled,
   ],
   ['session_message_deletion', (toggles) => toggles.hostedHarness !== true],
+  [
+    'session_context_usage_content',
+    (toggles) => toggles.contextInspectionAvailable === true,
+  ],
+  [
+    'session_context_usage_messages',
+    (toggles) => toggles.contextInspectionAvailable === true,
+  ],
   ['hosted_harness_private_v1', (toggles) => toggles.hostedHarness === true],
   [
     'managed_session_journal_delta_v1',
