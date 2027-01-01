@@ -971,6 +971,7 @@ class RuntimeExternalWorkspaceDrainTest {
                     if (fault.equals("successor")) {
                         assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-next", "bootstrap")));
                     } else if (shell) {
+                        assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-cancelled", "bootstrap")));
                         assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-2", "bootstrap")));
                     }
                     assertTrue(ownership.hasHolder(binding));
@@ -1051,8 +1052,25 @@ class RuntimeExternalWorkspaceDrainTest {
                     var other = service.acquire("s2", "rs-2", "bootstrap").toCompletableFuture().join();
                     assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
                     assertTrue(service.release("s2", "rs-2").toCompletableFuture().join());
+                    if (shell) {
+                        assertFalse(service.isIdleBinding("tenant", other.getBindingId(), other.getRuntimeGeneration()));
+                        jdbc.update("""
+                                INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,
+                                    status, gmt_create, gmt_modified)
+                                VALUES ('tenant', 's2', 'cancelled', 'rs-cancelled', '[]', 'digest', 'CANCELLED', 1, 1)
+                                """);
+                        assertTrue(service.isIdleBinding("tenant", other.getBindingId(), other.getRuntimeGeneration()));
+                        assertEquals(RuntimeSessionRecord.State.ACQUIRING, sessions.findById(scope, "rs-cancelled").getState());
+                        jdbc.update("UPDATE ma_runtime_session SET mount_operation_id='mount' WHERE runtime_session_id='rs-cancelled'");
+                        assertFalse(service.releaseIdleBinding("tenant", "external/" + other.getBindingId(), other.getRuntimeGeneration())
+                                .toCompletableFuture().join());
+                        jdbc.update("UPDATE ma_runtime_session SET mount_operation_id=NULL WHERE runtime_session_id='rs-cancelled'");
+                    }
                     assertTrue(service.releaseIdleBinding("tenant", "external/" + other.getBindingId(), other.getRuntimeGeneration())
                             .toCompletableFuture().join());
+                    if (shell) {
+                        assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "rs-cancelled").getState());
+                    }
                     var next = service.acquire("s1", "rs-new", "bootstrap").toCompletableFuture().join();
                     assertFalse(id.equals(next.getBindingId()));
                     assertTrue(next.getRuntimeGeneration() > generation);
