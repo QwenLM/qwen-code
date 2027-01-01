@@ -93,9 +93,41 @@ it('restores an unsubmitted draft tab and preserves its scoped composer draft af
       );
     }),
   ).toBe(true);
+  const persistedSideTask = Object.values(stored)
+    .flatMap(
+      (state) =>
+        (state as { tabs?: Array<Record<string, unknown>> }).tabs ?? [],
+    )
+    .find((tab) => tab['kind'] === 'side_task' && tab['id'] === id);
+  expect(persistedSideTask).toEqual(
+    expect.objectContaining({ workspaceCwd: '/tmp/project' }),
+  );
   const draftKey = getComposerDraftStorageKey(undefined, id)!;
   localStorage.setItem(draftKey, 'unsent after reload');
   unmount();
+  const seeded = JSON.parse(localStorage.getItem(storageKey)!) as Record<
+    string,
+    unknown
+  >;
+  let seededWorkspace = false;
+  for (const state of Object.values(seeded)) {
+    if (!state || typeof state !== 'object') continue;
+    const tabs = (state as { tabs?: Array<Record<string, unknown>> }).tabs;
+    if (!Array.isArray(tabs)) continue;
+    for (const tab of tabs) {
+      if (
+        tab &&
+        typeof tab === 'object' &&
+        tab['kind'] === 'side_task' &&
+        tab['id'] === id
+      ) {
+        tab['workspaceCwd'] = '/tmp/other-workspace';
+        seededWorkspace = true;
+      }
+    }
+  }
+  expect(seededWorkspace).toBe(true);
+  localStorage.setItem(storageKey, JSON.stringify(seeded));
   testState.captureArtifactPanelOnly = false;
   testState.prompt = '';
   renderApp({ rightPanel: { items: ['sideTask', 'terminal'] } });
@@ -107,6 +139,7 @@ it('restores an unsubmitted draft tab and preserves its scoped composer draft af
     parentSessionId: 'session-1',
   });
   if (restored?.kind !== 'side_task') throw Error('missing restored draft');
+  expect(restored.workspaceCwd).toBe('/tmp/other-workspace');
   expect(restored.draft?.recovered).toBeUndefined();
   expect(restored.draft?.pending).toBeUndefined();
   expect(

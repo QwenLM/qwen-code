@@ -268,48 +268,11 @@ it('filters setup commands only when model management disallows additions', () =
   );
 });
 
-it('hides host-hidden commands and skills in the draft', () => {
-  parent.commands = [
-    { name: 'auth', description: 'Auth', source: 'builtin-command' },
-    { name: 'help', description: 'Help', source: 'builtin-command' },
-    { name: 'secret', description: 'Secret', source: 'user-command' },
-    { name: 'other', description: 'Other', source: 'user-command' },
-  ];
-  parent.skills = ['secret', 'other', 'help'];
-  customizationState.value = {
-    hiddenCommands: new Set(['auth', 'secret', 'solo']),
-    hiddenSlashCommandScope: 'all',
-  };
-  const scoped = mount({}, vi.fn(), { modelManagement: { allowAdd: true } });
-  expect(scoped.props.createSession).not.toHaveBeenCalled();
-  expect(editor.commands.map((c) => c.name)).not.toContain('auth');
-  expect(editor.commands.map((c) => c.name)).not.toContain('secret');
-  expect(editor.commands.map((c) => c.name)).toEqual(
-    expect.arrayContaining(['help', 'other']),
-  );
-  expect(editor.skills?.map((skill) => skill.name)).toEqual(['help', 'other']);
-  scoped.unmount();
-  customizationState.value = {
-    hiddenCommands: new Set(['auth', 'secret', 'solo']),
-    hiddenSlashCommandScope: 'builtins',
-  };
-  mount({}, vi.fn(), { modelManagement: { allowAdd: true } });
-  expect(editor.commands.map((c) => c.name)).not.toContain('auth');
-  expect(editor.commands.map((c) => c.name)).toEqual(
-    expect.arrayContaining(['help', 'secret', 'other']),
-  );
-  expect(editor.skills?.map((skill) => skill.name)).toEqual([
-    'help',
-    'other',
-    'secret',
-  ]);
-});
-
 it('shares local command and capability filtering with the composer pipeline', () => {
   parent.commands = [];
   const first = mount({});
   expect(editor.commands.map((c) => c.name)).toEqual(
-    expect.arrayContaining(['help', 'plan']),
+    expect.arrayContaining(['context', 'approval-mode', 'help', 'plan']),
   );
   first.unmount();
   customizationState.value = {

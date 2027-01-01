@@ -8,6 +8,7 @@ import type { ArtifactPanelTab } from './ArtifactPanel';
 import {
   getSideTaskCloseTabIds,
   parseSideTaskPersistedTab,
+  serializeSideTaskTab,
 } from './side-task-draft-recovery';
 
 it('rejects malformed persisted side-task session ids', () => {
@@ -23,6 +24,35 @@ it('rejects malformed persisted side-task session ids', () => {
       { id: 'tab', title: 'Side task' },
     ),
   ).toEqual(expect.objectContaining({ sessionId: 'child' }));
+});
+
+it('round-trips persisted workspaceCwd and session binding', () => {
+  const tab = {
+    id: 'tab',
+    kind: 'side_task',
+    title: 'Side task',
+    parentSessionId: 'parent',
+    sessionId: 'child',
+    workspaceCwd: '/tmp/other-workspace',
+  } as Extract<ArtifactPanelTab, { kind: 'side_task' }>;
+  const [persisted] = serializeSideTaskTab(tab);
+  expect(persisted).toEqual(
+    expect.objectContaining({
+      sessionId: 'child',
+      workspaceCwd: '/tmp/other-workspace',
+    }),
+  );
+  expect(
+    parseSideTaskPersistedTab(
+      { ...persisted },
+      { id: persisted.id, title: persisted.title },
+    ),
+  ).toEqual(
+    expect.objectContaining({
+      sessionId: 'child',
+      workspaceCwd: '/tmp/other-workspace',
+    }),
+  );
 });
 
 it('skips abandoning a child already removed by panel archival', () => {
