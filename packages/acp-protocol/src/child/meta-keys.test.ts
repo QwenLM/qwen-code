@@ -16,6 +16,7 @@ const KEYS_ON_THE_WIRE = {
   ACTIVE_WORK_HEARTBEAT_META_KEY: 'qwen.daemon.activeWorkHeartbeat',
   CHANNEL_STARTUP_PROFILE_META_KEY: 'qwen.daemon.channelStartupProfile',
   CHANNEL_LIVENESS_META_KEY: 'qwen.daemon.channelLiveness',
+  DAEMON_SCHEDULED_TASKS_META_KEY: 'qwen.daemon.scheduledTasks',
   QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY: 'qwen.structuredQuestions',
   DESKTOP_PROJECT_CAPABILITY: 'qwen.desktopProject',
   MOD_ROWS_CLIENT_CAPABILITY: 'qwen.modRows',

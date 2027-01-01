@@ -18,6 +18,7 @@
     "qwen.daemon.channelStartupProfile": { "v": 1 },
     "qwen.daemon.channelLiveness": { "v": 1 },
     "qwen.daemon.modelRouteHealth": 1,
+    "qwen.daemon.scheduledTasks": 1,
     "qwen-code/private-parent-capability": "conformance-parent"
   },
   "clientCapabilities": {
