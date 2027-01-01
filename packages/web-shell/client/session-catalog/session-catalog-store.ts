@@ -874,19 +874,17 @@ export class SessionCatalogStore {
       : this.archivedSessionIds;
     if (!marks.size) return;
     const restored: string[] = [];
+    const cwd = workspaceCwd && normalizeWorkspaceRouteCwd(workspaceCwd);
+    const prefix = cwd ? `${cwd}\0` : '';
     for (const session of sessions) {
       if (session.isArchived) continue;
       if (
-        workspaceCwd &&
+        cwd &&
         session.workspaceCwd &&
-        normalizeWorkspaceRouteCwd(session.workspaceCwd) !==
-          normalizeWorkspaceRouteCwd(workspaceCwd)
+        normalizeWorkspaceRouteCwd(session.workspaceCwd) !== cwd
       )
         continue;
-      const revision = this.getSessionArchivedRevision(
-        session.sessionId,
-        workspaceCwd,
-      );
+      const revision = marks.get(prefix + session.sessionId);
       if (revision && revision <= revisionAtStart)
         restored.push(session.sessionId);
     }

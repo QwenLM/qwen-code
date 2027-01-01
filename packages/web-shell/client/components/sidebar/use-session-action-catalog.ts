@@ -61,12 +61,17 @@ interface Update {
 
 interface Source {
   complete: boolean;
+  lastCompleteCache?: SourceRows;
   rows: SourceRows;
   sidebar: SourceRows;
   reused: Set<string>;
 }
 
-function applyUpdate(previous: Source | undefined, update: Update): Source {
+function applyUpdate(
+  previous: Source | undefined,
+  update: Update,
+  cached?: SourceRows,
+): Source {
   const rows = new Map(update.complete ? undefined : previous?.rows);
   const reused = new Set(update.complete ? undefined : previous?.reused);
   // A fresh complete walk supersedes the sidebar rows it began with, while a
@@ -99,7 +104,8 @@ function applyUpdate(previous: Source | undefined, update: Update): Source {
     rows,
     sidebar,
     reused,
-    complete: update.complete || Boolean(previous?.complete),
+    complete: update.complete,
+    lastCompleteCache: update.complete ? cached : previous?.lastCompleteCache,
   };
 }
 
@@ -161,6 +167,17 @@ export function useSessionActionCatalog({
   // Live patches retain the PR array. Compare against the bindings visible
   // when a read began, not the sidebar visible when its last page resolves.
   const sidebar = useRef<SidebarSnapshot>(new Map());
+  const cached = useRef<SidebarSnapshot>(new Map());
+  useEffect(() => {
+    const snapshot: SidebarSnapshot = new Map();
+    for (const { workspaceCwd, session } of loaded ?? []) {
+      const source =
+        snapshot.get(workspaceCwd) ?? new Map<string, DaemonSessionSummary>();
+      source.set(session.sessionId, session);
+      snapshot.set(workspaceCwd, source);
+    }
+    cached.current = snapshot;
+  }, [loaded]);
   const sidebarHistory = useRef<{
     client: DaemonClient | undefined;
     entries: Array<{ seq: number; snapshot: SidebarSnapshot }>;
@@ -278,12 +295,13 @@ export function useSessionActionCatalog({
       }
       const partial = incomplete.size > 0;
       const refreshing = running;
+      const baseline = cached.current;
       setResult((previous) => {
         const rows = new Map(
           previous?.scope === scope ? previous.rows : undefined,
         );
         for (const [cwd, update] of updates)
-          rows.set(cwd, applyUpdate(rows.get(cwd), update));
+          rows.set(cwd, applyUpdate(rows.get(cwd), update, baseline.get(cwd)));
         return { scope, refreshKey, rows, partial, refreshing };
       });
     }
@@ -629,6 +647,9 @@ export function useSessionActionCatalog({
         belongsTo(session, workspaceCwd) &&
         !session.isArchived &&
         !current?.rows.get(workspaceCwd)?.complete &&
+        !current?.rows
+          .get(workspaceCwd)
+          ?.lastCompleteCache?.has(session.sessionId) &&
         !merged.rows.get(workspaceCwd)?.has(session.sessionId),
     );
     const known = fallback?.length

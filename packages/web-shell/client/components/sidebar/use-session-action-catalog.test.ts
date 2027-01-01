@@ -492,6 +492,21 @@ describe('useSessionActionCatalog', () => {
     expect(result.partial).toBe(false);
   });
 
+  it('includes newly cached actions when a later walk fails', async () => {
+    const { options, list } = fixture('/a');
+    const old = { workspaceCwd: '/a', session: row('old') };
+    await render({ ...options, loaded: [old] });
+    expect(result.partial).toBe(false);
+    const fresh = { workspaceCwd: '/a', session: row('new') };
+    const loaded = [old, fresh];
+    list.mockRejectedValueOnce(new Error('offline'));
+    await render({ ...options, loaded, refreshKey: 1 });
+    expect(result.partial).toBe(true);
+    expect(result.entries).toEqual([fresh]);
+    await render({ ...options, loaded, refreshKey: 2 });
+    expect(result.entries).toEqual([]);
+  });
+
   it('drops confirmed deletions without rescanning or hiding other owners', async () => {
     const { options, list } = fixture('/a', '/b');
     list.mockImplementation(async (cwd) => ({ sessions: [row('same', cwd)] }));

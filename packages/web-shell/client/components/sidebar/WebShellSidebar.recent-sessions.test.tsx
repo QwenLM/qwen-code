@@ -261,6 +261,41 @@ describe('WebShellSidebar Recent sessions cross-workspace, hover, and navigation
     container.remove();
   });
 
+  it('forwards the artifact count when opening a counted recent session', async () => {
+    enableRecentSessions();
+    connection.sessionId = null;
+    active.sessions = [
+      makeSession('session-a', { displayName: 'API review', artifactCount: 3 }),
+    ];
+    active.data = active.sessions;
+    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: active.sessions,
+    });
+    renderSidebar();
+    await flushSidebar();
+    await act(async () =>
+      click(
+        container.querySelector<HTMLButtonElement>(
+          '[data-session-view-header] button[aria-expanded]',
+        )!,
+      ),
+    );
+    const recent = container.querySelector('[data-testid="recent-sessions"]')!;
+    await act(async () =>
+      click(
+        recent.querySelector<HTMLElement>(`div.${sidebarStyles.sessionRow}`)!,
+      ),
+    );
+    expect(loadSession).toHaveBeenCalledWith('session-a', '/tmp/project', 3);
+    connection.sessionId = 'session-a';
+    renderSidebar();
+    await flushSidebar();
+    expect(
+      recent.querySelector('[aria-current="page"]')?.textContent,
+    ).toContain('API review');
+    expect(recent.getAttribute('aria-label')).toBe('Recent activity');
+  });
+
   it('supplements only rows hidden by the workspace preview or folding, even after a visit', async () => {
     connection.sessionId = null;
     enableRecentSessions([

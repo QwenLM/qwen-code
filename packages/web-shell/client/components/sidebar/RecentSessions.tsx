@@ -896,8 +896,10 @@ export function RecentSessions({
         !workspace.trusted || liveStateWorkspaceCwds.includes(workspace.cwd),
     );
 
+  // A persisted collapse still needs the first page to decide whether to show its toggle.
+  const shouldLoad = expanded || loading || entries.length === 0;
   useEffect(() => {
-    if (!expanded || refreshPaused || !daemonAvailable) return;
+    if (!shouldLoad || refreshPaused || !daemonAvailable) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let scheduledIntervalMs: number | undefined;
@@ -935,7 +937,7 @@ export function RecentSessions({
     };
     const scheduleNextPoll = (delayOverrideMs?: number) => {
       clearTimer();
-      if (disposed || isHidden()) return;
+      if (!expanded || disposed || isHidden()) return;
       const intervalMs = currentPollIntervalMs();
       scheduledIntervalMs = intervalMs;
       const delayMs = delayOverrideMs ?? intervalMs;
@@ -1255,6 +1257,7 @@ export function RecentSessions({
     liveStateCoversWorkspaces,
     groupByParent,
     sortBy,
+    shouldLoad,
     expanded,
     refreshPaused,
     daemonAvailable,

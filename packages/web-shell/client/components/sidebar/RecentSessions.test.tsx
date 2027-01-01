@@ -370,14 +370,9 @@ describe('recent sessions', () => {
     listWorkspaceSessionsPage.mockClear();
     listStandaloneSessionsPage.mockClear();
     await render();
-    expect(container.childElementCount).toBe(0);
-    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
-    expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
-    await render(undefined, false, undefined, undefined, undefined, {
-      view: 'activity',
-    });
-    expect(buttons()[0].textContent).toBe('chat');
-    await render();
+    expect(buttons()).toHaveLength(0);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
     expect(
       container.querySelector('button')?.getAttribute('aria-expanded'),
     ).toBe('false');
@@ -397,6 +392,27 @@ describe('recent sessions', () => {
     ).toBe('true');
     expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
     expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('discovers the first hidden session on refresh without polling a collapsed list', async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:recent-sessions',
+      'false',
+    );
+    await render();
+    expect(container.childElementCount).toBe(0);
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('new', '2026-10-21')],
+    });
+    await render(undefined, false, undefined, undefined, undefined, {
+      refreshKey: 1,
+    });
+    expect(
+      container.querySelector('button')?.getAttribute('aria-expanded'),
+    ).toBe('false');
   });
 
   it('stops polling while collapsed and reads again when expanded', async () => {

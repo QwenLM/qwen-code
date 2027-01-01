@@ -3305,37 +3305,6 @@ describe('Recent sessions shared rows', () => {
     expect(recentSessions()).toBeNull();
   });
 
-  it('forwards the artifact count when opening a counted recent session', async () => {
-    enableRecentSessions();
-    writeWorkspaceExpanded('projects', false);
-    active.sessions = [
-      makeSession('session-a', {
-        displayName: 'API review',
-        artifactCount: 3,
-      }),
-    ];
-    active.data = active.sessions;
-    workspace.client.listWorkspaceSessionsPage.mockResolvedValue({
-      sessions: active.sessions,
-    });
-    renderSidebar();
-    await flushSidebar();
-    const row = recentSessions()!.querySelector<HTMLElement>(
-      `div.${sidebarStyles.sessionRow}`,
-    )!;
-    await act(async () => click(row));
-    expect(loadSession).toHaveBeenCalledWith('session-a', '/tmp/project', 3);
-    connection.sessionId = 'session-a';
-    renderSidebar();
-    await flushSidebar();
-    expect(
-      recentSessions()!.querySelector('[aria-current="page"]')?.textContent,
-    ).toContain('API review');
-    expect(recentSessions()!.getAttribute('aria-label')).toBe(
-      'Recent activity',
-    );
-  });
-
   it('hides a stale recent row when the pinned catalog already contains it', async () => {
     enableRecentSessions();
     pinned.sessions = [{ ...active.sessions[0], isPinned: true }];
