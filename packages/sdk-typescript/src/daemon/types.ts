@@ -1985,6 +1985,9 @@ export interface DaemonSubSessionSendResult {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  managedWorkspaceId?: string;
+  managedWorkspaceDisplayName?: string;
+  managedTurnId?: string;
 }
 
 /** Wire-format mirror of the bridge's `BridgeSessionSummary`; keep fields synchronized. */

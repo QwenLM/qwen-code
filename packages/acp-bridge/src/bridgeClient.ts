@@ -135,6 +135,7 @@ import { isValidExternalToolGuardDenialReason } from './permission/externalToolG
 import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
 import { PlanSubSessionApprovals } from './plan-sub-session.js';
 import {
+  assertValidManagedWorkspaceSelector,
   parseCompletionNotice,
   parseWorktreeStack,
 } from './sub-session-launch-params.js';
@@ -1978,6 +1979,7 @@ export class BridgeClient implements Client {
       if (daemon !== undefined && !isDaemonLinkName(daemon)) {
         throw RequestError.invalidParams(undefined, 'Invalid daemon link name');
       }
+      assertValidManagedWorkspaceSelector(workspace, daemon);
       return { ...(await resolve(callerSessionId, workspace, daemon)) };
     }
     if (
@@ -2817,6 +2819,9 @@ export class BridgeClient implements Client {
         `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters, and is not supported for scheduled-task runs`,
       );
     }
+    if (typeof workspace === 'string') {
+      assertValidManagedWorkspaceSelector(workspace, daemon);
+    }
     if (
       workspace === undefined
         ? workspaceGeneration !== undefined
@@ -2940,6 +2945,15 @@ export class BridgeClient implements Client {
         ? { parentSessionPersisted: result.parentSessionPersisted }
         : {}),
       ...(result.taskId !== undefined ? { taskId: result.taskId } : {}),
+      ...(result.managedWorkspaceId !== undefined
+        ? { managedWorkspaceId: result.managedWorkspaceId }
+        : {}),
+      ...(result.managedWorkspaceDisplayName !== undefined
+        ? { managedWorkspaceDisplayName: result.managedWorkspaceDisplayName }
+        : {}),
+      ...(result.managedTurnId !== undefined
+        ? { managedTurnId: result.managedTurnId }
+        : {}),
     } satisfies subSessions.CreateSubSessionResult;
   }
 

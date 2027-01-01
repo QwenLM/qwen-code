@@ -64,6 +64,12 @@ export interface SubSessionWorkspaceBinding {
   workspaceGeneration: string;
   /** Derived from launcher identity; used for approval, not launch authorization. */
   sameWorkspace: boolean;
+  /** Managed Agent workspace ID when the destination is a Managed Workspace. */
+  managedWorkspaceId?: string;
+  /** Human-readable display name of the Managed Agent workspace when available. */
+  managedWorkspaceDisplayName?: string;
+  /** Effective non-escalating approval mode negotiated for a Managed target. */
+  managedApprovalMode?: string;
 }
 
 export type SubSessionWorkspaceResolver = (
@@ -85,6 +91,12 @@ export interface SubSessionSpawnResult {
    * transcript. `false` = live-only (the parent link disappears from the
    * persisted session list after a daemon restart). Absent when unknown. */
   parentSessionPersisted?: boolean;
+  /** Managed Agent workspace ID when delegated to a same-instance Managed Workspace. */
+  managedWorkspaceId?: string;
+  /** Human-readable display name of the Managed Agent workspace when available. */
+  managedWorkspaceDisplayName?: string;
+  /** Managed Agent turn ID admitted for this delegation. */
+  managedTurnId?: string;
 }
 
 /**

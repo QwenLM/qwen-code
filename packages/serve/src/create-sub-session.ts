@@ -53,13 +53,16 @@ import {
   readLinkedCompletionResult,
   sentCompletionResultBudget,
   sentCompletionStatus,
+  sentMessageRecord,
   subSessionName,
   truncateUtf16,
 } from './sub-session-completion-notification.js';
 import {
-  escapeXml,
-  escapeXmlWithinBudget,
-} from '@qwen-code/qwen-code-core/utils/xml.js';
+  createManagedSubSessionDelegate,
+  isManagedWorkspaceSelector,
+  pickManagedTaskFields,
+  type ManagedLocalSubSessionBridge,
+} from './managed-local-sub-session.js';
 import {
   APPROVAL_MODES,
   ApprovalMode,
@@ -361,6 +364,9 @@ interface OutgoingReport {
       | 'daemonLink'
       | 'workspaceId'
       | 'workspaceGeneration'
+      | 'managedWorkspaceId'
+      | 'managedWorkspaceDisplayName'
+      | 'managedTurnId'
     > & { promptDerivedLabel?: boolean },
     sentRecord?: BridgeSessionExternalRecordRequest,
   ): void;
@@ -376,45 +382,6 @@ interface OutgoingReport {
   pendingNotification?(notification: BridgeBackgroundNotification): void;
   notificationDelivered?(notification: BridgeBackgroundNotification): void;
 }
-
-type SentMessageTarget = Pick<
-  OutgoingSubSessionTask,
-  'id' | 'sessionId' | 'workspaceCwd' | 'label' | 'daemonLink'
->;
-
-/** What a person sent with `/send`, as a record in the caller's conversation. */
-function sentMessageRecord(
-  target: SentMessageTarget,
-  message: string,
-): BridgeSessionExternalRecordRequest {
-  const daemon = target.daemonLink;
-  const link = daemon ? ` daemon="${escapeXml(daemon)}"` : '';
-  const open =
-    `<sent-message session="${escapeXml(target.sessionId)}" workspace="${escapeXml(target.workspaceCwd)}" task-id="${escapeXml(target.id)}"${link}>` +
-    'The user sent this message to another session with /send. It is not a request to you: that session will answer it, and its reply will come to you to pass on to the user.\n';
-  const close = '</sent-message>';
-  const body = escapeXmlWithinBudget(
-    message,
-    MAX_SENT_MESSAGE_TEXT_CHARS - open.length - close.length,
-  );
-  return {
-    kind: 'agent_mention',
-    recordKey: `send:${target.id}`,
-    modelText: `${open}${body.text}${close}`,
-    payload: {
-      displayText: truncateUtf16(message, MAX_SENT_MESSAGE_TEXT_CHARS),
-      mentionedAgentIds: [],
-      sentTo: {
-        sessionId: target.sessionId,
-        workspaceCwd: target.workspaceCwd,
-        title: daemon ? `${daemon} · ${target.label}` : target.label,
-      },
-    },
-  };
-}
-
-/** Room for a `/send` message in a record (the child's cap is 65,536). */
-const MAX_SENT_MESSAGE_TEXT_CHARS = 60_000;
 
 /**
  * Per caller: running `sent` records, running `first-turn` records, and
@@ -619,6 +586,8 @@ export interface CreateSubSessionLauncherOptions {
   restoreColdWorktreeSession?: RestoreColdWorktreeSession;
   /** Whether the daemon runtime needed to restore cold parents is ready. */
   isRecoveryReady?: () => boolean;
+  /** Same-instance Managed Agent sub-session bridge (single-user `--managed`). */
+  managedLocal?: ManagedLocalSubSessionBridge;
 }
 
 /**
@@ -1745,6 +1714,7 @@ export function createSubSessionLauncher(
     getDiskSpaceSnapshot,
     restoreColdWorktreeSession,
     isRecoveryReady,
+    managedLocal,
   } = opts;
   const parentWorktree: ColdParentWorktreeOptions = {
     runtimeBaseDir,
@@ -1798,6 +1768,25 @@ export function createSubSessionLauncher(
     if (n <= 0) inflight.delete(key);
     else inflight.set(key, n);
     inflightTotal = Math.max(0, inflightTotal - 1);
+  };
+
+  const takeConcurrencySlot = (key: string): (() => void) => {
+    if ((inflight.get(key) ?? 0) >= maxConcurrentPerCaller)
+      throw new Error(
+        `Too many concurrent sub-sessions for this session (cap ${maxConcurrentPerCaller}); wait for one to finish.`,
+      );
+    if (inflightTotal >= maxConcurrentTotal)
+      throw new Error(
+        `Too many concurrent sub-sessions in this workspace (cap ${maxConcurrentTotal}); wait for one to finish.`,
+      );
+    inflight.set(key, (inflight.get(key) ?? 0) + 1);
+    inflightTotal += 1;
+    let freed = false;
+    return () => {
+      if (freed) return;
+      freed = true;
+      release(key);
+    };
   };
 
   const rememberSpawned = (sessionId: string, parent: string | null): void => {
@@ -3680,6 +3669,9 @@ export function createSubSessionLauncher(
     workspace,
     daemon,
   ) => {
+    if (isManagedWorkspaceSelector(workspace)) {
+      return managedDelegate.resolve(callerSessionId, workspace, daemon);
+    }
     if (daemon !== undefined) {
       const { bridge, caller } = checkCaller(callerSessionId);
       await assertMayDelegate(bridge, caller, 1);
@@ -3768,7 +3760,10 @@ export function createSubSessionLauncher(
     trusted: boolean | undefined,
   ): boolean =>
     !task.byPerson &&
-    (trusted || (!task.daemonLink && task.workspaceCwd === boundWorkspace));
+    (trusted ||
+      (!task.daemonLink &&
+        !task.managedWorkspaceId &&
+        task.workspaceCwd === boundWorkspace));
   const trimOutgoing = (
     list: OutgoingSubSessionTask[],
     keep?: OutgoingSubSessionTask,
@@ -3829,6 +3824,7 @@ export function createSubSessionLauncher(
       ...(record.workspaceGeneration !== undefined
         ? { workspaceGeneration: record.workspaceGeneration }
         : {}),
+      ...pickManagedTaskFields(record),
     },
     notification,
     createdAt: Date.now(),
@@ -4276,6 +4272,27 @@ export function createSubSessionLauncher(
     ).map((task) => ({ ...task }));
   };
 
+  const managedDelegate = createManagedSubSessionDelegate({
+    managedLocal,
+    callerWorkspaceId: workspaceId,
+    notifySentCompletion,
+    firstTurnTimeoutMs,
+    stopSignal: stopAc.signal,
+    checkCaller,
+    assertMayDelegate: (b, c) => assertMayDelegate(b, c, 1),
+    readApprovalMode: (b, id) =>
+      readApprovalMode(b, id, { allowIdleEviction: true }),
+    takeConcurrencySlot,
+    deliverCompletion: (b, id, n, assertCallerCurrent) =>
+      deliverSentCompletion(b, boundWorkspace, id, n, stopAc.signal, {
+        assertCallerCurrent,
+        parentWorktree,
+      }),
+    trackBackgroundWork,
+    refuse: (_code, msg) => new Error(msg),
+    logWarning: writeStderrLine,
+  });
+
   const launchAs = async (
     info: CreateSubSessionInfo,
     byPerson: boolean,
@@ -4289,6 +4306,9 @@ export function createSubSessionLauncher(
       ...local
     } = info;
     const report = outgoingReport(info.callerSessionId);
+    if (workspace !== undefined && isManagedWorkspaceSelector(workspace)) {
+      return trackLaunch(managedDelegate.run(info, byPerson, report));
+    }
     if (daemon !== undefined) {
       if (workspace === undefined) {
         throw new Error(
@@ -4503,33 +4523,20 @@ export function createSubSessionLauncher(
     );
     // Counted as if they ran here, so a link adds no launch capacity.
     const key = callerSessionId;
-    if ((inflight.get(key) ?? 0) >= maxConcurrentPerCaller) {
-      throw new Error(
-        `Too many concurrent sub-sessions for this session (cap ${maxConcurrentPerCaller}); wait for one to finish.`,
-      );
-    }
-    if (inflightTotal >= maxConcurrentTotal) {
-      throw new Error(
-        `Too many concurrent sub-sessions in this workspace (cap ${maxConcurrentTotal}); wait for one to finish.`,
-      );
-    }
-    const releaseListed = sent ? report.reserve() : report.reserveFirstTurn();
-    // Past its own cap a first-turn launch runs unlisted, as it does here.
-    const record = releaseListed ? report : undefined;
-    inflight.set(key, (inflight.get(key) ?? 0) + 1);
-    inflightTotal += 1;
-    let launchReleased = false;
-    const releaseLaunch = () => {
-      if (launchReleased) return;
-      launchReleased = true;
-      release(key);
-    };
-    let released = false;
-    const releaseSlot = () => {
-      if (released) return;
-      released = true;
+    const releaseLaunch = takeConcurrencySlot(key);
+    let releaseListed: (() => void) | undefined;
+    try {
+      releaseListed = sent ? report.reserve() : report.reserveFirstTurn();
+    } catch (error) {
       releaseLaunch();
-      releaseListed?.();
+      throw error;
+    }
+    const record = releaseListed ? report : undefined;
+    const releaseSlot = () => {
+      releaseLaunch();
+      const free = releaseListed;
+      releaseListed = undefined;
+      free?.();
     };
     try {
       assertCallerCurrent();
@@ -4797,7 +4804,9 @@ export function createSubSessionLauncher(
   ): Promise<DaemonSubSessionSendResult> => {
     const { callerSessionId, prompt, workspace, sessionId, daemon } = request;
     const workspaceGeneration =
-      workspace === undefined || daemon !== undefined
+      workspace === undefined ||
+      daemon !== undefined ||
+      isManagedWorkspaceSelector(workspace)
         ? undefined
         : (await getNamedTarget(callerSessionId, workspace, true)).target
             .workspaceGeneration;

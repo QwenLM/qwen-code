@@ -58,6 +58,9 @@ export interface SubSessionTaskTarget {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  managedWorkspaceId?: string;
+  managedWorkspaceDisplayName?: string;
+  managedTurnId?: string;
 }
 
 export interface PersistedSubSessionNotification {
@@ -202,6 +205,15 @@ function copyTarget(target: SubSessionTaskTarget): SubSessionTaskTarget {
     ...(target.workspaceGeneration !== undefined
       ? { workspaceGeneration: target.workspaceGeneration }
       : {}),
+    ...(target.managedWorkspaceId !== undefined
+      ? { managedWorkspaceId: target.managedWorkspaceId }
+      : {}),
+    ...(target.managedWorkspaceDisplayName !== undefined
+      ? { managedWorkspaceDisplayName: target.managedWorkspaceDisplayName }
+      : {}),
+    ...(target.managedTurnId !== undefined
+      ? { managedTurnId: target.managedTurnId }
+      : {}),
   };
 }
 
@@ -225,6 +237,15 @@ function copyTask(task: PersistedSubSessionTask): PersistedSubSessionTask {
       : {}),
     ...(task.workspaceGeneration !== undefined
       ? { workspaceGeneration: task.workspaceGeneration }
+      : {}),
+    ...(task.managedWorkspaceId !== undefined
+      ? { managedWorkspaceId: task.managedWorkspaceId }
+      : {}),
+    ...(task.managedWorkspaceDisplayName !== undefined
+      ? { managedWorkspaceDisplayName: task.managedWorkspaceDisplayName }
+      : {}),
+    ...(task.managedTurnId !== undefined
+      ? { managedTurnId: task.managedTurnId }
       : {}),
     ...(task.lostContact !== undefined
       ? { lostContact: task.lostContact }
@@ -277,7 +298,9 @@ function sameTarget(
     target.workspaceCwd === task.workspaceCwd &&
     target.daemonLink === task.daemonLink &&
     target.workspaceId === task.workspaceId &&
-    target.workspaceGeneration === task.workspaceGeneration
+    target.workspaceGeneration === task.workspaceGeneration &&
+    target.managedWorkspaceId === task.managedWorkspaceId &&
+    target.managedTurnId === task.managedTurnId
   );
 }
 
@@ -294,13 +317,22 @@ function parseTarget(raw: unknown): SubSessionTaskTarget | undefined {
   const daemonLink = raw['daemonLink'];
   const workspaceId = raw['workspaceId'];
   const workspaceGeneration = raw['workspaceGeneration'];
+  const managedWorkspaceId = raw['managedWorkspaceId'];
+  const managedWorkspaceDisplayName = raw['managedWorkspaceDisplayName'];
+  const managedTurnId = raw['managedTurnId'];
   if (
     (daemonLink !== undefined &&
       !isNonEmptyStringWithin(daemonLink, MAX_LINK_CHARS)) ||
     (workspaceId !== undefined &&
       !isNonEmptyStringWithin(workspaceId, MAX_WORKSPACE_ID_CHARS)) ||
     (workspaceGeneration !== undefined &&
-      !isNonEmptyStringWithin(workspaceGeneration, MAX_GENERATION_CHARS))
+      !isNonEmptyStringWithin(workspaceGeneration, MAX_GENERATION_CHARS)) ||
+    (managedWorkspaceId !== undefined &&
+      !isNonEmptyStringWithin(managedWorkspaceId, MAX_WORKSPACE_ID_CHARS)) ||
+    (managedWorkspaceDisplayName !== undefined &&
+      !isNonEmptyStringWithin(managedWorkspaceDisplayName, MAX_LABEL_CHARS)) ||
+    (managedTurnId !== undefined &&
+      !isNonEmptyStringWithin(managedTurnId, MAX_SESSION_ID_CHARS))
   ) {
     return undefined;
   }
@@ -310,6 +342,11 @@ function parseTarget(raw: unknown): SubSessionTaskTarget | undefined {
     ...(daemonLink !== undefined ? { daemonLink } : {}),
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
+    ...(managedWorkspaceId !== undefined ? { managedWorkspaceId } : {}),
+    ...(managedWorkspaceDisplayName !== undefined
+      ? { managedWorkspaceDisplayName }
+      : {}),
+    ...(managedTurnId !== undefined ? { managedTurnId } : {}),
   });
 }
 
@@ -427,6 +464,9 @@ function parseTask(raw: unknown): PersistedSubSessionTask | undefined {
   const daemonLink = raw['daemonLink'];
   const workspaceId = raw['workspaceId'];
   const workspaceGeneration = raw['workspaceGeneration'];
+  const managedWorkspaceId = raw['managedWorkspaceId'];
+  const managedWorkspaceDisplayName = raw['managedWorkspaceDisplayName'];
+  const managedTurnId = raw['managedTurnId'];
   const lostContact = raw['lostContact'];
   if (
     !isNonEmptyStringWithin(recordId, MAX_RECORD_ID_CHARS) ||
@@ -453,6 +493,12 @@ function parseTask(raw: unknown): PersistedSubSessionTask | undefined {
       !isNonEmptyStringWithin(workspaceId, MAX_WORKSPACE_ID_CHARS)) ||
     (workspaceGeneration !== undefined &&
       !isNonEmptyStringWithin(workspaceGeneration, MAX_GENERATION_CHARS)) ||
+    (managedWorkspaceId !== undefined &&
+      !isNonEmptyStringWithin(managedWorkspaceId, MAX_WORKSPACE_ID_CHARS)) ||
+    (managedWorkspaceDisplayName !== undefined &&
+      !isNonEmptyStringWithin(managedWorkspaceDisplayName, MAX_LABEL_CHARS)) ||
+    (managedTurnId !== undefined &&
+      !isNonEmptyStringWithin(managedTurnId, MAX_SESSION_ID_CHARS)) ||
     (lostContact !== undefined && typeof lostContact !== 'boolean')
   ) {
     return undefined;
@@ -471,6 +517,11 @@ function parseTask(raw: unknown): PersistedSubSessionTask | undefined {
     ...(daemonLink !== undefined ? { daemonLink } : {}),
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
+    ...(managedWorkspaceId !== undefined ? { managedWorkspaceId } : {}),
+    ...(managedWorkspaceDisplayName !== undefined
+      ? { managedWorkspaceDisplayName }
+      : {}),
+    ...(managedTurnId !== undefined ? { managedTurnId } : {}),
     ...(lostContact !== undefined ? { lostContact } : {}),
     recordId,
     ownerInstanceId,

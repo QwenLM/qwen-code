@@ -23,6 +23,7 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods
 import {
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
+  parseManagedSubSessionWorkspace,
 } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import type { AppPlugin } from '@qwen-code/cli';
 import {
@@ -560,18 +561,27 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       const location = response.worktreePath
         ? ` (workspace: ${JSON.stringify(response.workspaceCwd)}, worktree: ${JSON.stringify(response.worktreePath)})`
         : '';
-      const sessionLink = !daemon
-        ? `[${response.sessionId.slice(0, 8)}](qwen-session://${response.sessionId}${workspaceQuery})${location}`
-        : `${
-            destination
-              ? remoteSessionMarkdownLink({
-                  daemon,
-                  sessionId: response.sessionId,
-                  workspaceId: destination.workspaceId,
-                  workspaceGeneration: destination.workspaceGeneration,
-                })
-              : response.sessionId
-          } on daemon ${JSON.stringify(daemon)}`;
+      const managedTarget = response.managedWorkspaceId
+        ? `managed session \`${response.sessionId}\` in Managed workspace ${
+            response.managedWorkspaceDisplayName
+              ? `${JSON.stringify(response.managedWorkspaceDisplayName)} (${response.managedWorkspaceId})`
+              : JSON.stringify(response.managedWorkspaceId)
+          }${response.managedTurnId ? ` (turn ${response.managedTurnId})` : ''}`
+        : undefined;
+      const sessionLink = managedTarget
+        ? managedTarget
+        : !daemon
+          ? `[${response.sessionId.slice(0, 8)}](qwen-session://${response.sessionId}${workspaceQuery})${location}`
+          : `${
+              destination
+                ? remoteSessionMarkdownLink({
+                    daemon,
+                    sessionId: response.sessionId,
+                    workspaceId: destination.workspaceId,
+                    workspaceGeneration: destination.workspaceGeneration,
+                  })
+                : response.sessionId
+            } on daemon ${JSON.stringify(daemon)}`;
 
       const parentWarning =
         response.parentSessionPersisted === false
@@ -744,7 +754,7 @@ class CreateSubSessionTool extends BaseDeclarativeTool<
           workspace: {
             type: 'string',
             description:
-              'Absolute path or ID of the registered workspace where the delegated task should run. Omit to use the current workspace.',
+              'Absolute path or ID of the registered workspace where the delegated task should run, or "managed:<workspaceId>" to delegate to a Managed Agent workspace on the same `qwen serve --managed` instance. Omit to use the current workspace.',
           },
           daemon: {
             type: 'string',
@@ -867,6 +877,17 @@ class CreateSubSessionTool extends BaseDeclarativeTool<
       !isValidWorkspaceSelector(params.workspace)
     ) {
       return `Parameter "workspace" must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters.`;
+    }
+    if (params.workspace !== undefined) {
+      const managedWorkspaceId = parseManagedSubSessionWorkspace(
+        params.workspace.trim(),
+      );
+      if (managedWorkspaceId === null) {
+        return 'Parameter "workspace" has an invalid managed workspace target. Expected "managed:<workspaceId>" with 1-128 characters from [A-Za-z0-9._:-].';
+      }
+      if (managedWorkspaceId !== undefined && params.daemon !== undefined) {
+        return 'Parameter "daemon" cannot be combined with a "managed:" workspace target.';
+      }
     }
     if (params.daemon !== undefined) {
       if (!DAEMON_LINK_NAME_RE.test(params.daemon)) {
@@ -1251,9 +1272,14 @@ function createCreateSubSessionChecker(): HostToolChecker {
         input['workspace'].trim().length > 0;
       const mode =
         input['completion'] === 'sent' ? 'sent' : ('first-turn' as const);
-      const workspaceNote = hasWorkspace
-        ? ` in workspace ${JSON.stringify(input['workspace'])}`
-        : '';
+      const managedWorkspaceId = hasWorkspace
+        ? parseManagedSubSessionWorkspace((input['workspace'] as string).trim())
+        : undefined;
+      const workspaceNote = managedWorkspaceId
+        ? ` in Managed workspace ${JSON.stringify(managedWorkspaceId)}`
+        : hasWorkspace
+          ? ` in workspace ${JSON.stringify(input['workspace'])}`
+          : '';
       const daemonNote =
         typeof input['daemon'] === 'string' && input['daemon'].length > 0
           ? ` on daemon ${JSON.stringify(input['daemon'])}`
@@ -1405,6 +1431,18 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
       workspaceCwd,
       workspaceGeneration,
       sameWorkspace,
+      ...(typeof resp.managedWorkspaceId === 'string' &&
+      resp.managedWorkspaceId.length > 0
+        ? { managedWorkspaceId: resp.managedWorkspaceId }
+        : {}),
+      ...(typeof resp.managedWorkspaceDisplayName === 'string' &&
+      resp.managedWorkspaceDisplayName.length > 0
+        ? { managedWorkspaceDisplayName: resp.managedWorkspaceDisplayName }
+        : {}),
+      ...(typeof resp.managedApprovalMode === 'string' &&
+      resp.managedApprovalMode.length > 0
+        ? { managedApprovalMode: resp.managedApprovalMode }
+        : {}),
     };
   }
 
@@ -1439,6 +1477,18 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
         : {}),
       ...(typeof resp.parentSessionPersisted === 'boolean'
         ? { parentSessionPersisted: resp.parentSessionPersisted }
+        : {}),
+      ...(typeof resp.managedWorkspaceId === 'string' &&
+      resp.managedWorkspaceId.length > 0
+        ? { managedWorkspaceId: resp.managedWorkspaceId }
+        : {}),
+      ...(typeof resp.managedWorkspaceDisplayName === 'string' &&
+      resp.managedWorkspaceDisplayName.length > 0
+        ? { managedWorkspaceDisplayName: resp.managedWorkspaceDisplayName }
+        : {}),
+      ...(typeof resp.managedTurnId === 'string' &&
+      resp.managedTurnId.length > 0
+        ? { managedTurnId: resp.managedTurnId }
         : {}),
     };
   }

@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { BridgeBackgroundNotification } from '@qwen-code/acp-bridge/bridgeTypes';
+import type {
+  BridgeBackgroundNotification,
+  BridgeSessionExternalRecordRequest,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import {
@@ -428,5 +431,47 @@ export function linkedCompletionNotification(
     status,
     kind: 'agent',
     ...(effectiveLabel.trim() ? { label: effectiveLabel } : {}),
+  };
+}
+
+/** Room for a `/send` message in a record (the child's cap is 65,536). */
+const MAX_SENT_MESSAGE_TEXT_CHARS = 60_000;
+
+export interface SentMessageTarget {
+  id: string;
+  sessionId: string;
+  workspaceCwd: string;
+  label: string;
+  daemonLink?: string;
+}
+
+/** What a person sent with `/send`, as a record in the caller's conversation. */
+export function sentMessageRecord(
+  target: SentMessageTarget,
+  message: string,
+): BridgeSessionExternalRecordRequest {
+  const daemon = target.daemonLink;
+  const link = daemon ? ` daemon="${escapeXml(daemon)}"` : '';
+  const open =
+    `<sent-message session="${escapeXml(target.sessionId)}" workspace="${escapeXml(target.workspaceCwd)}" task-id="${escapeXml(target.id)}"${link}>` +
+    'The user sent this message to another session with /send. It is not a request to you: that session will answer it, and its reply will come to you to pass on to the user.\n';
+  const close = '</sent-message>';
+  const body = escapeXmlWithinBudget(
+    message,
+    MAX_SENT_MESSAGE_TEXT_CHARS - open.length - close.length,
+  );
+  return {
+    kind: 'agent_mention',
+    recordKey: `send:${target.id}`,
+    modelText: `${open}${body.text}${close}`,
+    payload: {
+      displayText: truncateUtf16(message, MAX_SENT_MESSAGE_TEXT_CHARS),
+      mentionedAgentIds: [],
+      sentTo: {
+        sessionId: target.sessionId,
+        workspaceCwd: target.workspaceCwd,
+        title: daemon ? `${daemon} · ${target.label}` : target.label,
+      },
+    },
   };
 }

@@ -5,6 +5,7 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import { parseManagedSubSessionWorkspace } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import {
   isValidCronTaskRoutingId,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
@@ -116,4 +117,23 @@ export function parseCompletionNotice(
     );
   }
   return { notifyOnCompletion };
+}
+
+export function assertValidManagedWorkspaceSelector(
+  workspace: string,
+  daemon: unknown,
+): void {
+  const managedId = parseManagedSubSessionWorkspace(workspace.trim());
+  if (managedId === null) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid managed workspace target. Expected "managed:<workspaceId>" with 1-128 characters from [A-Za-z0-9._:-].',
+    );
+  }
+  if (managedId !== undefined && daemon !== undefined) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Cannot combine a "managed:" workspace target with `daemon`.',
+    );
+  }
 }

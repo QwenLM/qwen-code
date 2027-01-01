@@ -138,6 +138,12 @@ export interface CreateSubSessionResult {
   /** The task id a `sent` completion will carry, when it is not `sessionId`:
    * one session can report several completions to the same caller. */
   taskId?: string;
+  /** Managed Agent workspace ID when delegated to a same-instance Managed Workspace. */
+  managedWorkspaceId?: string;
+  /** Human-readable display name of the Managed Agent workspace when available. */
+  managedWorkspaceDisplayName?: string;
+  /** Managed Agent turn ID admitted for this delegation. */
+  managedTurnId?: string;
 }
 
 export type ResolveSubSessionWorkspaceParams = {
@@ -153,6 +159,12 @@ export interface SubSessionWorkspaceBinding {
   workspaceGeneration: string;
   /** Whether it is the caller's own. */
   sameWorkspace: boolean;
+  /** Managed Agent workspace ID when the destination is a Managed Workspace. */
+  managedWorkspaceId?: string;
+  /** Human-readable display name of the Managed Agent workspace when available. */
+  managedWorkspaceDisplayName?: string;
+  /** Effective non-escalating approval mode negotiated for a Managed target. */
+  managedApprovalMode?: string;
 }
 
 /** Either all of `taskIds`, `mode` and `timeoutMs`, or none for a list. */
@@ -216,6 +228,12 @@ export interface OutgoingSubSessionTaskState {
   daemonLink?: string;
   workspaceId?: string;
   workspaceGeneration?: string;
+  /** Managed Agent workspace ID when delegated to a same-instance Managed Workspace. */
+  managedWorkspaceId?: string;
+  /** Human-readable display name of the Managed Agent workspace when available. */
+  managedWorkspaceDisplayName?: string;
+  /** Managed Agent turn ID admitted for this delegation. */
+  managedTurnId?: string;
   /** Contact with the target was lost, so the final status is unknown. */
   lostContact?: boolean;
 }
