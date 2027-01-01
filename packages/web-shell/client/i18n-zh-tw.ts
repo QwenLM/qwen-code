@@ -483,6 +483,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.approvalOptionsLoading': '正在載入審批策略…',
   'managed.approvalOptionsLoadFailed': '載入審批策略失敗。',
   'managed.approvalOptionsInvalid': '服務返回了不支援的審批策略。',
+  'managed.creationModeChanged': (v) =>
+    `之前選取的模式（${v?.mode}）不適用於此目標。請確認模式或切回原目標。`,
+  'managed.creationUseMode': (v) => `使用${v?.mode}`,
+  'managed.creationTextOnly':
+    '此工作區僅接受文字。請移除附件或切換工作區，草稿已保留。',
   'managed.approvalFixed': '當前會話不支援更改審批策略。',
   'managed.newWorkspaceDescription':
     '選擇已有專案目錄，或輸入名稱建立空工作區。',

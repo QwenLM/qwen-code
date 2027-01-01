@@ -26,6 +26,7 @@ import { ManagedLocalOpsCard } from './components/managed/ManagedLocalOpsCard';
 import { managedModelKey } from './components/managed/use-managed-creation-model';
 import {
   ManagedGatewayContext,
+  ManagedGatewayDraftContext,
   ManagedLocalOpsContext,
   ManagedLocalUpdateContext,
   ManagedSettingsContext,
@@ -555,11 +556,15 @@ export function ManagedStandaloneApp({
   );
 }
 
-function selectedGatewaySession(): string | undefined {
-  return (
-    new URL(window.location.href).searchParams.get('managedSession') ??
-    undefined
-  );
+function gatewaySelection() {
+  const params = new URLSearchParams(window.location.search);
+  const sessionId = params.get('managedSession') || undefined;
+  return {
+    sessionId,
+    workspaceId: sessionId
+      ? undefined
+      : params.get('managedDraftWorkspace') || undefined,
+  };
 }
 
 function ManagedGatewaySurface({
@@ -575,7 +580,7 @@ function ManagedGatewaySurface({
   canReload: boolean;
   personalWorkerRequester?: WorkerGatewayRequester;
 }) {
-  const [sessionId, setSessionId] = useState(selectedGatewaySession);
+  const [selection, setSelection] = useState(gatewaySelection);
   const [ManagedSettingsComponent, setManagedSettingsComponent] = useState(() =>
     lazy(() => import('./components/managed/ManagedStandaloneSettings')),
   );
@@ -588,6 +593,23 @@ function ManagedGatewaySurface({
   const [chosenLanguage, setChosenLanguage] = useState<WebShellLanguage>();
   const activeLanguage = chosenLanguage ?? language;
   const t = useTranslator(activeLanguage);
+  const guardedWorkspaceRef = useRef<string | null>(null);
+  const requestDraft = useCallback((workspaceId?: string) => {
+    const retained = guardedWorkspaceRef.current;
+    if (!retained) return false;
+    // A history traversal changes location before popstate. Keep reload on
+    // the current workspace until the directory switch is accepted.
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('managedDraftWorkspace') !== retained) {
+      url.searchParams.set('managedDraftWorkspace', retained);
+      window.history.replaceState(window.history.state, '', url);
+    }
+    setSelection({
+      sessionId: undefined,
+      workspaceId: workspaceId ?? retained,
+    });
+    return true;
+  }, []);
   useLayoutEffect(() => {
     paintDocument(browser.theme, browser.appearance, careMode);
   }, [browser.theme, browser.appearance, careMode]);
@@ -596,101 +618,121 @@ function ManagedGatewaySurface({
     document.documentElement.dir = languageDirection(activeLanguage);
   }, [activeLanguage]);
   useEffect(() => {
-    const url = new URL(window.location.href);
-    url.searchParams.delete('theme');
-    url.searchParams.delete('language');
-    url.searchParams.delete('lang');
-    if (url.href !== window.location.href)
-      window.history.replaceState(window.history.state, '', url);
-  }, []);
-  useEffect(() => {
-    const restore = () => setSessionId(selectedGatewaySession());
+    const restore = () => {
+      const next = gatewaySelection();
+      if (!next.sessionId && requestDraft(next.workspaceId)) return;
+      setSelection(next);
+    };
     window.addEventListener('popstate', restore);
     return () => window.removeEventListener('popstate', restore);
+  }, [requestDraft]);
+  const navigate = useCallback((sessionId?: string, workspaceId?: string) => {
+    // Keep cancels an in-memory request even when the URL is unchanged.
+    setSelection({ sessionId, workspaceId });
+    const url = new URL(window.location.href);
+    const params = url.searchParams;
+    const untargeted =
+      !params.has('managedSession') && !params.has('managedDraftWorkspace');
+    params.set('managed', '1');
+    if (sessionId) params.set('managedSession', sessionId);
+    else params.delete('managedSession');
+    if (workspaceId) params.set('managedDraftWorkspace', workspaceId);
+    else params.delete('managedDraftWorkspace');
+    if (url.href === window.location.href) return;
+    if (workspaceId && untargeted) window.history.replaceState(null, '', url);
+    else window.history.pushState(null, '', url);
   }, []);
+  const draft = useMemo(
+    () => ({
+      workspaceId: selection.workspaceId,
+      guardedWorkspaceRef,
+      selectWorkspace: (id: string) => {
+        if (!requestDraft(id)) navigate(undefined, id);
+      },
+      confirmWorkspace: (id: string) => navigate(undefined, id),
+    }),
+    [selection.workspaceId, requestDraft, navigate],
+  );
   return (
-    <BrowserAppearanceContext.Provider value={browser}>
-      <ManagedSettingsContext.Provider
-        value={
-          <ErrorBoundary
-            label="managed-settings"
-            fallback={(_error, reset) => (
-              <div role="alert" className="space-y-2 p-4 text-sm">
-                <p>
-                  {t(
-                    canReload
-                      ? 'managed.settingsLoadFailed'
-                      : 'managed.settingsLoadFailedRetry',
-                  )}
-                </p>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    if (!canReload) {
-                      setManagedSettingsComponent(() =>
-                        lazy(
-                          () =>
-                            import(
-                              './components/managed/ManagedStandaloneSettings'
-                            ),
-                        ),
+    <ManagedGatewayDraftContext.Provider value={draft}>
+      <BrowserAppearanceContext.Provider value={browser}>
+        <ManagedSettingsContext.Provider
+          value={
+            <ErrorBoundary
+              label="managed-settings"
+              fallback={(_error, reset) => (
+                <div role="alert" className="space-y-2 p-4 text-sm">
+                  <p>
+                    {t(
+                      canReload
+                        ? 'managed.settingsLoadFailed'
+                        : 'managed.settingsLoadFailedRetry',
+                    )}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (!canReload) {
+                        setManagedSettingsComponent(() =>
+                          lazy(
+                            () =>
+                              import(
+                                './components/managed/ManagedStandaloneSettings'
+                              ),
+                          ),
+                        );
+                        reset();
+                        return;
+                      }
+                      const url = new URL(window.location.href);
+                      if (browser.mode && browser.mode !== 'system')
+                        url.searchParams.set('theme', browser.theme);
+                      url.searchParams.set('language', activeLanguage);
+                      window.history.replaceState(
+                        window.history.state,
+                        '',
+                        url,
                       );
-                      reset();
-                      return;
+                      window.location.reload();
+                    }}
+                  >
+                    {canReload ? t('managed.refresh') : t('common.retry')}
+                  </Button>
+                </div>
+              )}
+            >
+              <Suspense fallback={<Spinner className="m-4" />}>
+                <ManagedSettingsComponent
+                  provider={provider}
+                  onLanguageChange={(next) => {
+                    setChosenLanguage(next);
+                    try {
+                      window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
+                    } catch {
+                      // The active page still uses the chosen language without storage.
                     }
-                    const url = new URL(window.location.href);
-                    if (browser.mode && browser.mode !== 'system')
-                      url.searchParams.set('theme', browser.theme);
-                    url.searchParams.set('language', activeLanguage);
-                    window.history.replaceState(window.history.state, '', url);
-                    window.location.reload();
                   }}
-                >
-                  {canReload ? t('managed.refresh') : t('common.retry')}
-                </Button>
-              </div>
-            )}
-          >
-            <Suspense fallback={<Spinner className="m-4" />}>
-              <ManagedSettingsComponent
-                provider={provider}
-                onLanguageChange={(next) => {
-                  setChosenLanguage(next);
-                  try {
-                    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
-                  } catch {
-                    // The active page still uses the chosen language without storage.
-                  }
-                }}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        }
-      >
-        <ManagedAgentWebShell
-          {...options}
-          managedAgentProvider={provider}
-          theme={browser.theme}
-          themePresets={browser.appearance}
-          enableDeploymentUpgrade={enableDeploymentUpgrade}
-          language={activeLanguage}
-          personalWorkerRequester={personalWorkerRequester}
-          sessionId={sessionId}
-          onSessionChange={(next) => {
-            setSessionId(next);
-            const url = new URL(window.location.href);
-            url.searchParams.set('managed', '1');
-            if (next) url.searchParams.set('managedSession', next);
-            else url.searchParams.delete('managedSession');
-            if (url.href !== window.location.href) {
-              window.history.pushState(null, '', url);
-            }
-          }}
-          style={{ height: '100dvh' }}
-        />
-      </ManagedSettingsContext.Provider>
-    </BrowserAppearanceContext.Provider>
+                />
+              </Suspense>
+            </ErrorBoundary>
+          }
+        >
+          <ManagedAgentWebShell
+            {...options}
+            managedAgentProvider={provider}
+            theme={browser.theme}
+            themePresets={browser.appearance}
+            enableDeploymentUpgrade={enableDeploymentUpgrade}
+            language={activeLanguage}
+            personalWorkerRequester={personalWorkerRequester}
+            sessionId={selection.sessionId}
+            onSessionChange={navigate}
+            style={{ height: '100dvh' }}
+          />
+        </ManagedSettingsContext.Provider>
+      </BrowserAppearanceContext.Provider>
+    </ManagedGatewayDraftContext.Provider>
   );
 }
