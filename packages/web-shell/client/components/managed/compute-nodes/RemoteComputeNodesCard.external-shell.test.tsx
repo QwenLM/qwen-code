@@ -88,6 +88,12 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
           'terminal/1',
         ],
       }),
+      makeNode({
+        nodeId: 'draining-offline',
+        draining: true,
+        online: false,
+        onlineState: 'OFFLINE',
+      }),
       makeNode({ nodeId: 'revoked', status: 'REVOKED' }),
     ];
     const request = vi.fn(async (path: string) =>
@@ -118,6 +124,10 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     expect(trigger.getAttribute('aria-label')).toContain('Mac Studio');
     expect(trigger.textContent).not.toContain('Mac Studio');
     expect(trigger.textContent).not.toContain('Last report');
+    const offlineTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="compute-node-row-draining-offline"] button[aria-expanded]',
+    )!;
+    expect(offlineTrigger.textContent).toContain('Last report');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(request).toHaveBeenCalledTimes(3);
     await act(async () => trigger.click());

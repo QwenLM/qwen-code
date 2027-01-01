@@ -1182,6 +1182,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
 
                       {!isRevoked && renderFleet(node)}
                       <NodeCapabilities
+                        connected={node.online}
                         name={node.displayName}
                         reported={node.capabilities}
                         state={state}

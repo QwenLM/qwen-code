@@ -121,10 +121,12 @@ const labels: Record<WebShellLanguage, Labels> = {
 const keys = Object.keys(capabilities) as Array<keyof typeof capabilities>;
 
 export function NodeCapabilities({
+  connected,
   name,
   reported,
   state,
 }: {
+  connected: boolean;
   name: string;
   reported: readonly string[];
   state: PersonalWorkerNodeState;
@@ -135,9 +137,7 @@ export function NodeCapabilities({
   const hasReport = keys.some((key) => reported.includes(capabilities[key]));
 
   const title =
-    state !== 'ONLINE' && state !== 'DRAINING' && hasReport
-      ? `${copy.title} · ${copy.last}`
-      : copy.title;
+    !connected && hasReport ? `${copy.title} · ${copy.last}` : copy.title;
 
   return (
     <Collapsible className="w-full min-w-0 text-xs text-foreground [overflow-wrap:anywhere]">

@@ -163,15 +163,63 @@ it.each([
 );
 
 it.each([
-  ['en', 'Node capabilities', 'Declared', 'Not declared'],
-  ['zh-CN', '节点能力声明', '已声明', '未声明'],
-  ['zh-TW', '節點能力宣告', '已宣告', '未宣告'],
-  ['ja', 'ノードの機能宣言', '宣言済み', '未宣言'],
-  ['ru', 'Возможности узла', 'Заявлено', 'Не заявлено'],
-  ['ar', 'إمكانات العقدة', 'معلنة', 'غير معلنة'],
+  [
+    'en',
+    'Node capabilities',
+    'Declared',
+    'Not declared',
+    'Workspace file preview',
+    'Foreground Shell',
+    'Declarations do not guarantee availability or grant workspace or session access.',
+  ],
+  [
+    'zh-CN',
+    '节点能力声明',
+    '已声明',
+    '未声明',
+    '工作区文件预览',
+    '前台 Shell',
+    '节点声明不代表当前可用，也不等于工作区或会话授权。',
+  ],
+  [
+    'zh-TW',
+    '節點能力宣告',
+    '已宣告',
+    '未宣告',
+    '工作區檔案預覽',
+    '前臺 Shell',
+    '節點宣告不代表目前可用，也不等於工作區或會話授權。',
+  ],
+  [
+    'ja',
+    'ノードの機能宣言',
+    '宣言済み',
+    '未宣言',
+    'ワークスペースのファイルプレビュー',
+    'フォアグラウンドシェル',
+    '宣言は現在の利用可否やワークスペースまたはセッションのアクセス権を保証しません。',
+  ],
+  [
+    'ru',
+    'Возможности узла',
+    'Заявлено',
+    'Не заявлено',
+    'Просмотр файлов рабочей области',
+    'Оболочка переднего плана',
+    'Заявленные возможности не гарантируют доступность и не дают прав на рабочую область или сеанс.',
+  ],
+  [
+    'ar',
+    'إمكانات العقدة',
+    'معلنة',
+    'غير معلنة',
+    'معاينة ملفات مساحة العمل',
+    'الصدفة الأمامية',
+    'الإمكانات المعلنة لا تضمن التوفر ولا تمنح صلاحيات في مساحة العمل أو الجلسة.',
+  ],
 ] as const)(
   'renders declared and absent states in %s',
-  async (language, title, declared, absent) => {
+  async (language, title, declared, absent, preview, shell, note) => {
     await renderPage(
       async (path) =>
         Response.json(
@@ -181,11 +229,7 @@ it.each([
                   {
                     nodeId: 'n1',
                     online: true,
-                    capabilities: [
-                      'files/1',
-                      'workspace/files/1',
-                      'terminal/1',
-                    ],
+                    capabilities: ['workspace/files/1', 'terminal/1'],
                   },
                 ],
               }
@@ -198,11 +242,26 @@ it.each([
     )!;
     expect(trigger.textContent).toBe(title);
     await act(async () => trigger.click());
-    expect(
-      [...host.querySelectorAll('li dl > div')].map(
-        (row) => row.querySelector('dd')?.textContent,
-      ),
-    ).toEqual([declared, absent, declared, absent, absent, declared]);
+    const rows = [...host.querySelectorAll('li dl > div')];
+    expect(rows.map((row) => row.querySelector('dt')?.textContent)).toEqual([
+      expect.any(String),
+      expect.any(String),
+      preview,
+      expect.any(String),
+      shell,
+      expect.any(String),
+    ]);
+    expect(rows.map((row) => row.querySelector('dd')?.textContent)).toEqual([
+      absent,
+      absent,
+      declared,
+      absent,
+      absent,
+      declared,
+    ]);
+    expect(host.querySelector('li dl')?.parentElement?.textContent).toContain(
+      note,
+    );
   },
 );
 

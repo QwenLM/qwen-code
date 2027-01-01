@@ -471,6 +471,7 @@ function Workers({
                         <WorkerResourceSummary node={node} showRoot />
                       )}
                       <NodeCapabilities
+                        connected={node.online}
                         name={node.displayName}
                         reported={node.capabilities}
                         state={state}
