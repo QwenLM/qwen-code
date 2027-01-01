@@ -244,6 +244,12 @@ it('keeps local retained worktrees accessible even when creation is disabled', a
   expect(chip().textContent).toContain('main');
   await click(chip());
   expect(isolation().disabled).toBe(true);
+  // The same popover still offers the manager for these retained trees, so the
+  // hint must stay creation-scoped rather than deny the capability outright.
+  expect(isolation().textContent).toContain('Worktree creation is unavailable');
+  expect(isolation().textContent).not.toContain(
+    'does not support session worktrees',
+  );
   await click(manage()!);
   expect(list).toHaveBeenCalledWith(
     local.workspaceId,

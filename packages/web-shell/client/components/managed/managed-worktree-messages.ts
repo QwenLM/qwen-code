@@ -343,6 +343,9 @@ export function useManagedWorktreeReason() {
       code && Object.hasOwn(REASON_KEYS, code) ? REASON_KEYS[code] : undefined;
     if (context === 'creation') {
       if (code === 'workspace_unavailable') return text('workspaceUnavailable');
+      // 'unsupported' is a deployment-wide claim, while this hint renders beside
+      // the manager entry for worktrees the workspace already retains.
+      if (code === 'worktree_unsupported') return text('creationUnavailable');
       return text(key ?? 'creationUnavailable');
     }
     const message = text(key ?? 'reasonUnavailable');
