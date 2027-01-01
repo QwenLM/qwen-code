@@ -119,10 +119,12 @@ in the parent repository. A direct relay can abandon a new hold. The worker
 also keeps a failed-start receipt for drain if an intermediary has already
 accepted the outer WebSocket. If every waiting upgrade disconnects before the
 lookup resolves, the worker records the failed start and discards the late
-result; a remaining connected waiter keeps the lookup alive. Reconnect and
-termination use the original PTY directory. Boot v1 keeps its fixed workspace
-cwd. Verify `pwd` against
-model tools at the root, in a subdirectory and in a Git worktree on
+result. A remaining connected waiter keeps the lookup alive. A refusal at
+either the Session or worker terminal limit also leaves a failed-start
+receipt, which a later admission of the same terminal replaces. Reconnect
+and termination use the original PTY directory. Boot v1 keeps its fixed
+workspace cwd. Verify `pwd` against model tools at the root, in a
+subdirectory and in a Git worktree on
 standalone and pooled workers.
 
 The worker advertises the terminal capability in its boot capability digest.

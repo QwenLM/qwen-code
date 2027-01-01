@@ -475,12 +475,20 @@ export class ManagedRuntimeTerminals {
       }
       socket.off('error', disconnect);
       this.wss.handleUpgrade(req, socket, head, (ws) => {
-        this.owners.set(terminalId, { selector, workspaceCwd });
         const workspace = { workspaceCwd, env: this.env };
         const handler = createTerminalWsHandler(this.registry, () => workspace);
         Promise.resolve(handler.onConnection(ws, req)).catch(() =>
           ws.terminate(),
         );
+        // create() reserves its slot before the first await. A full registry
+        // rejects without a reservation, even after a successful handshake.
+        if (
+          typeof this.workspace === 'string' ||
+          this.registry.isCreating(terminalId) ||
+          this.registry.readState(terminalId)
+        ) {
+          this.owners.set(terminalId, { selector, workspaceCwd });
+        }
       });
     };
     if (
@@ -496,7 +504,11 @@ export class ManagedRuntimeTerminals {
     // Node detaches the HTTP error listener on upgrade, before ws takes over.
     socket.once('error', disconnect);
     const waiting = owner && 'resolving' in owner ? owner : undefined;
+    const failed = { selector, exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE };
     if (!waiting && this.liveCount(selector) >= MAX_MANAGED_SESSION_TERMINALS) {
+      if (typeof this.workspace !== 'string') {
+        this.owners.set(terminalId, failed);
+      }
       refuseUpgrade(
         socket,
         429,
@@ -513,7 +525,6 @@ export class ManagedRuntimeTerminals {
       selector,
       resolving: new Set<typeof upgrade>(),
     };
-    const failed = { selector, exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE };
     pending.resolving.add(upgrade);
     socket.once('end', disconnect);
     socket.once('close', () => {
@@ -535,8 +546,8 @@ export class ManagedRuntimeTerminals {
       .catch(() => undefined)
       .then((workspaceCwd) => {
         if (this.owners.get(terminalId) !== pending) return;
-        // A proxy may already hold an outer socket. Only a successful inner
-        // upgrade replaces this receipt, even if the peer just disconnected.
+        // A proxy may already hold an outer socket. Only PTY admission can
+        // replace this receipt, even if the peer just disconnected.
         this.owners.set(terminalId, failed);
         for (const attach of pending.resolving) attach(workspaceCwd);
         pending.resolving.clear();

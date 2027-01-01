@@ -732,6 +732,9 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
     await expect(
       connect(port, 'closing-over', 'session-a'),
     ).rejects.toMatchObject({ status: 429 });
+    const refused = terminals!.control(
+      op('terminal-status', 'closing-over', 'session-a'),
+    );
     const failed = Promise.all(
       pending.map((p) =>
         expect(p).rejects.toMatchObject({ code: 'ECONNRESET' }),
@@ -739,6 +742,37 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
     );
     terminals!.dispose();
     await failed;
+    expect(refused).toMatchObject({
+      state: 'exited',
+      evidence: { exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE },
+    });
+  });
+
+  it('settles a refused registry admission and lets the same terminal retry', async () => {
+    const port = await start({
+      resolveSessionDirectory: async () => WORKSPACE_CWD,
+    });
+    const create = vi
+      .spyOn(WebTerminalRegistry.prototype, 'create')
+      .mockResolvedValueOnce({
+        error: 'Web terminal limit reached',
+        retryable: true,
+      });
+    try {
+      const { ws, opened } = open(port, 'full', 'session-a');
+      const closed = waitForClose(ws);
+      await opened;
+      expect(await closed).toBe(1013);
+      const status = op('terminal-status', 'full', 'session-a');
+      expect(terminals!.control(status)).toMatchObject({
+        state: 'exited',
+        evidence: { exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE },
+      });
+      await attachAndEcho(port, 'full', 'session-a');
+      expect(terminals!.control(status).state).toBe('running');
+    } finally {
+      create.mockRestore();
+    }
   });
 
   it('answers unknown for a terminal it never admitted', async () => {

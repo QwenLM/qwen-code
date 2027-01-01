@@ -170,13 +170,13 @@ describe('managed user-shell route', () => {
         throw new Error('fixture cleanup failed');
       },
     }));
-    const body = validBody({ command: 'printf done' });
+    const body = validBody({ command: 'echo done' });
     const answer = await post(origin, body);
     expect(answer.status).toBe(200);
     expect(answer.body).toMatchObject({
       executionId: body.executionId,
       exitCode: 0,
-      output: 'done',
+      output: expect.stringMatching(/^done\s*$/),
     });
   });
 
