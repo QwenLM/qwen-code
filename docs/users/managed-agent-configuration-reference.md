@@ -107,6 +107,7 @@ The automation runtime: the scanner that fires scheduled automation definitions,
 | `scanner-pages-per-scan` | — | integer | `1` | Maximum candidate pages per scheduled scan, up to 100 definitions per page. A full queue stops paging. Must be positive when automation is enabled. |
 | `scanner-queue-capacity` | — | integer | `100` | Maximum waiting tasks in each of the scan and delivery pools. Rejected work remains eligible for a later scan. Must be positive when automation is enabled. |
 | `scanner-threads` | — | integer | `4` | Worker threads in each of the scan and delivery pools. Scheduled scans return after submission without waiting for delivery. Leases start at claim time. Must be positive when automation is enabled. |
+| `sharding-enabled` | `QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED` | boolean | `false` | Distribute 256 virtual schedule shards across active scanners. Scanners renew membership on the database clock after successful discovery. With automation and sharding enabled, `lease` must exceed `scan-delay`; allow extra time for the scan itself. Drain older writers before migration and enable sharding on all replicas together. Schedule leases and occurrence uniqueness remain authoritative. |
 
 ## `qwen.managed-agent.channels`
 

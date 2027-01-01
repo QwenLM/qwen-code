@@ -1041,7 +1041,21 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // injected JS bytes on Linux Node 26.12.1 (component CSS 2,081,352), with the
 // forbidden-input guard passing and third-party inputs unchanged. Re-track
 // with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_421;
+// Unifying timed-wait presentation across completed summaries, TurnExecution,
+// ShellHistory and expanded ShellToolOutput cards brings `getWaitReason`,
+// shared sleep parsing/duration helpers, the `waited` summary stat, and four
+// localized i18n keys across the transcript-inlined EN/ZH-CN/AR catalogs so
+// exported documents render completed timed waits consistently without empty
+// shell output chrome. On Linux (Node 26.12.1) against origin/main
+// 753aac7146079 (2,197,887 JS / 2,080,993 CSS), this merged tree measures
+// 2,202,989 injected JS bytes (+5,102) and 2,082,746 component CSS bytes
+// (+1,753), with third-party top inputs unchanged and the forbidden-input
+// guard passing. Re-track with the same 713 / 1,713 margins.
+// Combined with main 3850a00747a7 and our post-stub side-task quote copy, the
+// merged tree measures 2,203,967 injected JS bytes and 2,083,105 component CSS
+// bytes on Linux Node 26.12.1, with the forbidden-input guard passing and
+// third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_967;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
