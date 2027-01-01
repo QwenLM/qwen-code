@@ -8,7 +8,7 @@ import type { Terminal } from '@xterm/xterm';
 import type { DaemonCapabilities } from '@qwen-code/sdk/daemon';
 import type { DaemonFileScope } from '../artifacts/daemon-workspace-files';
 import { resolveArtifactWorkspaceOwner } from '../artifacts/artifact-workspace-target';
-import { isLocalDaemon } from '../../config/daemon';
+import { isLocalDaemon, isLoopbackHostname } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { isDesktopShell } from '../../utils/externalOpen';
 import { workspaceRelativeChangePath } from '../artifacts/workspace-file-changes';
@@ -73,6 +73,45 @@ export function terminalLinks(
   };
 }
 
+const SUPPRESSED_REMOTE_HOSTS = new Set([
+  '0.0.0.0',
+  'host.docker.internal',
+  'ip6-localhost',
+  'ip6-loopback',
+  'localhost.localdomain',
+  'localhost4',
+  'localhost4.localdomain4',
+  'localhost6',
+  'localhost6.localdomain6',
+]);
+
+function isSuppressedRemoteHost(hostname: string) {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  return (
+    isLoopbackHostname(host) ||
+    SUPPRESSED_REMOTE_HOSTS.has(host) ||
+    host.endsWith('.localhost') ||
+    host === '::1'
+  );
+}
+
+function isBareHostTarget(raw: string) {
+  if (/[\\/]/.test(raw)) return false;
+  const host = raw.toLowerCase().replace(/\.+$/, '');
+  if (!host) return false;
+  if (isSuppressedRemoteHost(host)) return true;
+  if (host === 'localhost') return true;
+  const parts = host.split('.');
+  if (
+    parts.length > 1 &&
+    parts.length <= 4 &&
+    parts.every((part) => /^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(part))
+  ) {
+    return true;
+  }
+  return /^(?:0x[0-9a-f]+|\d+)$/i.test(host);
+}
+
 function target(
   text: string,
   { baseUrl, cwd, fileRoot, remote, openWeb, openFile }: TerminalLinkActions,
@@ -82,12 +121,7 @@ function target(
     if (!openWeb || text.includes('\\')) return;
     const url = parseWebPreviewUrl(text, window.location.href, baseUrl);
     if (!url) return;
-    if (
-      isLoopbackPreviewUrl(url) ||
-      url.hostname.endsWith('.localhost') ||
-      url.hostname === '0.0.0.0' ||
-      url.hostname === 'host.docker.internal'
-    ) {
+    if (isSuppressedRemoteHost(url.hostname)) {
       if (
         remote ||
         !(isDesktopShell() || isLocalDaemon()) ||
@@ -105,14 +139,10 @@ function target(
     );
   if (!match) return;
   const [, raw, line, column] = match;
-  const hostLike = raw.replace(/\.+$/, '');
   if (
     /^(?:\\|\/\/)|[\\/]$/.test(raw) ||
     (!line && !/[\\/]|\.[\p{L}\p{N}]+$/u.test(raw)) ||
-    (line &&
-      !/[\\/]/.test(raw) &&
-      (/(?:^|\.)localhost$/i.test(hostLike) ||
-        /^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostLike))) ||
+    isBareHostTarget(raw) ||
     (/[[\]]/.test(raw) && !/\.[\p{L}\p{N}]+$/u.test(raw))
   )
     return;

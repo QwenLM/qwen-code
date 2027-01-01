@@ -207,11 +207,14 @@ describe('TerminalSurface font-scale synchronization', () => {
   });
 
   it('disables OSC 8 navigation on initial and snapshot-restored terminals', () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     applyFontScaleToElement(rootEl, 'standard', 1);
     surface = createSurface({ deferWrites: true });
     expect(createdTerminals[0]!.options.linkHandler?.activate).toEqual(
       expect.any(Function),
     );
+    createdTerminals[0]!.options.linkHandler!.activate();
     const socket = currentSocket;
     surface.handleMessage(
       {
@@ -231,6 +234,11 @@ describe('TerminalSurface font-scale synchronization', () => {
     expect(createdTerminals[1]!.options.linkHandler?.activate).toEqual(
       expect.any(Function),
     );
+    createdTerminals[1]!.options.linkHandler!.activate();
+    expect(open).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    open.mockRestore();
+    confirm.mockRestore();
     for (const resume of pendingWriteCallbacks) resume();
   });
 
