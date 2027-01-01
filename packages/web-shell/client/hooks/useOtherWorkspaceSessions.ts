@@ -74,7 +74,7 @@ export function useOtherWorkspaceSessions(
   pollIntervalMs?: number,
   shouldPollWorkspace?: (workspaceCwd: string) => boolean,
   sourceType: string = WEB_SHELL_SESSION_SOURCE_TYPE,
-  reportedCwd?: string,
+  reportedCwds?: readonly string[],
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
@@ -210,7 +210,7 @@ export function useOtherWorkspaceSessions(
       const liveError = liveStateErrors.get(cwd);
       // Live-state reconciliation may retain an earlier copy of the same error.
       if (
-        cwd === reportedCwd &&
+        reportedCwds?.includes(cwd) &&
         snapshot.error &&
         (!liveError || liveError.message === snapshot.error.message)
       )
@@ -218,7 +218,7 @@ export function useOtherWorkspaceSessions(
       if (snapshot.error || liveError) errored.push(cwd);
     });
     return errored;
-  }, [enabled, liveStateErrors, queries, reportedCwd, snapshots]);
+  }, [enabled, liveStateErrors, queries, reportedCwds, snapshots]);
   const stale = useMemo(
     () =>
       enabled &&

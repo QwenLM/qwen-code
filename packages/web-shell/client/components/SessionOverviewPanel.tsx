@@ -556,7 +556,13 @@ function SessionOverviewPanelInner({
     previousError?: Error;
   } | null>(null);
   const restoreRetry = typeof actionFailure === 'string' ? null : actionFailure;
-  const restoreSuppress = restoreRetry ?? restoreRetrying;
+  const reportedCwds = useMemo(
+    () =>
+      [restoreRetry, restoreRetrying].flatMap((retry) =>
+        retry ? [retry.restoreCwd] : [],
+      ),
+    [restoreRetry, restoreRetrying],
+  );
   const actionError =
     typeof actionFailure === 'string'
       ? actionFailure
@@ -580,7 +586,7 @@ function SessionOverviewPanelInner({
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
     undefined,
-    restoreSuppress?.restoreCwd,
+    reportedCwds,
   );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -768,9 +774,12 @@ function SessionOverviewPanelInner({
   // The catalog publishes its error before the restore promise rejects.
   const visibleError =
     restoringIds.size > 0 ||
-    (restoreSuppress &&
-      restoreSuppress.restoreCwd === scopedWorkspaceCwd &&
-      error !== restoreSuppress.previousError)
+    [restoreRetry, restoreRetrying].some(
+      (retry) =>
+        retry &&
+        retry.restoreCwd === scopedWorkspaceCwd &&
+        error !== retry.previousError,
+    )
       ? undefined
       : error;
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
@@ -1318,24 +1327,21 @@ function SessionOverviewPanelInner({
       if (refreshing) return false;
       setOverviewRefreshVersion((version) => version + 1);
       if (restoreRetry && interactive) {
-        const pending = {
-          restoreCwd: restoreRetry.restoreCwd,
-          previousError: restoreRetry.previousError,
-        };
-        setActionFailure(pending);
-        setRestoreRetrying(pending);
-        // Clear retry busy state unconditionally; only update the alert if
-        // no later action has replaced it before this request settles.
-        const finish = (next: typeof pending | null) => {
+        setRestoreRetrying(restoreRetry);
+        const finish = () =>
           setRestoreRetrying((current) =>
-            current === pending ? null : current,
+            current === restoreRetry ? null : current,
           );
-          setActionFailure((current) => (current === pending ? next : current));
-        };
-        void reloadData({ interactive, restoreCwd: pending.restoreCwd }).then(
-          () => finish(null),
-          () => finish(pending),
-        );
+        void reloadData({
+          interactive,
+          restoreCwd: restoreRetry.restoreCwd,
+        }).then(() => {
+          // Another action may have replaced the alert while retrying.
+          setActionFailure((current) =>
+            current === restoreRetry ? null : current,
+          );
+          finish();
+        }, finish);
         return true;
       }
       const managedRefresh = managedEnabled ? reloadManaged() : undefined;

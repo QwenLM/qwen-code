@@ -693,17 +693,26 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     }
   });
 
-  it('allows retrying the restored workspace after toolbar refresh parks a failing live-state workspace in backoff', async () => {
+  it('allows retrying after both reconciliation attempts see version changes and polling then fails', async () => {
     vi.useFakeTimers();
+    const live = workspaceClient.getWorkspaceSessionLiveState;
+    const baseLive = live.getMockImplementation()!;
     try {
       targetCwd = primary;
       await renderPanel();
 
-      // Secondary workspace fails live-state after initial sync and enters backoff.
-      failingLiveCwds = new Set([secondary]);
+      let revision = 0;
+      live.mockImplementation(async (cwd) => {
+        if (cwd !== secondary) return baseLive(cwd);
+        if (revision === 3) throw new Error('live-state unavailable');
+        const result = await baseLive(cwd);
+        result.catalogVersion.revision = ++revision;
+        return result;
+      });
       const refresh = refreshButton();
       await act(async () => refresh.click());
-      await vi.waitFor(() => expect(refresh.disabled).toBe(false));
+      expect(revision).toBe(3);
+      live.mockClear();
 
       const restored = restoredClient(primary);
       workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
@@ -725,23 +734,19 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
       );
 
       const primaryBeforeRetry = targetListRequests();
-      const secondaryLiveBeforeRetry =
-        workspaceClient.getWorkspaceSessionLiveState.mock.calls.filter(
-          ([cwd]) => cwd === secondary,
-        ).length;
+      const secondaryRequests = () =>
+        live.mock.calls.filter(([cwd]) => cwd === secondary).length;
+      const secondaryLiveBeforeRetry = secondaryRequests();
       expect(secondaryLiveBeforeRetry).toBeGreaterThanOrEqual(5);
 
       await act(async () => refresh.click());
 
       expect(targetListRequests()).toBe(primaryBeforeRetry + 1);
-      expect(
-        workspaceClient.getWorkspaceSessionLiveState.mock.calls.filter(
-          ([cwd]) => cwd === secondary,
-        ).length,
-      ).toBe(secondaryLiveBeforeRetry);
+      expect(secondaryRequests()).toBe(secondaryLiveBeforeRetry);
       expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledOnce();
       expect(container!.querySelector('[role="alert"]')).toBeNull();
     } finally {
+      live.mockImplementation(baseLive);
       vi.useRealTimers();
     }
   });
@@ -778,6 +783,91 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     },
   );
 
+  async function startPendingRetry() {
+    const retry = Promise.withResolvers<void>();
+    const baseList = listForCwd.getMockImplementation()!;
+    const before = targetListRequests();
+    listForCwd.mockImplementation(async (cwd) => {
+      if (cwd === targetCwd) await retry.promise;
+      return baseList(cwd);
+    });
+    try {
+      await act(async () => refreshButton().click());
+      expect(targetListRequests()).toBe(before + 1);
+      expect(refreshButton().disabled).toBe(true);
+    } finally {
+      listForCwd.mockImplementation(baseList);
+    }
+    return async () => {
+      await act(async () => retry.resolve());
+      expect(refreshButton().disabled).toBe(false);
+    };
+  }
+
+  it.each([
+    [primary, secondary],
+    [secondary, primary],
+  ])(
+    'keeps %s errors hidden when %s also fails during its retry',
+    async (first, next) => {
+      targetCwd = first;
+      const baseList = listForCwd.getMockImplementation()!;
+      listForCwd.mockImplementation(async (cwd) => {
+        const page = await baseList(cwd);
+        return cwd === next
+          ? {
+              sessions: [
+                { ...removedSession(next), displayName: 'Other snapshot' },
+              ],
+            }
+          : page;
+      });
+      const restore = async (cwd: string, label: string) => {
+        const button = Array.from(
+          container!.querySelectorAll<HTMLButtonElement>(
+            '[data-web-shell-session-restore-worktree]',
+          ),
+        ).find((element) =>
+          element.closest('tr')?.textContent?.includes(label),
+        )!;
+        const restored = restoredClient(cwd);
+        workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+        failForCwd = cwd;
+        await act(async () => button.click());
+        expect(restored.detach).toHaveBeenCalledOnce();
+        expect(failForCwd).toBeNull();
+      };
+      const expectRecoveryOnly = () => {
+        const alerts = container!.querySelectorAll('[role="alert"]');
+        expect(alerts).toHaveLength(1);
+        expect(alerts[0]?.textContent).toContain('Snapshot restored');
+        expect(container!.textContent).not.toContain('private catalog detail');
+      };
+      try {
+        await renderPanel();
+        await restore(first, 'Reclaimed session');
+        const finishRetry = await startPendingRetry();
+        await restore(next, 'Other snapshot');
+        expect(refreshButton().disabled).toBe(true);
+        expectRecoveryOnly();
+        const cards = container!.querySelector<HTMLButtonElement>(
+          '[data-testid="overview-view-cards"]',
+        )!;
+        await act(async () => cards.click());
+        expectRecoveryOnly();
+        await finishRetry();
+        expectRecoveryOnly();
+        await act(async () => refreshButton().click());
+        expect(container!.querySelector('[role="alert"]')).toBeNull();
+        expect(workspaceActions.restoreWorktreeSession).toHaveBeenCalledTimes(
+          2,
+        );
+      } finally {
+        listForCwd.mockImplementation(baseList);
+      }
+    },
+  );
+
   it('disables refresh and drops duplicate clicks while a restore retry is in flight', async () => {
     targetCwd = primary;
     connectionState.capabilities!.features = [
@@ -791,39 +881,12 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     failForCwd = primary;
     await act(async () => restoreButton().click());
 
-    let resolveRetry:
-      | ((value: { sessions: DaemonSessionSummary[] }) => void)
-      | undefined;
-    const baseList = listForCwd.getMockImplementation()!;
-    listForCwd.mockImplementation(async (cwd: string) => {
-      if (cwd === primary && !resolveRetry) {
-        return new Promise<{ sessions: DaemonSessionSummary[] }>((resolve) => {
-          resolveRetry = resolve;
-        });
-      }
-      return baseList(cwd);
-    });
-
-    try {
-      const refresh = refreshButton();
-      const beforeRetry = targetListRequests();
-      await act(async () => refresh.click());
-      expect(resolveRetry).toBeDefined();
-      expect(refresh.disabled).toBe(true);
-      expect(targetListRequests()).toBe(beforeRetry + 1);
-
-      await act(async () => refresh.click());
-      expect(targetListRequests()).toBe(beforeRetry + 1);
-
-      await act(async () => {
-        resolveRetry!({ sessions: [removedSession(primary)] });
-        await Promise.resolve();
-      });
-      await vi.waitFor(() => expect(refresh.disabled).toBe(false));
-      expect(container!.querySelector('[role="alert"]')).toBeNull();
-    } finally {
-      listForCwd.mockImplementation(baseList);
-    }
+    const beforeRetry = targetListRequests();
+    const finishRetry = await startPendingRetry();
+    await act(async () => refreshButton().click());
+    expect(targetListRequests()).toBe(beforeRetry + 1);
+    await finishRetry();
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('keeps refresh disabled and raw catalog errors suppressed if a sibling action clears the alert mid-retry', async () => {
@@ -840,42 +903,16 @@ describe('SessionOverviewPanel worktree restore catalog refresh', () => {
     failForCwd = primary;
     await act(async () => restoreButton().click());
 
-    let resolveRetry:
-      | ((value: { sessions: DaemonSessionSummary[] }) => void)
-      | undefined;
-    const baseList = listForCwd.getMockImplementation()!;
-    listForCwd.mockImplementation(async (cwd: string) => {
-      if (cwd === primary && !resolveRetry) {
-        return new Promise<{ sessions: DaemonSessionSummary[] }>((resolve) => {
-          resolveRetry = resolve;
-        });
-      }
-      return baseList(cwd);
-    });
+    const finishRetry = await startPendingRetry();
+    const rename = container!.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Rename"]',
+    );
+    expect(rename).not.toBeNull();
+    await act(async () => rename!.click());
 
-    try {
-      const refresh = refreshButton();
-      await act(async () => refresh.click());
-      expect(resolveRetry).toBeDefined();
-      expect(refresh.disabled).toBe(true);
-
-      const rename = container!.querySelector<HTMLButtonElement>(
-        'button[aria-label^="Rename"]',
-      );
-      expect(rename).not.toBeNull();
-      await act(async () => rename!.click());
-
-      expect(container!.querySelector('[role="alert"]')).toBeNull();
-      expect(refresh.disabled).toBe(true);
-      expect(container!.textContent).not.toContain('private catalog detail');
-
-      await act(async () => {
-        resolveRetry!({ sessions: [removedSession(primary)] });
-        await Promise.resolve();
-      });
-      await vi.waitFor(() => expect(refresh.disabled).toBe(false));
-    } finally {
-      listForCwd.mockImplementation(baseList);
-    }
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+    expect(refreshButton().disabled).toBe(true);
+    expect(container!.textContent).not.toContain('private catalog detail');
+    await finishRetry();
   });
 });

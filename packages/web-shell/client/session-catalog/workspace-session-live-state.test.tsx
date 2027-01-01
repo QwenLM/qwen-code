@@ -859,6 +859,32 @@ describe('useWorkspaceSessionLiveState', () => {
     });
   });
 
+  it('settles a manual refresh when a later background reconciliation fails', async () => {
+    await renderProbe();
+    const store = getSessionCatalogStore(client);
+    const failed = vi.fn();
+    getLiveState
+      .mockResolvedValueOnce(liveState(1))
+      .mockResolvedValueOnce(liveState(2))
+      .mockResolvedValueOnce(liveState(3));
+    await act(async () => {
+      void store.refresh(query, { interactive: true }).catch(failed);
+    });
+    expect(failed).not.toHaveBeenCalled();
+
+    const offline = new Error('offline');
+    getLiveState
+      .mockResolvedValueOnce(liveState(3))
+      .mockRejectedValueOnce(offline);
+    await act(async () => {
+      const background = store.refresh(query, { interactive: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failed).toHaveBeenCalledWith(offline);
+      await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_ERROR_RETRY_MS);
+      await expect(background).resolves.toMatchObject(sessionPage());
+    });
+  });
+
   it('keeps internal fresh loads behind live-state error backoff', async () => {
     getLiveState.mockRejectedValueOnce(new Error('offline'));
     await renderProbe();

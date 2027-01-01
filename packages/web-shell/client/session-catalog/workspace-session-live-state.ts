@@ -535,7 +535,7 @@ export function useWorkspaceSessionLiveState(
           catalogStore.recordLiveStateError(
             state.workspaceCwd,
             error,
-            bypassRetry && !state.interactiveRefreshRequested,
+            !state.interactiveRefreshRequested,
           );
         }
       }
@@ -640,7 +640,7 @@ export function useWorkspaceSessionLiveState(
           catalogStore.recordLiveStateError(
             state.workspaceCwd,
             error,
-            bypassReconcileRetry && !state.interactiveRefreshRequested,
+            !state.interactiveRefreshRequested,
           );
           console.warn('[session-live-state] reconciliation failed:', error);
         }

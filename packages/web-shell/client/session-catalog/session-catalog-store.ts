@@ -1634,11 +1634,12 @@ export class SessionCatalogStore {
     failInteractiveRefresh = false,
   ): void {
     const normalized = normalizeError(error);
-    // A manual refresh ends with this attempt. Background readers can wait
-    // for the next successful sync, even across repeated identical errors.
+    // A manual refresh can outlive its poll if the catalog changed during
+    // reconciliation. Settle it before deduplicating repeated errors.
     if (failInteractiveRefresh) {
       for (const entry of this.entries.values()) {
-        if (entry.query.workspaceCwd !== workspaceCwd) continue;
+        if (!entry.waiters.length || entry.query.workspaceCwd !== workspaceCwd)
+          continue;
         entry.waiters = entry.waiters.filter((waiter) => {
           if (waiter.mode !== 'interactive-live') return true;
           waiter.reject(normalized);
