@@ -312,34 +312,39 @@ function WorkspaceLibrary({
 
   const sessionFallback = t('workspaceArtifactLibrary.sessionFallback');
   const normalizedFilter = filterText.trim().toLowerCase();
-  const lastKnownSessionLabelsRef = useRef<Map<string, string>>(new Map());
+  const lastKnownSessionNames = useRef(new Map<string, string>());
+
+  const sessionNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const row of library.rows) {
+      if (names.has(row.sessionId)) continue;
+      names.set(row.sessionId, formatSessionLabel(row, sessionFallback));
+    }
+    if (library.scanning) {
+      for (const [id, name] of lastKnownSessionNames.current) {
+        if (!names.has(id)) names.set(id, name);
+      }
+    }
+    return names;
+  }, [library.rows, library.scanning, sessionFallback]);
+
+  useEffect(() => {
+    lastKnownSessionNames.current = sessionNames;
+  }, [sessionNames]);
 
   const sessions = useMemo(() => {
-    const labels = new Map<string, string>();
+    const labels = new Map(sessionNames);
     const seen = new Set<string>();
     const duplicates = new Set<string>();
-    for (const row of library.rows) {
-      if (labels.has(row.sessionId)) continue;
-      const label = formatSessionLabel(row, sessionFallback);
+    for (const label of labels.values()) {
       if (seen.has(label)) duplicates.add(label);
       seen.add(label);
-      labels.set(row.sessionId, label);
     }
     for (const [id, label] of labels) {
       if (duplicates.has(label)) labels.set(id, `${label} · ${id}`);
     }
-    if (library.scanning) {
-      for (const [id, label] of lastKnownSessionLabelsRef.current) {
-        labels.set(id, label);
-      }
-    }
     return labels;
-  }, [library.rows, library.scanning, sessionFallback]);
-
-  useEffect(() => {
-    if (library.scanning && library.rows.length === 0) return;
-    lastKnownSessionLabelsRef.current = new Map(sessions);
-  }, [library.rows.length, library.scanning, sessions]);
+  }, [sessionNames]);
 
   const filteredRows = useMemo(() => {
     const rows = library.rows.filter((row) => {

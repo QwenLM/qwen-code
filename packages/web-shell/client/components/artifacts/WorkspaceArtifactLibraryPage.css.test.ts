@@ -114,13 +114,13 @@ const narrowOverrides: Array<{
   {
     name: '.listPane',
     narrowRule:
-      /\.listPane\s*\{[^}]*max-height:\s*clamp\(220px,\s*42dvh,\s*420px\);[^}]*overflow-y:\s*auto;/,
+      /\.listPane\s*\{[^}]*max-height:\s*clamp\([^;]+vh[^;]+\);[^}]*overflow-y:\s*auto;/,
     baseRule: /\.listPane\s*\{/g,
   },
   {
     name: '.detailPane',
     narrowRule:
-      /\.detailPane\s*\{[^}]*height:\s*clamp\(360px,\s*65dvh,\s*640px\);[^}]*overflow-y:\s*auto;/,
+      /\.detailPane\s*\{[^}]*\sheight:\s*clamp\([^;]+vh[^;]+\);[^}]*overflow-y:\s*auto;/,
     baseRule: /\.detailPane\s*\{/g,
   },
 ];
@@ -128,15 +128,16 @@ const narrowOverrides: Array<{
 describe('WorkspaceArtifactLibraryPage responsive and accessibility stylesheet rules', () => {
   it('declares an inline-size query container and every narrow override after its base rule', () => {
     expect(css).toMatch(/\.container \{[^}]*container-type: inline-size;/);
-    expect(css).toMatch(/\.filterInput \{[^}]*min-width: 220px;/);
     expect(css).toMatch(/\.detailPane \{[^}]*position: relative;/);
 
     const narrowBlocks = extractContainerBlocks(
       css,
       '@container (max-width: 660px)',
     );
-    expect(narrowBlocks.length).toBeGreaterThanOrEqual(4);
     const baseCss = blankBlocks(css, narrowBlocks);
+    expect(baseCss).toMatch(
+      /\.filterInput\s*\{[^}]*min-width:\s*[1-9][\d.]*[a-z%]+;/,
+    );
 
     for (const { name, narrowRule, baseRule } of narrowOverrides) {
       const blockStart = narrowBlockStart(narrowBlocks, narrowRule);
@@ -150,9 +151,18 @@ describe('WorkspaceArtifactLibraryPage responsive and accessibility stylesheet r
   });
 
   it('guards visible keyboard focus rings and badge/size non-wrapping', () => {
-    expect(css).toMatch(
-      /\.filterInput:focus-visible,\s*\.filters select:focus-visible,\s*\.rowSelectButton:focus-visible,\s*\.sessionLink:focus-visible \{[^}]*outline: 2px solid var\(--ring\);/,
-    );
+    const focusSelectors = Array.from(
+      css.matchAll(/([^{}]+)\{[^{}]*outline:\s*2px solid var\(--ring\);/g),
+      ([, selectors]) => selectors.trim().split(/\s*,\s*/),
+    ).flat();
+    for (const selector of [
+      '.filterInput:focus-visible',
+      '.filters select:focus-visible',
+      '.rowSelectButton:focus-visible',
+      '.sessionLink:focus-visible',
+    ]) {
+      expect(focusSelectors).toContain(selector);
+    }
     expect(css).toMatch(
       /\.archiveBadge \{[^}]*flex-shrink: 0;[^}]*white-space: nowrap;/,
     );

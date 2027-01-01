@@ -200,3 +200,51 @@ export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU: Record<string, string> = {
   'workspaceArtifactLibrary.refresh': 'Обновить',
   'workspaceArtifactLibrary.retry': 'Повторить',
 };
+export const WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_AR: Record<string, string> = {
+  'workspaceArtifactLibrary.title': 'المخرجات',
+  'workspaceArtifactLibrary.description':
+    'المخرجات التي أُنشئت في جلسات مساحة العمل هذه.',
+  'workspaceArtifactLibrary.type': 'نوع المخرج',
+  'workspaceArtifactLibrary.allTypes': 'كل الأنواع',
+  'workspaceArtifactLibrary.web': 'صفحات الويب',
+  'workspaceArtifactLibrary.document': 'المستندات',
+  'workspaceArtifactLibrary.image': 'الصور',
+  'workspaceArtifactLibrary.table': 'جداول البيانات',
+  'workspaceArtifactLibrary.media': 'الصوت والفيديو',
+  'workspaceArtifactLibrary.other': 'أخرى',
+  'workspaceArtifactLibrary.source': 'الجلسة المصدر',
+  'workspaceArtifactLibrary.allSessions': 'كل الجلسات',
+  'workspaceArtifactLibrary.state': 'حالة الجلسة',
+  'workspaceArtifactLibrary.allStates': 'كل الحالات',
+  'workspaceArtifactLibrary.sort': 'ترتيب حسب',
+  'workspaceArtifactLibrary.time': 'الأحدث أولًا',
+  'workspaceArtifactLibrary.name': 'الاسم (أبجديًا)',
+  'workspaceArtifactLibrary.size': 'الأكبر أولًا',
+  'workspaceArtifactLibrary.results': 'النتائج',
+  'workspaceArtifactLibrary.filterPlaceholder': 'تصفية المخرجات أو الجلسات…',
+  'workspaceArtifactLibrary.scanning': 'جارٍ فحص الجلسات…',
+  'workspaceArtifactLibrary.enumerationComplete': 'اكتمل فحص الجلسات',
+  'workspaceArtifactLibrary.finishedWithErrors':
+    'انتهى الفحص مع تعذر فحص بعض الجلسات',
+  'workspaceArtifactLibrary.partialBanner':
+    'توقف الفحص قبل اكتماله. تُعرض نتائج جزئية.',
+  'workspaceArtifactLibrary.empty':
+    'لم تُنشأ أي مخرجات في مساحة العمل هذه بعد.',
+  'workspaceArtifactLibrary.filterEmpty':
+    'لا توجد مخرجات تطابق عوامل التصفية الحالية.',
+  'workspaceArtifactLibrary.persistenceUnavailable':
+    'حفظ المخرجات معطّل في هذه الخدمة الخلفية.',
+  'workspaceArtifactLibrary.runtimeUnavailable':
+    'بيئة تشغيل مساحة العمل غير متاحة.',
+  'workspaceArtifactLibrary.loadFailed': 'تعذر تحميل مكتبة المخرجات:',
+  'workspaceArtifactLibrary.sessionErrorsTitle': 'أخطاء الفحص حسب الجلسة',
+  'workspaceArtifactLibrary.sessionFallback': 'جلسة',
+  'workspaceArtifactLibrary.archivedBadge': 'مؤرشفة',
+  'workspaceArtifactLibrary.activeBadge': 'نشطة',
+  'workspaceArtifactLibrary.openSession': 'فتح الجلسة',
+  'workspaceArtifactLibrary.jumpToPreview': 'فتح الجلسة للمعاينة',
+  'workspaceArtifactLibrary.selectPrompt': 'اختر مخرجًا لمعاينته هنا.',
+  'workspaceArtifactLibrary.loadMore': 'عرض المزيد',
+  'workspaceArtifactLibrary.refresh': 'تحديث',
+  'workspaceArtifactLibrary.retry': 'إعادة المحاولة',
+};

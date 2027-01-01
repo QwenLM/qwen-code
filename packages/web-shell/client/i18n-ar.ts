@@ -61,6 +61,7 @@ import { GOAL_STAGES_MESSAGES_AR } from './components/workflow/goal-stages-messa
 import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
 import { SWARM_PANEL_MESSAGES_AR } from './components/swarm/swarm-messages.js';
 import { ARTIFACT_LIST_MESSAGES_AR } from './components/artifacts/artifact-list-messages.js';
+import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_AR } from './components/artifacts/workspace-artifact-library-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
@@ -182,6 +183,7 @@ export const AR: Messages = {
   ...TEAM_PANEL_MESSAGES_AR,
   ...SWARM_PANEL_MESSAGES_AR,
   ...ARTIFACT_LIST_MESSAGES_AR,
+  ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_AR,
   ...NEW_SESSION_POLICY_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
