@@ -25,7 +25,9 @@
     "client/components/sidebar/SessionTreeControls.parent-catalog.test.tsx",
     "client/plugins/slot-registry.test.ts",
     "client/plugins/WebShellSlotProvider.test.tsx",
-    "client/plugins/SlotIntegration.test.tsx"
+    "client/plugins/SlotIntegration.test.tsx",
+    "client/plugins/Slice2Integration.test.tsx",
+    "client/components/right-panel/right-panel-registry.test.ts"
   ],
   "exclude": ["node_modules", "dist"]
 }

@@ -2,10 +2,10 @@
 
 [English](2027-01-01-web-shell-plugin-slots.md) | [简体中文](2027-01-01-web-shell-plugin-slots.zh-CN.md)
 
-- **Status:** Slice 1 implemented; Slices 2–4 planned
+- **Status:** Slices 1–2 implemented; Slices 3–4 planned
 - **Date:** 2027-01-01
 - **Code baseline:** `origin/main` @ `9c5a55a88b47d`
-- **Scope:** `packages/web-shell` (`client/plugins/` typed slot registry, `WebShellPlugin` lifecycle, slot-level `ErrorBoundary` isolation, and first-wave slot bindings across `App`, `ManagedAgentWebShell`, `WebShellTranscript`, `ToolGroup`, `AssistantMessage`, `ChatEditor`, `ArtifactPanel`, and `ManagedRightPanel`). Builds alongside [Web Shell Main Panel Registry Design](2026-12-18-web-shell-panel-registry.md) (S1–S2 implemented; S3–S5 planned) and [Custom Sidebar Entries](web-shell-custom-sidebar.md).
+- **Scope:** `packages/web-shell` (`client/plugins/` typed slot registry, `WebShellPlugin` lifecycle, slot-level `ErrorBoundary` isolation, `components/right-panel/right-panel-registry.ts` S4 tab metadata single source, and Slice 1–2 slot bindings across `App`, `ManagedAgentWebShell`, `WebShellTranscript`, `ToolGroup`, `AssistantMessage`, `ChatEditor`, `ArtifactPanel`, `ManagedRightPanel`, `WorkspaceFileBrowser`, and `ArtifactsListPanel`). Builds alongside [Web Shell Main Panel Registry Design](2026-12-18-web-shell-panel-registry.md) (S1–S2 implemented; S3–S5 planned) and [Custom Sidebar Entries](web-shell-custom-sidebar.md).
 
 ## Problem Statement
 
@@ -61,24 +61,33 @@ Subscriptions are **per-slot** (`subscribeSlot(name, listener)`) with cached imm
 Every slot render wrapper reuses `packages/web-shell/client/components/ErrorBoundary.tsx`:
 
 - `tool.view` (`keyed`): error fallback invokes `renderDefault()` so the built-in tool card still renders.
+- `right-panel.tab` (`keyed`): error fallback renders an accessible alert panel with a close-tab action so a crashing plugin tab never breaks sibling built-in tabs.
 - `tool.header.extra` (`chain`): error fallback degrades to legacy `renderToolHeaderExtra` and then `DefaultToolHeaderExtra`.
 - `welcome.header` / `welcome.footer` (`single`): error fallback degrades to legacy `renderWelcomeHeader`/`renderWelcomeFooter` and then `<WelcomeHeader />` / `null`.
-- Additive `list` slots (`tool.annotation`, `assistant.turn.footer`, `composer.toolbar.*`, `right-panel.empty.action`): each entry has its own `ErrorBoundary` falling back to `null`, so a crashing sibling never affects healthy siblings or surrounding chrome.
+- Additive `list` slots (`tool.annotation`, `assistant.turn.footer`, `composer.toolbar.*`, `right-panel.empty.action`, `right-panel.menu.item`, `file.actions`, `artifact.actions`): each entry has its own `ErrorBoundary` falling back to `null`, so a crashing sibling never affects healthy siblings or surrounding chrome.
 
-### 4. Slice 1 Built-In Slot Catalog (All Wired to Production Render Sites)
+### 4. Built-In Slot Catalog (Slices 1–2, All Wired to Production Render Sites)
 
-| Slot Name                  | Kind     | Render Site                                                                                | Backward Compatibility with `WebShellCustomization`                                  |
-| -------------------------- | -------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `welcome.header`           | `single` | `App.tsx`, `ManagedSessionsPage.tsx`, `WorkspaceBindingCreator.tsx` via `WelcomeSlots.tsx` | Slot overrides `renderWelcomeHeader`; absent/error falls back to legacy → built-in.  |
-| `welcome.footer`           | `single` | `App.tsx`, `ManagedSessionsPage.tsx`, `WorkspaceBindingCreator.tsx` via `WelcomeSlots.tsx` | Slot overrides `renderWelcomeFooter`; absent/error falls back to legacy → `null`.    |
-| `tool.view`                | `keyed`  | `ToolGroup.tsx` (`ToolLine`) via `ToolSlots.tsx`                                           | Keyed by `tool.toolName`; receives `renderDefault` to replace or wrap default row.   |
-| `tool.header.extra`        | `chain`  | `ToolGroup.tsx` (`ToolHeaderExtra`) via `ToolSlots.tsx`                                    | First matching entry wins; falls back to `renderToolHeaderExtra` → default header.   |
-| `tool.annotation`          | `list`   | `ToolGroup.tsx` (`ToolLine` summary row) via `ToolSlots.tsx`                               | Additive inline annotations after header extra; renders nothing when empty.          |
-| `assistant.turn.footer`    | `list`   | `AssistantMessage.tsx` via `MessageSlots.tsx`                                              | Composes alongside `renderAssistantTurnFooter` inside `.customFooter`.               |
-| `composer.toolbar.start`   | `list`   | `ChatEditor.tsx` via `ComposerSlots.tsx`                                                   | Composes alongside `renderComposerToolbarStart`; triggers layout measurement update. |
-| `composer.toolbar.end`     | `list`   | `ChatEditor.tsx` via `ComposerSlots.tsx`                                                   | Composes alongside `renderComposerToolbarEnd`; triggers layout measurement update.   |
-| `composer.toolbar.right`   | `list`   | `ChatEditor.tsx` via `ComposerSlots.tsx`                                                   | Composes alongside `renderComposerToolbarRight`; triggers layout measurement update. |
-| `right-panel.empty.action` | `list`   | `ArtifactPanel.tsx` & `ManagedRightPanel.tsx` via `RightPanelSlots.tsx`                    | Appended as isolated `RightPanelEmptyAction` nodes in `RightPanelShell`.             |
+| Slot Name                  | Kind     | Render Site                                                                                | Backward Compatibility & Multi-Surface Behavior                                              |
+| -------------------------- | -------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `welcome.header`           | `single` | `App.tsx`, `ManagedSessionsPage.tsx`, `WorkspaceBindingCreator.tsx` via `WelcomeSlots.tsx` | Slot overrides `renderWelcomeHeader`; absent/error falls back to legacy → built-in.          |
+| `welcome.footer`           | `single` | `App.tsx`, `ManagedSessionsPage.tsx`, `WorkspaceBindingCreator.tsx` via `WelcomeSlots.tsx` | Slot overrides `renderWelcomeFooter`; absent/error falls back to legacy → `null`.            |
+| `tool.view`                | `keyed`  | `ToolGroup.tsx` (`ToolLine`) via `ToolSlots.tsx`                                           | Keyed by `tool.toolName`; receives `renderDefault` to replace or wrap default row.           |
+| `tool.header.extra`        | `chain`  | `ToolGroup.tsx` (`ToolHeaderExtra`) via `ToolSlots.tsx`                                    | First matching entry wins; falls back to `renderToolHeaderExtra` → default header.           |
+| `tool.annotation`          | `list`   | `ToolGroup.tsx` (`ToolLine` summary row) via `ToolSlots.tsx`                               | Additive inline annotations after header extra; renders nothing when empty.                  |
+| `assistant.turn.footer`    | `list`   | `AssistantMessage.tsx` via `MessageSlots.tsx`                                              | Composes alongside `renderAssistantTurnFooter` inside `.customFooter`.                       |
+| `composer.toolbar.start`   | `list`   | `ChatEditor.tsx` via `ComposerSlots.tsx`                                                   | Composes alongside `renderComposerToolbarStart`; triggers layout measurement update.         |
+| `composer.toolbar.end`     | `list`   | `ChatEditor.tsx` via `ComposerSlots.tsx`                                                   | Composes alongside `renderComposerToolbarEnd`; triggers layout measurement update.           |
+| `composer.toolbar.right`   | `list`   | `ChatEditor.tsx` via `ComposerSlots.tsx`                                                   | Composes alongside `renderComposerToolbarRight`; triggers layout measurement update.         |
+| `right-panel.tab`          | `keyed`  | `ArtifactPanel.tsx` & `ManagedRightPanel.tsx` via `RightPanelSlots.tsx`                    | Ephemeral `plugin:<key>` tabs managed alongside built-ins without polluting saved tab state. |
+| `right-panel.menu.item`    | `list`   | `ArtifactPanel.tsx` & `ManagedRightPanel.tsx` via `RightPanelShell` `+` menu               | Supplies `renderItem` (Radix `DropdownMenuItem`) + `openPluginTab` for keyboard-safe menus.  |
+| `right-panel.empty.action` | `list`   | `ArtifactPanel.tsx` & `ManagedRightPanel.tsx` via `RightPanelSlots.tsx`                    | Appended as isolated `RightPanelEmptyAction` nodes with `openPluginTab` support.             |
+| `file.actions`             | `list`   | `WorkspaceFileBrowser.tsx` (`file-browser`) & `ArtifactPanel.tsx` (`file-preview`)         | Single registration appears in both file browser toolbar and file preview action bar.        |
+| `artifact.actions`         | `list`   | `ArtifactsListPanel.tsx` (`artifacts-list`) & `ArtifactPanel.tsx` (`artifact-detail`)      | Single registration appears as non-nested row action in list and in artifact detail bar.     |
+
+### 4.1 Right-Panel Tab Metadata Registry (`right-panel-registry.ts`, S4 Alignment)
+
+`packages/web-shell/client/components/right-panel/right-panel-registry.ts` extracts compile-time-exhaustive metadata (`RIGHT_PANEL_TAB_SPECS`) for every built-in `ArtifactPanelTab['kind']` (`workspaceScoped`, `keepAlive`, `persistable`, `hidesTabIcon`, `usesArtifactIconChrome`), replacing scattered hardcoded checks in `ArtifactPanel.tsx`. Plugin tabs use the reserved `plugin:` ID namespace (`buildPluginRightPanelTabId`), reset automatically on session switches, yield focus whenever the host activates a built-in tab, and auto-prune if their keyed plugin registration is disposed.
 
 ### 5. Bundle & Transcript Isolation
 
@@ -86,12 +95,12 @@ Every slot render wrapper reuses `packages/web-shell/client/components/ErrorBoun
 
 ### 6. Phased Roadmap (Slices 1–4)
 
-| Slice       | Priority | Scope                                                                                                                                                                               | Status          |
-| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| **Slice 1** | P0       | `WebShellSlotRegistry` (`single`/`list`/`keyed`/`chain`), `WebShellPlugin`, `WebShellSlotProvider`, ErrorBoundary isolation, and 10 production slots across Web Shell & Transcript. | **Implemented** |
-| **Slice 2** | P0       | Right-panel `keyed` tab & previewer registry (aligned with panel-registry S4 `right-panel-registry.ts`) plus shared `file.actions` / `artifact.actions` list slots.                 | Planned         |
-| **Slice 3** | P1       | Sidebar session-row decorations (`leading`/`trailing`), unified context-menu registry, settings sections, UnifiedChanges Diff lenses & line annotations, and Markdown fence HOC.    | Planned         |
-| **Slice 4** | P2       | External `qwen-extension.json` declarative `webUi` manifest (aligned with panel-registry S5), rendered strictly inside `McpApp` iframe sandboxes, plus `PluginManagerPage` tabs.    | Planned         |
+| Slice       | Priority | Scope                                                                                                                                                                                     | Status          |
+| ----------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| **Slice 1** | P0       | `WebShellSlotRegistry` (`single`/`list`/`keyed`/`chain`), `WebShellPlugin`, `WebShellSlotProvider`, ErrorBoundary isolation, and 10 production slots across Web Shell & Transcript.       | **Implemented** |
+| **Slice 2** | P0       | `right-panel-registry.ts` (S4 metadata single source), `right-panel.tab` (`keyed`), `right-panel.menu.item` (`list`), and shared multi-surface `file.actions` / `artifact.actions` slots. | **Implemented** |
+| **Slice 3** | P1       | Sidebar session-row decorations (`leading`/`trailing`), unified context-menu registry, settings sections, UnifiedChanges Diff lenses & line annotations, and Markdown fence HOC.          | Planned         |
+| **Slice 4** | P2       | External `qwen-extension.json` declarative `webUi` manifest (aligned with panel-registry S5), rendered strictly inside `McpApp` iframe sandboxes, plus `PluginManagerPage` tabs.          | Planned         |
 
 ## Constraints and Risks
 
@@ -99,23 +108,24 @@ Every slot render wrapper reuses `packages/web-shell/client/components/ErrorBoun
 - **Zero regressions for legacy hosts:** When no plugins are registered, DOM output and callback invocation arguments match prior behavior identically.
 - **No dynamic code execution:** Trusted host plugins are standard compiled TypeScript/React modules passed via props or `createWebShellSlotRegistry()`. Untrusted extension UI remains deferred to Slice 4's sandboxed iframe bridge.
 
-## Validation Plan and Acceptance Criteria (Slice 1)
+## Validation Plan and Acceptance Criteria (Slices 1–2)
 
-1. **Registry contract tests (`slot-registry.test.ts`):**
+1. **Registry contract tests (`slot-registry.test.ts` & `right-panel-registry.test.ts`):**
    - `single`: priority shadowing, equal-priority `WebShellSlotConflictError`, restoration on dispose, idempotent dispose.
    - `list`: ascending `order`, insertion-order tie-break, duplicate/blank `id` rejection.
    - `keyed`: exact key lookup, prototype-key safety (`__proto__`, `toString`, `constructor`), per-key priority shadowing and conflict error.
    - `chain`: descending `priority`, predicate filtering, throwing-predicate isolation, duplicate `id` rejection.
    - `use(plugin)`: unique `id`, atomic rollback on mid-setup throw, custom cleanup + registration detach on dispose.
    - Per-slot subscriber isolation and snapshot reference stability for `useSyncExternalStore`.
+   - `right-panel-registry.ts`: exhaustive `RIGHT_PANEL_TAB_SPECS` flags (`workspaceScoped`, `keepAlive`, `persistable`, `hidesTabIcon`, `usesArtifactIconChrome`) and `plugin:` tab ID helpers.
 2. **Provider and isolation tests (`WebShellSlotProvider.test.tsx`):**
    - Pre-paint `useLayoutEffect` mount and inline-array stability for declarative `plugins`, React StrictMode double-effect survival, unmount cleanup, ancestor passthrough, imperative `registry` live updates, combined `registry + plugins`, faulty `setup()` isolation, and per-entry `ErrorBoundary` fallback behavior.
-3. **Production integration tests (`SlotIntegration.test.tsx`):**
-   - End-to-end rendering of `tool.view`, `tool.header.extra`, `tool.annotation` in `ToolGroup`, `assistant.turn.footer` in `WebShellTranscript`/`AssistantMessage`, `composer.toolbar.*` in `ComposerSlots`, `welcome.header`/`welcome.footer` in `WelcomeSlots`, and `right-panel.empty.action` in `RightPanelShell` + `RightPanelSlots`, verifying both plugin composition and legacy prop compatibility.
+3. **Production integration tests (`SlotIntegration.test.tsx` & `Slice2Integration.test.tsx`):**
+   - End-to-end rendering of `tool.view`, `tool.header.extra`, `tool.annotation` in `ToolGroup`, `assistant.turn.footer` in `WebShellTranscript`/`AssistantMessage`, `composer.toolbar.*` in `ComposerSlots`, `welcome.header`/`welcome.footer` in `WelcomeSlots`, `right-panel.tab` / `right-panel.menu.item` / `right-panel.empty.action` in `RightPanelShell` + `useRightPanelPluginExtensions`, and multi-surface `file.actions` / `artifact.actions` across `FileActionsSlot`, `ActiveTabPluginActionBar`, and `ArtifactsListPanel`.
 4. **Build and static gates:**
    - `npm run build` (including app, lib, transcript, and `.d.ts` targets), `npm run typecheck`, `npm run lint`, `npm run format:check`, and `node scripts/ts-file-size-ratchet.mjs` all pass.
 
 ## Open Questions
 
-- Slice 2 will finalize whether built-in right-panel tabs migrate incrementally onto `keyed` slots alongside `right-panel-registry.ts` (S4) or expose custom tabs first while keeping built-in tab state transitions unchanged.
+- Slice 2 kept built-in right-panel tab state transitions and `localStorage` persistence untouched while exposing `right-panel-registry.ts` (S4) and ephemeral `plugin:` tabs; a future follow-up may optionally add declarative file-previewer (`keyed` by MIME/extension) slots if external previewers emerge.
 - Slice 4 (`qwen-extension.json` `webUi` manifest) will settle capability permissions and activation events once the first official extension requires a sandboxed Web Shell surface.

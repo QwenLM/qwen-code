@@ -63,7 +63,7 @@ import type {
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
-import { useRightPanelEmptyActionSlots } from '../../plugins/RightPanelSlots';
+import { useRightPanelPluginExtensions } from '../../plugins/RightPanelSlots';
 
 const MAX_OPEN_TABS = 20;
 
@@ -725,6 +725,21 @@ export function ManagedRightPanel({
         ]
       : []),
   ];
+  const activeTab =
+    visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
+  const pluginPanel = useRightPanelPluginExtensions({
+    builtinTabs: visibleTabs,
+    builtinActiveTabId: activeTab?.id ?? null,
+    currentSessionId: sessionId,
+    resetKey: sessionKey,
+    onSelectBuiltinTab: selectTab,
+    onCloseBuiltinTab: closeTab,
+    onClosePanel: closePanel,
+  });
+  const allMenuEntries: RightPanelMenuEntry[] = [
+    ...menuEntries,
+    ...pluginPanel.pluginMenuEntries,
+  ];
   const emptyActions: RightPanelEmptyAction[] = [
     ...contributions.map((contribution) => ({
       key: contribution.kind,
@@ -744,13 +759,8 @@ export function ManagedRightPanel({
           },
         ]
       : []),
-    ...useRightPanelEmptyActionSlots({
-      currentSessionId: sessionId,
-      close: closePanel,
-    }),
+    ...pluginPanel.pluginEmptyActions,
   ];
-  const activeTab =
-    visibleTabs.find((tab) => tab.id === activeTabId) ?? visibleTabs[0];
 
   useEffect(() => {
     if (!persistSessionState || closingRef.current) return;
@@ -788,11 +798,11 @@ export function ManagedRightPanel({
 
   const shell = (
     <RightPanelShell
-      tabs={tabDescriptors}
-      activeTabId={activeTab?.id ?? null}
-      onSelectTab={selectTab}
-      onCloseTab={closeTab}
-      menuEntries={menuEntries}
+      tabs={[...tabDescriptors, ...pluginPanel.pluginTabDescriptors]}
+      activeTabId={pluginPanel.effectiveActiveTabId}
+      onSelectTab={pluginPanel.handleSelectTab}
+      onCloseTab={pluginPanel.handleCloseTab}
+      menuEntries={allMenuEntries}
       menuTriggerRef={menuTriggerRef}
       emptyActions={emptyActions}
       variant={canDock ? 'docked' : 'drawer'}
@@ -811,7 +821,8 @@ export function ManagedRightPanel({
           (entry) => entry.kind === tab.kind,
         );
         if (!contribution) return null;
-        const isActive = tab.id === activeTab?.id;
+        const isActive =
+          !pluginPanel.isPluginTabActive && tab.id === activeTab?.id;
         return (
           <div key={tab.id} className="h-full" hidden={!isActive}>
             {contribution.render(tab, {
@@ -822,6 +833,7 @@ export function ManagedRightPanel({
           </div>
         );
       })}
+      {pluginPanel.renderActivePluginTab()}
     </RightPanelShell>
   );
 

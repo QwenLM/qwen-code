@@ -6,6 +6,7 @@
 
 import type { ReactNode } from 'react';
 import type { ACPToolCall } from '../adapters/types';
+import type { WebShellSessionArtifact } from '../components/artifacts/session-artifact-contract';
 import type { WelcomeHeaderProps } from '../components/WelcomeHeader';
 import type {
   ToolHeaderExtraRenderInfo,
@@ -45,11 +46,82 @@ export interface WebShellToolAnnotationSlotProps {
   readonly workspaceCwd?: string;
 }
 
+/** Request payload used to open or focus a plugin-owned right-panel tab. */
+export interface WebShellOpenPluginTabRequest {
+  /** Key registered in the `right-panel.tab` keyed slot. */
+  readonly tabKey: string;
+  /** Optional instance suffix allowing multiple open tabs of the same `tabKey`. */
+  readonly instanceId?: string;
+  /** Display title shown in the right-panel tab strip. */
+  readonly title: string;
+  /** Optional leading icon shown in the right-panel tab strip. */
+  readonly icon?: ReactNode;
+  /** Optional opaque payload forwarded to the `right-panel.tab` renderer. */
+  readonly data?: unknown;
+}
+
+/** Props passed to a `right-panel.tab` keyed slot renderer. */
+export interface WebShellRightPanelTabSlotProps {
+  readonly tabId: string;
+  readonly tabKey: string;
+  readonly title: string;
+  readonly data?: unknown;
+  readonly workspaceCwd?: string;
+  readonly currentSessionId?: string;
+  readonly closeTab: () => void;
+  readonly closePanel: () => void;
+  readonly openPluginTab: (request: WebShellOpenPluginTabRequest) => void;
+}
+
+/** Descriptor accepted by `renderItem` inside `right-panel.menu.item`. */
+export interface WebShellRightPanelMenuItemDescriptor {
+  readonly label: string;
+  readonly icon?: ReactNode;
+  readonly disabled?: boolean;
+  readonly onSelect: () => void;
+}
+
+/** Props passed to a `right-panel.menu.item` list slot renderer. */
+export interface WebShellRightPanelMenuItemSlotProps {
+  readonly workspaceCwd?: string;
+  readonly currentSessionId?: string;
+  readonly openPluginTab: (request: WebShellOpenPluginTabRequest) => void;
+  readonly closePanel: () => void;
+  /** Renders a keyboard-accessible dropdown menu item matching built-in styling. */
+  readonly renderItem: (
+    item: WebShellRightPanelMenuItemDescriptor,
+  ) => ReactNode;
+}
+
 /** Props passed to a `right-panel.empty.action` list slot renderer. */
 export interface WebShellRightPanelEmptyActionSlotProps {
   readonly workspaceCwd?: string;
   readonly currentSessionId?: string;
   readonly close: () => void;
+  readonly openPluginTab?: (request: WebShellOpenPluginTabRequest) => void;
+}
+
+export type WebShellFileActionSurface = 'file-browser' | 'file-preview';
+
+/** Props passed to a shared `file.actions` list slot renderer. */
+export interface WebShellFileActionSlotProps {
+  readonly path: string;
+  readonly workspaceCwd?: string;
+  readonly sizeBytes?: number;
+  readonly mimeType?: string;
+  readonly surface: WebShellFileActionSurface;
+}
+
+export type WebShellArtifactActionSurface =
+  | 'artifacts-list'
+  | 'artifact-detail';
+
+/** Props passed to a shared `artifact.actions` list slot renderer. */
+export interface WebShellArtifactActionSlotProps {
+  readonly artifact: WebShellSessionArtifact;
+  readonly workspaceCwd?: string;
+  readonly currentSessionId?: string;
+  readonly surface: WebShellArtifactActionSurface;
 }
 
 /**
@@ -83,9 +155,23 @@ export interface WebShellSlotMap {
     'list',
     WebShellComposerToolbarRightRenderInfo
   >;
+  'right-panel.tab': WebShellSlotContract<
+    'keyed',
+    WebShellRightPanelTabSlotProps,
+    string
+  >;
+  'right-panel.menu.item': WebShellSlotContract<
+    'list',
+    WebShellRightPanelMenuItemSlotProps
+  >;
   'right-panel.empty.action': WebShellSlotContract<
     'list',
     WebShellRightPanelEmptyActionSlotProps
+  >;
+  'file.actions': WebShellSlotContract<'list', WebShellFileActionSlotProps>;
+  'artifact.actions': WebShellSlotContract<
+    'list',
+    WebShellArtifactActionSlotProps
   >;
 }
 

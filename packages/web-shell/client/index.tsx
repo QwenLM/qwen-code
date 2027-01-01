@@ -529,7 +529,15 @@ export {
   type WebShellSlotProviderProps,
 } from './plugins/WebShellSlotProvider';
 export type {
+  WebShellArtifactActionSlotProps,
+  WebShellArtifactActionSurface,
+  WebShellFileActionSlotProps,
+  WebShellFileActionSurface,
+  WebShellOpenPluginTabRequest,
   WebShellRightPanelEmptyActionSlotProps,
+  WebShellRightPanelMenuItemDescriptor,
+  WebShellRightPanelMenuItemSlotProps,
+  WebShellRightPanelTabSlotProps,
   WebShellSlotContract,
   WebShellSlotKey,
   WebShellSlotKind,

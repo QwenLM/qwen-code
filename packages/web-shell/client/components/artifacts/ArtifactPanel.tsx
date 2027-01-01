@@ -5,6 +5,11 @@ import {
   type RightPanelMenuEntry,
   type RightPanelTabDescriptor,
 } from '../right-panel/RightPanelShell';
+import {
+  getRightPanelTabSpec,
+  isNonKeepAliveRightPanelTab,
+  isWorkspaceScopedRightPanelTabKind,
+} from '../right-panel/right-panel-registry';
 import { hasReloadSurvivableDaemonToken } from '../../config/daemon';
 import type {
   DaemonSessionArtifact,
@@ -20,7 +25,8 @@ import {
   useWebShellCustomization,
   type WebShellRightPanelItem,
 } from '../../customization';
-import { useRightPanelEmptyActionSlots } from '../../plugins/RightPanelSlots';
+import { ActiveTabPluginActionBar } from '../../plugins/FileAndArtifactSlots';
+import { useRightPanelPluginExtensions } from '../../plugins/RightPanelSlots';
 import {
   TableComposerProvider,
   MarkdownSourceContext,
@@ -537,13 +543,7 @@ type WorkspaceScopedArtifactPanelTab = Extract<
 function isWorkspaceScopedTab(
   tab: ArtifactPanelTab,
 ): tab is WorkspaceScopedArtifactPanelTab {
-  return (
-    tab.kind === 'review' ||
-    tab.kind === 'file' ||
-    tab.kind === 'artifact' ||
-    tab.kind === 'scheduled_task' ||
-    tab.kind === 'pr'
-  );
+  return tab.kind !== 'pending' && isWorkspaceScopedRightPanelTabKind(tab.kind);
 }
 
 function getArtifactPanelTabKind(
@@ -1039,7 +1039,21 @@ export function ArtifactPanel({
     },
     [],
   );
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const selectedBuiltinTab =
+    tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const pluginPanel = useRightPanelPluginExtensions({
+    builtinTabs: tabs,
+    builtinActiveTabId: selectedBuiltinTab?.id ?? activeTabId,
+    workspaceCwd,
+    currentSessionId,
+    resetKey: currentSessionId,
+    onSelectBuiltinTab: onSelectTab,
+    onCloseBuiltinTab: onCloseTab,
+    onClosePanel: onClose,
+  });
+  const activeTab = pluginPanel.isPluginTabActive
+    ? undefined
+    : selectedBuiltinTab;
   const { showStop, stopDisabled, cancelActiveSubSession } = useSubSessionStop({
     activeTab,
     tasks: subSessionTasks,
@@ -1256,6 +1270,7 @@ export function ArtifactPanel({
         icon: <SessionStatusIcon {...status} decorative />,
       };
     }
+    const tabSpec = getRightPanelTabSpec(getArtifactPanelTabKind(tab));
     return {
       id: tab.id,
       title:
@@ -1270,11 +1285,10 @@ export function ArtifactPanel({
         tab.kind === 'terminal'
           ? `${t('terminal.tabs.close')}: ${tab.title}`
           : undefined,
-      icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
-      iconClassName:
-        getArtifactPanelTabKind(tab) === 'artifact'
-          ? styles.tabArtifactIcon
-          : undefined,
+      icon: tabSpec.hidesTabIcon ? undefined : renderTabIcon(tab),
+      iconClassName: tabSpec.usesArtifactIconChrome
+        ? styles.tabArtifactIcon
+        : undefined,
     };
   });
   const menuEntries: RightPanelMenuEntry[] = [
@@ -1368,6 +1382,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
+    ...pluginPanel.pluginMenuEntries,
   ];
   const emptyActions: RightPanelEmptyAction[] = [
     ...(items.includes('files')
@@ -1605,11 +1620,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...useRightPanelEmptyActionSlots({
-      workspaceCwd,
-      currentSessionId,
-      close: onClose,
-    }),
+    ...pluginPanel.pluginEmptyActions,
   ];
 
   const panelComposer =
@@ -1620,10 +1631,10 @@ export function ArtifactPanel({
       : undefined;
   const panel = (
     <RightPanelShell
-      tabs={tabDescriptors}
-      activeTabId={activeTabId}
-      onSelectTab={onSelectTab}
-      onCloseTab={onCloseTab}
+      tabs={[...tabDescriptors, ...pluginPanel.pluginTabDescriptors]}
+      activeTabId={pluginPanel.effectiveActiveTabId}
+      onSelectTab={pluginPanel.handleSelectTab}
+      onCloseTab={pluginPanel.handleCloseTab}
       menuEntries={menuEntries}
       menuTriggerRef={rename.menuTriggerRef}
       emptyActions={emptyActions}
@@ -1780,6 +1791,19 @@ export function ArtifactPanel({
             actions={activeWorkspaceActions}
           />
         )}
+        <ActiveTabPluginActionBar
+          filePath={
+            activeTab?.kind === 'file'
+              ? activeTab.workspacePath
+              : activeTabArtifact?.workspacePath
+          }
+          fileMimeType={
+            activeTab?.kind === 'file' ? activeTab.previewMimeType : undefined
+          }
+          artifact={activeTabArtifact}
+          workspaceCwd={activeWorkspaceIdentity?.workspaceCwd ?? workspaceCwd}
+          currentSessionId={currentSessionId}
+        />
         {canPreviewAttachment && (
           <button
             type="button"
@@ -1808,11 +1832,7 @@ export function ArtifactPanel({
             )}
           </button>
         )}
-        {activeTab &&
-        activeTab.kind !== 'terminal' &&
-        activeTab.kind !== 'web_preview' &&
-        activeTab.kind !== 'files' &&
-        activeTab.kind !== 'sub_sessions' ? (
+        {activeTab && isNonKeepAliveRightPanelTab(activeTab) ? (
           activeTab.kind === 'pending' ? (
             <div
               className={styles.empty}
@@ -2233,6 +2253,7 @@ export function ArtifactPanel({
             />
           )
         ) : null}
+        {pluginPanel.renderActivePluginTab()}
       </PreviewInsertScope>
     </RightPanelShell>
   );
