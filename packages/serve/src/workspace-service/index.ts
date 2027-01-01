@@ -31,10 +31,10 @@ import {
   createIdleAcpPreflightCells,
   mapDomainErrorToErrorKind,
   type ServeWorkspacePreflightStatus,
-  type ServeWorkspaceSkillsRefreshResult,
   type ServeWorkspaceSkillsStatus,
 } from '@qwen-code/acp-bridge/status';
 import type { WorkspaceReloadResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type { WorkspaceMcpRestartParams } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { PERMISSIONS_SET_RULES_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 
 import {
@@ -559,10 +559,10 @@ export function createDaemonWorkspaceService(
     invalidateWorkspaceSkillsInventory();
     if (!(isChannelLive?.() ?? false)) return;
     try {
-      const refreshed = (await invokeWorkspaceCommand(
+      const refreshed = await invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
         { cwd: boundWorkspace, reason: 'content' },
-      )) as ServeWorkspaceSkillsRefreshResult;
+      );
       // `content` is the only reason that refreshes skill caches, so this is
       // the one path where a non-zero count is meaningful. The mutation itself
       // still succeeded; surface the partial refresh rather than dropping it.
@@ -1292,10 +1292,10 @@ export function createDaemonWorkspaceService(
         invalidateWorkspaceSkillsInventory();
         if (channelLive && refreshRuntime) {
           try {
-            const refreshed = (await invokeWorkspaceCommand(
+            const refreshed = await invokeWorkspaceCommand(
               SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
               { cwd: boundWorkspace, reason: 'settings' },
-            )) as ServeWorkspaceSkillsRefreshResult;
+            );
             assertActiveGeneration();
             sessionsRefreshed = refreshed.sessionsRefreshed;
             // `reason: 'settings'` never touches skill caches, so
@@ -1407,10 +1407,10 @@ export function createDaemonWorkspaceService(
         invalidateWorkspaceSkillsInventory();
         if (channelLive) {
           try {
-            const refreshed = (await invokeWorkspaceCommand(
+            const refreshed = await invokeWorkspaceCommand(
               SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
               { cwd: boundWorkspace, reason: 'settings' },
-            )) as ServeWorkspaceSkillsRefreshResult;
+            );
             assertActiveGeneration();
             sessionsRefreshed = refreshed.sessionsRefreshed;
             // `reason: 'settings'` never touches skill caches, so
@@ -1735,18 +1735,18 @@ export function createDaemonWorkspaceService(
       opts?: { entryIndex?: number },
     ) {
       assertActiveGeneration();
-      const params: Record<string, unknown> = { serverName };
+      const params: WorkspaceMcpRestartParams = { serverName };
       if (opts?.entryIndex !== undefined) {
-        params['entryIndex'] = opts.entryIndex;
+        params.entryIndex = opts.entryIndex;
       }
 
       let result: RestartMcpServerResult;
       try {
-        result = (await invokeWorkspaceCommand(
+        result = await invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
           params,
           { timeoutMs: MCP_RESTART_SERVER_DEADLINE_MS },
-        )) as RestartMcpServerResult;
+        );
       } catch (err) {
         const data = (err as { data?: unknown })?.data;
         if (data && typeof data === 'object') {
@@ -2027,14 +2027,14 @@ export function createDaemonWorkspaceService(
     async refreshWorkspaceSkills(_ctx, sessionIds) {
       assertActiveGeneration();
       try {
-        const result = (await invokeWorkspaceCommand(
+        const result = await invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
           {
             cwd: boundWorkspace,
             reason: 'all',
             ...(sessionIds !== undefined ? { sessionIds } : {}),
           },
-        )) as ServeWorkspaceSkillsRefreshResult;
+        );
         assertActiveGeneration();
         return result;
       } finally {

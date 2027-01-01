@@ -12,6 +12,7 @@
  */
 
 import type { Content, FunctionDeclaration } from '@google/genai';
+import type { Config } from '../../config/config.js';
 import type { ReasoningEffort } from '../../core/reasoning-effort.js';
 
 // ─── Agent Configuration ─────────────────────────────────────
@@ -97,6 +98,9 @@ export interface ToolConfig {
    */
   tools: Array<string | FunctionDeclaration>;
 
+  /** @internal Use MCP discovery for fresh built-in general-purpose workers. */
+  deferMcpTools?: boolean;
+
   /**
    * Optional execution-layer allowlist. Tool declarations remain unchanged,
    * but calls outside this list are rejected before scheduling or approval.
@@ -110,6 +114,9 @@ export interface ToolConfig {
    * patterns (e.g., "mcp__server" blocks all tools from that server).
    */
   disallowedTools?: string[];
+
+  /** Default workflow agents share the parent's Config, but not its conversation. */
+  getConditionalRulesRegistry?: Config['getConditionalRulesRegistry'];
 }
 
 /**

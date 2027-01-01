@@ -20,6 +20,7 @@ import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.j
 import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import type { BudgetExceeded } from './runBudget.js';
 import { runExitCleanup } from './cleanup.js';
+import { exitAfterStdout, limitStdoutFlush } from './flush-stdout.js';
 import { writeStderrLine } from './stdioHelpers.js';
 
 export { getErrorMessage };
@@ -103,10 +104,7 @@ async function exitAfterCleanup(
   exiting = true;
   onExitCommitted?.();
   await runExitCleanup();
-  // `return` so process.exit's `never` narrows the function's terminating
-  // statement — without it TS reports "function returning 'never' cannot
-  // have a reachable end point" because await doesn't propagate `never`.
-  return process.exit(code);
+  return exitAfterStdout(code);
 }
 
 /** Test-only — reset the exit-once latch between cases. */
@@ -220,8 +218,8 @@ export function handleToolError(
     if (options.approvalRequired) {
       process.stderr.write(
         `Warning: Tool "${displayName}" requires user approval but cannot execute in non-interactive mode.\n` +
-          `To enable automatic tool execution, use the -y flag (YOLO mode):\n` +
-          `Example: qwen -p 'your prompt' -y\n\n`,
+          `To run it, allow it with a rule, for example --allowed-tools 'Shell(npm test)', or choose another mode with --approval-mode.\n` +
+          `The -y flag (YOLO mode) approves every call.\n\n`,
       );
     } else {
       const reason = sanitizeForStderr(
@@ -265,6 +263,7 @@ export async function handleCancellationError(
   } else {
     writeStderrLine(cancellationError.message);
   }
+  limitStdoutFlush();
   return exitAfterCleanup(cancellationError.exitCode, onExitCommitted);
 }
 
@@ -306,6 +305,7 @@ export async function handleMaxTurnsExceededError(
   } else {
     writeStderrLine(maxTurnsError.message);
   }
+  limitStdoutFlush();
   return exitAfterCleanup(maxTurnsError.exitCode);
 }
 
@@ -333,5 +333,6 @@ export async function handleBudgetExceededError(
   } else {
     writeStderrLine(fatal.message);
   }
+  limitStdoutFlush();
   return exitAfterCleanup(fatal.exitCode, onExitCommitted);
 }

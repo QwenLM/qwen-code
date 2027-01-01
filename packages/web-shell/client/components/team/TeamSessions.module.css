@@ -1,0 +1,40 @@
+.sessions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  margin-top: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-block: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.summary {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.sessions button {
+  min-height: 2.75rem;
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.text {
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+@media (max-width: 480px) {
+  .summary {
+    flex-basis: 100%;
+  }
+}

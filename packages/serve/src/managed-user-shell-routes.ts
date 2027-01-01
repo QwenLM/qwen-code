@@ -12,7 +12,11 @@ import {
   managedRuntimeNoStore,
   type ManagedRuntimeRequestIdentity,
 } from './managed-runtime-attestation-contract.js';
-import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import {
+  type ManagedRuntimeTerminals,
+  type UserShellEnvironmentFactory,
+  UserShellNotStartedError,
+} from './managed-runtime-terminal.js';
 import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
 export { MANAGED_USER_SHELL_WORKER_ROUTE };
 
@@ -20,7 +24,9 @@ export function registerManagedUserShellRoutes(
   app: Application,
   identity: ManagedRuntimeRequestIdentity,
   terminals: ManagedRuntimeTerminals,
-): void {
+  createEnvironment?: UserShellEnvironmentFactory,
+): () => Promise<void> {
+  const pending = createEnvironment ? new Set<Promise<unknown>>() : undefined;
   app.post(
     MANAGED_USER_SHELL_WORKER_ROUTE.path,
     managedRuntimeNoStore,
@@ -56,25 +62,37 @@ export function registerManagedUserShellRoutes(
       const cancellation = new AbortController();
       const onClose = () => cancellation.abort();
       res.once('close', onClose);
+      const running = terminals.runCommand(
+        sessionId,
+        executionId,
+        cwdRelative,
+        command,
+        cancellation.signal,
+        createEnvironment,
+      );
+      pending?.add(running);
       try {
-        const outcome = await terminals.runCommand(
-          sessionId,
-          executionId,
-          cwdRelative,
-          command,
-          cancellation.signal,
-        );
+        const outcome = await running;
         if (!res.destroyed) {
           res.json({ protocolVersion, executionId, ...outcome });
         }
-      } catch {
+      } catch (error) {
         if (!res.destroyed) {
-          res.status(409).json({ code: 'managed_user_shell_unavailable' });
+          const code =
+            error instanceof UserShellNotStartedError
+              ? 'managed_user_shell_not_started'
+              : 'managed_user_shell_unavailable';
+          res.status(409).json({ code });
         }
       } finally {
+        pending?.delete(running);
         res.off('close', onClose);
       }
     },
     handleManagedRuntimeJsonError,
   );
+  // Closing the HTTP connections doesn't wait for asynchronous HOME cleanup.
+  return async () => {
+    if (pending) await Promise.allSettled(pending);
+  };
 }

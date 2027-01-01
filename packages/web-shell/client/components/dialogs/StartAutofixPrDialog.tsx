@@ -42,6 +42,7 @@ import styles from './StartAutofixPrDialog.module.css';
 export interface StartAutofixPrDialogProps {
   workspaces: DaemonWorkspaceCapability[];
   defaultWorkspaceCwd?: string;
+  requireExplicitWorkspaceChoice?: boolean;
   watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>;
   onStart: (request: AutofixPrStartSessionRequest) => Promise<void> | void;
   /** Open an already-active watch instead of starting a duplicate one. */
@@ -54,6 +55,7 @@ const POSITIVE_INT_RE = /^[1-9]\d*$/;
 export function StartAutofixPrDialog({
   workspaces,
   defaultWorkspaceCwd,
+  requireExplicitWorkspaceChoice = false,
   watchIndex,
   onStart,
   onOpenWatch,
@@ -61,6 +63,7 @@ export function StartAutofixPrDialog({
 }: StartAutofixPrDialogProps) {
   const { t } = useI18n();
   const { client } = useWorkspace();
+  const workspaceSelectRef = useRef<HTMLSelectElement | null>(null);
   const labeledWorkspaces = useMemo(
     () =>
       disambiguateWorkspaceLabels(
@@ -69,6 +72,7 @@ export function StartAutofixPrDialog({
     [workspaces],
   );
   const initialCwd = useMemo(() => {
+    if (requireExplicitWorkspaceChoice) return undefined;
     if (
       defaultWorkspaceCwd &&
       (workspaces.length === 0 ||
@@ -77,16 +81,26 @@ export function StartAutofixPrDialog({
       return defaultWorkspaceCwd;
     }
     return workspaces[0]?.cwd ?? defaultWorkspaceCwd;
-  }, [defaultWorkspaceCwd, workspaces]);
+  }, [defaultWorkspaceCwd, requireExplicitWorkspaceChoice, workspaces]);
 
   const [workspaceCwd, setWorkspaceCwd] = useState<string | undefined>(
     initialCwd,
   );
   useEffect(() => {
+    if (requireExplicitWorkspaceChoice) {
+      if (
+        workspaceCwd &&
+        workspaces.length > 0 &&
+        !workspaces.some((ws) => ws.cwd === workspaceCwd)
+      ) {
+        setWorkspaceCwd(undefined);
+      }
+      return;
+    }
     if (!workspaceCwd || !workspaces.some((ws) => ws.cwd === workspaceCwd)) {
       setWorkspaceCwd(initialCwd);
     }
-  }, [initialCwd, workspaceCwd, workspaces]);
+  }, [initialCwd, requireExplicitWorkspaceChoice, workspaceCwd, workspaces]);
   const [prInput, setPrInput] = useState('');
   const [mode, setMode] = useState<AutofixPrStartMode>('watch');
   const [everyInput, setEveryInput] = useState('2');
@@ -185,6 +199,12 @@ export function StartAutofixPrDialog({
       return;
     }
 
+    if (requireExplicitWorkspaceChoice && !workspaceCwd) {
+      setError(t('autofixPr.dialog.workspaceRequired'));
+      workspaceSelectRef.current?.focus();
+      return;
+    }
+
     const parsed = parseAutofixPrInput(prInput);
     if (!parsed) {
       setError(t('autofixPr.dialog.prInvalid'));
@@ -267,25 +287,46 @@ export function StartAutofixPrDialog({
           void handleSubmit();
         }}
       >
-        {workspaces.length > 1 && (
+        {requireExplicitWorkspaceChoice && (
+          <p
+            role="note"
+            data-testid="start-autofix-pr-local-notice"
+            className="m-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-muted-foreground"
+          >
+            {t('autofixPr.dialog.localDaemonNotice')}
+          </p>
+        )}
+        {(workspaces.length > 1 ||
+          (requireExplicitWorkspaceChoice && workspaces.length > 0)) && (
           <div className={styles.field}>
             <label htmlFor={workspaceSelectId} className={styles.label}>
               {t('autofixPr.dialog.workspace')}
             </label>
             <select
+              ref={workspaceSelectRef}
               id={workspaceSelectId}
+              data-testid="start-autofix-pr-workspace-select"
               className={styles.select}
               value={workspaceCwd ?? ''}
               disabled={submitting}
               onChange={(event) => {
-                setWorkspaceCwd(event.target.value);
+                setWorkspaceCwd(event.target.value || undefined);
                 setPrInput('');
                 setError(null);
               }}
             >
+              {requireExplicitWorkspaceChoice && (
+                <option value="" disabled>
+                  {t('autofixPr.dialog.chooseLocalWorkspace')}
+                </option>
+              )}
               {labeledWorkspaces.map((ws) => (
-                <option key={ws.id} value={ws.cwd}>
-                  {ws.label}
+                <option key={ws.id || ws.cwd} value={ws.cwd}>
+                  {requireExplicitWorkspaceChoice &&
+                  ws.label &&
+                  ws.label !== ws.cwd
+                    ? `${ws.label} (${ws.cwd})`
+                    : ws.label}
                 </option>
               ))}
             </select>

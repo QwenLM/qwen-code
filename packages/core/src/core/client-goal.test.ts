@@ -275,6 +275,7 @@ function setupGoalClient() {
     getModel: vi.fn(() => 'test-model'),
     getSkipNextSpeakerCheck: vi.fn(() => false),
     getMaxToolCallsPerTurn: vi.fn(() => Number.POSITIVE_INFINITY),
+    getUsageStatisticsEnabled: vi.fn(() => false),
     getToolRegistry: vi.fn(() => ({
       getAllToolNames: () => [],
       getTool: () => undefined,
@@ -1520,8 +1521,8 @@ describe('LlmClient Goal admission', () => {
   });
 
   it('passes loop detection failures to the host pause-reason resolver', async () => {
-    const { client, runtime } = setupGoalClient();
-    vi.spyOn(client['toolCallCap'], 'check').mockReturnValueOnce(true);
+    const { client, config, runtime } = setupGoalClient();
+    vi.mocked(config.getMaxToolCallsPerTurn).mockReturnValue(0);
     turnMocks.run.mockReturnValueOnce(
       streamOf({
         type: LlmEventType.ToolCallRequest,
@@ -1647,7 +1648,12 @@ describe('LlmClient Goal admission', () => {
 
   it('resets the tool-call cap before each Goal-owned Hook continuation', async () => {
     const { client, config } = setupGoalClient();
-    const reset = vi.spyOn(client['toolCallCap'], 'reset');
+    const { TurnToolCallCap } = await import(
+      '../services/turn-tool-call-cap.js'
+    );
+    const toolCallCap = new TurnToolCallCap(config);
+    toolCallCap.reset('goal-prompt');
+    const reset = vi.spyOn(toolCallCap, 'reset');
     const messageBus = blockStopHook(config, 'continue checking', 5);
 
     await drain(
@@ -1655,7 +1661,12 @@ describe('LlmClient Goal admission', () => {
         client,
         'continue',
         'goal-prompt',
-        { type: SendMessageType.Hook, ...exactPermit, goalOrigin: 'runtime' },
+        {
+          type: SendMessageType.Hook,
+          ...exactPermit,
+          goalOrigin: 'runtime',
+          toolCallCap,
+        },
         { turns: 2 },
       ),
     );

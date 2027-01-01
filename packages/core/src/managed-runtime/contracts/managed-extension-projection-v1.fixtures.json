@@ -9,7 +9,8 @@
     "child_run": {
       "shell": "background_shell",
       "child_agent": "child_agent",
-      "workflow": "workflow"
+      "workflow": "workflow",
+      "session_delegation": "session_delegation"
     },
     "child_acceptance": null,
     "channel_route": null,
@@ -51,6 +52,7 @@
     "channel_delivery",
     "child_agent",
     "monitor",
+    "session_delegation",
     "workflow"
   ],
   "taskIdCases": [

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RefObject } from 'react';
 import { BindSessionPrDialog } from '../dialogs/BindSessionPrDialogContent';
 import { ManagedGitHubPrsDialog } from './ManagedGitHubPrsDialog';
 import { ManagedPrPreview } from './ManagedPrPreview';
@@ -14,7 +15,9 @@ export function ManagedGitHubPrsDialogs({
   controller,
   sessions,
   onOpenSession,
+  restoreFocusRef,
 }: {
+  restoreFocusRef?: RefObject<HTMLElement | null>;
   controller: ManagedGitHubPrsController;
   sessions: readonly ManagedAgentSessionSummary[];
   onOpenSession?: (sessionId: string, workspaceId?: string) => void;
@@ -28,6 +31,7 @@ export function ManagedGitHubPrsDialogs({
     bindPrTarget,
     bindPrBusy,
     unbindingPrNumber,
+    unbindingPrUrl,
     bindPrError,
     bind,
     unbind,
@@ -46,6 +50,7 @@ export function ManagedGitHubPrsDialogs({
         workspaceId={workspaceId}
         cwdRelative={cwdRelative}
         clientId={clientId}
+        summaryCacheEnabled={githubPrsWorkspace.githubPrPreviewCache}
         onClose={closeWorkspace}
         onOpenFull={() =>
           controller.openWorkspace?.(
@@ -72,17 +77,27 @@ export function ManagedGitHubPrsDialogs({
           clientId={clientId}
           sessions={sessions}
           onOpenSession={onOpenSession}
-          modalRestoreFocusRef={githubPrsWorkspace.previewTrigger}
+          modalRestoreFocusRef={
+            githubPrsWorkspace.previewTrigger ?? restoreFocusRef
+          }
           onClose={closeWorkspace}
         />
       )}
       {bindPrTarget && (
         <BindSessionPrDialog
+          key={JSON.stringify([
+            storageKey,
+            clientId,
+            bindPrTarget.workspace?.workspaceId,
+            bindPrTarget.sessionId,
+          ])}
+          managedSessionId={bindPrTarget.sessionId}
           workspaceCwd={bindPrTarget.workspace?.workspaceId ?? ''}
           busy={bindPrBusy}
           error={bindPrError}
           boundPrs={bindPrTarget.prs}
           unbindingPrNumber={unbindingPrNumber}
+          unbindingPrUrl={unbindingPrUrl}
           adapter={{
             bindReference: bindPrTarget.workspace?.workspaceId
               ? (ref) => bind({ ref })

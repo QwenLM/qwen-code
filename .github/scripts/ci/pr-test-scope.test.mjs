@@ -5,12 +5,27 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { classifyPrTestScope } from './pr-test-scope.mjs';
+import { selectAffectedTests } from '../../../scripts/ci/select-affected-tests.mjs';
+import { TEST_READ_MARKDOWN } from './classify-profile.mjs';
+import {
+  NO_CI_META_TEST_MARKDOWN,
+  TEST_READ_MARKDOWN_TARGETED_TESTS,
+  classifyPrTestScope,
+} from './pr-test-scope.mjs';
+import { resolveAffectedWorkspacesForShard } from './resolve-affected-shard.mjs';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const mod = (filename) => ({ status: 'modified', filename });
@@ -122,6 +137,53 @@ function createFixtureRepo(t, overrides = {}) {
 }
 
 describe('classifyPrTestScope', () => {
+  it('skips only no-AK for script tests and CI metadata', (t) => {
+    const root = createFixtureRepo(t);
+    const suite = mod('scripts/tests/bench-transcript-index.test.js');
+    const files = [
+      suite,
+      mod('.github/workflows/tui-parity.yml'),
+      mod('.github/pull_request_template.md'),
+      mod('.github/dependabot.yml'),
+      mod('.github/ISSUE_TEMPLATE/feature_request.yml'),
+      mod('docs/guide.md'),
+    ];
+    for (const entries of [[suite], files]) {
+      assert.deepEqual(classifyPrTestScope(entries, root), {
+        run_ci_meta_tests: true,
+        affected_workspaces: [],
+        extra_tests: [],
+        skip_unit_tests: false,
+        skip_no_ak_integration: true,
+        unit_test_only: false,
+      });
+    }
+  });
+
+  it('keeps no-AK for core CI, product changes and moves across the boundary', (t) => {
+    const root = createFixtureRepo(t);
+    const suite = mod('scripts/tests/example.test.js');
+    for (const path of [
+      '.github/actions/setup/action.yml',
+      '.github/ci-base-images.json',
+      '.github/workflows/ci.yml',
+      '.github/workflows/e2e.yml',
+      '.github/scripts/ci/run-unit-test-lanes.sh',
+      'packages/cli/src/app.ts',
+      'packages/sdk-java/client/pom.xml',
+      'scripts/tests/../build.js',
+    ]) {
+      const rename = { ...suite, status: 'renamed', previous_filename: path };
+      for (const entries of [[suite, mod(path)], [rename]]) {
+        assert.equal(
+          classifyPrTestScope(entries, root).skip_no_ak_integration,
+          false,
+          path,
+        );
+      }
+    }
+  });
+
   it('fails closed on empty, malformed, or truncated file listings', (t) => {
     const root = createFixtureRepo(t);
     const expected = {
@@ -169,6 +231,12 @@ describe('classifyPrTestScope', () => {
       'packages/cli',
       'packages/vscode-ide-companion',
     ]);
+    // Neither scanner's owning workspace is in this closure, so the selector
+    // cannot force-run them and both must arrive through extra_tests.
+    assert.deepEqual(scope.extra_tests, [
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+      'packages/serve:src/daemon-housekeeping.degradation.test.ts',
+    ]);
   });
 
   it('scopes packages/serve production edits to serve + cli + qwen + vscode-ide-companion', (t) => {
@@ -185,6 +253,52 @@ describe('classifyPrTestScope', () => {
       'packages/serve',
       'packages/vscode-ide-companion',
     ]);
+    // Core is outside this closure, so the every-workspace envelope scanner
+    // needs extra_tests; serve runs full and covers its own two scanners.
+    assert.deepEqual(scope.extra_tests, [
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+    ]);
+  });
+
+  it('targets the web-shell join-token drift test on serve-only agent-host-client edits without widening to full web-shell', () => {
+    const targetFile = 'packages/serve/src/agent-host-client.ts';
+    const driftSpec =
+      'packages/web-shell:client/components/workspace-agents/add-runtime-dialog.drift.test.ts';
+    const driftPath =
+      'packages/web-shell/client/components/workspace-agents/add-runtime-dialog.drift.test.ts';
+
+    assert.ok(existsSync(join(REPO_ROOT, driftPath)), driftPath);
+
+    const scope = classifyPrTestScope([mod(targetFile)], REPO_ROOT);
+    assert.ok(scope.affected_workspaces.includes('packages/serve'));
+    assert.ok(!scope.affected_workspaces.includes('packages/web-shell'));
+    assert.ok(scope.extra_tests.includes(driftSpec));
+
+    // Confirm file selection over the serve-only closure omits web-shell, so
+    // extra_tests is what keeps the drift check active without running the full
+    // web-shell suite.
+    const serveOnlySelected = selectAffectedTests([targetFile], REPO_ROOT, {
+      workspaces: scope.affected_workspaces,
+    });
+    assert.equal(serveOnlySelected.mode, 'scoped');
+    assert.equal(serveOnlySelected.workspaces['packages/web-shell'], undefined);
+
+    // When web-shell is already in the closure, extra_tests avoids duplicating
+    // it because the static inline URL edge selects the drift test directly.
+    const mixed = classifyPrTestScope(
+      [mod(targetFile), mod('packages/web-shell/client/App.tsx')],
+      REPO_ROOT,
+    );
+    assert.ok(mixed.affected_workspaces.includes('packages/web-shell'));
+    assert.ok(!mixed.extra_tests.includes(driftSpec));
+
+    const withWebShell = selectAffectedTests([targetFile], REPO_ROOT, {
+      workspaces: ['packages/serve', 'packages/web-shell'],
+    });
+    assert.equal(withWebShell.mode, 'scoped');
+    assert.ok(
+      withWebShell.workspaces['packages/web-shell'].files.includes(driftPath),
+    );
   });
 
   it('scopes channel adapter edits to the adapter and its consumers without core or web-shell', (t) => {
@@ -232,15 +346,80 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
-  it('keeps full unit suite for packages/core production edits while still skipping CI meta-tests', (t) => {
-    const root = createFixtureRepo(t);
-    const scope = classifyPrTestScope(
-      [mod('packages/core/src/tools/shell.ts')],
-      root,
-    );
+  it('routes Core changes through file selection across all testable workspaces and shards', (t) => {
+    const root = createFixtureRepo(t, { 'packages/no-tests': {} });
+    const changes = [mod('packages/core/src/leaf.ts')];
+    const scope = classifyPrTestScope(changes, root);
     assert.equal(scope.run_ci_meta_tests, false);
-    assert.deepEqual(scope.affected_workspaces, []);
+    assert.equal(scope.skip_unit_tests, false);
+    assert.equal(scope.unit_test_only, false);
     assert.equal(scope.skip_no_ak_integration, false);
+    assert.deepEqual(
+      scope.affected_workspaces,
+      Object.keys(DEFAULT_FIXTURE_WORKSPACES).sort(),
+    );
+
+    // Serve reads Core directly without declaring a manifest dependency.
+    for (const [dir, source] of [
+      ['packages/core', './leaf.js'],
+      ['packages/serve', '../../core/src/leaf.js'],
+    ]) {
+      const src = join(root, dir, 'src');
+      mkdirSync(src);
+      writeFileSync(join(src, 'hit.test.ts'), `import '${source}';`);
+      writeFileSync(join(src, 'other.test.ts'), '');
+    }
+    writeFileSync(
+      join(root, 'packages/core/src/leaf.ts'),
+      'export const n = 1;',
+    );
+    const contracts = join(root, 'packages/core/src/managed-runtime');
+    mkdirSync(contracts);
+    writeFileSync(join(contracts, 'managed-event-envelope.test.ts'), '');
+    writeFileSync(join(contracts, 'other.test.ts'), '');
+    const data = selectAffectedTests(changes, root, {
+      workspaces: scope.affected_workspaces,
+    });
+    const scheduled = [];
+    for (const shard of [1, 2, 3]) {
+      const plan = resolveAffectedWorkspacesForShard({
+        root,
+        data,
+        workspaceTokens: scope.affected_workspaces,
+        suiteArgs: [`--shard=${shard}/3`],
+      });
+      assert.deepEqual(plan.full, []);
+      for (const { dir, files } of plan.selected) {
+        scheduled.push(...files.map((file) => `${dir}/${file}`));
+      }
+    }
+    assert.deepEqual(scheduled.sort(), [
+      'packages/core/src/hit.test.ts',
+      'packages/core/src/managed-runtime/managed-event-envelope.test.ts',
+      'packages/serve/src/hit.test.ts',
+    ]);
+  });
+
+  it('keeps full coverage for unsafe or mixed Core changes', (t) => {
+    const root = createFixtureRepo(t);
+    const leaf = mod('packages/core/src/leaf.ts');
+    for (const entry of [
+      mod('packages/core/src/index.ts'),
+      mod('packages/core/src/types.d.ts'),
+      mod('packages/core/src/data.json'),
+      mod('packages/core/src/__mocks__/fs.ts'),
+      mod('packages/cli/src/app.ts'),
+      { ...leaf, status: 'removed' },
+      {
+        ...leaf,
+        status: 'renamed',
+        previous_filename: 'packages/core/src/x.ts',
+      },
+    ]) {
+      const scope = classifyPrTestScope([leaf, entry], root);
+      assert.deepEqual(scope.affected_workspaces, [], entry.filename);
+      assert.equal(scope.skip_no_ak_integration, false);
+    }
   });
 
   it('keeps CI meta-tests enabled for .github, scripts, manifests, and CI-referenced product files', (t) => {
@@ -310,15 +489,288 @@ describe('classifyPrTestScope', () => {
       'packages/vscode-ide-companion',
     ]);
 
-    // Test-read Markdown (settings.md) is NOT inert and fails closed.
-    const poisoned = classifyPrTestScope(
+    // Mapped test-read Markdown (settings.md) stays scoped instead of blowing
+    // up to all workspaces. packages/cli is in the closure, but the file
+    // selector may run only selected tests for it, so the mapped
+    // settings-docs-sync.test.ts must still be listed in extra_tests.
+    const cliWithSettingsDoc = classifyPrTestScope(
       [
         mod('packages/cli/src/ui/App.tsx'),
         mod('docs/users/configuration/settings.md'),
       ],
       root,
     );
+    assert.equal(cliWithSettingsDoc.run_ci_meta_tests, true);
+    assert.equal(cliWithSettingsDoc.skip_unit_tests, false);
+    assert.deepEqual(cliWithSettingsDoc.affected_workspaces, [
+      'packages/cli',
+      'packages/vscode-ide-companion',
+    ]);
+    assert.deepEqual(cliWithSettingsDoc.extra_tests, [
+      'packages/cli:src/config/settings-docs-sync.test.ts',
+      'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+      'packages/serve:src/daemon-housekeeping.degradation.test.ts',
+    ]);
+
+    // Unmapped non-doc root config files still fail closed.
+    const poisoned = classifyPrTestScope(
+      [mod('packages/cli/src/ui/App.tsx'), mod('tsconfig.json')],
+      root,
+    );
     assert.deepEqual(poisoned.affected_workspaces, []);
+  });
+
+  it('targets exact product tests for TEST_READ_MARKDOWN PRs instead of full suites (#23049)', (t) => {
+    const root = createFixtureRepo(t);
+
+    // Exact #23049 shape: AGENTS.md + CONTRIBUTING.md skips all 35 workspace
+    // unit suites and no-AK integration, running only load-rules.test.ts plus
+    // CI-meta helper tests (contributor-merge-gate-docs.test.mjs).
+    assert.deepEqual(
+      classifyPrTestScope([mod('AGENTS.md'), mod('CONTRIBUTING.md')], root),
+      {
+        run_ci_meta_tests: true,
+        affected_workspaces: [],
+        extra_tests: ['packages/cli:src/commands/review/load-rules.test.ts'],
+        skip_unit_tests: true,
+        skip_no_ak_integration: true,
+        unit_test_only: false,
+      },
+    );
+
+    // AGENTS.md alone (or with inert docs / web-shell AGENTS.md) does not need
+    // CI-meta tests either — only load-rules.test.ts runs.
+    assert.deepEqual(
+      classifyPrTestScope(
+        [
+          mod('AGENTS.md'),
+          mod('packages/web-shell/AGENTS.md'),
+          mod('docs/guide.md'),
+        ],
+        root,
+      ),
+      {
+        run_ci_meta_tests: false,
+        affected_workspaces: [],
+        extra_tests: ['packages/cli:src/commands/review/load-rules.test.ts'],
+        skip_unit_tests: true,
+        skip_no_ak_integration: true,
+        unit_test_only: false,
+      },
+    );
+
+    // settings.md targets settings-docs-sync.test.ts and keeps CI-meta tests
+    // for pr-safety-precheck.test.mjs.
+    assert.deepEqual(
+      classifyPrTestScope([mod('docs/users/configuration/settings.md')], root),
+      {
+        run_ci_meta_tests: true,
+        affected_workspaces: [],
+        extra_tests: ['packages/cli:src/config/settings-docs-sync.test.ts'],
+        skip_unit_tests: true,
+        skip_no_ak_integration: true,
+        unit_test_only: false,
+      },
+    );
+
+    // generated-ui SKILL.md targets its readers and keeps CI-meta
+    // tests for scripts/tests packaging assertions.
+    assert.deepEqual(
+      classifyPrTestScope(
+        [mod('integrations/generated-ui/skills/generated-ui/SKILL.md')],
+        root,
+      ),
+      {
+        run_ci_meta_tests: true,
+        affected_workspaces: [],
+        extra_tests: [
+          'integrations/generated-ui:src/app/surface.test.ts',
+          'integrations/generated-ui:src/check.test.ts',
+          'integrations/generated-ui:src/contracts.test.ts',
+          'integrations/generated-ui:src/mcp.integration.test.ts',
+        ],
+        skip_unit_tests: true,
+        skip_no_ak_integration: true,
+        unit_test_only: false,
+      },
+    );
+
+    // managed-agent-server/AGENTS.md is not dropped by the Java filter when
+    // edited alone or beside a Java file.
+    for (const files of [
+      [mod('packages/managed-agent-server/AGENTS.md')],
+      [
+        mod('packages/managed-agent-server/AGENTS.md'),
+        mod(
+          'packages/managed-agent-server/control-plane/src/main/java/Foo.java',
+        ),
+      ],
+    ]) {
+      assert.deepEqual(classifyPrTestScope(files, root), {
+        run_ci_meta_tests: true,
+        affected_workspaces: [],
+        extra_tests: ['packages/cli:src/commands/review/load-rules.test.ts'],
+        skip_unit_tests: true,
+        skip_no_ak_integration: true,
+        unit_test_only: false,
+      });
+    }
+
+    // Mixing AGENTS.md with an unrelated leaf workspace keeps the leaf scoped
+    // and appends load-rules.test.ts as an extra test.
+    const leafPlusAgents = classifyPrTestScope(
+      [mod('packages/worker-gateway/src/index.ts'), mod('AGENTS.md')],
+      root,
+    );
+    assert.deepEqual(leafPlusAgents, {
+      run_ci_meta_tests: false,
+      affected_workspaces: ['packages/worker-gateway'],
+      extra_tests: [
+        'packages/cli:src/commands/review/load-rules.test.ts',
+        'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+      ],
+      skip_unit_tests: false,
+      skip_no_ak_integration: true,
+      unit_test_only: false,
+    });
+
+    // A scoped Markdown edit beside a direct Core source change keeps Core's
+    // file-selection scope. The Markdown path is handled outside the workspace
+    // scope, so it must not fail the Core direct-source check, and its mapped
+    // load-rules.test.ts stays in extra_tests because the selector may narrow
+    // packages/cli to selected tests.
+    assert.deepEqual(
+      classifyPrTestScope(
+        [mod('packages/core/src/leaf.ts'), mod('AGENTS.md')],
+        root,
+      ),
+      {
+        run_ci_meta_tests: false,
+        affected_workspaces: Object.keys(DEFAULT_FIXTURE_WORKSPACES).sort(),
+        extra_tests: ['packages/cli:src/commands/review/load-rules.test.ts'],
+        skip_unit_tests: false,
+        skip_no_ak_integration: false,
+        unit_test_only: false,
+      },
+    );
+  });
+
+  it('keeps TEST_READ_MARKDOWN_TARGETED_TESTS in sync with live repo disk-reading tests', () => {
+    // 1. Exact key parity with TEST_READ_MARKDOWN so newly added entries fail
+    //    CI until mapped.
+    assert.deepEqual(
+      Object.keys(TEST_READ_MARKDOWN_TARGETED_TESTS).sort(),
+      [...TEST_READ_MARKDOWN].sort(),
+    );
+
+    // 2. Every mapped workspace:testPath must exist on disk.
+    for (const [md, specs] of Object.entries(
+      TEST_READ_MARKDOWN_TARGETED_TESTS,
+    )) {
+      for (const spec of specs) {
+        const sepIdx = spec.indexOf(':');
+        assert.ok(sepIdx > 0, `invalid spec ${spec} for ${md}`);
+        const ws = spec.slice(0, sepIdx);
+        const rel = spec.slice(sepIdx + 1);
+        const full = join(REPO_ROOT, ws, rel);
+        assert.ok(existsSync(full), `missing mapped test ${spec} for ${md}`);
+      }
+    }
+
+    // 3. Repo-wide fs-read drift guard: any product test reading one of the
+    //    mapped Markdown files from the repository must be listed in
+    //    TEST_READ_MARKDOWN_TARGETED_TESTS, and no .github/scripts or
+    //    scripts/tests suite may read a NO_CI_META_TEST_MARKDOWN file from the
+    //    repository root.
+    const tracked = execFileSync('git', ['ls-files', '-z'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      maxBuffer: 1 << 28,
+    })
+      .split('\0')
+      .filter(Boolean);
+    const FS_READ_RE =
+      /\b(?:readFile|readFileSync|existsSync|statSync|lstatSync|accessSync|openSync|readdir|readdirSync|createReadStream)\b/;
+    const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const separator = String.raw`(?:/|['"\x60]\s*,\s*['"\x60])`;
+
+    const missingProduct = [];
+    const unexpectedCiMeta = [];
+    for (const tf of tracked) {
+      if (
+        tf === '.github/scripts/ci/classify-profile.test.mjs' ||
+        tf === '.github/scripts/ci/pr-test-scope.test.mjs'
+      ) {
+        continue;
+      }
+      const isProductTest =
+        (tf.startsWith('packages/') ||
+          tf.startsWith('integrations/') ||
+          tf.startsWith('integration-tests/')) &&
+        /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(tf);
+      const isCiMetaTest =
+        (tf.startsWith('.github/scripts/') ||
+          tf.startsWith('scripts/tests/')) &&
+        /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(tf);
+      if (!isProductTest && !isCiMetaTest) continue;
+      if (!existsSync(join(REPO_ROOT, tf))) continue;
+
+      const source = readFileSync(join(REPO_ROOT, tf), 'utf8');
+      if (!/\.md/i.test(source) || !FS_READ_RE.test(source)) continue;
+
+      const relTargets = new Set();
+      for (const [, relative] of source.matchAll(
+        /['"\x60]((?:\.\.?\/)+[^'"\x60\s]*\.md)['"\x60]/gi,
+      )) {
+        relTargets.add(
+          posix.normalize(posix.join(posix.dirname(tf), relative)),
+        );
+      }
+
+      if (isProductTest) {
+        for (const [md, specs] of Object.entries(
+          TEST_READ_MARKDOWN_TARGETED_TESTS,
+        )) {
+          const base = posix.basename(md);
+          if (!source.includes(base)) continue;
+          const parts = md.split('/');
+          let readsRepoFile = relTargets.has(md);
+          if (!readsRepoFile && parts.length >= 2) {
+            const fullPat = new RegExp(
+              String.raw`(?:repoRoot|REPO_ROOT|ROOT|packageRoot|projectRoot|workspaceRoot|process\.cwd\([^)]*\)|readFile(?:Sync)?\()[^;\n]{0,120}${parts.slice(-2).map(escape).join(separator)}`,
+            );
+            readsRepoFile = fullPat.test(source);
+          } else if (!readsRepoFile && parts.length === 1) {
+            const rootPat = new RegExp(
+              String.raw`(?:repoRoot|REPO_ROOT|ROOT|workspaceRoot)\s*,\s*['"\x60]${escape(base)}['"\x60]`,
+            );
+            readsRepoFile = rootPat.test(source);
+          }
+          if (!readsRepoFile) continue;
+
+          const mapped = specs.some((spec) => {
+            const sepIdx = spec.indexOf(':');
+            return `${spec.slice(0, sepIdx)}/${spec.slice(sepIdx + 1)}` === tf;
+          });
+          if (!mapped) missingProduct.push(`${md} <- ${tf}`);
+        }
+      }
+
+      if (isCiMetaTest) {
+        for (const md of NO_CI_META_TEST_MARKDOWN) {
+          if (!source.includes(md)) continue;
+          const rootPat = new RegExp(
+            String.raw`(?:repoRoot|REPO_ROOT|ROOT|workspaceRoot)\s*,\s*['"\x60]${escape(md)}['"\x60]`,
+          );
+          if (relTargets.has(md) || rootPat.test(source)) {
+            unexpectedCiMeta.push(`${md} <- ${tf}`);
+          }
+        }
+      }
+    }
+
+    assert.deepEqual(missingProduct.sort(), []);
+    assert.deepEqual(unexpectedCiMeta.sort(), []);
   });
 
   it('scopes mixed Java + TS PRs while keeping CI meta-tests enabled', (t) => {
@@ -572,7 +1024,9 @@ describe('classifyPrTestScope', () => {
     );
     assert.equal(coreProd.run_ci_meta_tests, false);
     assert.equal(coreProd.skip_unit_tests, false);
-    assert.deepEqual(coreProd.affected_workspaces, []);
+    assert.ok(coreProd.affected_workspaces.includes('packages/core'));
+    assert.ok(coreProd.affected_workspaces.includes('packages/cli'));
+    assert.equal(coreProd.skip_no_ak_integration, false);
 
     const unitOnly = classifyPrTestScope(
       [

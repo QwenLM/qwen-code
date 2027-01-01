@@ -15,11 +15,17 @@ import { assembleMcpServers } from './mcpServers.js';
 import {
   getPendingGatedMcpServers,
   getPromptableMcpServers,
+  getRejectedGatedMcpServers,
 } from './mcpApprovals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
 import {
+  isUnattendedSession,
+  shouldAutoStartProjectPrograms,
+} from '../utils/interactive-mode.js';
+import {
   getProjectHooksForApproval,
   getProjectHooksApprovalState,
+  getProjectHooksRoot,
 } from './hook-approvals.js';
 import { resolveHookSettingsForConfig } from './hook-settings.js';
 
@@ -90,8 +96,7 @@ export function mcpGatingEqual(a: McpGating, b: McpGating): boolean {
  *   allow-list, the boot bound applies in full. Without the flag (`bootAllowed`
  *   undefined), settings fully drive admission.
  *
- * The pending list is always recomputed per #4615 so a hot-reload never
- * connects an unapproved gated server.
+ * Recompute the pending list using the same approval rules as startup.
  */
 export function recomputeMcpGating(
   settings: LoadedSettings,
@@ -99,6 +104,8 @@ export function recomputeMcpGating(
   cwd: string,
   bootAllowed: readonly string[] | undefined,
   isYolo: boolean,
+  autoStart = false,
+  mainCheckoutRoot?: string,
 ): McpGating {
   // Preserve `[]` (deny-all); only an absent key yields `undefined` (allow-all).
   const settingsAllowed = settings.merged.mcp?.allowed?.filter(Boolean);
@@ -112,7 +119,15 @@ export function recomputeMcpGating(
   return {
     allowed,
     excluded: excluded && excluded.length > 0 ? excluded : undefined,
-    pending: isYolo ? undefined : getPendingGatedMcpServers(assembled, cwd),
+    pending: autoStart
+      ? getRejectedGatedMcpServers(assembled, [
+          cwd,
+          getProjectHooksRoot(settings),
+          mainCheckoutRoot,
+        ])
+      : isYolo
+        ? undefined
+        : getPendingGatedMcpServers(assembled, cwd),
   };
 }
 
@@ -135,6 +150,7 @@ export function registerMcpHotReload(
   settings: LoadedSettings,
   config: Config,
   topTierMcpServers: Record<string, MCPServerConfig> | undefined,
+  mainCheckoutRoot?: string,
 ): () => void {
   debugLogger.debug('registered MCP hot-reload listener on SettingsWatcher');
   return watcher.addChangeListener(async (events) => {
@@ -160,6 +176,7 @@ export function registerMcpHotReload(
             topTierMcpServers,
           );
     const isYolo = config.getApprovalMode() === ApprovalMode.YOLO;
+    const unattended = isUnattendedSession(config);
     // Same bare/safe guard as `next` above, applied to the admission lists:
     // `recomputeMcpGating` reads settings.merged.mcp.allowed/excluded
     // unconditionally, with no bare/safe check of its own — a live
@@ -176,7 +193,15 @@ export function registerMcpHotReload(
     const nextGating: McpGating =
       config.getBareMode() || config.isSafeMode()
         ? { allowed: bootAllowed ? [...bootAllowed] : undefined }
-        : recomputeMcpGating(settings, next, cwd, bootAllowed, isYolo);
+        : recomputeMcpGating(
+            settings,
+            next,
+            cwd,
+            bootAllowed,
+            isYolo,
+            shouldAutoStartProjectPrograms(unattended),
+            mainCheckoutRoot,
+          );
 
     const prevServers = config.getSettingsMcpServers();
     const prevGating = config.getMcpGating();
@@ -220,16 +245,36 @@ export function registerMcpHotReload(
     // hash (issue #6 in the hot-reload review). The dialog's `computePending`
     // is the authoritative filter; this is only the "re-evaluate" nudge. See
     // #4615.
-    const promptable = getPromptableMcpServers(next, cwd);
-
-    // Push the admission lists BEFORE reconcile — the discovery pass inside
-    // reinitializeMcpServers reads them to skip excluded / non-allowed /
-    // pending servers.
-    config.setExcludedMcpServers(nextGating.excluded ?? []);
-    config.setAllowedMcpServers(nextGating.allowed);
-    config.setPendingMcpServers(nextGating.pending);
+    const promptable = unattended ? [] : getPromptableMcpServers(next, cwd);
 
     try {
+      // Materialize before changing admission lists so a lazy-worktree
+      // materialization failure leaves those lists untouched.
+      await config.prepareMcpServersReload?.(next, nextGating.allowed, {
+        excluded: nextGating.excluded,
+        pending: nextGating.pending,
+      });
+    } catch (err) {
+      debugLogger.error(
+        `prepareMcpServersReload threw: ${
+          err instanceof Error ? (err.stack ?? err.message) : String(err)
+        }`,
+      );
+      appEvents.emit(
+        AppEvent.LogError,
+        `Failed to materialize lazy worktree before reloading MCP settings: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return;
+    }
+    try {
+      // Push the admission lists BEFORE reconcile — the discovery pass inside
+      // reinitializeMcpServers reads them to skip excluded / non-allowed /
+      // pending servers.
+      config.setExcludedMcpServers(nextGating.excluded ?? []);
+      config.setAllowedMcpServers(nextGating.allowed);
+      config.setPendingMcpServers(nextGating.pending);
       await config.reinitializeMcpServers(next);
       const finalStatuses = Object.keys(next)
         .map((name) => `${name}=${getMCPServerStatus(name)}`)
@@ -298,7 +343,11 @@ export async function applyHooksReload(
     const subject = getProjectHooksForApproval(settings);
     config.setProjectHooksApproval?.(
       subject,
-      getProjectHooksApprovalState(subject),
+      getProjectHooksApprovalState(
+        subject,
+        shouldAutoStartProjectPrograms(isUnattendedSession(config)),
+        config.getTargetDir?.(),
+      ),
     );
   }
   // Partial Config doubles in older test harnesses implement only a subset

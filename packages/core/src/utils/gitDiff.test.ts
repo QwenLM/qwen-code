@@ -528,6 +528,18 @@ describe('fetchGitDiffHunksForFile', () => {
     expect(result!.hunks[0].lines.some((l) => l === '+B')).toBe(false);
   });
 
+  it('previews a bracketed route without matching a tracked sibling', async () => {
+    const tracked = 'app/u/page.tsx';
+    const route = 'app/[user]/page.tsx';
+    await fs.mkdir(path.join(repo, 'app/u'), { recursive: true });
+    await fs.mkdir(path.join(repo, 'app/[user]'));
+    await commit(repo, { [tracked]: 'U_OLD\n' });
+    await write(repo, { [tracked]: 'U_NEW\n', [route]: 'USER_NEW\n' });
+
+    const result = await hunksFor(repo, route);
+    expect(result.hunks.flatMap((h) => h.lines)).toEqual(['+USER_NEW']);
+  });
+
   it('returns null for an unchanged tracked file', async () => {
     await commit(repo, { 'a.txt': 'a\n' });
     expect(await fetchGitDiffHunksForFile(repo, 'a.txt')).toBeNull();
@@ -622,6 +634,13 @@ describe('fetchGitDiffHunksForFile', () => {
     await commit(repo, { 'a.txt': 'a\n', '.gitignore': 'ignored.log\n' });
     await write(repo, { 'ignored.log': 'secret\n' });
     expect(await fetchGitDiffHunksForFile(repo, 'ignored.log')).toBeNull();
+  });
+
+  it('keeps an ignored bracketed file hidden despite an untracked sibling', async () => {
+    await commit(repo, { '.gitignore': '\\[user\\].tsx\n' });
+    await write(repo, { '[user].tsx': 'ignored\n', 'u.tsx': 'visible\n' });
+
+    expect(await fetchGitDiffHunksForFile(repo, '[user].tsx')).toBeNull();
   });
 
   it('rejects unsafe relative paths (traversal / empty)', async () => {

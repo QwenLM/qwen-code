@@ -288,6 +288,7 @@ export function setupHostedWorkspaceToolTurnFixture(
     hooks?: HostedHookSession,
     skills?: HostedSkillCatalog,
     planMode: 'none' | 'public' | 'member' = 'none',
+    shellEnvironment?: Record<string, string | null>,
   ) {
     return new HostedWorkspaceToolTurn(
       { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -320,6 +321,7 @@ export function setupHostedWorkspaceToolTurnFixture(
         skills,
         publicPlanMode: planMode === 'public',
         memberPlanMode: planMode === 'member',
+        shellEnvironment,
         ...(planMode === 'public'
           ? { profile: 'hosted-workspace-files/1' }
           : {}),
@@ -364,6 +366,7 @@ export function setupHostedWorkspaceToolTurnFixture(
     for (const method of HOSTED_BROKER_METHODS) void broker[method];
     vi.resetAllMocks();
     broker.capabilityDigest = WORKSPACE_CAPABILITY_DIGEST;
+    broker.backgroundWork = undefined;
     broker.backgroundProcessStatus.mockResolvedValue({ state: 'unknown' });
     for (const method of [
       broker.authorizeLifecycle,

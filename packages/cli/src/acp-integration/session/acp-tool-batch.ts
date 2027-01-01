@@ -31,6 +31,7 @@ import {
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { flushDeferredRecordingBarrier } from '@qwen-code/qwen-code-core/services/chat-recording-async-init.js';
 import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   DESKTOP_PROJECT_RESULT_META_KEY,
@@ -240,6 +241,7 @@ export async function runAcpToolBatch(
   },
 ): Promise<AcpToolBatchResult> {
   const { config } = host.ctx;
+  await flushDeferredRecordingBarrier(config.getChatRecordingService());
   const batchCallIds = new Set(options.requests.map(({ callId }) => callId));
   const { signal } = options;
   let questionDeclined = false;
@@ -461,6 +463,7 @@ export async function runAcpToolBatch(
     let grantSessionAccess = false;
     let resolvedAnswers: Record<string, string> | undefined;
     let expectedPlanExecutionMode: string | undefined;
+    let requestedPlanExecutionMode: string | undefined;
     let planApprovalId: string | undefined;
     let responseMeta: Record<string, unknown> | null | undefined;
     try {
@@ -491,6 +494,7 @@ export async function runAcpToolBatch(
         )) as RequestPermissionResponse & {
           answers?: Record<string, string>;
           expectedPlanExecutionMode?: string;
+          planExecutionMode?: string;
         };
         ({
           outcome,
@@ -512,6 +516,7 @@ export async function runAcpToolBatch(
           }
         }
         expectedPlanExecutionMode = output.expectedPlanExecutionMode;
+        requestedPlanExecutionMode = output.planExecutionMode;
         responseMeta = output._meta;
       }
     } catch (error) {
@@ -581,12 +586,17 @@ export async function runAcpToolBatch(
       ...(expectedPlanExecutionMode !== undefined
         ? { expectedPlanExecutionMode }
         : {}),
+      ...(requestedPlanExecutionMode !== undefined
+        ? { requestedPlanExecutionMode }
+        : {}),
     };
     if (outcome === ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault) {
       outcome = ToolConfirmationOutcome.ProceedOnce;
-      config.setApprovalMode(ApprovalMode.DEFAULT);
-      await host.sendModeUpdate();
-      if (tools.signal.aborted) return;
+      if (config.getApprovalMode() === ApprovalMode.AUTO) {
+        config.setApprovalMode(ApprovalMode.DEFAULT);
+        await host.sendModeUpdate();
+        if (tools.signal.aborted) return;
+      }
     }
     state.modeUpdateBeforeStart =
       details.type === 'edit' &&

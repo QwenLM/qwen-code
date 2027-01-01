@@ -80,10 +80,10 @@ import {
   createRestartWorkspaceValidator,
   isReservedConversationWorkspacePath,
   normalizeServeListenHostname,
+  validateAndCanonicalizeWorkspaceInput,
   validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
   validateServeTuningBounds,
-  WorkspaceDirectoryUnavailableError,
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './support/serve/ssh-workspace-store.js';
@@ -162,10 +162,6 @@ import {
   createChildHeapPolicy,
   type ChildHeapPolicy,
 } from '@qwen-code/acp-bridge/childHeapPolicy';
-import {
-  canonicalizeWorkspace,
-  translateAndCheckAbsoluteWorkspacePath,
-} from '@qwen-code/acp-bridge/workspacePaths';
 import type {
   TelemetryRuntimeConfig,
   TelemetrySettings,
@@ -219,6 +215,12 @@ import {
 } from './permission-audit.js';
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
 import { initDaemonLogger, type DaemonLogger } from './daemon-logger.js';
+import {
+  createAccessAuditSink,
+  installAccessAuditMiddleware,
+  pendingUpgradeAudit,
+  type AccessAuditSink,
+} from './server/access-audit.js';
 import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
   createDeferredChannelWebhookAuth,
@@ -1941,7 +1943,11 @@ export interface RunQwenServeDeps {
   /** Only CLI entrypoints opt into replacing their own daemon process. */
   updateRestartArgv?: readonly string[];
   /** Custom update restarter (used by multi-process launchers like `runManagedLocalServe`). */
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   /** Optional manual-only update instructions override (e.g. colocated bundles). */
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
@@ -2941,6 +2947,7 @@ function createDelegatingServeApp(
   bootstrapApp: Application,
   getRuntimeApp: () => Application | undefined,
   options: {
+    accessAudit?: AccessAuditSink;
     waitForDeferredRuntimeRoutes?: boolean;
     startRuntime?: () => boolean;
     runtimeReady?: Promise<void>;
@@ -2950,6 +2957,7 @@ function createDelegatingServeApp(
   } = {},
 ): Application {
   const app = express();
+  installAccessAuditMiddleware(app, options.accessAudit);
   app.use((req: Request, res: Response, next: NextFunction) => {
     const dispatch = async (): Promise<void> => {
       let target = getRuntimeApp();
@@ -3087,59 +3095,7 @@ interface DaemonLoggerLifecycleCallbacks {
   reporterInstalled(reporter: LoaderKeyRejectionReporter): void;
 }
 
-/**
- * Validates and canonicalizes a `--workspace` boot argument. Extracted to
- * module scope (from the runQwenServe closure) so the #7139 sandbox path
- * translation ahead of the absolute-path guard is testable — this is the
- * primary reproduction path of that issue.
- */
-export function validateAndCanonicalizeWorkspaceInput(
-  rawWorkspace: string,
-): string {
-  // #7139: inside a Linux container sandbox a Windows host forwards
-  // `--workspace C:\…` in host shape; translate to the bind-mount
-  // location BEFORE the absolute-path guard, which would otherwise
-  // reject it (`path.isAbsolute('C:\…')` is false on POSIX).
-  const workspace = translateAndCheckAbsoluteWorkspacePath(rawWorkspace);
-  if (workspace === null) {
-    throw new Error(
-      `Invalid --workspace "${rawWorkspace}": must be an absolute path.`,
-    );
-  }
-  try {
-    const stats = fs.statSync(workspace);
-    if (!stats.isDirectory()) {
-      throw new WorkspaceDirectoryUnavailableError(
-        `Invalid --workspace "${workspace}": exists but is not a directory.`,
-      );
-    }
-  } catch (err) {
-    if (err && typeof err === 'object' && 'code' in err) {
-      const code = (err as { code?: unknown }).code;
-      if (code === 'ENOENT') {
-        throw new WorkspaceDirectoryUnavailableError(
-          `Invalid --workspace "${workspace}": directory does not exist.`,
-        );
-      }
-      // EACCES / EPERM: the path exists but the current user can't
-      // stat it (typical for SIP-protected paths on macOS, root-owned
-      // dirs the daemon's user can't traverse, etc.). The raw Node
-      // SystemError has the path AND the syscall but no operator-
-      // facing breadcrumb that this came from `--workspace`. Wrap
-      // both codes so the boot failure points at the flag the
-      // operator actually set.
-      if (code === 'EACCES' || code === 'EPERM') {
-        throw new Error(
-          `Invalid --workspace "${workspace}": permission denied ` +
-            `(${String(code)}). The path exists but cannot be stat'd ` +
-            `by the current user.`,
-        );
-      }
-    }
-    throw err;
-  }
-  return canonicalizeWorkspace(workspace);
-}
+export { validateAndCanonicalizeWorkspaceInput };
 
 export async function runQwenServe(
   optsIn: RunQwenServeOptions,
@@ -4580,6 +4536,10 @@ async function runQwenServeImpl(
   // collapses to "did we resolve real assets".
   const webShellMounted = !!webShellDir;
   const serveAppLifecycle = new ServeAppLifecycleController();
+  const accessAudit: AccessAuditSink = createAccessAuditSink(
+    daemonLog.getLogPath() ?? '',
+    { stderr: writeStderrLine },
+  );
   const liveDiscoveryStableBaseDir = path.resolve(
     deps.liveDiscoveryStableBaseDir ?? path.join(os.homedir(), '.qwen'),
   );
@@ -5343,6 +5303,10 @@ async function runQwenServeImpl(
         `qwen serve: could not read full settings for runtime startup ` +
           `(${err instanceof Error ? err.message : String(err)}); falling back to defaults.`,
       );
+    }
+    for (const warning of runtimeBootSettings?.githubPrTaskSettingsWarnings ??
+      []) {
+      writeStderrLine(`qwen serve: ${warning}`);
     }
     await sandbox.assertRuntime(
       runtimeBootSettings?.merged,
@@ -9172,6 +9136,7 @@ async function runQwenServeImpl(
         ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }
         : {}),
       restartForUpdate,
+      managedUpdate: deps.managedUpdate,
       daemonUpdateManualOnlyInstructions:
         deps.daemonUpdateManualOnlyInstructions,
       maxChannelControlWorkspaces: MAX_CHANNEL_CONTROL_WORKSPACES,
@@ -9228,6 +9193,7 @@ async function runQwenServeImpl(
       generatedUiModelEnv: snapshotGeneratedUiModelEnv(process.env),
       runtimePlatform: deps.runtimePlatform,
       daemonLog,
+      accessAudit,
       getChannelWorkerSnapshot,
       getChannelWorkerSnapshots,
       getChannelRestoreFailures: () => channelRestoreFailures.list(),
@@ -10068,6 +10034,7 @@ async function runQwenServeImpl(
   const app =
     runtimeApp ??
     createDelegatingServeApp(bootstrapApp, () => runtimeApp, {
+      accessAudit,
       waitForDeferredRuntimeRoutes,
       startRuntime: () => startRuntimeForRequest?.() ?? false,
       runtimeReady,
@@ -11543,6 +11510,7 @@ async function runQwenServeImpl(
                     }
                     finalErr ??= normalizedCleanupError;
                   }
+                  await accessAudit.close();
                   if (loggerPublished || loggerSignalOwned) {
                     writeDaemonLifecycleBestEffort(() => {
                       if (finalErr) {
@@ -11841,6 +11809,7 @@ async function runQwenServeImpl(
         );
         try {
           const discoveryLogPath = daemonLog.getLogPath();
+          const auditLogPath = accessAudit.getPath();
           const managedLocalDiscovery = deps.managedLocalWeb
             ? buildDaemonDiscoveryManagedLocal({
                 dataDirectory: deps.managedLocalWeb.dataDirectory,
@@ -11874,6 +11843,7 @@ async function runQwenServeImpl(
             web: opts.serveWebShell !== false,
             requireAuth: opts.requireAuth === true,
             ...(discoveryLogPath ? { logPath: discoveryLogPath } : {}),
+            ...(auditLogPath ? { auditLogPath } : {}),
             pidNamespace: currentPidNamespace(),
             ...(managedLocalDiscovery
               ? { managedLocal: managedLocalDiscovery }
@@ -12192,6 +12162,11 @@ async function runQwenServeImpl(
     }> = [];
     let acpWsTransportAttached = false;
     let preTransportUpgradeGateClosed = false;
+    const pendingAudits = new WeakMap<Duplex, (status?: number) => void>();
+    const finishPendingAudit = (socket: Duplex, status?: number) => {
+      pendingAudits.get(socket)?.(status);
+      pendingAudits.delete(socket);
+    };
     const dropPreTransportUpgrade = (socket: Duplex): void => {
       const index = preTransportUpgrades.findIndex(
         (queued) => queued.socket === socket,
@@ -12202,6 +12177,7 @@ async function runQwenServeImpl(
       socket: Duplex,
       retryable: boolean,
     ): void => {
+      finishPendingAudit(socket, 503);
       // Retry-After only while the daemon may still finish booting (queue
       // overflow); the settle/failure flushes are terminal — this process
       // never retries the runtime startup.
@@ -12230,6 +12206,7 @@ async function runQwenServeImpl(
           // first and returns immediately once the transport is attached,
           // so the acp-http listener performs the real upgrade (auth, path
           // routing, handshake) exactly as for a direct arrival.
+          pendingAudits.delete(socket);
           server.emit('upgrade', req, socket, head);
         } else {
           rejected += 1;
@@ -12260,6 +12237,11 @@ async function runQwenServeImpl(
       head: Buffer,
     ): void => {
       if (acpWsTransportAttached) return;
+      pendingAudits.set(
+        socket,
+        pendingUpgradeAudit(accessAudit, req.socket?.remoteAddress, req.url),
+      );
+      socket.once('close', () => finishPendingAudit(socket));
       if (preTransportUpgradeGateClosed) {
         answerPreTransportUpgrade503(socket, false);
         return;

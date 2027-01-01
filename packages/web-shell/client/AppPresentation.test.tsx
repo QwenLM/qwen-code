@@ -32,6 +32,7 @@ import {
   type DaemonSettingDescriptor,
 } from '@qwen-code/sdk/daemon';
 import type { WebShellApi } from './App';
+import type { WebShellFooterRenderInfo } from './customization';
 
 import { type WebShellSidebarPrimaryNavItem } from './components/sidebar/WebShellSidebar';
 
@@ -2510,6 +2511,33 @@ describe('App view navigation shortcuts (#13175)', () => {
   });
 });
 
+describe('host footer skills', () => {
+  it.each([false, true])(
+    'updates visible skills when hiddenSlashCommands changes (mobile welcome middle: %s)',
+    async (mobileWelcomeFooterMiddle) => {
+      mockConnection.sessionId = undefined;
+      mockWorkspaceActions.loadSkillsStatus.mockResolvedValue({
+        skills: ['Deploy', 'review'].map((name) => ({ name, status: 'ok' })),
+      });
+      let footerSkills: string[] = [];
+      const renderFooter = ({ skills }: WebShellFooterRenderInfo) => {
+        footerSkills = skills.map((skill) => skill.name);
+        return null;
+      };
+      const props = { renderFooter, mobileWelcomeFooterMiddle };
+      const { rerender } = renderApp({
+        ...props,
+        hiddenSlashCommands: [' /DEPLOY '],
+      });
+      await flush();
+      expect(footerSkills).toEqual(['review']);
+      rerender(props);
+      await flush();
+      expect(footerSkills).toEqual(['Deploy', 'review']);
+    },
+  );
+});
+
 describe('approval mode allowlist', () => {
   function configureModes(value: unknown) {
     approvalModesProbe.setting = value;
@@ -2769,6 +2797,36 @@ describe('Managed home integration', () => {
     },
   );
 
+  it('keeps Managed workspace extensions open without a daemon project', async () => {
+    mockWorkspace.capabilities = {
+      workspaces: [],
+    } as unknown as typeof mockWorkspace.capabilities;
+    window.history.replaceState(null, '', '/?managed=1&managedSession=one');
+    const { container } = renderApp({
+      managedAgentProvider: {
+        ...managedProvider(),
+        extensions: {
+          list: vi.fn(),
+        } as unknown as ManagedAgentProvider['extensions'],
+      },
+    });
+    await flush();
+    for (const label of ['Resolve Managed workspace', 'Managed extensions']) {
+      const button = [...container.querySelectorAll('button')].find(
+        (node) => node.textContent === label,
+      );
+      await act(async () => button!.click());
+      await flush();
+    }
+    const page = container.querySelector(
+      '[data-testid="extensions-manager-page"]',
+    );
+    expect(page?.getAttribute('data-managed-session')).toBe('one');
+    expect(page?.getAttribute('data-managed-workspace')).toBe(
+      'resolved-workspace',
+    );
+  });
+
   it('opens the Managed MCP manager from Plugins without falling back to daemon management', async () => {
     window.history.replaceState(null, '', '/?managed=1');
     const { container } = renderApp({
@@ -3027,6 +3085,35 @@ describe('Managed home integration', () => {
     );
     expect(managed.getAttribute('data-session')).toBe('history');
     expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+  });
+
+  it('labels the sidebar entry only when Managed can create workspaces', async () => {
+    window.history.replaceState(null, '', '/?managed=1');
+    const labeled = (c: HTMLElement) =>
+      c
+        .querySelector('[data-testid="open-add-workspace"]')
+        ?.getAttribute('data-new-workspace-labeled');
+    const publishTrue = () =>
+      act(() =>
+        testState.onSidebarSnapshotChange?.({
+          workspaces: [],
+          canCreateWorkspace: true,
+        }),
+      );
+    const first = renderApp({
+      managedAgentProvider: providerWithWorkspaceCreation(),
+    });
+    await flush();
+    publishTrue();
+    expect(labeled(first.container)).toBe('true');
+    first.unmount();
+    const noFn = providerWithWorkspaceCreation();
+    noFn.workspaceBinding!.createWorkspace = undefined;
+    const second = renderApp({ managedAgentProvider: noFn });
+    await flush();
+    publishTrue();
+    expect(labeled(second.container)).toBe('false');
+    second.unmount();
   });
 
   it('does not activate a late workspace completion after its dialog has been dismissed', async () => {

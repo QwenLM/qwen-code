@@ -12,7 +12,13 @@ import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import { selectionMessages } from './messages';
 
 export interface TableSelection {
-  source: 'Markdown' | 'CSV' | 'TSV' | 'XLSX' | 'data-result/v1';
+  source:
+    | 'Markdown'
+    | 'CSV'
+    | 'TSV'
+    | 'XLSX'
+    | 'data-result/v1'
+    | 'data-result/v2';
   result?: {
     resultId?: string;
     source?: string;
@@ -26,6 +32,7 @@ export interface TableSelection {
   address?: string;
   uncalculated?: boolean;
   totalRows?: number;
+  totalColumns?: number;
   returnedRows?: number;
   filteredRows?: number;
   previewTruncated?: boolean;
@@ -42,6 +49,12 @@ export interface TableSelection {
   heading: (column: number) => string;
   sourceRow: (index: number) => number;
   value: (index: number, column: number) => string | number | boolean | null;
+}
+
+export function isDataResultSelection(
+  source: TableSelection['source'],
+): boolean {
+  return source === 'data-result/v1' || source === 'data-result/v2';
 }
 
 const SAMPLE_LIMIT = 5;
@@ -162,14 +175,13 @@ export function selectionTag(
     search: selection.search && clip(selection.search),
     filters: filters.slice(0, SAMPLE_LIMIT).map((f) => clip(f)),
     sort: selection.sort,
-    rowBasis:
-      source === 'data-result/v1'
-        ? 'preview body, 1-based'
-        : source === 'Markdown'
-          ? 'original body, 1-based'
-          : source === 'XLSX'
-            ? 'worksheet'
-            : 'original records including header, 1-based',
+    rowBasis: isDataResultSelection(source)
+      ? 'preview body, 1-based'
+      : source === 'Markdown'
+        ? 'original body, 1-based'
+        : source === 'XLSX'
+          ? 'worksheet'
+          : 'original records including header, 1-based',
     rowCount,
     columnCount: columns.length,
     columns: sampleColumns.map((col) => ({

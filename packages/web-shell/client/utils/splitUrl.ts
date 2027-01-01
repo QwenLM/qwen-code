@@ -166,3 +166,21 @@ export function clearSplitSessions(): void {
     // best-effort
   }
 }
+
+/**
+ * Remove deleted session ids from the persisted split set, clearing the
+ * persisted split completely when no panes remain.
+ */
+export function removeSplitSessions(sessionIds: readonly string[]): void {
+  if (sessionIds.length === 0) return;
+  const removed = new Set(sessionIds);
+  const saved = loadSplitSessions();
+  if (saved.length === 0) return;
+  const remaining = saved.filter((id) => !removed.has(id));
+  if (remaining.length === saved.length) return;
+  if (remaining.length === 0) {
+    clearSplitSessions();
+    return;
+  }
+  saveSplitSessions(remaining);
+}

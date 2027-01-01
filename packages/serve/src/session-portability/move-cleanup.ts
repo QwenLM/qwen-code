@@ -12,6 +12,7 @@ import {
   withTransferCleanup,
 } from '@qwen-code/qwen-code-core/services/session-transfer-cleanup.js';
 import { releaseArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
+import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
@@ -26,6 +27,7 @@ import {
   sessionMoveIds,
   sessionLiveOnBridge,
 } from '../server/session-archive.js';
+import { assertReportDraftTransferable } from '../server/report-draft.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import {
   check,
@@ -200,6 +202,17 @@ export async function assertMovable(
     409,
   );
   await assertLocalStateCleared(service, id);
+  try {
+    await assertReportDraftTransferable(service, id);
+  } catch (error) {
+    const reason =
+      error instanceof SessionMoveError ? error.reason : 'artifact_snapshot';
+    throw new PortabilityError(
+      409,
+      `session_${reason}`,
+      `Cannot transfer this session (${reason}).`,
+    );
+  }
   const snapshot = await service.readPersistedSessionGoal(id);
   check(
     snapshot && snapshot !== 'conflict',
@@ -412,6 +425,7 @@ export async function finishMove(
         await runtime.bridge.closeSession(sessionId, undefined, {
           requireAgentClose: true,
           requireIdle: true,
+          skipTitleReanchor: true,
         });
       }
       assertSource();
@@ -594,19 +608,13 @@ export async function finishMove(
     }
     if (record.status !== 'confirmed') return record;
     try {
-      const remove = await runImportOperation(runtime, () =>
-        deps.archiveCoordinator.runExclusiveAfterShared(
-          sessionId,
-          prepareRemoval,
-        ),
-      );
-      // Closing a live session and waiting for readers can take a long time.
-      // Refresh the receipt outside both locks, then take the source without queuing.
-      await assertTarget();
+      // A new reader between close and cleanup can leave both copies behind.
       await runImportOperation(runtime, () =>
-        deps.archiveCoordinator.runExclusiveMany([sessionId], () =>
-          cleanup(remove),
-        ),
+        deps.archiveCoordinator.runExclusiveAfterShared(sessionId, async () => {
+          const remove = await prepareRemoval();
+          await assertTarget();
+          await cleanup(remove);
+        }),
       );
     } catch (error) {
       const status = moveConflictStatus(error);
@@ -618,6 +626,15 @@ export async function finishMove(
   } catch (error) {
     if (error instanceof SessionTransferPrBindingsError)
       rethrowPrBindingsError(error);
+    if (
+      error instanceof SessionMoveError &&
+      error.reason === 'artifact_snapshot'
+    )
+      throw new PortabilityError(
+        409,
+        'session_artifact_snapshot',
+        'Cannot transfer this session (artifact_snapshot).',
+      );
     const status = moveConflictStatus(error);
     if (status) record.status = status;
     else if (error instanceof PortabilityError && error.status >= 500)
@@ -627,7 +644,8 @@ export async function finishMove(
       (error.code === 'session_goal_unsupported' ||
         error.code === 'session_pr_bindings_unsupported' ||
         error.code === 'session_organization_unsupported' ||
-        error.code === 'session_recovery_pending')
+        error.code === 'session_recovery_pending' ||
+        error.code === 'session_artifact_snapshot')
     )
       throw error;
     else return record;

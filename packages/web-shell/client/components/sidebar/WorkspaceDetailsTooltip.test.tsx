@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
+import { BranchPickerPopover } from '../BranchPickerPopover';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import type { WorkspaceOverviewSnapshot } from './workspaceOverviewModel';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
@@ -400,6 +401,34 @@ describe('WorkspaceDetailsTooltip', () => {
     expect(onOpenTerminalLocally).toHaveBeenCalledTimes(1);
   });
 
+  it('cancels pending focus details when dragging a workspace', async () => {
+    vi.useFakeTimers();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceDetailsTooltip
+            label="Project"
+            cwd="/project"
+            overview={undefined}
+            items={[]}
+          >
+            <div>
+              <button draggable>Project</button>
+            </div>
+          </WorkspaceDetailsTooltip>
+        </I18nProvider>,
+      );
+    });
+    const trigger = container.querySelector('button')!;
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(new Event('dragstart', { bubbles: true }));
+      vi.advanceTimersByTime(500);
+    });
+    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it('opens on keyboard focus with the same delay as hover', async () => {
     vi.useFakeTimers();
     await act(async () => {
@@ -614,6 +643,7 @@ function gitStatus(
 }
 
 const gitActions = {
+  BranchPickerPopover,
   workspaceCwd: '/work/qwen-code',
   onOpenDiff: () => {},
   onOpenCommit: () => {},
@@ -1147,6 +1177,7 @@ describe('WorkspaceDetailsTooltip interactive overview facets', () => {
         overview={snapshot}
         items={[]}
         gitActions={{
+          BranchPickerPopover,
           workspaceCwd: '/work/api',
           onOpenDiff: vi.fn(),
           onOpenPrs,

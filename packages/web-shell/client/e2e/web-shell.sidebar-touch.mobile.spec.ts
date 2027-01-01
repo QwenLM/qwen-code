@@ -38,6 +38,11 @@ test('tablet grip spans the divider without covering session menus @smoke', asyn
     exact: true,
   });
   await expect(more).toHaveCount(12);
+  // During the entrance fade the column stacks below the resize grip.
+  await expect(sidebar.locator('[data-web-shell-home-column]')).toHaveCSS(
+    'opacity',
+    '1',
+  );
   const nearby = await more.evaluateAll(
     (buttons, mid) =>
       buttons.flatMap((button) => {

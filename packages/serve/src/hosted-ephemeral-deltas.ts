@@ -13,8 +13,14 @@ export interface HostedEphemeralDelta {
   readonly anchorSequence: number;
   readonly deltaSeq: number;
   readonly messageId: string;
-  readonly kind: HostedDeltaKind;
+  readonly kind: HostedDeltaKind | 'workspace';
   readonly text: string;
+  readonly toolUpdate?: {
+    sessionUpdate: 'tool_call_update';
+    toolCallId: string;
+    name: string;
+    status: 'queued' | 'pending';
+  };
   readonly byteLength: number;
 }
 
@@ -39,6 +45,81 @@ export class HostedPromptDeltaBuffer {
     private readonly maxBytes = EPHEMERAL_DELTA_BUFFER_MAX_BYTES,
     private readonly backpressureTimeoutMs = EPHEMERAL_DELTA_BACKPRESSURE_TIMEOUT_MS,
   ) {}
+
+  workspaceWait(
+    { callId, name }: { callId: string; name: string },
+    anchor: () => number,
+    wake: () => void,
+  ): (() => void) | undefined {
+    const update = {
+      sessionUpdate: 'tool_call_update' as const,
+      toolCallId: callId,
+      name,
+    };
+    // Budget both edges up front: observation must never block acquisition.
+    const byteLength = Buffer.byteLength(
+      JSON.stringify({ ...update, status: 'pending' }),
+    );
+    if (
+      this.closed ||
+      this.abandoned ||
+      this.queuedBytes + 2 * byteLength > this.maxBytes
+    )
+      return;
+    const emit = (status: 'queued' | 'pending') => {
+      if (this.closed || this.abandoned) return;
+      this.items.push({
+        anchorSequence: Math.max(anchor(), this.ackedJournalCursor),
+        deltaSeq: ++this.nextDeltaSeq,
+        messageId: 'workspace-mount',
+        kind: 'workspace',
+        text: '',
+        toolUpdate: { ...update, status },
+        byteLength,
+      });
+      // Hold the pending edge's capacity until it is emitted.
+      this.queuedBytes += status === 'queued' ? 2 * byteLength : 0;
+      wake();
+    };
+    emit('queued');
+    let finished = false;
+    return () => {
+      if (finished) return;
+      finished = true;
+      emit('pending');
+    };
+  }
+
+  workspaceWaitResolved(
+    { callId, name }: { callId: string; name: string },
+    anchor: () => number,
+    wake: () => void,
+  ): void {
+    const update = {
+      sessionUpdate: 'tool_call_update' as const,
+      toolCallId: callId,
+      name,
+      status: 'pending' as const,
+    };
+    const byteLength = Buffer.byteLength(JSON.stringify(update));
+    if (
+      this.closed ||
+      this.abandoned ||
+      this.queuedBytes + byteLength > this.maxBytes
+    )
+      return;
+    this.items.push({
+      anchorSequence: Math.max(anchor(), this.ackedJournalCursor),
+      deltaSeq: ++this.nextDeltaSeq,
+      messageId: 'workspace-mount',
+      kind: 'workspace',
+      text: '',
+      toolUpdate: update,
+      byteLength,
+    });
+    this.queuedBytes += byteLength;
+    wake();
+  }
 
   async append(
     anchorSequence: number | (() => number),

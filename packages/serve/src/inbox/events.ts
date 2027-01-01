@@ -10,10 +10,86 @@ import type {
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { INBOX_AGENT_EVENT_KINDS } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { CANONICAL_GITHUB_PR_REPOSITORY } from '@qwen-code/settings/config/serve-settings.js';
 import { z } from 'zod';
 import type { DaemonStatusIssue } from '../daemon-status.js';
 
+export const GITHUB_PR_EVENT_KINDS = [
+  'pr_push',
+  'pr_closed',
+  'pr_reopened',
+] as const;
+export type GitHubPrEventKind = (typeof GITHUB_PR_EVENT_KINDS)[number];
+export const GITHUB_PR_TASK_ACTIONS = ['review', 'verify-pr'] as const;
+export type GitHubPrTaskAction = (typeof GITHUB_PR_TASK_ACTIONS)[number];
+
+const identifier = z.string().regex(/^[\w.-]{1,160}$/);
+const repositoryName = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .transform((name) => {
+    const repository = name
+      .replace(/^https?:\/\//, '')
+      .replace(/^(?:www\.)+/, '');
+    let end = repository.length;
+    while (repository[end - 1] === '/') end--;
+    while (repository.endsWith('.git', end)) end -= 4;
+    return repository.slice(0, end);
+  })
+  .pipe(
+    z
+      .string()
+      .regex(
+        CANONICAL_GITHUB_PR_REPOSITORY,
+        'GitHub PR repository must be host/owner/repo',
+      ),
+  );
+const githubPrPayload = z.object({
+  deliveryId: z.string().trim().min(1),
+  repository: repositoryName,
+  prNumber: z.int().positive(),
+  headSha: z.string().trim().min(1).toLowerCase(),
+  workspaceId: z.string().trim().pipe(identifier),
+  action: z.enum(GITHUB_PR_TASK_ACTIONS, {
+    error: 'Unsupported GitHub PR task action',
+  }),
+});
+export type GitHubPrEventPayload = z.infer<typeof githubPrPayload>;
+export interface GitHubPrTask {
+  kind: GitHubPrEventKind;
+  payload: GitHubPrEventPayload;
+  taskKey: string;
+}
+
+export function githubPrTaskKey(
+  repository: string,
+  prNumber: number,
+  action: GitHubPrTaskAction,
+): string {
+  return `${repositoryName.parse(repository)}#${prNumber}:${action}`;
+}
+
+export function normalizeGitHubPrTask(
+  input: GitHubPrEventPayload & { kind: GitHubPrEventKind },
+): GitHubPrTask {
+  const kind = z
+    .enum(GITHUB_PR_EVENT_KINDS, { error: 'Unsupported GitHub PR event kind' })
+    .parse(input.kind);
+  const payload = githubPrPayload.parse(input);
+  return {
+    kind,
+    payload,
+    taskKey: githubPrTaskKey(
+      payload.repository,
+      payload.prNumber,
+      payload.action,
+    ),
+  };
+}
+
 export interface InboxEvent {
+  eventNumber?: number;
   id: string;
   version: string;
   kind: string;
@@ -21,9 +97,14 @@ export interface InboxEvent {
   sessionId?: string;
   summary: string;
   occurredAt: number;
+  payload?: GitHubPrEventPayload;
+  taskKey?: string;
 }
 
 const labels = {
+  pr_push: 'Pull request updated',
+  pr_closed: 'Pull request closed',
+  pr_reopened: 'Pull request reopened',
   permission_requested: 'Permission required',
   question_asked: 'User answer required',
   turn_errored: 'Turn failed',
@@ -34,10 +115,12 @@ const labels = {
   pr_ready_to_merge: 'Pull request ready to merge',
   pr_merged_cleanup: 'Pull request merged',
   daemon_issue: 'Daemon health issue',
-} satisfies Record<(typeof INBOX_AGENT_EVENT_KINDS)[number], string>;
+} satisfies Record<
+  (typeof INBOX_AGENT_EVENT_KINDS)[number] | GitHubPrEventKind,
+  string
+>;
 
 type Kind = keyof typeof labels;
-const identifier = z.string().regex(/^[\w.-]{1,160}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const record = z
   .object({
@@ -55,15 +138,70 @@ const record = z
     pr: z.int().positive().optional(),
     repository: z.string().optional(),
     headSha: z.string().optional(),
+    payload: githubPrPayload.optional(),
   })
-  .refine((r) =>
-    r.kind === 'daemon_issue'
+  .refine((r) => {
+    if (GITHUB_PR_EVENT_KINDS.some((kind) => kind === r.kind)) {
+      return (
+        !!r.payload &&
+        r.payload.workspaceId === r.workspaceId &&
+        !r.sessionId &&
+        !r.issue
+      );
+    }
+    if (r.payload) return false;
+    return r.kind === 'daemon_issue'
       ? !!r.issue && !r.workspaceId && !r.sessionId
-      : !!r.workspaceId && !!r.sessionId && !r.issue,
-  );
-type Row = z.infer<typeof record>;
+      : !!r.workspaceId && !!r.sessionId && !r.issue;
+  });
+const numbered = record.safeExtend({ eventNumber: z.int().positive() });
+type Row = z.infer<typeof numbered>;
 const limit = 1000;
-const snapshot = z.array(record).max(limit);
+const windowRows = z.array(numbered).max(limit);
+const snapshot = z.object({
+  highWater: z.int().nonnegative(),
+  rows: windowRows,
+  history: windowRows,
+});
+
+function project(row: Row, published: number): InboxEvent {
+  const {
+    id,
+    version,
+    kind,
+    workspaceId,
+    sessionId,
+    occurredAt,
+    issue,
+    pr,
+    eventNumber,
+  } = row;
+  return {
+    id,
+    version,
+    kind,
+    workspaceId,
+    sessionId,
+    occurredAt,
+    ...(eventNumber <= published ? { eventNumber } : {}),
+    ...(row.payload && {
+      payload: { ...row.payload },
+      taskKey: githubPrTaskKey(
+        row.payload.repository,
+        row.payload.prNumber,
+        row.payload.action,
+      ),
+    }),
+    summary:
+      labels[kind] +
+      (issue
+        ? `: ${issue}`
+        : (row.payload?.prNumber ?? pr) !== undefined
+          ? ` #${row.payload?.prNumber ?? pr}`
+          : ''),
+  };
+}
+
 const resolvedSnapshot = z.array(z.tuple([digest, z.uuid()])).max(limit);
 
 function hash(value: unknown): string {
@@ -83,21 +221,51 @@ export class InboxEvents {
   private readonly running = new Map<string, string>();
   private readonly closed = new Set<string>();
   private readonly resolvedPr = new Map<string, string>();
-  readonly restored: boolean;
+  private readonly history = new Map<number, Row>();
+  readonly restored: boolean = false;
+  highWater = 0;
   revision = 0;
 
   constructor(saved?: unknown) {
-    this.restored = false;
-    if (!Array.isArray(saved) || saved.length > limit) return;
-    const parsed = snapshot.safeParse(saved);
-    if (parsed.success) {
-      for (const row of parsed.data) this.rows.set(row.id, row);
-      this.restored = true;
+    if (saved === undefined) return;
+    let input = saved;
+    if (Array.isArray(saved)) {
+      if (saved.length > limit) return;
+      const byId = new Map<string, z.infer<typeof record>>();
+      for (const value of saved) {
+        const parsed = record.safeParse(value);
+        if (parsed.success) byId.set(parsed.data.id, parsed.data);
+      }
+      const rows: Row[] = [];
+      for (const row of byId.values())
+        rows.push({ ...row, eventNumber: rows.length + 1 });
+      input = { highWater: rows.length, rows, history: [] };
     }
+    const parsed = snapshot.safeParse(input);
+    if (!parsed.success) return;
+    const { highWater, rows, history } = parsed.data;
+    const all = [...rows, ...history];
+    if (
+      all.some((row) => row.eventNumber > highWater) ||
+      new Set(all.map((row) => row.eventNumber)).size !== all.length ||
+      new Set(all.map((row) => `${row.id}:${row.version}`)).size !==
+        all.length ||
+      new Set(rows.map((row) => row.id)).size !== rows.length
+    )
+      return;
+    for (const row of rows) this.rows.set(row.id, row);
+    for (const row of history) this.history.set(row.eventNumber, row);
+    this.highWater = highWater;
+    this.restored = true;
+    if (Array.isArray(saved)) this.revision++;
   }
 
   serialize(): string {
-    return JSON.stringify([...this.rows.values()]);
+    return JSON.stringify({
+      highWater: this.highWater,
+      rows: [...this.rows.values()],
+      history: [...this.history.values()],
+    });
   }
 
   fingerprintOf(id: string): string | undefined {
@@ -187,61 +355,54 @@ export class InboxEvents {
     if (this.resolvedPr.delete(id)) this.revision++;
   }
 
-  current(visible: ReadonlySet<string>): InboxEvent[] {
+  current(visible: ReadonlySet<string>, published: number): InboxEvent[] {
     return [...this.rows.values()]
       .filter((r) => !r.workspaceId || visible.has(r.workspaceId))
       .reverse()
-      .map(
-        ({
-          id,
-          version,
-          kind,
-          workspaceId,
-          sessionId,
-          occurredAt,
-          issue,
-          pr,
-        }) => ({
-          id,
-          version,
-          kind,
-          workspaceId,
-          sessionId,
-          occurredAt,
-          summary: labels[kind] + (issue ? `: ${issue}` : pr ? ` #${pr}` : ''),
-        }),
-      );
+      .map((row) => project(row, published));
+  }
+
+  lookup(
+    eventNumber: number,
+    visible: ReadonlySet<string>,
+  ): InboxEvent | undefined {
+    const row =
+      this.history.get(eventNumber) ??
+      [...this.rows.values()].find((r) => r.eventNumber === eventNumber);
+    if (row && (!row.workspaceId || visible.has(row.workspaceId)))
+      return project(row, this.highWater);
+    return undefined;
   }
 
   private remove(id: string): void {
-    if (this.rows.delete(id)) this.revision++;
+    const row = this.rows.get(id);
+    if (!row) return;
+    this.rows.delete(id);
+    this.history.set(row.eventNumber, row);
+    if (this.history.size > limit)
+      this.history.delete(this.history.keys().next().value!);
+    this.revision++;
   }
 
   removeSession(workspaceId: string, sessionId: string): void {
-    let removed = false;
     for (const [id, row] of this.rows) {
       if (row.workspaceId === workspaceId && row.sessionId === sessionId) {
-        this.rows.delete(id);
-        removed = true;
+        this.remove(id);
       }
     }
     this.running.delete(hash([workspaceId, sessionId, 'turn']));
-    if (removed) this.revision++;
   }
 
   pruneCompleted(nowMs: number = Date.now(), ttlMs: number = 86_400_000): void {
-    let removed = false;
     for (const [id, row] of this.rows) {
       if (
         (row.kind === 'turn_completed' ||
           row.kind === 'sub_session_completed') &&
         nowMs - row.occurredAt >= ttlMs
       ) {
-        this.rows.delete(id);
-        removed = true;
+        this.remove(id);
       }
     }
-    if (removed) this.revision++;
   }
 
   sessionIdsForWorkspace(workspaceId: string): string[] {
@@ -262,14 +423,19 @@ export class InboxEvents {
   ): void {
     const fingerprint = hash([kind, signal]);
     if (this.rows.get(id)?.fingerprint === fingerprint) return;
+    if (this.highWater === Number.MAX_SAFE_INTEGER) {
+      this.remove(id);
+      return;
+    }
     // Replaying more than a full window in scan order must not churn every version.
     if (this.rows.size === limit && !this.rows.has(id)) {
       const oldest = this.rows.values().next().value!;
       if (Date.now() - oldest.occurredAt < 86_400_000) return;
-      this.rows.delete(oldest.id);
+      this.remove(oldest.id);
     }
-    this.rows.delete(id);
+    this.remove(id);
     this.rows.set(id, {
+      eventNumber: ++this.highWater,
       id,
       kind,
       ...fields,
@@ -387,6 +553,7 @@ export class InboxEvents {
       return;
     for (const pr of prs) {
       const { url, number, state, activity: a, source } = pr;
+      if (!Number.isSafeInteger(number) || number <= 0) continue;
       const id = hash([workspaceId, sessionId, 'pr', url]);
       const previous = this.rows.get(id);
       if (previous) this.observed.delete(previous);
@@ -421,10 +588,17 @@ export class InboxEvents {
         const fresh =
           a.commentsObservedAt &&
           Date.parse(a.commentsObservedAt) >= Date.parse(a.observedAt);
+        const awaitingReview =
+          a.inboxAttention?.complete &&
+          a.inboxAttention.headSha === a.headSha &&
+          Date.parse(a.inboxAttention.validUntil) > Date.now() &&
+          a.inboxAttention.reasons.some(
+            (reason) => reason.kind === 'review' && reason.state === 'waiting',
+          );
         if (
           a.checks === 'failing' ||
           a.mergeable === 'conflicting' ||
-          a.reviewDecision === 'changes_requested' ||
+          (a.reviewDecision === 'changes_requested' && !awaitingReview) ||
           threads > 0 ||
           a.mergeStateStatus === 'behind'
         ) {
@@ -434,6 +608,10 @@ export class InboxEvents {
             'pr_attention',
             [
               a.headSha,
+              ...(a.inboxAttention?.reasons
+                .filter((reason) => reason.state === 'action')
+                .map((reason) => `${reason.kind}:${reason.key}`)
+                .sort() ?? []),
               a.checks,
               a.failingChecksTotal,
               a.failingChecks,
@@ -446,6 +624,7 @@ export class InboxEvents {
           );
         } else if (
           fresh &&
+          !awaitingReview &&
           !a.isDraft &&
           a.checks !== 'pending' &&
           a.reviewDecision !== 'review_required' &&
@@ -454,7 +633,11 @@ export class InboxEvents {
           this.clearResolvedPrAttention(id);
           this.put(id, 'pr_ready_to_merge', a.headSha, fields);
         } else {
-          if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge') {
+          if (
+            fresh ||
+            awaitingReview ||
+            previous?.kind === 'pr_ready_to_merge'
+          ) {
             if (previous?.kind === 'pr_attention') {
               this.markResolvedPrAttention(id, previous.version);
             }

@@ -146,6 +146,7 @@ type DrawerContentProps = React.ComponentProps<
   typeof DrawerPrimitive.Content
 > & {
   overlayProps?: React.ComponentProps<typeof DrawerPrimitive.Overlay>;
+  'data-artifact-panel-drawer'?: string;
 };
 
 const DrawerContent = React.forwardRef<

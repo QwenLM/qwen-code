@@ -32,6 +32,27 @@ export function sessionIdOf(
   return sessionId;
 }
 
+/** The MCP server that a private request is about. */
+export function serverNameOf(params: Record<string, unknown>): string {
+  const serverName = params['serverName'];
+  if (typeof serverName !== 'string' || serverName.length === 0) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid or missing serverName',
+    );
+  }
+  return serverName;
+}
+
+/** The daemon's id of a private request that it can cancel. */
+export function requestIdOf(params: Record<string, unknown>): string {
+  const requestId = params['requestId'];
+  if (typeof requestId !== 'string' || requestId.length === 0) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing requestId');
+  }
+  return requestId;
+}
+
 /** Checks what a private request answers against the protocol. */
 export function childResult<M extends keyof DaemonToChildRequests>(
   _method: M,

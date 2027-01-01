@@ -163,6 +163,10 @@ describe('ManagedExternalReattachBanner & ConfirmExternalReattachDialog', () => 
     expect(dialog?.getAttribute('role')).toBe('dialog');
     expect(dialog?.getAttribute('aria-labelledby')).toBeTruthy();
     expect(dialog?.getAttribute('aria-describedby')).toBeTruthy();
+    expect(dialog?.textContent).toContain(
+      'other sessions on this private storage',
+    );
+    expect(dialog?.textContent).toContain('idle bindings');
     expect(dialog?.textContent).toContain('never silently replayed');
 
     await act(async () => {
