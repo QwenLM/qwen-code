@@ -99,6 +99,9 @@ final class RuntimeToolAcknowledgements {
                         && !execution.getHarnessSessionId().equals(binding.getRequest().getIsolationKey())) {
             return failed(conflict("workspace_close_identity_unverified", "Persisted Tool ownership conflicts"));
         }
+        if (external && execution.refusedBeforeDispatch()) {
+            return CompletableFuture.completedFuture(null);
+        }
         if (terminalHold) {
             // Terminal ledger rows were never dispatched as Tools. Their
             // terminal outcome is proved by the original worker's hold control.
