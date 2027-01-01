@@ -288,7 +288,8 @@ describe('QwenAcpServer shell_history wiring', () => {
     expect(hErr.events).toEqual(['shellHistory.recordMessages']);
   });
 
-  it('flushes both idle-pending and busy-session shell_history during prepare_shutdown', async () => {
+  it('flushes both idle-pending and busy-session shell_history during prepare_shutdown within the 350ms cap', async () => {
+    // 1. Busy session: prepare_shutdown cancels active turn and drains within 500ms budget.
     const h = setupShellHistoryServer({ parentCapability: 'trusted-cap' });
     await h.server.initialize({
       protocolVersion: 1,
@@ -296,7 +297,6 @@ describe('QwenAcpServer shell_history wiring', () => {
       _meta: { 'qwen-code/private-parent-capability': 'trusted-cap' },
     });
 
-    // Busy session: prepare_shutdown cancels active turn and drains within 500ms budget.
     vi.spyOn(h.server, 'cancel').mockImplementationOnce(async () => {
       await Promise.resolve();
       h.setTurnRunning(false);
@@ -323,6 +323,69 @@ describe('QwenAcpServer shell_history wiring', () => {
     expect(JSON.stringify(h.recordedBatches[0])).toContain(
       'before-shutdown-busy',
     );
+
+    // 2. Idle-pending session: else branch flushes without cancelling.
+    const hIdle = setupShellHistoryServer({ parentCapability: 'trusted-cap' });
+    await hIdle.server.initialize({
+      protocolVersion: 1,
+      clientCapabilities: {},
+      _meta: { 'qwen-code/private-parent-capability': 'trusted-cap' },
+    });
+    const idleCancelSpy = vi.spyOn(hIdle.server, 'cancel');
+
+    hIdle.setTurnRunning(true);
+    await hIdle.server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+      {
+        sessionId: hIdle.sid,
+        command: 'echo before-shutdown-idle',
+        output: 'ok',
+        exitCode: 0,
+      },
+    );
+    hIdle.setTurnRunning(false);
+
+    await hIdle.server.extMethod(PREPARE_SHUTDOWN_EXT_METHOD, {});
+
+    expect(idleCancelSpy).not.toHaveBeenCalled();
+    expect(hIdle.recordedBatches).toHaveLength(1);
+    expect(JSON.stringify(hIdle.recordedBatches[0])).toContain(
+      'before-shutdown-idle',
+    );
+
+    // 3. Stuck busy turn that ignores cancel settles within the 350ms cap (< 500ms bridge budget).
+    vi.useFakeTimers();
+    const hStuck = setupShellHistoryServer({ parentCapability: 'trusted-cap' });
+    await hStuck.server.initialize({
+      protocolVersion: 1,
+      clientCapabilities: {},
+      _meta: { 'qwen-code/private-parent-capability': 'trusted-cap' },
+    });
+    vi.spyOn(hStuck.server, 'cancel').mockResolvedValueOnce();
+
+    hStuck.setTurnRunning(true);
+    await hStuck.server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+      {
+        sessionId: hStuck.sid,
+        command: 'echo before-shutdown-stuck',
+        output: 'ok',
+        exitCode: 0,
+      },
+    );
+
+    let stuckSettled = false;
+    const stuckShutdown = hStuck.server
+      .extMethod(PREPARE_SHUTDOWN_EXT_METHOD, {})
+      .then(() => {
+        stuckSettled = true;
+      });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(stuckSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(150);
+    await stuckShutdown;
+    expect(stuckSettled).toBe(true);
+    expect(hStuck.recordedBatches).toHaveLength(0);
   });
 
   it('waits up to the 5s kernel-idle grace window before rejecting prompt with session_busy, and proceeds if turn settles mid-wait', async () => {
