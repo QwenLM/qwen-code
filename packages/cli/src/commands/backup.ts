@@ -688,13 +688,19 @@ async function run(options: Options) {
     // — and the documented OSS command line is exactly that case.
     if (oss && step !== 'validate --restore-parent')
       throw new Error(`Backup failed to ${step}.`);
-    const suppressDetail =
+    if (
       action === 'status' &&
-      step === 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
+      step === 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)'
+    ) {
+      const hint = process.env['QWEN_RUNTIME_DIR']
+        ? ''
+        : ' (set QWEN_RUNTIME_DIR if needed)';
+      throw new Error(`Backup failed to resolve Qwen data roots${hint}.`, {
+        cause,
+      });
+    }
     const detail =
-      !suppressDetail && cause instanceof Error && cause.message
-        ? ` (${cause.message})`
-        : '';
+      cause instanceof Error && cause.message ? ` (${cause.message})` : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
   }
 }

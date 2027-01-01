@@ -17,6 +17,7 @@ export type BackupTarget = Pick<
 > & {
   repositoryId: string;
   includeSessions?: boolean;
+  /** Returns a freshly allocated key buffer that openBackupTarget zeroes after opening. */
   loadRecoveryKey(): Promise<Uint8Array>;
 } & (
     | { type: 'directory'; directory: string }

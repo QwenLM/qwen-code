@@ -319,6 +319,47 @@ it('protects memories under a distinct memoryRoot from repository overlap', asyn
   ).rejects.toThrow(/overlaps/);
 });
 
+it('merges scheduler cancellation into openBackupTarget requests that carry a per-request signal', async () => {
+  const controller = new AbortController();
+  let fetchSignal: AbortSignal | null | undefined;
+  const transport = vi.fn(
+    (_url: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        fetchSignal = init?.signal;
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(new Error('transport aborted')),
+          { once: true },
+        );
+      }),
+  );
+  vi.stubGlobal('fetch', transport);
+  const opening = openBackupTarget(
+    {
+      ...target,
+      type: 'oss',
+      bucket: 'synthetic-bucket',
+      region: 'cn-hangzhou',
+      prefix: 'daily',
+      loadCredentials: async () => ({
+        accessKeyId: 'id',
+        accessKeySecret: 'secret',
+        securityToken: 'token',
+      }),
+    },
+    [],
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+  expect(fetchSignal).toBeDefined();
+  expect(fetchSignal?.aborted).toBe(false);
+  controller.abort();
+  await vi.waitFor(() => expect(fetchSignal?.aborted).toBe(true), {
+    timeout: 1000,
+  });
+  await expect(opening).rejects.toThrow('transport aborted');
+});
+
 it('zeroes loaded recovery keys after opening a target on success and failure', async () => {
   const options = {
     directory,

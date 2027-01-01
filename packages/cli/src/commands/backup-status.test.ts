@@ -134,6 +134,7 @@ it.skipIf(!process.geteuid)(
         const name = url.pathname.slice(1);
         expect(name.startsWith(repoPrefix)).toBe(true);
         if (init?.method === 'PUT') {
+          expect(headers.get('x-oss-forbid-overwrite')).toBe('true');
           objects.set(name, Buffer.from(init.body as Uint8Array));
           return new Response();
         }
@@ -416,6 +417,20 @@ it('surfaces safe direct-mode argument errors while keeping target failures unav
   } finally {
     vi.stubEnv('QWEN_RUNTIME_DIR', savedRuntimeDir ?? '');
     await writeFile(settingsFile, '{}');
+  }
+  if (process.geteuid) {
+    const lockedParent = join(root, 'locked-runtime');
+    await mkdir(join(lockedParent, 'rt'), { recursive: true });
+    await chmod(lockedParent, 0o000);
+    vi.stubEnv('QWEN_RUNTIME_DIR', join(lockedParent, 'rt'));
+    try {
+      await expect(runBackup(key, 'status', '--from', target)).rejects.toThrow(
+        /^Backup failed to resolve Qwen data roots\.$/,
+      );
+    } finally {
+      vi.stubEnv('QWEN_RUNTIME_DIR', savedRuntimeDir ?? '');
+      await chmod(lockedParent, 0o700);
+    }
   }
   expect(process.stdout.write).not.toHaveBeenCalled();
 
