@@ -88,10 +88,16 @@ export function useScopedSessions(
     ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}),
   });
   const reloadScopedPage = scoped.reload;
-  const reloadScoped = useCallback(async () => {
-    const page = await reloadScopedPage();
-    return page?.sessions ?? [];
-  }, [reloadScopedPage]);
+  const reloadScoped = useCallback(
+    async (reloadOptions?: {
+      interactive?: boolean;
+      failOnError?: boolean;
+    }) => {
+      const page = await reloadScopedPage(reloadOptions);
+      return page?.sessions ?? [];
+    },
+    [reloadScopedPage],
+  );
   const deleteSessions = useCallback(
     async (sessionIds: string[]) => {
       if (!workspaceCwd) return primaryDeleteSessions(sessionIds);
