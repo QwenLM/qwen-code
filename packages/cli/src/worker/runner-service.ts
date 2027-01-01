@@ -33,6 +33,11 @@ import {
   runningRunners,
   runnerRegistryDir,
 } from './runner-registry.js';
+import {
+  mappedPairingPaths,
+  serviceDirectives,
+  systemdArguments,
+} from './runner-unit.js';
 
 const unit = 'qwen-worker-runner.service';
 const exec = promisify(execFile);
@@ -235,62 +240,6 @@ function refuseAmbiguousConfig(fragment = unit): never {
   );
 }
 
-const systemdEscapes: Record<string, string> = {
-  a: '\x07',
-  b: '\b',
-  f: '\f',
-  n: '\n',
-  r: '\r',
-  s: ' ',
-  t: '\t',
-  v: '\v',
-  '\\': '\\',
-  '"': '"',
-  "'": "'",
-};
-
-// Read systemd command arguments without invoking a shell. Hex and octal
-// escapes encode bytes, so decode UTF-8 only after assembling the whole word.
-function systemdArguments(
-  command: string,
-  onUnclosedQuote: () => never = refuseAmbiguousConfig,
-): string[] {
-  const args: string[] = [];
-  let quote: string | undefined;
-  let word: Buffer[] = [];
-  // systemd delimits words with ASCII space, tab, LF and CR only.
-  const tokens =
-    /\\(?:x[\da-fA-F]{2}|[0-7]{3}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|.)|["']|[ \t\n\r]+|[^ \t\n\r"'\\]+/gs;
-  for (const [token] of (command + ' ').matchAll(tokens)) {
-    if (!quote && /^[ \t\n\r]/.test(token)) {
-      if (word.length) {
-        args.push(Buffer.concat(word).toString());
-        word = [];
-      }
-    } else if (token === quote) {
-      quote = undefined;
-    } else if (!quote && (token === '"' || token === "'")) {
-      quote = token;
-      word.push(Buffer.alloc(0));
-    } else if (token.startsWith('\\x') && token.length === 4) {
-      word.push(Buffer.from(token.slice(2), 'hex'));
-    } else if (/^\\[0-7]{3}$/.test(token)) {
-      word.push(Buffer.from([Number.parseInt(token.slice(1), 8)]));
-    } else if (/^\\[uU]/.test(token) && token.length > 2) {
-      const code = Number.parseInt(token.slice(2), 16);
-      word.push(
-        Buffer.from(code <= 0x10ffff ? String.fromCodePoint(code) : token),
-      );
-    } else if (token.startsWith('\\')) {
-      word.push(Buffer.from(systemdEscapes[token[1]] ?? token));
-    } else {
-      word.push(Buffer.from(token));
-    }
-  }
-  if (quote) onUnclosedQuote();
-  return args;
-}
-
 function supportedLauncher(launcher: string[]) {
   if (!launcher.every((arg) => path.isAbsolute(arg))) return false;
   const [program, entry] = launcher.map((arg) => path.basename(arg));
@@ -308,7 +257,7 @@ function runnerArguments(
   managed: boolean,
   roots?: readonly string[],
 ) {
-  const words = systemdArguments(command);
+  const words = systemdArguments(command, refuseAmbiguousConfig);
   // Only literal arguments can identify a pairing without evaluating the
   // manager's environment. Doubled percent and dollar signs are literals.
   const args = words.map((arg) =>
@@ -515,13 +464,7 @@ function checkInstalledSearchPath(
   file: string,
 ) {
   let seen = false;
-  let inService = false;
-  for (const line of lines) {
-    if (line.trimStart().startsWith('[')) {
-      inService = line.trim() === '[Service]';
-      continue;
-    }
-    if (!inService) continue;
+  for (const line of serviceDirectives(lines)) {
     // A service-specific filesystem can give a validated absolute path a
     // different meaning than it has from the CLI's mount namespace.
     const remap =
@@ -828,7 +771,10 @@ async function inspectUnit(
     // New roots, however, must protect every runner owned by this account.
     if (
       (!addedRoots || requireDisconnected) &&
-      usesPairing(absolute, configPath)
+      (usesPairing(absolute, configPath) ||
+        mappedPairingPaths(lines, absolute, () =>
+          refuseAmbiguousConfig(file),
+        ).some((hostPath) => usesPairing(hostPath, configPath)))
     ) {
       throw new Error(
         `The runner in ${file} uses this pairing. For the local managed unit, run "qwen worker runner disable" first. For a shared, modified or linked unit, ask its owner to stop and remove it before disconnecting or changing the pairing.`,

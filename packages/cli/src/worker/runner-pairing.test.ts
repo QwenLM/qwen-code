@@ -53,6 +53,40 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
   const add = (dir: string) => checkRunnerPairing('/tmp/other.json', [dir]);
 
   it.each([
+    'BindPaths="-@host@:/tmp:rbind"',
+    'BindReadOnlyPaths=/opt/tools:/usr/bin "@host@/paired.json:/tmp/paired.json"',
+    'RootDirectory="@host@"',
+  ])(
+    'protects the actual pairing under %s without blocking other files',
+    async (setting) => {
+      const host = path.join(root, 'host path');
+      const original = path.join(
+        host,
+        setting.startsWith('RootDirectory') ? 'tmp' : '',
+        'paired.json',
+      );
+      await install(setting.replace('@host@', host));
+      await expect(assertRunnerDisconnected(original)).rejects.toThrow(
+        /uses this pairing/,
+      );
+      await expect(checkRunnerPairing(original, [], true)).rejects.toThrow(
+        /uses this pairing/,
+      );
+      await assertRunnerDisconnected(path.join(host, 'other.json'));
+      await assertRunnerDisconnected('/tmp/other.json');
+    },
+  );
+
+  it('refuses dynamic bind sources but ignores remapping outside the service section', async () => {
+    await install('BindPaths=%h/worker:/tmp');
+    await expect(assertRunnerDisconnected('/tmp/other.json')).rejects.toThrow(
+      /Cannot determine the pairing/,
+    );
+    await install('[Unit]\nBindPaths=%h/worker:/tmp\n[Service]');
+    await assertRunnerDisconnected('/tmp/other.json');
+  });
+
+  it.each([
     ["--config '/tmp/paired.json'", '/tmp/paired.json'],
     ['--config "/tmp/paired.json"', '/tmp/paired.json'],
     ['--config " /tmp/paired.json "', '/tmp/paired.json'],
