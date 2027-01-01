@@ -3,7 +3,7 @@ import { getTranslator } from './i18n';
 
 describe('web-shell sender lineage i18n', () => {
   it('localizes the sender lineage labels in every catalog', () => {
-    const locales = ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const;
+    const locales = ['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const;
     const withWorkspace = [
       'user.sentFrom',
       'user.sentTo',

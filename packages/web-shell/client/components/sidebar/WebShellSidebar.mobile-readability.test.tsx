@@ -240,6 +240,42 @@ describe('WebShellSidebar mobile readability and narrow layout', () => {
     expect(onOpenSessions).toHaveBeenCalledOnce();
   });
 
+  it('keeps the language picker in phone navigation without a theme control', async () => {
+    const onLanguageChange = vi.fn();
+    renderSidebar({
+      layout: 'rail',
+      mobileOpen: true,
+      containerWidth: 390,
+      footer: { items: ['settings'] },
+      commandPalette: {
+        languageAction: { label: 'Set UI language', change: onLanguageChange },
+      },
+    });
+    await flushSidebar();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-navigation-trigger]',
+        )!
+        .click(),
+    );
+    const sheet = portalRoot.querySelector('[data-web-shell-sidebar-more]')!;
+    const picker = sheet.querySelector<HTMLSelectElement>(
+      'select[aria-label="Set UI language"]',
+    )!;
+    expect(picker).not.toBeNull();
+    expect(document.activeElement === sheet).toBe(true);
+    expect(onLanguageChange).not.toHaveBeenCalled();
+    expect(
+      sheet.querySelector('button[aria-label="Switch to dark theme"]'),
+    ).toBeNull();
+    act(() => {
+      picker.value = 'ja';
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(onLanguageChange).toHaveBeenCalledExactlyOnceWith('ja');
+  });
+
   it('keeps the standalone version when the host hides Settings and theme', async () => {
     renderSidebar({
       layout: 'rail',

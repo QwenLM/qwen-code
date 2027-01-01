@@ -4,14 +4,15 @@ import {
   CheckIcon,
   CircleCheckIcon,
   CircleXIcon,
+  Clock,
   CopyIcon,
-  LoaderCircleIcon,
 } from 'lucide-react';
+import { RunningRingIcon } from '../../ui/running-ring';
 import type { ACPToolCall } from '../../../adapters/types';
 import { backgroundShellTaskId } from '../../../adapters/toolClassification';
 import { useSharedNow } from '../../../hooks/useSharedNow';
 import { parseShellLiveOutput } from './shellLiveOutput';
-import { formatElapsed } from './toolDisplay';
+import { formatElapsed, formatFinishedElapsed } from './toolDisplay';
 import { useCopiedFlash } from '../../../hooks/useCopiedFlash';
 import { useI18n } from '../../../i18n';
 import { useTranscriptRenderMode } from '../../../transcriptRenderMode';
@@ -20,13 +21,20 @@ import { writeClipboardText } from '../../../utils/clipboard';
 import { Button } from '../../ui/button';
 import {
   extractText,
-  hasRecordedOutput,
+  formatTimedWaitDuration,
+  formatTimedWaitElapsed,
+  getTimedWait,
   getToolDescription,
+  getWaitReason,
+  hasRecordedOutput,
   isActiveToolStatus,
   localizeToolDisplayName,
   sanitizeControlChars,
 } from '../toolFormatting';
 import styles from './ToolChrome.module.css';
+
+// Keep the guard inline so esbuild drops clipboard actions from HTML exports.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
@@ -91,11 +99,6 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
       outputRef.current.scrollTop = outputRef.current.scrollHeight;
     }
   }, [output, documentMode, active]);
-  const elapsed = active
-    ? formatElapsed(tool.startTime, now)
-    : tool.endTime !== undefined
-      ? formatElapsed(tool.startTime, tool.endTime)
-      : '';
   const command =
     typeof tool.args?.command === 'string' ? tool.args.command : '';
   const legacyOutputRepeatsCommand =
@@ -103,11 +106,6 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     !result &&
     command !== '' &&
     output.startsWith(`Command: ${command}`);
-  const showTimeout =
-    !!command &&
-    !tool.args?.is_background &&
-    !tool.args?.run_in_background &&
-    tool.executionMode !== 'background';
   const timeout =
     typeof tool.args?.timeout === 'number' && Number.isFinite(tool.args.timeout)
       ? tool.args.timeout
@@ -119,16 +117,41 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     !!result?.error ||
     !!result?.signal;
   const cancelled = tool.wasCancelled || result?.outcome === 'cancelled';
-  const StatusIcon =
-    active && !cancelled
-      ? LoaderCircleIcon
-      : !cancelled
-        ? failed
-          ? CircleXIcon
-          : result?.exitCode === 0
-            ? CircleCheckIcon
-            : null
-        : null;
+  const timedWait = getTimedWait(tool);
+  const timedWaitFailed =
+    (tool.status === 'failed' && !cancelled) ||
+    result?.outcome === 'failed' ||
+    result?.outcome === 'timed_out' ||
+    !!result?.error ||
+    !!result?.signal;
+  const useTimedWait =
+    Boolean(timedWait) &&
+    !output &&
+    !timedWaitFailed &&
+    !result?.notices.length &&
+    !result?.truncated &&
+    !result?.outputFiles.length &&
+    (live?.totalLines ?? 0) <= 0 &&
+    (live?.totalBytes ?? 0) <= 0;
+  const elapsed = active
+    ? formatElapsed(tool.startTime, now)
+    : useTimedWait
+      ? formatTimedWaitElapsed(tool)
+      : formatFinishedElapsed(tool);
+  const showTimeout =
+    !useTimedWait &&
+    !!command &&
+    !tool.args?.is_background &&
+    !tool.args?.run_in_background &&
+    tool.executionMode !== 'background';
+  // A sticky cancellation marker can outlive an active status, and such a card
+  // already labels itself Cancelled, so it keeps the settled spacing.
+  const waiting = active && !cancelled && !output;
+  const StatusIcon = failed
+    ? CircleXIcon
+    : useTimedWait || result?.exitCode === 0
+      ? CircleCheckIcon
+      : null;
   const status = cancelled
     ? t('shell.result.cancelled')
     : result?.outcome === 'timed_out'
@@ -137,14 +160,18 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
         ? t(
             tool.status === 'pending'
               ? 'shell.result.pending'
-              : 'shell.result.running',
+              : useTimedWait &&
+                  typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+                  !documentMode
+                ? 'runningCommands.live.waiting'
+                : 'shell.result.running',
           )
         : failed && result?.exitCode != null && result.exitCode !== 0
           ? t('shell.result.exited', { code: result.exitCode })
           : failed
             ? t('tool.status.failed')
             : t(
-                result?.exitCode === 0
+                !useTimedWait && result?.exitCode === 0
                   ? 'shell.result.success'
                   : 'shell.result.completed',
               );
@@ -152,7 +179,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   const documentTaskId = documentMode && backgroundShellTaskId(tool);
   if (documentTaskId) return `${t('tasks.kind.shell')} · ${documentTaskId}`;
 
-  if (documentMode && !result) {
+  if (documentMode && !result && !useTimedWait) {
     return (
       <div className={styles.expandedCard}>
         <div className={styles.expandedCardHeader}>
@@ -172,40 +199,149 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     );
   }
 
+  const waitReason = useTimedWait ? getWaitReason(tool) : undefined;
+  const showDetails = useTimedWait
+    ? Boolean(
+        result &&
+          (result.directory ||
+            (result.exitCode != null && !cancelled) ||
+            result.pid),
+      )
+    : Boolean(
+        result ||
+          showTimeout ||
+          live?.totalLines !== undefined ||
+          live?.totalBytes !== undefined,
+      );
+
   return (
-    <div className={styles.expandedCard} data-shell-command-card>
+    <div
+      className={styles.expandedCard}
+      data-shell-command-card
+      data-timed-wait-card={useTimedWait ? '' : undefined}
+    >
       <div className={styles.expandedCardHeader}>
         <div className={styles.shellHeading}>
-          <span className={styles.expandedCardTitle}>
-            {localizeToolDisplayName(tool.toolName, t)}
+          <span
+            className={
+              useTimedWait
+                ? `${styles.expandedCardTitle} ${styles.shellWaitTitle}`
+                : styles.expandedCardTitle
+            }
+          >
+            {useTimedWait ? (
+              <>
+                <Clock size={14} aria-hidden="true" />
+                {t('shell.wait.title')}
+              </>
+            ) : (
+              localizeToolDisplayName(tool.toolName, t)
+            )}
           </span>
           <span
-            className={`${styles.shellStatus} ${failed ? styles.shellFailure : ''}`}
+            className={`${styles.shellStatus} ${failed && !(useTimedWait && cancelled) ? styles.shellFailure : ''}`}
           >
-            {StatusIcon && (
-              <StatusIcon
-                className={
-                  active ? 'animate-spin motion-reduce:animate-none' : undefined
-                }
-                size={14}
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-            )}
+            {!cancelled &&
+              (active ? (
+                typeof __QWEN_HTML_EXPORT__ === 'undefined' && (
+                  <RunningRingIcon />
+                )
+              ) : StatusIcon ? (
+                <StatusIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+              ) : null)}
             {status}
-            {elapsed && <span>{elapsed}</span>}
+            {elapsed && !useTimedWait && <span>{elapsed}</span>}
           </span>
         </div>
       </div>
-      <div className={`${styles.expandedCardBody} ${styles.shellBody}`}>
-        {!command && getToolDescription(tool) && (
+      <div
+        className={`${styles.expandedCardBody} ${styles.shellBody}${
+          useTimedWait
+            ? ` ${styles.shellWaitBody}`
+            : waiting
+              ? ` ${styles.shellBodyWaiting}`
+              : ''
+        }`}
+      >
+        {useTimedWait && timedWait && (
+          <>
+            {waitReason && (
+              <div className={styles.shellWaitReason} dir="auto">
+                {sanitizeControlChars(waitReason)}
+              </div>
+            )}
+            {typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+            !documentMode &&
+            active &&
+            !cancelled &&
+            tool.status !== 'pending' &&
+            typeof tool.startTime === 'number' &&
+            Number.isFinite(tool.startTime) ? (
+              (() => {
+                const liveSeconds = Math.max(0, (now - tool.startTime) / 1000);
+                return (
+                  <div
+                    className={styles.shellWaitProgress}
+                    data-timed-wait-progress
+                  >
+                    <div className={styles.shellWaitTrack} aria-hidden="true">
+                      <div
+                        className={styles.shellWaitFill}
+                        style={{
+                          width: `${
+                            timedWait.seconds
+                              ? Math.min(1, liveSeconds / timedWait.seconds) *
+                                100
+                              : 100
+                          }%`,
+                        }}
+                      />
+                    </div>
+                    <div className={styles.shellWaitProgressMeta}>
+                      <span dir="ltr">
+                        {formatTimedWaitDuration(Math.floor(liveSeconds))} /{' '}
+                        {formatTimedWaitDuration(timedWait.seconds)}
+                      </span>
+                      <span>
+                        {t('runningCommands.live.remaining', {
+                          time: formatTimedWaitDuration(
+                            Math.max(
+                              0,
+                              Math.ceil(timedWait.seconds - liveSeconds),
+                            ),
+                          ),
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()
+            ) : (
+              <dl className={styles.shellWaitFacts}>
+                <div className={styles.shellWaitFact}>
+                  <dt>{t('shell.wait.planned')}</dt>
+                  <dd dir="ltr">
+                    {formatTimedWaitDuration(timedWait.seconds)}
+                  </dd>
+                </div>
+                {!active && elapsed && (
+                  <div className={styles.shellWaitFact}>
+                    <dt>{t('shell.wait.actual')}</dt>
+                    <dd dir="ltr">{elapsed}</dd>
+                  </div>
+                )}
+              </dl>
+            )}
+          </>
+        )}
+        {!command && !useTimedWait && getToolDescription(tool) && (
           <div className={styles.expandedCardDetail}>
             {getToolDescription(tool)}
           </div>
         )}
         {command && !legacyOutputRepeatsCommand && (
           <div className={styles.shellSection}>
-            <details open>
+            <details open={!useTimedWait || documentMode}>
               <summary>{t('shell.result.command')}</summary>
               <pre
                 className={`${styles.expandedOutput} ${styles.shellOutput}`}
@@ -214,7 +350,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                 {sanitizeControlChars(command)}
               </pre>
             </details>
-            {!documentMode && (
+            {typeof __QWEN_HTML_EXPORT__ === 'undefined' && !documentMode && (
               <Button
                 type="button"
                 variant="ghost"
@@ -232,58 +368,62 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
             )}
           </div>
         )}
-        {copyFailed && (
+        {typeof __QWEN_HTML_EXPORT__ === 'undefined' && copyFailed && (
           <div role="status" className={styles.shellFailure}>
             {t('copy.failedFallback')}
           </div>
         )}
-        <div className={styles.shellSection}>
-          <details className={styles.shellDetails} open>
-            <summary>{t('shell.result.output')}</summary>
-            <pre
-              ref={outputRef}
-              onScroll={(event) => {
-                const el = event.currentTarget;
-                following.current =
-                  el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-              }}
-              className={`${styles.expandedOutput} ${styles.shellOutput}`}
-              dir={output ? 'ltr' : undefined}
-            >
-              {output
-                ? segments?.map((seg, i) => (
-                    <span key={i} style={seg.style}>
-                      {sanitizeControlChars(seg.text)}
-                    </span>
-                  ))
-                : active
-                  ? t('shell.result.waiting')
-                  : emptyOutput}
-            </pre>
-          </details>
-          {!documentMode && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              title={t('quickActions.copy')}
-              aria-label={t('quickActions.copy')}
-              disabled={!output}
-              onClick={() =>
-                copy(
-                  segments ? segments.map((seg) => seg.text).join('') : output,
-                  flashOutputCopied,
-                )
-              }
-            >
-              {outputCopied ? (
-                <CheckIcon aria-hidden="true" />
-              ) : (
-                <CopyIcon aria-hidden="true" />
-              )}
-            </Button>
-          )}
-        </div>
+        {!useTimedWait && (
+          <div className={styles.shellSection}>
+            <details className={styles.shellDetails} open>
+              <summary>{t('shell.result.output')}</summary>
+              <pre
+                ref={outputRef}
+                onScroll={(event) => {
+                  const el = event.currentTarget;
+                  following.current =
+                    el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                }}
+                className={`${styles.expandedOutput} ${waiting ? styles.shellWaiting : styles.shellOutput}`}
+                dir={output ? 'ltr' : undefined}
+              >
+                {output
+                  ? segments?.map((seg, i) => (
+                      <span key={i} style={seg.style}>
+                        {sanitizeControlChars(seg.text)}
+                      </span>
+                    ))
+                  : active
+                    ? t('shell.result.waiting')
+                    : emptyOutput}
+              </pre>
+            </details>
+            {typeof __QWEN_HTML_EXPORT__ === 'undefined' && !documentMode && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                title={t('quickActions.copy')}
+                aria-label={t('quickActions.copy')}
+                disabled={!output}
+                onClick={() =>
+                  copy(
+                    segments
+                      ? segments.map((seg) => seg.text).join('')
+                      : output,
+                    flashOutputCopied,
+                  )
+                }
+              >
+                {outputCopied ? (
+                  <CheckIcon aria-hidden="true" />
+                ) : (
+                  <CopyIcon aria-hidden="true" />
+                )}
+              </Button>
+            )}
+          </div>
+        )}
         {result && result.notices.length > 0 && (
           <details className={styles.shellDetails} open>
             <summary>{t('shell.result.notices')}</summary>
@@ -310,10 +450,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
             {t('shell.result.signal')}: {result.signal}
           </div>
         )}
-        {(result ||
-          showTimeout ||
-          live?.totalLines !== undefined ||
-          live?.totalBytes !== undefined) && (
+        {showDetails && (
           <details className={styles.shellDetails} open={documentMode}>
             <summary>{t('shell.result.details')}</summary>
             <dl>
@@ -340,7 +477,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   </dd>
                 </>
               )}
-              {result && (
+              {result && (!useTimedWait || result.directory) && (
                 <>
                   <dt>{t('shell.result.directory')}</dt>
                   <dd dir="ltr">{sanitizeControlChars(result.directory)}</dd>

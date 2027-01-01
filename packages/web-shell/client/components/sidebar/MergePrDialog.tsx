@@ -26,12 +26,18 @@ import {
   extractPrActionErrorMessage,
   type SessionPrMergeHandlers,
 } from './session-pr-actions';
+import {
+  isSameStackBranchRef,
+  type SessionPrStackRetargetContext,
+} from './session-pr-stack-context';
 
 export interface MergePrDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   pr: DaemonSessionPrInfo;
   mergeActions: SessionPrMergeHandlers;
+  stackContext?: SessionPrStackRetargetContext;
+  onOpenRetarget?: () => void;
   /** The panel knows the loaded files belong to another head. */
   headMismatch?: boolean;
   /** Head the panel's decision reports, to compare against merge info. */
@@ -96,6 +102,8 @@ export function MergePrDialog({
   onOpenChange,
   pr,
   mergeActions,
+  stackContext,
+  onOpenRetarget,
   headMismatch = false,
   panelHeadSha,
   onReloadHead,
@@ -234,13 +242,26 @@ export function MergePrDialog({
   const isOpenPr = data?.state === 'open';
   const hasConflict =
     data?.mergeable === 'conflicting' || data?.mergeStateStatus === 'dirty';
-  const isDraft = data?.isDraft === true;
+  const isDraft = data?.isDraft === true || data?.mergeStateStatus === 'draft';
+  const isUnstable =
+    !isDraft && !hasConflict && data?.mergeStateStatus === 'unstable';
   const isBlocked =
     !isDraft &&
     !hasConflict &&
     (data?.mergeStateStatus === 'blocked' ||
-      data?.mergeStateStatus === 'behind' ||
+      data?.mergeStateStatus === 'behind');
+  const isMergeQueueBranch = data?.isMergeQueueEnabled === true;
+  const autoMergeUnsupportedByState =
+    !isDraft &&
+    !hasConflict &&
+    !isMergeQueueBranch &&
+    (data?.mergeStateStatus === 'clean' ||
+      data?.mergeStateStatus === 'has_hooks' ||
       data?.mergeStateStatus === 'unstable');
+  const showUnstableHint =
+    isUnstable &&
+    data?.autoMergeRequest === null &&
+    data?.autoMergeAllowed === true;
 
   // A successful merge-info read can still lag the refreshed panel, so compare
   // the two known heads instead of trusting merge info alone.
@@ -274,14 +295,18 @@ export function MergePrDialog({
     Boolean(headSha) &&
     busyAction === null;
 
-  const canEnableAutoMerge =
+  const showEnableAutoMerge =
     isOpenPr &&
+    data?.autoMergeAllowed === true &&
+    data?.autoMergeRequest === null &&
+    !autoMergeUnsupportedByState;
+
+  const canEnableAutoMerge =
+    showEnableAutoMerge &&
     !isDraft &&
     !hasConflict &&
     !headBlocked &&
     !staleMergeInfo &&
-    data?.autoMergeAllowed === true &&
-    data?.autoMergeRequest === null &&
     Boolean(activeMethod) &&
     Boolean(headSha) &&
     busyAction === null;
@@ -442,7 +467,7 @@ export function MergePrDialog({
       }}
     >
       <DialogContent
-        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] max-h-[85dvh] overflow-y-auto sm:max-w-lg"
+        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] max-h-[calc(85dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-lg"
         overlayProps={{
           className: 'z-[calc(var(--web-shell-popover-z-index,1000)+1)]',
         }}
@@ -543,6 +568,86 @@ export function MergePrDialog({
               </div>
             </div>
 
+            {(stackContext?.needsRetargetAfterUpstreamMerge ||
+              stackContext?.targetsOpenUpstreamPr) &&
+              stackContext.upstreamPr &&
+              isSameStackBranchRef(
+                data.baseRefName ?? stackContext.baseRefName,
+                stackContext.upstreamPr.headRefName,
+              ) && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                  data-web-shell-merge-pr-stack-warning={
+                    stackContext.needsRetargetAfterUpstreamMerge
+                      ? 'upstream-merged'
+                      : 'open-upstream'
+                  }
+                >
+                  <span className="[overflow-wrap:anywhere]">
+                    {t(
+                      stackContext.needsRetargetAfterUpstreamMerge
+                        ? 'sidebar.sessionPrMergeUpstreamMergedWarn'
+                        : 'sidebar.sessionPrMergeOpenUpstreamWarn',
+                      {
+                        number: stackContext.upstreamPr.number,
+                        base:
+                          data.baseRefName ?? stackContext.baseRefName ?? '',
+                      },
+                    )}
+                  </span>
+                  {onOpenRetarget && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 shrink-0 px-2 text-xs max-md:min-h-11"
+                      data-web-shell-merge-pr-open-retarget=""
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        onOpenChange(false);
+                        onOpenRetarget();
+                      }}
+                    >
+                      {t('sidebar.sessionPrRetarget')}
+                    </Button>
+                  )}
+                </div>
+              )}
+
+            {stackContext?.targetsNonDefaultBranch &&
+              stackContext.baseRefName &&
+              isSameStackBranchRef(
+                data.baseRefName ?? stackContext.baseRefName,
+                stackContext.baseRefName,
+              ) && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                  data-web-shell-merge-pr-stack-warning="non-default-base"
+                >
+                  <span className="[overflow-wrap:anywhere]">
+                    {t('sidebar.sessionPrMergeNonDefaultBaseWarn', {
+                      base: data.baseRefName ?? stackContext.baseRefName,
+                    })}
+                  </span>
+                  {onOpenRetarget && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 shrink-0 px-2 text-xs max-md:min-h-11"
+                      data-web-shell-merge-pr-open-retarget=""
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        onOpenChange(false);
+                        onOpenRetarget();
+                      }}
+                    >
+                      {t('sidebar.sessionPrRetarget')}
+                    </Button>
+                  )}
+                </div>
+              )}
+
             {data.autoMergeRequest && (
               <div
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-800 dark:text-emerald-300"
@@ -603,6 +708,19 @@ export function MergePrDialog({
                 data-web-shell-merge-pr-blocked-hint=""
               >
                 {t('sidebar.sessionPrMergeBlockedHint')}
+              </div>
+            )}
+
+            {showUnstableHint && (
+              <div
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                data-web-shell-merge-pr-unstable-hint=""
+              >
+                {t(
+                  isMergeQueueBranch
+                    ? 'sidebar.sessionPrMergeUnstableQueueHint'
+                    : 'sidebar.sessionPrMergeUnstableHint',
+                )}
               </div>
             )}
 
@@ -806,29 +924,27 @@ export function MergePrDialog({
           >
             {t('sidebar.sessionPrActionCancel')}
           </Button>
-          {data?.state === 'open' &&
-            data.autoMergeAllowed &&
-            data.autoMergeRequest === null && (
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={!canEnableAutoMerge}
-                className="gap-1.5 max-md:min-h-11"
-                data-web-shell-merge-pr-enable-auto=""
-                onClick={() => void handleEnableAutoMerge()}
-              >
-                {busyAction === 'enable_auto_merge' ? (
-                  <Spinner className="size-3.5" />
-                ) : (
-                  <TimerIcon className="size-3.5" aria-hidden="true" />
-                )}
-                <span>
-                  {busyAction === 'enable_auto_merge'
-                    ? t('sidebar.sessionPrAutoMergeEnabling')
-                    : t('sidebar.sessionPrAutoMergeEnable')}
-                </span>
-              </Button>
-            )}
+          {showEnableAutoMerge && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={!canEnableAutoMerge}
+              className="gap-1.5 max-md:min-h-11"
+              data-web-shell-merge-pr-enable-auto=""
+              onClick={() => void handleEnableAutoMerge()}
+            >
+              {busyAction === 'enable_auto_merge' ? (
+                <Spinner className="size-3.5" />
+              ) : (
+                <TimerIcon className="size-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {busyAction === 'enable_auto_merge'
+                  ? t('sidebar.sessionPrAutoMergeEnabling')
+                  : t('sidebar.sessionPrAutoMergeEnable')}
+              </span>
+            </Button>
+          )}
           {data?.state === 'open' && (
             <Button
               type="button"

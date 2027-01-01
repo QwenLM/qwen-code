@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { WorktreeFacts } from './WorktreeFacts';
 import { useI18n } from '../../../i18n';
 import { Button } from '../../ui/button';
 import { Checkbox } from '../../ui/checkbox';
@@ -22,6 +23,7 @@ export type WorktreeWizardState =
   | {
       stage: 'preview';
       targetPaths: string[];
+      protectedCount?: number;
       forceTargetPaths?: string[];
       forceConfirmed?: boolean;
     }
@@ -31,7 +33,6 @@ export type WorktreeWizardState =
 interface WorktreeCleanupWizardProps {
   state: WorktreeWizardState;
   entryByPath: ReadonlyMap<string, WorktreeGovernanceEntry>;
-  protectedCount: number;
   onTogglePreviewPath: (path: string) => void;
   onToggleForceOptIn: () => void;
   onCancelPreview: () => void;
@@ -68,7 +69,6 @@ function ArtifactTags({ entry }: { entry: WorktreeGovernanceEntry }) {
 export function WorktreeCleanupWizard({
   state,
   entryByPath,
-  protectedCount,
   onTogglePreviewPath,
   onToggleForceOptIn,
   onCancelPreview,
@@ -98,32 +98,33 @@ export function WorktreeCleanupWizard({
     const forceConfirmed = state.forceConfirmed === true;
     const forceTargetCount = forceConfirmed ? forceCandidates.length : 0;
     const totalTargetCount = safeTargets.length + forceTargetCount;
+    const previewCount = safeTargets.length + forceCandidates.length;
+    const title =
+      forceCandidates.length > 0
+        ? t('worktreeOps.wizard.batchTitle', { count: previewCount })
+        : t('worktreeOps.wizard.previewTitle', { count: safeTargets.length });
 
     return (
       <section
         className={styles.wizardPanel}
         data-testid="worktree-batch-panel"
-        aria-label={t('worktreeOps.wizard.previewTitle', {
-          count: safeTargets.length,
-        })}
+        aria-label={title}
       >
         <div className={styles.wizardHeader}>
-          <h4 className={styles.wizardTitle}>
-            {t('worktreeOps.wizard.previewTitle', {
-              count: safeTargets.length,
-            })}
-          </h4>
-          {protectedCount > 0 && (
+          <h4 className={styles.wizardTitle}>{title}</h4>
+          {!!state.protectedCount && (
             <span className={styles.wizardProtectedNote}>
               {t('worktreeOps.wizard.protectedSummary', {
-                count: protectedCount,
+                count: state.protectedCount,
               })}
             </span>
           )}
         </div>
-        <p className={styles.wizardNotice}>
-          {t('worktreeOps.wizard.previewNotice')}
-        </p>
+        {forceCandidates.length === 0 && (
+          <p className={styles.wizardNotice}>
+            {t('worktreeOps.wizard.previewNotice')}
+          </p>
+        )}
 
         <div className={styles.previewList}>
           {safeTargets.map((entry) => {
@@ -139,6 +140,7 @@ export function WorktreeCleanupWizard({
                 />
                 <span className={styles.previewItemBody}>
                   <span className={styles.previewItemName}>{name}</span>
+                  <WorktreeFacts entry={entry} />
                   <span className={styles.previewItemPath} dir="ltr">
                     {entry.worktree.path}
                   </span>
@@ -204,6 +206,7 @@ export function WorktreeCleanupWizard({
                   >
                     <span className={styles.previewItemBody}>
                       <span className={styles.previewItemName}>{name}</span>
+                      <WorktreeFacts entry={entry} />
                       <span className={styles.previewItemPath} dir="ltr">
                         {entry.worktree.path}
                       </span>
@@ -225,9 +228,9 @@ export function WorktreeCleanupWizard({
                           {t('worktreeOps.badge.stale7d')}
                         </span>
                       )}
-                      {entry.blockReason && (
+                      {entry.isDirty && (
                         <span className={styles.tagForced}>
-                          {t(`worktreeOps.block.${entry.blockReason}`)}
+                          {t('gitWorktrees.dirty', { count: entry.dirtyCount })}
                         </span>
                       )}
                     </span>

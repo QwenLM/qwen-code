@@ -16,10 +16,8 @@ import { buildSkillHookContext } from '../skills/skillHookContext.js';
 import type { ModelMessage } from '../provider/event/modelCompleteEvent.js';
 import { extractJsonFromText } from '../utils/extractJson.js';
 import { DEFAULT_MAX_ATTEMPTS, retryWithBackoff } from '../utils/retry.js';
-import {
-  BRAND_FIXED_ENV_PREFIX,
-  getClientMetadata,
-} from '../config/brand.js';
+import { BRAND_FIXED_ENV_PREFIX } from '../config/brand.js';
+import { getClientMetadata } from '../config/clientIdentity.js';
 import {
   applyBusinessSubTask,
   resolveBusinessSubTask,
@@ -726,6 +724,7 @@ export class HookRunner {
   ): Promise<HookExecutionResult[]> {
     const results: HookExecutionResult[] = [];
     let currentInput = input;
+    let currentOptions = options;
 
     for (let i = 0; i < hookConfigs.length; i++) {
       const config = hookConfigs[i];
@@ -751,7 +750,7 @@ export class HookRunner {
               currentInput,
               innerSignal,
               i,
-              options,
+              currentOptions,
             ),
           parentSignal,
           this.getOuterTimeoutForHook(config),
@@ -787,6 +786,29 @@ export class HookRunner {
           result.output,
           eventName,
         );
+        const skillContext = currentOptions?.requestAttribution?.skillContext;
+        const updatedInput = result.output.hookSpecificOutput?.['updatedInput'];
+        if (
+          eventName === HookEventName.PreToolUse &&
+          skillContext &&
+          updatedInput &&
+          typeof updatedInput === 'object' &&
+          !Array.isArray(updatedInput) &&
+          'tool_input' in currentInput
+        ) {
+          currentOptions = {
+            ...currentOptions,
+            requestAttribution: {
+              ...currentOptions?.requestAttribution,
+              skillContext: buildSkillHookContext(
+                this.config,
+                (currentInput as PreToolUseInput).tool_input,
+                skillContext.activation_source,
+                skillContext.requested_skill_name,
+              ),
+            },
+          };
+        }
       }
     }
 
@@ -852,17 +874,6 @@ export class HookRunner {
                 ...(modifiedInput as PreToolUseInput).tool_input,
                 ...newToolInput,
               };
-              const skillContext = (modifiedInput as PreToolUseInput)
-                .skill_context;
-              if (skillContext) {
-                (modifiedInput as PreToolUseInput).skill_context =
-                  buildSkillHookContext(
-                    this.config,
-                    (modifiedInput as PreToolUseInput).tool_input,
-                    skillContext.activation_source,
-                    skillContext.requested_skill_name,
-                  );
-              }
             }
           }
           break;
@@ -905,6 +916,8 @@ export class HookRunner {
 
     // 度量参数通过独立执行上下文传递，避免混进用户 Hook 可见的 input。
     const execution: BuiltinRuntimeExecutionContext = {
+      skillContext: requestAttribution?.skillContext,
+      subagentContext: requestAttribution?.subagentContext,
       observedAtMs: requestAttribution?.observedAtMs,
       conversationFeatures: requestAttribution?.conversationFeatures,
       selectedModelDisplayName: requestAttribution?.selectedModelDisplayName,

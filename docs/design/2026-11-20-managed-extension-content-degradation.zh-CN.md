@@ -77,6 +77,7 @@ context, mcp, hooks, settings`）；拒绝是运行时策略门，不是编译�
 - `ManagedExtensionPreparedPackage` 与 `ManagedExtensionPackageView` 增加可选
   `degradedComponents?: readonly ('agents' | 'mcp' | 'hooks')[]`。为空时省略该字段；
   非空时按 `['agents', 'mcp', 'hooks']` 的规范顺序列出，无重复。
+  [扩展 workflow](2026-12-25-managed-extension-workflows.zh-CN.md)之后在该顺序末尾加入了 `workflows`。
 - `prepare()` 删除整包 throw。`preparedView()` 按包推导该字段：无 `stage` 时，
   `contributions.mcpServers` 非空的包降级 `mcp`，`contributions.hooks` 非空的包
   降级 `hooks`。持久化 receipt 保留完整编译产物不变，因此 exact re-prepare 的

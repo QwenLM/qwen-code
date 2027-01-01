@@ -1751,8 +1751,64 @@ describe('runCleanup', () => {
             }),
           }),
         );
+        expect(mocks.rmSync).toHaveBeenCalledWith(`${tmpDir}/${orphan}`, {
+          force: true,
+        });
+        expect(mocks.rmSync).not.toHaveBeenCalledWith(
+          `${dir}/${orphan}`,
+          expect.anything(),
+        );
         expect(mocks.writeStdoutLine).toHaveBeenCalledWith(
           `Reaped orphaned capture server: ${orphan}`,
+        );
+      });
+
+      it('de-duplicates socket bases resolved to the same path by realpathSync', () => {
+        const tmpDir = `/tmp/tmux-${String(uid)}`;
+        mocks.realpathSync.mockImplementation((p: string) => {
+          if (p === dir || p === tmpDir) return tmpDir;
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        });
+        mocks.readdirSync.mockImplementation((p: string) =>
+          p === dir || p === tmpDir ? [orphan] : [],
+        );
+        runCleanup('local');
+        expect(
+          mocks.readdirSync.mock.calls.filter(
+            ([p]) => p === dir || p === tmpDir,
+          ),
+        ).toEqual([[dir]]);
+        expect(
+          mocks.execFileSync.mock.calls.filter(([bin]) => bin === SWEEP_TMUX),
+        ).toHaveLength(1);
+      });
+
+      it('pins the manual-reap note base to /tmp when TMUX_TMPDIR points elsewhere', () => {
+        // Env-base tests satisfy dirname(dir) === envBase; here the wedged
+        // orphan lives under /tmp so the hand-reap note must override to /tmp.
+        const tmpDir = `/tmp/tmux-${String(uid)}`;
+        mocks.existsSync.mockImplementation((p: string) => p === tmpDir);
+        mocks.readdirSync.mockImplementation((p: string) =>
+          p === tmpDir ? [orphan] : [],
+        );
+        let kills = 0;
+        mocks.execFileSync.mockImplementation((bin: string) => {
+          if (bin !== SWEEP_TMUX) return Buffer.from('');
+          kills++;
+          throw Object.assign(new Error('wedged'), { stderr: 'wedged' });
+        });
+        runCleanup('local');
+        expect(kills).toBe(2);
+        expect(mocks.writeStderrLine).toHaveBeenCalledWith(
+          `note: could not reap orphaned capture server ${orphan} ` +
+            `(TMUX_TMPDIR='/tmp' tmux -L '${orphan}' kill-server to reap it by hand)`,
+        );
+        expect(mocks.rmSync).not.toHaveBeenCalledWith(
+          `${tmpDir}/${orphan}`,
+          expect.anything(),
+        );
+        expect(mocks.writeStdoutLine).not.toHaveBeenCalledWith(
+          expect.stringMatching(/Reaped orphaned|Nothing to clean/),
         );
       });
 

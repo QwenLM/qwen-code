@@ -337,7 +337,7 @@ describe('WatchCompactRow', () => {
     expect(row()?.dataset['kind']).toBe('link-only');
     expect(row()?.dataset['prLink']).toBe('github.com/o/r#4');
     expect(row()?.textContent).toContain('github.com/o/r#4');
-    expect(row()?.textContent).toContain('CI failing');
+    expect(row()?.textContent).toContain('Checks failing');
     expect(row()?.textContent).toContain('Unresolved threads: 2+');
     expect(row()?.textContent).toContain('Merge status: Conflicting');
     expect(row()?.textContent).toContain('Recent Channels: bot · /w/linked');
@@ -399,6 +399,64 @@ describe('WatchCompactRow', () => {
     ).find((button) => button.textContent?.trim() === 'Start watching');
     await click(action ?? null);
     expect(actionClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives catalog-only open-session buttons distinct accessible names per PR', async () => {
+    const onOpenFirst = vi.fn();
+    const onOpenSecond = vi.fn();
+    await render(
+      <>
+        <WatchCompactRow
+          kind="catalog-only"
+          item={makeCatalogItem({
+            prKey: 'github.com/o/r#8',
+            prUrl: 'https://github.com/o/r/pull/8',
+          })}
+          onOpenSession={onOpenFirst}
+        />
+        <WatchCompactRow
+          kind="catalog-only"
+          item={makeCatalogItem({
+            prKey: 'github.com/o/r#9',
+            prNumber: 9,
+            prUrl: 'https://github.com/o/r/pull/9',
+          })}
+          onOpenSession={onOpenSecond}
+        />
+      </>,
+    );
+    const rows = Array.from(
+      container!.querySelectorAll<HTMLElement>(
+        '[data-testid="watch-compact-row"]',
+      ),
+    );
+    expect(rows).toHaveLength(2);
+    for (const item of rows) {
+      await click(
+        item.querySelector<HTMLButtonElement>(
+          '[data-testid="watch-compact-toggle"]',
+        ),
+      );
+    }
+    const buttons = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="watch-catalog-open-session"]',
+      ),
+    );
+    expect(buttons).toHaveLength(2);
+    expect(buttons[0]!.getAttribute('aria-label')).toBe(
+      'Open session github.com/o/r#8',
+    );
+    expect(buttons[1]!.getAttribute('aria-label')).toBe(
+      'Open session github.com/o/r#9',
+    );
+    expect(buttons[0]!.getAttribute('aria-label')).not.toBe(
+      buttons[1]!.getAttribute('aria-label'),
+    );
+    await click(buttons[0]);
+    await click(buttons[1]);
+    expect(onOpenFirst).toHaveBeenCalledTimes(1);
+    expect(onOpenSecond).toHaveBeenCalledTimes(1);
   });
 
   it('uses existing localized expand/collapse labels', async () => {
@@ -508,5 +566,108 @@ describe('WatchCompactRow', () => {
       />,
     );
     expect(row()?.textContent).toContain('Interrupted');
+  });
+
+  it('renders optional quickAction slot on the collapsed row without expanding', async () => {
+    const onQuick = vi.fn();
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={makeCatalogItem({ bucket: 'ready_to_merge' })}
+        quickAction={
+          <button
+            type="button"
+            data-testid="custom-quick-merge"
+            onClick={onQuick}
+          >
+            Merge
+          </button>
+        }
+      />,
+    );
+    expect(details()).toBeNull();
+    const btn = container?.querySelector<HTMLButtonElement>(
+      '[data-testid="custom-quick-merge"]',
+    );
+    await click(btn ?? null);
+    expect(onQuick).toHaveBeenCalledTimes(1);
+    expect(details()).toBeNull();
+  });
+
+  it('includes Verification failed text in collapsed catalog-only activity meta when hasFailingVerification is set', async () => {
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={makeCatalogItem({
+          bucket: 'needs_human',
+          hasFailingVerification: true,
+          activity: {
+            observedAt: '2026-12-19T00:00:00Z',
+            checks: 'passing',
+            reviewDecision: 'approved',
+          },
+        })}
+      />,
+    );
+    // Collapsed row has no expanded WatchFleetPrBadges, so text must come from activityParts meta.
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+  });
+
+  it('shows Verification failed in collapsed meta for watch and link-only rows with current-head failure', async () => {
+    const head = 'a'.repeat(40);
+    const observedAt = '2026-12-19T00:00:00Z';
+    const verification = {
+      status: 'failed' as const,
+      headSha: head.slice(0, 7),
+      updatedAt: observedAt,
+    };
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow({
+          watch: makeWatch({ headSha: head }),
+          activity: {
+            observedAt,
+            headSha: head,
+            checks: 'passing',
+            reviewDecision: 'approved',
+            verification: {
+              ...verification,
+              headSha: verification.headSha.toUpperCase(),
+            },
+          },
+        })}
+      />,
+    );
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+
+    const baseLink = makeLinkGroup().links[0]!;
+    const group: WatchCompactRowLinkGroup = {
+      ...makeLinkGroup(),
+      links: [
+        {
+          ...baseLink,
+          role: 'fix',
+          activity: {
+            observedAt,
+            headSha: head,
+            checks: 'passing',
+            mergeable: 'mergeable',
+            verification,
+          },
+        },
+      ],
+    };
+    await render(
+      <WatchCompactRow
+        kind="link-only"
+        group={group}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
   });
 });

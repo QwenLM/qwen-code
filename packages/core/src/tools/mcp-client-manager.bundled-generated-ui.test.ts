@@ -397,6 +397,11 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(
       pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER],
     ).toBeUndefined();
+    expect(manager.getServerTransportState(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      'standby',
+    );
+    expect(manager.getMcpClientAccounting().total).toBe(0);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
 
     const tool = toolRegistry.getTool('mcp__generated-ui__generated_ui_show')!;
     const first = await tool
@@ -407,6 +412,18 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
         pid: number;
       }
     ).pid;
+    expect(manager.getServerTransportState(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      'live',
+    );
+    expect(manager.getMcpClientAccounting().total).toBe(1);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(1);
+    expect(
+      pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER]?.transport,
+    ).toBe('stdio');
+    expect(
+      pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER]
+        ?.bundledGeneratedUi,
+    ).toBe(true);
 
     // Wait for manager idle release + pool drain.
     await waitFor(
@@ -419,6 +436,11 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(manager.getServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
       MCPServerStatus.CONNECTED,
     );
+    expect(manager.getServerTransportState(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      'standby',
+    );
+    expect(manager.getMcpClientAccounting().total).toBe(0);
+    expect(manager.getMcpClientAccounting().subprocessCount).toBe(0);
     // The drained pool entry writes DISCONNECTED to the process-global status;
     // the still-registered lazy declaration must restore CONNECTED.
     expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
@@ -843,5 +865,52 @@ describe('bundled generated-ui lazy spawn & drift guard', () => {
     expect(getMCPServerStatus(BUNDLED_GENERATED_UI_SERVER)).toBe(
       MCPServerStatus.DISCONNECTED,
     );
+  });
+
+  it('does not mark a session-injected same-name stdio server as bundled', async () => {
+    const fixture = createCountingMcpFixture();
+    const bundledServerConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+      includeTools: [BUNDLED_GENERATED_UI_TOOL],
+    };
+    const injectedServerConfig: MCPServerConfig = {
+      command: process.execPath,
+      args: [fixture.scriptPath],
+      cwd: fixture.dir,
+      trust: false,
+      alwaysLoadTools: true,
+    };
+    const config = createBundledConfig({
+      server: bundledServerConfig,
+      targetDir: fixture.dir,
+      manualServers: { [BUNDLED_GENERATED_UI_SERVER]: injectedServerConfig },
+    });
+    expect(config.isBundledGeneratedUiServer(BUNDLED_GENERATED_UI_SERVER)).toBe(
+      false,
+    );
+
+    const pool = new McpTransportPool(config, {
+      workspaceContext: config.getWorkspaceContext(),
+      debugMode: false,
+      drainDelayMs: 40,
+    });
+    cleanupTasks.push(async () => {
+      await pool.drainAll({ timeoutMs: 2_000 });
+    });
+    const toolRegistry = new ToolRegistry(config);
+    (config as unknown as { toolRegistry: ToolRegistry }).toolRegistry =
+      toolRegistry;
+    const manager = new McpClientManager(config, toolRegistry, { pool });
+    cleanupTasks.push(() => manager.stop());
+
+    await manager.discoverAllMcpTools(config);
+    const row = pool.getSnapshot().byName[BUNDLED_GENERATED_UI_SERVER];
+    expect(row).toBeDefined();
+    expect(row?.bundledGeneratedUi).toBeUndefined();
+    expect(row?.transport).toBe('stdio');
   });
 });

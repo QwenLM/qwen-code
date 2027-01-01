@@ -140,6 +140,7 @@ function createHarness(language?: 'en' | 'zh-CN') {
     focus: vi.fn(),
   };
   const stableEditorRef = { current: stableEditor } as never;
+  const localFilesGrantRef = { current: 'a' };
   const stableT = (
     language ? getTranslator(language) : (key: string) => key
   ) as never;
@@ -165,6 +166,7 @@ function createHarness(language?: 'en' | 'zh-CN') {
     latest = useQueuedPrompts({
       connected: opts.connected ?? true,
       getPromptDispatchError: opts.getPromptDispatchError,
+      localFilesGrantRef,
       writeBlocked: opts.writeBlocked ?? false,
       sessionId: opts.sessionId ?? 'session-a',
       workspaceCwd: opts.workspaceCwd ?? '/workspace',
@@ -214,6 +216,7 @@ function createHarness(language?: 'en' | 'zh-CN') {
       return latest;
     },
     editor: stableEditor,
+    localFilesGrantRef,
     store: stableStore,
     reportError: stableReportError,
     workspaceFileActions: stableWorkspaceFileActions,
@@ -232,7 +235,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       async (attachment: { name?: string; mimeType?: string }) =>
         attachment.name
           ? {
-              type: 'resource',
+              type: attachment.mimeType?.startsWith('image/')
+                ? 'image'
+                : 'resource',
               attachmentId: attachment.name,
               mimeType: attachment.mimeType ?? 'application/octet-stream',
               size: 5,
@@ -351,9 +356,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         new Error('network failed'),
       );
       await harness.render({ streamingState: 'idle' });
-      expect(harness.editor.setText).toHaveBeenCalledWith(
-        'retry this\nsummarize the log',
-      );
+      expect(harness.editor.setText).toHaveBeenCalledWith('retry this\n', {
+        prepend: true,
+      });
       expect(harness.editor.restoreImages).toHaveBeenCalledWith([image]);
       expect(harness.reportError).toHaveBeenCalled();
     } finally {
@@ -397,7 +402,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       try {
         await harness.render({});
         harness.editor.getText.mockReturnValue('summarize the log');
-        const fileText = '@notes.txt';
+        const fileText = '@photo.png';
         await act(async () => {
           harness
             .result()
@@ -413,9 +418,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
                   end: fileText.length,
                   text: fileText,
                   reference: {
-                    id: 'file:notes.txt',
+                    id: 'file:photo.png',
                     kind: 'file',
-                    value: 'notes.txt',
+                    value: 'photo.png',
                   },
                 },
               ],
@@ -425,15 +430,15 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         await harness.render({ getPromptDispatchError: denySetup });
         await act(async () => {
           uploaded.resolve({
-            type: 'resource',
-            attachmentId: 'notes.txt',
-            mimeType: 'text/plain',
+            type: 'image',
+            attachmentId: 'photo.png',
+            mimeType: 'image/png',
             size: 5,
           });
         });
         expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
         expect(sdkMock.actions.removeAttachment).toHaveBeenCalledWith(
-          'notes.txt',
+          'photo.png',
           expect.anything(),
         );
         if (changeSession) {
@@ -460,7 +465,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     const harness = createHarness();
     try {
       await harness.render({ getPromptDispatchError: denySetup });
-      const fileText = '@notes.txt';
+      const fileText = '@photo.png';
       await act(async () => {
         harness
           .result()
@@ -471,9 +476,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
               end: fileText.length,
               text: fileText,
               reference: {
-                id: 'file:notes.txt',
+                id: 'file:photo.png',
                 kind: 'file',
-                value: 'notes.txt',
+                value: 'photo.png',
               },
             },
           ]);
@@ -502,7 +507,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       const harness = createHarness(language);
       try {
         await harness.render({});
-        const fileText = '@notes.txt';
+        const fileText = '@photo.png';
         await act(async () => {
           harness
             .result()
@@ -518,9 +523,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
                   end: fileText.length,
                   text: fileText,
                   reference: {
-                    id: 'file:notes.txt',
+                    id: 'file:photo.png',
                     kind: 'file',
-                    value: 'notes.txt',
+                    value: 'photo.png',
                   },
                 },
               ],
@@ -532,9 +537,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         await harness.render({ getPromptDispatchError: denySetup });
         await act(async () => {
           uploaded.resolve({
-            type: 'resource',
-            attachmentId: 'notes.txt',
-            mimeType: 'text/plain',
+            type: 'image',
+            attachmentId: 'photo.png',
+            mimeType: 'image/png',
             size: 5,
           });
         });
@@ -569,7 +574,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       const harness = createHarness(language);
       try {
         await harness.render({});
-        const fileText = '@notes.txt';
+        const fileText = '@photo.png';
         await act(async () => {
           harness
             .result()
@@ -585,9 +590,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
                   end: fileText.length,
                   text: fileText,
                   reference: {
-                    id: 'file:notes.txt',
+                    id: 'file:photo.png',
                     kind: 'file',
-                    value: 'notes.txt',
+                    value: 'photo.png',
                   },
                 },
               ],
@@ -600,9 +605,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         await harness.render({ getPromptDispatchError: denySetup });
         await act(async () => {
           uploaded.resolve({
-            type: 'resource',
-            attachmentId: 'notes.txt',
-            mimeType: 'text/plain',
+            type: 'image',
+            attachmentId: 'photo.png',
+            mimeType: 'image/png',
             size: 5,
           });
         });
@@ -635,7 +640,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     const harness = createHarness();
     try {
       await harness.render({});
-      const fileText = '@notes.txt';
+      const fileText = '@photo.png';
       await act(async () => {
         harness
           .result()
@@ -646,9 +651,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
               end: fileText.length,
               text: fileText,
               reference: {
-                id: 'file:notes.txt',
+                id: 'file:photo.png',
                 kind: 'file',
-                value: 'notes.txt',
+                value: 'photo.png',
               },
             },
           ]);
@@ -663,15 +668,15 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       await harness.render({ sessionId: 'session-b' });
       await act(async () => {
         uploaded.resolve({
-          type: 'resource',
-          attachmentId: 'notes.txt',
-          mimeType: 'text/plain',
+          type: 'image',
+          attachmentId: 'photo.png',
+          mimeType: 'image/png',
           size: 5,
         });
       });
       expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
       expect(sdkMock.actions.removeAttachment).toHaveBeenCalledWith(
-        'notes.txt',
+        'photo.png',
         expect.anything(),
       );
       expect(harness.reportError).not.toHaveBeenCalledWith(
@@ -1847,10 +1852,13 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         await Promise.resolve();
       });
 
-      expect(sdkMock.actions.removeAttachment).toHaveBeenCalledWith(
-        'notes.txt',
-        { sessionId: 'session-a' },
+      expect(harness.workspaceFileActions.readFileBytes).not.toHaveBeenCalled();
+      expect(sdkMock.actions.uploadAttachment).not.toHaveBeenCalled();
+      expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledWith(
+        text,
+        expect.anything(),
       );
+      expect(sdkMock.actions.removeAttachment).not.toHaveBeenCalled();
       expect(sdkMock.actions.submitPrompt).toHaveBeenCalledWith(
         text,
         expect.objectContaining({
@@ -8048,9 +8056,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     }
   });
 
-  it('uploads @ files and inserts them as session attachments', async () => {
+  it('uploads @ images and inserts them as session attachments', async () => {
     const harness = createHarness();
-    const fileText = '@docs/notes.txt';
+    const fileText = '@docs/photo.png';
     const onAdmitted = vi.fn();
     let finishAdmission:
       | ((result: { accepted: true; messageId: string }) => void)
@@ -8076,9 +8084,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
               end: fileText.length,
               text: fileText,
               reference: {
-                id: 'file:docs/notes.txt',
+                id: 'file:docs/photo.png',
                 kind: 'file',
-                value: 'docs/notes.txt',
+                value: 'docs/photo.png',
               },
             },
           ],
@@ -8088,13 +8096,13 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       });
 
       expect(harness.workspaceFileActions.readFileBytes).toHaveBeenCalledWith(
-        'docs/notes.txt',
+        'docs/photo.png',
         { offset: 0, maxBytes: 256 * 1024 },
       );
       expect(sdkMock.actions.uploadAttachment).toHaveBeenCalledWith(
         expect.objectContaining({
-          name: 'notes.txt',
-          mimeType: 'text/plain',
+          name: 'photo.png',
+          mimeType: 'image/png',
           data: expect.any(Blob),
         }),
         expect.objectContaining({
@@ -8108,9 +8116,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
           messageId: expect.any(String),
           content: [
             {
-              type: 'resource',
-              attachmentId: 'notes.txt',
-              mimeType: 'text/plain',
+              type: 'image',
+              attachmentId: 'photo.png',
+              mimeType: 'image/png',
               size: 5,
             },
           ],
@@ -8275,6 +8283,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
             {
               type: 'resource',
               attachmentId: 'notes.txt',
+              pathOnly: true,
               mimeType: 'text/plain',
               size: 5,
             },
@@ -8342,9 +8351,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     }
   });
 
-  it('restores an @ file reference when its upload fails', async () => {
+  it('restores an @ image reference when its upload fails', async () => {
     const harness = createHarness();
-    const fileText = '@docs/notes.txt';
+    const fileText = '@docs/photo.png';
     const onAdmitted = vi.fn();
     const annotation = {
       type: 'reference' as const,
@@ -8352,9 +8361,9 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       end: fileText.length,
       text: fileText,
       reference: {
-        id: 'file:docs/notes.txt',
+        id: 'file:docs/photo.png',
         kind: 'file' as const,
-        value: 'docs/notes.txt',
+        value: 'docs/photo.png',
       },
     };
     sdkMock.actions.uploadAttachment.mockRejectedValueOnce(
@@ -8390,28 +8399,38 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     }
   });
 
-  it('keeps @ directory references on the ordinary pending path', async () => {
+  it.each([
+    { token: '@docs/', stale: false },
+    { token: '@local-files/notes.txt', stale: false },
+    { token: '@local-files/notes.txt', stale: true },
+  ])('queues $token (stale $stale)', async ({ token, stale }) => {
     const harness = createHarness();
-    const directoryText = '@docs/';
+    const metadata =
+      token === '@docs/'
+        ? { fileKind: 'directory' }
+        : {
+            fileKind: 'file',
+            localFile: { source: 'local-device', grantId: 'a' },
+          };
     const annotation = {
       type: 'reference' as const,
       start: 0,
-      end: directoryText.length,
-      text: directoryText,
+      end: token.length,
+      text: token,
       reference: {
-        id: 'file:docs',
+        id: `file:${token}`,
         kind: 'file' as const,
-        value: 'docs',
-        metadata: { fileKind: 'directory' },
+        value: token.slice(1),
+        metadata,
       },
     };
     try {
-      await harness.render({ streamingState: 'responding' });
+      await harness.render({ holdQueuedPromptsLocally: stale });
       await act(async () => {
         harness
           .result()
           .enqueuePrompt(
-            `${directoryText} summarize`,
+            `${token} summarize`,
             undefined,
             undefined,
             undefined,
@@ -8420,11 +8439,22 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
         await Promise.resolve();
       });
 
+      if (stale) {
+        expect(harness.result().queuedPrompts).toHaveLength(1);
+        harness.localFilesGrantRef.current = 'b';
+        await harness.render({ streamingState: 'idle' });
+        expect(sdkMock.actions.submitPrompt).not.toHaveBeenCalled();
+        expect(harness.editor.restoreInputAnnotations).toHaveBeenCalledWith([
+          annotation,
+        ]);
+        expect(harness.result().queuedPrompts).toEqual([]);
+      }
       expect(harness.workspaceFileActions.readFileBytes).not.toHaveBeenCalled();
       expect(sdkMock.actions.uploadAttachment).not.toHaveBeenCalled();
       expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
+      if (stale) return;
       expect(sdkMock.actions.submitPrompt).toHaveBeenCalledWith(
-        `${directoryText} summarize`,
+        `${token} summarize`,
         expect.objectContaining({ inputAnnotations: [annotation] }),
       );
     } finally {
@@ -8545,6 +8575,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
     const harness = createHarness();
     try {
       await harness.render({ streamingState: 'responding' });
+      harness.editor.getText.mockReturnValue('keep this');
       await act(async () => {
         harness
           .result()
@@ -8555,7 +8586,7 @@ describe('useQueuedPrompts mid-turn reconciliation (session_mid_turn_message_que
       });
 
       expect(sdkMock.actions.enqueueMidTurnMessage).not.toHaveBeenCalled();
-      expect(harness.editor.setText).toHaveBeenCalledWith('keep this');
+      expect(harness.editor.setText).not.toHaveBeenCalled();
       expect(harness.editor.restoreImages).toHaveBeenCalledWith([
         { data: 'aW1n', media_type: 'image/png' },
       ]);

@@ -260,6 +260,74 @@ describe('WebShellSidebar rail font-scale placement', () => {
     ).not.toBeNull();
   });
 
+  it('keeps the language picker reachable in rail More with minimal footer items', () => {
+    const onLanguageChange = vi.fn();
+    const { container } = mountSidebar({
+      footer: { items: ['collapse'] },
+      commandPalette: {
+        languageAction: { label: 'Set UI language', change: onLanguageChange },
+      },
+    });
+    const moreTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(moreTrigger).not.toBeNull();
+    act(() => {
+      moreTrigger.click();
+    });
+    const moreMenu = document.querySelector('[data-web-shell-sidebar-more]')!;
+    const picker = moreMenu.querySelector<HTMLSelectElement>(
+      '[data-web-shell-language-switcher] select',
+    )!;
+    expect(picker).not.toBeNull();
+    expect(
+      moreMenu.querySelector('button[aria-label^="Switch to"]'),
+    ).toBeNull();
+    act(() => {
+      picker.value = 'ja';
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(onLanguageChange).toHaveBeenCalledExactlyOnceWith('ja');
+  });
+
+  it('hides the language picker when the host disables or empties the footer', () => {
+    const commandPalette = {
+      languageAction: { label: 'Set UI language', change: vi.fn() },
+    };
+    for (const footer of [false, { items: [] as const }] as const) {
+      const { container } = mountSidebar({ footer, commandPalette });
+      expect(
+        container.querySelector('[data-web-shell-language-switcher]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-web-shell-rail-more-trigger]'),
+      ).toBeNull();
+    }
+  });
+
+  it('treats a footer with only render content as non-empty', () => {
+    const { container } = mountSidebar({
+      footer: {
+        items: [],
+        render: () => <div data-testid="custom-footer" />,
+      },
+      commandPalette: {
+        languageAction: { label: 'Set UI language', change: vi.fn() },
+      },
+    });
+    const moreTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-rail-more-trigger]',
+    )!;
+    expect(moreTrigger).not.toBeNull();
+    act(() => {
+      moreTrigger.click();
+    });
+    const moreMenu = document.querySelector('[data-web-shell-sidebar-more]')!;
+    expect(
+      moreMenu.querySelector('[data-web-shell-language-switcher]'),
+    ).not.toBeNull();
+  });
+
   it('keeps single-layout footer placement unchanged', () => {
     const { container } = mountSidebar({
       layout: 'single',

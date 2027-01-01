@@ -4,10 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Agent, AgentSideConnection } from '@agentclientprotocol/sdk';
+import lockfile from 'proper-lockfile';
+import {
+  cacheQwenCredentials,
+  clearQwenCredentials,
+} from '@qwen-code/qwen-code-core/qwen/qwenOAuth2.js';
 import {
   ApprovalMode,
   AuthType,
@@ -358,6 +363,51 @@ describe('QwenAgent security.auth.enforcedType policy', () => {
       'security.auth.selectedType',
       AuthType.USE_OPENAI,
     );
+  });
+
+  it('starts explicit Qwen OAuth login without a previous credential file', async () => {
+    clearCachedCredentialFileMock.mockImplementationOnce(clearQwenCredentials);
+    const refreshAuth = vi
+      .spyOn(bootstrapConfig, 'refreshAuth')
+      .mockResolvedValue(undefined);
+    const settings = makeSettings({ enforcedType: AuthType.QWEN_OAUTH });
+    const agent = await bootAgent(bootstrapConfig, settings);
+
+    await agent.authenticate({ methodId: AuthType.QWEN_OAUTH });
+    expect(refreshAuth).toHaveBeenCalledWith(
+      AuthType.QWEN_OAUTH,
+      'qwen-oauth-login',
+    );
+  });
+
+  it('rejects Qwen OAuth reauthentication when the previous login is locked', async () => {
+    const refreshAuth = vi
+      .spyOn(bootstrapConfig, 'refreshAuth')
+      .mockResolvedValue(undefined);
+    const settings = makeSettings({ enforcedType: AuthType.QWEN_OAUTH });
+    const agent = await bootAgent(bootstrapConfig, settings);
+    const previous = {
+      access_token: 'A',
+      refresh_token: 'A-refresh',
+      token_type: 'Bearer',
+      expiry_date: Date.now() + 3_600_000,
+    };
+    await cacheQwenCredentials(previous);
+    const file = join(workDir, 'oauth_creds.json');
+    const release = await lockfile.lock(file, { realpath: false });
+    try {
+      clearCachedCredentialFileMock.mockImplementationOnce(
+        clearQwenCredentials,
+      );
+      await expect(
+        agent.authenticate({ methodId: AuthType.QWEN_OAUTH }),
+      ).rejects.toThrow('Could not clear the previous Qwen OAuth login');
+      expect(refreshAuth).not.toHaveBeenCalled();
+      expect(settings.setValue).not.toHaveBeenCalled();
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(previous);
+    } finally {
+      await release();
+    }
   });
 
   it('authenticate recovers onto enforced openai auth when previous runtime auth was openai-responses', async () => {

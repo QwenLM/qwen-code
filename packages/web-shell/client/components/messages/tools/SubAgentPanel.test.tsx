@@ -138,6 +138,19 @@ describe('SubAgentPanel sub-tool timestamps', () => {
     expect(container.textContent).toContain(formatTimestamp(startTime));
   });
 
+  it('shows the replay observation time when a child has no execution start', () => {
+    const subToolTimestamp = new Date('2020-01-02T03:04:05').getTime();
+    const container = renderPanel(
+      makeAgentWithSubTool({
+        callId: 'sub-1',
+        toolName: 'Read',
+        status: 'completed',
+        subToolTimestamp,
+      }),
+    );
+    expect(container.textContent).toContain(formatTimestamp(subToolTimestamp));
+  });
+
   it('renders a sub-tool without a start time unchanged (no time shown)', () => {
     const reference = new Date('2020-01-02T03:04:05').getTime();
     const container = renderPanel(
@@ -177,20 +190,28 @@ describe('SubAgentPanel sub-tool timestamps', () => {
     expect(container.textContent).toContain('second line');
   });
 
-  it('shows the conclusion and the step list together when complete', () => {
-    const container = renderPanel({
-      callId: 'agent-1',
-      toolName: 'Task',
-      status: 'completed',
-      rawOutput: { type: 'task_execution', result: 'all references found' },
-      subTools: [{ callId: 'sub-1', toolName: 'Grep', status: 'completed' }],
-    });
-    // No tab switching: both sections render at once, captioned.
-    expect(container.textContent).toContain('all references found');
-    expect(container.textContent).toContain('Grep');
-    expect(container.textContent).toContain('Result');
-    expect(container.textContent).toContain('Tools (1)');
-  });
+  it.each(['codex', 'reviewer'])(
+    'shows the conclusion and the step list together when complete: %s',
+    (name) => {
+      const container = renderPanel({
+        callId: 'agent-1',
+        toolName: 'Task',
+        status: 'completed',
+        args: { subagent_type: name },
+        subContent: 'public summary and partial output',
+        rawOutput: { type: 'task_execution', result: 'all references found' },
+        subTools: [{ callId: 'sub-1', toolName: 'Grep', status: 'completed' }],
+      });
+      // No tab switching: both sections render at once, captioned.
+      expect(container.textContent).toContain('all references found');
+      expect(container.textContent).not.toContain(
+        'public summary and partial output',
+      );
+      expect(container.textContent).toContain('Grep');
+      expect(container.textContent).toContain('Result');
+      expect(container.textContent).toContain('Tools (1)');
+    },
+  );
 
   it('shows steps and the live stream together while running', () => {
     const container = renderPanel({

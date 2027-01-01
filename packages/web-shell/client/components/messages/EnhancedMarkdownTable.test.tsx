@@ -1645,6 +1645,21 @@ describe('EnhancedMarkdownTable', () => {
     );
   });
 
+  it('keeps focus in the reopened copy menu when the previous close finishes', async () => {
+    vi.useFakeTimers();
+    mockClipboard();
+    const container = renderTable();
+    const trigger = button(container, 'Copy');
+    pointerClick(trigger);
+    await act(async () => click(menuItem(container, 'Copy Markdown')));
+    pointerClick(trigger);
+    const item = menuItem(container, 'Copy text');
+    act(() => item.focus());
+    expect(document.activeElement).toBe(item);
+    act(() => vi.advanceTimersByTime(1));
+    expect(document.activeElement).toBe(item);
+  });
+
   it('offers a plain-text copy action in the copy menu', () => {
     const writeText = mockClipboard();
     const container = renderTable();
@@ -1975,6 +1990,35 @@ describe('EnhancedMarkdownTable', () => {
     });
 
     expect(columnGroup(container, 0).style.width).toContain('121px');
+  });
+
+  it('previews flexible widths and commits the last move on release', async () => {
+    const container = renderTable();
+    const resize = button(container, 'Resize Team');
+    act(() => {
+      resize.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: 100 }),
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 150 }));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(columnGroup(container, 0).style.width).toBe('171px');
+    expect(columnGroup(container, 1).style.width).toContain('171px');
+    click(button(container, 'Fullscreen'));
+    expect(columnGroup(container, 0).style.width).toBe('171px');
+    act(() => {
+      button(container, 'Resize Team').dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: 150 }),
+      );
+    });
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 200 }));
+      window.dispatchEvent(new MouseEvent('mouseup'));
+    });
+    expect(columnGroup(container, 0).style.width).toBe('221px');
+    expect(columnGroup(container, 1).style.width).toContain('221px');
   });
 
   it('flushes pending resize width when the window blurs', () => {
@@ -4208,6 +4252,14 @@ describe('EnhancedMarkdownTable', () => {
     );
     act(() => {
       filterMenu!.dispatchEvent(new Event('scroll'));
+    });
+    expect(container.textContent).toContain('Custom filter');
+
+    const toolbar = container.querySelector(
+      '[data-selection-copy-table] > [data-selection-copy-ignore]',
+    );
+    act(() => {
+      toolbar!.dispatchEvent(new Event('scroll'));
     });
     expect(container.textContent).toContain('Custom filter');
 

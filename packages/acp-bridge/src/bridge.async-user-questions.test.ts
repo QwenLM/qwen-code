@@ -6,7 +6,7 @@
 
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MID_TURN_QUEUE_DRAIN_METHOD } from './bridgeTypes.js';
-import { createDeferred } from './channel-sharding.js';
+import { createDeferred } from './channel/channel-sharding.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
 async function startTurn() {

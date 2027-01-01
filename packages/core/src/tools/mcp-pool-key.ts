@@ -5,12 +5,9 @@
  */
 
 import { createHash } from 'node:crypto';
-import {
-  isSdkMcpServerConfig,
-  type MCPServerConfig,
-} from '../config/config.js';
+import { isSdkMcpServerConfig } from '../config/mcp-server-config.js';
+import type { MCPServerConfig } from '../config/config.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
-import { type McpTransportKind, mcpTransportOf } from './mcp-client-manager.js';
 import {
   effectiveAppResourceMaxBytes,
   effectiveAppResourceTimeoutMs,
@@ -25,13 +22,43 @@ import type { ConnectionId } from './mcp-pool-events.js';
  */
 export type PoolKey = string;
 
+/** Transport family per `MCPServerConfig`. `unknown` covers misconfigured entries. */
+export type McpTransportKind =
+  | 'stdio'
+  | 'sse'
+  | 'http'
+  | 'websocket'
+  | 'sdk'
+  | 'unknown';
+
 /**
- * `McpTransportKind` and `mcpTransportOf` re-exported from
- * `mcp-client-manager.ts` (where they originated as part of the
- * budget guardrail accounting). imports + re-exports
- * via the pool barrel for downstream daemon code.
+ * Map an `MCPServerConfig` to its transport family. Aligned with the
+ * detection order in `mcp-client.ts:createTransport` (sdk → httpUrl
+ * → url → command) with ONE forward-looking exception: `tcp` is
+ * mapped here to `websocket` matching the field's declared intent on
+ * `MCPServerConfig`, but `createTransport` does NOT yet construct a
+ * websocket transport. A config carrying both `tcp` and `command`
+ * is labeled `websocket` in the accounting snapshot while the real
+ * connection fires through the `command` path as `stdio`. The
+ * `subprocessCount = stdio + websocket` arithmetic is therefore
+ * accurate-by-vacancy today (no real websocket subprocesses exist
+ * yet) and will need revisiting if a websocket transport ships.
+ * This is a future core decision: (a) implement WS in
+ * createTransport vs (b) drop `tcp` from `MCPServerConfig` + both
+ * mappers.
+ *
+ * `sdk` is checked first because `SDK_MCP_SERVER_FIELDS` may coexist
+ * with a placeholder `command` — without the sdk-first order, an
+ * in-process SDK server would mis-report as `stdio`.
  */
-export { mcpTransportOf, type McpTransportKind } from './mcp-client-manager.js';
+export function mcpTransportOf(config: MCPServerConfig): McpTransportKind {
+  if (isSdkMcpServerConfig(config)) return 'sdk';
+  if (typeof config.httpUrl === 'string') return 'http';
+  if (typeof config.url === 'string') return 'sse';
+  if (typeof config.tcp === 'string') return 'websocket';
+  if (typeof config.command === 'string') return 'stdio';
+  return 'unknown';
+}
 
 /**
  * Default set of transports the pool will share. stdio + websocket

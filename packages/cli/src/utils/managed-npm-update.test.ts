@@ -529,6 +529,9 @@ describe('managed npm update', () => {
 
     const older = prepareManagedNpmUpdate('2.0.0', bootstrap, updateRoot);
     writeInstallation(older.stagingDir, '2.0.0');
+    await expect(
+      activateManagedNpmUpdate(older, '2.0.0', bootstrap, 'installed'),
+    ).rejects.toThrow('newer CLI');
     await activateManagedNpmUpdate(older, '2.0.0', bootstrap);
 
     // The pointer stays on 3.0.0 and that directory is what the launcher runs,
@@ -541,6 +544,92 @@ describe('managed npm update', () => {
     expectExecBit(
       path.join(vendoredRipgrepDir(newer.versionDir), 'x64-linux', 'rg'),
     );
+  });
+
+  it('rejects a staged npm target whose runtime pin differs from the prepared target', async () => {
+    const root = makeTemporaryDirectory();
+    const bootstrap = writeBaseInstallation(root);
+    const update = prepareManagedNpmUpdate(
+      '2.0.0',
+      bootstrap,
+      path.join(root, 'updates'),
+    );
+    writeInstallation(update.stagingDir, '2.0.0');
+    const file = path.join(
+      update.stagingDir,
+      'node_modules',
+      '@qwen-code',
+      'qwen-code',
+      'package.json',
+    );
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...JSON.parse(fs.readFileSync(file, 'utf8')),
+        managedRuntimeAdoption: 1,
+        managedRuntimeVersion: '1.9.0',
+      }),
+    );
+    await expect(
+      activateManagedNpmUpdate(update, '2.0.0', bootstrap, 'installed', {
+        runtimeVersion: '1.8.0',
+      }),
+    ).rejects.toThrow(
+      'Staged target CLI does not match the prepared Managed runtime',
+    );
+  });
+
+  it('verifies active target Managed runtime metadata after a version collision', async () => {
+    for (const [stagedFields, activeFields, message] of [
+      [
+        {
+          managedRuntimeAdoption: 1,
+          managedRuntimeVersion: '1.9.0',
+          managedRuntimeServerSha256: 'a'.repeat(64),
+        },
+        { managedRuntimeAdoption: 1, managedRuntimeVersion: '1.8.0' },
+        'does not match the prepared Managed runtime',
+      ],
+      [
+        { managedRuntimeAdoption: 1, managedRuntimeVersion: '1.9.0' },
+        { managedRuntimeAdoption: 0, managedRuntimeVersion: '1.9.0' },
+        'does not support Managed runtime adoption',
+      ],
+    ] as const) {
+      const root = makeTemporaryDirectory();
+      const bootstrap = writeBaseInstallation(root);
+      const update = prepareManagedNpmUpdate(
+        '2.0.0',
+        bootstrap,
+        path.join(root, 'updates'),
+      );
+      writeInstallation(update.stagingDir, '2.0.0');
+      writeInstallation(update.versionDir, '2.0.0');
+      const writeMetadata = (
+        prefix: string,
+        fields: Record<string, unknown>,
+      ) => {
+        const file = path.join(
+          prefix,
+          'node_modules',
+          '@qwen-code',
+          'qwen-code',
+          'package.json',
+        );
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            ...JSON.parse(fs.readFileSync(file, 'utf8')),
+            ...fields,
+          }),
+        );
+      };
+      writeMetadata(update.stagingDir, stagedFields);
+      writeMetadata(update.versionDir, activeFields);
+      await expect(
+        activateManagedNpmUpdate(update, '2.0.0', bootstrap, 'explicit'),
+      ).rejects.toThrow(message);
+    }
   });
 
   it('still activates when the lock is compromised during activation', async () => {

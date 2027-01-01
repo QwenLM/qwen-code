@@ -13,7 +13,7 @@ import type {
   GetPromptResult,
   ReadResourceResult,
   Resource,
-} from '@modelcontextprotocol/sdk/types.js';
+} from '@modelcontextprotocol/client';
 import type { MCPServerConfig } from '../mcpServerConfig.js';
 import type { ManagedMcpResource } from '../../config/managedResources.js';
 import type { LoadedPlugin } from '../../plugins/types.js';
@@ -536,8 +536,14 @@ describe('SessionMcpManager registration and gate', () => {
     );
     expect(h.manager.canUseMcpServer('dup-b')).toBe(false);
 
+    await h.manager.reloadMcpServers({ serverNames: ['dup-b'] });
+    expect(h.registered.map((call) => call.keys)).toEqual([['dup-a']]);
+    expect(h.mcpManager.unregisterMcpServers).not.toHaveBeenCalled();
+
     delete servers['dup-a'];
-    await h.manager.reloadMcpServers();
+    await h.manager.reloadMcpServers({ serverNames: ['dup-b'] });
+    expect(h.mcpManager.unregisterMcpServers).not.toHaveBeenCalled();
+    await h.manager.reloadMcpServers({ serverNames: ['dup-a'] });
     expect(h.registered.at(-1)?.keys).toEqual(['dup-b']);
 
     servers['dup-c'] = { ...servers['dup-c'], env: { REGION: 'other' } };
@@ -551,7 +557,7 @@ describe('SessionMcpManager registration and gate', () => {
       servers: {
         a: stdio('project'),
         b: stdio('project'),
-        c: stdio('project'),
+        c: { ...stdio('project'), env: {} },
       },
       excluded: ['a'],
     });
@@ -1770,6 +1776,24 @@ describe('plugin snapshot sync', () => {
     expect(h.mcpManager.registerMcpServers).toHaveBeenCalledTimes(1);
   });
 
+  it('binds distinct MCP servers from same-name plugins and restores a shadowed user server', async () => {
+    const project = plugin('demo', { echo: stdio() });
+    const user = { ...plugin('demo', { personal: stdio() }), source: 'user' };
+    const h = createHarness({ plugins: [project] });
+    h.context.getEnabledMcpPlugins = () => [project, user];
+    await h.manager.initialize();
+    await h.manager.syncPluginsFromSnapshot();
+    expect(h.manager.serverNameToServerKey('personal')?.source).toMatch(/^plugin:demo@user~/);
+    expect(h.manager.serverNameToServerKey('echo')?.source).toMatch(/^plugin:demo@market~/);
+
+    h.context.getEnabledMcpPlugins = () => [
+      { ...user, mcpServers: { ...user.mcpServers, echo: stdio() } },
+    ];
+    await h.manager.syncPluginsFromSnapshot();
+    expect(h.manager.serverNameToServerKey('echo')?.source).toMatch(/^plugin:demo@user~/);
+    expect(h.manager.canUseMcpServer('personal')).toBe(true);
+  });
+
   it('does not restart a plugin that is already active', async () => {
     const h = createHarness({ plugins: [plugin('p', { docs: stdio() })] });
     await h.manager.initialize();
@@ -1821,5 +1845,368 @@ describe('plugin snapshot sync', () => {
 
     expect(h.manager.serverNameToServerKey('docs')).toBeUndefined();
     expect(h.mcpManager.unregisterMcpServers).toHaveBeenCalled();
+  });
+});
+
+describe('SessionMcpManager declared tools latch', () => {
+  function serverTool(
+    serverName: string,
+    serverToolName: string,
+    alwaysLoad = false,
+  ): DiscoveredMCPTool {
+    return {
+      ...fakeTool(serverToolName, alwaysLoad),
+      serverName,
+      name: `mcp__${serverName}__${serverToolName}`,
+      exposureHints: {
+        namespace: { kind: 'mcp', server: serverName },
+        pinned: alwaysLoad,
+      },
+      getSchema: () => ({ name: `mcp__${serverName}__${serverToolName}` }),
+    } as unknown as DiscoveredMCPTool;
+  }
+
+  it('keeps pre-ready alwaysLoad tools declared, demotes late background arrivals to lazy catalog, keeps meta-tool lookup working after reset promotion, and leaves uncommitted prepared latches inactive', async () => {
+    const eventEmitter = new EventEmitter();
+    const clientUpdates: unknown[] = [];
+    eventEmitter.on('mcp-client-update', (evt) => clientUpdates.push(evt));
+
+    const h = createHarness({
+      eventEmitter,
+      lazy: true,
+      servers: {
+        fast: stdio('project'),
+        'qoder-context': { ...stdio('project'), args: ['context.js'] },
+      },
+    });
+    await h.manager.initialize();
+
+    const fastKey = h.manager.serverNameToServerKey('fast')!;
+    const contextKey = h.manager.serverNameToServerKey('qoder-context')!;
+    const readyTool = serverTool('fast', 'ReadyPinned', true);
+    h.clients.set(mcpServerKeyId(fastKey), {
+      tools: [readyTool],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.CONNECTED,
+    });
+    h.emit(fastKey, { type: 'tools', tools: [readyTool] });
+
+    // Preparing a latch without committing (e.g. request cancelled before dispatch) does not establish a baseline.
+    h.manager.prepareDeclaredMcpToolsLatch();
+    expect(h.manager.isDeclaredMcpToolsLatched()).toBe(false);
+
+    // Committing Request #1 latches the direct tool set before qoder-context finishes tools/list.
+    h.manager.latchDeclaredMcpTools();
+    expect(h.manager.isDeclaredMcpToolsLatched()).toBe(true);
+    expect(
+      h.manager.getInjectedMcpTools().tools.map((e) => e.qualifiedName),
+    ).toEqual(['mcp__fast__ReadyPinned']);
+    expect(h.manager.getDeclaredMcpToolNames()).toEqual([
+      'mcp__fast__ReadyPinned',
+    ]);
+
+    const attachmentCtx = createAttachmentContext('/project', 'sess-1');
+    const externalCtx: AttachmentExternalContext = {
+      mcpClientManager: h.manager,
+    };
+    expect(getLazyMcpReminderAttachments(attachmentCtx, externalCtx)).toEqual(
+      [],
+    );
+
+    const uiToolListListener = vi.fn();
+    const unsubscribeUi = h.manager.onToolListChange(uiToolListListener);
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+    clientUpdates.length = 0;
+
+    // 124ms later, qoder-context finishes background tools/list with alwaysLoad tools.
+    const searchKnowledge = serverTool('qoder-context', 'SearchKnowledge', true);
+    const searchWorkspace = serverTool('qoder-context', 'SearchWorkspace', true);
+    h.clients.set(mcpServerKeyId(contextKey), {
+      tools: [searchKnowledge, searchWorkspace],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.CONNECTED,
+    });
+    h.emit(contextKey, {
+      type: 'tools',
+      tools: [searchKnowledge, searchWorkspace],
+    });
+
+    // Top-level injected set and declared names remain frozen; declaredToolsChanged=false
+    // while UI subscribers (McpBrowser / PluginBrowser) still receive live tool updates.
+    expect(
+      h.manager.getInjectedMcpTools().tools.map((e) => e.qualifiedName),
+    ).toEqual(['mcp__fast__ReadyPinned']);
+    expect(h.manager.getDeclaredMcpToolNames()).toEqual([
+      'mcp__fast__ReadyPinned',
+    ]);
+    expect(h.context.mcpToolListChange).toHaveBeenCalledWith(false);
+    expect(uiToolListListener).toHaveBeenCalledTimes(1);
+    expect(clientUpdates).toHaveLength(1);
+    unsubscribeUi();
+
+    // Late alwaysLoad tools are reachable via mcp_list/mcp_get/mcp_call and announced as a tail delta.
+    expect(
+      h.manager.getLazyDiscoveredMcpTools().map((e) => e.qualifiedName),
+    ).toEqual([
+      'mcp__qoder-context__SearchKnowledge',
+      'mcp__qoder-context__SearchWorkspace',
+    ]);
+    expect(
+      h.manager.getLazyDiscoveredMcpToolByQualifiedName(
+        'mcp__qoder-context__SearchWorkspace',
+      )?.tool,
+    ).toBe(searchWorkspace);
+    const [lateDelta] = getLazyMcpReminderAttachments(
+      attachmentCtx,
+      externalCtx,
+    );
+    expect(lateDelta.addedNames).toEqual([
+      'mcp__qoder-context__SearchKnowledge',
+      'mcp__qoder-context__SearchWorkspace',
+    ]);
+
+    // Session reset (/clear or /resume) releases the latch and promotes late alwaysLoad tools into native declarations,
+    // while meta-tool lookups (mcp_list / mcp_get / mcp_call) remain valid for those promoted tools.
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+    h.manager.resetDeclaredMcpToolsLatch();
+    expect(h.manager.isDeclaredMcpToolsLatched()).toBe(false);
+    expect(h.context.mcpToolListChange).toHaveBeenCalledWith(true);
+    expect(
+      h.manager.getInjectedMcpTools().tools.map((e) => e.qualifiedName),
+    ).toEqual([
+      'mcp__fast__ReadyPinned',
+      'mcp__qoder-context__SearchKnowledge',
+      'mcp__qoder-context__SearchWorkspace',
+    ]);
+    // Promoted tools exit the automatic reminder catalog, but stay callable via meta-tool lookups.
+    expect(h.manager.getLazyDiscoveredMcpTools()).toEqual([]);
+    expect(
+      h.manager.getLazyDiscoveredMcpToolByQualifiedName(
+        'mcp__qoder-context__SearchWorkspace',
+      )?.tool,
+    ).toBe(searchWorkspace);
+    expect(
+      h.manager.getMetaCallableMcpTools().map((e) => e.qualifiedName),
+    ).toEqual([
+      'mcp__fast__ReadyPinned',
+      'mcp__qoder-context__SearchKnowledge',
+      'mcp__qoder-context__SearchWorkspace',
+    ]);
+  });
+
+  it('restores baseline alwaysLoad tools to native declarations upon passive background reconnect', async () => {
+    const h = createHarness({
+      lazy: true,
+      servers: { srv: stdio('project') },
+    });
+    await h.manager.initialize();
+    const key = h.manager.serverNameToServerKey('srv')!;
+    const pinned = serverTool('srv', 'Pinned', true);
+    h.clients.set(mcpServerKeyId(key), {
+      tools: [pinned],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.CONNECTED,
+    });
+    h.manager.latchDeclaredMcpTools();
+    expect(h.manager.getDeclaredMcpToolNames()).toEqual(['mcp__srv__Pinned']);
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+
+    // Server loses its tools on disconnect -> shrinks while offline.
+    h.clients.set(mcpServerKeyId(key), {
+      tools: [],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.DISCONNECTED,
+    });
+    h.emit(key, { type: 'tools', tools: [] });
+    expect(h.manager.getInjectedMcpTools().tools).toEqual([]);
+    expect(h.context.mcpToolListChange).toHaveBeenCalledWith(true);
+
+    // Passive background recovery restores the baseline tool to native declarations.
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+    h.clients.set(mcpServerKeyId(key), {
+      tools: [pinned],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.CONNECTED,
+    });
+    h.emit(key, { type: 'tools', tools: [pinned] });
+    expect(
+      h.manager.getInjectedMcpTools().tools.map((e) => e.qualifiedName),
+    ).toEqual(['mcp__srv__Pinned']);
+    expect(h.manager.getLazyDiscoveredMcpTools()).toEqual([]);
+    expect(h.context.mcpToolListChange).toHaveBeenCalledWith(true);
+
+    // Reconnect with an updated schema instance also triggers declaredToolsChanged=true.
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+    const updatedPinned = serverTool('srv', 'Pinned', true);
+    vi.mocked(h.mcpManager.reconnect).mockImplementationOnce(async () => {
+      h.clients.set(mcpServerKeyId(key), {
+        tools: [updatedPinned],
+        prompts: [],
+        resources: [],
+        status: MCPServerStatus.CONNECTED,
+      });
+    });
+    await h.manager.restartServer('srv');
+    expect(h.context.mcpToolListChange).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps non-baseline alwaysLoad tools deferred after mid-session enableMcpServer and McpAuthTool completion', async () => {
+    const h = createHarness({
+      lazy: true,
+      interactive: true,
+      servers: {
+        toggled: stdio('project'),
+        oauthSrv: { url: 'https://mcp.example.com/mcp' },
+      },
+    });
+    await h.manager.initialize();
+    await h.manager.disableMcpServer('toggled');
+
+    const oauthKey = h.manager.serverNameToServerKey('oauthSrv')!;
+    h.clients.set(mcpServerKeyId(oauthKey), {
+      tools: [],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.AUTH_REQUIRED,
+    });
+    h.emit(oauthKey, {
+      type: 'status',
+      status: MCPServerStatus.AUTH_REQUIRED,
+    });
+
+    h.manager.latchDeclaredMcpTools();
+    expect(h.manager.getInjectedMcpTools().tools).toEqual([]);
+
+    // Enabling a non-baseline server mid-session keeps top-level tools stable and surfaces it via lazy catalog.
+    const toggledPinned = serverTool('toggled', 'ToggledPinned', true);
+    vi.mocked(h.mcpManager.registerMcpServers).mockImplementationOnce(
+      async (_sid, regs) => {
+        for (const reg of regs) {
+          h.clients.set(mcpServerKeyId(reg.key), {
+            tools: [toggledPinned],
+            prompts: [],
+            resources: [],
+            status: MCPServerStatus.CONNECTED,
+          });
+        }
+        return {
+          serverCount: regs.length,
+          newConnectionCount: 1,
+          reusedConnectionCount: 0,
+        };
+      },
+    );
+    await h.manager.enableMcpServer('toggled');
+    expect(h.manager.getInjectedMcpTools().tools).toEqual([]);
+    expect(
+      h.manager.getLazyDiscoveredMcpTools().map((e) => e.qualifiedName),
+    ).toContain('mcp__toggled__ToggledPinned');
+
+    // Completing McpAuthTool mid-session also keeps non-baseline tools deferred to meta-tools.
+    vi.spyOn(MCPOAuthProvider.prototype, 'authenticate').mockResolvedValueOnce({
+      accessToken: 'tok',
+      tokenType: 'Bearer',
+    });
+    const oauthPinned = serverTool('oauthSrv', 'AuthedPinned', true);
+    vi.mocked(h.mcpManager.reconnect).mockImplementationOnce(async () => {
+      h.clients.set(mcpServerKeyId(oauthKey), {
+        tools: [oauthPinned],
+        prompts: [],
+        resources: [],
+        status: MCPServerStatus.CONNECTED,
+      });
+    });
+    const authEntry = h.manager.getLazyDiscoveredMcpToolByQualifiedName(
+      'mcp__oauthSrv__authenticate',
+    );
+    expect(authEntry).toBeDefined();
+    await authEntry!.tool.build({}).execute(new AbortController().signal);
+    expect(h.manager.getInjectedMcpTools().tools).toEqual([]);
+    expect(
+      h.manager.getLazyDiscoveredMcpTools().map((e) => e.qualifiedName),
+    ).toEqual([
+      'mcp__toggled__ToggledPinned',
+      'mcp__oauthSrv__AuthedPinned',
+    ]);
+  });
+
+  it('protects pending request preparation from spurious refreshes and rolls back cleanly when cancelled before inference', async () => {
+    const h = createHarness({
+      lazy: true,
+      servers: {
+        fast: stdio('project'),
+        slow: { ...stdio('project'), args: ['slow.js'] },
+        slower: { ...stdio('project'), args: ['slower.js'] },
+      },
+    });
+    await h.manager.initialize();
+
+    const fastKey = h.manager.serverNameToServerKey('fast')!;
+    const slowKey = h.manager.serverNameToServerKey('slow')!;
+    const slowerKey = h.manager.serverNameToServerKey('slower')!;
+    const fastTool = serverTool('fast', 'FastReady', true);
+    h.clients.set(mcpServerKeyId(fastKey), {
+      tools: [fastTool],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.CONNECTED,
+    });
+    h.emit(fastKey, { type: 'tools', tools: [fastTool] });
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+
+    // Begin request assembly (pending reservation, not yet committed to inference).
+    const attempt1 = h.manager.prepareDeclaredMcpToolsLatch()!;
+    expect(h.manager.isDeclaredMcpToolsLatched()).toBe(false);
+    expect(h.manager.hasDeclaredMcpLatch()).toBe(true);
+
+    // Late alwaysLoad tool arrives while preparation is still pending: no declaredToolsChanged refresh fires.
+    const slowTool = serverTool('slow', 'SlowPinned', true);
+    h.clients.set(mcpServerKeyId(slowKey), {
+      tools: [slowTool],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.CONNECTED,
+    });
+    h.emit(slowKey, { type: 'tools', tools: [slowTool] });
+    expect(h.context.mcpToolListChange).toHaveBeenCalledWith(false);
+    expect(
+      h.manager.getInjectedMcpTools().tools.map((e) => e.qualifiedName),
+    ).toEqual(['mcp__fast__FastReady']);
+
+    // Pre-inference cancellation rolls back the reservation and promotes slowTool for the next real turn.
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+    attempt1.cancel();
+    expect(h.manager.hasDeclaredMcpLatch()).toBe(false);
+    expect(h.context.mcpToolListChange).toHaveBeenCalledWith(true);
+    expect(
+      h.manager.getInjectedMcpTools().tools.map((e) => e.qualifiedName),
+    ).toEqual(['mcp__fast__FastReady', 'mcp__slow__SlowPinned']);
+
+    // Next attempt prepares, another tool arrives during preparation, and commit() enters inference with zero refresh.
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+    const attempt2 = h.manager.prepareDeclaredMcpToolsLatch()!;
+    const slowerTool = serverTool('slower', 'SlowerPinned', true);
+    h.clients.set(mcpServerKeyId(slowerKey), {
+      tools: [slowerTool],
+      prompts: [],
+      resources: [],
+      status: MCPServerStatus.CONNECTED,
+    });
+    h.emit(slowerKey, { type: 'tools', tools: [slowerTool] });
+    expect(h.context.mcpToolListChange).toHaveBeenCalledWith(false);
+
+    vi.mocked(h.context.mcpToolListChange).mockClear();
+    attempt2.commit();
+    attempt2.cancel(); // no-op once committed
+    expect(h.manager.isDeclaredMcpToolsLatched()).toBe(true);
+    expect(h.context.mcpToolListChange).not.toHaveBeenCalled();
+    expect(
+      h.manager.getInjectedMcpTools().tools.map((e) => e.qualifiedName),
+    ).toEqual(['mcp__fast__FastReady', 'mcp__slow__SlowPinned']);
   });
 });

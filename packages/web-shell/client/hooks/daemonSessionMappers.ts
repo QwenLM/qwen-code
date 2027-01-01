@@ -1,9 +1,18 @@
 import type { CommandInfo } from '../adapters/types';
+import {
+  isHiddenCommand,
+  type SlashCommandVisibility,
+} from '../utils/commandDisplay';
 
-export function mergeCommands(...groups: CommandInfo[][]): CommandInfo[] {
+export function mergeCommands(
+  visibility: SlashCommandVisibility,
+  ...groups: CommandInfo[][]
+): CommandInfo[] {
   const byName = new Map<string, CommandInfo>();
   for (const group of groups) {
     for (const command of group) {
+      // A hidden built-in must not overwrite a same-named skill.
+      if (isHiddenCommand(command, visibility)) continue;
       const existing = byName.get(command.name);
       if (existing) {
         byName.set(command.name, {

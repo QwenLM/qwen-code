@@ -1249,6 +1249,35 @@ describe('App session callbacks', () => {
     });
   });
 
+  it('passes skill shortcut scope separately from temporary write blocking', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/primary',
+    } as DaemonProductSessionContext;
+    mockConnection.loadingTranscript = true;
+    const { container, rerender } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-plugins"]')!
+        .click();
+    });
+    await flush();
+    expect(testState.latestPluginManagerProps?.skillComposer).toMatchObject({
+      workspaceCwd: '/work/primary',
+      referenceBlocked: true,
+    });
+    mockConnection.loadingTranscript = false;
+    rerender();
+    await flush();
+    expect(testState.latestPluginManagerProps?.skillComposer).toMatchObject({
+      workspaceCwd: '/work/primary',
+      referenceBlocked: false,
+    });
+  });
+
   it('routes every workspace management selection to its clicked workspace', async () => {
     mockWorkspace.workspaceCwd = '/work/primary';
     mockConnection.workspaceCwd = '/work/primary';
@@ -2023,6 +2052,13 @@ describe('App session callbacks', () => {
   });
 
   it('allows ordinary shell commands in a standalone chat', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'session_shell_command',
+      ],
+    } as typeof mockWorkspace.capabilities;
     mockConnection.sessionContext = { kind: 'standalone' };
     mockConnection.workspaceCwd = '';
     renderApp();

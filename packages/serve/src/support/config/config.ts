@@ -6,7 +6,10 @@
 
 import { readSshWorkspace } from '../serve/ssh-workspace-store.js';
 import type { ContentGeneratorConfig } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
-import { isInteractiveInvocation } from '../utils/interactive-mode.js';
+import {
+  isInteractiveInvocation,
+  shouldAutoStartProjectPrograms,
+} from '../utils/interactive-mode.js';
 import { SshExecutionEnvironment } from '@qwen-code/qwen-code-core/services/ssh-execution-environment.js';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import type { SessionAutomaticMemoryPolicy } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
@@ -28,10 +31,14 @@ import type {
   OutputStyleDefinition,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  Config,
+  type ToolOutputReferenceResolver,
+} from '@qwen-code/qwen-code-core/config/config.js';
 import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { DEFAULT_QWEN_EMBEDDING_MODEL } from '@qwen-code/qwen-code-core/config/models.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { isLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import { MAX_SUBAGENT_DEPTH_LIMIT } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
 import {
   findOutputStyle,
@@ -63,7 +70,16 @@ import {
   isBareMode,
   isTruthy,
 } from '@qwen-code/qwen-code-core/utils/bareMode.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  createDebugLogger,
+  runWithDebugLogSession,
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  needsStartupHooks,
+  needsStartupMcpCheckout,
+  needsExtensionCheckout,
+  hasContextFileNameSetting,
+} from './lazy-startup.js';
 import { parsePositiveIntegerEnv } from '@qwen-code/qwen-code-core/utils/env.js';
 import { FatalConfigError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
@@ -126,8 +142,13 @@ import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
 } from '@qwen-code/settings/config/trustedFolders.js';
+import * as trustedFoldersSettings from '@qwen-code/settings/config/trustedFolders.js';
+import { configureLazyMaterializationPathTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import { assembleMcpServers } from './mcpServers.js';
-import { getPendingGatedMcpServers } from './mcpApprovals.js';
+import {
+  getPendingGatedMcpServers,
+  getRejectedGatedMcpServers,
+} from './mcpApprovals.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksApprovalState,
@@ -1264,6 +1285,10 @@ export async function loadCliConfig(
    * If provided, these override settings.hooks for hook loading.
    */
   hooksConfig?: {
+    /** The folder of the project settings; differs from `cwd` in a worktree. */
+    projectRoot?: string;
+    /** Git root of the main checkout when launched with `--worktree`. */
+    mainCheckoutRoot?: string;
     systemHooks?: Record<string, unknown>;
     userHooks?: Record<string, unknown>;
     projectHooks?: Record<string, unknown>;
@@ -1343,6 +1368,12 @@ export async function loadCliConfig(
     lspDisabled?: true;
     /** A host that supplies every tool the model sees; see `ConfigParameters`. */
     localToolsDisabled?: true;
+    /** A host that resolves truncated tool-output references without local disk spills. */
+    toolOutputReferenceResolver?: ToolOutputReferenceResolver;
+    /** A host that publishes text in windows; see `ConfigParameters`. */
+    streamReadBatching?: true;
+    /** A host that never reuses a finished turn; see `ConfigParameters`. */
+    cacheSafeParamsCaptureDisabled?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -1374,6 +1405,7 @@ export async function loadCliConfig(
       advisorModel: undefined,
       visionModel: undefined,
       imageModel: undefined,
+      videoModel: undefined,
       modelFallbacks: undefined,
     };
   }
@@ -1536,13 +1568,6 @@ export async function loadCliConfig(
     }
   }
 
-  const fileService = provisionalWorkspace
-    ? undefined
-    : new FileDiscoveryService(
-        workingDir,
-        settings.context?.fileFiltering?.customIgnoreFiles,
-      );
-
   const includeDirectories =
     provisionalWorkspace || agentHostReadOnly
       ? []
@@ -1575,6 +1600,11 @@ export async function loadCliConfig(
       : (outputFormat as OutputFormat);
   const includePartialMessages = Boolean(argv.includePartialMessages);
 
+  const interactive = isInteractiveInvocation(argv);
+  // Nobody watches this run, and no host can answer its approval requests.
+  const isOneShot =
+    !interactive && !isAcpMode && inputFormat !== InputFormat.STREAM_JSON;
+
   // Determine approval mode with backward compatibility
   let approvalMode: ApprovalMode;
   // Whether a privileged mode was actually asked for (flag or setting). The
@@ -1594,6 +1624,9 @@ export async function loadCliConfig(
     // Restricted modes strip permissions/allowlists and are meant to be
     // maximally restrictive, so they keep manual approval rather than the
     // AUTO default that normal sessions now get.
+    approvalMode = ApprovalMode.DEFAULT;
+  } else if (isOneShot) {
+    // A script has to choose AUTO: nobody is there to correct the classifier.
     approvalMode = ApprovalMode.DEFAULT;
   } else {
     approvalMode = ApprovalMode.AUTO;
@@ -1629,7 +1662,6 @@ export async function loadCliConfig(
     throw err;
   }
 
-  const interactive = isInteractiveInvocation(argv);
   const ideMode =
     (!sandboxEnabled || (interactive && !isAcpMode)) &&
     (settings.ide?.enabled ?? false);
@@ -1778,15 +1810,12 @@ export async function loadCliConfig(
     return false;
   };
 
-  // In non-interactive mode, tools that require a user prompt are denied unless
-  // the caller has explicitly allowed them. Stream-JSON input is excluded from
-  // this logic because approval can be sent programmatically via JSON messages.
-  if (
-    !bareMode &&
-    !interactive &&
-    !isAcpMode &&
-    inputFormat !== InputFormat.STREAM_JSON
-  ) {
+  const allowOnlyTools: string[] = [];
+  // In non-interactive mode, calls that require a user prompt are declined
+  // unless the caller has explicitly allowed them. Stream-JSON input is excluded
+  // from this logic because approval can be sent programmatically via JSON
+  // messages.
+  if (!bareMode && isOneShot) {
     const denyUnlessAllowed = (toolName: ToolName): void => {
       if (!isExplicitlyAllowed(toolName)) {
         const name = toolName as string;
@@ -1794,30 +1823,42 @@ export async function loadCliConfig(
       }
     };
 
+    // Not a deny rule: that would also override the allowance the file tools
+    // have for managed memory folders (#15597). `edit` covers every file tool,
+    // so an allow rule for `write_file` alone admits only the calls it matches.
+    const requireAllowForWrites = (): void => {
+      const editAllowed = isExplicitlyAllowed(ToolNames.EDIT as ToolName);
+      if (!editAllowed) {
+        allowOnlyTools.push(ToolNames.EDIT, ToolNames.NOTEBOOK_EDIT);
+      }
+      if (
+        !editAllowed ||
+        !isExplicitlyAllowed(ToolNames.WRITE_FILE as ToolName)
+      ) {
+        allowOnlyTools.push(ToolNames.WRITE_FILE);
+      }
+    };
+
+    const limitCommands = (): void => {
+      // The Git settings of a prepared repository can start programs from a
+      // command that only reads. In the execution sandbox every command asks.
+      if (!trustedFolder || safeMode || shellExecutionSandbox) {
+        denyUnlessAllowed(ToolNames.SHELL as ToolName);
+      }
+      denyUnlessAllowed(ToolNames.MONITOR as ToolName);
+    };
+
     switch (approvalMode) {
       case ApprovalMode.PLAN:
       case ApprovalMode.DEFAULT:
-        // Deny all write/execute tools unless explicitly allowed.
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        denyUnlessAllowed(ToolNames.EDIT as ToolName);
-        denyUnlessAllowed(ToolNames.WRITE_FILE as ToolName);
-        break;
       case ApprovalMode.AUTO:
-        // AUTO uses an LLM classifier to gate Shell/Monitor/Edit/WriteFile at
-        // call time; but non-interactive mode has no UI for the classifier's
-        // fallback path, so apply the same denylist as DEFAULT to keep parity
-        // with the interactive AUTO safety guarantees (no zero-denial drift
-        // toward YOLO behavior).
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        denyUnlessAllowed(ToolNames.EDIT as ToolName);
-        denyUnlessAllowed(ToolNames.WRITE_FILE as ToolName);
+        limitCommands();
+        // The classifier has no UI here for its fallback path, so writes in
+        // AUTO keep the limits of DEFAULT.
+        requireAllowForWrites();
         break;
       case ApprovalMode.AUTO_EDIT:
-        // Shell-like execute tools still require a prompt in auto-edit mode.
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
+        limitCommands();
         break;
       case ApprovalMode.YOLO:
         // One-shot runs do not wait for monitors or send late events to the
@@ -2144,6 +2185,77 @@ export async function loadCliConfig(
   // Top tier = bundled Mem0, session-injected (ACP/IDE), and `--mcp-config`.
   // CLI wins over the session source. All sit above settings/`.mcp.json`
   // and are never gated (#4615).
+  // Project hooks are gated like project MCP servers (#4615): a cloned
+  // repository's `.qwen/settings.json` must not run commands unreviewed. Only
+  // a YOLO asked for on the command line skips it — a workspace can set
+  // `tools.approvalMode` itself — and only while the session stays in YOLO.
+  const unattended = !interactive && !isAcpMode;
+  const autoStartProjectPrograms = shouldAutoStartProjectPrograms(unattended);
+  const commandLineYolo =
+    !autoStartProjectPrograms &&
+    approvalMode === ApprovalMode.YOLO &&
+    (argv.approvalMode !== undefined || argv.yolo === true);
+  // Core loads no hooks at all under a shell execution sandbox.
+  const gateHooks = !(
+    bareMode ||
+    safeMode ||
+    settings.disableAllHooks ||
+    shellExecutionSandbox
+  );
+  // The merged block cannot tell workspace hooks apart, so it can never be
+  // approved: callers that load workspace hooks pass separated scopes.
+  const projectHooksState =
+    gateHooks && !commandLineYolo
+      ? hooksConfig
+        ? getProjectHooksApprovalState(
+            hooksConfig.projectHooksApproval,
+            autoStartProjectPrograms,
+            workingDir,
+          )
+        : summarizeProjectHooks(settings.hooks ?? {}).length > 0
+          ? 'pending'
+          : undefined
+      : undefined;
+  // Explicit folder trust is the co-equal authority: a trusted folder runs
+  // its project hooks without a stored approval, so the gate must not also
+  // demand one. Only an explicit rejection still withholds there — the user
+  // said no to this exact block, and trust does not override that decision.
+  // Mirror Config.isExplicitlyTrustedFolder(): IDE-reported workspace trust
+  // counts even with the feature off, as the docs promise.
+  const ideTrust = sandboxEnabled
+    ? undefined
+    : isAcpMode
+      ? ideContextStore.getWorkspaceTrust(cwd)
+      : ideContextStore.get()?.workspaceState?.isTrusted;
+  const explicitlyTrusted =
+    (folderTrust || ideTrust !== undefined) && trustedFolder;
+  const projectHooksPendingApproval = gateHooks
+    ? projectHooksState !== undefined &&
+      projectHooksState !== 'approved' &&
+      !(explicitlyTrusted && projectHooksState !== 'rejected')
+    : undefined;
+  // Read the stored decision even under command-line YOLO: an approved block
+  // keeps its authority while the gate is exempt, without changing the
+  // exemption's pending-flag semantics.
+  const projectHooksApproved =
+    gateHooks &&
+    (projectHooksState === 'approved' ||
+      (commandLineYolo &&
+        hooksConfig?.projectHooksApproval !== undefined &&
+        getProjectHooksApprovalState(hooksConfig.projectHooksApproval) ===
+          'approved'));
+  let lazyWorktreeMaterializedForMcp = false;
+  if (
+    !agentHostReadOnly &&
+    argv.mcpConfig &&
+    (await isLazyWorktree(workingDir))
+  ) {
+    lazyWorktreeMaterializedForMcp = true;
+    const { materializeLazyWorktree } = await import(
+      '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+    );
+    await materializeLazyWorktree(workingDir);
+  }
   const cliMcpServers = agentHostReadOnly
     ? undefined
     : parseMcpConfig(argv.mcpConfig);
@@ -2193,6 +2305,53 @@ export async function loadCliConfig(
   // session/CLI servers are explicit, per-invocation arguments from the caller
   // (ACP `session/new`, `--mcp-config`), not ambient local state, so they survive.
   // Bundled Mem0 is excluded from these modes by its gate above.
+  let lazyWorktreeAtStart = false;
+  let startupMaterialized = false;
+  const startupReasons: string[] = [];
+  if (
+    !agentHostReadOnly &&
+    (lazyWorktreeMaterializedForMcp || (await isLazyWorktree(workingDir)))
+  ) {
+    lazyWorktreeAtStart = true;
+    if (workingDir === cwd) startupReasons.push('standalone-workspace');
+    if (lspEnabled) startupReasons.push('lsp');
+    if (
+      hasContextFileNameSetting(settings.context?.fileName) ||
+      (settings.context?.fileFiltering?.customIgnoreFiles?.length ?? 0) > 0 ||
+      settings.context?.includeDirectories?.length ||
+      argv.includeDirectories?.length
+    )
+      startupReasons.push('context');
+    if (
+      argv.extensions?.length ||
+      overrideExtensions?.length ||
+      (await needsExtensionCheckout(
+        Storage.getUserExtensionsDir(),
+        path.join(Storage.getGlobalQwenDir(), 'extension-store'),
+      ))
+    )
+      startupReasons.push('extensions');
+    if (
+      gateHooks &&
+      needsStartupHooks(
+        resolveHookSettingsForConfig(
+          settings.hooks,
+          hooksConfig,
+          bareMode || safeMode,
+        ),
+        { projectHooksWithheld: projectHooksPendingApproval === true },
+      )
+    )
+      startupReasons.push('startup-hook');
+    if (mem0Server || argv.mcpConfig) startupReasons.push('mcp-config');
+    if (startupReasons.length > 0) {
+      startupMaterialized = true;
+      const { materializeLazyWorktree } = await import(
+        '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(workingDir);
+    }
+  }
   const mcpServers =
     bareMode || safeMode
       ? { ...topTierMcpServers }
@@ -2204,61 +2363,51 @@ export async function loadCliConfig(
   // state at all, not even a read with no behavioral effect. Revisit if a
   // future gated top-tier source needs this to run under safe mode too.
   const pendingMcpServers =
-    bareMode || safeMode || approvalMode === ApprovalMode.YOLO
+    bareMode || safeMode
       ? undefined
-      : getPendingGatedMcpServers(mcpServers, cwd);
-  // Project hooks are gated like project MCP servers (#4615): a cloned
-  // repository's `.qwen/settings.json` must not run commands unreviewed. Only
-  // a YOLO asked for on the command line skips it — a workspace can set
-  // `tools.approvalMode` itself — and only while the session stays in YOLO.
-  const commandLineYolo =
-    approvalMode === ApprovalMode.YOLO &&
-    (argv.approvalMode !== undefined || argv.yolo === true);
-  // Core loads no hooks at all under a shell execution sandbox.
-  const gateHooks = !(
-    bareMode ||
-    safeMode ||
-    settings.disableAllHooks ||
-    shellExecutionSandbox
-  );
-  // The merged block cannot tell workspace hooks apart, so it can never be
-  // approved: callers that load workspace hooks pass separated scopes.
-  const projectHooksState =
-    gateHooks && !commandLineYolo
-      ? hooksConfig
-        ? getProjectHooksApprovalState(hooksConfig.projectHooksApproval)
-        : summarizeProjectHooks(settings.hooks ?? {}).length > 0
-          ? 'pending'
-          : undefined
-      : undefined;
-  // Explicit folder trust is the co-equal authority: a trusted folder runs
-  // its project hooks without a stored approval, so the gate must not also
-  // demand one. Only an explicit rejection still withholds there — the user
-  // said no to this exact block, and trust does not override that decision.
-  // Mirror Config.isExplicitlyTrustedFolder(): IDE-reported workspace trust
-  // counts even with the feature off, as the docs promise.
-  const ideTrust = sandboxEnabled
+      : autoStartProjectPrograms
+        ? getRejectedGatedMcpServers(mcpServers, [
+            cwd,
+            hooksConfig?.projectRoot,
+            hooksConfig?.mainCheckoutRoot,
+          ])
+        : approvalMode === ApprovalMode.YOLO
+          ? undefined
+          : getPendingGatedMcpServers(mcpServers, cwd);
+  let checkoutDecision: string | undefined;
+  if (lazyWorktreeAtStart) {
+    if (
+      (!bareMode &&
+        !safeMode &&
+        (settings.mcp?.serverCommand ||
+          settings.tools?.discoveryCommand ||
+          settings.tools?.callCommand)) ||
+      needsStartupMcpCheckout({
+        servers: mcpServers,
+        allowed: allowedMcpServers,
+        excluded: excludedMcpServers,
+        pending: pendingMcpServers,
+      })
+    )
+      startupReasons.push('mcp-local-or-unknown');
+    checkoutDecision = startupReasons.length
+      ? `eager:${startupReasons.join(',')}`
+      : 'deferred:no-startup-dependency';
+    if (startupReasons.length > 0 && !startupMaterialized) {
+      const { materializeLazyWorktree } = await import(
+        '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(workingDir);
+    }
+  }
+
+  const fileService = provisionalWorkspace
     ? undefined
-    : isAcpMode
-      ? ideContextStore.getWorkspaceTrust(cwd)
-      : ideContextStore.get()?.workspaceState?.isTrusted;
-  const explicitlyTrusted =
-    (folderTrust || ideTrust !== undefined) && trustedFolder;
-  const projectHooksPendingApproval = gateHooks
-    ? projectHooksState !== undefined &&
-      projectHooksState !== 'approved' &&
-      !(explicitlyTrusted && projectHooksState !== 'rejected')
-    : undefined;
-  // Read the stored decision even under command-line YOLO: an approved block
-  // keeps its authority while the gate is exempt, without changing the
-  // exemption's pending-flag semantics.
-  const projectHooksApproved =
-    gateHooks &&
-    (projectHooksState === 'approved' ||
-      (commandLineYolo &&
-        hooksConfig?.projectHooksApproval !== undefined &&
-        getProjectHooksApprovalState(hooksConfig.projectHooksApproval) ===
-          'approved'));
+    : new FileDiscoveryService(
+        workingDir,
+        settings.context?.fileFiltering?.customIgnoreFiles,
+      );
+
   const advisorModel =
     bareMode || safeMode ? undefined : resolveAdvisorModel(argv, settings);
 
@@ -2298,6 +2447,10 @@ export async function loadCliConfig(
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
     localToolsDisabled: hostPolicy?.localToolsDisabled === true,
+    toolOutputReferenceResolver: hostPolicy?.toolOutputReferenceResolver,
+    streamReadBatching: hostPolicy?.streamReadBatching === true,
+    cacheSafeParamsCaptureDisabled:
+      hostPolicy?.cacheSafeParamsCaptureDisabled === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
@@ -2389,6 +2542,7 @@ export async function loadCliConfig(
       allow: mergedAllow.length > 0 ? mergedAllow : undefined,
       ask: mergedAsk.length > 0 ? mergedAsk : undefined,
       deny: mergedDeny.length > 0 ? mergedDeny : undefined,
+      allowOnly: allowOnlyTools,
       autoMode:
         bareMode || safeMode ? undefined : settings.permissions?.autoMode,
     },
@@ -2440,6 +2594,7 @@ export async function loadCliConfig(
     // The stored approval is authority even while command-line YOLO exempts
     // the gate; only a genuine approved decision sets this.
     projectHooksApproved,
+    requireTrustedFolderForProjectHooks: unattended,
     // The exact block the gate covers: mid-session decisions hash this
     // startup subject, so a decision persisted for a block that changed
     // since does not apply here.
@@ -2457,6 +2612,12 @@ export async function loadCliConfig(
       ? Array.from(excludedMcpServers)
       : undefined,
     approvalMode,
+    sdkMayChooseApprovalDefault:
+      approvalMode === ApprovalMode.AUTO &&
+      !approvalModeRequested &&
+      inputFormat === InputFormat.STREAM_JSON &&
+      !process.stdin.isTTY &&
+      !isAcpMode,
     accessibility: {
       ...settings.ui?.accessibility,
       screenReader,
@@ -2515,6 +2676,7 @@ export async function loadCliConfig(
     cronEnabled: settings.experimental?.cron ?? true,
     cronRecurringMaxAgeDays: settings.experimental?.cronRecurringMaxAgeDays,
     sessionWorkflowEnabled: settings.experimental?.sessionWorkflow ?? false,
+    goalStagesEnabled: settings.experimental?.goalStages === true,
     lsToolEnabled: settings.tools?.listDirectory?.enabled === true,
     todoWriteEnabled: settings.tools?.todoWrite?.enabled === true,
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
@@ -2619,6 +2781,7 @@ export async function loadCliConfig(
     modelProposedGoals: normalizeModelProposedGoals(
       settings.goals?.modelProposed,
     ),
+    mcpEvents: settings.experimental?.mcpEvents,
     shouldUseNodePtyShell:
       settings.tools?.shell?.enableInteractiveShell ??
       (isExplicitOneShotPrompt ? false : undefined),
@@ -2682,6 +2845,7 @@ export async function loadCliConfig(
     visionModel: settings.visionModel || undefined,
     compactionModel: settings.compactionModel || undefined,
     imageModel: settings.imageModel || undefined,
+    videoModel: settings.videoModel || undefined,
     visionBridgeTimeoutMs: settings.visionBridgeTimeoutMs,
     modelFallbacks: modelConfiguration
       ? []
@@ -2763,6 +2927,7 @@ export async function loadCliConfig(
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
     configParams.sessionWorkflowEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.fileCheckpointingEnabled = false;
     configParams.cronEnabled = false;
     configParams.artifactEnabled = false;
@@ -2785,6 +2950,7 @@ export async function loadCliConfig(
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.enableManagedAutoMemory = false;
     configParams.enableManagedAutoDream = false;
     configParams.enableTeamMemory = false;
@@ -2802,6 +2968,13 @@ export async function loadCliConfig(
   }
 
   const config = new Config(configParams);
+  configureLazyMaterializationPathTrust(config, config.getFolderTrust(), () =>
+    trustedFoldersSettings.loadTrustedFolders(),
+  );
+  if (checkoutDecision)
+    runWithDebugLogSession(config, () =>
+      debugLogger.info(`lazy-worktree: startup=${checkoutDecision}`),
+    );
   if (gateHooks && commandLineYolo) {
     // Leaving YOLO ends the exemption: gate the hooks now, not on the next
     // `/hooks` reload. Re-gate against the live block: a `/hooks` reload while

@@ -17,6 +17,7 @@ import type {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useEffect, useMemo, useRef } from 'react';
 import type { FileUploadClient } from '../../hooks/useFileUpload';
+import type { WorkspaceFileEdit } from './workspace-file-edit.js';
 
 export type ArtifactWorkspaceActions = Pick<
   DaemonWorkspaceActions,
@@ -28,7 +29,9 @@ export type ArtifactWorkspaceActions = Pick<
   | 'updateScheduledTask'
   | 'deleteScheduledTask'
 > &
-  Partial<Pick<WorkspaceDaemonClient, 'deleteWorkspaceFile'>> &
+  Partial<
+    Pick<WorkspaceDaemonClient, 'deleteWorkspaceFile' | 'localFileAction'>
+  > &
   Partial<FileUploadClient> & {
     createFile?(path: string): Promise<void>;
     createDirectory?(path: string): Promise<void>;
@@ -50,6 +53,7 @@ export interface ArtifactWorkspaceTarget {
   workspaceId?: string;
   primary?: boolean;
   actions: ArtifactWorkspaceActions;
+  edit?: WorkspaceFileEdit;
 }
 
 export function resolveArtifactWorkspaceOwner(
@@ -106,6 +110,7 @@ export function useArtifactWorkspaceTargetFromRuntime(
     | undefined,
   primaryActions: DaemonWorkspaceActions | undefined,
   workspaceCwd: string | undefined,
+  isLocalDaemon?: () => boolean,
 ): ArtifactWorkspaceTarget | undefined {
   const capabilities = workspace?.capabilities;
   const workspaceClient = workspace?.client;
@@ -120,11 +125,13 @@ export function useArtifactWorkspaceTargetFromRuntime(
         capabilities?.features?.includes('workspace_qualified_rest_core') &&
         !capabilities?.workspaces?.find((entry) => entry.id === owner.id)?.ssh,
     );
+  const canOpen =
+    localOwner &&
+    Boolean(capabilities?.features?.includes('workspace_local_file_open')) &&
+    isLocalDaemon?.() === true;
   const canDelete =
     localOwner &&
     Boolean(capabilities?.features?.includes('workspace_file_delete'));
-  const deleteAllowedRef = useRef(canDelete);
-  deleteAllowedRef.current = canDelete;
   const canCreateFile =
     localOwner &&
     Boolean(capabilities?.features?.includes('workspace_file_write'));
@@ -134,16 +141,6 @@ export function useArtifactWorkspaceTargetFromRuntime(
   const canDeleteDirectory =
     localOwner &&
     Boolean(capabilities?.features?.includes('workspace_directory_delete'));
-  const deletionAllowedRef = useRef(canDeleteDirectory);
-  deletionAllowedRef.current = canDeleteDirectory;
-  const creationAllowedRef = useRef({
-    file: canCreateFile,
-    directory: canCreateDirectory,
-  });
-  creationAllowedRef.current = {
-    file: canCreateFile,
-    directory: canCreateDirectory,
-  };
   const canUpload =
     import.meta.env.MODE !== 'transcript' &&
     Boolean(
@@ -151,8 +148,16 @@ export function useArtifactWorkspaceTargetFromRuntime(
         capabilities?.features?.includes('workspace_file_upload') &&
         capabilities?.features?.includes('workspace_qualified_rest_core'),
     );
-  const uploadAllowedRef = useRef(canUpload);
-  uploadAllowedRef.current = canUpload;
+  const allowed = {
+    canOpen,
+    canDelete,
+    canDeleteDirectory,
+    canUpload,
+    file: canCreateFile,
+    directory: canCreateDirectory,
+  };
+  const allowedRef = useRef(allowed);
+  allowedRef.current = allowed;
   const authorityRef = useRef<ArtifactWorkspaceAuthority | undefined>(
     undefined,
   );
@@ -206,7 +211,7 @@ export function useArtifactWorkspaceTargetFromRuntime(
     const create = async (kind: 'file' | 'directory', path: string) => {
       const requireCreationOwner = () => {
         const current = requireOwner();
-        if (!creationAllowedRef.current[kind])
+        if (!allowedRef.current[kind])
           throw new Error('Workspace creation is no longer available');
         return current;
       };
@@ -218,11 +223,27 @@ export function useArtifactWorkspaceTargetFromRuntime(
       requireCreationOwner();
     };
     return {
+      ...(canOpen
+        ? {
+            async localFileAction(
+              request: Parameters<WorkspaceDaemonClient['localFileAction']>[0],
+            ) {
+              const current = requireOwner();
+              if (!allowedRef.current.canOpen || !isLocalDaemon?.())
+                throw new Error('Local file actions are unavailable');
+              const result = await workspaceClient
+                .workspaceByCwd(current.cwd)
+                .localFileAction(request);
+              requireOwner();
+              return result;
+            },
+          }
+        : {}),
       ...(canDelete
         ? {
             async deleteWorkspaceFile(path: string) {
               const current = requireOwner();
-              if (!deleteAllowedRef.current)
+              if (!allowedRef.current.canDelete)
                 throw new Error(
                   'Workspace file deletion is no longer available',
                 );
@@ -230,7 +251,7 @@ export function useArtifactWorkspaceTargetFromRuntime(
                 .workspaceByCwd(current.cwd)
                 .deleteWorkspaceFile(path);
               requireOwner();
-              if (!deleteAllowedRef.current)
+              if (!allowedRef.current.canDelete)
                 throw new Error(
                   'Workspace file deletion is no longer available',
                 );
@@ -248,7 +269,7 @@ export function useArtifactWorkspaceTargetFromRuntime(
             async deleteDirectory(path: string) {
               const requireDeletionOwner = () => {
                 const current = requireOwner();
-                if (!deletionAllowedRef.current)
+                if (!allowedRef.current.canDeleteDirectory)
                   throw new Error('Workspace deletion is no longer available');
                 return current;
               };
@@ -264,14 +285,14 @@ export function useArtifactWorkspaceTargetFromRuntime(
         ? ({
             async uploadWorkspaceFile(req, clientId) {
               const current = requireOwner();
-              if (!uploadAllowedRef.current) {
+              if (!allowedRef.current.canUpload) {
                 throw new Error('Workspace file upload is no longer available');
               }
               const result = await workspaceClient
                 .workspaceByCwd(current.cwd)
                 .uploadWorkspaceFile(req, clientId);
               requireOwner();
-              if (!uploadAllowedRef.current) {
+              if (!allowedRef.current.canUpload) {
                 throw new Error('Workspace file upload is no longer available');
               }
               return result;
@@ -349,6 +370,8 @@ export function useArtifactWorkspaceTargetFromRuntime(
     authority,
     primaryActions,
     workspaceClient,
+    isLocalDaemon,
+    canOpen,
     canDelete,
     canCreateFile,
     canCreateDirectory,

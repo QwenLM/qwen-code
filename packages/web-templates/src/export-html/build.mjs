@@ -749,9 +749,9 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,349
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,787, separate).
 // Re-track with the same 713 / 1,713 margins.
-// Merging main 96308df2d3e6 (through #21058) with this PR's localized
-// PR-watch health labels and unified autofix-pr round flow measures 2,174,220
-// injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
+// Merging main 5c7c700e9e30 (through #21299) measures 2,175,971 injected JS
+// bytes on Node 22.23.4 (component CSS 2,017,159, separate); this PR's shell
+// composer copy is interactive-only and absent from the transcript metafile.
 // Re-track with the same 713 / 1,713 margins.
 // Merging main bc54c81867f8 (through #21359, including #20950 model route
 // health, #20983 workspace-scoped settings models, #19900 daemon startup
@@ -936,7 +936,122 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,181,182 injected JS bytes on Node 26.12.1 (component CSS
 // 2,021,944), +688 over the 2,180,494 row above. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_181_182;
+// Merging main b54f1def0d9b (including #21734 desktop turn headers and #21239
+// live shell group hints; main alone measures 2,181,167 injected JS bytes,
+// component CSS 2,024,776) with PR #21756's virtual-scroll transition and
+// offscreen row/table measurement hooks measures 2,183,547 injected JS bytes
+// on Node 22.23.4 (+2,380 over main; third-party inputs unchanged). Re-track
+// with the same 713 / 1,713 margins.
+// Compact MCP summaries and EN/ZH-CN copy (#21771) merged with 3e38189d6985
+// measure 2,193,796 injected JS bytes on Node 22.23.5 (2,027,662 separate
+// CSS bytes). Keep the existing 713 / 1,713 margins.
+// Merging main f6af194a4619 (#21619 aux model control plane, #22007 turn
+// header tooltip, plus earlier #21783/#21939/#21860) onto the 3e38189d6985 row
+// measures 2,197,587 injected JS bytes on Node 26.12.1 (component CSS
+// 2,031,580). Re-track with the same 713 / 1,713 margins.
+// Chat noise modes (MessageList noise projection with transcript-stubbed filter
+// hooks) merged with main d8bf86d8b36e measure 2,182,267 injected JS bytes on
+// Node 26.12.1 (component CSS 2,039,021). Re-track with the same 713 / 1,713
+// margins.
+// Mid-turn chart collapse exemption (#22330) merged with main 920db07830b6
+// measures 2,184,185 injected JS bytes on Node 24.24.0 (component CSS
+// 2,045,300); main alone measures 2,183,888, so the exemption adds 297. Its
+// fence scanner is guarded out of the transcript entry: the exported document
+// renders with renderMode="document", where charts are disabled and neither
+// collapse nor chat-noise filtering runs, so the scanner could never fire.
+// Reply selection quote chips decode leading quote blocks in the read-only
+// transcript and render compact static chips; interactive composer copy stays
+// transcript-stubbed (empty locale stub) and third-party input bytes are
+// unchanged. After merging main b77f828df193 with the quote review fixes
+// (split-segment locate, full-length suffix scoring, disabled composer restore,
+// managed preview stripping, queued attachment preservation, dictation quote
+// revisions, command/history/persistence guards), the merged tree measures
+// 2,194,551 injected JS bytes (component CSS 2,057,311), about +12 KB over the
+// 2,182,267 shared-tree baseline. Re-track with the same 713 / 1,713 margins.
+// Merging main 707feeac835a9 (Harness transcript read-only support, reply
+// selection quote chips, explicit local workspace registration, sidebar
+// failing-checks label alignment and related tests) with PR #20282's on-demand
+// PR discussion sheet measures 2,159,406 injected JS bytes on Node 26.12.1
+// (component CSS 2,062,472). The sheet UI and locale copy stay
+// transcript-stubbed, the forbidden-input guard passes, and the third-party
+// input mix is unchanged. Re-track with the same 713 / 1,713 margins.
+// Main 3313ec75965f (PR #20282 merged onto db25682a5d91, which included
+// #22183, #22551, #22599, and #20735 after 707feeac835a9) and 5958e40fc200
+// (#21946) measure 2,161,824 injected JS bytes on both Linux CI (Node 22.23.4)
+// and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
+// third-party inputs unchanged, and the forbidden-input guard passing.
+// Re-track with the same 713 / 1,713 margins.
+// Main 51496322574c measures 2,163,524 injected JS bytes on macOS (Node
+// 24.12.0, component CSS 2,068,155), leaving 13 bytes below the previous
+// 2,163,537 ceiling. Moving StatsMessage's unavailable notice off
+// transcript-stubbed tokenUsage.unavailable onto stats.unavailable adds 209
+// injected JS bytes across the transcript-inlined EN/ZH-CN/AR catalogs,
+// measuring 2,163,733 bytes with component CSS unchanged at 2,068,155,
+// third-party inputs unchanged, and the forbidden-input guard passing.
+// PR #22582's transcript-side parsing (AST-backed trailing Answer JSON
+// stripping, shell command gate, and secondary transcript readers) adds
+// 16,785 bytes, measuring 2,180,518 injected JS bytes on Node 22.23.4 and
+// Node 26.12.1 (component CSS 2,068,155), with the forbidden-input guard
+// passing and third-party inputs unchanged. Re-track with the same 713 /
+// 1,713 margins.
+// Chat timeline dividers (#22893: compaction, model switch, and Thinking Effort
+// dividers in SystemMessage, transcriptToMessages, timeline-dividers, and the
+// transcript-inlined EN/ZH-CN/AR catalogs) measure 2,187,504 injected JS bytes
+// on Node 24 (component CSS 2,072,239), with the forbidden-input guard passing
+// and third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
+// Daemon log viewer copy reaches the eager EN/ZH-CN/AR catalogs; the transcript
+// build swaps the message module for an empty stub, so only the catalog
+// import/spread lands here. On this workspace (Linux, Node 26.12.1) merged main
+// 3dd31cedeeb6b with the daemon log viewer measures 2,188,628 injected JS bytes
+// with component CSS at 2,073,163, the third-party input mix unchanged from
+// merged main, and the forbidden-input guard passing. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 814e08adfc5 (with the daemon log viewer baseline above; main
+// alone measures 2,188,628 JS bytes / 2,074,127 CSS bytes on this host's macOS
+// arm64 Node 24.18.1) with D25's 49 managed.git* keys measures 2,194,330 JS
+// bytes (+5,702) and 2,074,127 component CSS bytes (+0), third-party top
+// inputs unchanged and the forbidden-input guard passing. Re-track with the
+// same 713 / 1,713 margins.
+// Keeping the main prompt answer visible when later background updates land
+// (#23155) adds transcript-reachable background-marker ownership helpers in
+// background-turn.ts wired into MessageList.tsx's applyTurnCollapse. CI's
+// Build lane (Linux, Node 22.23.4) measures 2,196,334 injected JS bytes on
+// head 884870e69a5 against 2,195,535 on merged main 089d431c11e (+799),
+// component CSS unchanged at 2,075,631, forbidden-input guard passing, and
+// third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
+// PR #23156/#23157 (session artifact list plus workspace artifact library
+// filters) adds transcript-reachable file-type extension lists in
+// FileTypeIcon, empty artifact-list message stubs spread into the eager
+// EN/ZH-CN/AR catalogs, and the shared local-command classifier. On this
+// workspace (Linux, Node 22.23.4) the merged tree with main 28f7ef82d0af
+// measures 2,198,190 injected JS bytes against 2,198,020 on that main alone
+// (+170), component CSS at 2,076,447 bytes, forbidden-input guard passing,
+// and third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
+// Personal Worker workspace menu `sidebar.workspaceDiff` catalog entry lands
+// in the eager EN/ZH-CN catalogs inlined wholesale into the transcript bundle;
+// no transcript component code or third-party input is added and the
+// forbidden-input guard passes. CI's Build unit-test tree lane (Linux, Node
+// 22.23.4, job 163834054897 on run 52918790578) measures 2,198,084 injected JS
+// bytes on the merged tree (component CSS 2,079,859, local Node 26 build
+// 2,198,020), crossing the previous 2,198,047 ceiling by 37 bytes. Re-track
+// with the same 713 / 1,713 margins.
+// Unifying timed-wait presentation across completed summaries, TurnExecution,
+// ShellHistory and expanded ShellToolOutput cards brings `getWaitReason`,
+// shared sleep parsing/duration helpers, the `waited` summary stat, and four
+// localized i18n keys across the transcript-inlined EN/ZH-CN/AR catalogs so
+// exported documents render completed timed waits consistently without empty
+// shell output chrome. On Linux (Node 26.12.1) against origin/main
+// 753aac7146079 (2,197,887 JS / 2,080,993 CSS), this merged tree measures
+// 2,202,989 injected JS bytes (+5,102) and 2,082,746 component CSS bytes
+// (+1,753), with third-party top inputs unchanged and the forbidden-input
+// guard passing. Re-track with the same 713 / 1,713 margins.
+// Merging #23156 with main 4945a222710 on macOS (Node 22.22.2) measures
+// 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
+// 2,082,381 component CSS bytes. The forbidden-input guard passes and the
+// top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_617;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

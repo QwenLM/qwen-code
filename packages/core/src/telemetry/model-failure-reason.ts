@@ -277,6 +277,10 @@ function classifyInternal(
     return MODEL_FAILURE_REASON_NOT_FOUND;
   }
 
+  if (diagnostics.reason === 'upstream-model-output-error') {
+    return MODEL_FAILURE_REASON_SERVER_ERROR;
+  }
+
   if (
     diagnostics.reason === 'client-error' ||
     diagnostics.reason === 'permanent-provider-code' ||

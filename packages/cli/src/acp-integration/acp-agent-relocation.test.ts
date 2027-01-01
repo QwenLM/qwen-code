@@ -40,6 +40,21 @@ import {
   WORKTREE_MCP_DEFER_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 
+const materializeLazyWorktreeMock = vi.hoisted(() => vi.fn());
+const hasDeferredLazyPathMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(true),
+);
+vi.mock(
+  '@qwen-code/qwen-code-core/services/lazy-worktree.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/lazy-worktree.js')
+    >()),
+    materializeLazyWorktree: materializeLazyWorktreeMock,
+    hasDeferredLazyPath: hasDeferredLazyPathMock,
+  }),
+);
+
 describe('QwenAgent MCP SSE/HTTP support', () => {
   it('publishes a session with Generated UI disabled before pending MCP discovery settles', async () => {
     const { Config } = await vi.importActual<
@@ -614,10 +629,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     },
   );
 
-  it('serializes a working-directory change and hard-suspends Todo Stop Guard', async () => {
+  it('settles active turns before a working-directory change', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const targetDir = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-todo-guard-cwd-'),
+      path.join(os.tmpdir(), 'qwen-session-cwd-'),
     );
     const canonicalTargetDir = await fs.realpath(targetDir);
     const innerConfig = await setupSessionMocks(sessionId);
@@ -643,13 +658,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         previousCwd: '/tmp',
         newCwd: canonicalTargetDir,
       });
-      expect(lastSessionMock?.hardSuspendTodoStopGuard).toHaveBeenCalledOnce();
       expect(
         lastSessionMock?.waitForActiveTurnsToSettle,
       ).toHaveBeenCalledOnce();
       expect(lastSessionMock?.beginCloseIfAvailable).toHaveBeenCalledOnce();
       expect(
-        lastSessionMock?.hardSuspendTodoStopGuard.mock.invocationCallOrder[0],
+        lastSessionMock?.waitForActiveTurnsToSettle.mock.invocationCallOrder[0],
       ).toBeLessThan(relocateWorkingDirectory.mock.invocationCallOrder[0]!);
     } finally {
       await fs.rm(targetDir, { recursive: true, force: true });
@@ -747,6 +761,59 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     },
   );
 
+  it.each(['lazy-root', 'workspace-root'])(
+    'materializes a deferred worktree directory before the first cd into it from %s',
+    async (currentDirKind) => {
+      const root = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-lazy-cd-')),
+      );
+      const worktree = path.join(root, '.qwen/worktrees/lazy');
+      const target = path.join(worktree, 'src');
+      await fs.mkdir(
+        path.dirname(path.join(root, '.git/worktrees/lazy/qwen-lazy')),
+        {
+          recursive: true,
+        },
+      );
+      await fs.writeFile(
+        path.join(root, '.git/worktrees/lazy/qwen-lazy'),
+        'pending',
+      );
+      await fs.mkdir(worktree, { recursive: true });
+      materializeLazyWorktreeMock.mockReset();
+      hasDeferredLazyPathMock.mockResolvedValue(true);
+      materializeLazyWorktreeMock.mockImplementation(async () => {
+        await fs.mkdir(target, { recursive: true });
+      });
+      const { agent, agentPromise, sessionId, innerConfig } =
+        await bootRelocatableSession(makeSessionSettings({ mcpServers: {} }));
+      innerConfig.getTargetDir.mockReturnValue(
+        currentDirKind === 'lazy-root' ? worktree : root,
+      );
+      try {
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionCd, {
+            sessionId,
+            path: target,
+            allowedRoots: [root],
+          }),
+        ).resolves.toMatchObject({ newCwd: target });
+        expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+        expect(
+          innerConfig.relocateWorkingDirectory,
+        ).toHaveBeenCalledExactlyOnceWith(target, target, {
+          skipProcessChdir: true,
+          skipArtifactMigration: true,
+        });
+      } finally {
+        materializeLazyWorktreeMock.mockReset();
+        mockConnectionState.resolve();
+        await agentPromise;
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('refuses to move a Managed session, whose Runtime worker is bound to its directory', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const targetDir = await fs.mkdtemp(
@@ -773,8 +840,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         message: 'A Managed session cannot change its directory.',
         errorKind: 'unsupported_operation',
       });
-      // Refused before the session is drained or its guard suspended.
-      expect(lastSessionMock?.hardSuspendTodoStopGuard).not.toHaveBeenCalled();
+      // Refused before the session is drained.
       expect(lastSessionMock?.beginCloseIfAvailable).not.toHaveBeenCalled();
       expect(relocateWorkingDirectory).not.toHaveBeenCalled();
     } finally {
@@ -1016,10 +1082,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('keeps Todo Stop Guard hard-suspended when working-directory relocation fails', async () => {
+  it('releases the close gate when working-directory relocation fails', async () => {
     const sessionId = '11111111-1111-1111-1111-111111111111';
     const targetDir = await fs.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-todo-guard-cwd-failure-'),
+      path.join(os.tmpdir(), 'qwen-session-cwd-failure-'),
     );
     const innerConfig = await setupSessionMocks(sessionId);
     Object.assign(innerConfig, {
@@ -1032,6 +1098,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     const { agent, agentPromise } = await bootAcpAgent();
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
 
+    const releaseClose = vi.fn();
+    lastSessionMock!.beginCloseIfAvailable.mockReturnValue(releaseClose);
+
     try {
       await expect(
         agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionCd, {
@@ -1039,7 +1108,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           path: targetDir,
         }),
       ).rejects.toThrow('relocation failed');
-      expect(lastSessionMock?.hardSuspendTodoStopGuard).toHaveBeenCalledOnce();
+      expect(releaseClose).toHaveBeenCalledOnce();
     } finally {
       await fs.rm(targetDir, { recursive: true, force: true });
     }

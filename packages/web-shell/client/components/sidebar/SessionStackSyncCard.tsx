@@ -21,6 +21,11 @@ import {
   type StackBlockedReason,
   type StackDownstream,
 } from './session-stack-lifecycle';
+import {
+  StackSyncDeliveryUncertainError,
+  type StackSyncFollowUpHandler,
+  type StackSyncSubmitOutcome,
+} from './session-pr-stack-context';
 import styles from './SessionStackSyncCard.module.css';
 
 const STACK_POLL_INTERVAL_MS = 30_000;
@@ -50,10 +55,7 @@ export interface SessionStackSyncCardProps {
   /** The upstream anchor: the session whose header renders the card. */
   session: DaemonSessionSummary;
   compact?: boolean;
-  onSendSyncFollowUp: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
+  onSendSyncFollowUp: StackSyncFollowUpHandler;
 }
 
 /**
@@ -79,19 +81,56 @@ export function useStackSyncFollowUp(
     ok: true;
     sessionId: string;
     message: string;
+    workspace?: string;
   }) => Promise<boolean>,
   t: (key: string) => string,
-): (targetSessionId: string, prompt: string) => Promise<void> {
+  getCurrentSession?: () => {
+    sessionId?: string;
+    workspaceCwd?: string;
+  },
+  submitCurrentSession?: (
+    prompt: string,
+  ) => StackSyncSubmitOutcome | Promise<StackSyncSubmitOutcome>,
+): StackSyncFollowUpHandler {
   return useCallback(
-    async (targetSessionId: string, prompt: string) => {
+    async (
+      targetSessionId: string,
+      prompt: string,
+      targetWorkspaceCwd?: string,
+    ) => {
+      const current = getCurrentSession?.();
+      const normalizeCwd = (value: string) =>
+        value.length > 1 ? value.replace(/\/+$/, '') : value;
+      const sameWorkspace =
+        targetWorkspaceCwd === undefined ||
+        (current?.workspaceCwd !== undefined &&
+          normalizeCwd(targetWorkspaceCwd) ===
+            normalizeCwd(current.workspaceCwd));
+      if (
+        submitCurrentSession &&
+        current?.sessionId === targetSessionId &&
+        sameWorkspace
+      ) {
+        const outcome = await submitCurrentSession(prompt);
+        if (outcome === 'uncertain') {
+          throw new StackSyncDeliveryUncertainError(
+            t('sidebar.stackSync.deliveryUncertain'),
+          );
+        }
+        if (outcome !== 'accepted') {
+          throw new Error(t('sidebar.stackSync.refused'));
+        }
+        return;
+      }
       const sent = await runSendCommand({
         ok: true,
         sessionId: targetSessionId,
         message: prompt,
+        ...(targetWorkspaceCwd ? { workspace: targetWorkspaceCwd } : {}),
       });
       if (!sent) throw new Error(t('sidebar.stackSync.refused'));
     },
-    [runSendCommand, t],
+    [getCurrentSession, runSendCommand, submitCurrentSession, t],
   );
 }
 
@@ -174,10 +213,7 @@ function StackSyncPanel({
   downstream: StackDownstream;
   extraCount: number;
   compact?: boolean;
-  onSendSyncFollowUp: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
+  onSendSyncFollowUp: StackSyncFollowUpHandler;
   onSent: () => void;
 }) {
   const { t } = useI18n();
@@ -192,12 +228,18 @@ function StackSyncPanel({
     [lifecycle, target],
   );
   const stateLabel = t(STATE_LABEL_KEY[lifecycle.state]);
+  const dependencyOnly = lifecycle.dependencyOnly === true;
   const targetName = target.displayName?.trim() || target.sessionId.slice(0, 8);
   // The count belongs in the accessible name and the tooltip, not only in the
   // ellipsized text: a narrow header truncates the visible label first, and
   // `compact` renders no text at all.
   const countSuffix = extraCount > 0 ? ` +${extraCount}` : '';
-  const triggerLabel = `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`;
+  const panelHeading = dependencyOnly
+    ? stateLabel
+    : t('sidebar.stackSync.action');
+  const triggerLabel = dependencyOnly
+    ? `${stateLabel}${countSuffix}`
+    : `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`;
 
   const confirm = async () => {
     if (sendingRef.current || !prompt || sent) return;
@@ -205,7 +247,7 @@ function StackSyncPanel({
     setSending(true);
     setError(undefined);
     try {
-      await onSendSyncFollowUp(target.sessionId, prompt);
+      await onSendSyncFollowUp(target.sessionId, prompt, target.workspaceCwd);
       setSent(true);
       onSent();
     } catch (sendError) {
@@ -247,10 +289,10 @@ function StackSyncPanel({
         align="end"
         collisionPadding={12}
         className={styles.panel}
-        aria-label={t('sidebar.stackSync.action')}
+        aria-label={panelHeading}
         data-testid="session-stack-sync-panel"
       >
-        <div className={styles.heading}>{t('sidebar.stackSync.action')}</div>
+        <div className={styles.heading}>{panelHeading}</div>
         <p
           className={[styles.line, styles.target].join(' ')}
           title={targetName}
@@ -266,7 +308,9 @@ function StackSyncPanel({
               ? t('sidebar.stackSync.summaryStale', {
                   sha: lifecycle.upstreamHeadSha?.slice(0, 8) ?? '',
                 })
-              : t('sidebar.stackSync.summaryBlocked')}
+              : dependencyOnly
+                ? t('sidebar.stackSync.summaryDependencyBlocked')
+                : t('sidebar.stackSync.summaryBlocked')}
         </p>
         {lifecycle.blockedReasons.length > 0 ? (
           <ul className={styles.reasons}>

@@ -84,6 +84,27 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it.each([
+    { type: 'command', command: 'pwd', requiresCheckout: 'false' },
+    { type: 'http', url: 'https://example.invalid', requiresCheckout: false },
+  ])('rejects invalid checkout declarations: %j', async (hook) => {
+    const settings = makeCoreSettings();
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      await expect(
+        agent.extMethod('qwen/settings/setHook', {
+          scope: 'user',
+          event: 'SessionStart',
+          hook: { hooks: [hook] },
+        }),
+      ).rejects.toThrow(/requiresCheckout/);
+      expect(settings.setValue).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/setHook rejects a blank exec command', async () => {
     const settings = makeCoreSettings();
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);

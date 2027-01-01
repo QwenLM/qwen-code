@@ -170,7 +170,9 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
       '[data-selection-copy-table] table',
     );
     const headerTitle = Array.from(
-      document.querySelectorAll<HTMLElement>('header span, header div'),
+      document.querySelectorAll<HTMLElement>(
+        'header button, header span, header div',
+      ),
     ).find(
       (el) =>
         el.childElementCount === 0 &&
@@ -226,7 +228,9 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
   // Measure context header, enhanced table & toolbar metrics before opening the right panel (wide container).
   const mainSurfaceMetrics = await page.evaluate(() => {
     const headerTitle = Array.from(
-      document.querySelectorAll<HTMLElement>('header span, header div'),
+      document.querySelectorAll<HTMLElement>(
+        'header button, header span, header div',
+      ),
     ).find(
       (el) =>
         el.childElementCount === 0 &&

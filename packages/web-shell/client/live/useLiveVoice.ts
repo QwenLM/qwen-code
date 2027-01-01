@@ -24,7 +24,10 @@ import { getLivePresence, setLivePresence } from './live-presence';
 const LIVE_NATIVE_FEATURE = 'realtime_voice';
 // This page may itself be the audio endpoint (`/live/web`), on any platform.
 const LIVE_BROWSER_FEATURE = 'realtime_voice_web';
-const POLL_INTERVAL_MS = 1_000;
+const FAST_POLL_INTERVAL_MS = 1_000;
+const FALLBACK_POLL_INTERVAL_MS = 15_000;
+
+type LiveAction = 'start' | 'mute' | 'stop';
 
 export interface UseLiveVoiceResult {
   /** Either kind of Host is available on this daemon. */
@@ -36,7 +39,7 @@ export interface UseLiveVoiceResult {
   status: DaemonLiveStatus | undefined;
   loading: boolean;
   mutating: boolean;
-  refresh: () => Promise<void>;
+  refresh: (force?: boolean) => Promise<void>;
   begin: () => void;
   cancelPending: () => void;
   start: (mode?: 'resume' | 'new') => Promise<void>;
@@ -77,7 +80,7 @@ export function useLiveVoice(): UseLiveVoiceResult {
   const pollGenerationRef = useRef(0);
   const contextRef = useRef({ client: workspace.client, supported });
   const requestRef = useRef<Promise<void> | undefined>(undefined);
-  const mutationRef = useRef<number | undefined>(undefined);
+  const mutationRef = useRef<LiveAction | undefined>(undefined);
   const discoveredSessionRef = useRef<
     | {
         client: typeof workspace.client;
@@ -93,54 +96,63 @@ export function useLiveVoice(): UseLiveVoiceResult {
     };
   }, []);
 
-  const refresh = useCallback(async (): Promise<void> => {
-    if (
-      !supported ||
-      (availabilityController &&
-        availabilityController.getSnapshot() !== 'available')
-    )
-      return;
-    // A mutation in flight delivers its own status; polling now would race it.
-    if (mutationRef.current !== undefined) return;
-    // Dedupe on the in-flight request itself. The poll generation cannot key
-    // this: every push bumps it (to retire stale answers), so under a chatty
-    // Host each interval would stack another identical liveStatus request.
-    if (requestRef.current) return await requestRef.current;
-    const generation = pollGenerationRef.current;
-    // Not an IIFE: a self-referencing one fails `tsc` definite assignment
-    // (TS2454), since the `finally` below names `request` mid-initializer.
-    const run = async (): Promise<void> => {
-      setLoading(true);
-      try {
-        const next = await workspace.client.liveStatus();
-        if (mountedRef.current && pollGenerationRef.current === generation) {
-          setStatus(next);
-        }
-      } catch (error) {
-        if (mountedRef.current && pollGenerationRef.current === generation) {
-          setStatus(
-            unavailableStatus(
-              isDaemonUnavailableError(error)
-                ? translateRef.current('daemon.connection.unavailable')
-                : error instanceof Error
-                  ? error.message
-                  : String(error),
-            ),
-          );
-        }
-      } finally {
-        if (mountedRef.current && pollGenerationRef.current === generation) {
-          setLoading(false);
-        }
-        if (requestRef.current === request) {
-          requestRef.current = undefined;
-        }
+  const refresh = useCallback(
+    async (force = false): Promise<void> => {
+      if (
+        !supported ||
+        (availabilityController &&
+          availabilityController.getSnapshot() !== 'available')
+      )
+        return;
+      // A mutation in flight delivers its own status; polling now would race it.
+      if (mutationRef.current !== undefined) return;
+      // Dedupe on the in-flight request itself. The poll generation cannot key
+      // this: every push bumps it (to retire stale answers), so under a chatty
+      // Host each interval would stack another identical liveStatus request.
+      // A forced check (dialog open) must not reuse a read that predates it.
+      if (!force && requestRef.current) return await requestRef.current;
+      if (force) {
+        pollGenerationRef.current += 1;
+        requestRef.current = undefined;
       }
-    };
-    const request = run();
-    requestRef.current = request;
-    return await request;
-  }, [supported, workspace.client, availabilityController]);
+      const generation = pollGenerationRef.current;
+      // Not an IIFE: a self-referencing one fails `tsc` definite assignment
+      // (TS2454), since the `finally` below names `request` mid-initializer.
+      const run = async (): Promise<void> => {
+        setLoading(true);
+        try {
+          const next = await workspace.client.liveStatus();
+          if (mountedRef.current && pollGenerationRef.current === generation) {
+            setStatus(next);
+          }
+        } catch (error) {
+          if (mountedRef.current && pollGenerationRef.current === generation) {
+            const message = isDaemonUnavailableError(error)
+              ? translateRef.current('daemon.connection.unavailable')
+              : error instanceof Error
+                ? error.message
+                : String(error);
+            setStatus((previous) =>
+              previous?.callId
+                ? { ...previous, message }
+                : unavailableStatus(message),
+            );
+          }
+        } finally {
+          if (mountedRef.current && pollGenerationRef.current === generation) {
+            setLoading(false);
+          }
+          if (requestRef.current === request) {
+            requestRef.current = undefined;
+          }
+        }
+      };
+      const request = run();
+      requestRef.current = request;
+      return await request;
+    },
+    [supported, workspace.client, availabilityController],
+  );
 
   useEffect(() => {
     if (
@@ -172,37 +184,41 @@ export function useLiveVoice(): UseLiveVoiceResult {
       return;
     }
     if (!supported) return undefined;
-    void refresh();
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh();
-    }, POLL_INTERVAL_MS);
     const onVisible = () => {
       if (document.visibilityState === 'visible') void refresh();
     };
+    onVisible();
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
     return () => {
-      window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
   }, [availability, refresh, supported, workspace.client]);
 
   const mutate = useCallback(
-    async (operation: () => Promise<DaemonLiveStatus>): Promise<void> => {
-      if (mutationRef.current !== undefined) return;
-      generationRef.current += 1;
-      const mutationGeneration = generationRef.current;
-      mutationRef.current = mutationGeneration;
+    async (
+      action: LiveAction,
+      operation: () => Promise<DaemonLiveStatus>,
+    ): Promise<void> => {
+      if (
+        mutationRef.current &&
+        (action !== 'stop' || mutationRef.current === 'stop')
+      )
+        return;
+      const mutationGeneration = ++generationRef.current;
+      mutationRef.current = action;
       // A poll answered now predates the mutation's own outcome.
       pollGenerationRef.current += 1;
       setLoading(false);
       setMutating(true);
       try {
+        const pollGeneration = pollGenerationRef.current;
         const next = await operation();
         if (
           mountedRef.current &&
-          generationRef.current === mutationGeneration
+          generationRef.current === mutationGeneration &&
+          pollGenerationRef.current === pollGeneration
         ) {
           setStatus(next);
         }
@@ -211,18 +227,20 @@ export function useLiveVoice(): UseLiveVoiceResult {
           mountedRef.current &&
           generationRef.current === mutationGeneration
         ) {
-          setStatus(
-            unavailableStatus(
-              isDaemonUnavailableError(error)
-                ? translateRef.current('daemon.connection.unavailable')
-                : error instanceof Error
-                  ? error.message
-                  : String(error),
-            ),
+          const message = isDaemonUnavailableError(error)
+            ? translateRef.current('daemon.connection.unavailable')
+            : error instanceof Error
+              ? error.message
+              : String(error);
+          setStatus((previous) =>
+            previous &&
+            (action === 'mute' || (action === 'start' && previous.callId))
+              ? { ...previous, message }
+              : unavailableStatus(message),
           );
         }
       } finally {
-        if (mutationRef.current === mutationGeneration) {
+        if (generationRef.current === mutationGeneration) {
           mutationRef.current = undefined;
           if (mountedRef.current) setMutating(false);
         }
@@ -233,16 +251,11 @@ export function useLiveVoice(): UseLiveVoiceResult {
 
   const start = useCallback(
     async (mode: 'resume' | 'new' = 'resume') =>
-      mutate(() => workspace.client.startLive(mode)),
+      mutate('start', () => workspace.client.startLive(mode)),
     [mutate, workspace.client],
   );
   const stop = useCallback(
-    async () => mutate(() => workspace.client.stopLive()),
-    [mutate, workspace.client],
-  );
-  const setMute = useCallback(
-    async (update: DaemonLiveMuteUpdate) =>
-      mutate(() => workspace.client.setLiveMute(update)),
+    async () => mutate('stop', () => workspace.client.stopLive()),
     [mutate, workspace.client],
   );
 
@@ -270,12 +283,11 @@ export function useLiveVoice(): UseLiveVoiceResult {
         coordinator: status.coordinator,
       });
     } else if (
+      getLivePresence(workspace.client)?.state !== 'connecting' ||
       status.state === 'error' ||
       (status.state === 'unavailable' &&
         status.blocker !== 'host_missing' &&
-        status.blocker !== 'host_disconnected') ||
-      (status.state === 'idle' &&
-        getLivePresence(workspace.client)?.state !== 'connecting')
+        status.blocker !== 'host_disconnected')
     ) {
       setLivePresence(workspace.client, undefined);
     }
@@ -309,20 +321,58 @@ export function useLiveVoice(): UseLiveVoiceResult {
     // A poll already in flight was answered before this push, so it is older
     // however late it lands. Bumping the poll generation makes it a no-op
     // instead of letting it overwrite the fresher status for up to a poll
-    // interval. The mutation identity is untouched: the daemon pushes
-    // host.state before the mutation's HTTP response finishes, and the push
-    // must not discard that mutation's own result or error.
+    // interval. A newer push also beats an HTTP success (e.g. a call ending
+    // before start returns), but must not suppress a mutation failure.
     pollGenerationRef.current += 1;
     setLoading(false);
     setStatus(next);
   }, []);
 
-  // The daemon pushes status over the Host socket; it beats the 1 s poll.
   const browserHost = useLiveBrowserHost({
     baseUrl: workspace.baseUrl,
     token: workspace.token,
     onStatus: pushStatus,
   });
+
+  const { muteLocally } = browserHost;
+  const setMute = useCallback(
+    async (update: DaemonLiveMuteUpdate) =>
+      mutate('mute', async () => {
+        const confirmUnmute = muteLocally(update);
+        const next = await workspace.client.setLiveMute(update);
+        confirmUnmute?.(next);
+        return next;
+      }),
+    [mutate, muteLocally, workspace.client],
+  );
+
+  const localHost =
+    browserHost.phase === 'connected' && status?.host?.kind === 'browser';
+  const remoteCall =
+    !localHost &&
+    (status?.state === 'listening' ||
+      status?.state === 'thinking' ||
+      status?.state === 'speaking');
+  const transitioning =
+    browserHost.phase === 'connecting' ||
+    status?.state === 'starting' ||
+    status?.state === 'stopping' ||
+    (status?.blocker === 'appshot' &&
+      status.requirements?.appshot === 'checking') ||
+    (!status?.blocker && status?.requirements?.provider === 'checking');
+  // Key the timer by cadence, not status: frequent Host pushes must not
+  // postpone the fallback indefinitely or trigger another initial read.
+  const pollInterval =
+    remoteCall || transitioning
+      ? FAST_POLL_INTERVAL_MS
+      : FALLBACK_POLL_INTERVAL_MS;
+  useEffect(() => {
+    if (!supported || availability !== 'available') return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refresh();
+    }, pollInterval);
+    return () => window.clearInterval(timer);
+  }, [availability, pollInterval, refresh, supported]);
 
   useEffect(() => {
     if (
@@ -340,7 +390,9 @@ export function useLiveVoice(): UseLiveVoiceResult {
     browserHost,
     status:
       availability === 'available'
-        ? status
+        ? localHost && browserHost.localMute
+          ? { ...status, ...browserHost.localMute }
+          : status
         : unavailableStatus(
             t(
               availability === 'auth-required'

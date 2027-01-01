@@ -183,6 +183,18 @@ export function resolveErrorPresentation(
   }
   const inferenceError = findModelInferenceError(error);
   if (inferenceError) {
+    if (
+      providerSource === QODER_PROVIDER_ID &&
+      inferenceError.code === 'IntegrationExternalAccessDenied' &&
+      inferenceError.qoderApiError?.message?.trim()
+    ) {
+      return {
+        displayErrorCode: inferenceError.code,
+        fallbackMessage: inferenceError.qoderApiError.message
+          .replace(/\p{Cc}/gu, ' ')
+          .trim(),
+      };
+    }
     const emptyCompletion = findEmptyAssistantCompletionError(error);
     const metadata = getApiErrorDisplayMetadata(error);
     return {

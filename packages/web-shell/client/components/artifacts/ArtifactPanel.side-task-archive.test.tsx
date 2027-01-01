@@ -1,0 +1,72 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import {
+  cleanupReact,
+  mountReact,
+  rerenderReact,
+} from '../../test/reactHarness';
+import { ArtifactPanel } from './ArtifactPanel';
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  useConnection: () => ({
+    sessionId: 'active-session',
+    clientId: 'active-viewer',
+  }),
+  useWorkspace: () => ({}),
+  useWorkspaceActions: () => ({}),
+}));
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+afterEach(cleanupReact);
+
+describe('ArtifactPanel side-task archive', () => {
+  it('keeps the archive menu open and shows progress after selecting retry', () => {
+    const retryArchive = vi.fn();
+    const panel = (retrying: boolean) => (
+      <I18nProvider language="en">
+        <ArtifactPanel
+          artifacts={[]}
+          tabs={[]}
+          activeTabId={null}
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          sideTaskAvailable
+          sideTaskArchiveLoadFailed={!retrying}
+          sideTaskArchiveRetrying={retrying}
+          onCreateSideTask={vi.fn()}
+          onRetrySideTaskArchive={retryArchive}
+          onSelectTab={() => {}}
+          onCloseTab={() => {}}
+          onOpenFilePreview={() => {}}
+          onClose={() => {}}
+        />
+      </I18nProvider>
+    );
+    const container = mountReact(panel(false));
+    const trigger = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="right-panel-empty-actions"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Side task'));
+    act(() => {
+      trigger?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    const retry = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.includes('Click to retry'));
+    expect(retry).toBeDefined();
+    act(() => {
+      retry!.click();
+    });
+    rerenderReact(container, panel(true));
+    expect(retryArchive).toHaveBeenCalledOnce();
+    const loading = document.body.querySelector(
+      '[role="menuitem"][aria-busy="true"]',
+    );
+    expect(loading?.textContent).toBe('Loading...');
+    expect(loading?.getAttribute('aria-disabled')).toBe('true');
+  });
+});

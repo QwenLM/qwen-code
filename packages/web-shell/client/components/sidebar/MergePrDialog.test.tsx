@@ -287,6 +287,288 @@ describe('MergePrDialog', () => {
     );
   });
 
+  it('shows dedicated unstable hint and hides Enable auto-merge on unstable, clean, and has_hooks PRs while keeping it for behind and unknown', async () => {
+    const unstable = renderDialog({
+      mergeInfo: makeMergeInfo({ mergeStateStatus: 'unstable' }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const unstableHint = unstable.portalRoot.querySelector(
+      '[data-web-shell-merge-pr-unstable-hint]',
+    );
+    expect(unstableHint).not.toBeNull();
+    expect(unstableHint?.textContent).toContain('non-required checks');
+    expect(
+      unstable.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-blocked-hint]',
+      ),
+    ).toBeNull();
+    expect(
+      unstable.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-enable-auto]',
+      ),
+    ).toBeNull();
+    expect(
+      unstable.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-submit]',
+      )?.disabled,
+    ).toBe(false);
+
+    for (const status of ['clean', 'has_hooks'] as const) {
+      const ready = renderDialog({
+        mergeInfo: makeMergeInfo({ mergeStateStatus: status }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        ready.portalRoot.querySelector('[data-web-shell-merge-pr-enable-auto]'),
+      ).toBeNull();
+      expect(
+        ready.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-unstable-hint]',
+        ),
+      ).toBeNull();
+      expect(
+        ready.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-blocked-hint]',
+        ),
+      ).toBeNull();
+      expect(
+        ready.portalRoot.querySelector<HTMLButtonElement>(
+          '[data-web-shell-merge-pr-submit]',
+        )?.disabled,
+      ).toBe(false);
+    }
+
+    const behind = renderDialog({
+      mergeInfo: makeMergeInfo({ mergeStateStatus: 'behind' }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      behind.portalRoot.querySelector('[data-web-shell-merge-pr-blocked-hint]'),
+    ).not.toBeNull();
+    expect(
+      behind.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-enable-auto]',
+      )?.disabled,
+    ).toBe(false);
+
+    const unknown = renderDialog({
+      mergeInfo: makeMergeInfo({ mergeStateStatus: 'unknown' }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      unknown.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-enable-auto]',
+      )?.disabled,
+    ).toBe(false);
+
+    const unstableZh = renderDialog({
+      language: 'zh-CN',
+      mergeInfo: makeMergeInfo({ mergeStateStatus: 'unstable' }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      unstableZh.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-unstable-hint]',
+      )?.textContent,
+    ).toContain('非必需检查');
+
+    const draftByStatus = renderDialog({
+      mergeInfo: makeMergeInfo({
+        isDraft: false,
+        mergeStateStatus: 'draft',
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      draftByStatus.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-draft-hint]',
+      ),
+    ).not.toBeNull();
+    expect(
+      draftByStatus.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-submit]',
+      )?.disabled,
+    ).toBe(true);
+    expect(
+      draftByStatus.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-enable-auto]',
+      )?.disabled,
+    ).toBe(true);
+  });
+
+  it('keeps Enable auto-merge available on merge queue branches and suppresses unstable hint when auto-merge is already enabled', async () => {
+    for (const status of ['clean', 'has_hooks'] as const) {
+      const queueReady = renderDialog({
+        mergeInfo: makeMergeInfo({
+          mergeStateStatus: status,
+          isMergeQueueEnabled: true,
+        }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const enableAuto = queueReady.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-enable-auto]',
+      );
+      expect(enableAuto).not.toBeNull();
+      expect(enableAuto?.disabled).toBe(false);
+      expect(
+        queueReady.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-unstable-hint]',
+        ),
+      ).toBeNull();
+    }
+
+    const queueClean = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'clean',
+        isMergeQueueEnabled: true,
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      queueClean.portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-merge-pr-enable-auto]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(queueClean.handlers.enableAutoMerge).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 42 }),
+      { method: 'squash', expectedHeadSha: headSha },
+    );
+
+    const queueUnstable = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'unstable',
+        isMergeQueueEnabled: true,
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const queueUnstableBtn =
+      queueUnstable.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-enable-auto]',
+      );
+    expect(queueUnstableBtn).not.toBeNull();
+    expect(queueUnstableBtn?.disabled).toBe(false);
+    const queueUnstableHint = queueUnstable.portalRoot.querySelector(
+      '[data-web-shell-merge-pr-unstable-hint]',
+    );
+    expect(queueUnstableHint?.textContent).toContain('merge queue');
+    expect(
+      queueUnstable.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-blocked-hint]',
+      ),
+    ).toBeNull();
+
+    const queueUnstableZh = renderDialog({
+      language: 'zh-CN',
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'unstable',
+        isMergeQueueEnabled: true,
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      queueUnstableZh.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-unstable-hint]',
+      )?.textContent,
+    ).toContain('合并队列');
+
+    // Repository-level auto-merge disabled: no button; repo-disabled notice
+    // renders instead of queue/state hints recommending enabling auto-merge.
+    for (const status of ['clean', 'unstable'] as const) {
+      const repoDisabled = renderDialog({
+        mergeInfo: makeMergeInfo({
+          mergeStateStatus: status,
+          isMergeQueueEnabled: true,
+          autoMergeAllowed: false,
+        }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        repoDisabled.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-enable-auto]',
+        ),
+      ).toBeNull();
+      expect(
+        repoDisabled.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-auto-unavailable]',
+        ),
+      ).not.toBeNull();
+      expect(
+        repoDisabled.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-unstable-hint]',
+        ),
+      ).toBeNull();
+    }
+
+    // P3: With auto-merge already enabled, the unstable hint must not say
+    // "Auto-merge is unavailable in this state".
+    const alreadyEnabled = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'unstable',
+        autoMergeRequest: {
+          enabledAt: '2026-12-20T00:00:00Z',
+          mergeMethod: 'squash',
+        },
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      alreadyEnabled.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-auto-active]',
+      ),
+    ).not.toBeNull();
+    expect(
+      alreadyEnabled.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-unstable-hint]',
+      ),
+    ).toBeNull();
+
+    const queueAlreadyEnabled = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'unstable',
+        isMergeQueueEnabled: true,
+        autoMergeRequest: {
+          enabledAt: '2026-12-20T00:00:00Z',
+          mergeMethod: 'squash',
+        },
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      queueAlreadyEnabled.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-unstable-hint]',
+      ),
+    ).toBeNull();
+  });
+
   it('pre-fills GitHub default commit title and description, switches on method change until edited, omits untouched defaults, and sends empty commitMessage when cleared', async () => {
     const defaultCommitMessages = {
       squash: {
@@ -788,16 +1070,17 @@ describe('MergePrDialog', () => {
       );
     });
 
-    expect(
-      container.querySelector(
-        `[data-web-shell-session-pr-merge="${readyPr.url}"]`,
-      ),
-    ).not.toBeNull();
-    expect(
-      container.querySelector(
-        `[data-web-shell-session-pr-merge="${blockedPr.url}"]`,
-      ),
-    ).toBeNull();
+    const readyMergeBtn = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-merge="${readyPr.url}"]`,
+    );
+    const blockedMergeBtn = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-merge="${blockedPr.url}"]`,
+    );
+    expect(readyMergeBtn).not.toBeNull();
+    expect(readyMergeBtn?.getAttribute('data-variant')).toBe('default');
+    expect(blockedMergeBtn).not.toBeNull();
+    expect(blockedMergeBtn?.getAttribute('data-variant')).toBe('outline');
+    expect(blockedMergeBtn?.getAttribute('title')).toBe('Merge / Auto-merge…');
 
     await act(async () => {
       container

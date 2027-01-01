@@ -187,6 +187,7 @@ export {
   gracefulExit,
   runExitCleanupWithTimeout,
 } from './src/utils/cleanup.js';
+export { clearProgramResumeOnUserQuit } from './src/ink/program-resume.js';
 // Startup operations available to product-owned sessions.
 export { runAfterConfigInitializedStartup } from './src/startup/startupCoordinator.js';
 
@@ -196,8 +197,12 @@ export { useAppContext } from './src/ui/contexts/AppContext.js';
 export { ScrollableList } from './src/ui/components/shared/ScrollableList.js';
 export { SCROLL_TO_ITEM_END } from './src/ui/components/shared/VirtualizedList.js';
 export { AgentTranscriptView } from './src/ui/components/AgentTranscriptView.js';
-export { FoldStateProvider } from './src/ui/contexts/FoldStateContext.js';
+export {
+  FoldLevelOverride,
+  FoldStateProvider,
+} from './src/ui/contexts/FoldStateContext.js';
 export { FoldLevel } from './src/ui/constants/messageLayout.js';
+export { TRANSCRIPT_SHOW_ALL_SHORTCUT } from './src/ui/constants.js';
 export { McpAuthHeaderNotice } from './src/ui/components/McpAuthHeaderNotice.js';
 export { DefaultWelcomeHeader } from './src/ui/components/DefaultWelcomeHeader.js';
 export { OffscreenFreeze } from './src/ui/components/OffscreenFreeze.js';

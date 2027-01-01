@@ -27,6 +27,7 @@ export interface ManagedLocalOpsBackupMeta {
 
 export interface ManagedLocalOpsRuntimeConfig {
   cliVersion?: string;
+  hostCliVersion?: string;
   javaVersion?: string;
   javaSource?: 'bundled' | 'system';
   serverSha256Prefix?: string;
@@ -88,6 +89,17 @@ export interface ManagedLocalOpsControlPlane {
   workloadUnavailable?: boolean;
   jvm?: ManagedLocalOpsControlPlaneJvm;
   dataSource?: ManagedLocalOpsControlPlaneDataSource;
+}
+
+export interface ManagedLocalOpsWorkerGatewayStatus {
+  enabled: boolean;
+  mode: 'disabled' | 'external' | 'spawn';
+  healthy: boolean;
+  externalShellEnabled?: boolean;
+  publicUrl?: string;
+  providerUrl?: string;
+  proxyOrigin?: string;
+  pid?: number;
 }
 
 export interface ManagedLocalOpsStatusResponse {
@@ -176,6 +188,7 @@ export interface ManagedLocalOpsStatusResponse {
       updatedAt: string | null;
     }>;
   };
+  workerGateway?: ManagedLocalOpsWorkerGatewayStatus;
 }
 
 export interface ManagedLocalOpsLogsResponse {

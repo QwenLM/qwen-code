@@ -269,11 +269,13 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
                 dispatch.getLeaseDuration());
         // A lost lease fails the guarded settlement writes below.
         var renewal = runner.startFixedDelay(
-                period,
+                dispatch.getLeaseDuration(), period,
                 () -> store.renewLifecycleOperation(tenantId, sessionId,
                         operationId, owner, claimed.claimGeneration(),
                         dispatch.getLeaseDuration()),
-                ignored -> {});
+                error -> LOG.warn("Task cancel lease renewal failed tenant={}"
+                                + " session={} operation={}",
+                        tenantId, sessionId, operationId, error));
         try (renewal; var span = OperationTracing.startOperationExecute(tracer, claimed)) {
             deliverClaimed(claimed, span);
         }
@@ -345,9 +347,8 @@ public class TaskCancelCoordinator implements AcceptanceEvidence {
     }
 
     /**
-     * The send runs on its own thread so that one which never returns —
-     * a client close wedged behind a reader on a half-open Harness stream
-     * did — stays an unknown outcome instead of the claim's whole life.
+     * The send runs on its own thread so that a hung transport call stays an
+     * unknown outcome instead of pinning the claim for its whole life.
      * An abandoned send may still land; the record judges it like any
      * lost reply, and the send logs how it ended. The send runs on the
      * executor the waiting delivery holds a thread of, so that executor

@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   BYPASS_LABEL,
+  EXEMPT_PACKAGES,
   FLAG_THRESHOLD,
   HARD_LIMIT_THRESHOLD,
   classify,
@@ -133,6 +134,46 @@ test('tallies numstat across all packages, skipping binary and other files', () 
   const summary = renderSummary(result);
   assert.match(summary, /\| acp-bridge \| \+70 \/ −10 \(net \+60\)/);
   assert.match(summary, /\| channels \| \+15 \/ −5 \(net \+10\)/);
+});
+
+test('exempts packages/harness and packages/qwen from test-growth totals and limits', () => {
+  assert.deepEqual([...EXEMPT_PACKAGES].sort(), ['harness', 'qwen']);
+  const result = tally([
+    {
+      added: 35_000,
+      deleted: 1000,
+      path: 'packages/harness/cli/src/acp/acpServer.test.ts',
+    },
+    {
+      added: 20_000,
+      deleted: 500,
+      path: 'packages/harness/cli/src/acp/acpServer.ts',
+    },
+    {
+      added: 5000,
+      deleted: 0,
+      path: 'packages/qwen/e2e/serve.e2e.test.ts',
+    },
+    {
+      added: 1200,
+      deleted: 0,
+      path: 'packages/qwen/src/cli.ts',
+    },
+    {
+      added: 50,
+      deleted: 10,
+      path: 'packages/core/src/a.test.ts',
+    },
+  ]);
+  assert.equal(result.byPackage.harness, undefined);
+  assert.equal(result.byPackage.qwen, undefined);
+  assert.deepEqual(result.total, {
+    test: { added: 50, deleted: 10 },
+    production: { added: 0, deleted: 0 },
+  });
+  assert.equal(isFlagged(result), false);
+  assert.equal(isBlocked(result), false);
+  assert.equal(renderAnnotation(result), null);
 });
 
 test('flags at FLAG_THRESHOLD and blocks above HARD_LIMIT_THRESHOLD unless bypassed', () => {

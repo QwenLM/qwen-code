@@ -28,7 +28,8 @@ import java.util.List;
 @RestController
 public final class InstructionOperatorController {
     private static final String BASE = "/internal/managed-workspaces/v1";
-    private static final int BODY_LIMIT = 160 * 1024;
+    private static final int DEFAULT_USER_BODY_LIMIT = 160 * 1024;
+    private static final int WORKSPACE_SYNC_BODY_LIMIT = 640 * 1024;
     private final ManagedInstructionStore store;
     private final ManagedAgentProperties properties;
     private final ServerProperties server;
@@ -60,7 +61,7 @@ public final class InstructionOperatorController {
     @PostMapping(value = BASE + "/default-user-instructions", consumes = "application/json")
     public ResponseEntity<UserInstructions> setDefaultUser(HttpServletRequest request) throws IOException {
         OperatorCredential.require(request, properties, server);
-        SetDefault input = read(request, SetDefault.class);
+        SetDefault input = read(request, SetDefault.class, DEFAULT_USER_BODY_LIMIT);
         if (input.text() == null) {
             throw invalid();
         }
@@ -78,15 +79,16 @@ public final class InstructionOperatorController {
     public ResponseEntity<WorkspaceInstructions> syncWorkspace(HttpServletRequest request,
             @PathVariable String workspaceId) throws IOException {
         OperatorCredential.require(request, properties, server);
-        SyncWorkspace input = read(request, SyncWorkspace.class);
+        SyncWorkspace input = read(request, SyncWorkspace.class, WORKSPACE_SYNC_BODY_LIMIT);
         return noStore(store.syncWorkspace(tenant(request), workspaceId, input.expectedRevision(),
                 input.instructionFiles()));
     }
 
-    private <T> T read(HttpServletRequest request, Class<T> type) throws IOException {
-        byte[] bytes = request.getInputStream().readNBytes(BODY_LIMIT + 1);
-        if (bytes.length > BODY_LIMIT) {
-            throw new ManagedAgentException(413, "instructions_too_large", "The request body exceeds 160 KiB.");
+    private <T> T read(HttpServletRequest request, Class<T> type, int limit) throws IOException {
+        byte[] bytes = request.getInputStream().readNBytes(limit + 1);
+        if (bytes.length > limit) {
+            throw new ManagedAgentException(413, "instructions_too_large",
+                    "The request body exceeds " + (limit / 1024) + " KiB.");
         }
         try {
             T value = json.readValue(bytes, type);

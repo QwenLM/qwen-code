@@ -12,7 +12,7 @@ const mockState = vi.hoisted(() => ({
   sdkInitialized: true,
 }));
 
-vi.mock('../telemetry/sdk.js', () => ({
+vi.mock('../telemetry/sdk-state.js', () => ({
   isTelemetrySdkInitialized: () => mockState.sdkInitialized,
 }));
 

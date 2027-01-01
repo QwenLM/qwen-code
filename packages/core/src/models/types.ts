@@ -120,6 +120,8 @@ export interface ModelConfig {
   supportsImageGeneration?: boolean;
   /** When true, this model only appears in the image generation model selector */
   imageOnly?: boolean;
+  videoOnly?: boolean;
+  videoProtocol?: 'dashscope-video' | 'openai-videos';
 }
 
 /**
@@ -197,6 +199,8 @@ export interface AvailableModel {
   supportsImageGeneration?: boolean;
   /** When true, this model only appears in the image generation model selector */
   imageOnly?: boolean;
+
+  videoProtocol?: ModelConfig['videoProtocol'];
 
   /** Whether this is a runtime model (not from modelProviders) */
   isRuntimeModel?: boolean;

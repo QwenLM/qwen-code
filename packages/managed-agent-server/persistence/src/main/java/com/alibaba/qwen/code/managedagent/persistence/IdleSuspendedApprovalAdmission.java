@@ -67,7 +67,7 @@ final class IdleSuspendedApprovalAdmission {
         if (policies.hasActiveTurn(tenantId, sessionId)
                 || policies.hasDecidableAction(session)
                 || policies.hasOpenOperation(tenantId, sessionId)
-                || policies.hasRetainedRuntimeSession(tenantId, sessionId)
+                || SessionPlanMode.hasBlockingRuntimeSession(jdbc, tenantId, sessionId, false)
                 || UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")
                 || JdbcRuntimeStageStore.hasWakeWorthyRow(jdbc,
                         ManagedSessionStore.sessionScopeKey(tenantId, sessionId))) {

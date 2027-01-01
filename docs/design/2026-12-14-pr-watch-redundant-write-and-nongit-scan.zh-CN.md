@@ -92,7 +92,7 @@ export const PR_WATCH_LAST_BOUND_REFRESH_MS = 6 * 60 * 60 * 1000;
 
 #### `autofix-pr-watches.ts` 显式 `not-a-repository` reason
 
-`listAutofixPrWatches()` 已通过 `resolveGitCommonDirAsync()` 完成后台目录发现，能够确认没有 Git 仓库覆盖当前工作区。`AutofixPrWatchesView` 新增可选字段 `reason: 'not-a-repository'`，仅在单工作区 listing 的确认非 Git 结果上设置：缓存命中确认非 Git 分支，以及 `resolved.definitelyNotRepo` 为 true 的 `worktrees.length === 0` 分支。真实 Git 枚举失败（损坏 `.git`、权限错误、仓库内 `git worktree list` 失败）仍只返回 `available: false` 且不带 reason，保持 fail-open。workspace-qualified 批处理响应成员维持既有结构，不消费该字段。
+`listAutofixPrWatches()` 已通过 `resolveGitCommonDirAsync()` 完成后台目录发现，能够确认没有 Git 仓库覆盖当前工作区。`AutofixPrWatchesView` 新增可选字段 `reason: 'not-a-repository'`，仅在单工作区 listing 的确认非 Git 结果上设置：缓存命中确认非 Git 分支，以及 `resolved.definitelyNotRepo` 为 true 的 `worktrees.length === 0` 分支。真实 Git 枚举失败（损坏 `.git`、权限错误、仓库内 `git worktree list` 失败）仍只返回 `available: false` 且不带 reason，保持 fail-open。workspace-qualified 批处理响应成员对已确认的非 Git 工作区同样携带 `reason: 'not-a-repository'`（单工作区 listing 与已确认非 Git 的 memo 快路径均如此）；真实 Git 枚举失败仍省略该字段。
 
 #### `session-pr-watches.ts` 消费 reason
 

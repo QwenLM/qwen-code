@@ -15,6 +15,7 @@ export const BACKGROUND_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': 'Background tasks also running',
   'bgStatus.details.lastChat': (v) => `Last chat · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': 'Main chat idle',
+  'bgStatus.details.mainChatRunning': 'Main chat running',
   'bgStatus.composer.backgroundIdleTag': 'BG',
   'bgStatus.composer.backgroundIdleAria':
     'Main chat idle · background task running',
@@ -37,6 +38,39 @@ export const BACKGROUND_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'bgStatus.subagent.abandoning': 'Abandoning…',
   'bgStatus.subagent.abandonFailed': 'Could not abandon paused agent.',
 };
+export const BACKGROUND_STATUS_MESSAGES_JA: Record<string, MessageEntry> = {
+  'bgStatus.sidebar.bgOnlyShort': 'BG',
+  'bgStatus.sidebar.bgOnlyAria':
+    'メインチャット待機中 · バックグラウンドタスク実行中',
+  'bgStatus.sidebar.concurrentShort': '+BG',
+  'bgStatus.sidebar.concurrentAria': 'バックグラウンドタスクも実行中',
+  'bgStatus.details.lastChat': (v) => `前回のチャット · ${v?.time ?? ''}`,
+  'bgStatus.details.mainChatIdle': 'メインチャット待機中',
+  'bgStatus.details.mainChatRunning': 'メインチャット実行中',
+  'bgStatus.composer.backgroundIdleTag': 'BG',
+  'bgStatus.composer.backgroundIdleAria':
+    'メインチャット待機中 · バックグラウンドタスク実行中',
+  'bgStatus.composer.stopAria': (v) => `停止: ${v?.label ?? ''}`,
+  'bgStatus.composer.cancelConfirmAria': '停止の確認をキャンセル',
+  'bgStatus.composer.stopping': '停止中…',
+  'bgStatus.composer.stopFailed': 'タスクを停止できませんでした。',
+  'bgStatus.shellCard.fallback': (v) =>
+    `バックグラウンドシェル · ${v?.id ?? ''}`,
+  'bgStatus.shellCard.openDetails': '出力とコントロールを開く',
+  'bgStatus.shellCard.opening': '開いています…',
+  'bgStatus.shellCard.unavailable': 'ライブシェルの詳細は利用できません',
+  'bgStatus.shellCard.idLabel': 'ID',
+  'bgStatus.subagent.blocking': 'ブロック中',
+  'bgStatus.subagent.blockingAria': '実行中のターンをブロックしています',
+  'bgStatus.subagent.locateInChat': 'チャット内の該当箇所に移動',
+  'bgStatus.subagent.tokensBreakdown': (v) =>
+    `${v?.total ?? ''} トークン(入力 ${v?.input ?? ''} · 出力 ${v?.output ?? ''}${v?.cached ? ` · キャッシュ ${v.cached}` : ''})`,
+  'bgStatus.subagent.pausedFallback':
+    'このサブエージェントは一時停止中で、自動的には再開できません。',
+  'bgStatus.subagent.abandoning': '破棄中…',
+  'bgStatus.subagent.abandonFailed':
+    '一時停止中のエージェントを破棄できませんでした。',
+};
 
 export const BACKGROUND_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'bgStatus.sidebar.bgOnlyShort': '后台',
@@ -45,6 +79,7 @@ export const BACKGROUND_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': '同时有后台任务运行中',
   'bgStatus.details.lastChat': (v) => `上次对话 · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': '主对话空闲',
+  'bgStatus.details.mainChatRunning': '主对话执行中',
   'bgStatus.composer.backgroundIdleTag': '后台',
   'bgStatus.composer.backgroundIdleAria': '主对话空闲 · 后台任务运行中',
   'bgStatus.composer.stopAria': (v) => `停止 ${v?.label ?? ''}`,
@@ -73,6 +108,7 @@ export const BACKGROUND_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': '同時有背景任務執行中',
   'bgStatus.details.lastChat': (v) => `上次對話 · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': '主對話空閒',
+  'bgStatus.details.mainChatRunning': '主對話執行中',
   'bgStatus.composer.backgroundIdleTag': '背景',
   'bgStatus.composer.backgroundIdleAria': '主對話空閒 · 背景任務執行中',
   'bgStatus.composer.stopAria': (v) => `停止 ${v?.label ?? ''}`,
@@ -102,6 +138,7 @@ export const BACKGROUND_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': 'Также выполняются фоновые задачи',
   'bgStatus.details.lastChat': (v) => `Последний чат · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': 'Основной чат свободен',
+  'bgStatus.details.mainChatRunning': 'Основной чат активен',
   'bgStatus.composer.backgroundIdleTag': 'Фон',
   'bgStatus.composer.backgroundIdleAria':
     'Основной чат свободен · выполняется фоновая задача',
@@ -134,6 +171,7 @@ export const BACKGROUND_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': 'تعمل مهام خلفية أيضاً',
   'bgStatus.details.lastChat': (v) => `آخر محادثة · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': 'المحادثة الرئيسية خاملة',
+  'bgStatus.details.mainChatRunning': 'المحادثة الرئيسية نشطة',
   'bgStatus.composer.backgroundIdleTag': 'خلفية',
   'bgStatus.composer.backgroundIdleAria':
     'المحادثة الرئيسية خاملة · مهمة خلفية قيد التشغيل',

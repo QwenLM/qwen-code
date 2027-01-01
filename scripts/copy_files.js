@@ -23,8 +23,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeBundledSkillsManifest } from './copy_bundle_assets.js';
 
 const extensionsToCopy = ['.md', '.json', '.sb'];
+
+const EXCLUDED_SKILL_BUNDLE_DIRS = new Set([
+  'skills/bundled/browser-use',
+  'skills/bundled/computer-use',
+]);
 
 function isBundledSkillDesignDoc(normalizedPath) {
   // DESIGN.md files are maintainer design narratives, not runtime inputs
@@ -50,12 +56,7 @@ function copyFilesRecursive(source, target, rootSourceDir) {
     const normalizedPath = relativePath.replace(/\\/g, '/');
 
     if (item.isDirectory()) {
-      if (
-        ['skills/bundled/browser-use', 'skills/bundled/computer-use'].includes(
-          normalizedPath,
-        )
-      )
-        continue;
+      if (EXCLUDED_SKILL_BUNDLE_DIRS.has(normalizedPath)) continue;
       copyFilesRecursive(sourcePath, targetPath, rootSourceDir);
     } else {
       const ext = path.extname(item.name);
@@ -69,9 +70,45 @@ function copyFilesRecursive(source, target, rootSourceDir) {
   }
 }
 
+function pruneStaleCopiedFiles(sourceDir, targetDir) {
+  if (!fs.existsSync(targetDir)) return;
+  const walk = (dir) => {
+    for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+      const targetPath = path.join(dir, item.name);
+      const relativePath = path.relative(targetDir, targetPath);
+      const sourcePath = path.join(sourceDir, relativePath);
+      const normalizedSourcePath = relativePath.replace(/\\/g, '/');
+
+      if (item.isDirectory()) {
+        walk(targetPath);
+        try {
+          if (fs.readdirSync(targetPath).length === 0) fs.rmdirSync(targetPath);
+        } catch {
+          // Ignore races/removal errors for empty-directory cleanup.
+        }
+        continue;
+      }
+      if (!extensionsToCopy.includes(path.extname(item.name))) continue;
+      if (
+        isBundledSkillDesignDoc(normalizedSourcePath) ||
+        !fs.existsSync(sourcePath)
+      ) {
+        fs.rmSync(targetPath, { force: true });
+      }
+    }
+  };
+  walk(targetDir);
+}
+
 export function copyFiles({ root = process.cwd() } = {}) {
+  const packageName = path.basename(root);
   const sourceDir = path.join(root, 'src');
-  const targetDir = path.join(root, 'dist', 'src');
+  // Serve compiles src/ into dist/ rather than dist/src/, and looks for its
+  // assets beside the compiled modules.
+  const targetDir =
+    packageName === 'serve'
+      ? path.join(root, 'dist')
+      : path.join(root, 'dist', 'src');
 
   if (!fs.existsSync(sourceDir)) {
     console.error(`Source directory ${sourceDir} not found.`);
@@ -85,8 +122,13 @@ export function copyFiles({ root = process.cwd() } = {}) {
     });
   }
   copyFilesRecursive(sourceDir, targetDir, sourceDir);
+  pruneStaleCopiedFiles(sourceDir, targetDir);
 
-  const packageName = path.basename(root);
+  const bundledSkillsTarget = path.join(targetDir, 'skills', 'bundled');
+  if (fs.existsSync(bundledSkillsTarget)) {
+    writeBundledSkillsManifest(bundledSkillsTarget);
+  }
+
   // Copy example extensions into the bundle.
   if (packageName === 'cli') {
     const examplesSource = path.join(
@@ -101,16 +143,17 @@ export function copyFiles({ root = process.cwd() } = {}) {
       'extensions',
       'examples',
     );
+    fs.rmSync(examplesTarget, { recursive: true, force: true });
     if (fs.existsSync(examplesSource)) {
       fs.cpSync(examplesSource, examplesTarget, { recursive: true });
     }
   }
-  // Serve compiles src/ into dist/ rather than dist/src/, so its locale
-  // modules go beside the compiled i18n module.
   if (packageName === 'serve') {
+    const localesTarget = path.join(targetDir, 'support', 'i18n', 'locales');
+    fs.rmSync(localesTarget, { recursive: true, force: true });
     fs.cpSync(
       path.join(sourceDir, 'support', 'i18n', 'locales'),
-      path.join(root, 'dist', 'support', 'i18n', 'locales'),
+      localesTarget,
       { recursive: true },
     );
   }

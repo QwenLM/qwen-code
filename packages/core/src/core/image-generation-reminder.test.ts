@@ -54,6 +54,27 @@ function fixture() {
 }
 
 describe('ImageGenerationReminder', () => {
+  it('announces video changes independently from image generation', () => {
+    const { config, registry, chat, drain, notices } = fixture();
+    const video = new ImageGenerationReminder(ToolNames.VIDEO_GEN);
+    video.reset(config);
+    registry.getTool.mockImplementation((name: string) =>
+      name === ToolNames.VIDEO_GEN ? { name } : undefined,
+    );
+    registry.getFunctionDeclarations.mockReturnValue([
+      { name: ToolNames.VIDEO_GEN },
+    ]);
+    drain();
+    video.drain(config, chat);
+    video.drain(config, chat);
+    registry.getTool.mockReturnValue(undefined);
+    video.drain(config, chat);
+    expect(notices()).toEqual([
+      expect.stringContaining('Call video_gen directly'),
+      expect.stringContaining('video_gen is now unavailable'),
+    ]);
+  });
+
   it('corrects stale availability once and gives direct-call guidance', () => {
     const { expose, drain, notices } = fixture();
     expose(IMAGE_GEN);

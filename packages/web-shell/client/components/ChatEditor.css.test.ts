@@ -620,7 +620,7 @@ describe('Composer shell alignment and compact icon contrast', () => {
       {
         at: '',
         selectors: [
-          ".editorShell[data-web-shell-composer-variant='default'] .modelToolBtn .toolBtnText",
+          ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn) .toolBtnText",
           ".editorShell[data-web-shell-composer-variant='default'] :is(.modeToolBtn:not(.modeToolBtnDanger), .modelToolBtn).toolBtnCompact",
         ],
         decls: [
@@ -652,20 +652,33 @@ describe('Composer shell alignment and compact icon contrast', () => {
       {
         at: '@container (min-width: 270px)',
         selectors: ['& ~ .inputRow .editorArea'],
-        decls: ['margin-inline-end: 88px', '<nested rule>'],
+        decls: ['margin-inline-end: 88px'],
+      },
+    ]);
+
+    const idlePlaceholder = entries((selector) =>
+      selector.endsWith('.editorArea .mobileTextarea::placeholder'),
+    );
+    expect(idlePlaceholder).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: [
+          ".editorShell .mobileEditingActions[data-idle='true']:not([data-focus-visible='true']) ~ .inputRow .editorArea .mobileTextarea::placeholder",
+        ],
+        decls: ['white-space: nowrap', 'text-overflow: ellipsis'],
       },
     ]);
 
     const collapseArea = entries(
       (selector) =>
         selector ===
-        '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+        "&[data-has-collapse-composer='true'] ~ .inputRow .editorArea",
     );
     expect(collapseArea).toEqual([
       {
         at: '@container (min-width: 270px)',
         selectors: [
-          '&:has([data-web-shell-mobile-collapse-composer]) ~ .inputRow .editorArea',
+          "&[data-has-collapse-composer='true'] ~ .inputRow .editorArea",
         ],
         decls: ['margin-inline-end: 132px'],
       },
@@ -684,6 +697,41 @@ describe('Composer shell alignment and compact icon contrast', () => {
   });
 });
 
+describe('Shell mode visual state', () => {
+  it('styles the warning frame and monospace input with exactly these rules', () => {
+    const shellEntries = entries((selector) =>
+      selector.includes('[data-web-shell-shell-mode]'),
+    ).map((entry) => ({
+      ...entry,
+      decls: entry.decls.map(tidy),
+    }));
+    expect(sorted(shellEntries)).toEqual(
+      sorted([
+        {
+          at: '',
+          selectors: [
+            '.editorShell[data-web-shell-shell-mode] .container:not([data-image-drag-active]) .content',
+            '.editorShell[data-web-shell-shell-mode] .container:focus-within:not([data-image-drag-active]) .content',
+          ],
+          decls: [
+            'border-color: color-mix(in srgb, var(--warning-color) 72%, transparent)',
+            'background: color-mix( in srgb, var(--warning-color) 7%, var(--chat-editor-bg-primary) )',
+          ],
+        },
+        {
+          at: '',
+          selectors: [
+            '.editorShell[data-web-shell-shell-mode] .editorArea :global(.cm-content)',
+            '.editorShell[data-web-shell-shell-mode] .mobileTextarea',
+            '.editorShell[data-web-shell-shell-mode] .mobileExpandedTextarea',
+            '.mobileExpandedEditor[data-web-shell-shell-mode] .mobileExpandedTextarea',
+          ],
+          decls: ['font-family: var(--font-mono, ui-monospace, monospace)'],
+        },
+      ]),
+    );
+  });
+});
 describe('Composer font-scale contract', () => {
   const single = (selector: string) =>
     entries((candidate) => candidate === selector)[0]?.decls ?? [];
@@ -796,5 +844,84 @@ describe('Model picker selected row highlight', () => {
     );
     expect(genericHoverIndex).toBeGreaterThan(-1);
     expect(activeCheckIndex).toBeGreaterThan(genericHoverIndex);
+  });
+});
+
+describe('Composer stop ring', () => {
+  const ringSelector = '.sendBtnRunning .stopIconRing';
+  const ringEntries = entries((selector) => selector === ringSelector);
+
+  it('anchors the shared sidebar-style ring to the running button', () => {
+    expect(
+      entries((selector) => selector === '.sendBtnRunning')[0]?.decls,
+    ).toContain('position: relative');
+    const ring = ringEntries.find((entry) => entry.at === '');
+    expect(ring?.selectors).toEqual([ringSelector]);
+    expect((ring?.decls ?? []).map(tidy)).toEqual(
+      expect.arrayContaining([
+        'position: absolute',
+        'inset: -2px',
+        'width: calc(100% + 4px)',
+        'height: calc(100% + 4px)',
+        'pointer-events: none',
+        'stroke-width: 1.5px',
+        'animation: sendBtnLoadingSpin 2.2s linear infinite',
+      ]),
+    );
+    expect(
+      entries((selector) => selector === `${ringSelector} > *`)[0]?.decls,
+    ).toEqual(['vector-effect: non-scaling-stroke']);
+  });
+
+  it('keeps the ring size inside the compact composer toolbar', () => {
+    const compactSelector =
+      '.editorShell[data-web-shell-compact-composer] .toolbarRight .sendBtnRunning .stopIconRing';
+    expect(entries((selector) => selector === compactSelector)).toEqual([
+      {
+        at: '',
+        selectors: [compactSelector],
+        decls: ['width: calc(100% + 4px)', 'height: calc(100% + 4px)'],
+      },
+    ]);
+  });
+
+  it('hides the ring while Esc confirmation is armed', () => {
+    const hidden = entries(
+      (selector) =>
+        selector.endsWith('.stopIconRing') &&
+        (selector.includes('.sendBtnArmed') ||
+          selector.includes('data-web-shell-cancel-armed')),
+    );
+    expect(sorted(hidden)).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.sendBtnArmed .stopIconRing',
+          '.editorShell[data-web-shell-cancel-armed] .stopIconRing',
+        ],
+        decls: ['display: none'],
+      },
+    ]);
+  });
+
+  it('keeps the ring visible for reduced motion and forced colors', () => {
+    expect(
+      ringEntries.find(
+        (entry) => entry.at === '@media (prefers-reduced-motion: reduce)',
+      ),
+    ).toEqual({
+      at: '@media (prefers-reduced-motion: reduce)',
+      selectors: [ringSelector],
+      decls: ['animation: none'],
+    });
+    expect(
+      entries((selector) => selector === '.sendBtnRunning .stopIcon').find(
+        (entry) => entry.at === '@media (forced-colors: active)',
+      ),
+    ).toEqual({
+      at: '@media (forced-colors: active)',
+      selectors: ['.sendBtnRunning .stopIcon'],
+      decls: ['forced-color-adjust: none', 'color: ButtonText'],
+    });
   });
 });

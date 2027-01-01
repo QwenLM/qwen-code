@@ -137,6 +137,7 @@ describe('ChatCompressionService repetitive tool calls recovery (#20673)', () =>
     return {
       isForkedChat: false,
       getHistoryShallow: vi.fn().mockReturnValue(history),
+      peekHistory: vi.fn().mockReturnValue(history),
       getGenerationConfig: vi.fn().mockReturnValue({}),
       getLastPromptTokenCount: vi.fn().mockReturnValue(120),
       getLastOutputTokenCount: vi.fn().mockReturnValue(20),

@@ -1082,6 +1082,77 @@ describe('main-session style: reminder decision matches prompt section', () => {
     expect(getMainSessionBaseSystemPrompt(config)).toContain('todo_write');
   });
 
+  it('includes Goal Stages guidance only when goalStagesEnabled is true for main sessions', () => {
+    const baseline = getCoreSystemPrompt();
+    const disabled = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: false },
+    );
+    expect(disabled).toBe(baseline);
+    expect(baseline).not.toContain('**Goal Stages:**');
+
+    const subagent = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: true, mainSession: false },
+    );
+    expect(subagent).toBe(baseline);
+
+    const enabledDirect = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      false,
+      { goalStagesEnabled: true },
+    );
+    expect(enabledDirect).toContain('**Goal Stages:**');
+    expect(enabledDirect).toContain('task_create');
+    expect(enabledDirect).toContain('blockedBy');
+    expect(enabledDirect).toContain('durable workspace file paths');
+    expect(enabledDirect).toContain('metadata.pendingAction');
+
+    const enabledCodeMode = getCoreSystemPrompt(
+      undefined,
+      undefined,
+      undefined,
+      'interactive',
+      undefined,
+      false,
+      true,
+      { goalStagesEnabled: true },
+    );
+    expect(enabledCodeMode).toContain('**Goal Stages:**');
+
+    const mainConfigOff = {
+      ...headlessConfig(),
+      isGoalStagesEnabled: () => false,
+    };
+    const mainConfigOn = {
+      ...headlessConfig(),
+      isGoalStagesEnabled: () => true,
+    };
+    expect(getMainSessionBaseSystemPrompt(mainConfigOff)).not.toContain(
+      '**Goal Stages:**',
+    );
+    expect(getMainSessionBaseSystemPrompt(mainConfigOn)).toContain(
+      '**Goal Stages:**',
+    );
+  });
+
   it('describes the admitted tool execution sandbox instead of the host process', () => {
     const config = {
       ...headlessConfig(),
@@ -1574,6 +1645,63 @@ describe('resident tool gating (#12032)', () => {
     expect(promptFor(FILE_WORK_TOOLS)).not.toContain(
       '- **Monitor Processes:**',
     );
+  });
+
+  it('guides only main sessions with reachable delegation, without assuming a daemon', () => {
+    const guidance = '**Task Orchestration:**';
+    const prompt = (
+      tools: string[],
+      flags: {
+        agentReachable?: boolean;
+        localSubSessionReachable?: boolean;
+      } = {},
+    ) =>
+      getCoreSystemPrompt(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        {
+          mainSession: true,
+          declaredTools: new Set(tools),
+          ...flags,
+        },
+      );
+    expect(prompt([])).not.toContain(guidance);
+    expect(prompt([], { agentReachable: true })).toContain(guidance);
+    expect(prompt([ToolNames.AGENT])).toContain(guidance);
+    expectText(
+      prompt([ToolNames.CREATE_SUB_SESSION]),
+      [guidance],
+      ['isolation: "worktree"', 'baseSessionId', 'notifyOnCompletion'],
+    );
+    expectText(
+      prompt([], { localSubSessionReachable: true }),
+      [
+        guidance,
+        'Prefer create_sub_session',
+        'isolation: "worktree"',
+        'notifyOnCompletion: true',
+        'baseSessionId or baseRef',
+      ],
+      [],
+    );
+    expect(promptFor(new Set([ToolNames.AGENT]))).not.toContain(guidance);
+    expect(
+      getCoreSystemPrompt(
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        { localSubSessionReachable: true },
+      ),
+    ).not.toContain(guidance);
   });
 
   it('drops example blocks too once the allowlist is narrower', () => {

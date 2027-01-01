@@ -240,15 +240,12 @@ the ACP write prevents dispatch and publishes the failed turn status.
 Once the write starts, the timeout ends the result wait and later prompts
 still wait for that ACP request to settle. The guards still run when the
 turn comes, and a prompt they refuse is reported as a failed completion.
-If a failed follow-up leaves no eligible successor, the bridge releases
-the preceding turn's Todo Stop Guard wait. A follow-up's background task id is
-`<sessionId>:<promptId>`, not the session id: a caller receives several
-completions from one session, and the receiving session treats a repeated
-task id as a notification it already has. The launcher returns that id, and
-the caller's session records it, so the Todo Stop Guard links the completion
-to the work that asked for it. The tool description tells the caller's model
-that results come back on their own and that it should not ask the
-sub-session to report back, which would deliver the result twice.
+A follow-up's background task id is `<sessionId>:<promptId>`, not the session
+id: a caller receives several completions from one session, and the receiving
+session treats a repeated task id as a notification it already has. The
+launcher returns that id. The tool description tells the caller's model that
+results come back on their own and that it should not ask the sub-session to
+report back, which would deliver the result twice.
 
 The depth gate still stops a child from delegating. There is no daemon-wide
 delegation record, so sessions that prompt each other are bounded only by the
@@ -464,7 +461,9 @@ would fill the chip.
 
 - Should every `sent` sub-session notify its caller, not only one that names
   a workspace? That would make the tool consistent, but it would change
-  existing fire-and-forget calls by adding an automatic turn.
+  existing fire-and-forget calls by adding an automatic turn. The 0.x CLI
+  lets callers request a notice. See
+  [Telling the caller when a background sub-session ends](2026-12-29-sub-session-notify-on-completion.md).
 
 ## Verification
 

@@ -4,13 +4,13 @@
 
 The daemon's failure modes are deliberately closed unions so SDK consumers can exhaustively switch and route handlers can shape consistent HTTP responses. This doc catalogues every typed error class / kind across three layers:
 
-1. **`packages/cli/src/serve/`** — boundary errors at the HTTP edge (auth, workspace filesystem, daemon-host preflight).
+1. **`packages/serve/src/`** — boundary errors at the HTTP edge (auth, workspace filesystem, daemon-host preflight).
 2. **`packages/acp-bridge/`** — bridge / mediator errors at the daemon-to-ACP-child boundary.
 3. **`packages/sdk-typescript/src/daemon/`** — SDK-side wrapping and structured error fields.
 
 Wire-level error shapes are documented in [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md); this doc adds cause and remediation guidance.
 
-## Filesystem boundary (`packages/cli/src/serve/fs/errors.ts`)
+## Filesystem boundary (`packages/serve/src/fs/errors.ts`)
 
 `FsError` carries `{ kind, message, status, cause? }`. `FsErrorKind` union (14 kinds, default HTTP status):
 
@@ -63,13 +63,13 @@ Typed classes thrown by the bridge / mediator. Most carry an HTTP status via the
 | `BridgeChannelQuarantinedError`       | 503  | `reason` is `restore_cleanup_failed`, `restore_settlement_overdue`, `new_session_cleanup_failed`, or `new_session_settlement_overdue`. A settlement-overdue state clears after a late failure settles or a late success completes exact-ID cleanup; inconclusive cleanup transitions to the matching cleanup-failed state. Cleanup-failed states last until the workspace channel drains. The 503 body also carries `retryAfterSeconds`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Keep using existing sessions and retry after the advertised delay; cleanup-failed states require channel recycle, while settlement-overdue states may recover after settlement and any required cleanup complete.                                                                                            |
 | `MissingCliEntryError`                | 500  | The `qwen` CLI entry file is missing (defined in `status.ts`, not `bridgeErrors.ts`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Confirm the CLI install is complete; check that `packages/cli/index.ts` exists.                                                                                                                                                                                                                              |
 
-## Boot-time configuration errors (`packages/cli/src/serve/run-qwen-serve.ts`)
+## Boot-time configuration errors (`packages/serve/src/run-qwen-serve.ts`)
 
 | Class                      | When                                                                                                                                                                                                                                      | Remediation                                                                                                                                                                                      |
 | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `InvalidPolicyConfigError` | `validatePolicyConfig()` rejects merged settings: unknown `policy.permissionStrategy` (validated against `SERVE_CAPABILITY_REGISTRY.permission_mediation.modes`) or non-positive-integer `policy.consensusQuorum`. Boot fails explicitly. | Fix the offending field in `settings.json`. The class supports `instanceof`; `runQwenServe` uses it to distinguish policy mismatch from settings read I/O failures, which fall back to defaults. |
 
-## Device Flow auth (`packages/cli/src/serve/auth/device-flow.ts`)
+## Device Flow auth (`packages/serve/src/auth/device-flow.ts`)
 
 | Class                        | When                                                       | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -159,8 +159,8 @@ flowchart TD
 
 ## References
 
-- `packages/cli/src/serve/fs/errors.ts` (`FsErrorKind`, `FsErrorStatus`)
+- `packages/serve/src/fs/errors.ts` (`FsErrorKind`, `FsErrorStatus`)
 - `packages/acp-bridge/src/bridgeErrors.ts` (every typed class)
 - `packages/acp-bridge/src/status.ts` (`SERVE_ERROR_KINDS`, `ServeErrorKind`)
-- `packages/cli/src/serve/auth.ts` (auth bodies)
+- `packages/serve/src/auth.ts` (auth bodies)
 - Wire reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md).

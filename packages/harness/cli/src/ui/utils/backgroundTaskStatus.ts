@@ -17,6 +17,7 @@ import {
 } from '@qwen-code/core';
 
 export type BackgroundTaskStatusKind =
+  | 'Monitor'
   | 'Bash'
   | 'Subagent'
   | 'Teammate'
@@ -101,6 +102,12 @@ function taskTitle(task: UnifiedTask): string {
 }
 
 function taskKind(task: UnifiedTask): BackgroundTaskStatusKind {
+  if (
+    task.type === 'monitor_ws' ||
+    (isBashTask(task) && task.kind === 'monitor')
+  ) {
+    return 'Monitor';
+  }
   if (isBashTask(task)) return 'Bash';
   if (isWorkflowTask(task)) return 'Workflow';
   if (isAgentTask(task)) {

@@ -108,21 +108,19 @@ interface SessionPrBadgeProps {
    * console for that workspace without threading an explicit callback.
    */
   workspaceCwd?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
 }
 
 export interface PrConsoleOpenRequest {
   number: number;
   url: string;
   workspaceCwd?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
 }
 
 export type OpenPrConsoleHandler = (
   request: PrConsoleOpenRequest,
 ) => boolean | void;
+
+export const PrBadgeInDetailsAnchor = createContext(false);
 
 export const PrConsoleOpenerContext = createContext<
   OpenPrConsoleHandler | undefined
@@ -251,6 +249,62 @@ const PRIMARY_ATTENTION_PRIORITY: PrAttentionSignalKind[] = [
   'comment',
   'remote',
 ];
+
+const STACK_BLOCKING_SIGNAL_KINDS: ReadonlySet<PrAttentionSignalKind> = new Set(
+  ['conflict', 'ci', 'changes_requested', 'verification_failed'],
+);
+
+export interface CompactPrStatus {
+  isDraft: boolean;
+  statusLabel?: string;
+  statusTone?: PrAttentionTone;
+  statusToneClass?: string;
+  blockingSignal?: {
+    kind: PrAttentionSignalKind;
+    tone: 'danger' | 'warning';
+  };
+  summary?: string;
+}
+
+export function describeCompactPrStatus(
+  sessionId: string | undefined,
+  pr: DaemonSessionPrInfo,
+  t: Translate,
+): CompactPrStatus {
+  const attention = derivePrAttention(sessionId, pr);
+  const described = describePrAttention(attention, t);
+  const signal = selectPrimaryPrAttentionItem(described);
+  const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
+  const statusLabel = signal?.label ?? stateLabel;
+  const statusTone: PrAttentionTone | undefined = signal
+    ? signal.tone
+    : stateLabel
+      ? 'muted'
+      : undefined;
+  const blockingSignal =
+    signal && STACK_BLOCKING_SIGNAL_KINDS.has(signal.kind)
+      ? {
+          kind: signal.kind,
+          tone: (signal.tone === 'danger' ? 'danger' : 'warning') as
+            | 'danger'
+            | 'warning',
+        }
+      : undefined;
+  const summaryParts: string[] = [];
+  if (stateLabel) summaryParts.push(stateLabel);
+  if (signal?.label && signal.label !== stateLabel) {
+    summaryParts.push(signal.label);
+  }
+  return {
+    isDraft: attention.isDraft,
+    ...(statusLabel ? { statusLabel } : {}),
+    ...(statusTone
+      ? { statusTone, statusToneClass: TONE_CLASS[statusTone] }
+      : {}),
+    ...(blockingSignal ? { blockingSignal } : {}),
+    ...(summaryParts.length > 0 ? { summary: summaryParts.join(' · ') } : {}),
+  };
+}
 
 export function selectPrimaryPrAttentionItem(
   described: DescribedPrAttention,
@@ -482,21 +536,69 @@ export function describePrAttention(
       : t('sidebar.sessionPrUnresolvedThreads', {
           count: attention.unresolvedReviewThreadsCount,
         });
-    ariaLabels.push(threadsLabel);
-    detailLines.push(threadsLabel);
+    const omittedThreadAuthors =
+      attention.unresolvedReviewThreadAuthorsCount -
+      attention.unresolvedReviewThreadAuthors.length;
+    const showPerAuthorThreadCounts =
+      attention.unresolvedReviewThreadAuthors.length > 1 ||
+      omittedThreadAuthors > 0 ||
+      attention.unresolvedReviewThreadsTruncated ||
+      (attention.unresolvedReviewThreadAuthors.length === 1 &&
+        attention.unresolvedReviewThreadAuthors[0]!.count !==
+          attention.unresolvedReviewThreadsCount);
+    const formattedThreadAuthors = attention.unresolvedReviewThreadAuthors
+      .map((entry) =>
+        showPerAuthorThreadCounts
+          ? `@${entry.author} (${entry.count})`
+          : `@${entry.author}`,
+      )
+      .join(', ');
+    const threadAuthorsSummary =
+      formattedThreadAuthors.length > 0
+        ? omittedThreadAuthors > 0
+          ? `${formattedThreadAuthors} (${t('sidebar.sessionPrMore', { count: omittedThreadAuthors })})`
+          : formattedThreadAuthors
+        : '';
+    const threadsLine = threadAuthorsSummary
+      ? `${threadsLabel}: ${threadAuthorsSummary}`
+      : threadsLabel;
+    ariaLabels.push(threadsLine);
+    detailLines.push(threadsLine);
     items.push({
       kind: 'unresolved_threads',
       tone: 'warning',
       label: threadsLabel,
+      ...(threadAuthorsSummary ? { detail: threadAuthorsSummary } : {}),
     });
   }
   if (attention.reviewDecision === 'changes_requested' && reviewLabel) {
-    ariaLabels.push(reviewLabel);
-    detailLines.push(reviewLabel);
+    const changesRequestedTitle =
+      attention.changesRequestedByCount > 1
+        ? t('sidebar.sessionPrChangesRequestedCount', {
+            count: attention.changesRequestedByCount,
+          })
+        : reviewLabel;
+    const omittedRequesters =
+      attention.changesRequestedByCount - attention.changesRequestedBy.length;
+    const formattedRequesters = attention.changesRequestedBy
+      .map((login) => `@${login}`)
+      .join(', ');
+    const requestersSummary =
+      formattedRequesters.length > 0
+        ? omittedRequesters > 0
+          ? `${formattedRequesters} (${t('sidebar.sessionPrMore', { count: omittedRequesters })})`
+          : formattedRequesters
+        : '';
+    const changesRequestedLine = requestersSummary
+      ? `${changesRequestedTitle}: ${requestersSummary}`
+      : changesRequestedTitle;
+    ariaLabels.push(changesRequestedLine);
+    detailLines.push(changesRequestedLine);
     items.push({
       kind: 'changes_requested',
       tone: 'warning',
-      label: reviewLabel,
+      label: changesRequestedTitle,
+      ...(requestersSummary ? { detail: requestersSummary } : {}),
     });
   }
   const verificationItem = buildVerificationDetailItem(attention, t);
@@ -536,7 +638,7 @@ export function describePrAttention(
     const approversSummary =
       formattedApprovers.length > 0
         ? omittedApprovers > 0
-          ? `${formattedApprovers} (${t('sidebar.sessionPrApprovedMore', { count: omittedApprovers })})`
+          ? `${formattedApprovers} (${t('sidebar.sessionPrMore', { count: omittedApprovers })})`
           : formattedApprovers
         : '';
     const approvedLine = approversSummary
@@ -956,15 +1058,7 @@ function PrTooltipOtherPrs({
         {t('sidebar.sessionPrOtherHeading')}
       </div>
       {entries.map((entry, index) => {
-        const entryAttention = derivePrAttention(sessionId, entry);
-        const entryDescribed = describePrAttention(entryAttention, t);
-        const entrySignal = selectPrimaryPrAttentionItem(entryDescribed);
-        const entryStateLabel = sessionPrStateLabel(
-          t,
-          entry.state,
-          entryAttention.isDraft,
-        );
-        const entryStatusLabel = entrySignal?.label ?? entryStateLabel;
+        const compactStatus = describeCompactPrStatus(sessionId, entry, t);
         return (
           <div
             key={`${index}-${entry.number}`}
@@ -973,18 +1067,16 @@ function PrTooltipOtherPrs({
           >
             <SessionPrStateIcon
               state={entry.state}
-              isDraft={entryAttention.isDraft}
+              isDraft={compactStatus.isDraft}
             />
             <span className={styles.prTooltipOtherNumber}>#{entry.number}</span>
-            {entryStatusLabel ? (
+            {compactStatus.statusLabel ? (
               <span
                 className={`${styles.prTooltipOtherStatus} ${
-                  entrySignal
-                    ? TONE_CLASS[entrySignal.tone]
-                    : styles.attentionMuted
+                  compactStatus.statusToneClass ?? styles.attentionMuted
                 }`}
               >
-                {entryStatusLabel}
+                {compactStatus.statusLabel}
               </span>
             ) : null}
           </div>
@@ -1020,8 +1112,6 @@ export function SessionPrBadge({
   onActivate,
   onOpenPrConsole,
   workspaceCwd,
-  gitCwd,
-  gitSessionId,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
   const contextOpenPrConsole = usePrConsoleOpener();
@@ -1033,8 +1123,6 @@ export function SessionPrBadge({
             number: pr.number,
             url: pr.url,
             workspaceCwd,
-            gitCwd,
-            gitSessionId,
           })
       : undefined);
   const openExternalLink = useExternalLinkOpener();
@@ -1045,7 +1133,11 @@ export function SessionPrBadge({
   useEffect(() => {
     if (hoverSuppressed) setTooltipOpen(false);
   }, [hoverSuppressed]);
-  useEffect(() => subscribePrBadgeTooltipDismiss(dismissSelf), [dismissSelf]);
+  const inDetailsAnchor = useContext(PrBadgeInDetailsAnchor);
+  useEffect(() => {
+    if (!inDetailsAnchor) return subscribePrBadgeTooltipDismiss(dismissSelf);
+    return undefined;
+  }, [dismissSelf, inDetailsAnchor]);
   useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
@@ -1127,6 +1219,97 @@ export function SessionPrBadge({
       <PrAttentionSignals attention={attention} />
     </>
   );
+  const badge =
+    onActivate || resolvedOpenPrConsole ? (
+      <button
+        type="button"
+        className={badgeClassName}
+        data-web-shell-pr-badge=""
+        data-web-shell-pr-open-console={resolvedOpenPrConsole ? '' : undefined}
+        aria-label={ariaParts.join(' · ')}
+        aria-haspopup="dialog"
+        {...(tabIndex !== undefined ? { tabIndex } : {})}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (inDetailsAnchor) dismissSessionDetailsHover();
+          dismissSelf();
+          // A desktop mouse in a narrow drawer still means "open in a new
+          // tab" with a modifier held; the button has no href to honor it.
+          if (
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          ) {
+            openPrInNewTab();
+            return;
+          }
+          if (onActivate) {
+            onActivate(event.currentTarget);
+            return;
+          }
+          event.preventDefault();
+          const handled = resolvedOpenPrConsole?.(primary);
+          if (handled === false) {
+            openPrInNewTab();
+            return;
+          }
+          acknowledgePrAttention(sessionId, primary);
+        }}
+        onAuxClick={(event) => {
+          if (event.button !== 1) return;
+          event.stopPropagation();
+          openPrInNewTab();
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.stopPropagation();
+          }
+        }}
+      >
+        {badgeBody}
+      </button>
+    ) : (
+      <a
+        className={badgeClassName}
+        data-web-shell-pr-badge=""
+        href={primary.url}
+        target="_blank"
+        rel="noreferrer"
+        aria-label={ariaParts.join(' · ')}
+        {...(tabIndex !== undefined ? { tabIndex } : {})}
+        onClick={(event) => {
+          event.stopPropagation();
+          if (inDetailsAnchor) dismissSessionDetailsHover();
+          // Acknowledge only once the PR is actually opened: the desktop opener
+          // is async and can fail (it toasts), and clearing the badge on a
+          // failed open would lose the signal with no way to get it back.
+          const openedByShell = openExternalLink(event, primary.url, {
+            onOpened: () => acknowledgePrAttention(sessionId, primary),
+          });
+          if (!openedByShell) acknowledgePrAttention(sessionId, primary);
+        }}
+        onAuxClick={(event) => {
+          // Middle-click / "open link in new tab" opens the PR without a click
+          // event, so it acknowledges too.
+          if (event.button !== 1) return;
+          event.stopPropagation();
+          acknowledgePrAttention(sessionId, primary);
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          // Only swallow Enter — the badge must not block roving-listbox
+          // navigation keys (ArrowUp/Down/Home/End/Space) in picker dialogs.
+          // Enter would otherwise activate the native anchor on top of the
+          // dialog's confirm handling.
+          if (event.key === 'Enter') event.stopPropagation();
+        }}
+      >
+        {badgeBody}
+      </a>
+    );
+  if (inDetailsAnchor) return badge;
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip
@@ -1143,97 +1326,7 @@ export function SessionPrBadge({
           setTooltipOpen(nextOpen);
         }}
       >
-        <TooltipTrigger asChild>
-          {onActivate || resolvedOpenPrConsole ? (
-            <button
-              type="button"
-              className={badgeClassName}
-              data-web-shell-pr-badge=""
-              data-web-shell-pr-open-console={
-                resolvedOpenPrConsole ? '' : undefined
-              }
-              aria-label={ariaParts.join(' · ')}
-              aria-haspopup="dialog"
-              {...(tabIndex !== undefined ? { tabIndex } : {})}
-              onClick={(event) => {
-                event.stopPropagation();
-                dismissSelf();
-                // A desktop mouse in a narrow drawer still means "open in a new
-                // tab" with a modifier held; the button has no href to honor it.
-                if (
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.altKey
-                ) {
-                  openPrInNewTab();
-                  return;
-                }
-                if (onActivate) {
-                  onActivate(event.currentTarget);
-                  return;
-                }
-                event.preventDefault();
-                const handled = resolvedOpenPrConsole?.(primary);
-                if (handled === false) {
-                  openPrInNewTab();
-                  return;
-                }
-                acknowledgePrAttention(sessionId, primary);
-              }}
-              onAuxClick={(event) => {
-                if (event.button !== 1) return;
-                event.stopPropagation();
-                openPrInNewTab();
-              }}
-              onDoubleClick={(event) => event.stopPropagation()}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.stopPropagation();
-                }
-              }}
-            >
-              {badgeBody}
-            </button>
-          ) : (
-            <a
-              className={badgeClassName}
-              data-web-shell-pr-badge=""
-              href={primary.url}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={ariaParts.join(' · ')}
-              {...(tabIndex !== undefined ? { tabIndex } : {})}
-              onClick={(event) => {
-                event.stopPropagation();
-                // Acknowledge only once the PR is actually opened: the desktop opener
-                // is async and can fail (it toasts), and clearing the badge on a
-                // failed open would lose the signal with no way to get it back.
-                const openedByShell = openExternalLink(event, primary.url, {
-                  onOpened: () => acknowledgePrAttention(sessionId, primary),
-                });
-                if (!openedByShell) acknowledgePrAttention(sessionId, primary);
-              }}
-              onAuxClick={(event) => {
-                // Middle-click / "open link in new tab" opens the PR without a click
-                // event, so it acknowledges too.
-                if (event.button !== 1) return;
-                event.stopPropagation();
-                acknowledgePrAttention(sessionId, primary);
-              }}
-              onDoubleClick={(event) => event.stopPropagation()}
-              onKeyDown={(event) => {
-                // Only swallow Enter — the badge must not block roving-listbox
-                // navigation keys (ArrowUp/Down/Home/End/Space) in picker dialogs.
-                // Enter would otherwise activate the native anchor on top of the
-                // dialog's confirm handling.
-                if (event.key === 'Enter') event.stopPropagation();
-              }}
-            >
-              {badgeBody}
-            </a>
-          )}
-        </TooltipTrigger>
+        <TooltipTrigger asChild>{badge}</TooltipTrigger>
         <TooltipContent
           side="top"
           sideOffset={6}

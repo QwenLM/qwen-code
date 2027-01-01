@@ -6,7 +6,7 @@ import type { JavaAgentSession } from '../components/managed/java-managed-agent-
 // a real browser and measure the pane, which is what the centering claim is
 // actually about — the header must stay at the top and stay reachable once the
 // centered group is taller than the pane.
-test('managed empty state keeps the session header at the top and reachable @smoke', async ({
+test('managed empty state keeps the session header at the top and reachable', async ({
   page,
 }) => {
   const session: JavaAgentSession = {

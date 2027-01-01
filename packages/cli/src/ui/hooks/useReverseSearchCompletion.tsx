@@ -24,8 +24,8 @@ export interface UseReverseSearchCompletionReturn {
   visibleStartIndex: number;
   showSuggestions: boolean;
   isLoadingSuggestions: boolean;
-  navigateUp: () => void;
-  navigateDown: () => void;
+  navigateUp: (wrap?: boolean) => void;
+  navigateDown: (wrap?: boolean) => void;
   setActiveSuggestionIndex: React.Dispatch<React.SetStateAction<number>>;
   handleAutocomplete: (i: number) => void;
   resetCompletionState: () => void;

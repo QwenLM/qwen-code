@@ -86,11 +86,19 @@ describe('findLegacyToolNamesInSettings', () => {
   it('accepts current names and unexpected shapes', () => {
     expect(
       findLegacyToolNamesInSettings({
-        permissions: { deny: ['Bash', 42] },
+        permissions: { deny: ['Bash', 'create_sub_session', 42] },
         tools: { core: 'Read' },
         hooks: { PreToolUse: [null, { matcher: 'Bash|Read' }] },
       }),
     ).toEqual([]);
+    expect(
+      findLegacyToolNamesInSettings({
+        permissions: { deny: ['CreateSubSession', 'CreateSubSessionTool'] },
+      }),
+    ).toEqual([
+      'permissions.deny[0]: `CreateSubSession` is a 0.28 tool name; use `create_sub_session` instead.',
+      'permissions.deny[1]: `CreateSubSessionTool` is a 0.28 tool name; use `create_sub_session` instead.',
+    ]);
     expect(findLegacyToolNamesInSettings(undefined)).toEqual([]);
   });
 });

@@ -42,6 +42,7 @@ key_hash="$({
     packages/channels/github \
     packages/channels/base \
     packages/acp-bridge \
+    packages/acp-protocol \
     packages/sdk-protocol \
     packages/core \
     patches \

@@ -9,8 +9,8 @@ import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { AgentSideConnection } from '@agentclientprotocol/sdk';
-import type { ChannelFactory } from './channel.js';
-import { createInMemoryChannel } from './inMemoryChannel.js';
+import type { ChannelFactory } from './channel/channel.js';
+import { createInMemoryChannel } from './channel/inMemoryChannel.js';
 import { deferred } from './internal/bridge-test-helpers.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import {
@@ -77,6 +77,27 @@ describe('createAcpSessionBridge session title source', () => {
     expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
       'My manual name',
     );
+    await bridge.shutdown();
+  });
+
+  it('exposes titleSource on the live session summary', async () => {
+    const bridge = makeBridge({ channelFactory: titleFactory(() => {}) });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    bridge.updateSessionMetadata(session.sessionId, {
+      displayName: 'Prompt derived',
+      titleSource: 'auto',
+    });
+    expect(bridge.getSessionSummary(session.sessionId)).toMatchObject({
+      displayName: 'Prompt derived',
+      titleSource: 'auto',
+    });
+    bridge.updateSessionMetadata(session.sessionId, {
+      displayName: 'Manual rename',
+    });
+    expect(bridge.getSessionSummary(session.sessionId)).toMatchObject({
+      displayName: 'Manual rename',
+      titleSource: 'manual',
+    });
     await bridge.shutdown();
   });
 

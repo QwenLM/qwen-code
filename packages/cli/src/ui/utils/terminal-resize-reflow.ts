@@ -107,6 +107,11 @@ function reflowModel(model: FrameModel, columns: number): number {
 export interface ResizeReflowOptions {
   /** VP / alternate-screen mode: the shrink clear may blank the viewport. */
   virtualViewport?: boolean;
+  /**
+   * Authoritative latest rendered frame from Ink. Required under incremental
+   * rendering because line-diff writes do not carry the full frame content.
+   */
+  getLastOutput?: () => string;
 }
 
 export interface TerminalResizeReflowHandle {
@@ -213,8 +218,19 @@ export function installTerminalResizeReflow(
     model.trailingNewline = stripAnsi(content).endsWith('\n');
   };
 
+  const syncModelFromInk = (columns: number) => {
+    const latest = options.getLastOutput?.();
+    if (!latest) return;
+    model.content = latest;
+    model.columns = columns;
+    model.trailingNewline = stripAnsi(latest).endsWith('\n');
+  };
+
   const onResize = () => {
     const width = stdout.columns ?? lastWidth;
+    if (width > 0 && width < lastWidth) {
+      syncModelFromInk(lastWidth);
+    }
     debugLogger.debug('resize-event', {
       width,
       lastWidth,
@@ -345,6 +361,9 @@ export function installTerminalResizeReflow(
     },
     repaint: () => {
       const columns = stdout.columns ?? lastWidth;
+      if (columns === lastWidth) {
+        syncModelFromInk(columns);
+      }
       originalWrite.call(
         stdout,
         model.columns === columns && model.content

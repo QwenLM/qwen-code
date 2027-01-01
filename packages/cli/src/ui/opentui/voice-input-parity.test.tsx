@@ -23,7 +23,10 @@ import {
   VimModeProvider,
   useVimModeState,
 } from '../contexts/VimModeContext.js';
-import type { OpenTuiComposerHandle } from './input-submission.js';
+import type {
+  OpenTuiComposerHandle,
+  OpenTuiComposerSlot,
+} from './input-submission.js';
 import type { VoiceStreamCallbacks } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 
 const mocks = vi.hoisted(() => {
@@ -318,7 +321,10 @@ vi.mock('./dialogs-confirm.js', () => ({
   OpenTuiMcpApprovalDialog: () => null,
   OpenTuiProjectHooksApprovalDialog: () => null,
 }));
-vi.mock('./theme.js', () => ({ C: new Proxy({}, { get: () => '#ffffff' }) }));
+vi.mock('./theme.js', () => ({
+  C: new Proxy({}, { get: () => '#ffffff' }),
+  getModalBackground: () => '#121214',
+}));
 
 const extensionManager = {
   setRequestConsent: vi.fn(),
@@ -479,9 +485,10 @@ describe('OpenTUI voice input through the real shell and composer', () => {
       const borders = Array.from(root?.children ?? []).filter(
         (node) => node.tagName === 'SPAN',
       );
-      expect(borders).toHaveLength(1);
+      expect(borders).toHaveLength(2);
       expect(borders[0]?.textContent).toBe(expected);
       expect(getCachedStringWidth(borders[0]?.textContent ?? '')).toBe(width);
+      expect(getCachedStringWidth(borders[1]?.textContent ?? '')).toBe(width);
       expect(mocks.state.buffer?.text).toBe('');
       expect(mocks.stop).not.toHaveBeenCalled();
       expect(mocks.transcribe).not.toHaveBeenCalled();
@@ -616,15 +623,20 @@ describe('OpenTUI voice input through the real shell and composer', () => {
         },
       },
     } as unknown as LoadedSettings;
-    const { submit } = renderVoiceApp(true, { settings });
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    const { submit } = renderVoiceApp(true, { settings, composerHandle });
+    expect(composerHandle.current?.isInputBusy?.()).toBe(false);
     await space();
     await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(1));
+    expect(composerHandle.current?.getText()).toBe('');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await space();
     expect(
       screen.getByText('Voice: transcribing', { exact: false }),
     ).toBeTruthy();
     expect(mocks.refine).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await act(async () => transcription.resolve('RAW_甲🙂'));
     await waitFor(() =>
       expect(
@@ -638,12 +650,16 @@ describe('OpenTUI voice input through the real shell and composer', () => {
     );
     expect(mocks.state.buffer?.text).toBe('');
     expect(submit).not.toHaveBeenCalled();
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     await act(async () => refinement.resolve('REFINED_甲🙂'));
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     expect(submit.mock.calls[0]?.[0]).toBe('REFINED_甲🙂');
     expect(mocks.stop).toHaveBeenCalledTimes(1);
     expect(mocks.transcribe).toHaveBeenCalledTimes(1);
     expect(mocks.state.buffer?.text).toBe('');
+    await waitFor(() =>
+      expect(composerHandle.current?.isInputBusy?.()).toBe(false),
+    );
   });
 
   it('polls the actual recorder meter and projects its level without changing the prompt', async () => {
@@ -692,7 +708,8 @@ describe('OpenTUI voice input through the real shell and composer', () => {
         },
       },
     } as unknown as LoadedSettings;
-    const { submit } = renderVoiceApp(true, { settings });
+    const composerHandle: OpenTuiComposerSlot = { current: null };
+    const { submit } = renderVoiceApp(true, { settings, composerHandle });
     await space();
     await waitFor(() => expect(mocks.stream).toHaveBeenCalledTimes(1));
     expect(mocks.streamConfig).toHaveBeenCalledWith({
@@ -711,6 +728,7 @@ describe('OpenTUI voice input through the real shell and composer', () => {
     expect(screen.getByText('INTERIM_甲🙂\\u001b[31m')).toBeTruthy();
     expect(document.body.textContent).not.toContain('\x1b');
     expect(mocks.state.buffer?.text).toBe('');
+    expect(composerHandle.current?.isInputBusy?.()).toBe(true);
     expect(submit).not.toHaveBeenCalled();
     await waitFor(() =>
       expect(session.pushAudio).toHaveBeenCalledWith(new Uint8Array([7, 8])),
@@ -911,10 +929,13 @@ describe('OpenTUI voice input through the real shell and composer', () => {
   it('uses loaded hold mode to insert released dictation without submitting', async () => {
     vi.useFakeTimers();
     try {
+      const composerHandle: OpenTuiComposerSlot = { current: null };
       const { submit } = renderVoiceApp(true, {
         settings: voiceSettings(true, 'hold'),
+        composerHandle,
       });
       await space();
+      expect(composerHandle.current?.isInputBusy?.()).toBe(true);
       expect(mocks.start).toHaveBeenCalledWith({
         silenceDetection: false,
         onAutoStop: expect.any(Function),
@@ -923,6 +944,7 @@ describe('OpenTUI voice input through the real shell and composer', () => {
         await vi.advanceTimersByTimeAsync(800);
       });
       expect(mocks.state.buffer?.text).toBe('VOICE_甲🙂_OWNED');
+      expect(composerHandle.current?.isInputBusy?.()).toBe(false);
       expect(mocks.stop).toHaveBeenCalledTimes(1);
       expect(mocks.transcribe).toHaveBeenCalledTimes(1);
       expect(submit).not.toHaveBeenCalled();

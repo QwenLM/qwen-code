@@ -35,6 +35,32 @@ const EN_MESSAGES: Record<string, Message> = {
   'chat.searchUser': 'You',
   'chat.searchAssistant': 'Assistant',
 };
+const JA_MESSAGES: Record<string, Message> = {
+  'chat.searchConversation': 'この会話を検索',
+  'chat.searchAndOutline': '検索とアウトライン',
+  'chat.searchConversationPlaceholder': 'メッセージとコードを検索…',
+  'chat.searchAndOutlinePlaceholder':
+    'メッセージとコードを検索、または以下からターンを選択…',
+  'chat.searchConversationHint':
+    '以前のコンテンツを検索するキーワードを入力してください。',
+  'chat.searchingConversation': '会話履歴を検索中…',
+  'chat.searchLoadedOnly':
+    '読み込み済みのメッセージのみ利用できます。全履歴を検索するには Qwen Code を更新してください。',
+  'chat.searchResultPosition': (vars) =>
+    `${vars?.['current']} / ${vars?.['total']} 件の結果`,
+  'chat.searchNoResults': '一致するメッセージがありません。',
+  'chat.searchPrevious': '前の結果',
+  'chat.searchNext': '次の結果',
+  'chat.searchResults': '検索結果',
+  'chat.searchResultsLimited': (vars) =>
+    `最初の ${vars?.['count']} 件の結果。検索条件を絞り込むと、より具体的な一致が得られます。`,
+  'chat.searchFailed':
+    'すべての履歴を検索できませんでした。結果が不完全な可能性があります。',
+  'chat.searchLocateFailed':
+    'この結果が見つかりませんでした。再度検索して更新してください。',
+  'chat.searchUser': 'あなた',
+  'chat.searchAssistant': 'アシスタント',
+};
 
 const messages: Record<WebShellLanguage, Record<string, Message>> = {
   en: EN_MESSAGES,
@@ -133,6 +159,7 @@ const messages: Record<WebShellLanguage, Record<string, Message>> = {
     'chat.searchUser': 'أنت',
     'chat.searchAssistant': 'المساعد',
   },
+  ja: JA_MESSAGES,
 };
 
 export function useConversationSearchI18n() {

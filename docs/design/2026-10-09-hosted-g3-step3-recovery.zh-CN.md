@@ -224,8 +224,10 @@ budget baseline，还要恢复最新已提交 usage/model-metrics ledger，避�
 
 恢复沿用已经提交的绝对 `input.accepted.deadline`，准备替代请求不能开启新的
 `deadlineMs` 时段。如果 admission 已提交但 prepared-request 快照尚未提交，
-首个模型切片保持拒绝。覆盖这一更早窗口需要另一个持久初始 Turn preparation
-plan，请求快照本身不提供该能力。
+本步骤保持拒绝，因为请求快照不覆盖这一更早窗口。后续的
+[2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.zh-CN.md)
+补上了它，且不需要另一个持久的 preparation plan：只要 journal 能证明除输入之外没有
+任何内容生效，就重新启动该 Turn。
 
 ### 5.2 只重发保存的未完成请求
 
@@ -463,11 +465,17 @@ pruning 都另行处理。
 
 本机取消立即触发 abort。若持久化追加失败，接口返回 503：当前进程停止，但取消尚未持久化，需要重试后才能依赖替代进程恢复。清理按请求的 Turn 区分其它 Turn 的债务，只有确认原 owner 释放后才清除持有租约标记。wake 输入 ID 使用与普通 acquire 相同的路径安全 Runtime 映射。暂时清理故障继续阻止新工作，直到 attachment 重试成功后解除清理阻塞。
 
-准备请求时，防御性克隆限定为 64 KiB；超限的借用视图由 Hosted publisher 同步序列化并拒绝保存，不予保留。恢复的 generation 配置只在其请求期间生效，历史恢复执行常规 registry 对账。Hosted 引用闭包校验在每个事务中共享一次引用 memo 与已验证资源缓存；引用元数据冲突检查和完整事务 census 仍保持生效。
+准备请求时，交给 Hosted publisher 的是当前会话的借用视图。publisher 在请求发出前同步将其序列化，拒绝保存超限的结果，并且从不保留该视图。恢复的 generation 配置只在其请求期间生效，历史恢复执行常规 registry 对账。Hosted 引用闭包校验在每个事务中共享一次引用 memo 与已验证资源缓存；引用元数据冲突检查和完整事务 census 仍保持生效。
 
 ## 复审修正：请求意图与清理可用性（2026-10-12）
 
 prepared request 新增可选 boolean `allowPersistentRetry`，记录主模型或 fallback 的重试资格。重发还需当前 unattended-retry 显式开启；不持久化凭据，也不为 fallback 开启无限重试。TS 和 Java reader 接受旧六字段 prepared 及新七字段形状，校验 boolean 类型并拒绝未知字段。旧快照没有主模型资格证据，继续使用有限重试。这修改的是尚未合入的 G3 嵌套 codec，不证明与本 PR 早期修订兼容，也不放宽已发布 G2 的 reader-floor 门禁。
+
+一份 prepared request 中有两份对话：`history` 用于恢复会话状态，`request.contents` 是模型实际收到的内容。后者由前者加工而来，几乎总是重复前者的条目，因此在保存格式中，`contents` 里与 `history` 某一条相等的条目会换成该条目的序号。查找只向前进行，最多看到上一次匹配之后的 8 条 history，以限制开销。不同的条目仍完整保存。
+
+而 `history` 又重复了 Session 已提交的消息，因此在保存格式中，由完整的已提交消息组成的 history 条目会换成这些消息的 ID 列表。会话把多条消息合并成一个条目时，列表中有多个 ID，例如并行工具结果，以及 Turn 进行中用户发来的消息。与已提交消息不同的条目仍完整保存，例如已清除的工具结果、压缩摘要，以及附加了提醒的 prompt。已提交的消息与 Session 保留同样长的时间，因此这些 ID 一直有效。Turn 在自己已经读取或写入的消息中查找 ID，因此保存请求不需要额外读取 Store。只有恢复未完成的模型轮次时才会读回这些消息，使用的是加载 Session 的同一个投影。
+
+request digest 覆盖保存后的格式，reader 校验 digest 之后先还原完整的 history，再还原完整的 contents。如果缺少某条消息，恢复会失败，而不会得到缩短的 history。reader 也接受不含 ID 或不含序号的已存请求。Java Store 只检查 `history` 和 `contents` 是数组。早于其中任一改动的 Harness 会把较新的格式当作无效内容拒绝，因此在滚动更新期间，它无法恢复由新版 Harness 保存请求的 Turn。
 
 包含外部化图片引用的 history 依赖内存 payload 表，该表不在持久快照中。普通在线请求保留原有图片重新附加行为，但 capture callback 将该快照标记为不支持。冷 reader 和直接 prepared 重发也会在推理前拒绝旧的不安全图片引用快照。主模型已完成且最终回答已提交时仍可只补终态；这不代表恢复图片历史。
 

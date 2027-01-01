@@ -16,6 +16,14 @@ export const WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY = 'qwen.workspace.mtimeMs';
 export const WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY =
   'qwen.workspace.sizeBytes';
 export const PUBLISHED_CONTENT_SHA256_METADATA_KEY = 'qwen.published.sha256';
+export const PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY =
+  'qwen.published.sourceWorkspacePath';
+export const PUBLISHED_SOURCE_SHA256_METADATA_KEY =
+  'qwen.published.sourceSha256';
+export const PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY =
+  'qwen.published.sourceArtifactId';
+export const PUBLISHED_SOURCE_REVISION_METADATA_KEY =
+  'qwen.published.sourceRevision';
 export const MAX_PERSISTED_ARTIFACTS = 500;
 export const MAX_PERSISTED_TURN_ATTRIBUTIONS = 100;
 const MAX_PERSISTED_EVENT_CHANGES = 800;
@@ -177,6 +185,8 @@ export type SessionArtifactPersistedRemovalReason =
 export interface SessionArtifactPersistedChange {
   action: SessionArtifactPersistedChangeAction;
   artifactId: string;
+  // The producer of a live registration can differ from the card's owner.
+  workspaceContentRegisteredBy?: PersistedSessionArtifactSource | 'import';
   artifact?: PersistedSessionArtifact;
   reason?: SessionArtifactPersistedRemovalReason;
 }
@@ -462,16 +472,31 @@ export function remapSessionArtifactPayloadForFork(
       ...snapshotWithoutMarkers
     } = snapshot;
     const artifacts: PersistedSessionArtifact[] = [];
+    const forkSafeSnapshotArtifacts =
+      snapshot.artifacts.filter(isForkSafeArtifact);
     for (const artifact of snapshot.artifacts) {
-      const remapped = remapForkSafeSessionArtifactForFork(
+      if (isForkSafeArtifact(artifact)) {
+        const identityKey = sessionArtifactIdentityKey(artifact);
+        remappedArtifactIds.set(
+          artifact.id,
+          identityKey
+            ? stableSessionArtifactId(newSessionId, identityKey)
+            : stableSessionArtifactId(
+                newSessionId,
+                `fork:${sourceSessionId}:${artifact.id}`,
+              ),
+        );
+      } else {
+        seedForkArtifactIdRemap(artifact, newSessionId, remappedArtifactIds);
+      }
+    }
+    for (const artifact of forkSafeSnapshotArtifacts) {
+      const remapped = remapSessionArtifactForFork(
         artifact,
         sourceSessionId,
         newSessionId,
+        remappedArtifactIds,
       );
-      if (!remapped) {
-        seedForkArtifactIdRemap(artifact, newSessionId, remappedArtifactIds);
-        continue;
-      }
       remappedArtifactIds.set(artifact.id, remapped.id);
       artifacts.push(remapped);
     }
@@ -486,6 +511,7 @@ export function remapSessionArtifactPayloadForFork(
           artifact,
           sourceSessionId,
           newSessionId,
+          remappedArtifactIds,
         );
         if (!remapped) {
           seedForkArtifactIdRemap(artifact, newSessionId, remappedArtifactIds);
@@ -536,6 +562,7 @@ export function remapSessionArtifactPayloadForFork(
             change.artifact,
             sourceSessionId,
             newSessionId,
+            remappedArtifactIds,
           );
           if (!artifact) {
             if (change.action !== 'removed') return undefined;
@@ -592,9 +619,15 @@ function remapForkSafeSessionArtifactForFork(
   artifact: PersistedSessionArtifact,
   sourceSessionId: string,
   newSessionId: string,
+  remappedArtifactIds?: ReadonlyMap<string, string>,
 ): PersistedSessionArtifact | undefined {
   if (!isForkSafeArtifact(artifact)) return undefined;
-  return remapSessionArtifactForFork(artifact, sourceSessionId, newSessionId);
+  return remapSessionArtifactForFork(
+    artifact,
+    sourceSessionId,
+    newSessionId,
+    remappedArtifactIds,
+  );
 }
 
 function seedForkArtifactIdRemap(
@@ -643,6 +676,7 @@ function remapSessionArtifactForFork(
   artifact: PersistedSessionArtifact,
   sourceSessionId: string,
   newSessionId: string,
+  remappedArtifactIds?: ReadonlyMap<string, string>,
 ): PersistedSessionArtifact {
   const sourceTurnPrefix = `${sourceSessionId}########`;
   const remapTurnId = (turnId: string): string =>
@@ -656,6 +690,10 @@ function remapSessionArtifactForFork(
         newSessionId,
         `fork:${sourceSessionId}:${artifact.id}`,
       );
+  const metadata = remapArtifactMetadataForFork(
+    artifact.metadata,
+    remappedArtifactIds,
+  );
   const next: PersistedSessionArtifact = {
     ...artifact,
     id,
@@ -671,10 +709,46 @@ function remapSessionArtifactForFork(
         }
       : {}),
   };
+  if (metadata) {
+    next.metadata = metadata;
+  } else {
+    delete next.metadata;
+  }
   delete next.contentRef;
   delete next.expiresAt;
   delete next.clientId;
   return next;
+}
+
+function remapArtifactMetadataForFork(
+  metadata: Record<string, string | number | boolean | null> | undefined,
+  remappedArtifactIds?: ReadonlyMap<string, string>,
+): Record<string, string | number | boolean | null> | undefined {
+  if (!metadata) return undefined;
+  const hasSourceLink = Object.keys(metadata).some(
+    isPublishedSourceLinkMetadataKey,
+  );
+  if (!hasSourceLink) {
+    return metadata;
+  }
+  const oldSourceArtifactId =
+    metadata[PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY];
+  const mappedSourceId =
+    typeof oldSourceArtifactId === 'string' && oldSourceArtifactId
+      ? remappedArtifactIds?.get(oldSourceArtifactId)
+      : undefined;
+  if (mappedSourceId) {
+    return {
+      ...metadata,
+      [PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY]: mappedSourceId,
+    };
+  }
+  const stripped = Object.fromEntries(
+    Object.entries(metadata).filter(
+      ([key]) => !isPublishedSourceLinkMetadataKey(key),
+    ),
+  );
+  return Object.keys(stripped).length > 0 ? stripped : undefined;
 }
 
 function isForkSafeArtifact(artifact: PersistedSessionArtifact): boolean {
@@ -914,9 +988,18 @@ function normalizePersistedChange(
     return undefined;
   }
   const reason = value['reason'];
+  const registeredBy = normalizeLiteral(value['workspaceContentRegisteredBy'], [
+    'tool',
+    'hook',
+    'client',
+    'import',
+  ]);
   return {
     action,
     artifactId,
+    ...(action !== 'removed' && registeredBy
+      ? { workspaceContentRegisteredBy: registeredBy }
+      : {}),
     ...(artifact ? { artifact } : {}),
     ...(reason === 'explicit' ||
     reason === 'eviction' ||
@@ -1092,8 +1175,10 @@ function normalizeMetadata(
       typeof item === 'boolean'
     ) {
       if (
-        isAdoptableContentFingerprintKey(key) &&
-        !isContentFingerprintMetadataEntry(key, item)
+        (isAdoptableContentFingerprintKey(key) &&
+          !isContentFingerprintMetadataEntry(key, item)) ||
+        (isPublishedSourceLinkMetadataKey(key) &&
+          !isPublishedSourceLinkMetadataEntry(key, item))
       ) {
         continue;
       }
@@ -1133,6 +1218,74 @@ export function isAdoptableContentFingerprintKey(key: string): boolean {
   );
 }
 
+export function isStoreOwnedPublishedSourceMetadataKey(key: string): boolean {
+  return (
+    key === PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY ||
+    key === PUBLISHED_SOURCE_REVISION_METADATA_KEY
+  );
+}
+
+export function isPublisherSuppliedSourceMetadataKey(key: string): boolean {
+  return (
+    key === PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY ||
+    key === PUBLISHED_SOURCE_SHA256_METADATA_KEY
+  );
+}
+
+export function isPublishedSourceLinkMetadataKey(key: string): boolean {
+  return (
+    isStoreOwnedPublishedSourceMetadataKey(key) ||
+    isPublisherSuppliedSourceMetadataKey(key)
+  );
+}
+
+export function isValidPublishedSourceWorkspacePath(value: string): boolean {
+  if (
+    !value ||
+    value.length > MAX_PERSISTED_PATH_CHARS ||
+    hasControlCharacter(value) ||
+    hasUnsafeDisplayPayload(value) ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.includes('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return false;
+  }
+  return !value
+    .split('/')
+    .some((segment) => segment === '' || segment === '.' || segment === '..');
+}
+
+export function isPublishedSourceLinkMetadataEntry(
+  key: string,
+  value: string | number | boolean | null,
+): boolean {
+  if (key === PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY) {
+    return (
+      typeof value === 'string' && isValidPublishedSourceWorkspacePath(value)
+    );
+  }
+  if (key === PUBLISHED_SOURCE_SHA256_METADATA_KEY) {
+    return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+  }
+  if (key === PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY) {
+    return (
+      typeof value === 'string' &&
+      value.trim().length > 0 &&
+      value.length <= MAX_PERSISTED_ID_CHARS &&
+      !hasControlCharacter(value) &&
+      !hasUnsafeDisplayPayload(value)
+    );
+  }
+  if (key === PUBLISHED_SOURCE_REVISION_METADATA_KEY) {
+    return (
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+    );
+  }
+  return false;
+}
+
 function hasControlCharacter(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
@@ -1169,7 +1322,9 @@ export function metadataBudgetBytes(
   }
   const userMetadata = Object.fromEntries(
     Object.entries(metadata).filter(
-      ([key, value]) => !isContentFingerprintMetadataEntry(key, value),
+      ([key, value]) =>
+        !isContentFingerprintMetadataEntry(key, value) &&
+        !isPublishedSourceLinkMetadataEntry(key, value),
     ),
   );
   return Buffer.byteLength(JSON.stringify(userMetadata), 'utf8');

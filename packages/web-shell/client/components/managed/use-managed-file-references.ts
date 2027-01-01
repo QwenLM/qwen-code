@@ -43,6 +43,7 @@ export function useManagedFileReferences(
         cwdRelative: string;
         contextRevision?: number;
         state?: string;
+        filesSupported?: boolean;
       }
     | undefined,
   sessionId = 'new',
@@ -56,6 +57,7 @@ export function useManagedFileReferences(
     cwdRelative,
     workspace?.contextRevision,
     workspace?.state,
+    workspace?.filesSupported,
     sessionId,
   ]);
   const active = useRef(false);
@@ -76,6 +78,7 @@ export function useManagedFileReferences(
       !api ||
       !workspaceId ||
       !cwdRelative ||
+      workspace?.filesSupported === false ||
       (workspace?.state && workspace.state !== 'ready')
     )
       return undefined;
@@ -209,6 +212,7 @@ export function useManagedFileReferences(
     source,
     clientId,
     workspace?.state,
+    workspace?.filesSupported,
     sessionId,
   ]);
 

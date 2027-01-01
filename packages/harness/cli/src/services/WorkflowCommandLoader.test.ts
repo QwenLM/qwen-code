@@ -182,8 +182,8 @@ describe('WorkflowCommandLoader', () => {
       });
       expect(recordUsage).toHaveBeenCalledExactlyOnceWith('audit');
       expect(pre).toHaveBeenCalledOnce();
-      expect(post.mock.calls[0][9]).toMatchObject({ skill_type: 'workflow' });
-      expect(post.mock.calls[0][11]).toMatchObject({
+      expect(post.mock.calls[0][9]).toMatchObject({
+        skillContext: { skill_type: 'workflow' },
         extensionExecution: { name: 'audit', status: 'success' },
         extensionFeatures: { activationSource: 'slash_command' },
       });

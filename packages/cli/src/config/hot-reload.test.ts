@@ -36,6 +36,7 @@ import {
   mcpGatingEqual,
 } from './hot-reload.js';
 import {
+  LoadedMcpApprovals,
   loadMcpApprovals,
   resetMcpApprovalsForTesting,
 } from './mcpApprovals.js';
@@ -117,9 +118,11 @@ interface FakeConfigState {
   approvalMode?: ApprovalMode;
   bareMode?: boolean;
   safeMode?: boolean;
+  unattended?: boolean;
 }
 
 function makeFakeConfig(cwd: string, state: FakeConfigState) {
+  const prepareMcpServersReload = vi.fn(async () => {});
   const reinitializeMcpServers = vi.fn(async () => {});
   const setExcludedMcpServers = vi.fn((v: string[]) => {
     state.gating.excluded = v;
@@ -132,6 +135,7 @@ function makeFakeConfig(cwd: string, state: FakeConfigState) {
   });
   const config = {
     getApprovalMode: () => state.approvalMode ?? ApprovalMode.DEFAULT,
+    isInteractive: () => !state.unattended,
     getBareMode: () => state.bareMode ?? false,
     isSafeMode: () => state.safeMode ?? false,
     getTargetDir: () => cwd,
@@ -147,10 +151,12 @@ function makeFakeConfig(cwd: string, state: FakeConfigState) {
     setExcludedMcpServers,
     setAllowedMcpServers,
     setPendingMcpServers,
+    prepareMcpServersReload,
     reinitializeMcpServers,
   } as unknown as Config;
   return {
     config,
+    prepareMcpServersReload,
     reinitializeMcpServers,
     setExcludedMcpServers,
     setAllowedMcpServers,
@@ -189,6 +195,7 @@ describe('registerMcpHotReload', () => {
 
   afterEach(() => {
     delete process.env['QWEN_CODE_MCP_APPROVALS_PATH'];
+    vi.unstubAllEnvs();
     resetMcpApprovalsForTesting();
     fs.rmSync(cwd, { recursive: true, force: true });
   });
@@ -406,6 +413,61 @@ describe('registerMcpHotReload', () => {
     expect(fc.setAllowedMcpServers).toHaveBeenCalledWith(['x']);
   });
 
+  it('materializes before applying admission lists; a prepare failure leaves them untouched', async () => {
+    const fc = makeFakeConfig(cwd, { settingsMcp: {}, gating: {} });
+    fc.prepareMcpServersReload.mockRejectedValueOnce(
+      new Error('checkout conflict'),
+    );
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { local: { command: 'node' } };
+    merged.mcp = { excluded: ['local'] };
+    await listener([]);
+
+    expect(fc.prepareMcpServersReload).toHaveBeenCalledOnce();
+    expect(fc.setExcludedMcpServers).not.toHaveBeenCalled();
+    expect(fc.setAllowedMcpServers).not.toHaveBeenCalled();
+    expect(fc.setPendingMcpServers).not.toHaveBeenCalled();
+    expect(fc.reinitializeMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('passes prospective gating to prepareMcpServersReload before applying it', async () => {
+    const fc = makeFakeConfig(cwd, { settingsMcp: {}, gating: {} });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { local: { command: 'node', scope: 'workspace' } };
+    merged.mcp = { excluded: ['other'] };
+    await listener([]);
+
+    expect(fc.prepareMcpServersReload).toHaveBeenCalledWith(
+      { local: { command: 'node', scope: 'workspace' } },
+      undefined,
+      { excluded: ['other'], pending: ['local'] },
+    );
+    expect(fc.prepareMcpServersReload.mock.invocationCallOrder[0]).toBeLessThan(
+      fc.setExcludedMcpServers.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('passes undefined prospective excluded list when settings removed gating', async () => {
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: { local: { command: 'node' } },
+      gating: { excluded: ['local'] },
+    });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { local: { command: 'node' } };
+    merged.mcp = {};
+    await listener([]);
+
+    expect(fc.prepareMcpServersReload).toHaveBeenCalledWith(
+      { local: { command: 'node' } },
+      undefined,
+      { excluded: undefined, pending: [] },
+    );
+    expect(fc.setExcludedMcpServers).toHaveBeenCalledWith([]);
+  });
+
   it('does NOT reconcile when neither servers nor admission lists changed', async () => {
     const fc = makeFakeConfig(cwd, {
       settingsMcp: { a: { command: 'a' } },
@@ -579,6 +641,64 @@ describe('registerMcpHotReload', () => {
     } finally {
       appEvents.off(AppEvent.McpPendingApprovalChanged, spy);
     }
+  });
+
+  it('unattended: reads new rejections from the worktree and main checkout', async () => {
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: {},
+      gating: {},
+      unattended: true,
+    });
+    const mainCheckoutRoot = path.join(cwd, 'main');
+    Object.assign(settings, {
+      workspace: {
+        path: path.join(
+          mainCheckoutRoot,
+          'subdirectory',
+          '.qwen',
+          'settings.json',
+        ),
+      },
+    });
+    const { file } = loadMcpApprovals();
+    registerMcpHotReload(
+      watcher,
+      settings,
+      fc.config,
+      undefined,
+      mainCheckoutRoot,
+    );
+    const otherProcess = new LoadedMcpApprovals({ ...file, config: {} }, []);
+    const old = { command: 'v1' };
+    await otherProcess.setState(cwd, 'old', old, 'rejected');
+    await otherProcess.setState(mainCheckoutRoot, 'main', old, 'rejected');
+
+    merged.mcpServers = {
+      new: { command: 'new', scope: 'workspace' },
+      old: { command: 'v2', scope: 'workspace' },
+      main: { command: 'v2', scope: 'workspace' },
+    };
+    await listener([]);
+
+    expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['old', 'main']);
+  });
+
+  it('keeps a newly added project MCP server pending in a container sandbox', async () => {
+    vi.stubEnv('SANDBOX', 'qwen-code-sandbox-test');
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: {},
+      gating: {},
+      unattended: true,
+    });
+    Object.assign(settings, {
+      workspace: { path: path.join(cwd, '.qwen', 'settings.json') },
+    });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { ws: { command: 'fixture', scope: 'workspace' } };
+    await listener([]);
+
+    expect(fc.setPendingMcpServers).toHaveBeenCalledWith(['ws']);
   });
 
   it('YOLO: does not compute pending or emit McpPendingApprovalChanged for gated servers', async () => {

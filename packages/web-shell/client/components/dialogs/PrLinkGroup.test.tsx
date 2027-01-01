@@ -4,15 +4,14 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { it, expect, vi } from 'vitest';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
+import { STACK_ACTIVITY_HISTORY_LIMIT } from '../autofixPr/watch-stack-conflict';
 import { PrLinkGroup, usePrGroups } from './PrLinkGroup';
 import type { Row } from './AutofixPrWatchesDialog';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const load = vi.hoisted(() => vi.fn());
 const changeLifecycle = vi.hoisted(() => vi.fn());
@@ -36,7 +35,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     changePrLifecycle: changeLifecycle,
   }),
 }));
-
 function View({ ids }: { ids: string[] }) {
   const workspaces = ids.map((id) => ({
     id,
@@ -54,7 +52,6 @@ function View({ ids }: { ids: string[] }) {
   );
   return <>{groups.map((g) => g.key).join(',')}</>;
 }
-
 const noRows: Row[] = [];
 function MemoView() {
   const [, bump] = useState(0);
@@ -78,8 +75,275 @@ function MemoView() {
     </button>
   );
 }
+const stateWorkspaces = [
+  {
+    id: 'w1',
+    cwd: '/w1',
+    trusted: true,
+    primary: true,
+    kind: 'ordinary' as const,
+  },
+];
+let captured: ReturnType<typeof usePrGroups> | undefined;
+function Probe({ version }: { version: number }) {
+  const refresh = useMemo(() => new Map([['w1', version]]), [version]);
+  captured = usePrGroups([], stateWorkspaces, refresh);
+  return null;
+}
+function viewState() {
+  const { groups, confirmedCwds } = captured!;
+  const links = groups
+    .flatMap((g) => g.links)
+    .map((l) => {
+      const a = l.activity;
+      return `${l.sessionId}:${
+        a?.verification?.status ??
+        (a?.reviewDecision === null
+          ? 'cleared'
+          : (a?.reviewDecision ?? a?.checks ?? 'none'))
+      }`;
+    });
+  return {
+    confirmed: String(confirmedCwds.has('/w1')),
+    links: links.join(','),
+  };
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+it('merges partial binding snapshots, preserves uncovered links, and withholds confirmation until complete', async () => {
+  load.mockReset();
+  const at = '2026-12-21T10:00:00Z';
+  const link = (sessionId: string, activity: object) => ({
+    url: 'https://github.com/o/r/pull/1',
+    kind: 'binding' as const,
+    sessionId,
+    activity: { observedAt: at, checks: 'passing', ...activity },
+  });
+  load
+    .mockResolvedValueOnce({
+      partial: false,
+      links: [
+        link('verify', {
+          verification: { status: 'failed', updatedAt: at },
+        }),
+        link('bind', { reviewDecision: null }),
+      ],
+    })
+    .mockResolvedValueOnce({
+      partial: true,
+      bindingsPartial: true,
+      links: [],
+    })
+    .mockResolvedValueOnce({
+      partial: false,
+      links: [link('verify', { reviewDecision: 'approved' })],
+    });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    expect(viewState()).toEqual({
+      confirmed: 'true',
+      links: 'verify:failed,bind:cleared',
+    });
+    await act(async () => root.render(<Probe version={1} />));
+    expect(viewState()).toEqual({
+      confirmed: 'false',
+      links: 'verify:failed,bind:cleared',
+    });
+    await act(async () => root.render(<Probe version={2} />));
+    expect(viewState()).toEqual({
+      confirmed: 'true',
+      links: 'verify:approved',
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+it('drops removed binding links while retaining verify state on verify-only partial refreshes', async () => {
+  load.mockReset();
+  const at = '2026-12-21T10:00:00Z';
+  const later = '2026-12-21T10:05:00Z';
+  const link = (
+    sessionId: string,
+    kind: 'binding' | 'verify',
+    activity: object,
+  ) => ({
+    url: 'https://github.com/o/r/pull/1',
+    kind,
+    sessionId,
+    activity: { observedAt: at, ...activity },
+  });
+  load
+    .mockResolvedValueOnce({
+      partial: false,
+      links: [
+        link('verify', 'verify', {
+          verification: { status: 'failed', updatedAt: at },
+        }),
+        link('bind', 'binding', { reviewDecision: null }),
+      ],
+    })
+    .mockResolvedValueOnce({
+      partial: true,
+      linksPartial: true,
+      bindingsPartial: false,
+      links: [
+        link('verify', 'verify', {
+          observedAt: later,
+          verification: { status: 'passed', updatedAt: later },
+        }),
+      ],
+    });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    expect(viewState()).toEqual({
+      confirmed: 'true',
+      links: 'verify:failed,bind:cleared',
+    });
+    await act(async () => root.render(<Probe version={1} />));
+    expect(viewState()).toEqual({
+      confirmed: 'false',
+      links: 'verify:passed',
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
 
+it('keeps raw observations separate from merged fields over partial refreshes', async () => {
+  const link = {
+    url: 'https://github.com/o/r/pull/1',
+    kind: 'binding',
+    sessionId: 'up',
+  };
+  const old = { observedAt: '2026-12-21T10:00:00Z', mergeable: 'conflicting' };
+  const fresh = { observedAt: '2026-12-21T10:11:00Z', checks: 'passing' };
+  load
+    .mockReset()
+    .mockResolvedValueOnce({ links: [{ ...link, activity: old }] })
+    .mockResolvedValueOnce({
+      links: [{ ...link, activity: fresh }],
+      bindingsPartial: true,
+    })
+    .mockResolvedValueOnce({ links: [], bindingsPartial: true });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    for (const version of [1, 2]) {
+      await act(async () => root.render(<Probe version={version} />));
+      const binding = captured!.groups[0]!.links[0]!;
+      expect(binding.activity).toEqual({ ...old, ...fresh });
+      expect(binding.observedActivity).toEqual(fresh);
+    }
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('keeps bounded observation history across partial and full refreshes', async () => {
+  const link = {
+    url: 'https://github.com/o/r/pull/1',
+    kind: 'binding' as const,
+    sessionId: 'up',
+  };
+  const oldConflict = {
+    observedAt: '2026-12-21T10:00:00Z',
+    mergeable: 'conflicting',
+    headSha: 'a'.repeat(40),
+  };
+  const freshChecks = {
+    observedAt: '2026-12-21T10:05:00Z',
+    checks: 'passing',
+    headSha: 'a'.repeat(40),
+  };
+  const laterChecks = {
+    ...freshChecks,
+    observedAt: '2026-12-21T10:06:00Z',
+  };
+  load
+    .mockReset()
+    .mockResolvedValueOnce({ links: [{ ...link, activity: oldConflict }] })
+    .mockResolvedValueOnce({
+      links: [{ ...link, activity: freshChecks }],
+      bindingsPartial: true,
+    })
+    .mockResolvedValueOnce({
+      links: [{ ...link, activity: laterChecks }],
+    });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    for (const version of [1, 2]) {
+      await act(async () => root.render(<Probe version={version} />));
+      const binding = captured!.groups[0]!.links[0]!;
+      expect(binding.activityHistory?.length).toBeLessThanOrEqual(
+        STACK_ACTIVITY_HISTORY_LIMIT,
+      );
+      expect(
+        binding.activityHistory?.find(
+          (entry) =>
+            entry.observedAt === oldConflict.observedAt &&
+            entry.mergeable === 'conflicting',
+        ),
+      ).toMatchObject(oldConflict);
+    }
+    expect(
+      captured!.groups[0]!.links[0]!.activityHistory?.find(
+        (entry) => entry.observedAt === laterChecks.observedAt,
+      ),
+    ).toMatchObject(laterChecks);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('refetches after a superseded refresh settles and never confirms the stale result as latest', async () => {
+  load.mockReset();
+  const at = '2026-12-21T10:00:00Z';
+  const snapshot = (observedAt: string, reviewDecision: 'approved' | null) => ({
+    partial: false,
+    links: [
+      {
+        url: 'https://github.com/o/r/pull/1',
+        kind: 'binding' as const,
+        sessionId: 's',
+        activity: { observedAt, checks: 'passing', reviewDecision },
+      },
+    ],
+  });
+  const stale = deferred<ReturnType<typeof snapshot>>();
+  const catchUp = deferred<ReturnType<typeof snapshot>>();
+  load
+    .mockResolvedValueOnce(snapshot(at, 'approved'))
+    .mockReturnValueOnce(stale.promise)
+    .mockReturnValueOnce(catchUp.promise);
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    expect(viewState().confirmed).toBe('true');
+    await act(async () => root.render(<Probe version={1} />));
+    expect(viewState().confirmed).toBe('false');
+    await act(async () => root.render(<Probe version={2} />));
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => stale.resolve(snapshot(at, 'approved')));
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(viewState().confirmed).toBe('false');
+    await act(async () =>
+      catchUp.resolve(snapshot('2026-12-21T10:05:00Z', null)),
+    );
+    expect(viewState()).toEqual({ confirmed: 'true', links: 's:cleared' });
+  } finally {
+    act(() => root.unmount());
+  }
+});
 it('does not starve slow reads across refreshes, and drops results after a scope switch', async () => {
+  load.mockReset();
   const container = document.createElement('div');
   const root = createRoot(container);
   const render = (...ids: string[]) =>
@@ -117,7 +381,6 @@ it('does not starve slow reads across refreshes, and drops results after a scope
     act(() => root.unmount());
   }
 });
-
 it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl channels, and ignores invalid observedAt', async () => {
   load.mockReset();
   load.mockResolvedValue({
@@ -153,7 +416,6 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
       },
     },
   });
-
   function Harness() {
     const workspaces = useMemo(
       () => [
@@ -188,7 +450,6 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
       </I18nProvider>
     );
   }
-
   const container = document.createElement('div');
   const root = createRoot(container);
   try {
@@ -213,7 +474,6 @@ it('marks untrusted scopes partial, merges dotted ported hosts with baseUrl chan
     act(() => root.unmount());
   }
 });
-
 it('localizes PrLinkGroup enums in zh-TW and hides Unknown header for watch-only cards (R1-3, R1-5, R1-22)', async () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -237,7 +497,6 @@ it('localizes PrLinkGroup enums in zh-TW and hides Unknown header for watch-only
     );
     expect(container.textContent).not.toContain('CI: Unknown');
     expect(container.textContent).not.toContain('Recent Channels: Unknown');
-
     // Linked card in zh-TW renders localized check & mergeable labels (not raw English enums).
     await act(async () =>
       root.render(
@@ -276,7 +535,6 @@ it('localizes PrLinkGroup enums in zh-TW and hides Unknown header for watch-only
     act(() => root.unmount());
   }
 });
-
 it('localizes every bound role enum, including review, instead of printing it raw', async () => {
   const container = document.createElement('div');
   const root = createRoot(container);
@@ -313,7 +571,6 @@ it('localizes every bound role enum, including review, instead of printing it ra
       expect(container.textContent).toContain(`已绑定 · ${label}`);
       expect(container.textContent).not.toContain(role);
     }
-
     // A role the daemon adds later still prints its own name, not undefined.
     await act(async () =>
       root.render(
@@ -345,7 +602,6 @@ it('localizes every bound role enum, including review, instead of printing it ra
     act(() => root.unmount());
   }
 });
-
 it('renders the unlinked state, runs the lifecycle action, and localizes a stale-revision conflict', async () => {
   const { PrLifecycleControls } = await import('./PrLifecycleControls');
   const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
@@ -392,7 +648,6 @@ it('renders the unlinked state, runs the lifecycle action, and localizes a stale
     await act(async () => link!.click());
     expect(changeLifecycle.mock.calls).toEqual([[task, 'link', 'w1']]);
     expect(onError).not.toHaveBeenCalled();
-
     changeLifecycle.mockRejectedValue(
       new DaemonHttpError(
         409,
@@ -408,7 +663,6 @@ it('renders the unlinked state, runs the lifecycle action, and localizes a stale
     expect((onError.mock.calls[0]![0] as Error).message).toBe(
       '任务状态已变更，请刷新后重试。',
     );
-
     // The same status also means the live owner is gone: that is different
     // guidance and must keep the daemon's own text.
     changeLifecycle.mockRejectedValue(
@@ -422,7 +676,6 @@ it('renders the unlinked state, runs the lifecycle action, and localizes a stale
     expect((onError.mock.calls[1]![0] as Error).message).toBe(
       'Live watch owner unavailable',
     );
-
     changeLifecycle.mockRejectedValue(new Error('daemon exploded'));
     await act(async () => link!.click());
     expect((onError.mock.calls[2]![0] as Error).message).toBe(
@@ -432,7 +685,6 @@ it('renders the unlinked state, runs the lifecycle action, and localizes a stale
     act(() => root.unmount());
   }
 });
-
 it('groups once per snapshot instead of rescanning the journal on every render', async () => {
   load.mockReset();
   journalUrl.mockReset();

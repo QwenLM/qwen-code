@@ -1,8 +1,11 @@
 package com.alibaba.qwen.code.managedagent.starter;
 
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.config.DeploymentEvidenceHost;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentConfiguration;
+import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.runtimebroker.service.DeploymentEvidence;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
@@ -16,10 +19,13 @@ import org.springframework.web.bind.annotation.RestController;
 import javax.sql.DataSource;
 
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ManagedAgentStarterTest {
+    private static final DeploymentEvidence.Scope SCOPE =
+            new DeploymentEvidence.Scope("provider", "pool", "revision", "policy", "trust");
     private ApplicationContextRunner runner() {
         return new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(
@@ -66,7 +72,68 @@ class ManagedAgentStarterTest {
 
     @Test
     void servletHostWithRuntimeBrokerBootsWithoutTerminalBean() {
-        new WebApplicationContextRunner()
+        brokerRunner().run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(ManagedAgentService.class)).isNotNull();
+        });
+    }
+
+    @Test
+    void sharedProfilesRejectBeforeHostAttachment() {
+        for (String profile : new String[] {"enterprise", "untrusted-saas"}) {
+            AtomicInteger attachments = new AtomicInteger();
+            brokerRunner()
+                    .withBean(DeploymentEvidenceHost.class,
+                            () -> new DeploymentEvidenceHost(SCOPE, ignored -> attachments.incrementAndGet()))
+                    .withPropertyValues("qwen.managed-agent.security.profile=" + profile)
+                    .run(context -> {
+                        assertThat(context).hasFailed();
+                        assertThat(context.getStartupFailure()).hasRootCauseMessage(
+                                "Shared Managed security profiles are not supported.");
+                        assertThat(attachments.get()).isZero();
+                    });
+        }
+    }
+
+    @Test
+    void sharedProfilesRejectWithoutHost() {
+        for (String profile : new String[] {"enterprise", "untrusted-saas"}) {
+            brokerRunner()
+                    .withPropertyValues("qwen.managed-agent.security.profile=" + profile)
+                    .run(context -> {
+                        assertThat(context).hasFailed();
+                        assertThat(context.getStartupFailure()).hasRootCauseMessage(
+                                "Shared Managed security profiles are not supported.");
+                    });
+        }
+    }
+
+    @Test
+    void unknownProfilesRejectWithoutHost() {
+        brokerRunner()
+                .withPropertyValues("qwen.managed-agent.security.profile=unrecognised")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure()).hasRootCauseMessage(
+                            "Unknown Managed security profile.");
+                });
+    }
+
+    @Test
+    void hostStartsWhenSecurityProfileOmitted() {
+        AtomicInteger attachments = new AtomicInteger();
+        brokerRunner()
+                .withBean(DeploymentEvidenceHost.class,
+                        () -> new DeploymentEvidenceHost(SCOPE, ignored -> attachments.incrementAndGet()))
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context.getBean(EmbeddedRuntimeBroker.class)).isNotNull();
+                    assertThat(attachments.get()).isEqualTo(1);
+                });
+    }
+
+    private static WebApplicationContextRunner brokerRunner() {
+        return new WebApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(
                         ManagedAgentAutoConfiguration.class,
                         JacksonAutoConfiguration.class,
@@ -86,11 +153,7 @@ class ManagedAgentStarterTest {
                         "qwen.managed-agent.runtime-broker.token=broker-tok",
                         "qwen.managed-agent.harness.capability-digest=cap-1",
                         "qwen.managed-agent.runtime-broker.credential-key-id=k1",
-                        "qwen.managed-agent.runtime-broker.credential-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")
-                .run(context -> {
-                    assertThat(context).hasNotFailed();
-                    assertThat(context.getBean(ManagedAgentService.class)).isNotNull();
-                });
+                        "qwen.managed-agent.runtime-broker.credential-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
     }
 
     @Configuration(proxyBeanMethods = false)

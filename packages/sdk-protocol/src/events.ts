@@ -30,6 +30,7 @@ import {
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
 } from '@qwen-code/acp-bridge/daemonEventTypes';
 export {
   MID_TURN_MESSAGE_INJECTED_EVENT,
@@ -37,7 +38,10 @@ export {
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
 };
+
+export const SWARM_UPDATED_EVENT = 'swarm_updated' as const;
 
 export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
   'session_update',
@@ -52,12 +56,14 @@ export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
   'session_recording_degraded',
   'artifact_changed',
   'source_changed',
+  SWARM_UPDATED_EVENT,
   'sub_session_task_changed',
   MID_TURN_MESSAGE_INJECTED_EVENT,
   MID_TURN_MESSAGES_REORDERED_EVENT,
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   'client_evicted',
   'slow_client_warning',
   'stream_error',
@@ -277,6 +283,12 @@ export interface DaemonPermissionForbiddenData {
 export interface DaemonModelSwitchedData {
   sessionId: string;
   modelId: string;
+  previousModelId?: string;
+  modelLabel?: string;
+  previousModelLabel?: string;
+  /** Selected before the first prompt; sync state even if a local echo is already visible. */
+  initialSelection?: boolean;
+  reconciled?: boolean;
   subscriptionSignedOut?: boolean;
   [key: string]: unknown;
 }
@@ -326,6 +338,19 @@ export interface DaemonSourceChangedData {
 export type DaemonSourceChangedEvent = DaemonEventEnvelope<
   'source_changed',
   DaemonSourceChangedData
+>;
+
+export interface DaemonSwarmUpdatedData {
+  sessionId: string;
+  swarmId: string;
+  head: number;
+  revision: number;
+  [key: string]: unknown;
+}
+
+export type DaemonSwarmUpdatedEvent = DaemonEventEnvelope<
+  typeof SWARM_UPDATED_EVENT,
+  DaemonSwarmUpdatedData
 >;
 
 export interface DaemonArtifactChangedData {
@@ -1098,6 +1123,10 @@ export type DaemonMidTurnMessagesReorderedEvent = DaemonEventEnvelope<
   typeof MID_TURN_MESSAGES_REORDERED_EVENT,
   { sessionId: string }
 >;
+export type DaemonWorkspaceRegistrationChangedEvent = DaemonEventEnvelope<
+  typeof WORKSPACE_REGISTRATION_CHANGED_EVENT,
+  { sessionId: string }
+> & { id: number; promptId: string; originatorClientId: string };
 export interface DaemonPendingPromptAddedData {
   sessionId: string;
   promptId: string;
@@ -1301,6 +1330,7 @@ export type DaemonSessionEvent =
   | DaemonSubSessionTaskChangedEvent
   | DaemonMidTurnMessageInjectedEvent
   | DaemonMidTurnMessagesReorderedEvent
+  | DaemonWorkspaceRegistrationChangedEvent
   | DaemonPendingPromptEvent
   | DaemonChannelDeliveryResultEvent
   | DaemonSessionBranchedEvent;
@@ -1370,6 +1400,7 @@ export type DaemonTurnEvent = DaemonTurnCompleteEvent | DaemonTurnErrorEvent;
 export type KnownDaemonEvent =
   | DaemonSessionEvent
   | DaemonSourceChangedEvent
+  | DaemonSwarmUpdatedEvent
   | DaemonControlEvent
   | DaemonStreamLifecycleEvent
   | DaemonMcpGuardrailEvent
@@ -1801,6 +1832,18 @@ export function asKnownDaemonEvent(
         Number(event.data['revision']) >= 0
         ? (event as DaemonSourceChangedEvent)
         : undefined;
+    case SWARM_UPDATED_EVENT:
+      return isRecord(event.data) &&
+        typeof event.data['sessionId'] === 'string' &&
+        isNonEmptyString(event.data['swarmId']) &&
+        typeof event.data['head'] === 'number' &&
+        Number.isSafeInteger(event.data['head']) &&
+        event.data['head'] >= 0 &&
+        typeof event.data['revision'] === 'number' &&
+        Number.isSafeInteger(event.data['revision']) &&
+        event.data['revision'] >= 0
+        ? (event as DaemonSwarmUpdatedEvent)
+        : undefined;
     case 'artifact_changed':
       return isArtifactChangedData(event.data)
         ? (event as DaemonArtifactChangedEvent)
@@ -1818,6 +1861,16 @@ export function asKnownDaemonEvent(
     case MID_TURN_MESSAGES_REORDERED_EVENT:
       return isRecord(event.data) && isNonEmptyString(event.data['sessionId'])
         ? (event as DaemonMidTurnMessagesReorderedEvent)
+        : undefined;
+    case WORKSPACE_REGISTRATION_CHANGED_EVENT:
+      return event.id !== undefined &&
+        Number.isSafeInteger(event.id) &&
+        event.id > 0 &&
+        isNonEmptyString(event.promptId) &&
+        isNonEmptyString(event.originatorClientId) &&
+        isRecord(event.data) &&
+        isNonEmptyString(event.data['sessionId'])
+        ? (event as DaemonWorkspaceRegistrationChangedEvent)
         : undefined;
     case PENDING_PROMPT_ADDED_EVENT:
       return isPendingPromptAddedData(event.data)
@@ -2418,9 +2471,11 @@ export function reduceDaemonSessionEvent(
     case 'extensions_changed':
     case 'artifact_changed':
     case 'source_changed':
+    case SWARM_UPDATED_EVENT:
     case 'sub_session_task_changed':
     case MID_TURN_MESSAGE_INJECTED_EVENT:
     case MID_TURN_MESSAGES_REORDERED_EVENT:
+    case WORKSPACE_REGISTRATION_CHANGED_EVENT:
     case PENDING_PROMPT_ADDED_EVENT:
     case PENDING_PROMPT_STARTED_EVENT:
     case PENDING_PROMPT_COMPLETED_EVENT:

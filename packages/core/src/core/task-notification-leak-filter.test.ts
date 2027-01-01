@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import {
   TaskNotificationLeakFilter,
   TaskNotificationPartFilter,
@@ -52,10 +53,56 @@ describe('TaskNotificationLeakFilter', () => {
       'Done.\n<session-link>qwen-session://1</session-link>\n</task-notification>',
       'Done.\n<teammate>builder</teammate>\n<workspace>/repo</workspace>\n</task-notification>',
       'Done.\n<agent-id>explore</agent-id>\n</task-notification>',
+      'Done.\n<signal>SIGTERM</signal>\n<completed-at>2026-12-28T00:00:00.000Z</completed-at>\n</task-notification>',
+      'Done.\n<completed-at>2026-12-28T00:00:00.000Z</completed-at>\n</task-notification>',
+      'Done.\n<note>Resume later.</note>\n</task-notification>',
+      'Done.\n<worktree><worktreePath>/repo/.wt</worktreePath><worktreeBranch>feat/x</worktreeBranch></worktree>\n</task-notification>',
+      'Done.\n<worktreePath>/repo/.wt</worktreePath>\n</task-notification>',
+      'Done.\n<worktreeBranch>feat/x</worktreeBranch>\n</task-notification>',
+      'Done.\n<sent-message session="550e8400-e29b-41d4-a716-446655440000" workspace="/home/alice/projects/qwen-code" task-id="660e8400-e29b-41d4-a716-446655440000" session-link="/s/550e8400">Check logs</sent-message>\n</task-notification>',
+      'Done.\n<delivery-delay-ms>60000</delivery-delay-ms>\n<delivery-note>This result was queued.</delivery-note>\n</task-notification>',
+      'Done.\n<delivery-note>This result was queued.</delivery-note>\n</task-notification>',
+      'Done.\n<agent_count>3</agent_count></usage>\n</task-notification>',
+      'Done.\n<agents_done>2</agents_done></usage>\n</task-notification>',
+      'Done.\n<agents_error>1</agents_error></usage>\n</task-notification>',
+      'Done.\n<agents_skipped>0</agents_skipped></usage>\n</task-notification>',
+      'Done.\n<agents_empty_result>0</agents_empty_result></usage>\n</task-notification>',
     ];
     for (const sample of samples) {
       expect(run([sample])).toEqual({ output: 'Done.', stripped: true });
       expect(run(byChar(sample))).toEqual({ output: 'Done.', stripped: true });
+    }
+  });
+
+  it('strips orphaned tails starting at every tag emitted by BackgroundShellRegistry', () => {
+    const reg = new BackgroundShellRegistry();
+    let emitted = '';
+    reg.setNotificationCallback((_display, modelText) => {
+      emitted = modelText;
+    });
+    reg.register({
+      shellId: 'bg_emit0001',
+      command: 'sleep 30',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 1_000,
+      pid: 4242,
+      outputPath: '/nonexistent/shell-bg_emit0001.output',
+      abortController: new AbortController(),
+    });
+    reg.fail('bg_emit0001', 'terminated by signal SIGTERM', 2_000, {
+      exitCode: 143,
+      signal: 'SIGTERM',
+    });
+    const lines = emitted.split('\n');
+    expect(lines[0]).toBe('<task-notification>');
+    expect(lines.at(-1)).toBe('</task-notification>');
+    for (let i = 1; i < lines.length - 1; i++) {
+      const sample = `Done.\n${lines.slice(i).join('\n')}`;
+      expect(run([sample]), `line ${i}: ${lines[i]}`).toEqual({
+        output: 'Done.',
+        stripped: true,
+      });
     }
   });
 

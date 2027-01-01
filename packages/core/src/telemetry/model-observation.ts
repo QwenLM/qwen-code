@@ -7,6 +7,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import { getErrorStatus, getErrorType } from '../utils/errors.js';
+import { getGenAiUsageProvenance } from './gen-ai-usage.js';
 
 export type ModelObservationSource = 'main' | 'hook' | 'compression';
 export type ModelObservationOutcome =
@@ -66,6 +67,13 @@ function count(value: number): number {
     : 0;
 }
 
+export function getCurrentModelObservationSource(
+  sessionId: string,
+): ModelObservationSource | undefined {
+  const scope = scopes.getStore();
+  return scope && scope.sessionId === sessionId ? scope.source : undefined;
+}
+
 /** One invocation owns this closure, including an iterator never consumed. */
 export function startModelInvocationObservation(input: {
   sessionId: string;
@@ -80,7 +88,6 @@ export function startModelInvocationObservation(input: {
   let ended = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let usage: GenerateContentResponseUsageMetadata | undefined;
-  let model = input.model;
   let ttftMs: number | undefined;
   let generationMs: number | undefined;
   const failed = () => {
@@ -114,7 +121,7 @@ export function startModelInvocationObservation(input: {
       scope.observe({
         executionId: input.executionId,
         source: scope.source,
-        model,
+        model: input.model,
         authType: input.authType,
         at: count(Date.now()),
         outcome,
@@ -134,11 +141,12 @@ export function startModelInvocationObservation(input: {
     finish,
     update(
       reportedUsage?: GenerateContentResponseUsageMetadata,
-      reportedModel?: string,
       timing?: { ttftMs?: number; generationMs?: number },
     ) {
       if (ended) return;
       if (reportedUsage) {
+        const cachedInputTokensReported =
+          getGenAiUsageProvenance(reportedUsage)?.cachedInputTokensReported;
         usage = {};
         for (const key of [
           'promptTokenCount',
@@ -147,6 +155,12 @@ export function startModelInvocationObservation(input: {
           'cachedContentTokenCount',
           'thoughtsTokenCount',
         ] as const) {
+          // Converters synthesize cached=0 for absent fields; keep it unknown.
+          if (
+            key === 'cachedContentTokenCount' &&
+            cachedInputTokensReported === false
+          )
+            continue;
           const value = reportedUsage[key];
           if (
             typeof value === 'number' &&
@@ -156,7 +170,6 @@ export function startModelInvocationObservation(input: {
             usage[key] = value;
         }
       }
-      if (reportedModel) model = reportedModel;
       if (timing?.ttftMs !== undefined) ttftMs = count(timing.ttftMs);
       if (timing?.generationMs !== undefined)
         generationMs = count(timing.generationMs);

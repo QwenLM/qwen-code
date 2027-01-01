@@ -6,16 +6,20 @@ import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -34,9 +38,12 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -166,6 +173,95 @@ class EmbeddedRuntimeBrokerTest {
         try (EmbeddedRuntimeBroker broker = broker(store, properties)) {
             broker.warm(SESSION_ID).toCompletableFuture().join();
             verify(store).findSessionById(SESSION_ID);
+        }
+    }
+
+    @Test
+    void observeReusesFreshWarmObservationAndEvictsOnDigestInvalidation() throws Exception {
+        ManagedAgentStore store = mock(ManagedAgentStore.class);
+        when(store.findSessionById(SESSION_ID)).thenReturn(
+                Optional.of(new SessionRecord("tenant-a", SESSION_ID,
+                        "qwen-code", null, "ACTIVE",
+                        null, null, 0, 0, 1, 1, null, 0)));
+        ManagedAgentProperties properties = properties();
+        var settings = properties.getRuntimeBroker();
+        settings.setProvisioner("external-scratch");
+        settings.setIsolationClass("session");
+        settings.setExternalProviderId("provider");
+        settings.setExternalProviderUrl("http://provider.invalid/api");
+        settings.setExternalProviderToken("provider-token");
+        ExternalRuntimeClient externalClient = mock(ExternalRuntimeClient.class);
+        when(externalClient.provision(any())).thenAnswer(invocation -> {
+            Map<String, Object> request = invocation.getArgument(0);
+            return CompletableFuture.completedFuture(Map.of(
+                    "protocolVersion", 1,
+                    "handle", request.get("handle")));
+        });
+        when(externalClient.observe(any())).thenReturn(CompletableFuture.completedFuture(Map.of(
+                "protocolVersion", 1,
+                "state", "RUNNING",
+                "endpoint", "http://127.0.0.1:4100")));
+        WorkspacePhysicalTransport transport = mock(WorkspacePhysicalTransport.class);
+        when(transport.attest(any(RuntimeLease.class), any(RuntimeProvisionRequest.class), any(RuntimeProvisionSeed.class)))
+                .thenAnswer(invocation -> {
+                    RuntimeProvisionRequest request = invocation.getArgument(1);
+                    RuntimeProvisionSeed seed = invocation.getArgument(2);
+                    return CompletableFuture.completedFuture(new RuntimeAttestation(
+                            seed.getProvisionalRuntimeId(),
+                            seed.getGatewayIncarnation(),
+                            seed.getLeaseId(),
+                            seed.getEpoch(),
+                            request.getScope(),
+                            seed.getProvisionRequestId()));
+                });
+        AtomicInteger environmentProbes = new AtomicInteger();
+        when(transport.observeWorkerEnvironment(any(RuntimeBindingRecord.class))).thenAnswer(invocation -> {
+            int call = environmentProbes.incrementAndGet();
+            return CompletableFuture.completedFuture(Map.of(
+                    "platform", "linux",
+                    "arch", "arm64",
+                    "osVersion", "Linux 6.8." + call));
+        });
+
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:embedded-observe-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
+        try (EmbeddedRuntimeBroker broker = new EmbeddedRuntimeBroker(
+                store,
+                properties,
+                new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
+                new JdbcRuntimeSessionRepository(source),
+                new JdbcToolExecutionRepository(source),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                externalClient,
+                transport)) {
+            broker.warm(SESSION_ID).toCompletableFuture().join();
+            RuntimeBindingRecord warmed = broker.service()
+                    .findBindingForHarnessSession("tenant-a", SESSION_ID)
+                    .toCompletableFuture()
+                    .join();
+            assertThat(broker.service().isBindingWarm(warmed)).isTrue();
+
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.1");
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.1");
+            assertThat(environmentProbes.get()).isEqualTo(1);
+
+            broker.invalidateConfirmedDigests(warmed.getLease().getLeaseId());
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.2");
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.2");
+            assertThat(environmentProbes.get()).isEqualTo(2);
+
+            broker.service().configureConfirmFreshness(Duration.ZERO);
+            assertThat(broker.service().isBindingWarm(warmed)).isFalse();
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.3");
+            assertThat(broker.observe(warmed)).containsEntry("osVersion", "Linux 6.8.4");
+            assertThat(environmentProbes.get()).isEqualTo(4);
         }
     }
 

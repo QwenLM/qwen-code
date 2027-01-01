@@ -765,6 +765,32 @@ describe('code mode protocol', () => {
       }),
     ).toThrow('frame exceeds the size limit');
   });
+
+  it('delivers batched tool calls atomically across chunk boundaries', () => {
+    const batch: HostMessage = {
+      type: 'tool_call_batch',
+      calls: [
+        { id: '1', name: 'read', args: { path: 'a' } },
+        { id: '2', name: 'read', args: { path: 'b' } },
+      ],
+    };
+    const frame = encodeFrame(batch);
+    const decoder = new FrameDecoder<HostMessage>();
+    expect(decoder.push(frame.subarray(0, frame.byteLength - 1))).toEqual([]);
+    expect(decoder.push(frame.subarray(frame.byteLength - 1))).toEqual([batch]);
+    expect(() =>
+      encodeFrame({
+        type: 'tool_call_batch',
+        calls: [
+          {
+            id: 'oversized',
+            name: 'probe',
+            args: { data: 'A'.repeat(CODE_MODE_MAX_CONTROL_FRAME_BYTES) },
+          },
+        ],
+      }),
+    ).toThrow('frame exceeds the size limit');
+  });
 });
 
 describe('isolated code mode host', () => {

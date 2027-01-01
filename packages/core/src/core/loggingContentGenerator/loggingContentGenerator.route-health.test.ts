@@ -25,6 +25,12 @@ import {
 } from '../../telemetry/constants.js';
 import { retryContext } from '../../utils/retryContext.js';
 import { COMPRESS_PROMPT_PREFIX } from '../../utils/internalPromptIds.js';
+import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
+import { withModelObservationScope } from '../../telemetry/model-observation.js';
+import {
+  createManagedModelStatistics,
+  recordManagedModelObservation,
+} from '../../managed-runtime/managed-model-statistics.js';
 import {
   collect,
   content,
@@ -328,5 +334,189 @@ describe('LoggingContentGenerator model-route-health emission', () => {
       statusCode: 429,
       failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
     });
+  });
+
+  it('records Managed health under the requested model id across an echoed alias and a pre-response failure', async () => {
+    const statistics = createManagedModelStatistics();
+    const observe = vi.fn(
+      (event: Parameters<typeof recordManagedModelObservation>[1]) =>
+        recordManagedModelObservation(statistics, event),
+    );
+    const err503 = Object.assign(new Error('Service unavailable'), {
+      status: 503,
+    });
+    const makeSuccess = () =>
+      Object.assign(new GenerateContentResponse(), {
+        responseId: 'resp-alias',
+        modelVersion: 'test-model-2026',
+        candidates: [{ content: content('model', { text: 'ok' }) }],
+        usageMetadata: {
+          promptTokenCount: 100,
+          candidatesTokenCount: 20,
+          totalTokenCount: 120,
+        },
+      });
+    const gen = makeGenerator(
+      {
+        generateContent: vi
+          .fn()
+          .mockRejectedValueOnce(err503)
+          .mockResolvedValueOnce(makeSuccess())
+          .mockResolvedValueOnce(makeSuccess()),
+      },
+      { authType: AuthType.USE_OPENAI, model: 'test-model' },
+      'sess-managed-alias',
+    );
+    const call = (promptId: string) =>
+      gen.generateContent(
+        { model: 'test-model', contents: [userText('hi')] },
+        promptId,
+      );
+
+    await withModelObservationScope(
+      {
+        sessionId: 'sess-managed-alias',
+        source: 'main',
+        observe,
+        observationFailed: vi.fn(),
+      },
+      async () => {
+        await expect(call('prompt-fail')).rejects.toThrow(
+          'Service unavailable',
+        );
+        await call('prompt-ok-1');
+        await call('prompt-ok-2');
+      },
+    );
+
+    expect(statistics.models).toHaveLength(1);
+    expect(statistics.models[0]?.name).toBe('test-model');
+    expect(statistics.models[0]?.metrics.requests).toMatchObject({
+      total: 3,
+      success: 2,
+      error: 1,
+    });
+    expect(statistics.recent.map((sample) => sample.modelKey)).toEqual(
+      Array(3).fill(statistics.models[0]?.key),
+    );
+  });
+
+  it('keeps the requested model id for streamed responses echoing an alias', async () => {
+    const statistics = createManagedModelStatistics();
+    const observe = vi.fn(
+      (event: Parameters<typeof recordManagedModelObservation>[1]) =>
+        recordManagedModelObservation(statistics, event),
+    );
+    const gen = makeGenerator(
+      {
+        generateContentStream: vi.fn(async () =>
+          streamOf(
+            Object.assign(new GenerateContentResponse(), {
+              responseId: 'resp-stream-alias',
+              modelVersion: 'test-model-2026',
+              candidates: [{ content: content('model', { text: 'ok' }) }],
+              usageMetadata: {
+                promptTokenCount: 100,
+                candidatesTokenCount: 20,
+                totalTokenCount: 120,
+              },
+            }),
+          ),
+        ),
+      },
+      { authType: AuthType.USE_OPENAI, model: 'test-model' },
+      'sess-managed-stream-alias',
+    );
+
+    await withModelObservationScope(
+      {
+        sessionId: 'sess-managed-stream-alias',
+        source: 'main',
+        observe,
+        observationFailed: vi.fn(),
+      },
+      async () => {
+        await collect(
+          await gen.generateContentStream(
+            { model: 'test-model', contents: [userText('hi')] },
+            'prompt-stream-alias',
+          ),
+        );
+      },
+    );
+
+    expect(statistics.models).toHaveLength(1);
+    expect(statistics.models[0]?.name).toBe('test-model');
+    expect(statistics.models[0]?.metrics.requests.total).toBe(1);
+  });
+
+  it('forwards promptTokens and clamped cachedTokens while ignoring unreported default cache zeros', async () => {
+    const events: ModelRouteHealthEvent[] = [];
+    unsubs.push(subscribeModelRouteHealth((event) => events.push(event)));
+
+    const reportedUsage = {
+      promptTokenCount: 1000,
+      cachedContentTokenCount: 1200,
+      candidatesTokenCount: 50,
+      totalTokenCount: 1050,
+    };
+    setGenAiUsageProvenance(reportedUsage, { cachedInputTokensReported: true });
+
+    const unreportedUsage = {
+      promptTokenCount: 500,
+      cachedContentTokenCount: 0,
+      candidatesTokenCount: 40,
+      totalTokenCount: 540,
+    };
+    setGenAiUsageProvenance(unreportedUsage, {
+      cachedInputTokensReported: false,
+    });
+
+    const gen = makeGenerator(
+      {
+        generateContent: vi
+          .fn()
+          .mockResolvedValueOnce(
+            Object.assign(new GenerateContentResponse(), {
+              responseId: 'resp-cache-1',
+              candidates: [{ content: content('model', { text: 'ok' }) }],
+              usageMetadata: reportedUsage,
+            }),
+          )
+          .mockResolvedValueOnce(
+            Object.assign(new GenerateContentResponse(), {
+              responseId: 'resp-cache-2',
+              candidates: [{ content: content('model', { text: 'ok' }) }],
+              usageMetadata: unreportedUsage,
+            }),
+          ),
+      },
+      {
+        authType: AuthType.USE_OPENAI,
+        model: 'deepseek-v4.1-flash',
+        baseUrl: 'https://cache.example/v1',
+      },
+    );
+
+    await gen.generateContent(
+      { model: 'deepseek-v4.1-flash', contents: [userText('first')] },
+      'prompt-cache-1',
+    );
+    await gen.generateContent(
+      { model: 'deepseek-v4.1-flash', contents: [userText('second')] },
+      'prompt-cache-2',
+    );
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      kind: 'success',
+      promptTokens: 1000,
+      cachedTokens: 1000,
+    });
+    expect(events[1]).toMatchObject({
+      kind: 'success',
+      promptTokens: 500,
+    });
+    expect(events[1]?.cachedTokens).toBeUndefined();
   });
 });

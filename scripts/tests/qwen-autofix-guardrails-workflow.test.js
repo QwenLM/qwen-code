@@ -7,6 +7,8 @@
 import {
   subprocessTimeoutMs,
   workflow,
+  issueWorkflow,
+  allAutofixWorkflows,
   designDoc,
   ciWorkflow,
   reviewVerificationRunner,
@@ -15,6 +17,9 @@ import {
   loopOwnedLanesJson,
   autofixRunnerScriptPath,
   reviewScanJob,
+  issueAssessJob,
+  issueDevelopJob,
+  reviewAddressJob,
   reviewAddressReportStep,
   repairVerificationGateStep,
   prepareBranchAndFeedbackStep,
@@ -40,8 +45,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
-
-import { getWorkflowJob } from './workflow-helpers.js';
 
 describe('growth-audit hardening: park wake set and verdict pipeline (round 3)', () => {
   it('skips the scan stale-base update while a conflict handoff pends', () => {
@@ -2307,11 +2310,14 @@ describe('stale sandbox container cleanup', () => {
   // several registrations on one OS, so a RUNNING container can belong to
   // a concurrent job on another registration: the reap is restricted to
   // provably-dead states.
-  it('both agent jobs remove stale qwen-code containers at start', () => {
+  it('all agent jobs remove stale qwen-code containers at start', () => {
     const step = "- name: 'Remove stale sandbox containers'";
-    expect(workflow.split(step).length - 1).toBe(2);
-    for (const jobId of ['issue-autofix', 'review-address']) {
-      const j = getWorkflowJob(workflow, jobId);
+    expect(allAutofixWorkflows.split(step).length - 1).toBe(3);
+    for (const [jobId, j] of [
+      ['qwen-autofix-issue · assess', issueAssessJob],
+      ['qwen-autofix-issue · develop', issueDevelopJob],
+      ['qwen-autofix · review-address', reviewAddressJob],
+    ]) {
       expect(j, jobId).toContain(step);
       expect(j, jobId).toContain(
         "timeout 30 docker ps -aq --filter 'name=qwen-code-' --filter 'status=exited' --filter 'status=dead'",
@@ -2332,6 +2338,7 @@ describe('stale sandbox container cleanup', () => {
         j.indexOf("- name: 'Reset autofix workspace'"),
       );
     }
+    expect(issueWorkflow).toContain(step);
   });
 
   // The kill path is shared by the idle watchdog and the absolute budget
@@ -2351,7 +2358,7 @@ describe('stale sandbox container cleanup', () => {
         '#!/bin/bash\necho "$@" >> "${AGENT_WORKDIR}/docker-calls.txt"\nexit 0\n',
       );
       chmodSync(join(bin, 'docker'), 0o755);
-      // The launcher line exactly as packages/cli/src/serve/sandbox.ts
+      // The launcher line exactly as packages/serve/src/sandbox.ts
       // prints it, then the wedge shape: one line, then silence.
       const stub = join(dir, 'qwen');
       writeFileSync(

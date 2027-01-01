@@ -2,7 +2,7 @@
 
 [English](2026-11-01-web-shell-waiting-minigame.md) | [简体中文](2026-11-01-web-shell-waiting-minigame.zh-CN.md)
 
-Status: implemented; runtime release verification pending.
+Status: removed on 2026-12-22. The waiting card, Q&A activity heatmap trigger in `StreamingStatus`, and opt-in waiting minigames were removed because their session navigation and token-usage views overlapped with always-available surfaces (`SessionTimeline`, `TurnOutline`, `ConversationSearch`, `RewindDialog`, `ComposerUsageStats`, `ContextUsageRingButton`, `TokenUsagePanel`, and `TokenHeatmap`), while tying the entry to active streaming created unnecessary chrome and keyboard complexity. The sections below remain as historical context.
 
 ## Problem
 

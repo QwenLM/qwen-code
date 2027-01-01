@@ -1,0 +1,54 @@
+{
+  "valid": {
+    "cpuCount": 4,
+    "memoryBytes": 8192,
+    "freeDiskBytes": 1024,
+    "slots": 2,
+    "cpuUsagePercent": 42.5,
+    "usedMemoryBytes": 8192,
+    "availableMemoryBytes": 0,
+    "diskBytes": 2048,
+    "slotUsage": {
+      "busy": 1,
+      "idle": 0,
+      "failed": 0,
+      "unknown": 1,
+      "draining": 2
+    }
+  },
+  "invalidCapacity": [
+    { "cpuCount": 0 },
+    { "cpuCount": 1.5 },
+    { "memoryBytes": -1 },
+    { "freeDiskBytes": -1 },
+    { "slots": 0 },
+    { "slots": 2.5 },
+    { "slots": 65 }
+  ],
+  "invalidMeasurements": [
+    { "cpuUsagePercent": 101 },
+    { "cpuUsagePercent": -1 },
+    { "diskBytes": 100 },
+    { "availableMemoryBytes": 2 },
+    { "usedMemoryBytes": -1 },
+    { "slotUsage": null },
+    {
+      "slotUsage": {
+        "busy": 1,
+        "idle": 1,
+        "failed": 0,
+        "unknown": 1,
+        "draining": 2
+      }
+    },
+    {
+      "slotUsage": {
+        "busy": 1,
+        "idle": 0,
+        "failed": 0,
+        "unknown": 1,
+        "draining": 0
+      }
+    }
+  ]
+}

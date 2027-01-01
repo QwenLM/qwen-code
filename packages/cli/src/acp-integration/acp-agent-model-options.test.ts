@@ -583,6 +583,14 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             value: 'true',
           }),
         ).rejects.toThrow('on or off');
+        await expect(
+          agent.setSessionConfigOption({
+            sessionId,
+            configId: 'workflow_mode',
+            value: 'on',
+            _meta: { 'qwenCode/persistModelReasoningPreference': true },
+          }),
+        ).rejects.toThrow('Workflow mode always persists to the session');
       } finally {
         mockConnectionState.resolve();
         await agentPromise;

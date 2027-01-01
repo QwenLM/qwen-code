@@ -72,6 +72,7 @@ describe('a Mod reading the session in headless runs', () => {
       experimental: { mods: true },
       general: { enableAutoUpdate: false },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      privacy: { usageStatisticsEnabled: false },
       security: { folderTrust: { enabled: false } },
     });
     json(join(plugin, '.claude-plugin/plugin.json'), {
@@ -106,6 +107,7 @@ describe('a Mod reading the session in headless runs', () => {
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
       QWEN_CODE_NO_RELAUNCH: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
     };
     await run(
       process.execPath,

@@ -154,6 +154,56 @@ it('keeps an explicit welcome pick matching the default after refreshing the wor
   expect(options).not.toHaveProperty('modelServiceId');
 });
 
+it.each(['standalone', 'composer', 'sidebar'])(
+  'uses the settled standalone draft only when reselecting it via %s',
+  async (target) => {
+    vi.stubGlobal('__TAURI__', { core: { invoke: vi.fn() } });
+    mockConnection.sessionId = undefined;
+    mockConnection.workspaceCwd = '';
+    mockConnection.sessionContext = { kind: 'standalone' };
+    mockConnection.currentModel = 'legacy-api-model(openai)';
+    const features = ['standalone_sessions_v1', 'session_startup_config'];
+    mockConnection.capabilities = { features, qwenCodeVersion: 'test' };
+    mockWorkspace.capabilities = {
+      features,
+      workspaces: [
+        { id: 'primary', cwd: '/other', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const { container } = renderApp({
+      sessionContext: { kind: 'standalone' },
+      subscriptionDraft: { modelId: 'qwen3.8-max' },
+    });
+    await flush();
+    const editor = testState.latestChatEditorProps!;
+    expect(editor.selectedStandaloneTarget).toBe(true);
+    const active = 'qwen3.8-max(qwen-subscription)';
+    expect(editor.currentModel).toBe(active);
+    await act(async () => {
+      if (target === 'standalone') await editor.onSelectStandaloneTarget!();
+      else if (target === 'composer') await editor.onSelectWorkspace!('/other');
+      else
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="select-other-workspace"]',
+          )!
+          .click();
+    });
+    await flush();
+    const model = target === 'standalone' ? active : 'legacy-api-model(openai)';
+    expect(testState.latestChatEditorProps?.currentModel).toBe(model);
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('first prompt');
+      await vi.waitFor(() =>
+        expect(mockSessionActions.createSession).toHaveBeenCalled(),
+      );
+    });
+    const request = mockSessionActions.createSession.mock.calls.at(-1)![0];
+    expect(request).toMatchObject({ modelServiceId: model });
+    expect(request).not.toHaveProperty('startupConfig');
+  },
+);
+
 it('drops an explicit welcome pick when the draft switches to another workspace', async () => {
   mockSessionActions.createSession.mockReset();
   mockSessionActions.createSession.mockImplementation(async () => {

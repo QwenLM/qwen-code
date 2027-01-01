@@ -311,7 +311,7 @@ describe('GitModePopover worktree selection', () => {
 });
 
 // Shared test vectors — the same inputs are asserted on the server side
-// in packages/cli/src/serve/server.test.ts (POST /session branch validation).
+// in packages/serve/src/server.test.ts (POST /session branch validation).
 // If either predicate drifts, these tests catch it.
 describe('validateBranchName', () => {
   it.each([

@@ -81,4 +81,22 @@ describe('SidebarCollapseButton', () => {
     expect(button.getAttribute('title')).toBeNull();
     expect(button.getAttribute('aria-label')).toBe('Expand');
   });
+
+  it('renders top-row marker and tooltip when topRow is enabled', () => {
+    const onCollapsedChange = vi.fn();
+    const button = mount({
+      topRow: true,
+      railLayout: true,
+      navigationExpanded: true,
+      onCollapsedChange,
+    });
+    expect(button.hasAttribute('data-web-shell-sidebar-top-collapse')).toBe(
+      true,
+    );
+    expect(button.hasAttribute('data-web-shell-sidebar-collapse')).toBe(false);
+    expect(button.getAttribute('title')).toBe('Collapse');
+    expect(button.getAttribute('aria-label')).toBe('Collapse');
+    click(button);
+    expect(onCollapsedChange).toHaveBeenCalledExactlyOnceWith(true);
+  });
 });

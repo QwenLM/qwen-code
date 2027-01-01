@@ -156,7 +156,7 @@ export function useWorkspaceCreations(
             }
             status={<CreationSpinner startedAt={row.startedAt} />}
           >
-            <SessionTitle label={row.displayName} />
+            <SessionTitle label={row.displayName} desktop={!touchLayout} />
             <span className={styles.sessionMetaSlot} aria-hidden="true" />
             {twoLineRow && (
               <span

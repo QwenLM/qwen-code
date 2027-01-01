@@ -37,6 +37,11 @@ export const EXTRACT_TAIL_ENTRIES = 40;
  */
 export const EXTRACT_CADENCE_MAX_PENDING_ENTRIES = EXTRACT_TAIL_ENTRIES / 2;
 
+// 未配置时沿用提取器的两分钟预算。显式设置 0 表示不设期限，调用方仍可取消。
+export function getExtractTimeoutMs(minutes = 2): number | undefined {
+  return minutes === 0 ? undefined : Math.ceil(minutes * 60_000);
+}
+
 export function getExtractNoopSkipTurns(): number {
   const raw = process.env[EXTRACT_NOOP_SKIP_TURNS_ENV]?.trim();
   if (!raw || !/^\d+$/.test(raw)) return 0;

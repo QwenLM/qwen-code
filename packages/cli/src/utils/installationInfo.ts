@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
-import { getNpmNodePath } from './npm-runtime.js';
+import { getNpmCliPackage, getNpmNodePath } from './npm-runtime.js';
 
 export enum PackageManager {
   NPM = 'npm',
@@ -269,8 +269,12 @@ export function getInstallationInfo(
       return standaloneInfo;
     }
 
+    const npmCliPackage = getNpmCliPackage(realPath);
+    const npmPackage = npmCliPackage?.name ?? '@qwen-code/qwen-code';
+    const isDualEngine = npmCliPackage?.isDualEngine ?? false;
+
     // Check for Homebrew
-    if (process.platform === 'darwin') {
+    if (process.platform === 'darwin' && !isDualEngine) {
       try {
         // We do not support homebrew for now, keep forward compatibility for future use
         childProcess.execSync('brew list -1 | grep -q "^qwen-code$"', {
@@ -289,7 +293,7 @@ export function getInstallationInfo(
 
     // Check for pnpm
     if (realPath.includes('/.pnpm/global')) {
-      const updateCommand = 'pnpm add -g @qwen-code/qwen-code@latest';
+      const updateCommand = `pnpm add -g ${npmPackage}@latest`;
       return {
         packageManager: PackageManager.PNPM,
         isGlobal: true,
@@ -302,7 +306,7 @@ export function getInstallationInfo(
 
     // Check for yarn
     if (realPath.includes('/.yarn/global')) {
-      const updateCommand = 'yarn global add @qwen-code/qwen-code@latest';
+      const updateCommand = `yarn global add ${npmPackage}@latest`;
       return {
         packageManager: PackageManager.YARN,
         isGlobal: true,
@@ -322,7 +326,7 @@ export function getInstallationInfo(
       };
     }
     if (realPath.includes('/.bun/bin')) {
-      const updateCommand = 'bun add -g @qwen-code/qwen-code@latest';
+      const updateCommand = `bun add -g ${npmPackage}@latest`;
       return {
         packageManager: PackageManager.BUN,
         isGlobal: true,
@@ -375,19 +379,20 @@ export function getInstallationInfo(
       return {
         packageManager: PackageManager.NPM,
         isGlobal: true,
-        updateMessage:
-          'Update requires sudo. Please run: sudo npm install -g @qwen-code/qwen-code@latest',
+        updateMessage: `Update requires sudo. Please run: sudo npm install -g ${npmPackage}@latest`,
       };
     }
 
-    const updateCommand = 'npm install -g @qwen-code/qwen-code@latest';
+    const updateCommand = `npm install -g ${npmPackage}@latest`;
     return {
       packageManager: PackageManager.NPM,
       isGlobal: true,
-      updateCommand,
-      updateMessage: isAutoUpdateEnabled
-        ? 'Installed with npm. Attempting to automatically update now...'
-        : `Please run ${updateCommand} to update`,
+      // The managed npm updater stages only the single-engine 0.x package.
+      updateCommand: isDualEngine ? undefined : updateCommand,
+      updateMessage:
+        isAutoUpdateEnabled && !isDualEngine
+          ? 'Installed with npm. Attempting to automatically update now...'
+          : `Please run ${updateCommand} to update`,
     };
   } catch (error) {
     debugLogger.error('Failed to detect installation info:', error);
@@ -435,7 +440,9 @@ function getStandaloneInstallInfo(
     isStandalone: true,
     standaloneDir: installDir,
     updateMessage: realPath.endsWith('/lib/qwen-aot')
-      ? 'Use the preview bin/qwen update --target-version <version> with a matching AOT archive.'
+      ? isAutoUpdateEnabled
+        ? 'Standalone install detected. Attempting to automatically update now...'
+        : 'Use the preview bin/qwen update to update from the isolated Bun AOT preview channel.'
       : isAutoUpdateEnabled
         ? 'Standalone install detected. Attempting to automatically update now...'
         : `${STANDALONE_UPDATE_PREFIX}${updateCommand}`,

@@ -118,7 +118,7 @@ class ManagedSchemaIncrementalDdlTest {
                     }
                 }
             }
-            ManagedSchemaCatalog.validate(connection, parsed, Set.of("ma_alter_witness"));
+            ManagedSchemaCatalog.validate(connection, parsed, Set.of("ma_alter_witness"), false);
         }
     }
 
@@ -162,6 +162,59 @@ class ManagedSchemaIncrementalDdlTest {
         assertThat(table.primaryKey()).containsExactly("id");
         assertThat(table.uniqueKeys())
                 .containsExactly(new ManagedSchemaDdlParser.UniqueKeySpec(null, List.of("name", "extra")));
+    }
+
+    @Test
+    void foldsTextColumnCreationAndNarrowingWhilePreservingChecksAndValidatesOnH2() throws Exception {
+        String v1 = """
+                CREATE TABLE ma_text_probe (
+                    id VARCHAR(32) NOT NULL,
+                    inline_text TEXT NULL COMMENT 'Bounded inline text.',
+                    rules_json LONGTEXT NULL COMMENT 'Bounded rules JSON.',
+                    env_json LONGTEXT NULL COMMENT 'Bounded env JSON.',
+                    CONSTRAINT pk_text_probe PRIMARY KEY (id),
+                    CONSTRAINT ck_text_probe_rules CHECK (rules_json IS NULL OR OCTET_LENGTH(rules_json) <= 8192)
+                ) ENGINE=InnoDB;
+                """;
+        String v2 = """
+                ALTER TABLE ma_text_probe
+                    MODIFY COLUMN rules_json TEXT NULL COMMENT 'Bounded rules JSON.';
+                ALTER TABLE ma_text_probe
+                    MODIFY COLUMN env_json TEXT NULL COMMENT 'Bounded env JSON.';
+                """;
+        var parsed = ManagedSchemaDdlParser.parse(List.of(v1, v2));
+        var table = parsed.tables().get("ma_text_probe");
+        assertThat(table).isNotNull();
+        assertThat(table.columns())
+                .extracting(
+                        ManagedSchemaDdlParser.ColumnSpec::name,
+                        ManagedSchemaDdlParser.ColumnSpec::type,
+                        ManagedSchemaDdlParser.ColumnSpec::notNull)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("id", "VARCHAR", true),
+                        org.assertj.core.groups.Tuple.tuple("inline_text", "TEXT", false),
+                        org.assertj.core.groups.Tuple.tuple("rules_json", "TEXT", false),
+                        org.assertj.core.groups.Tuple.tuple("env_json", "TEXT", false));
+        assertThat(table.checks())
+                .extracting(ManagedSchemaDdlParser.CheckSpec::name)
+                .containsExactly("ck_text_probe_rules");
+
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL(
+                "jdbc:h2:mem:text-narrow-"
+                        + UUID.randomUUID()
+                        + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        try (Connection connection = source.getConnection();
+                var stmt = connection.createStatement()) {
+            for (String script : List.of(v1, v2)) {
+                for (String sql : ManagedSchemaDdlParser.splitStatements(script)) {
+                    if (!sql.isBlank()) {
+                        stmt.execute(sql);
+                    }
+                }
+            }
+            ManagedSchemaCatalog.validate(connection, parsed, Set.of("ma_text_probe"), false);
+        }
     }
 
     @Test

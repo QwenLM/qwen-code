@@ -96,6 +96,9 @@ async function validateHeadlessOnlyFlagsForInteractive(
   if (argv.includePartialMessages) {
     headlessOnlyFlags.push('--include-partial-messages');
   }
+  if (argv.forwardSubagentText) {
+    headlessOnlyFlags.push('--forward-subagent-text');
+  }
   if (argv.replayUserMessages) {
     headlessOnlyFlags.push('--replay-user-messages');
   }

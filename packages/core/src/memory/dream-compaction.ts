@@ -152,6 +152,7 @@ export async function analyzeDreamCompaction(
     omitted,
     scope === 'project',
     skipped,
+    'fit',
   );
   const allDocs = [...docs, ...omitted];
   const omittedSet = new Set(indexBuild.omittedPaths);

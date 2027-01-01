@@ -758,7 +758,10 @@ describe('createJavaManagedAgentProvider', () => {
 
   it('round-trips Auto and Session rules through the existing approval contract', async () => {
     const permissionRules = {
-      allow: ['Read'],
+      allow: Array.from(
+        { length: 35 },
+        (_, i) => `Bash(example-cli read ${i + 1})`,
+      ),
       ask: ['Bash(git push*)'],
       deny: ['Bash(rm *)'],
     };
@@ -1648,12 +1651,17 @@ describe('createJavaManagedAgentProvider', () => {
     },
   );
 
-  it('maps the session list page, sends cursor and limit, and passes through nextCursor', async () => {
+  it.each([
+    { pendingApproval: true, pendingQuestion: false },
+    { pendingApproval: false, pendingQuestion: true },
+    { pendingApproval: undefined, pendingQuestion: undefined },
+  ])('maps list pagination and attention %o in one request', async (flags) => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({
         data: [
           {
             sessionId: 'list-1',
+            ...flags,
             status: 'ACTIVE',
             createdAt: 1,
             updatedAt: 2,
@@ -1676,9 +1684,11 @@ describe('createJavaManagedAgentProvider', () => {
     });
 
     expect(page.nextCursor).toBe('cursor-2');
+    expect(fetchImpl).toHaveBeenCalledOnce();
     expect(page.sessions).toHaveLength(1);
     expect(page.sessions[0]).toEqual(
       expect.objectContaining({
+        ...flags,
         sessionId: 'list-1',
         capabilities: expect.objectContaining({ canSend: true }),
       }),
@@ -2255,7 +2265,7 @@ describe('createJavaManagedAgentProvider', () => {
         actionId: 'tool_approval_1',
         sessionId: 'session-1',
         kind: 'permission',
-        source: { type: 'tool_call' },
+        source: { kind: 'tool_call', id: 'call-1' },
         state: 'requested',
         inputRevision: 1,
         policyRevision: 'hosted-tool-approval/1',
@@ -2912,6 +2922,7 @@ describe('createJavaManagedAgentProvider', () => {
         canSend: enabled,
         canCancel: false,
         workspaceTurns: true,
+        foregroundShell: enabled,
         tasks: true,
       });
       expect(
@@ -2920,6 +2931,7 @@ describe('createJavaManagedAgentProvider', () => {
         canSend: false,
         canCancel: true,
         workspaceTurns: true,
+        foregroundShell: enabled,
         tasks: true,
       });
     },

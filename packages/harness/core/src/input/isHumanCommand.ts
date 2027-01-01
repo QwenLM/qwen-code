@@ -34,3 +34,26 @@ export function isGoalHumanInput(
     isHumanCommand(command, origin)
   );
 }
+
+/**
+ * True when a queued command represents genuine user input (local human or
+ * remote bridge user prompt/bash) that makes co-delivered task notifications
+ * share a real user turn.
+ */
+export function isGenuineUserTurnCommand(
+  command: QueuedCommand,
+  origin: MessageOrigin | undefined,
+): boolean {
+  if (
+    command.commandMode === 'task-notification' ||
+    command.commandMode === 'orphaned-permission' ||
+    command.targetAgentId !== undefined ||
+    command.isMeta === true
+  ) {
+    return false;
+  }
+  if (origin?.kind === 'bridge' || command.bridgeOrigin) {
+    return command.commandMode === 'prompt' || command.commandMode === 'bash';
+  }
+  return isHumanCommand(command, origin);
+}

@@ -9,3 +9,4 @@ export const SESSION_STACK_MESSAGES_ZH = {};
 export const SESSION_STACK_MESSAGES_ZH_TW = {};
 export const SESSION_STACK_MESSAGES_RU = {};
 export const SESSION_STACK_MESSAGES_AR = {};
+export const SESSION_STACK_MESSAGES_JA = {};

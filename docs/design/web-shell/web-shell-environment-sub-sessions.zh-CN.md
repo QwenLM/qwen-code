@@ -49,8 +49,9 @@
 - 会话图标与子会话标题（空白时回退为短会话 ID）；
 - 位置徽标，仅当子会话不在本会话旁边时出现：linked daemon 的链接名，或另一个
   本地工作区的目录名（过长时省略号截断，避免把右侧状态挤出面板）；
-- 状态，复用面板既有的状态图标与 `tasks.*` 文案，其中在 `status === 'running'` 时
-  `tasks.waitingForInput` 优先于运行状态。
+- 状态，复用面板既有的状态图标与文案，其中在 `status === 'running'` 且
+  `waitingForInput` 为真时使用中性文案 `sidebar.userInputNeeded`；存在明确实时
+  等待标志时，在进展行细化原因（[任务活动](../fleet-progress.zh-CN.md)）。
 
 点击一行即在右侧面板打开该会话。linked daemon 上的子会话走
 `useOpenRemoteSession`，由它解析本浏览器到该 daemon 的连接；本地子会话走
@@ -103,8 +104,8 @@ daemon 或另一个工作区时出现，且只在面板知道自己的 `workspac
   在那里永不渲染。
 - 远端行依赖浏览器与 linked daemon 之间存在连接。没有连接时，
   `useOpenRemoteSession` 报告该 daemon 不可达，而不是打开一个同 id 的本地会话。
-- 不渲染 `lostContact`，与 composer chips 保持一致；最终状态未知的子会话展示
-  daemon 最后报告的状态。
+- 带有 `lostContact` 的结算显示为 Status unknown，不声称已结束，与 composer 行
+  一致（[任务活动](../fleet-progress.zh-CN.md)）。
 
 ## 验证计划
 
@@ -112,9 +113,9 @@ daemon 或另一个工作区时出现，且只在面板知道自己的 `workspac
 
 - `EnvironmentPanel.test.tsx`：已结算的子会话仍在列表中且点击可打开；无子会话或
   未启用该分区时不渲染；远端与跨工作区子会话有位置徽标、本地的没有（含父会话
-  运行在 worktree 中并通过 `subSessionWorkspaceCwd` 传工作区根的情形）；等待
-  回答文案仅在运行态覆盖状态；空白标题回退到短会话 ID；没有打开回调时行被
-  禁用。
+  运行在 worktree 中并通过 `subSessionWorkspaceCwd` 传工作区根的情形）；中性
+  等待文案仅在运行态生效，明确实时等待标志在进展行补充原因；空白标题回退到短
+  会话 ID；没有打开回调时行被禁用。
 - `AppSubSessions.test.tsx`：面板保留了不产生 composer chip 的已结算子会话；点击
   打开会话 tab；锁定工作区时排除异地子会话；linked daemon 的子会话绝不打开本地
   tab；顶栏活动指示点仅在启用分区且有子会话运行时亮起；打开本地子会话保留
@@ -137,11 +138,13 @@ daemon 或另一个工作区时出现，且只在面板知道自己的 `workspac
 浏览器用例：`client/e2e/web-shell.environment-sub-sessions.spec.ts` 用仓库自带的
 mock daemon 在 Chromium 中一次覆盖五种子会话——本地运行中、本地已完成、本地等待
 输入、跨 workspace 失败、linked daemon 运行中——并验证分区标题与不可达通告的翻译。
-截图落在 `.qwen/e2e-tests/environment-sub-sessions/`。
+截图落在 `.qwen/e2e-tests/environment-sub-sessions/`。其中窄屏 `@smoke` 用例也会在
+`webkit` 项目运行。
 
 命令：`npm run build`，随后在 `packages/web-shell` 下跑 `npm run typecheck` 与
 `npm run test:ci`，以及
-`npx playwright test web-shell.environment-sub-sessions.spec.ts --project=chromium`。
+`npx playwright test web-shell.environment-sub-sessions.spec.ts --project=chromium`
+（`--project=webkit` 运行其 `@smoke` 用例）。
 
 ## 验收标准
 
@@ -150,7 +153,7 @@ mock daemon 在 Chromium 中一次覆盖五种子会话——本地运行中、�
 - 点击本地行在右侧面板打开该会话并保留环境信息面板；点击远端行解析 linked
   daemon，或报告其不可达。
 - 位于另一个工作区或 linked daemon 的子会话带位置徽标；就在本会话旁边的不带。
-- 等待权限或提问的子会话显示「等你回答」。
+- 等待输入的子会话保持中性文案「需要用户输入」；存在明确实时权限或提问标志时，在进度行与最近有据可查的时间旁追加原因（如「等待批准 · 最近一轮开始…」；[任务活动](../fleet-progress.zh-CN.md)）。
 - 侧栏锁定到某工作区时，派往其他工作区的子会话不出现在面板中。
 - 列表中有子会话运行时，顶栏活动指示点点亮。
 - 从未派过子会话的会话，以及 Managed Agent 会话，不渲染子会话分区。

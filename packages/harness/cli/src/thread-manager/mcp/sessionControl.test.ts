@@ -112,6 +112,8 @@ describe('managed MCP controls', () => {
       })),
       getClientByName: vi.fn((_name: string) => ({
         getStatus: () => MCPServerStatus.CONNECTED,
+        getDiscoveredResources: () => [],
+        getDiscoveredPrompts: () => [],
       })),
       getLastError: vi.fn(),
       isServerEnabled: vi.fn((name: string) => !disabled.has(name)),
@@ -800,6 +802,8 @@ describe('mcp_status', () => {
       getClientByName: () => ({
         getStatus: () => MCPServerStatus.CONNECTED,
         getLastError: () => undefined,
+        getDiscoveredResources: () => [{ uri: 'ui://x/view' }],
+        getDiscoveredPrompts: () => [],
       }),
       getAllDiscoveredMcpTools: () => [
         {
@@ -835,6 +839,8 @@ describe('mcp_status', () => {
           {
             name: 'srv',
             authState: 'polling',
+            resourceCount: 1,
+            promptCount: 0,
             tools: [
               {
                 name: 'mcp__srv__show',
@@ -847,6 +853,273 @@ describe('mcp_status', () => {
         ],
       },
     });
+  });
+});
+
+describe('mcp_status counts', () => {
+  it('omits resource and prompt counts while the server is not connected', async () => {
+    const getClientByName = vi.fn();
+    const config = {
+      getSessionMcpManager: () => ({
+        isServerEnabled: () => true,
+        canUseMcpServer: () => true,
+        getServerStatus: () => MCPServerStatus.DISCONNECTED,
+        getMcpServers: () => ({ srv: { command: 'node' } }),
+        getClientByName,
+        getAllDiscoveredMcpTools: () => [],
+      }),
+      getManagedMcpServer: () => undefined,
+      getToolRegistry: () => undefined,
+    } as unknown as Config;
+    const control = createMcpControlModule({
+      config,
+      runLogger: { log: () => {}, warn: () => {} },
+    });
+
+    const result = await control.handle('mcp_status', {});
+
+    const server = result?.ok
+      ? (result.response?.['servers'] as object[])[0]
+      : undefined;
+    expect(server).toMatchObject({ name: 'srv' });
+    expect(server).not.toHaveProperty('resourceCount');
+    expect(server).not.toHaveProperty('promptCount');
+    expect(getClientByName).not.toHaveBeenCalled();
+  });
+});
+
+describe('mcp_add_server / mcp_remove_server', () => {
+  function fixture(
+    options: {
+      disk?: Record<string, MCPServerConfig>;
+      managedOriginalNames?: string[];
+    } = {},
+  ) {
+    let dynamic: Record<string, MCPServerConfig> = {
+      keep: { command: 'keep' },
+    };
+    const manager = {
+      validateMcpServerConfig: vi.fn((cfg: MCPServerConfig) => {
+        if (!cfg.command && !cfg.url && !cfg.httpUrl)
+          throw new Error('missing transport');
+      }),
+      reloadMcpServers: vi.fn(async (_options: { serverNames: string[] }) => {}),
+      restart: vi.fn(async () => {}),
+      isServerEnabled: vi.fn(() => true),
+      canUseMcpServer: vi.fn(() => true),
+      getMcpServerDenyMessage: vi.fn((): string | undefined => undefined),
+      hasSdkClient: vi.fn(() => false),
+      getServerStatus: vi.fn(() => MCPServerStatus.CONNECTED),
+      getLastError: vi.fn((): string | undefined => undefined),
+      getClientByName: vi.fn(() => ({
+        getDiscoveredTools: () => [{ name: 'a' }, { name: 'b' }],
+      })),
+    };
+    const config = {
+      getSessionMcpManager: () => manager,
+      getDynamicMcpServers: () => dynamic,
+      setDynamicMcpServers: (next: Record<string, MCPServerConfig>) => {
+        dynamic = next;
+      },
+      getDiskMcpServers: () => options.disk,
+      getManagedMcpServers: () =>
+        (options.managedOriginalNames ?? []).map((originalName) => ({
+          name: `enterprise_${originalName}`,
+          originalName,
+        })),
+      getSessionId: () => 'test-session',
+    } as unknown as Config;
+    return {
+      manager,
+      dynamic: () => dynamic,
+      control: createMcpControlModule({
+        config,
+        runLogger: { log: () => {}, warn: () => {} },
+      }),
+    };
+  }
+
+  it('adds one server and reloads only that name', async () => {
+    const { control, manager, dynamic } = fixture({
+      disk: { srv: { command: 'disk' } },
+    });
+
+    const result = await control.handle('mcp_add_server', {
+      name: 'srv',
+      config: { command: 'node', scope: 'user', plugin: { id: 'x' } },
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      response: {
+        name: 'srv',
+        replaced: false,
+        shadowedSettings: true,
+        status: MCPServerStatus.CONNECTED,
+        toolCount: 2,
+      },
+    });
+    expect(Object.keys(dynamic())).toEqual(['keep', 'srv']);
+    expect(dynamic()['srv']).toMatchObject({ command: 'node' });
+    expect(dynamic()['srv']).not.toHaveProperty('plugin');
+    expect(manager.reloadMcpServers).toHaveBeenCalledExactlyOnceWith({
+      serverNames: ['srv'],
+    });
+    expect(manager.restart).not.toHaveBeenCalled();
+  });
+
+  it('reports a replaced server and its connect error', async () => {
+    const { control, manager } = fixture();
+    manager.getServerStatus.mockReturnValue(MCPServerStatus.DISCONNECTED);
+    manager.getLastError.mockReturnValue('spawn ENOENT');
+
+    expect(
+      await control.handle('mcp_add_server', {
+        name: 'keep',
+        config: { command: 'other' },
+      }),
+    ).toMatchObject({
+      ok: true,
+      response: {
+        name: 'keep',
+        replaced: true,
+        shadowedSettings: false,
+        status: MCPServerStatus.DISCONNECTED,
+        error: 'spawn ENOENT',
+      },
+    });
+  });
+
+  it('reports a blocked server with its policy message and no tools', async () => {
+    const { control, manager } = fixture();
+    manager.canUseMcpServer.mockReturnValue(false);
+    manager.getMcpServerDenyMessage.mockReturnValue('Blocked by policy');
+
+    expect(
+      await control.handle('mcp_add_server', {
+        name: 'srv',
+        config: { command: 'node' },
+      }),
+    ).toMatchObject({
+      ok: true,
+      response: {
+        name: 'srv',
+        status: MCPServerStatus.BLOCKED,
+        toolCount: 0,
+        error: 'Blocked by policy',
+      },
+    });
+    expect(manager.getClientByName).not.toHaveBeenCalled();
+  });
+
+  it('restores the previous entry when the add reload fails', async () => {
+    const { control, manager, dynamic } = fixture();
+    const before = dynamic();
+    manager.reloadMcpServers.mockRejectedValue(new Error('boom'));
+
+    expect(
+      await control.handle('mcp_add_server', {
+        name: 'keep',
+        config: { command: 'other' },
+      }),
+    ).toEqual({ ok: false, error: 'Failed to add MCP server: boom' });
+    expect(dynamic()).toEqual(before);
+    // The failed reload plus one reload to bring the session back in line.
+    expect(manager.reloadMcpServers.mock.calls).toEqual([
+      [{ serverNames: ['keep'] }],
+      [{ serverNames: ['keep'] }],
+    ]);
+    expect(
+      await control.handle('mcp_add_server', {
+        name: 'srv',
+        config: { command: 'node' },
+      }),
+    ).toEqual({ ok: false, error: 'Failed to add MCP server: boom' });
+    expect(dynamic()).toEqual(before);
+  });
+
+  it('keeps both servers when two adds run concurrently', async () => {
+    const { control, dynamic } = fixture();
+
+    await Promise.all([
+      control.handle('mcp_add_server', { name: 'a', config: { command: 'a' } }),
+      control.handle('mcp_add_server', { name: 'b', config: { command: 'b' } }),
+    ]);
+
+    expect(Object.keys(dynamic()).sort()).toEqual(['a', 'b', 'keep']);
+  });
+
+  it('rejects sdk, invalid, reserved and organization-managed names without changes', async () => {
+    const { control, manager, dynamic } = fixture({
+      managedOriginalNames: ['docs'],
+    });
+
+    for (const [request, error] of [
+      [{ config: { command: 'x' } }, '`name` is required'],
+      [
+        { name: 'enterprise_x', config: { command: 'x' } },
+        'The enterprise_ MCP namespace is reserved.',
+      ],
+      [
+        { name: 'docs', config: { command: 'x' } },
+        'MCP server "docs" is managed by your organization.',
+      ],
+      [{ name: 'srv', config: 'x' }, '`config` must be an object'],
+      [
+        { name: 'srv', config: { type: 'sdk' } },
+        'SDK-hosted MCP servers cannot be added at runtime',
+      ],
+      [{ name: 'srv', config: {} }, 'missing transport'],
+    ] as const) {
+      expect(await control.handle('mcp_add_server', request)).toEqual({
+        ok: false,
+        error,
+      });
+    }
+    expect(Object.keys(dynamic())).toEqual(['keep']);
+    expect(manager.reloadMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('removes one dynamic server and reloads only that name', async () => {
+    const { control, manager, dynamic } = fixture({
+      disk: { keep: { command: 'disk' } },
+    });
+
+    expect(await control.handle('mcp_remove_server', { name: 'keep' })).toEqual(
+      {
+        ok: true,
+        response: { name: 'keep', removed: true, wasShadowingSettings: true },
+      },
+    );
+    expect(dynamic()).toEqual({});
+    expect(manager.reloadMcpServers).toHaveBeenCalledExactlyOnceWith({
+      serverNames: ['keep'],
+    });
+    expect(manager.restart).not.toHaveBeenCalled();
+  });
+
+  it('reports an unknown name as not removed', async () => {
+    const { control, manager } = fixture();
+
+    expect(
+      await control.handle('mcp_remove_server', { name: 'missing' }),
+    ).toEqual({
+      ok: true,
+      response: { name: 'missing', removed: false, wasShadowingSettings: false },
+    });
+    expect(manager.reloadMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('restores the entry when the remove reload fails', async () => {
+    const { control, manager, dynamic } = fixture();
+    const before = dynamic();
+    manager.reloadMcpServers.mockRejectedValue(new Error('boom'));
+
+    expect(await control.handle('mcp_remove_server', { name: 'keep' })).toEqual(
+      { ok: false, error: 'Failed to remove MCP server: boom' },
+    );
+    expect(dynamic()).toEqual(before);
+    expect(manager.reloadMcpServers).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -958,6 +1231,8 @@ describe('mcp_read_resource / mcp_call_tool', () => {
       getClientByName: () => ({
         getStatus: () => MCPServerStatus.CONNECTED,
         getLastError: () => undefined,
+        getDiscoveredResources: () => [],
+        getDiscoveredPrompts: () => [],
       }),
       getAllDiscoveredMcpTools: () => tools,
       readResource,
@@ -1149,6 +1424,8 @@ describe('mcp_cancel_authorization', () => {
       getClientByName: () => ({
         getStatus: () => MCPServerStatus.CONNECTED,
         getLastError: () => undefined,
+        getDiscoveredResources: () => [],
+        getDiscoveredPrompts: () => [],
       }),
       getAuthorizationState: () => 'polling',
       getAuthorizationOutcome: () => ({

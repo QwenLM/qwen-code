@@ -246,7 +246,7 @@ PR #17177 于 UTC 2026-11-13 在取得两份所需批准、32 项检查通过后
 | [Core Config](../../packages/core/src/config/config.ts)                    | 在本地 ACP 初始化请求内提前启动已有 ripgrep 健康检查，与资源读取重叠，原后端选择位置仍等待同一结果。Promise 属于本次初始化。Managed 执行、委托环境、Shell 沙箱及 bare 模式保留原路径。 |
 | [ripgrep 辅助函数](../../packages/core/src/utils/ripgrepUtils.ts)          | 为该探测增加可选取消。带信号的进程只有实际 close 后才结束 Promise；取消和超时终止所拥有的直接子进程。普通无信号调用保留原辅助路径。                                                    |
 | [Extension manager](../../packages/core/src/extension/extensionManager.ts) | 并行读取同一 Qwen Extension 内的命令与上下文、Skill、agent 和 workflow。全部读取结束后才释放外层 store 读锁或按原资源顺序选择首个错误。保留两次完整扫描和原跨 Extension 批处理。       |
-| [Attach 命令](../../packages/cli/src/commands/attach.ts)                   | 执行 attach 时才导入客户端构造器。保留原取消、退出期限及错误边界；导入期间发生退出后不再连接。                                                                                         |
+| [Attach 命令](../../packages/serve/src/support/commands/attach.ts)         | 执行 attach 时才导入客户端构造器。保留原取消、退出期限及错误边界；导入期间发生退出后不再连接。                                                                                         |
 | [导出命令](../../packages/cli/src/ui/commands/exportCommand.ts)            | 选中有效会话后才导入收集、归一化和格式化实现。保留同步命令元数据、纯文件名工具、路径检查、文件权限和 ACP 制品。                                                                        |
 | [定时任务来源](../../packages/cli/src/runtime/scheduled-task-run.ts)       | 使用已有 session-source 独立导出，避免加载整个 bridge barrel，常量绑定不变。                                                                                                           |
 

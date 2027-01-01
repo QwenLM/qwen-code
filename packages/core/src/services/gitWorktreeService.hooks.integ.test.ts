@@ -17,12 +17,14 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { GitWorktreeService } from './gitWorktreeService.js';
+import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
 // Real git invocations + user-global hooks (e.g. trustup) can take
 // 10–20s per setUp on slower runners; bump per-test and per-hook
 // timeouts so the suite isn't flaky on CI. (Phase C reviewer #4174.)
 describe('GitWorktreeService.createUserWorktree() — hooksPath setup', () => {
-  vi.setConfig({ testTimeout: 30000, hookTimeout: 30000 });
+  const timeoutMs = isSlowTestHost() ? 60_000 : 30_000;
+  vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
   let repoRoot: string;
 

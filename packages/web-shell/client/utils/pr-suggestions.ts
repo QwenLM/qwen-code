@@ -7,6 +7,10 @@
 import type { DaemonSessionPrCommentActivity } from '@qwen-code/sdk/daemon';
 import type { PrAttentionState } from './prAttention';
 
+export type PrWatchIntervention =
+  | { kind: 'watchNeedsHuman'; count: number }
+  | { kind: 'watchAbandoned' };
+
 export type PrSuggestionKind =
   | 'conflict'
   | 'ci'
@@ -15,11 +19,14 @@ export type PrSuggestionKind =
   | 'changes'
   | 'behind'
   | 'comment'
+  | 'handoff'
   | 'all'
   | 'analyze'
   | 'deep';
 
 export type PrSuggestionReason =
+  | { kind: 'watchNeedsHuman'; count: number }
+  | { kind: 'watchAbandoned' }
   | { kind: 'conflict' }
   | { kind: 'ci'; count: number; names: readonly string[] }
   | { kind: 'verify'; status: 'failed' | 'findings'; reason?: string }
@@ -30,6 +37,7 @@ export type PrSuggestionReason =
 
 export interface PrSuggestionPlan {
   kinds: PrSuggestionKind[];
+  readonly fixKinds: PrSuggestionKind[];
   reasons: PrSuggestionReason[];
 }
 
@@ -99,14 +107,27 @@ export function isProceduralChangesRequested(
   );
 }
 
+function normalizeWatchIntervention(
+  intervention: PrWatchIntervention | undefined,
+): PrWatchIntervention | undefined {
+  if (!intervention) return undefined;
+  if (intervention.kind === 'watchNeedsHuman') {
+    const count = Math.trunc(intervention.count);
+    return count > 0 ? { kind: 'watchNeedsHuman', count } : undefined;
+  }
+  return intervention;
+}
+
 export function derivePrSuggestionPlan(
   attention: PrAttentionState,
   watched: boolean,
+  watchIntervention?: PrWatchIntervention,
 ): PrSuggestionPlan {
-  if (watched) return { kinds: [], reasons: [] };
+  const intervention = normalizeWatchIntervention(watchIntervention);
+  if (watched && !intervention) return { kinds: [], fixKinds: [], reasons: [] };
 
   const fixes: PrSuggestionKind[] = [];
-  const reasons: PrSuggestionReason[] = [];
+  const reasons: PrSuggestionReason[] = intervention ? [intervention] : [];
 
   if (attention.hasConflict) {
     fixes.push('conflict');
@@ -173,37 +194,38 @@ export function derivePrSuggestionPlan(
         'analyze',
         'deep',
       ],
+      fixKinds: fixes,
+      reasons,
+    };
+  }
+  if (intervention) {
+    if (proceduralChanges) {
+      reasons.push({ kind: 'changes', threads: 0, pendingCi: true });
+    } else if (attention.isBehind && !attention.hasPendingCi) {
+      reasons.push({ kind: 'behind' });
+    }
+    return {
+      kinds: ['handoff', 'analyze', 'deep'],
+      fixKinds: [],
       reasons,
     };
   }
   if (comment) {
-    return { kinds: ['comment'], reasons };
+    return { kinds: ['comment'], fixKinds: [], reasons };
   }
   if (proceduralChanges) {
     return {
       kinds: ['analyze'],
+      fixKinds: [],
       reasons: [{ kind: 'changes', threads: 0, pendingCi: true }],
     };
   }
   if (attention.isBehind && !attention.hasPendingCi) {
     return {
       kinds: ['behind'],
+      fixKinds: [],
       reasons: [{ kind: 'behind' }],
     };
   }
-  return { kinds: [], reasons: [] };
-}
-
-export function prSuggestions(
-  attention: PrAttentionState,
-  watched: boolean,
-): PrSuggestionKind[] {
-  return derivePrSuggestionPlan(attention, watched).kinds;
-}
-
-export function prSuggestionReasons(
-  attention: PrAttentionState,
-  watched: boolean,
-): PrSuggestionReason[] {
-  return derivePrSuggestionPlan(attention, watched).reasons;
+  return { kinds: [], fixKinds: [], reasons: [] };
 }

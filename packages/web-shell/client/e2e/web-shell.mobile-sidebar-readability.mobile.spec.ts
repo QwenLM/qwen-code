@@ -470,7 +470,7 @@ test('iPhone 13 (390px) mobile sidebar keeps two-line PR readability, ellipsis, 
   );
 });
 
-test('iPhone SE (320px) mobile sidebar keeps readable ellipsis titles and zero horizontal overflow @smoke', async ({
+test('iPhone SE (320px) mobile sidebar keeps readable ellipsis titles and zero horizontal overflow', async ({
   browser,
   browserName,
 }, testInfo) => {
@@ -484,7 +484,7 @@ test('iPhone SE (320px) mobile sidebar keeps readable ellipsis titles and zero h
   );
 });
 
-test('a 430px drawer stays wide because the column clears the 280px threshold @smoke', async ({
+test('a 430px drawer stays wide because the column clears the 280px threshold', async ({
   browser,
   browserName,
 }, testInfo) => {
@@ -535,7 +535,7 @@ test('a 430px drawer stays wide because the column clears the 280px threshold @s
   }
 });
 
-test('docked coarse-pointer rail still renders the Home tooltip on mouse hover (positive control) @smoke', async ({
+test('docked coarse-pointer rail still renders the Home tooltip on mouse hover (positive control)', async ({
   browser,
   browserName,
 }, testInfo) => {

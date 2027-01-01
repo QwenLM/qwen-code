@@ -12,7 +12,10 @@ import {
 } from '../tools/tool-names.js';
 import { checkInternalRead } from './file-read.js';
 import { createPermissionManager } from '../test-utils/config.js';
-import { constrainAgentPermissions } from './agent-tool-constraints.js';
+import {
+  constrainAgentPermissions,
+  hasAgentBashCommandClamp,
+} from './agent-tool-constraints.js';
 
 function manager(mode: 'default' | 'yolo' | 'acceptEdits' = 'yolo') {
   return createPermissionManager({
@@ -36,6 +39,20 @@ const request = (command: string) => ({
 });
 
 describe('per-agent permission narrowing', () => {
+  it('retains clamp metadata through deny-only and empty child constraints without marking siblings', () => {
+    const parent = manager();
+    const clamped = constrainAgentPermissions(parent, [], ['Bash(git:*)']);
+    const denyOnlyChild = constrainAgentPermissions(clamped, ['Write']);
+    const unchangedChild = constrainAgentPermissions(denyOnlyChild, [], []);
+    const sibling = constrainAgentPermissions(parent, ['Write'], []);
+    expect(hasAgentBashCommandClamp(undefined)).toBe(false);
+    expect(hasAgentBashCommandClamp(parent)).toBe(false);
+    expect(hasAgentBashCommandClamp(clamped)).toBe(true);
+    expect(hasAgentBashCommandClamp(denyOnlyChild)).toBe(true);
+    expect(hasAgentBashCommandClamp(unchangedChild)).toBe(true);
+    expect(hasAgentBashCommandClamp(sibling)).toBe(false);
+  });
+
   it.each(['acceptEdits', 'default'] as const)(
     'does not deny a write pre-read for an ordinary outside-workspace ask (%s)',
     async (mode) => {

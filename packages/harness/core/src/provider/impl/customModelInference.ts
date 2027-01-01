@@ -22,7 +22,7 @@ import {
 } from '../../model-request/empty-assistant-completion.js';
 import { SINGLE_REQUEST_FORK } from '../../model-request/request-scope.js';
 import { nextRetryDelay } from '../../utils/backoff.js';
-import { delay } from '../../utils/delay.js';
+import { waitForRetry } from '../../utils/delay.js';
 import { isAbortErrorDeep } from '../../utils/errors.js';
 import { composeAbortSignals, disableKeepAlive } from '../../utils/fetch.js';
 import { isProtocolLimitError } from '../../utils/protocol-limits.js';
@@ -34,6 +34,7 @@ import type {
   ModelMessage,
 } from '../event/modelCompleteEvent.js';
 import type { ModelStreamEvent } from '../event/modelStreamEvent.js';
+import { REPLACES_MESSAGE } from '../event/messageRestart.js';
 import {
   ModelInferenceError,
   type ModelInferenceErrorClassifier,
@@ -67,6 +68,7 @@ export function createRetryingCustomInference(
   } = {},
 ): ModelStreamResponse {
   request.control?.signal?.throwIfAborted();
+  const retryDelay = request.control?.retryDelay;
   const controller = new AbortController();
   const combined = composeAbortSignals(
     request.control?.signal
@@ -190,6 +192,11 @@ export function createRetryingCustomInference(
         try {
           for await (const event of current.events) {
             if (settled) return;
+            // Drop only unexposed metadata, never reset the attempt's payload
+            // timer, reasoning retry budget or cancellation signal.
+            if (event.type === 'message_start' && REPLACES_MESSAGE in event) {
+              pending.length = 0;
+            }
             const payload = classifyPayload(event);
             if (payload) {
               hadPayload = true;
@@ -267,11 +274,19 @@ export function createRetryingCustomInference(
             emptyRetries,
             delayMs: waitMs,
           });
-          // 分段等待，避免服务端的大 Retry-After 溢出运行时定时器。
-          for (let remaining = waitMs; remaining > 0; ) {
-            const chunk = Math.min(remaining, 30_000);
-            await delay(chunk, signal);
-            remaining -= chunk;
+          // 只有确实需要等待时才调用回调，避免在延迟为零时显示“立即重试”。
+          if (retryDelay && waitMs > 0) {
+            await retryDelay(
+              {
+                delayMs: waitMs,
+                attempt,
+                maxRetries: MAX_INFERENCE_ATTEMPTS - 1,
+                error: contractError(error),
+              },
+              signal,
+            );
+          } else {
+            await waitForRetry(waitMs, signal);
           }
         } finally {
           clearTimeout(timer);

@@ -31,6 +31,11 @@ describe('no-utils-upward-import', () => {
     ['packages/cli/src/utils/foo.ts', '../ui/commands/types.js'],
     ['packages/cli/src/utils/foo.ts', '../i18n/index.js'],
     ['packages/cli/src/utils/foo.ts', 'src/config/settings.js'],
+    ['packages/cli/src/utils/foo.ts', '@qwen-code/serve/server.js'],
+    [
+      'packages/cli/src/utils/foo.ts',
+      '@qwen-code/serve/support/config/config.js',
+    ],
     [
       'packages/cli/src/utils/foo.ts',
       '../nonInteractive/nonInteractiveHelpers.js',
@@ -136,6 +141,10 @@ describe('no-utils-upward-import', () => {
 
   it('allows package and builtin imports', () => {
     const file = 'packages/cli/src/utils/foo.ts';
+    // The modules the serve package took over from utils/ are still utils.
+    expect(
+      runRule("import value from '@qwen-code/serve/support/utils/x.js';", file),
+    ).toHaveLength(0);
     expect(runRule("import fs from 'node:fs';", file)).toHaveLength(0);
     expect(
       runRule("import value from '@qwen-code/qwen-code-core';", file),

@@ -427,6 +427,7 @@ describe('runForkedAgent', () => {
       toolRegistry: {} as never,
       attachmentCtx,
       forkContextMessages,
+      projectInstructionRemainingBytes: { agentsMd: 0, rules: 320 },
       contextAttachmentMessages,
     });
 
@@ -438,6 +439,7 @@ describe('runForkedAgent', () => {
         agentId: 'fork-agent-1',
         agentType: 'Explore',
         preProjectedMessages: forkContextMessages,
+        preProjectedProjectInstructionRemainingBytes: { agentsMd: 0, rules: 320 },
         messages: contextAttachmentMessages,
       }),
     );

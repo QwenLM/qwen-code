@@ -77,10 +77,7 @@ describe('tool result multimodal conversion', () => {
     expect(completed.resultMessages).toBeUndefined();
     expect(completedToolCallToResult(completed)).toMatchObject({
       tool_use_id: 'read-image',
-      content: [
-        { type: 'text', text: 'Binary content provided (1 item(s)).' },
-        imageContent,
-      ],
+      content: [imageContent],
       toolUseResult: semanticResult,
       is_error: false,
     });
@@ -93,7 +90,6 @@ describe('tool result multimodal conversion', () => {
 
   it('continues to preserve sibling inlineData for the non-nested path', () => {
     expect(convert(makeExecution([image]), false).content).toEqual([
-      { type: 'text', text: 'Binary content provided (1 item(s)).' },
       imageContent,
     ]);
   });
@@ -107,7 +103,6 @@ describe('tool result multimodal conversion', () => {
         ]),
       ).content,
     ).toEqual([
-      { type: 'text', text: 'Binary content provided (2 item(s)).' },
       imageContent,
       { type: 'image', source: { type: 'url', url: 'https://test/image.jpg' } },
     ]);
@@ -156,31 +151,31 @@ describe('tool result multimodal conversion', () => {
     expect(buildChatCompletionsStreamReq(request).messages[1]).toMatchObject({
       role: 'tool',
       tool_call_id: 'read-image',
-      content: expect.arrayContaining([
+      content: [
         expect.objectContaining({ type: 'image_url', image_url: { url } }),
-      ]),
+      ],
     });
     expect(buildMessagesStreamReq(request).messages[1]).toMatchObject({
       role: 'user',
-      content: expect.arrayContaining([
+      content: [
         expect.objectContaining({
           type: 'tool_result',
           tool_use_id: 'read-image',
-          content: expect.arrayContaining([
-            expect.objectContaining({
+          content: [
+            {
               type: 'image',
               source: { type: 'base64', media_type: 'image/png', data: 'aW1hZ2U=' },
-            }),
-          ]),
+            },
+          ],
         }),
-      ]),
+      ],
     });
     expect(buildResponsesStreamReq(request).input).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           type: 'function_call_output',
           call_id: 'read-image',
-          output: expect.arrayContaining([{ type: 'input_image', image_url: url }]),
+          output: [{ type: 'input_image', image_url: url }],
         }),
       ]),
     );
@@ -212,6 +207,14 @@ describe('tool result multimodal conversion', () => {
       content: 'Error: Read failed',
       is_error: true,
     });
+    const modelContent = '<tool_use_error>No task found with ID: &lt;missing&gt;</tool_use_error>';
+    expect(
+      convert(
+        makeExecution(modelContent, {
+          error: { message: 'No task found with ID: <missing>', modelContent },
+        }),
+      ),
+    ).toMatchObject({ content: modelContent, is_error: true });
     const cancelled = convert({ ...execution, cancelled: true });
     expect(cancelled.is_error).toBe(true);
     expect(typeof cancelled.content).toBe('string');

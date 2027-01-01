@@ -3,6 +3,7 @@ import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
+import { openRecentActivity } from './utils/sidebar';
 import {
   FIXED_CAPTURE_TIME,
   gotoSession,
@@ -76,7 +77,82 @@ async function closeMenuWithEscape(menu: Locator) {
   await menu.press('Escape');
 }
 
-test('Detailed session rows keep PR actions and time on one metadata line @smoke', async ({
+test('Compact drawer prioritizes PR signals and truncates long worktree names without a PR @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 350, height: 812 });
+  const scenario = createSessionListDensityScenario();
+  const session = scenario.sessions[0]!;
+  session.hasRunningBackgroundTasks = true;
+  session.prs![0]!.activity = {
+    observedAt: FIXED_CAPTURE_TIME.toISOString(),
+    headSha: 'a'.repeat(40),
+    checks: 'pending',
+    pendingChecks: ['CI'],
+    pendingChecksTotal: 6,
+    unresolvedReviewThreads: 3,
+  };
+  session.worktree = {
+    slug: 'wt',
+    path: '/tmp/wt',
+    branch: 'feature/'.repeat(30),
+  };
+  scenario.sessions.push({
+    sessionId: 'density-worktree-only',
+    workspaceCwd: session.workspaceCwd,
+    displayName: 'Worktree only',
+    worktree: session.worktree,
+  });
+  scenario.sessions.push({
+    sessionId: 'density-approval-child',
+    workspaceCwd: session.workspaceCwd,
+    createdAt: FIXED_CAPTURE_TIME.toISOString(),
+    updatedAt: FIXED_CAPTURE_TIME.toISOString(),
+    displayName: 'approval child',
+    parentSessionId: session.sessionId,
+    isWaitingForPermission: true,
+  });
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const meta = page
+    .locator('[data-web-shell-session-secondary-meta]:visible')
+    .filter({ has: page.locator('[data-web-shell-pr-badge]') });
+  await expect(meta).toHaveCount(1);
+  await expect(meta.locator('[data-web-shell-pr-badge]')).toBeVisible();
+  const ciPending = meta.locator('[data-pr-signal="ci_pending"]');
+  await expect(ciPending).toBeVisible();
+  await expect(ciPending).toContainText('6');
+  const threads = meta.locator('[data-pr-signal="unresolved_threads"]');
+  await expect(threads).toBeVisible();
+  await expect(threads).toContainText('3');
+  await expect(meta.locator('[data-web-shell-session-worktree]')).toHaveCount(
+    0,
+  );
+  const text = page
+    .getByRole('button', { name: /Worktree only/ })
+    .locator('[data-web-shell-session-worktree] > span');
+  await expect(text).toBeVisible();
+  await expect(text).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await text.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  await expect(meta).toHaveCSS('height', '36px');
+  expect(await meta.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  const toggle = page.locator('[data-web-shell-session-tree-count]:visible');
+  await expect(toggle).toHaveAttribute('data-child-status', 'approval');
+  expect(
+    await toggle.evaluate((el) => getComputedStyle(el).backgroundColor),
+  ).not.toBe('rgba(0, 0, 0, 0)');
+});
+
+test('Detailed session rows keep PR actions and time on one metadata line', async ({
   page,
 }, testInfo) => {
   const scenario = createSessionListDensityScenario();
@@ -243,7 +319,7 @@ test.describe('Chromium CDP drawer gestures', () => {
     'These gestures require Chromium CDP.',
   );
 
-  test('Drawer menus scope Escape and allow native touch scrolling @smoke', async ({
+  test('Drawer menus scope Escape and allow native touch scrolling', async ({
     browser,
   }, testInfo) => {
     const baseURL = resolveBaseURL(testInfo);
@@ -438,7 +514,7 @@ test.describe('Chromium CDP drawer gestures', () => {
   });
 });
 
-test('A touch embedded host sizes dense rows by its own width @smoke', async ({
+test('A touch embedded host sizes dense rows by its own width', async ({
   browser,
 }, testInfo) => {
   const baseURL = resolveBaseURL(testInfo);
@@ -504,7 +580,8 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       ...embeddedMetadata,
       sessionId: 'embedded-loading-only-density',
       displayName: 'Loading only',
-      sourceId: '',
+      sourceType: 'default',
+      sourceId: 'scheduled_task_run:loading',
       hasActivePrompt: true,
       isWaitingForUserQuestion: false,
       isWaitingForPermission: false,
@@ -539,11 +616,21 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       name: 'Workspace sidebar',
     });
     await expect(sidebar).toHaveAttribute('data-narrow', '');
-    const row = sidebar
-      .getByTestId('recent-sessions')
+    const title = 'Embedded narrow row with PR and goal metadata';
+    const recent = sidebar.getByTestId('recent-sessions');
+    const row = recent
       .locator('[data-web-shell-session-title]')
-      .filter({ hasText: 'Embedded narrow row with PR and goal metadata' })
+      .filter({ hasText: title })
       .locator('..');
+    await expect(
+      sidebar.locator('[data-sidebar-workspace]').getByText(title),
+    ).toBeVisible();
+    await expect(row).toHaveCount(0);
+    const projects = sidebar.getByRole('button', {
+      name: 'Workspaces',
+      exact: true,
+    });
+    await projects.tap();
     const previewPr = row.locator('button[data-web-shell-pr-badge]');
     await expect(previewPr).toBeVisible();
     await expect(previewPr).toHaveText('#52484 +1');
@@ -575,8 +662,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     ).toBeVisible();
     await closeMenuWithEscape(sheet);
     await expect(sheet).toHaveCount(0);
-    const crowdedRow = sidebar
-      .getByTestId('recent-sessions')
+    const crowdedRow = recent
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: 'Run' })
       .locator('..');
@@ -590,36 +676,33 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     await expect(crowdedRow.locator('[class*="sessionLoading"]')).toHaveCount(
       0,
     );
-    const scheduledMarker = crowdedRow.locator(
+    const scheduledSource = crowdedRow.locator(
       '[data-web-shell-scheduled-task-session]',
     );
-    const scheduledDot = crowdedRow.locator('[data-web-shell-session-running]');
-    const scheduledTitle = crowdedRow.locator('[data-web-shell-session-title]');
-    await expect(scheduledMarker).toBeVisible();
-    await expect(scheduledDot).toBeVisible();
-    await expect(scheduledMarker.locator('svg')).toHaveCSS('height', '14px');
-    await expect(scheduledMarker.locator('svg')).toHaveAttribute(
+    await expect(scheduledSource).toBeVisible();
+    await expect(scheduledSource.locator('svg')).toHaveAttribute(
       'aria-label',
       'Scheduled Tasks',
     );
+    const scheduledDot = crowdedRow.locator('[data-web-shell-session-running]');
+    const scheduledTitle = crowdedRow.locator('[data-web-shell-session-title]');
+    await expect(scheduledDot).toBeVisible();
     await crowdedRow.scrollIntoViewIfNeeded();
-    const [scheduledBox, scheduledDotBox, scheduledTitleBox] =
-      await Promise.all([
-        scheduledMarker.boundingBox(),
-        scheduledDot.boundingBox(),
-        scheduledTitle.boundingBox(),
-      ]);
-    if (!scheduledBox || !scheduledDotBox || !scheduledTitleBox)
+    const [scheduledDotBox, scheduledTitleBox, sourceBox] = await Promise.all([
+      scheduledDot.boundingBox(),
+      scheduledTitle.boundingBox(),
+      scheduledSource.boundingBox(),
+    ]);
+    if (!scheduledDotBox || !scheduledTitleBox || !sourceBox)
       throw new Error('The scheduled row is not laid out.');
     await testInfo.attach('embedded-scheduled-geometry', {
       body: JSON.stringify({
-        scheduledBox,
         scheduledDotBox,
         scheduledTitleBox,
+        sourceBox,
       }),
       contentType: 'application/json',
     });
-    expect(scheduledBox.height).toBeCloseTo(20, 1);
     expect(scheduledDotBox.y + scheduledDotBox.height / 2).toBeCloseTo(
       scheduledTitleBox.y + scheduledTitleBox.height / 2,
       2,
@@ -652,7 +735,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       contentType: 'application/json',
     });
     expectWrappedMetadataLayout(
-      [scheduledBox, scheduledTitleBox, crowdedPrBox, goalBox, attentionBox],
+      [scheduledTitleBox, crowdedPrBox, goalBox, attentionBox, sourceBox],
       crowdedRowBox,
       crowdedMoreBox,
       'embedded-crowded-density',
@@ -709,8 +792,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     ).toBeVisible();
     await closeMenuWithEscape(sheet);
     await expect(sheet).toHaveCount(0);
-    const continuationRow = sidebar
-      .getByTestId('recent-sessions')
+    const continuationRow = recent
       .locator('[data-web-shell-session-title]')
       .filter({
         hasText: 'Embedded continuation row with PR and goal metadata',
@@ -789,7 +871,6 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     await closeMenuWithEscape(sheet);
     await expect(sheet).toHaveCount(0);
     await expect(continuationMore).toBeFocused();
-    const recent = sidebar.getByTestId('recent-sessions');
     await expect(recent.locator('[data-web-shell-session-title]')).toHaveCount(
       5,
     );
@@ -819,6 +900,15 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       'button[data-web-shell-pr-badge]',
     );
     const loneLoadingGoal = loadingOnlyRow.getByTestId('session-goal-marker');
+    const scheduledMarker = loadingOnlyRow.locator(
+      '[data-web-shell-scheduled-task-session]',
+    );
+    await expect(scheduledMarker).toBeVisible();
+    await expect(scheduledMarker.locator('svg')).toHaveCSS('height', '14px');
+    await expect(scheduledMarker.locator('svg')).toHaveAttribute(
+      'aria-label',
+      'Scheduled Tasks',
+    );
     await expect(loneLoadingPr).toHaveText('#52484 +1');
     await expect(loneLoadingGoal).toBeVisible();
     const [
@@ -826,12 +916,14 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       loadingOnlyTitle,
       loneLoadingPrBox,
       loneLoadingGoalBox,
+      scheduledBox,
       loneLoadingMoreBox,
     ] = await Promise.all([
       loadingOnlyRow.boundingBox(),
       loadingOnlyRow.locator('[data-web-shell-session-title]').boundingBox(),
       loneLoadingPr.boundingBox(),
       loneLoadingGoal.boundingBox(),
+      scheduledMarker.boundingBox(),
       loadingOnlyRow
         .getByRole('button', { name: 'More actions', exact: true })
         .boundingBox(),
@@ -841,11 +933,13 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       !loadingOnlyTitle ||
       !loneLoadingPrBox ||
       !loneLoadingGoalBox ||
+      !scheduledBox ||
       !loneLoadingMoreBox
     )
       throw new Error('The loading-only row is not fully laid out.');
+    expect(scheduledBox.height).toBeCloseTo(20, 1);
     expectWrappedMetadataLayout(
-      [loadingOnlyTitle, loneLoadingPrBox, loneLoadingGoalBox],
+      [loadingOnlyTitle, loneLoadingPrBox, loneLoadingGoalBox, scheduledBox],
       loadingOnlyBox,
       loneLoadingMoreBox,
       'embedded-loading-only-density',
@@ -862,6 +956,11 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     await expect(recent.locator('[data-web-shell-session-title]')).toHaveCount(
       7,
     );
+    await projects.tap();
+    await expect(row).toHaveCount(0);
+    await openRecentActivity(page);
+    await expect(projects).toHaveCount(0);
+    await expect(row).toBeVisible();
     const statusOnlyRow = statusOnlyTitle.locator('..');
     await expect(statusOnlyRow).toBeVisible();
     await expect(
@@ -910,8 +1009,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     });
     await expect(sidebar).toHaveAttribute('data-narrow', '');
     await expect(sidebar).toHaveAttribute('data-ultra-narrow', '');
-    const fitRow = sidebar
-      .getByTestId('recent-sessions')
+    const fitRow = recent
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: /^A$/ })
       .locator('..');
@@ -959,7 +1057,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
   }
 });
 
-test('Recent touch rows keep actions reachable and preserve pointer focus @smoke', async ({
+test('Recent touch rows keep actions reachable and preserve pointer focus', async ({
   browser,
 }, testInfo) => {
   // This spec walks every dense row through tap, sheet, Escape and re-open
@@ -1057,11 +1155,10 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
       name: 'Workspace sidebar',
     });
     await expect(sidebar).toBeVisible();
-    const recent = sidebar.getByTestId('recent-sessions');
-    await expect(recent).toBeVisible();
-    await recent
-      .getByRole('button', { name: 'Show 1 more', exact: true })
-      .click();
+    const recent = await openRecentActivity(page);
+    await expect(recent.locator('[data-web-shell-session-title]')).toHaveCount(
+      6,
+    );
     const row = recent
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: 'Recent narrow row with PR and goal metadata' })
@@ -1319,11 +1416,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
       );
       await page.getByRole('button', { name: 'Toggle menu' }).tap();
       await expect(sidebar).toBeVisible();
-      const showMore = recent.getByRole('button', {
-        name: 'Show 1 more',
-        exact: true,
-      });
-      if (await showMore.isVisible()) await showMore.tap();
+      await expect(candidateRow).toBeVisible();
       await goal.click({ trial: true });
       await pr.click({ trial: true });
       // Trial clicks leave the synthetic mouse over the PR badge; move off it
@@ -1427,7 +1520,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
       );
       await page.getByRole('button', { name: 'Toggle menu' }).tap();
       await expect(sidebar).toBeVisible();
-      if (await showMore.isVisible()) await showMore.tap();
+      await expect(candidateRow).toBeVisible();
     }
     await more.tap();
     const sheet = page.locator('[data-web-shell-session-action-sheet]');
@@ -1471,7 +1564,9 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
       ),
       contentType: 'application/json',
     });
-    await page.mouse.click(outsideMenu.x, outsideMenu.y);
+    await page
+      .locator('[data-slot="drawer-overlay"]')
+      .click({ position: outsideMenu });
     await expect(sheet).toHaveCount(0);
     await expect(expandedSidebar).toBeVisible();
     await expect(expandedMore).not.toBeFocused();

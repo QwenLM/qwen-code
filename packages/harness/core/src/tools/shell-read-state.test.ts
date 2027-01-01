@@ -47,6 +47,7 @@ describe('Shell read-state sources', () => {
     "sed -n '1,3p' file.txt && grep first file.txt",
     'cat file.txt && :',
     'sed -i x file.txt',
+    "sed -n -i '2,3p' file.txt",
     'cat *.txt',
   ])('ignores unconfirmed reads: %s', async (command) => {
     const cache = createToolFileStateCache();
@@ -110,14 +111,20 @@ describe('Shell read-state sources', () => {
       expect(cache.size).toBe(0);
     },
   );
-  it('records actual ranges without claiming a full read', async () => {
+  it.each([
+    "sed -n '2,3p' file.txt",
+    "sed -n -n '2,3p' file.txt",
+    "sed --quiet -n '2,3p' file.txt",
+  ])('records a partial range for %s', async (command) => {
     const cache = createToolFileStateCache();
     await recordShellFileReads(
-      "sed -n '2,3p' file.txt",
+      command,
       cwd,
       cache,
       0,
       new AbortController().signal,
+      false,
+      'second\nthird',
     );
     const record = cache.get(join(cwd, 'file.txt'))!;
     expect(record.content).toBe('second\nthird');

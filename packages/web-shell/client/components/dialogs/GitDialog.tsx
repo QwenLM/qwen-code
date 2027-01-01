@@ -27,6 +27,10 @@ import { GitLogContent } from './GitLogDialog';
 import { GitHubPrsContent } from './GitHubPrsDialog';
 import { GitPrCreateForm } from './GitPrCreateForm';
 import { GitWorktreesContent } from './GitWorktreesDialog';
+import type {
+  WorktreeReleaseExecuteRequest,
+  WorktreeReleasePreviewRequest,
+} from './worktree-release';
 import {
   GitWorktreesWorkspaceSwitcher,
   getSwitchableWorktreesWorkspaces,
@@ -37,6 +41,8 @@ export type GitDialogView = 'diff' | 'log' | 'prs' | 'worktrees' | 'commit';
 
 const GITHUB_PRS_FEATURE = 'workspace_github_prs';
 const GIT_WORKTREES_FEATURE = 'workspace_git_worktrees';
+const GIT_WORKTREE_ARTIFACT_RELEASE_FEATURE =
+  'workspace_git_worktree_artifact_release';
 
 const TITLE_KEYS: Record<GitDialogView, string> = {
   diff: 'gitDiff.title',
@@ -91,6 +97,9 @@ export function GitDialog({
     capabilities?.features?.includes(GITHUB_PRS_FEATURE) === true;
   const worktreesSupported =
     capabilities?.features?.includes(GIT_WORKTREES_FEATURE) === true;
+  const worktreeArtifactReleaseSupported =
+    capabilities?.features?.includes(GIT_WORKTREE_ARTIFACT_RELEASE_FEATURE) ===
+    true;
   const tabViews = TAB_VIEWS.filter(
     (v) =>
       (v !== 'prs' || prsSupported) &&
@@ -406,6 +415,41 @@ export function GitDialog({
     },
     [effectiveWorktreesWorkspaceCwd],
   );
+  const previewRelease = useCallback(
+    async ({
+      workspaceCwd: targetCwd,
+      worktreePath,
+    }: WorktreeReleasePreviewRequest) => {
+      const result = await client
+        .workspaceByCwd(targetCwd)
+        .workspaceGitWorktreeArtifactReleasePreview(worktreePath);
+      return {
+        worktreePath,
+        planId: result.planId ?? '',
+        onlyDisposablePaths: result.paths,
+        releasableBytes: result.releasableBytes,
+        allowed: !result.blocked && result.paths.length > 0,
+        ...(result.blockReason ? { blockedReason: result.blockReason } : {}),
+      };
+    },
+    [client],
+  );
+  const executeRelease = useCallback(
+    async ({
+      workspaceCwd: targetCwd,
+      worktreePath,
+      planId,
+    }: WorktreeReleaseExecuteRequest) => {
+      const result = await client
+        .workspaceByCwd(targetCwd)
+        .workspaceGitWorktreeArtifactRelease(worktreePath, planId);
+      return {
+        releasedBytes: result.releasedBytes,
+        releasedPaths: result.paths,
+      };
+    },
+    [client],
+  );
   const workspaceLabelText = effectiveWorkspaceCwd
     ? (labeledWorkspaces.find((ws) => ws.cwd === effectiveWorkspaceCwd)
         ?.label ?? workspaceBasename(effectiveWorkspaceCwd))
@@ -505,12 +549,16 @@ export function GitDialog({
                   : undefined
               }
               onSubtitleChange={setSubtitle}
+              onPreviewRelease={
+                worktreeArtifactReleaseSupported ? previewRelease : undefined
+              }
+              onExecuteRelease={
+                worktreeArtifactReleaseSupported ? executeRelease : undefined
+              }
             />
           ) : (
             <GitHubPrsContent
               workspaceCwd={workspaceCwd}
-              gitCwd={gitCwd}
-              gitSessionId={gitSessionId}
               sessionId={sessionId}
               initialPrNumber={initialPrNumber}
               initialPrUrl={initialPrUrl}

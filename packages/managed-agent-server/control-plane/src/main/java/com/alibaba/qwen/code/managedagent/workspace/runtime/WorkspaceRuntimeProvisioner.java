@@ -110,6 +110,13 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<ProvisionedRuntime> provisionAttested(
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+        requireReady(request);
+        return delegate.provisionAttested(request, seed);
+    }
+
+    @Override
     public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
             RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
         requireReady(request);
@@ -161,6 +168,26 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public Long registeredLocalPid(String requestId, String handleJson) {
+        return delegate.registeredLocalPid(requestId, handleJson);
+    }
+
+    @Override
+    public void trimIdleWorker(RuntimeBindingRecord released) {
+        delegate.trimIdleWorker(released);
+    }
+
+    @Override
+    public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        if (bindings == null || !WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())
+                || !executionStore.canStopExternalDrained(binding, bindings)) {
+            return CompletableFuture.failedFuture(new RuntimeBrokerException(
+                    409, "workspace_close_execution_unsettled", "Original Workspace holder remains.", false));
+        }
+        return delegate.recoverDrainReceipt(binding);
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         boolean external = WorkspaceExecutionProfile
                 .isExternalWorkspaceRequest(binding.getRequest());
@@ -176,6 +203,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public boolean supportsStartupRecovery(RuntimeResourceHandle handle) {
         return delegate.supportsStartupRecovery(handle);
+    }
+
+    @Override
+    public CompletionStage<Boolean> isTerminated(RuntimeBindingRecord binding) {
+        return delegate.isTerminated(binding);
     }
 
     @Override

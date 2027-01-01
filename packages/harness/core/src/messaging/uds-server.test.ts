@@ -23,14 +23,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ENV_MESSAGING_SELF_TOKEN, ENV_PRODUCT_HOME } from '../config/brand.js';
 import { buildCrossSessionEnvelope } from './cross-session-envelope.js';
-import {
-  _resetInboundPolicyForTest,
-  listHeldMessages,
-  setCrossSessionInboundResolver,
-  setInboundTelemetrySink,
-  setPermissionModeGetter,
-  type InboundOutcomeReport,
-} from './inbound-policy.js';
+import { _resetInboundPolicyForTest, listHeldMessages, setCrossSessionInboundResolver, setPermissionModeGetter } from './inbound-policy.js';
 import { toUdsAddress } from './peer-address.js';
 import { peerDropReporter } from './peer-guard.js';
 import {
@@ -470,62 +463,6 @@ describe('uds server', () => {
      * they were absent from the telemetry entirely — "no inbound traffic" and
      * "all of it malformed" looked identical.
      */
-    describe('[RA19] drop telemetry', () => {
-      let reports: InboundOutcomeReport[];
-
-      beforeEach(() => {
-        reports = [];
-        setInboundTelemetrySink((report) => reports.push(report));
-      });
-
-      afterEach(() => setInboundTelemetrySink(undefined));
-
-      it('counts a frame that is not a valid envelope', async () => {
-        const connection = attachFakeConnection();
-
-        connection.feed(
-          Buffer.from(
-            `${JSON.stringify({
-              type: 'user',
-              msg_id: 'bare',
-              message: { role: 'user', content: 'no envelope here' },
-            })}\n`,
-            'utf8',
-          ),
-        );
-
-        await vi.waitFor(() =>
-          expect(reports).toEqual([
-            { outcome: 'dropped', cause: 'invalid-envelope' },
-          ]),
-        );
-        expect(enqueueMock).not.toHaveBeenCalled();
-      });
-
-      it('counts malformed JSON', async () => {
-        const connection = attachFakeConnection();
-
-        connection.feed(Buffer.from('{ not json\n', 'utf8'));
-
-        await vi.waitFor(() =>
-          expect(reports).toEqual([
-            { outcome: 'dropped', cause: 'invalid-frame' },
-          ]),
-        );
-      });
-
-      // The counter rides the drop reporter's suppression window: a looping peer
-      // produces these as fast as it can write, and the metric is read as a rate
-      // rather than a total.
-      it('reports a repeated drop once per window', async () => {
-        const connection = attachFakeConnection();
-        const garbage = Buffer.from('{ not json\n', 'utf8');
-
-        for (let i = 0; i < 5; i++) connection.feed(garbage);
-
-        await vi.waitFor(() => expect(reports).toHaveLength(1));
-      });
-    });
 
     it('[RA15] delivers a trailing frame that arrives without a newline', async () => {
       const connection = attachFakeConnection();

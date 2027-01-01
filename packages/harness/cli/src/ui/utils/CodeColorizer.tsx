@@ -26,10 +26,17 @@ import { runLogger } from '@qwen-code/core';
 import type { LoadedSettings } from '../../config/settings.js';
 import { Link } from '../components/shared/Link.js';
 import { findCodeBlockLinks, type CodeBlockLink } from './codeBlockLinks.js';
+import {
+  HIGHLIGHT_QUADRATIC_BUDGET,
+  MAX_DIFF_LINE_LENGTH,
+  MAX_HIGHLIGHT_LINE_LENGTH,
+  truncateDiffLine,
+} from './color-diff.js';
 
 interface LinkState {
   links: CodeBlockLink[];
   offset: number;
+  linkIndex: number;
 }
 
 function renderLinkedText(
@@ -42,10 +49,19 @@ function renderLinkedText(
   const start = state.offset;
   const end = start + text.length;
   state.offset = end;
+
+  // Advance cursor past links that ended before this token — O(tokens + links).
+  while (
+    state.linkIndex < state.links.length &&
+    state.links[state.linkIndex].end <= start
+  ) {
+    state.linkIndex++;
+  }
+
   const parts: React.ReactNode[] = [];
   let offset = start;
-  for (const link of state.links) {
-    if (link.end <= start) continue;
+  for (let i = state.linkIndex; i < state.links.length; i++) {
+    const link = state.links[i];
     if (link.start >= end) break;
     const linkStart = Math.max(start, link.start);
     const linkEnd = Math.min(end, link.end);
@@ -64,6 +80,9 @@ function renderLinkedText(
       </Link>,
     );
     offset = linkEnd;
+    if (link.end <= end) {
+      state.linkIndex = i + 1;
+    }
   }
   if (offset < end) {
     parts.push(
@@ -80,6 +99,7 @@ function renderPlainLine(line: string, linkUrls: boolean): React.ReactNode {
     ? renderLinkedText(line, undefined, {
         links: findCodeBlockLinks(line),
         offset: 0,
+        linkIndex: 0,
       })
     : line;
 }
@@ -152,14 +172,22 @@ function renderHastNode(
   return null;
 }
 
+function formatCodeLine(line: string): string {
+  const { code, truncatedChars } = truncateDiffLine(line, MAX_DIFF_LINE_LENGTH);
+  return truncatedChars > 0 ? `${code} \u2026 [+${truncatedChars} chars]` : code;
+}
+
 function highlightAndRenderLine(
   line: string,
   language: string | null,
   theme: Theme,
   linkUrls: boolean,
+  skipHighlight = false,
 ): React.ReactNode {
-  const strippedLine = stripAnsi(line);
-  if (!language) return renderPlainLine(strippedLine, linkUrls);
+  const strippedLine = formatCodeLine(stripAnsi(line));
+  if (!language || skipHighlight) {
+    return renderPlainLine(strippedLine, linkUrls);
+  }
 
   try {
     const renderedNode = renderHastNode(
@@ -167,7 +195,7 @@ function highlightAndRenderLine(
       theme,
       undefined,
       linkUrls
-        ? { links: findCodeBlockLinks(strippedLine), offset: 0 }
+        ? { links: findCodeBlockLinks(strippedLine), offset: 0, linkIndex: 0 }
         : undefined,
     );
 
@@ -185,6 +213,7 @@ interface CodeLineProps {
   theme: Theme;
   disableColor: boolean;
   linkUrls: boolean;
+  skipHighlight?: boolean;
   lineNumber?: number;
   lineNumberWidth: number;
 }
@@ -196,14 +225,15 @@ function renderCodeLine(
     theme,
     disableColor,
     linkUrls,
+    skipHighlight = false,
     lineNumber,
     lineNumberWidth,
   }: CodeLineProps,
   key?: number,
 ): React.ReactElement {
   const content = disableColor
-    ? renderPlainLine(line, linkUrls)
-    : highlightAndRenderLine(line, language, theme, linkUrls);
+    ? renderPlainLine(formatCodeLine(line), linkUrls)
+    : highlightAndRenderLine(line, language, theme, linkUrls, skipHighlight);
   return (
     <Box key={key} minHeight={1}>
       {lineNumber !== undefined && (
@@ -303,13 +333,23 @@ export function colorizeCode({
       !disableColor && language && lowlight.registered(language)
         ? language
         : null;
+    let highlightSquares = 0;
     const renderedLines = finalLines.map((line, index) => {
+      const effectiveLen = Math.min(line.length, MAX_DIFF_LINE_LENGTH);
+      let skipHighlight = false;
+      if (highlightLanguage && effectiveLen > MAX_HIGHLIGHT_LINE_LENGTH) {
+        highlightSquares += effectiveLen * effectiveLen;
+        if (highlightSquares > HIGHLIGHT_QUADRATIC_BUDGET) {
+          skipHighlight = true;
+        }
+      }
       const props = {
         line,
         language: highlightLanguage,
         theme: activeTheme,
         disableColor,
         linkUrls,
+        skipHighlight,
         lineNumber: showLineNumbers ? index + 1 + hiddenLinesCount : undefined,
         lineNumberWidth,
       };

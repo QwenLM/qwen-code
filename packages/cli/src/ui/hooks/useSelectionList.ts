@@ -39,6 +39,10 @@ export interface UseSelectionListResult {
   setActiveIndex: (index: number) => void;
   /** Move the active index to `index` and select it (click-to-choose). */
   selectIndex: (index: number) => void;
+  /** Move up to the previous enabled item (clamps when `wrap` is false). */
+  moveUp: (wrap?: boolean) => void;
+  /** Move down to the next enabled item (clamps when `wrap` is false). */
+  moveDown: (wrap?: boolean) => void;
 }
 
 interface SelectionListState<T> {
@@ -61,12 +65,14 @@ type SelectionListAction<T> =
       type: 'MOVE_UP';
       payload: {
         items: Array<SelectionListItem<T>>;
+        wrap?: boolean;
       };
     }
   | {
       type: 'MOVE_DOWN';
       payload: {
         items: Array<SelectionListItem<T>>;
+        wrap?: boolean;
       };
     }
   | {
@@ -86,18 +92,29 @@ type SelectionListAction<T> =
 const NUMBER_INPUT_TIMEOUT_MS = 1000;
 
 /**
- * Helper function to find the next enabled index in a given direction, supporting wrapping.
+ * Helper function to find the next enabled index in a given direction,
+ * optionally clamping at the list boundaries instead of wrapping around.
  */
 const findNextValidIndex = <T>(
   currentIndex: number,
   direction: 'up' | 'down',
   items: Array<SelectionListItem<T>>,
+  wrap = true,
 ): number => {
   const len = items.length;
   if (len === 0) return currentIndex;
 
   let nextIndex = currentIndex;
   const step = direction === 'down' ? 1 : -1;
+
+  if (!wrap) {
+    for (let i = currentIndex + step; i >= 0 && i < len; i += step) {
+      if (!items[i]?.disabled) {
+        return i;
+      }
+    }
+    return currentIndex;
+  }
 
   for (let i = 0; i < len; i++) {
     // Calculate the next index, wrapping around if necessary.
@@ -185,8 +202,8 @@ function selectionListReducer<T>(
     }
 
     case 'MOVE_UP': {
-      const { items } = action.payload;
-      const newIndex = findNextValidIndex(state.activeIndex, 'up', items);
+      const { items, wrap = true } = action.payload;
+      const newIndex = findNextValidIndex(state.activeIndex, 'up', items, wrap);
       if (newIndex !== state.activeIndex) {
         return { ...state, activeIndex: newIndex, pendingHighlight: true };
       }
@@ -194,8 +211,13 @@ function selectionListReducer<T>(
     }
 
     case 'MOVE_DOWN': {
-      const { items } = action.payload;
-      const newIndex = findNextValidIndex(state.activeIndex, 'down', items);
+      const { items, wrap = true } = action.payload;
+      const newIndex = findNextValidIndex(
+        state.activeIndex,
+        'down',
+        items,
+        wrap,
+      );
       if (newIndex !== state.activeIndex) {
         return { ...state, activeIndex: newIndex, pendingHighlight: true };
       }
@@ -433,9 +455,19 @@ export function useSelectionList<T>({
     dispatch({ type: 'SELECT_CURRENT', payload: { items } });
   };
 
+  const moveUp = (wrap = true) => {
+    dispatch({ type: 'MOVE_UP', payload: { items, wrap } });
+  };
+
+  const moveDown = (wrap = true) => {
+    dispatch({ type: 'MOVE_DOWN', payload: { items, wrap } });
+  };
+
   return {
     activeIndex: state.activeIndex,
     setActiveIndex,
     selectIndex,
+    moveUp,
+    moveDown,
   };
 }

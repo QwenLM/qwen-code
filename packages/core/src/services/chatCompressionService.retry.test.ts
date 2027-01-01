@@ -64,6 +64,7 @@ function makeFixture(options?: {
   const chat = {
     getHistory,
     getHistoryShallow: getHistory,
+    peekHistory: getHistory,
     getGenerationConfig: vi.fn().mockReturnValue({
       systemInstruction: mainSystemInstruction,
       tools,

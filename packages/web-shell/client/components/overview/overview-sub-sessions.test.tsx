@@ -37,6 +37,10 @@ let sessionsState: {
   sessions: DaemonSessionSummary[];
   loading: boolean;
   error?: Error;
+  stale?: boolean;
+  nextCursor?: string;
+  truncated?: boolean;
+  liveMergeFailed?: boolean;
 };
 let otherWorkspaceSessions: Record<string, DaemonSessionSummary[]>;
 let tasksByParent: Map<string, DaemonSessionSubSessionTaskStatus[]>;
@@ -74,6 +78,7 @@ let workspaceClient: {
   cancel: ReturnType<typeof vi.fn>;
   closeSession: ReturnType<typeof vi.fn>;
   sessionTasks: ReturnType<typeof vi.fn>;
+  sessionContext: ReturnType<typeof vi.fn>;
   sendToSubSession: ReturnType<typeof vi.fn>;
   supportsLinkedSubSessionSend: boolean;
 };
@@ -154,7 +159,12 @@ let root: Root | null = null;
 const onOpenSession = vi.fn();
 const onOpenInPanel = vi.fn();
 
-function renderPanel(language: WebShellLanguage = 'en'): void {
+function renderPanel(
+  language: WebShellLanguage = 'en',
+  parentScope?: React.ComponentProps<
+    typeof SessionOverviewPanel
+  >['parentScope'],
+): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -162,6 +172,7 @@ function renderPanel(language: WebShellLanguage = 'en'): void {
     root!.render(
       <I18nProvider language={language}>
         <SessionOverviewPanel
+          parentScope={parentScope}
           onOpenSession={onOpenSession}
           onOpenSessionInPanel={onOpenInPanel}
         />
@@ -304,6 +315,10 @@ beforeEach(() => {
     updateSessionMetadata: vi.fn(async () => ({ prs: [] })),
     cancel: vi.fn(async () => undefined),
     closeSession: vi.fn(async () => undefined),
+    sessionContext: vi.fn(async (sessionId: string) => ({
+      sessionId,
+      state: {},
+    })),
     sessionTasks: vi.fn(async (sessionId: string) => ({
       tasks: [],
       subSessions: tasksByParent.get(sessionId) ?? [],
@@ -323,6 +338,120 @@ afterEach(() => {
 });
 
 describe('SessionOverviewPanel SubSessions view integration', () => {
+  const parent = {
+    sessionId: 'current-session',
+    workspaceCwd: '/ws-primary',
+    tasks: [makeTask({ sessionId: 'child', workspaceCwd: '/ws-primary' })],
+    refresh: vi.fn(),
+  };
+
+  it.each([
+    ['stale', { stale: true }],
+    ['truncated', { truncated: true }],
+    ['nextCursor', { nextCursor: 'next-page' }],
+    ['liveMergeFailed', { liveMergeFailed: true }],
+  ] as const)(
+    'keeps task-only child rows guarded when the scoped catalog is incomplete (%s)',
+    async (_name, marker) => {
+      sessionsState = { sessions: [], loading: false, ...marker };
+      renderPanel('en', parent);
+      await flushAsync();
+      const title = container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-subsession-open-title="child"]',
+      )!;
+      expect(title).not.toBeNull();
+      expect(title.disabled).toBe(true);
+    },
+  );
+
+  it.each(['parent', 'global'])(
+    'scopes model queries in the %s overview',
+    async (view) => {
+      connectionState.capabilities!.features = ['session_context'];
+      sessionsState.sessions = [
+        makeSession('child', { clientCount: 1 }),
+        makeSession('unrelated', { clientCount: 1 }),
+      ];
+      renderPanel('en', view === 'parent' ? parent : undefined);
+      await flushAsync();
+      if (view === 'parent') {
+        expect(subSessionLabels()).toEqual(['child']);
+        expect(workspaceClient.sessionContext).not.toHaveBeenCalled();
+      } else {
+        expect(workspaceClient.sessionContext).toHaveBeenCalledWith(
+          'unrelated',
+        );
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'requires an explicit action to restore a removed child (capability %s)',
+    async (enabled) => {
+      if (enabled)
+        connectionState.capabilities!.features = [
+          'session_worktree_restore_v1',
+        ];
+      sessionsState.sessions = [
+        makeSession('child', {
+          worktree: {
+            slug: 'removed',
+            path: '/ws-primary/.qwen/worktrees/removed',
+            branch: '',
+            worktreeRemoved: { archiveKey: 'removed.tar.gz' },
+            canRestore: true,
+          },
+        }),
+      ];
+      const restored = {
+        sessionId: 'child',
+        detach: vi.fn(async () => undefined),
+      };
+      workspaceActions.restoreWorktreeSession.mockResolvedValue(restored);
+      onOpenSession.mockImplementationOnce((...args) => {
+        args[4]?.onRestoreAccepted?.();
+      });
+      renderPanel('en', parent);
+      await flushAsync();
+      const title = container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-subsession-open-title="child"]',
+      )!;
+      expect(title.disabled).toBe(true);
+      expect(
+        container!.querySelector('[data-web-shell-subsession-open-panel]'),
+      ).toBeNull();
+      act(() => title.click());
+      expect(workspaceActions.restoreWorktreeSession).not.toHaveBeenCalled();
+      expect(onOpenInPanel).not.toHaveBeenCalled();
+      expect(onOpenSession).not.toHaveBeenCalled();
+      const restore = Array.from(container!.querySelectorAll('button')).find(
+        (button) =>
+          button.textContent === 'Restore snapshot and switch to this session',
+      );
+      if (!enabled) {
+        expect(restore).toBeUndefined();
+        expect(container!.textContent).toContain(
+          'Snapshot is unavailable for this workspace',
+        );
+        return;
+      }
+      await act(async () => restore!.click());
+      expect(
+        workspaceActions.restoreWorktreeSession,
+      ).toHaveBeenCalledExactlyOnceWith('child', {
+        workspaceCwd: '/ws-primary',
+      });
+      expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+        'child',
+        '/ws-primary',
+        undefined,
+        restored,
+        expect.objectContaining({ onRestoreAccepted: expect.any(Function) }),
+      );
+      expect(restored.detach).not.toHaveBeenCalled();
+    },
+  );
+
   it('switches to grouped sub-sessions, reuses search and workspace catalog, and opens local rows through the overview route', async () => {
     sessionsState.sessions = [
       makeSession('parent-primary', {

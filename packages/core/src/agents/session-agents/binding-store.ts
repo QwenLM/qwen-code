@@ -202,6 +202,14 @@ function isValidEngagements(
   );
 }
 
+function isValidAdmittedMentionKeys(value: unknown): value is string[] {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.every((key) => typeof key === 'string' && key.length > 0))
+  );
+}
+
 /**
  * Parses a file read from disk. Refuses rather than repairs: a file this
  * build cannot read is reported, never silently treated as empty, because
@@ -235,12 +243,16 @@ export function parseSessionAgentsFile(
     ) ||
     !Array.isArray(runs) ||
     !runs.every(isValidRun) ||
-    !isValidEngagements(value['squads'])
+    !isValidEngagements(value['squads']) ||
+    !isValidAdmittedMentionKeys(value['admittedMentionKeys'])
   ) {
     throw new Error(`Malformed session agents file ${filePath}.`);
   }
   const squads = value['squads'] as
     | Record<string, SessionSquadEngagement>
+    | undefined;
+  const admittedMentionKeys = value['admittedMentionKeys'] as
+    | string[]
     | undefined;
   return {
     schemaVersion: SESSION_AGENTS_SCHEMA_VERSION,
@@ -253,6 +265,9 @@ export function parseSessionAgentsFile(
       ? { chainTokens: value['chainTokens'] }
       : {}),
     ...(squads && Object.keys(squads).length > 0 ? { squads } : {}),
+    ...(admittedMentionKeys && admittedMentionKeys.length > 0
+      ? { admittedMentionKeys: [...admittedMentionKeys] }
+      : {}),
   };
 }
 
@@ -351,6 +366,9 @@ export async function updateSessionAgents(
       ...(mutated.squads && Object.keys(mutated.squads).length > 0
         ? { squads: mutated.squads }
         : {}),
+      ...(mutated.admittedMentionKeys && mutated.admittedMentionKeys.length > 0
+        ? { admittedMentionKeys: [...mutated.admittedMentionKeys] }
+        : {}),
     };
     // Validate what is about to be written with the same rules a read uses,
     // so a bad in-memory value fails here rather than wedging the next read.
@@ -375,6 +393,9 @@ export async function writeSessionAgents(
     runs: structuredClone(file.runs),
     ...(file.chainTokens ? { chainTokens: file.chainTokens } : {}),
     ...(file.squads ? { squads: structuredClone(file.squads) } : {}),
+    ...(file.admittedMentionKeys && file.admittedMentionKeys.length > 0
+      ? { admittedMentionKeys: [...file.admittedMentionKeys] }
+      : {}),
   }));
 }
 

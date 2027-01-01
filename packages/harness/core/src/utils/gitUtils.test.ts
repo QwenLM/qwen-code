@@ -643,6 +643,7 @@ describe('public Git helpers', () => {
 
     expect(env).toEqual({
       GIT_OPTIONAL_LOCKS: '0',
+      GIT_TERMINAL_PROMPT: '0',
       GIT_CEILING_DIRECTORIES: '/ceiling',
       PATH: '/usr/bin',
       HTTPS_PROXY: 'http://proxy.example',

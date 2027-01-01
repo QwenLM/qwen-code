@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
+  GitBranchIcon,
   GitMergeIcon,
   GitPullRequestArrowIcon,
-  MoreHorizontalIcon,
   ShieldCheckIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -17,27 +17,37 @@ import {
   DialogHeader,
   DialogTitle,
 } from '../ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '../ui/dropdown-menu';
 import { Spinner } from '../ui/spinner';
 import { DismissPrReviewDialog } from './DismissPrReviewDialog';
 import { MergePrDialog } from './MergePrDialog';
+import { RetargetPrDialog } from './RetargetPrDialog';
 import {
   canPerformSessionPrActions,
   extractPrActionErrorMessage,
   type SessionPrActionHandlers,
 } from './session-pr-actions';
+import {
+  formatPrMergeSuccess,
+  type SessionPrStackRetargetContext,
+  type StackSyncFollowUpHandler,
+} from './session-pr-stack-context';
+
+export type SessionPrCompletedAction =
+  | 'update_branch'
+  | 'dismiss_review'
+  | 'merged'
+  | 'auto_merge_enabled'
+  | 'auto_merge_disabled';
 
 export interface SessionPrRowActionsProps {
   sessionId: string;
+  workspaceCwd?: string;
   catalogPr: DaemonSessionPrInfo;
   pr: DaemonSessionPrInfo;
   attention: PrAttentionState;
   prActions?: SessionPrActionHandlers;
+  stackContext?: SessionPrStackRetargetContext;
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
   readOnly?: boolean;
   actionTabIndex?: number;
   resetSignal?: boolean;
@@ -46,35 +56,42 @@ export interface SessionPrRowActionsProps {
     displayedPr: DaemonSessionPrInfo,
     updatedPr: DaemonSessionPrInfo,
   ) => void;
+  onPrActionCompleted?: (
+    action: SessionPrCompletedAction,
+    context?: { prUrl: string; headSha?: string },
+  ) => void;
 }
 
 const FEEDBACK_KEEPALIVE_MS = 4_000;
 
 export interface SessionPrRowActionsSlots {
-  /** Overflow `···` menu trigger to place at the end of the PR header row. */
-  menuTrigger: React.ReactNode;
-  /** Contextual inline buttons, status feedback, and portaled dialogs. */
+  /** Inline action buttons, status feedback, and portaled dialogs. */
   footer: React.ReactNode;
-  /** True while any portaled menu or dialog owned by this PR is open. */
+  /** True while any portaled dialog, in-flight update, or feedback keep-alive owned by this PR is active. */
   overlayOpen: boolean;
 }
 
 export function useSessionPrRowActions({
   sessionId,
+  workspaceCwd,
   catalogPr,
   pr,
   attention,
   prActions,
+  stackContext,
+  onSendSyncFollowUp,
   readOnly = false,
   actionTabIndex,
   resetSignal = true,
   onPrUpdated,
+  onPrActionCompleted,
 }: SessionPrRowActionsProps): SessionPrRowActionsSlots {
   const { t } = useI18n();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const conflictHintId = useId();
   const [confirmUpdateOpen, setConfirmUpdateOpen] = useState(false);
   const [dismissDialogOpen, setDismissDialogOpen] = useState(false);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
+  const [retargetDialogOpen, setRetargetDialogOpen] = useState(false);
   const [updatingBranch, setUpdatingBranch] = useState(false);
   const [feedback, setFeedback] = useState<
     { kind: 'success' | 'error'; text: string } | undefined
@@ -82,7 +99,6 @@ export function useSessionPrRowActions({
   const [feedbackKeepAlive, setFeedbackKeepAlive] = useState(false);
   const genRef = useRef(0);
   const updatingBranchRef = useRef(false);
-  const openingDialogFromMenuRef = useRef(false);
   const feedbackKeepAliveTimerRef = useRef<number | undefined>(undefined);
   const clearFeedbackKeepAliveTimer = useCallback(() => {
     if (feedbackKeepAliveTimerRef.current !== undefined) {
@@ -106,12 +122,11 @@ export function useSessionPrRowActions({
   useEffect(() => {
     genRef.current += 1;
     updatingBranchRef.current = false;
-    openingDialogFromMenuRef.current = false;
     clearFeedbackKeepAliveTimer();
-    setMenuOpen(false);
     setConfirmUpdateOpen(false);
     setDismissDialogOpen(false);
     setMergeDialogOpen(false);
+    setRetargetDialogOpen(false);
     setUpdatingBranch(false);
     setFeedback(undefined);
     setFeedbackKeepAlive(false);
@@ -128,19 +143,28 @@ export function useSessionPrRowActions({
   );
   const mergeActions = prActions?.merge;
   const hasMergeAction = Boolean(mergeActions);
+  const retargetActions = prActions?.retarget;
+  const hasRetargetCapability =
+    Boolean(retargetActions) || Boolean(sessionId && onSendSyncFollowUp);
+  const isStackedForRetarget = Boolean(
+    stackContext?.needsRetargetAfterUpstreamMerge ||
+      stackContext?.isStackedTarget,
+  );
+  const showRetarget = isStackedForRetarget && hasRetargetCapability;
   const enabled =
     !readOnly &&
-    (hasBranchUpdateAction || hasDismissReviewAction || hasMergeAction) &&
+    (hasBranchUpdateAction ||
+      hasDismissReviewAction ||
+      hasMergeAction ||
+      showRetarget) &&
     canPerformSessionPrActions(pr);
   const hasConflict = attention.hasConflict;
-  const isBehind = hasBranchUpdateAction && attention.isBehind && !hasConflict;
+  const isMergeReady =
+    attention.isMergeReady && !attention.isDraft && !hasConflict;
+  const showMerge = hasMergeAction && !attention.isDraft;
+  const showUpdateBranch = hasBranchUpdateAction;
   const hasChangesRequested =
     hasDismissReviewAction && attention.reviewDecision === 'changes_requested';
-  const showInlineMerge =
-    hasMergeAction &&
-    attention.isMergeReady &&
-    !attention.isDraft &&
-    !hasConflict;
   const hasExistingApproval =
     attention.reviewDecision === 'approved' || attention.approvedByCount > 0;
 
@@ -165,6 +189,10 @@ export function useSessionPrRowActions({
       if (result.pr) {
         onPrUpdated(catalogPr, pr, result.pr);
       }
+      onPrActionCompleted?.('update_branch', {
+        prUrl: pr.url,
+        ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+      });
       showFeedback({
         kind: 'success',
         text: t('sidebar.sessionPrUpdateBranchSucceeded'),
@@ -185,6 +213,7 @@ export function useSessionPrRowActions({
     catalogPr,
     clearFeedbackKeepAliveTimer,
     hasConflict,
+    onPrActionCompleted,
     onPrUpdated,
     pr,
     prActions,
@@ -192,156 +221,83 @@ export function useSessionPrRowActions({
     t,
   ]);
 
-  const requestUpdateBranch = useCallback(
-    (fromMenu = false) => {
-      if (updatingBranchRef.current || hasConflict) return;
-      if (hasExistingApproval) {
-        if (fromMenu) openingDialogFromMenuRef.current = true;
-        setConfirmUpdateOpen(true);
-        return;
-      }
-      void runUpdateBranch();
-    },
-    [hasConflict, hasExistingApproval, runUpdateBranch],
-  );
-
-  if (!enabled || !prActions) {
-    if (!feedback) {
-      return { menuTrigger: null, footer: null, overlayOpen: false };
+  const requestUpdateBranch = useCallback(() => {
+    if (updatingBranchRef.current || hasConflict) return;
+    if (hasExistingApproval) {
+      setConfirmUpdateOpen(true);
+      return;
     }
-    // Preserve post-action feedback (e.g. "Pull request merged.") even after
-    // the returned snapshot transitions the PR to a terminal state.
-    return {
-      menuTrigger: null,
-      footer: (
-        <div
-          role="status"
-          className={
-            feedback.kind === 'error'
-              ? 'text-xs text-destructive [overflow-wrap:anywhere]'
-              : 'text-xs text-emerald-700 dark:text-emerald-400 [overflow-wrap:anywhere]'
-          }
-          data-web-shell-session-pr-action-feedback={feedback.kind}
-        >
-          {feedback.text}
-        </div>
-      ),
-      overlayOpen: feedbackKeepAlive,
-    };
-  }
+    void runUpdateBranch();
+  }, [hasConflict, hasExistingApproval, runUpdateBranch]);
 
-  // Keep the parent hover card alive while any portaled overlay is open, an
+  // Keep the parent hover card alive while any portaled dialog is open, an
   // inline Update branch request is in flight, or result feedback is within its
   // keep-alive window so a pointer-leave during the request does not drop it.
   const overlayOpen =
-    menuOpen ||
     confirmUpdateOpen ||
     dismissDialogOpen ||
     mergeDialogOpen ||
+    retargetDialogOpen ||
     updatingBranch ||
     feedbackKeepAlive;
 
-  const menuTrigger = (
-    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          tabIndex={actionTabIndex}
-          aria-label={t('sidebar.sessionPrActionsMenuFor', {
-            number: pr.number,
-          })}
-          title={t('sidebar.sessionPrActionsMenu')}
-          className="shrink-0 max-md:min-h-11 max-md:min-w-11"
-          data-web-shell-session-pr-actions-trigger={pr.url}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <MoreHorizontalIcon className="size-3.5" aria-hidden="true" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="end"
-        className="z-[calc(var(--web-shell-popover-z-index,1000)+1)] min-w-48"
-        data-web-shell-session-pr-actions-menu={pr.number}
-        onCloseAutoFocus={(event) => {
-          if (openingDialogFromMenuRef.current) {
-            openingDialogFromMenuRef.current = false;
-            event.preventDefault();
-          }
-        }}
-        onClick={(event) => event.stopPropagation()}
-      >
-        {hasBranchUpdateAction && (
-          <DropdownMenuItem
-            disabled={updatingBranch || hasConflict}
-            data-web-shell-pr-menu-update-branch={pr.number}
-            onSelect={() => {
-              setMenuOpen(false);
-              requestUpdateBranch(true);
-            }}
-          >
-            <GitPullRequestArrowIcon className="size-3.5" aria-hidden="true" />
-            <div className="flex flex-col">
-              <span>
-                {updatingBranch
-                  ? t('sidebar.sessionPrUpdatingBranch')
-                  : t('sidebar.sessionPrUpdateBranch')}
-              </span>
-              {hasConflict && (
-                <span className="text-[11px] text-muted-foreground">
-                  {t('sidebar.sessionPrUpdateBranchConflictHint')}
-                </span>
-              )}
-            </div>
-          </DropdownMenuItem>
-        )}
-        {hasChangesRequested && (
-          <DropdownMenuItem
-            data-web-shell-pr-menu-dismiss-review={pr.number}
-            onSelect={() => {
-              openingDialogFromMenuRef.current = true;
-              setMenuOpen(false);
-              setDismissDialogOpen(true);
-            }}
-          >
-            <ShieldCheckIcon className="size-3.5" aria-hidden="true" />
-            <span>{t('sidebar.sessionPrDismissReviewMenu')}</span>
-          </DropdownMenuItem>
-        )}
-        {hasMergeAction && (
-          <DropdownMenuItem
-            data-web-shell-pr-menu-merge={pr.number}
-            onSelect={() => {
-              openingDialogFromMenuRef.current = true;
-              setMenuOpen(false);
-              setMergeDialogOpen(true);
-            }}
-          >
-            <GitMergeIcon className="size-3.5" aria-hidden="true" />
-            <span>{t('sidebar.sessionPrMergeMenu')}</span>
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
+  if (!enabled && !feedback && !overlayOpen) {
+    return { footer: null, overlayOpen: false };
+  }
+
+  const updateBranchConflictHintId =
+    showUpdateBranch && hasConflict ? conflictHintId : undefined;
+  const showActionButtons =
+    enabled &&
+    (showRetarget || showMerge || showUpdateBranch || hasChangesRequested);
 
   const footer = (
     <>
-      {(isBehind || hasChangesRequested || showInlineMerge) && (
+      {showActionButtons && (
         <div
           className="flex flex-wrap items-center gap-1.5 pt-0.5"
           data-web-shell-session-pr-quick-actions={pr.number}
         >
-          {showInlineMerge && (
+          {showRetarget && (
             <Button
               type="button"
-              variant="default"
+              variant={
+                stackContext?.needsRetargetAfterUpstreamMerge
+                  ? 'secondary'
+                  : 'outline'
+              }
+              size="sm"
+              tabIndex={actionTabIndex}
+              disabled={updatingBranch}
+              aria-label={t('sidebar.sessionPrRetargetFor', {
+                number: pr.number,
+              })}
+              title={t('sidebar.sessionPrRetargetFor', { number: pr.number })}
+              className="h-7 gap-1.5 px-2 text-xs max-md:min-h-11"
+              data-web-shell-session-pr-retarget={pr.url}
+              onClick={(event) => {
+                event.stopPropagation();
+                setRetargetDialogOpen(true);
+              }}
+            >
+              <GitBranchIcon className="size-3.5" aria-hidden="true" />
+              <span>{t('sidebar.sessionPrRetarget')}</span>
+            </Button>
+          )}
+          {showMerge && (
+            <Button
+              type="button"
+              variant={isMergeReady ? 'default' : 'outline'}
               size="sm"
               tabIndex={actionTabIndex}
               aria-label={t('sidebar.sessionPrMergeFor', {
                 number: pr.number,
               })}
+              title={
+                isMergeReady
+                  ? t('sidebar.sessionPrMergeFor', { number: pr.number })
+                  : t('sidebar.sessionPrMergeMenu')
+              }
               className="h-7 gap-1.5 px-2 text-xs max-md:min-h-11"
               data-web-shell-session-pr-merge={pr.url}
               onClick={(event) => {
@@ -353,38 +309,58 @@ export function useSessionPrRowActions({
               <span>{t('sidebar.sessionPrMerge')}</span>
             </Button>
           )}
-          {isBehind && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              tabIndex={actionTabIndex}
-              disabled={updatingBranch}
-              aria-busy={updatingBranch}
-              aria-label={t('sidebar.sessionPrUpdateBranchFor', {
-                number: pr.number,
-              })}
-              className="h-7 gap-1.5 px-2 text-xs max-md:min-h-11"
-              data-web-shell-session-pr-update-branch={pr.url}
-              onClick={(event) => {
-                event.stopPropagation();
-                requestUpdateBranch();
-              }}
+          {showUpdateBranch && (
+            <span
+              className={
+                hasConflict ? 'inline-flex cursor-not-allowed' : 'inline-flex'
+              }
+              title={
+                hasConflict
+                  ? t('sidebar.sessionPrUpdateBranchConflictHint')
+                  : t('sidebar.sessionPrUpdateBranchFor', {
+                      number: pr.number,
+                    })
+              }
+              data-web-shell-session-pr-update-branch-wrapper={pr.url}
+              onClick={(event) => event.stopPropagation()}
             >
-              {updatingBranch ? (
-                <Spinner className="size-3" />
-              ) : (
-                <GitPullRequestArrowIcon
-                  className="size-3.5"
-                  aria-hidden="true"
-                />
-              )}
-              <span>
-                {updatingBranch
-                  ? t('sidebar.sessionPrUpdatingBranch')
-                  : t('sidebar.sessionPrUpdateBranch')}
-              </span>
-            </Button>
+              <Button
+                type="button"
+                variant={
+                  attention.isBehind && !isMergeReady && !hasConflict
+                    ? 'secondary'
+                    : 'outline'
+                }
+                size="sm"
+                tabIndex={actionTabIndex}
+                disabled={updatingBranch || hasConflict}
+                aria-busy={updatingBranch}
+                aria-label={t('sidebar.sessionPrUpdateBranchFor', {
+                  number: pr.number,
+                })}
+                aria-describedby={updateBranchConflictHintId}
+                className="h-7 gap-1.5 px-2 text-xs max-md:min-h-11"
+                data-web-shell-session-pr-update-branch={pr.url}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  requestUpdateBranch();
+                }}
+              >
+                {updatingBranch ? (
+                  <Spinner className="size-3" />
+                ) : (
+                  <GitPullRequestArrowIcon
+                    className="size-3.5"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>
+                  {updatingBranch
+                    ? t('sidebar.sessionPrUpdatingBranch')
+                    : t('sidebar.sessionPrUpdateBranch')}
+                </span>
+              </Button>
+            </span>
           )}
           {hasChangesRequested && (
             <Button
@@ -404,6 +380,16 @@ export function useSessionPrRowActions({
             </Button>
           )}
         </div>
+      )}
+
+      {enabled && showUpdateBranch && hasConflict && (
+        <p
+          id={updateBranchConflictHintId}
+          className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]"
+          data-web-shell-session-pr-update-branch-conflict-hint={pr.url}
+        >
+          {t('sidebar.sessionPrUpdateBranchConflictHint')}
+        </p>
       )}
 
       {feedback && (
@@ -478,7 +464,7 @@ export function useSessionPrRowActions({
         </DialogContent>
       </Dialog>
 
-      {prActions.listBlockingReviews && prActions.dismissReview && (
+      {prActions?.listBlockingReviews && prActions?.dismissReview && (
         <DismissPrReviewDialog
           open={dismissDialogOpen}
           onOpenChange={setDismissDialogOpen}
@@ -491,6 +477,10 @@ export function useSessionPrRowActions({
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
             }
+            onPrActionCompleted?.('dismiss_review', {
+              prUrl: pr.url,
+              ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+            });
             showFeedback({
               kind: 'success',
               text: t('sidebar.sessionPrDismissReviewSucceeded', {
@@ -507,18 +497,57 @@ export function useSessionPrRowActions({
           onOpenChange={setMergeDialogOpen}
           pr={pr}
           mergeActions={mergeActions}
+          stackContext={stackContext}
+          onOpenRetarget={
+            showRetarget ? () => setRetargetDialogOpen(true) : undefined
+          }
           onActionCompleted={({ action, pr: updatedPr }) => {
             if (updatedPr) {
               onPrUpdated(catalogPr, pr, updatedPr);
             }
+            onPrActionCompleted?.(action, {
+              prUrl: pr.url,
+              ...(pr.activity?.headSha ? { headSha: pr.activity.headSha } : {}),
+            });
+            const text =
+              action === 'merged'
+                ? formatPrMergeSuccess(
+                    t,
+                    t('sidebar.sessionPrMergeSucceeded'),
+                    stackContext,
+                  )
+                : action === 'auto_merge_enabled'
+                  ? t('sidebar.sessionPrAutoMergeEnabledSucceeded')
+                  : t('sidebar.sessionPrAutoMergeDisabledSucceeded');
+            showFeedback({ kind: 'success', text });
+          }}
+        />
+      )}
+
+      {hasRetargetCapability && (
+        <RetargetPrDialog
+          open={retargetDialogOpen}
+          onOpenChange={setRetargetDialogOpen}
+          pr={pr}
+          retargetActions={retargetActions}
+          stackContext={stackContext}
+          sessionId={sessionId}
+          sessionWorkspaceCwd={workspaceCwd}
+          onSendSyncFollowUp={onSendSyncFollowUp}
+          onRetargeted={({ mode, baseBranch, pr: updatedPr }) => {
+            if (updatedPr) {
+              onPrUpdated(catalogPr, pr, updatedPr);
+            } else if (mode === 'direct' && baseBranch) {
+              onPrUpdated(catalogPr, pr, { ...pr, baseRefName: baseBranch });
+            }
             showFeedback({
               kind: 'success',
               text:
-                action === 'merged'
-                  ? t('sidebar.sessionPrMergeSucceeded')
-                  : action === 'auto_merge_enabled'
-                    ? t('sidebar.sessionPrAutoMergeEnabledSucceeded')
-                    : t('sidebar.sessionPrAutoMergeDisabledSucceeded'),
+                mode === 'session_sync'
+                  ? t('sidebar.sessionPrRetargetSyncSent')
+                  : t('sidebar.sessionPrRetargetSucceeded', {
+                      branch: baseBranch ?? '',
+                    }),
             });
           }}
         />
@@ -526,5 +555,5 @@ export function useSessionPrRowActions({
     </>
   );
 
-  return { menuTrigger, footer, overlayOpen };
+  return { footer, overlayOpen };
 }

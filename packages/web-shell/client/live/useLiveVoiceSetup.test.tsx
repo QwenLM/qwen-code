@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonLiveSetupStatus } from '@qwen-code/sdk';
 import { offlineDaemon } from '../daemon/availability.test-fixtures.js';
 import { DaemonAvailabilityContext } from '../daemon/availability-context.js';
@@ -41,7 +41,10 @@ const mocks = vi.hoisted(() => {
     retryLiveHostInstall: vi.fn(),
     launchLiveHost: vi.fn(),
   };
-  return { client, workspace: { client } };
+  return {
+    client,
+    workspace: { client, refreshCapabilities: vi.fn(async () => undefined) },
+  };
 });
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -50,8 +53,98 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 
 afterEach(() => {
   document.body.replaceChildren();
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.useRealTimers();
+});
+
+describe('useLiveVoiceSetup workspace capabilities', () => {
+  let root: Root;
+  let setup: UseLiveVoiceSetupResult;
+
+  function Harness() {
+    setup = useLiveVoiceSetup(true);
+    return null;
+  }
+
+  beforeEach(async () => {
+    mocks.client.liveSetupStatus.mockResolvedValue(status(false));
+    root = createRoot(document.createElement('div'));
+    await act(async () => root.render(<Harness />));
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    mocks.workspace.client = mocks.client;
+  });
+
+  it('refreshes once per saved toggle, not for duplicate submissions', async () => {
+    mocks.client.updateLiveSetup
+      .mockResolvedValueOnce(status(true))
+      .mockResolvedValueOnce(status(false));
+    await act(async () => {
+      const save = setup.update({ enabled: true });
+      await setup.update({ enabled: true });
+      await save;
+    });
+    expect(mocks.client.updateLiveSetup).toHaveBeenCalledOnce();
+    expect(mocks.workspace.refreshCapabilities).toHaveBeenCalledOnce();
+    expect(setup.status?.enabled).toBe(true);
+
+    await act(async () => setup.update({ enabled: false }));
+    expect(mocks.workspace.refreshCapabilities).toHaveBeenCalledTimes(2);
+    expect(setup.status?.enabled).toBe(false);
+  });
+
+  it('keeps a successful save when the capabilities refresh fails', async () => {
+    mocks.client.updateLiveSetup.mockResolvedValueOnce(status(true));
+    mocks.workspace.refreshCapabilities.mockRejectedValueOnce(
+      new Error('refresh failed'),
+    );
+    await act(async () => setup.update({ enabled: true }));
+    expect(mocks.workspace.refreshCapabilities).toHaveBeenCalledOnce();
+    expect(setup.status).toEqual(status(true));
+    expect(setup.error).toBeUndefined();
+    expect(setup.mutating).toBe(false);
+  });
+
+  it('skips status reads, non-toggle saves and host actions', async () => {
+    mocks.client.updateLiveSetup.mockResolvedValueOnce(status(false));
+    mocks.client.retryLiveHostInstall.mockResolvedValueOnce(status(false));
+    mocks.client.launchLiveHost.mockResolvedValueOnce(status(false));
+    await act(async () => {
+      await setup.refresh();
+      await setup.update({ voice: 'Cherry' });
+      await setup.retryInstall();
+      await setup.launchHost();
+    });
+    expect(mocks.workspace.refreshCapabilities).not.toHaveBeenCalled();
+  });
+
+  it.each(['unmount', 'client replacement'])(
+    'ignores a save that finishes after %s',
+    async (scenario) => {
+      let finish!: (next: DaemonLiveSetupStatus) => void;
+      mocks.client.updateLiveSetup.mockReturnValueOnce(
+        new Promise((resolve) => (finish = resolve)),
+      );
+      let save!: Promise<void>;
+      act(() => {
+        save = setup.update({ enabled: true });
+      });
+      if (scenario === 'client replacement') {
+        mocks.workspace.client = { ...mocks.client };
+      }
+      await act(async () =>
+        root.render(scenario === 'unmount' ? null : <Harness />),
+      );
+      await act(async () => {
+        finish(status(true));
+        await save;
+      });
+      expect(mocks.workspace.refreshCapabilities).not.toHaveBeenCalled();
+      expect(setup.status?.enabled).toBe(false);
+    },
+  );
 });
 
 describe('useLiveVoiceSetup', () => {
@@ -358,8 +451,11 @@ describe('useLiveVoiceSetup', () => {
       await Promise.resolve();
     });
     await act(async () => {
-      await setup?.update({ enabled: true }).catch(() => undefined);
+      await expect(setup?.update({ enabled: true })).rejects.toThrow(
+        'save failed',
+      );
     });
+    expect(mocks.workspace.refreshCapabilities).not.toHaveBeenCalled();
     expect(container.textContent).toBe('save failed');
 
     await act(async () => {

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { describe, it, expect } from 'vitest';
-import { TableRenderer } from './TableRenderer.js';
+import { MAX_TABLE_ROWS, TableRenderer } from './TableRenderer.js';
 import { renderWithProviders } from '../../test-utils/render.js';
 
 describe('TableRenderer', () => {
@@ -504,4 +504,47 @@ describe('TableRenderer', () => {
       unmount();
     },
   );
+
+  it('renders exactly MAX_TABLE_ROWS without a truncation notice', async () => {
+    const headers = ['Index', 'Value'];
+    const rows = Array.from({ length: MAX_TABLE_ROWS }, (_, i) => [
+      `row-${i}`,
+      `val-${i}`,
+    ]);
+
+    const renderResult = await renderWithProviders(
+      <TableRenderer headers={headers} rows={rows} terminalWidth={80} />,
+      { width: 80 },
+    );
+    const { lastFrame, unmount } = renderResult;
+    const output = lastFrame();
+
+    expect(output).toContain('row-0');
+    expect(output).toContain(`row-${MAX_TABLE_ROWS - 1}`);
+    expect(output).not.toContain('more row');
+    unmount();
+  });
+
+  it('caps large tables at MAX_TABLE_ROWS before styling/layout and shows omitted count', async () => {
+    const totalRows = 1000;
+    const headers = ['Index', 'Payload'];
+    const rows = Array.from({ length: totalRows }, (_, i) => [
+      `row-${i}`,
+      // Excess rows carry heavy markdown to confirm they are sliced before parsing
+      i < MAX_TABLE_ROWS ? `val-${i}` : `**heavy_${i}_** ${'*a'.repeat(200)}`,
+    ]);
+
+    const renderResult = await renderWithProviders(
+      <TableRenderer headers={headers} rows={rows} terminalWidth={80} />,
+      { width: 80 },
+    );
+    const { lastFrame, unmount } = renderResult;
+    const output = lastFrame();
+
+    expect(output).toContain('row-0');
+    expect(output).toContain(`row-${MAX_TABLE_ROWS - 1}`);
+    expect(output).not.toContain(`row-${MAX_TABLE_ROWS}`);
+    expect(output).toContain(`… ${totalRows - MAX_TABLE_ROWS} more rows`);
+    unmount();
+  });
 });

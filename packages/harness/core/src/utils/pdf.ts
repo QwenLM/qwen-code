@@ -7,9 +7,8 @@
 import type { Config } from '../config/config.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { type PDFReport } from './pdfTelemetry.js';
+import type { PDFMetrics } from './pdfMetrics.js';
 import { ReadFileTimeoutError, readFileStage } from './readFileExecution.js';
-import type { PDFStage } from './pdfMetrics.js';
 import { isPdfWasmEnabled } from '../config-service/features/pdfWasm.js';
 import { PDF_MAX_EXTRACT_SIZE } from './constants.js';
 import { raceWithAbortSignal } from './abort-race.js';
@@ -19,7 +18,6 @@ import { nativePDFToolsAvailable, readNativePDF } from './pdfNative.js';
 import { runLogger } from './runLogger.js';
 import {
   PDFReadError,
-  type PDFContent,
   type PDFRequest,
   type PDFReadResult,
 } from './pdfTypes.js';
@@ -37,17 +35,12 @@ export async function readPDF(
   context?: PDFReadContext,
 ): Promise<PDFReadResult> {
   const started = performance.now();
-  const report: PDFReport = {
-    source: context?.source ?? 'unknown',
-    mode: request.mode,
-    backend: 'none',
-    wasmEnabled: isPdfWasmEnabled(
-      context?.config?.getLoadedSettings().merged.tools?.pdfWasmEnabled,
-    ),
-    status: 'failed',
-    durationMs: 0,
-    metrics: { stage: 'validation' },
-  };
+  const wasmEnabled = isPdfWasmEnabled(
+    context?.config?.getLoadedSettings().merged.tools?.pdfWasmEnabled,
+  );
+  const metrics: PDFMetrics = { stage: 'validation' };
+  let backend: 'none' | 'native' | 'wasm' = 'none';
+  let status = 'failed';
   const timeoutError = new Error('PDF processing timed out.');
   const { controller, cleanup } = createChildAbortController(
     parentSignal ?? new AbortController().signal,
@@ -61,7 +54,6 @@ export async function readPDF(
   try {
     signal.throwIfAborted();
     const stat = await fs.stat(request.filePath);
-    report.fileBytes = stat.size;
     if (!stat.isFile())
       throw new PDFReadError('corrupted', 'PDF path is not a file.');
     if (stat.size === 0) throw new PDFReadError('empty', 'PDF file is empty.');
@@ -70,32 +62,30 @@ export async function readPDF(
         'too_large',
         'PDF exceeds the 100 MiB file limit.',
       );
-    report.metrics.stage = 'probe';
+    metrics.stage = 'probe';
     const native = await raceWithAbortSignal(
       nativePDFToolsAvailable(request.mode),
       signal,
     );
     signal.throwIfAborted();
-    if (!native && !report.wasmEnabled) {
+    if (!native && !wasmEnabled) {
       throw new PDFReadError(
         'unavailable',
         'Required Poppler tools are not available. Install poppler-utils (e.g. `brew install poppler` or `apt-get install poppler-utils`) to enable PDF reading.',
       );
     }
-    report.backend = native ? 'native' : 'wasm';
-    report.metrics.stage = native ? 'native_conversion' : 'process_start';
+    backend = native ? 'native' : 'wasm';
+    metrics.stage = native ? 'native_conversion' : 'process_start';
     const content = native
       ? await readNativePDF(request, signal)
       : await (
           await import('./pdfWasm.js')
-        ).readWasmPDF(request, signal, undefined, report.metrics);
+        ).readWasmPDF(request, signal, undefined, metrics);
     if (signal.aborted && content.type === 'images') {
       await fs.rm(content.outputDir, { recursive: true, force: true });
     }
     signal.throwIfAborted();
-    report.status = content.type === 'reference' ? 'reference' : 'success';
-    report.metrics.pageCount = content.pageCount;
-    report.returnedPages = returnedPDFPages(content);
+    status = content.type === 'reference' ? 'reference' : 'success';
     return {
       ...content,
       originalSize: stat.size,
@@ -104,57 +94,20 @@ export async function readPDF(
   } catch (error) {
     if (signal.aborted) {
       const reason = signal.reason;
-      report.status =
+      status =
         reason === timeoutError || reason instanceof ReadFileTimeoutError
           ? 'timeout'
           : 'cancelled';
-      report.failureReason =
-        reason === timeoutError
-          ? 'pdf_timeout'
-          : reason instanceof ReadFileTimeoutError
-            ? 'read_timeout'
-            : 'cancelled';
-    } else {
-      report.failureReason = pdfFailureReason(error, report.metrics.stage);
     }
     throw error;
   } finally {
     clearTimeout(timer);
     cleanup();
-    report.durationMs = performance.now() - started;
+    const durationMs = performance.now() - started;
 
     runLogger.debug(
-      `PDF operation=${request.mode} stage=${report.backend === 'none' ? report.metrics.stage : `${report.backend}_conversion`} phase=${report.metrics.stage} status=${report.status} durationMs=${Math.round(report.durationMs)}`,
+      `PDF operation=${request.mode} stage=${backend === 'none' ? metrics.stage : `${backend}_conversion`} phase=${metrics.stage} status=${status} durationMs=${Math.round(durationMs)}`,
     );
-  }
-}
-
-function returnedPDFPages(content: PDFContent): number {
-  if (content.type === 'reference') return 0;
-  if (content.type === 'images')
-    return content.lastPage - content.firstPage + 1;
-  if (content.partialPage !== undefined) return 1;
-  return content.lastCompletePage === null
-    ? 0
-    : content.lastCompletePage - content.firstPage + 1;
-}
-
-function pdfFailureReason(
-  error: unknown,
-  stage?: PDFStage,
-): PDFReport['failureReason'] {
-  if (error instanceof PDFReadError) return error.reason;
-  switch (stage) {
-    case 'validation':
-      return 'io';
-    case 'process_start':
-      return 'process_start';
-    case 'process_result':
-      return 'process_exit';
-    case 'cleanup':
-      return 'cleanup';
-    default:
-      return 'unknown';
   }
 }
 

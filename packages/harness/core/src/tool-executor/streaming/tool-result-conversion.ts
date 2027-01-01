@@ -15,6 +15,7 @@ import type { CompletedToolCall } from '../types.js';
 import { CoreToolCallStatus } from '../types.js';
 import { isRecord } from '../../utils/markdownUtils.js';
 import { isAgentToolCompletionResult } from '../../agents/agent-tool-result.js';
+import { AgentTerminateMode } from '../../agents/types.js';
 import {
   REJECT_MESSAGE,
   formatUserRejection,
@@ -32,6 +33,7 @@ import {
   inlineDataToImagePart,
   fileDataToImagePart,
 } from '../../tools/tool-use-result-builder.js';
+import { isSyntheticBinaryContentPlaceholder } from '../../utils/generateContentResponseUtilities.js';
 
 export function completedToolCallToResult(
   tc: CompletedToolCall,
@@ -80,10 +82,14 @@ export function completedToolCallToResult(
     case CoreToolCallStatus.Error: {
       const errorMsg =
         tc.response.error?.message ?? 'Unknown tool execution error';
+      const modelContent = getStringProperty(
+        tc.response.responseParts?.[0]?.functionResponse?.response,
+        'output',
+      );
       const content =
         tc.response.toolDenialKind === 'user-rejected'
           ? formatUserRejection(tc.response.userFeedback)
-          : `Error: ${errorMsg}`;
+          : (modelContent ?? `Error: ${errorMsg}`);
       return {
         type: 'tool_result',
         tool_use_id: toolUseId,
@@ -153,13 +159,14 @@ export function completedToolCallToResult(
 
 function extractResponseContent(parts: Part[]): ToolResultContent {
   const contentParts: ToolResultContentPart[] = [];
-  let hasImages = false;
+  const syntheticPlaceholderParts = new Set<ToolResultContentPart>();
+  let hasMediaParts = false;
 
   const appendImagePart = (
     part: Pick<Part, 'inlineData' | 'fileData'>,
   ): boolean => {
     if (part.inlineData?.data) {
-      hasImages = true;
+      hasMediaParts = true;
       contentParts.push(inlineDataToImagePart(part.inlineData));
       return true;
     }
@@ -167,7 +174,7 @@ function extractResponseContent(parts: Part[]): ToolResultContent {
       ? fileDataToImagePart(part.fileData)
       : null;
     if (fileImagePart) {
-      hasImages = true;
+      hasMediaParts = true;
       contentParts.push(fileImagePart);
       return true;
     }
@@ -182,10 +189,17 @@ function extractResponseContent(parts: Part[]): ToolResultContent {
         if (resp) contentParts.push({ type: 'text', text: resp });
       } else if (resp) {
         const output = getStringProperty(resp, 'output');
-        contentParts.push({
+        const textPart: ToolResultContentPart = {
           type: 'text',
           text: output ?? JSON.stringify(resp),
-        });
+        };
+        if (
+          output !== undefined &&
+          isSyntheticBinaryContentPlaceholder(output)
+        ) {
+          syntheticPlaceholderParts.add(textPart);
+        }
+        contentParts.push(textPart);
       }
       // Vision-model responses nest media inside functionResponse rather than
       // emitting siblings. Preserve both forms in the model-facing result.
@@ -198,10 +212,20 @@ function extractResponseContent(parts: Part[]): ToolResultContent {
   }
 
   if (contentParts.length === 0) return '';
-  if (!hasImages) {
+  if (!hasMediaParts) {
     return contentParts
       .flatMap((part) => (part.type === 'text' ? [part.text] : []))
       .join('');
+  }
+  // Gemini-compatible convertToFunctionResponse synthesizes a text placeholder
+  // ("Binary content provided (N item(s)).") for binary-only results. When at
+  // least one real image block is present, omit that redundant placeholder at
+  // the source so every downstream transport receives clean image blocks.
+  if (
+    syntheticPlaceholderParts.size > 0 &&
+    contentParts.some((part) => part.type === 'image')
+  ) {
+    return contentParts.filter((part) => !syntheticPlaceholderParts.has(part));
   }
   return contentParts;
 }
@@ -237,8 +261,12 @@ function extractContentFromStructuredToolData(
 
   // Agent tool results carry content directly — prefer it over the
   // lossy responseParts round-trip (llmContent → Part[] → string).
+  // For MAX_TURNS, toolUseResult.content holds only the subagent's clean text
+  // output for UI/SDK consumers while llmContent carries parent-model guidance.
   if (isAgentToolCompletionResult(data)) {
-    return data.content;
+    return data.terminateReason === AgentTerminateMode.MAX_TURNS
+      ? undefined
+      : data.content;
   }
 
   if (getStringProperty(data, 'kind') === 'bash_pty') {

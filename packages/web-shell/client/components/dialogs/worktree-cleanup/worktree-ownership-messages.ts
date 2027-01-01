@@ -23,6 +23,23 @@ export const WORKTREE_OWNERSHIP_MESSAGES_EN: Record<string, MessageEntry> = {
   'worktreeOps.sessions.more': (v) => `+${v?.['count'] ?? 0} more`,
   'worktreeOps.sessions.archivedCount': (v) => `${v?.['count'] ?? 0} archived`,
 };
+export const WORKTREE_OWNERSHIP_MESSAGES_JA: Record<string, MessageEntry> = {
+  'worktreeOps.block.other_workspace': '保護: 別の登録済みワークスペースです',
+  'worktreeOps.block.other_workspace_session':
+    '保護: 別のワークスペースでアクティブなセッションがあります',
+  'worktreeOps.scope.label': 'ワークツリースコープ',
+  'worktreeOps.scope.thisWorkspace': (v) =>
+    `このワークスペース (${v?.['count'] ?? 0})`,
+  'worktreeOps.scope.allInRepo': (v) =>
+    `リポジトリ内のすべて (${v?.['count'] ?? 0})`,
+  'worktreeOps.badge.otherWorkspace': (v) =>
+    `ワークスペース: ${v?.['name'] ?? ''}`,
+  'worktreeOps.badge.ownerWorkspace': (v) => `あと ${v?.['name'] ?? ''}`,
+  'worktreeOps.badge.otherWorkspaceSession': '他のワークスペースがアクティブ',
+  'worktreeOps.sessions.more': (v) => `+${v?.['count'] ?? 0} 件追加`,
+  'worktreeOps.sessions.archivedCount': (v) =>
+    `${v?.['count'] ?? 0} アーカイブ済み`,
+};
 
 export const WORKTREE_OWNERSHIP_MESSAGES_ZH: Record<string, MessageEntry> = {
   'worktreeOps.block.other_workspace': '受保护：其他已注册工作区',

@@ -13,10 +13,9 @@ import {
   getDeliveredModelMessage,
   projectModelUsage,
 } from '../../core/model-response-to-query-event.js';
-import {
-  getEscalatedMaxOutputTokens,
-  shouldRecoverFromMaxOutputTokens,
-} from '../../core/query-recovery.js';
+import { MaxOutputTokensError } from '../../core/max-output-tokens.js';
+import { runLogger } from '../../utils/runLogger.js';
+import { reportOutputLimitResult } from '../output-limit-telemetry.js';
 import { TOOL_STREAM_RECOVERY_LIMIT } from '../../core/tool-stream-settlement.js';
 import type { QueryEventBus } from '../bus.js';
 import type { EventHandler } from '../event-handler.js';
@@ -37,6 +36,7 @@ import {
 } from './result-assembly.js';
 import {
   currentRound,
+  isAbortedResult,
   type ModelResult,
   type PreparedRequest,
   type QueryRound,
@@ -120,6 +120,8 @@ export class LlmHandler implements EventHandler {
   private settle(state: QueryState, round: QueryRound, result: ModelResult) {
     if (this.store.get(state.input.queryId) !== state) return;
     if (state.round !== round || round.modelResult) return;
+    reportOutputLimitResult(state, round, result);
+    result = preserveOutputLimitFailure(result, state.control.abort.signal);
     round.modelResult = result;
     const assistantMessageUuid = result.assistantMessages.at(-1)?.uuid;
     publishFor(
@@ -132,9 +134,6 @@ export class LlmHandler implements EventHandler {
         ...(result.modelMessage?.stopReason
           ? { stopReason: result.modelMessage.stopReason }
           : {}),
-        ...(result.nextMaxOutputTokens !== undefined
-          ? { nextMaxOutputTokens: result.nextMaxOutputTokens }
-          : {}),
         ...(assistantMessageUuid ? { assistantMessageUuid } : {}),
         toolUseIds: result.toolUseBlocks.map((block) => block.id),
         dispatchedToolUseIds: result.dispatchedToolUseBlocks.map(
@@ -146,6 +145,36 @@ export class LlmHandler implements EventHandler {
       round.roundId,
     );
   }
+}
+
+function preserveOutputLimitFailure(
+  result: ModelResult,
+  signal: AbortSignal,
+): ModelResult {
+  if (
+    result.prepared.runtime.transition?.reason !==
+      'max_output_tokens_escalate' ||
+    isAbortedResult(result, signal) ||
+    (result.outcome !== 'failed' && !result.interrupted)
+  )
+    return result;
+
+  runLogger.warn('[AgentLoop] Output token escalation failed', {
+    ...result.prepared.runtime.outputTokenEscalation,
+    error: result.interrupted?.failure.error ?? result.error,
+  });
+  // 原始错误留在诊断日志，避免其状态码覆盖对外的输出超限分类。
+  const error = new MaxOutputTokensError();
+  if (result.interrupted) {
+    result.interrupted.failure = {
+      ...result.interrupted.failure,
+      kind: 'terminal',
+      error,
+    };
+    result.terminalInterruption = true;
+    return result;
+  }
+  return { ...result, failure: 'max_output_tokens', error };
 }
 
 function emptyResult(prepared: PreparedRequest): ModelResult {
@@ -258,26 +287,6 @@ function assembleModelResult(
     responseText,
     malformedToolUse,
   };
-
-  if (
-    !interrupted &&
-    toolUseBlocks.length === 0 &&
-    shouldRecoverFromMaxOutputTokens(modelMessage.stopReason ?? null)
-  ) {
-    const escalated = getEscalatedMaxOutputTokens({
-      currentOverride: prepared.runtime.maxOutputTokensOverride,
-      requestedMaxOutputTokens: model.initialMaxOutputTokens,
-      modelMaxOutputTokens: model.resolution.model.limits.maxOutputTokens,
-    });
-    if (escalated !== null) {
-      return {
-        ...result,
-        outcome: 'failed',
-        failure: 'max_tokens_escalatable',
-        nextMaxOutputTokens: escalated,
-      };
-    }
-  }
 
   const assistantMessages = splitAssistantMessage(modelMessage, {
     requestId: modelRequestId,

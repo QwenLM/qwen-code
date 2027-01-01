@@ -557,6 +557,13 @@ describe('model catalog', () => {
     });
   });
 
+  it('takes the output cap of a Gemini 3.x image model from the catalog', () => {
+    // A curated 64K row used to outrank the catalog's 4,096, so requests
+    // asked for far more output than the model allows.
+    expect(tokenLimit('gemini-3.1-flash-lite-image', 'output')).toBe(4_096);
+    expect(tokenLimit('gemini-3-1-flash-lite-image', 'output')).toBe(4_096);
+  });
+
   it('serves the base entry to quantized builds of a catalog model', () => {
     // A quantized build is named after its base model plus the method. With
     // the suffix kept it missed this entry and took the 262,144 `/^qwen/`

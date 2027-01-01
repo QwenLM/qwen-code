@@ -41,12 +41,12 @@ describe('规则访问失败时的发现降级', () => {
   let ruleFile: string;
 
   beforeEach(async () => {
-    projectDir = normalizePath(
-      await fs.mkdtemp(path.join(os.tmpdir(), 'rule-access-test-')),
-    );
-    rulesDir = path.join(projectDir, CONFIG_DIR, 'rules');
-    contextFile = normalizePath(path.join(projectDir, 'AGENTS.md'));
-    ruleFile = normalizePath(path.join(rulesDir, 'style.md'));
+    projectDir = path
+      .resolve(await fs.mkdtemp(path.join(os.tmpdir(), 'rule-access-test-')))
+      .replace(/\\/g, '/');
+    rulesDir = path.resolve(projectDir, CONFIG_DIR, 'rules').replace(/\\/g, '/');
+    contextFile = path.resolve(projectDir, 'AGENTS.md').replace(/\\/g, '/');
+    ruleFile = path.resolve(rulesDir, 'style.md').replace(/\\/g, '/');
     await fs.mkdir(path.join(projectDir, '.git'));
     await fs.mkdir(rulesDir, { recursive: true });
     await fs.writeFile(contextFile, '# 项目说明');
@@ -60,8 +60,8 @@ describe('规则访问失败时的发现降级', () => {
   });
 
   describe.each(operations)('%s', (operation) => {
-    it.each(['EPERM', 'EACCES'])(
-      '%s 不阻断项目说明发现，并记录权限降级诊断',
+    it.each(['EPERM', 'EACCES', 'ELOOP', 'ENAMETOOLONG'])(
+      '%s 不阻断项目说明发现，并记录降级诊断',
       async (code) => {
         const targetPath = operation === 'readFile' ? ruleFile : rulesDir;
         rejectRuleAccess(
@@ -72,7 +72,11 @@ describe('规则访问失败时的发现降级', () => {
 
         await expect(
           getEnvironmentMemoryPaths([projectDir], ['AGENTS.md']),
-        ).resolves.toEqual({ project: [contextFile], local: [] });
+        ).resolves.toEqual({
+          project: [contextFile],
+          local: [],
+          projectRuleRoots: [normalizePath(projectDir)],
+        });
         expect(runLogger.warn).toHaveBeenCalledWith(expect.any(String), {
           operation,
           code,
@@ -104,13 +108,17 @@ describe('规则访问失败时的发现降级', () => {
 
       await expect(
         getEnvironmentMemoryPaths([projectDir], ['AGENTS.md']),
-      ).resolves.toEqual({ project: [contextFile], local: [] });
+      ).resolves.toEqual({
+        project: [contextFile],
+        local: [],
+        projectRuleRoots: [normalizePath(projectDir)],
+      });
       expect(runLogger.warn).not.toHaveBeenCalled();
     },
   );
 
   it('不可读的规则子目录不影响同级可读规则', async () => {
-    const blockedDir = normalizePath(path.join(rulesDir, 'blocked'));
+    const blockedDir = path.resolve(rulesDir, 'blocked').replace(/\\/g, '/');
     await fs.mkdir(blockedDir);
     await fs.writeFile(path.join(blockedDir, 'hidden.md'), '# 不可读规则');
     rejectRuleAccess(
@@ -124,11 +132,71 @@ describe('规则访问失败时的发现降级', () => {
     expect(result).toEqual({
       project: [contextFile, ruleFile].sort(),
       local: [],
+      projectRuleRoots: [normalizePath(projectDir)],
     });
     expect(runLogger.warn).toHaveBeenCalledWith(expect.any(String), {
       operation: 'readdir',
       code: 'EPERM',
       path: blockedDir,
+    });
+  });
+
+  it('保留目录与 AGENTS.md 文件名的原始大小写', async () => {
+    const nestedDir = path.resolve(projectDir, 'WorkDir').replace(/\\/g, '/');
+    const nestedAgents = path.resolve(nestedDir, 'AGENTS.md').replace(/\\/g, '/');
+    await fs.mkdir(nestedDir, { recursive: true });
+    await fs.writeFile(nestedAgents, '# 子目录说明');
+
+    const result = await getEnvironmentMemoryPaths([nestedDir], ['AGENTS.md']);
+
+    expect(result.project).toContain(contextFile);
+    expect(result.project).toContain(nestedAgents);
+    expect(nestedAgents).toMatch(/\/WorkDir\/AGENTS\.md$/);
+  });
+
+  it('混合大小写项目根仍发现根目录规则且 projectRuleRoots 保持规范化', async () => {
+    const mixedRoot = path.resolve(projectDir, 'MixedCaseRepo').replace(/\\/g, '/');
+    const mixedRulesDir = path.resolve(mixedRoot, CONFIG_DIR, 'rules').replace(/\\/g, '/');
+    const mixedRule = path.resolve(mixedRulesDir, 'StyleRule.md').replace(/\\/g, '/');
+    await fs.mkdir(path.join(mixedRoot, '.git'), { recursive: true });
+    await fs.mkdir(mixedRulesDir, { recursive: true });
+    await fs.writeFile(mixedRule, '# Mixed case project rule');
+
+    const result = await getEnvironmentMemoryPaths([mixedRoot], ['AGENTS.md']);
+
+    expect(result.project).toContain(mixedRule);
+    expect(mixedRule).toMatch(/\/MixedCaseRepo\/.*\/StyleRule\.md$/);
+    expect(result.projectRuleRoots).toEqual([normalizePath(mixedRoot)]);
+  });
+
+  it('rules 目录本身是循环符号链接时跳过，不阻断会话初始化', async () => {
+    await fs.rm(rulesDir, { recursive: true, force: true });
+    await fs.symlink(rulesDir, rulesDir);
+
+    await expect(
+      getEnvironmentMemoryPaths([projectDir], ['AGENTS.md']),
+    ).resolves.toEqual({
+      project: [contextFile],
+      local: [],
+      projectRuleRoots: [normalizePath(projectDir)],
+    });
+    expect(runLogger.warn).toHaveBeenCalledWith(expect.any(String), {
+      operation: 'realpath',
+      code: 'ELOOP',
+      path: rulesDir,
+    });
+  });
+
+  it('循环链接的规则子目录不影响同级可读规则', async () => {
+    const loopDir = normalizePath(path.join(rulesDir, 'loop'));
+    await fs.symlink(loopDir, loopDir);
+
+    await expect(
+      getEnvironmentMemoryPaths([projectDir], ['AGENTS.md']),
+    ).resolves.toEqual({
+      project: [contextFile, ruleFile].sort(),
+      local: [],
+      projectRuleRoots: [normalizePath(projectDir)],
     });
   });
 });

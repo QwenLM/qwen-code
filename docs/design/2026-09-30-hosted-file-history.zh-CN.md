@@ -99,6 +99,11 @@ ID 不能再次获取：重试原 ID 返回 `409 runtime_session_not_acquirable`
 Session；修复条件后需提交新的请求 ID。busy／容量拒绝可以复用原 ID；已完成的
 回执始终按原 ID 重放。获取、绑定或释放结果未知时仍阻塞。
 
+后台 Shell 或 Monitor 运行期间，共用同一 runtime Session 的后续回合仍可绑定、
+备份和记录文件历史。它只会像未释放的 Hook 一样拒绝撤销，因为在进程运行时恢复
+文件不安全。runtime 在修改任何文件前就会拒绝，因此 Harness 清除 pending 状态并
+返回 `409 hosted_file_history_refused`，不阻塞 Session。
+
 Rewind 恢复到目标 prompt 开始时的状态，包括撤掉后续 prompt 的修改。快照继续
 保留，因此先回退到较早目标，再选择较晚目标，可能将文件向前恢复。新建目录会保留。
 

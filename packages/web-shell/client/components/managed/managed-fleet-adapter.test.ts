@@ -703,6 +703,47 @@ describe('managed-fleet-adapter pure helpers', () => {
 });
 
 describe('fetchManagedFleetSnapshot orchestration', () => {
+  it('keeps action ownership and skips unrelated reads for the inbox', async () => {
+    const unrelated = vi.fn();
+    const listSessions = vi.fn(async () => ({
+      sessions: [
+        makeSession({ phase: 'agent_running' }),
+        makeSession({
+          sessionId: 'restricted',
+          capabilities: { canSend: false, canCancel: false },
+        }),
+      ],
+      nextCursor: 'older',
+    }));
+    const provider = makeTestProvider({
+      listSessions,
+      actions: {
+        listPending: async () => [
+          futurePendingAction({ sessionId: 'child', actionId: 'a' }),
+        ],
+      },
+      sessionWorktrees: { list: unrelated, options: unrelated },
+      tasks: { list: unrelated },
+      diagnostics: { listActivity: unrelated },
+    });
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      clientId: 'client',
+      pendingOnly: true,
+    });
+    expect(listSessions).toHaveBeenCalledExactlyOnceWith({
+      clientId: 'client',
+      archiveState: 'unarchived',
+      limit: 50,
+      signal: undefined,
+    });
+    expect(snapshot.pendingQueue).toMatchObject([
+      { ownerSessionId: 'ms-1', actionSessionId: 'child' },
+    ]);
+    expect(snapshot.truncated).toBe(true);
+    expect(snapshot.partialWarnings).toEqual(['actions']);
+    expect(unrelated).not.toHaveBeenCalled();
+  });
+
   it('aggregates sessions, actions, tasks, activity, worktrees, and fusion local git with bounded fan-out and partial resilience', async () => {
     const listPending = vi.fn(async (sessionId: string) => {
       if (sessionId === 'ms-approval') {
@@ -1129,6 +1170,46 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
     });
     expect(readLocal).not.toHaveBeenCalled();
     expect(noOptions.corroboratedLocalCwdByWorkspaceId.size).toBe(0);
+  });
+
+  it('keeps same-ID approvals in different workspaces ordered by creation time', async () => {
+    const provider = makeTestProvider({
+      listSessions: async () => ({
+        sessions: [
+          makeSession(),
+          makeSession({
+            sessionId: 'ms-2',
+            workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
+          }),
+        ],
+      }),
+      actions: {
+        listPending: async (sessionId: string) => [
+          futurePendingAction({
+            sessionId,
+            actionId: 'shared',
+            createdAt: sessionId === 'ms-1' ? 200 : 100,
+          }),
+        ],
+      },
+    });
+    const { pendingQueue, sessions } = await fetchManagedFleetSnapshot(
+      provider,
+      {
+        clientId: 'c1',
+      },
+    );
+    expect(pendingQueue).toMatchObject([
+      { ownerSessionId: 'ms-2', actionSessionId: 'ms-2', workspaceId: 'ws-2' },
+      { ownerSessionId: 'ms-1', actionSessionId: 'ms-1', workspaceId: 'ws-1' },
+    ]);
+    expect(countManagedFleetFilters(sessions).attention).toBe(2);
+    for (const session of sessions) {
+      expect(session.status).toBe('needsApproval');
+      expect(session.pendingApprovals).toMatchObject([
+        { actionId: 'shared', actionSessionId: session.sessionId },
+      ]);
+    }
   });
 
   it('deduplicates a child action reported by both parent and child sessions', async () => {
@@ -1932,6 +2013,19 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
           actionCapabilities: [],
         },
         {
+          taskId: 'delegated',
+          sessionId: 'ms-1',
+          kind: 'session_delegation',
+          state: 'waiting',
+          targetWorkspaceId: 'workspace-b',
+          targetSessionId: 'target-1',
+          targetTurnId: 'turn-1',
+          createdAt: 100,
+          startedAt: 150,
+          artifactRefs: [],
+          actionCapabilities: [],
+        },
+        {
           taskId: 'active-new',
           sessionId: 'ms-1',
           kind: 'channel_delivery',
@@ -1947,14 +2041,21 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
     expect(summary.items.map((item) => item.taskId)).toEqual([
       'active-new',
       'active-old',
+      'delegated',
       'done-new',
       'blocked',
     ]);
+    expect(summary.items[2]?.target).toEqual({
+      sessionId: 'target-1',
+      workspaceId: 'workspace-b',
+    });
+    expect(summary.delegations).toBe(1);
+    expect(summary.other).toBe(0);
     expect(summary.automationRuns).toBe(1);
     expect(summary.channelDeliveries).toBe(1);
     expect(summary.workflows).toBe(0);
     expect(summary.failedCount).toBe(1);
-    expect(summary.activeTotal).toBe(2);
+    expect(summary.activeTotal).toBe(3);
   });
 
   it('rejects with AbortError when signal is already aborted', async () => {

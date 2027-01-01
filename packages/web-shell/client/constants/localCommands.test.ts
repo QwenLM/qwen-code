@@ -12,6 +12,31 @@ const en = getTranslator('en');
 const ar = getTranslator('ar');
 
 describe('getLocalCommands', () => {
+  it('offers goal entry and Swarm controls only in a supported workspace', () => {
+    expect(
+      getLocalCommands(en).some((command) => command.name === 'swarm'),
+    ).toBe(false);
+    expect(getLocalCommands(zh, { swarmAvailable: true })).toContainEqual(
+      expect.objectContaining({
+        name: 'swarm',
+        source: 'builtin-command',
+        argumentHint: expect.stringContaining('目标'),
+        autoSubmit: false,
+        subcommands: ['board', 'status', 'stop'],
+      }),
+    );
+  });
+  it('only offers /artifacts when the host supports the workspace library', () => {
+    expect(getLocalCommands(zh).some((c) => c.name === 'artifacts')).toBe(
+      false,
+    );
+    expect(getLocalCommands(zh, { artifactsAvailable: true })).toContainEqual({
+      name: 'artifacts',
+      description: zh('workspaceArtifactLibrary.description'),
+      source: 'builtin-command',
+    });
+  });
+
   it('adds subscription account commands only when available', () => {
     expect(
       getLocalCommands(en).some((command) => command.name === 'upgrade'),

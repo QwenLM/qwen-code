@@ -10,8 +10,10 @@ on:
       - 'patches/**'
       - 'esbuild.config.js'
       - '.github/workflows/tui-parity.yml'
-      - '.github/actions/**'
-      - '.github/scripts/**'
+      - '.github/actions/pnpm-store-cache/**'
+      - '.github/actions/self-hosted-node/**'
+      - '.github/scripts/check-disk-floor.sh'
+      - '.github/scripts/tui-parity-acceptance.sh'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -44,6 +46,9 @@ on:
 concurrency:
   group: '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}'
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+env:
+  QWEN_USAGE_STATISTICS_ENABLED: 'false'
 
 jobs:
   changes:
@@ -109,10 +114,10 @@ jobs:
               /(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig[^/]*\.json)$/,
               /^(\.npmrc|\.nvmrc|esbuild\.config\.js)$/,
               /^patches\//,
-              /^\.github\/(actions\/|scripts\/|workflows\/tui-parity\.yml$)/,
+              /^\.github\/(actions\/(pnpm-store-cache|self-hosted-node)\/|scripts\/(check-disk-floor|tui-parity-acceptance)\.sh$|workflows\/tui-parity\.yml$)/,
               /^scripts\/(tui-parity\/|tests\/(e2e-workflow|tui-impact)\.test\.js$|build|prepare|copy_|generate-git|cli-entry)/,
               /^packages\/core\/src\/config\/config\./,
-              /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
+              /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime|opentui-assets)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
               /^packages\/settings\/src\/config\/settings\./,
               /^packages\/serve\/src\/support\/config\/config\./,
               /^integration-tests\/(test-helper|interactive\/interactive-session\.|vitest|installed\/)/,
@@ -122,11 +127,17 @@ jobs:
                 all();
                 reasons.add('Scheduled or manual full acceptance');
               } else {
-                const files = await github.paginate(github.rest.pulls.listFiles, {
-                  ...context.repo,
-                  pull_number: context.payload.pull_request.number,
-                  per_page: 100,
-                });
+                let files = [];
+                for (let attempt = 0; attempt < 3; attempt += 1) {
+                  files = await github.paginate(github.rest.pulls.listFiles, {
+                    ...context.repo,
+                    pull_number: context.payload.pull_request.number,
+                    per_page: 100,
+                  });
+                  const declared = context.payload.pull_request.changed_files;
+                  if (!Number.isInteger(declared) || files.length === declared || files.length >= 3000) break;
+                  if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1000));
+                }
                 // GitHub caps listFiles at 3,000; never turn missing API evidence into a green skip.
                 if (!Number.isInteger(context.payload.pull_request.changed_files) || files.length !== context.payload.pull_request.changed_files || files.length >= 3000) {
                   throw new Error('Incomplete PR file list');
@@ -151,11 +162,11 @@ jobs:
                   }
                   // Outside the TUI build/test closure, plus web-shell: its only CLI
                   // path is the web-templates transcript bundle no TUI suite renders,
-                  // and ci.yml owns its build + E2E health. The sdk-java, sdk-python
-                  // and zed-extension trees carry no workspace manifest, so the
+                  // and ci.yml owns its build + E2E health. The sdk-java and
+                  // sdk-python trees carry no workspace manifest, so the
                   // manifest audit below cannot see them; cua-driver is reached only
                   // through node-repl's runtime import, which --cli-only never builds.
-                  if (/^(docs\/|packages\/(managed-agent-server|cua-driver|web-shell|chrome-extension|mobile-mcp|qwen-live|desktop|live-host|mobile-shell|sdk-java|sdk-python|zed-extension)\/|packages\/vscode-ide-companion\/src\/|integrations\/(external-context-mem0|external-context|test-failure-explorer)\/)/.test(path)) {
+                  if (/^(docs\/|packages\/(managed-agent-server|cua-driver|web-shell|chrome-extension|mobile-mcp|qwen-live|desktop|live-host|mobile-shell|sdk-java|sdk-python)\/|packages\/vscode-ide-companion\/src\/|integrations\/(external-context-mem0|external-context|test-failure-explorer)\/)/.test(path)) {
                     reasons.add('Outside the TUI build/test closure');
                     continue;
                   }

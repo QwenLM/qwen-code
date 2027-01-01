@@ -1,10 +1,8 @@
-// @vitest-environment jsdom
-
 import { expect, it, vi } from 'vitest';
 import type { ModelManagementProps } from '../components/messages/ModelManagementSection';
 import {
-  useSettingsModelManagementProps,
-  type UseSettingsModelManagementPropsArgs,
+  buildSettingsModelManagementProps,
+  type BuildSettingsModelManagementPropsArgs,
 } from './use-settings-model-management';
 
 const primaryProvider = { authType: 'openai', models: [{ modelId: 'a' }] };
@@ -15,8 +13,8 @@ const primaryConfiguration = {
 };
 
 function makeArgs(
-  overrides: Partial<UseSettingsModelManagementPropsArgs> = {},
-): UseSettingsModelManagementPropsArgs {
+  overrides: Partial<BuildSettingsModelManagementPropsArgs> = {},
+): BuildSettingsModelManagementPropsArgs {
   return {
     enabled: true,
     policy: { allowAdd: true, allowDelete: true },
@@ -45,7 +43,7 @@ function makeArgs(
 
 it('keeps the active-session catalog and actions for the current workspace', () => {
   const args = makeArgs();
-  const props = useSettingsModelManagementProps(args)!;
+  const props = buildSettingsModelManagementProps(args)!;
   expect(props.providers).toEqual([primaryProvider]);
   expect(props.configurations).toEqual([primaryConfiguration]);
   expect(props.currentModelId).toBe('a(openai)');
@@ -68,7 +66,7 @@ it('aggregates loading and surfaces the configuration error for a secondary work
       error: new Error('secondary config failed'),
     },
   });
-  const props = useSettingsModelManagementProps(args)!;
+  const props = buildSettingsModelManagementProps(args)!;
   expect(props.loading).toBe(true);
   expect(props.refreshing).toBe(true);
   expect(props.error?.message).toBe('secondary config failed');
@@ -87,7 +85,7 @@ it('aggregates loading and surfaces the configuration error for a secondary work
 
 it('derives onUpdateContextWindow from onUpdateConfiguration only', async () => {
   const onUpdateConfiguration = vi.fn();
-  const props = useSettingsModelManagementProps(
+  const props = buildSettingsModelManagementProps(
     makeArgs({ onUpdateConfiguration }),
   )!;
   await props.onUpdateContextWindow?.('cfg-a', 65536);
@@ -95,12 +93,12 @@ it('derives onUpdateContextWindow from onUpdateConfiguration only', async () => 
     contextWindowSize: 65536,
   });
   expect(
-    useSettingsModelManagementProps(makeArgs())!.onUpdateContextWindow,
+    buildSettingsModelManagementProps(makeArgs())!.onUpdateContextWindow,
   ).toBeUndefined();
 });
 
 it('returns nothing while model management is disabled', () => {
   expect(
-    useSettingsModelManagementProps(makeArgs({ enabled: false })),
+    buildSettingsModelManagementProps(makeArgs({ enabled: false })),
   ).toBeUndefined();
 });

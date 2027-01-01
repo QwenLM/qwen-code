@@ -179,7 +179,11 @@ describe('createApprovalModeOverride bound-tool isolation', () => {
       await registry.warmAll();
       expect(
         registry.getFunctionDeclarations().map((tool) => tool.name),
-      ).toEqual([ToolNames.TOOL_CALL, ToolNames.TOOL_SEARCH]);
+      ).toEqual([
+        ToolNames.TASK_STOP,
+        ToolNames.TOOL_CALL,
+        ToolNames.TOOL_SEARCH,
+      ]);
       expect(registry.isPermissionDeferred(ToolNames.READ_FILE)).toBe(true);
       expect(registry.isDeferredAndHidden(ToolNames.READ_FILE)).toBe(true);
       expect(registry.getAllToolNames()).not.toContain(ToolNames.SHELL);
@@ -201,7 +205,11 @@ describe('createApprovalModeOverride bound-tool isolation', () => {
       expect(registry.isDeferredAndHidden(ToolNames.READ_FILE)).toBe(true);
       expect(
         registry.getFunctionDeclarations().map((tool) => tool.name),
-      ).toEqual([ToolNames.TOOL_CALL, ToolNames.TOOL_SEARCH]);
+      ).toEqual([
+        ToolNames.TASK_STOP,
+        ToolNames.TOOL_CALL,
+        ToolNames.TOOL_SEARCH,
+      ]);
       expect(parentRegistry.isDeferredAndHidden(ToolNames.READ_FILE)).toBe(
         true,
       );

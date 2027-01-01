@@ -4,6 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { chartNumber } from '../table-analysis/chart-data';
+import type { TableSelection } from '../table-selection/selection';
+import { DecimalTotal } from '../table-selection/decimal-total';
+
 export type NumericValueDimension =
   | 'number'
   | 'percent'
@@ -39,6 +43,7 @@ export interface SelectionRange {
 
 export interface SelectionStatistics {
   selectedCount: number;
+  total: DecimalTotal;
   nonEmptyCount: number;
   numericCount: number;
   canAggregate: boolean;
@@ -108,15 +113,24 @@ const BINARY_BYTE_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB'] as const;
 function parseSignedMagnitude(
   sign: string | undefined,
   body: string,
+  exact: boolean,
+  hasUnit = true,
 ): number | null {
-  const magnitude = Number(body.replace(/[,\s]/g, ''));
-  if (!Number.isFinite(magnitude)) return null;
+  const digits = body.replace(/[,\s]/g, '');
+  // Explicit units distinguish padded amounts from identifiers.
+  const magnitude = exact
+    ? chartNumber(hasUnit ? digits.replace(/^0+(?=\d)/, '') : digits)
+    : Number(digits);
+  if (magnitude === null || !Number.isFinite(magnitude)) return null;
   const isNegative = sign === '-' || sign === '\u2212';
   const signed = isNegative ? -magnitude : magnitude;
   return signed === 0 ? 0 : signed;
 }
 
-export function parseNumericValue(value: string): ParsedNumericValue | null {
+export function parseNumericValue(
+  value: string,
+  exact = false,
+): ParsedNumericValue | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
 
@@ -134,7 +148,7 @@ export function parseNumericValue(value: string): ParsedNumericValue | null {
     if (signBefore && signAfter) return null;
     const symbol = symbolLead ?? symbolTrail;
     const body = bodyLead ?? bodyTrail;
-    const parsed = parseSignedMagnitude(signBefore ?? signAfter, body!);
+    const parsed = parseSignedMagnitude(signBefore ?? signAfter, body!, exact);
     if (parsed === null) return null;
     return {
       value: parsed,
@@ -146,7 +160,7 @@ export function parseNumericValue(value: string): ParsedNumericValue | null {
   const percentMatch = PERCENT_RE.exec(trimmed);
   if (percentMatch) {
     const [, sign, body] = percentMatch;
-    const parsed = parseSignedMagnitude(sign, body!);
+    const parsed = parseSignedMagnitude(sign, body!, exact);
     if (parsed === null) return null;
     return { value: parsed / 100, dimension: 'percent' };
   }
@@ -154,7 +168,7 @@ export function parseNumericValue(value: string): ParsedNumericValue | null {
   const unitMatch = UNIT_VALUE_RE.exec(trimmed);
   if (!unitMatch) return null;
   const [, sign, body, unit] = unitMatch;
-  const parsed = parseSignedMagnitude(sign, body!);
+  const parsed = parseSignedMagnitude(sign, body!, exact, Boolean(unit));
   if (parsed === null) return null;
 
   if (!unit) {
@@ -234,9 +248,17 @@ export function areDimensionsComparable(
   return compareGroup(a) === compareGroup(b);
 }
 
-export function compareCellText(a: string, b: string): number {
-  const parsedA = parseNumericValue(a);
-  const parsedB = parseNumericValue(b);
+const cellCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+export function compareCellText(
+  a: string,
+  b: string,
+  parsedA = parseNumericValue(a),
+  parsedB = parseNumericValue(b),
+): number {
   // Lexicographic total order: numeric cells sort before text cells, numeric
   // cells order by dimension family then normalized magnitude. Mixing numeric
   // and locale comparisons per pair would make the comparator non-transitive
@@ -252,10 +274,7 @@ export function compareCellText(a: string, b: string): number {
   } else if (parsedB !== null) {
     return 1;
   }
-  return a.localeCompare(b, undefined, {
-    numeric: true,
-    sensitivity: 'base',
-  });
+  return cellCollator.compare(a, b);
 }
 
 function scalePercentFilterValue(
@@ -393,12 +412,32 @@ export function getSelectionStatistics(
   if (!range) return null;
   const { minRow, maxRow } = getSelectionRowBounds(range);
   const selectedColumns = getSelectedColumnIndexes(range, visibleColumnIndexes);
-  if (selectedColumns.length === 0) return null;
+  if (maxRow >= rows.length) return null;
+  return selectionStatistics({
+    source: 'Markdown',
+    rowCount: maxRow - minRow + 1,
+    columns: selectedColumns,
+    value: (row, col) => rows[minRow + row]!.cells[col]?.text ?? '',
+  });
+}
 
-  let selectedCount = 0;
+export function selectionStatistics({
+  source,
+  rowCount,
+  columns,
+  value: read,
+}: Pick<
+  TableSelection,
+  'source' | 'rowCount' | 'columns' | 'value'
+>): SelectionStatistics | null {
+  if (source !== 'Markdown' && source !== 'CSV' && source !== 'TSV')
+    return null;
+  const selectedCount = rowCount * columns.length;
+  if (!selectedCount || selectedCount > 4096) return null;
+  let remaining = 256 * 1024;
   let nonEmptyCount = 0;
   let numericCount = 0;
-  let sum = 0;
+  const total = new DecimalTotal();
   let min = Infinity;
   let max = -Infinity;
   let family: StatFamily | null = null;
@@ -407,22 +446,29 @@ export function getSelectionStatistics(
   let currencySymbol: string | undefined;
   let allTimesSign = true;
 
-  for (let rowIndex = minRow; rowIndex <= maxRow; rowIndex++) {
-    const row = rows[rowIndex];
-    if (!row) continue;
-    for (const columnIndex of selectedColumns) {
-      const cell = row.cells[columnIndex];
-      if (!cell) continue;
-      selectedCount += 1;
-      const value = cell.text.trim();
+  for (let row = 0; row < rowCount; row++) {
+    for (const col of columns) {
+      const raw = read(row, col);
+      if (typeof raw !== 'string') return null;
+      remaining -= raw.length;
+      if (selectedCount > 1 && (remaining < 0 || raw.length > 4096))
+        return null;
+      const value = raw.trim();
       if (!value) continue;
       nonEmptyCount += 1;
-      const parsed = parseNumericValue(value);
-      if (parsed === null) continue;
+      let parsed: ParsedNumericValue | null;
+      if (source === 'Markdown') {
+        parsed = parseNumericValue(value, selectedCount > 1);
+      } else {
+        const number = chartNumber(value);
+        parsed =
+          number === null ? null : { dimension: 'number', value: number };
+      }
+      if (!parsed) continue;
 
       numericCount += 1;
       family = mergeStatFamily(family, parsed.dimension);
-      sum += parsed.value;
+      total.add(parsed.value);
       min = Math.min(min, parsed.value);
       max = Math.max(max, parsed.value);
 
@@ -456,20 +502,17 @@ export function getSelectionStatistics(
     }
   }
 
-  if (selectedCount === 0) return null;
-  const canAggregate =
-    numericCount > 0 &&
-    family !== null &&
-    family !== 'mixed' &&
-    (family !== 'scalar' || scalarUniform);
-
+  const sum = total.value();
   let format: SelectionStatisticsFormat = 'number';
+  let canAggregate = false;
   if (
     numericCount > 0 &&
+    Number.isFinite(sum) &&
     family !== null &&
     family !== 'mixed' &&
     (family !== 'scalar' || scalarUniform)
   ) {
+    canAggregate = true;
     if (family === 'scalar') {
       format =
         scalarKind === 'percent'
@@ -486,6 +529,7 @@ export function getSelectionStatistics(
 
   return {
     selectedCount,
+    total,
     nonEmptyCount,
     numericCount,
     canAggregate,

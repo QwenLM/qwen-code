@@ -128,6 +128,45 @@ describe('App sub-sessions in the environment panel', () => {
     });
   });
 
+  it('keeps same-id sessions from different workspaces in distinct tabs', async () => {
+    renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+    });
+    await flush();
+    const openSessionFromReply = testState.openSessionFromReply;
+    await act(async () => {
+      openSessionFromReply?.({
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/ws-a',
+        title: 'Workspace A child',
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    await act(async () => {
+      openSessionFromReply?.({
+        sessionId: 'child-2',
+        workspaceCwd: '/tmp/ws-b',
+        title: 'Workspace B child',
+      });
+      await Promise.resolve();
+    });
+    await flush();
+    const tabs =
+      testState.latestArtifactPanelProps?.tabs.filter(
+        (tab) => tab.kind === 'session',
+      ) ?? [];
+    expect(tabs).toHaveLength(2);
+    expect(tabs.map((tab) => tab.workspaceCwd)).toEqual([
+      '/tmp/ws-a',
+      '/tmp/ws-b',
+    ]);
+    expect(activeTab()).toMatchObject({
+      sessionId: 'child-2',
+      workspaceCwd: '/tmp/ws-b',
+    });
+  });
+
   it('leaves out launches into another workspace when the view is locked', async () => {
     listed([
       launch(),
@@ -511,6 +550,9 @@ describe('App sub-sessions in the environment panel', () => {
     expect(
       testState.latestTaskChipsSubSessionFleet?.onOpenPanel,
     ).toBeUndefined();
+    expect(typeof testState.latestTaskChipsSubSessionFleet?.onAcknowledge).toBe(
+      'function',
+    );
     unmount();
   });
 });

@@ -55,6 +55,16 @@ export const followupRecapMessages = {
     managed:
       'لا تتوفر اقتراحات متابعة تلقائية في جلسات Managed. اكتب سؤالك التالي في حقل الإدخال.',
   },
+  ja: {
+    enabled:
+      'recap とは独立して、選択したスコープで Daemon が返信した後に次のステップを提案します。通常の送信では下書きのみを送信します。',
+    count:
+      '1 (デフォルト): インラインで提案。2–3: 返信の下にリスト表示。提案を選択すると、送信せずに下書きに追加されます。ターンごとにこの設定を上書きできます。',
+    inline: 'コンポーザー内の次のステップ',
+    list: '返信の下に次のステップ',
+    managed:
+      'マネージドセッションでは自動のフォローアップ提案は表示されません。次のメッセージは入力欄に入力できます。',
+  },
 } satisfies Record<
   WebShellLanguage,
   Record<'enabled' | 'count' | 'inline' | 'list' | 'managed', string>

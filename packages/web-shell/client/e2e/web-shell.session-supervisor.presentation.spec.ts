@@ -5,7 +5,7 @@ import {
 } from './utils/mockDaemon';
 
 for (const width of [390, 1440]) {
-  test(`supervisor identities and related results at ${width}px @smoke`, async ({
+  test(`supervisor identities and related results at ${width}px`, async ({
     page,
   }, testInfo) => {
     const cwd = '/synthetic/workspaces/engineering/product/payments';

@@ -1,10 +1,11 @@
-import { expect, test } from './utils/test';
+import { expect, test, type Locator } from './utils/test';
 import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
 import { createWebShellDaemonScenario } from './utils/mockDaemon';
+import { openRecentActivity } from './utils/sidebar';
 import {
   gotoSession,
   installScenario,
@@ -47,7 +48,54 @@ test('Desktop double-click on a plain session title starts Rename @smoke', async
   await expect(rename).toHaveValue(LONG_SESSION_TITLE);
 });
 
-test('Narrow drawers preserve fine-pointer width and use 85 percent only for touch @smoke', async ({
+test('sidebar session drag appends a reference and waits for explicit send', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const { workspaceCwd: cwd, sessionId, displayName } = scenario;
+  const sourceId = '615bc15c-be86-4b1a-9ceb-efebbdaffbaa';
+  scenario.capabilities.features.push(
+    'session_references',
+    'workspace_qualified_rest_core',
+  );
+  scenario.capabilities.workspaces = [
+    { id: 'primary', cwd, trusted: true, primary: true },
+  ];
+  scenario.sessions = [sessionId, sourceId].map((id) => ({
+    sessionId: id,
+    workspaceCwd: cwd,
+    displayName: id === sessionId ? displayName : 'Prior research',
+    lastUserPromptAt: '2026-07-03T00:00:00.000Z',
+  }));
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const recent = await openRecentActivity(page);
+  await editor.fill('Continue from');
+  await recent.getByText(displayName).dragTo(editor);
+  await expect(editor).toHaveText('Continue from');
+  const source = recent.getByText('Prior research');
+  const remove = editor.getByRole('button', { name: 'Remove Prior research' });
+  await source.dragTo(editor);
+  await remove.click();
+  expect(await editor.textContent()).toBe('Continue from');
+  await source.dragTo(editor);
+  await expect(remove).toBeVisible();
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await editor.press('Enter');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  const reference = `@session:${sourceId}`;
+  expect(daemon.promptRequests()[0].body).toMatchObject({
+    prompt: [{ type: 'text', text: `Continue from ${reference}` }],
+    _meta: { inputAnnotations: [{ reference: { id: reference } }] },
+  });
+});
+
+test('Narrow drawers preserve fine-pointer width and use 85 percent only for touch', async ({
   page,
   context,
 }, testInfo) => {
@@ -132,10 +180,124 @@ function createDetailedBackgroundScenario() {
   });
 }
 
+function createCompactBackgroundPrScenario() {
+  const scenario = createDetailedBackgroundScenario();
+  const session = scenario.sessions[0]!;
+  scenario.sessions = [session];
+  session.displayName = LONG_SESSION_TITLE;
+  session.prs = [
+    {
+      number: 23377,
+      url: 'https://github.com/QwenLM/qwen-code/pull/23377',
+      state: 'open',
+      activity: {
+        observedAt: new Date().toISOString(),
+        checks: 'failing',
+        failingChecks: ['CI'],
+        reviewDecision: 'changes_requested',
+      },
+    },
+  ];
+  return scenario;
+}
+
+async function expectBackgroundPrSpacing(
+  container: Locator,
+  direction: 'ltr' | 'rtl',
+  extra: number,
+) {
+  const badge = container.locator(
+    '[data-web-shell-session-background-tag] + [data-web-shell-pr-badge]',
+  );
+  const signals = badge.locator('[data-web-shell-pr-attention]');
+  await expect(signals).toBeVisible();
+  await expect(signals).toHaveCSS('padding-inline-start', `${3 + extra}px`);
+  await expect
+    .poll(() =>
+      badge.evaluate((el, dir) => {
+        const tag = el.previousElementSibling!.getBoundingClientRect();
+        const pr = el.getBoundingClientRect();
+        return dir === 'ltr' ? pr.left - tag.right : tag.left - pr.right;
+      }, direction),
+    )
+    .toBeCloseTo((direction === 'ltr' ? 4 : 8) + extra);
+}
+
+test('compact background row separates the PR and its signals only when space permits', async ({
+  page,
+}, testInfo) => {
+  const scenario = createCompactBackgroundPrScenario();
+  scenario.sessions.push({
+    sessionId: 'pr-only',
+    workspaceCwd: scenario.workspaceCwd,
+    displayName: 'PR only',
+    prs: scenario.sessions[0]!.prs,
+  });
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  const prOnly = sidebar
+    .locator('[role="button"]')
+    .filter({ hasText: 'PR only' })
+    .locator('[data-web-shell-pr-badge]');
+  for (const direction of ['ltr', 'rtl'] as const) {
+    await sidebar.evaluate((el, dir) => el.setAttribute('dir', dir), direction);
+    for (const [width, extra] of [
+      [360, 2],
+      [321, 1],
+      [320, 0],
+      [260, 0],
+    ] as const) {
+      await sidebar.evaluate((el, px) => {
+        el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
+      }, width);
+      await expect(sidebar).toHaveCSS('width', `${width}px`);
+      await expectBackgroundPrSpacing(sidebar, direction, extra);
+      await expect(prOnly).toHaveCSS(
+        'margin-inline-start',
+        direction === 'ltr' ? '2px' : '6px',
+      );
+      await expect(prOnly.locator('[data-web-shell-pr-attention]')).toHaveCSS(
+        'padding-inline-start',
+        '3px',
+      );
+    }
+  }
+});
+
+test('collapsed session switcher preserves compact background PR spacing', async ({
+  page,
+}, testInfo) => {
+  await installScenario(
+    page,
+    createCompactBackgroundPrScenario(),
+    resolveBaseURL(testInfo),
+  );
+  await page.goto('/e2e/navigation-rail-harness.html?single&light');
+  await page.getByRole('button', { name: 'Collapse', exact: true }).click();
+  await page.locator('[data-web-shell-collapsed-session-trigger]').hover();
+  const switcher = page.locator('[data-web-shell-collapsed-session-switcher]');
+  await expect(switcher).toHaveCSS('width', '300px');
+  for (const direction of ['ltr', 'rtl'] as const) {
+    await switcher.evaluate(
+      (el, dir) => el.setAttribute('dir', dir),
+      direction,
+    );
+    await expectBackgroundPrSpacing(switcher, direction, 0);
+  }
+});
+
 async function expectDetailedBackgroundRowLayout(
   page: import('@playwright/test').Page,
   minHeight: number,
   maxHeight: number,
+  mobile = false,
 ) {
   const sidebar = page.getByRole('complementary', {
     name: 'Workspace sidebar',
@@ -152,18 +314,27 @@ async function expectDetailedBackgroundRowLayout(
   const bgTag = parentRow.locator(
     '[data-web-shell-session-background-tag="background-only"]',
   );
-  await expect(bgTag).toBeVisible();
+  if (mobile) {
+    await expect(bgTag).toHaveCount(0);
+    await expect(
+      parentRow.locator('[data-web-shell-session-status-icon="background"]'),
+    ).toBeVisible();
+  } else {
+    await expect(bgTag).toBeVisible();
+  }
   const rowBox = await parentRow.boundingBox();
   const metaBox = await parentRow
     .locator('[class*="sessionMetaSlot"]')
     .first()
     .boundingBox();
-  const bgTagBox = await bgTag.boundingBox();
+  const trailingBox = await (
+    mobile ? parentRow.locator('[data-web-shell-session-tree-count]') : bgTag
+  ).boundingBox();
   const secondaryBox = await parentRow
     .locator('[class*="sessionSecondaryMeta"]')
     .first()
     .boundingBox();
-  if (!rowBox || !metaBox || !bgTagBox || !secondaryBox) {
+  if (!rowBox || !metaBox || !trailingBox || !secondaryBox) {
     throw new Error('Detailed background row is not laid out.');
   }
   // The background tag must share the existing two tracks instead of pushing
@@ -181,11 +352,11 @@ async function expectDetailedBackgroundRowLayout(
   // the background tag's row.
   expect(metaBox.y - rowBox.y).toBeLessThan(parseFloat(gridTracks[0]!));
   expect(secondaryBox.x + secondaryBox.width).toBeGreaterThanOrEqual(
-    bgTagBox.x + bgTagBox.width - 1,
+    trailingBox.x + trailingBox.width - 1,
   );
 }
 
-test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line @smoke', async ({
+test('Detailed background-only row keeps its two-line height when a tree toggle shares the title line', async ({
   page,
 }, testInfo) => {
   const scenario = createDetailedBackgroundScenario();
@@ -201,7 +372,7 @@ test('Detailed background-only row keeps its two-line height when a tree toggle 
   await expectDetailedBackgroundRowLayout(page, 44, 52);
 });
 
-test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle @smoke', async ({
+test('Action-sheet detailed background-only row keeps its two-line height with a tree toggle', async ({
   browser,
 }, testInfo) => {
   const scenario = createDetailedBackgroundScenario();
@@ -222,7 +393,7 @@ test('Action-sheet detailed background-only row keeps its two-line height with a
     await page.getByRole('button', { name: 'Toggle menu' }).click();
     // main grows the first track to --sidebar-touch-target (40px) plus the
     // 28px secondary line, so the two-line row measures 68px here.
-    await expectDetailedBackgroundRowLayout(page, 60, 76);
+    await expectDetailedBackgroundRowLayout(page, 60, 76, true);
   } finally {
     await context.close();
   }

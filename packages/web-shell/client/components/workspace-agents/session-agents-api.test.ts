@@ -5,7 +5,10 @@
  */
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { createSessionAgentsHttpApi } from './session-agents-api';
+import {
+  createSessionAgentsHttpApi,
+  sessionAgentErrorMessage,
+} from './session-agents-api';
 import {
   DaemonAvailability,
   createDaemonClient,
@@ -117,6 +120,44 @@ it('surfaces a refused retry as an error with the server message', async () => {
   await expect(api.retryRun('s1', 'r1')).rejects.toThrow(
     'This run cannot be retried.',
   );
+});
+
+it('keeps the server error code alongside a Codex refusal message', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: () =>
+        Promise.resolve({
+          error: 'codex_unavailable',
+          message: 'Install or update the local Codex CLI.',
+        }),
+    }),
+  );
+  const api = createSessionAgentsHttpApi('http://daemon', undefined, '/repo');
+  await expect(
+    api.mentionCodex!('s1', { text: '@codex hi', clientMessageId: 'm1' }),
+  ).rejects.toMatchObject({
+    message: 'Install or update the local Codex CLI.',
+    code: 'codex_unavailable',
+    status: 409,
+  });
+});
+
+it('maps a codex_unavailable error to the localized message', () => {
+  expect(
+    sessionAgentErrorMessage(
+      Object.assign(new Error('Install or update the local Codex CLI.'), {
+        code: 'codex_unavailable',
+      }),
+      'unavailable',
+    ),
+  ).toBe('unavailable');
+  expect(sessionAgentErrorMessage(new Error('boom'), 'unavailable')).toBe(
+    'boom',
+  );
+  expect(sessionAgentErrorMessage('raw', 'unavailable')).toBe('raw');
 });
 
 it('uses a supplied SDK native fetch instead of global fetch or ACP translation', async () => {

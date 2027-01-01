@@ -13,6 +13,7 @@ import type {
   ModelStreamToolResultContent,
   PastedContent,
   QueuedCommand,
+  QueryParams,
 } from '@qwen-code/core';
 
 /** Ordinary message input. Display policy and transport envelopes stay outside. */
@@ -23,7 +24,7 @@ export interface SessionMessageInput {
 }
 
 /** Per-submission metadata; message identity and content remain unchanged. */
-export interface SessionSubmitOptions {
+export interface SessionSubmitOptions extends Pick<QueryParams, 'extraHeaders'> {
   /** Local execution preserves the existing human/bridge rules; omitted means human. */
   origin?: Extract<MessageOrigin, { kind: 'human' | 'bridge' }>;
   /** Preserve the original message time when the caller already has one. */

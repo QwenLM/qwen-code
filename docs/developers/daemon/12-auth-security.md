@@ -250,7 +250,7 @@ setups should use a currently supported auth provider when one is available.
 
 SSE events `auth_device_flow_{started, throttled, authorized, failed, cancelled}` fan-out flow state to all subscribers so multi-client UIs stay in sync. See [`09-event-schema.md`](./09-event-schema.md).
 
-Implementation: `packages/cli/src/serve/auth/device-flow.ts` + `qwen-device-flow-provider.ts`.
+Implementation: `packages/serve/src/auth/device-flow.ts` + `qwen-device-flow-provider.ts`.
 
 **Log injection / Trojan Source defense**: `sanitizeForStderr(value)`
 (`device-flow.ts`) replaces ASCII control characters and Unicode control
@@ -342,8 +342,8 @@ sequenceDiagram
 ## Dependencies
 
 - `node:crypto` — `createHash`, `timingSafeEqual`.
-- `packages/cli/src/serve/loopback-binds.ts` — `isLoopbackBind`.
-- `packages/cli/src/serve/auth/device-flow.ts` — device-flow state machine.
+- `packages/serve/src/loopback-binds.ts` — `isLoopbackBind`.
+- `packages/serve/src/auth/device-flow.ts` — device-flow state machine.
 - `@qwen-code/acp-bridge` — surfaces device-flow events on the per-session SSE bus.
 
 ## Configuration
@@ -368,10 +368,10 @@ sequenceDiagram
 
 ## References
 
-- `packages/cli/src/serve/auth.ts` (entire file)
-- `packages/cli/src/serve/run-qwen-serve.ts` (refuse rules)
-- `packages/cli/src/serve/loopback-binds.ts`
-- `packages/cli/src/serve/auth/device-flow.ts`
-- `packages/cli/src/serve/auth/qwen-device-flow-provider.ts`
+- `packages/serve/src/auth.ts` (entire file)
+- `packages/serve/src/run-qwen-serve.ts` (refuse rules)
+- `packages/serve/src/loopback-binds.ts`
+- `packages/serve/src/auth/device-flow.ts`
+- `packages/serve/src/auth/qwen-device-flow-provider.ts`
 - User-facing threat model: [`../../users/qwen-serve-security.md`](../../users/qwen-serve-security.md#default-deployment-threat-model).
 - Wire reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md).

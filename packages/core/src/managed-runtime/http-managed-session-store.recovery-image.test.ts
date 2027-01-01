@@ -478,6 +478,18 @@ describe('HTTP Managed Session store recovery images', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('publishes the same image after a writer folded its older transactions', async () => {
+    const store = makeStore({ images: true });
+    // Three transactions per Turn cross the fold at 1,024 of them.
+    await writeTurns(await openSession(store, 'read', true), 'a', 400);
+    expect(store.images).toHaveLength(1);
+    await openSession(store, 'shadow');
+    expect(warnings).toEqual([]);
+    const expected = await fullReplayFingerprint(store);
+    const restored = await openSession(store, 'read');
+    expect(authorityFingerprint(restored.authority)).toEqual(expected);
+  });
+
   it('compares the image with a full replay in shadow mode and keeps the full replay', async () => {
     const store = makeStore({ images: true });
     await writeTurns(await openSession(store, 'shadow', true), 'a', 30);

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { theme } from '../semantic-colors.js';
 import { Box, Text } from 'ink';
 import type { VoiceInputStatus } from '../hooks/use-voice-input.js';
 import { t } from '../../i18n/index.js';
@@ -43,14 +44,14 @@ export function VoiceIndicator({
       <Box>
         {status === 'recording' ? (
           <>
-            <Text color="redBright">{'● '}</Text>
-            <Text color="cyan">{meter(audioLevel)}</Text>
-            <Text color="gray">{'  ' + t('listening…')}</Text>
+            <Text color={theme.status.error}>{'● '}</Text>
+            <Text color={theme.text.link}>{meter(audioLevel)}</Text>
+            <Text color={theme.text.secondary}>{'  ' + t('listening…')}</Text>
           </>
         ) : status === 'refining' ? (
-          <Text color="yellow">{'◆ ' + t('refining…')}</Text>
+          <Text color={theme.status.warning}>{'◆ ' + t('refining…')}</Text>
         ) : (
-          <Text color="yellow">{'◆ ' + t('transcribing…')}</Text>
+          <Text color={theme.status.warning}>{'◆ ' + t('transcribing…')}</Text>
         )}
       </Box>
       {interimText ? (

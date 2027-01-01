@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.TerminalHoldAdmission;
@@ -25,8 +26,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapStoreFailure;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireSameSession;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 
 /**
@@ -47,6 +50,17 @@ final class TerminalHolds {
      * enumerate it (they do not filter by turn kind).
      */
     public static final String TERMINAL_TURN_KIND = "terminal";
+    /** Server-reserved execution call-id namespace for terminal attach holds. */
+    public static final String RESERVED_CALL_ID_PREFIX = "terminal-attach:";
+
+    static String checkedExecutionCallId(String executionCallId) {
+        String id = BrokerValues.requireId(executionCallId, "executionCallId");
+        if (id.startsWith(RESERVED_CALL_ID_PREFIX)) {
+            throw invalid("runtime_reference_invalid",
+                    "executionCallId uses the reserved terminal hold namespace");
+        }
+        return id;
+    }
 
     private final RuntimeBrokerService broker;
     private final RuntimeBindingRegistry bindingRegistry;
@@ -103,7 +117,7 @@ final class TerminalHolds {
         // that no longer protects a PTY.
         String terminalKey = DigestUtils.sha256Hex(harness + ":" + terminal);
         String runtime = "terminal-" + terminalKey;
-        String baseInvocationId = "terminal-attach:" + terminalKey;
+        String baseInvocationId = RESERVED_CALL_ID_PREFIX + terminalKey;
         String baseProcessId = baseInvocationId + ":process";
         return mapStoreFailure(safeStage(() -> {
             ToolExecutionRecord base = executionRepository.findByExecutionCallId(baseProcessId);
@@ -216,12 +230,11 @@ final class TerminalHolds {
         String terminal = BrokerValues.requirePathSafe(
                 BrokerValues.requireId(terminalId, "terminalId"), "terminalId");
         String runtime = "terminal-" + DigestUtils.sha256Hex(harness + ":" + terminal);
-        return mapStoreFailure(safeStage(() -> broker.acquire(harness, runtime, TERMINAL_TURN_KIND, null, null)
-                .thenCompose(ignored -> bindingRegistry.requireReadySession(harness, runtime))
+        return mapStoreFailure(safeStage(() -> bindingRegistry.requireReadySession(harness, runtime)
                 .thenAccept(context -> {
                     context.lock();
                     try {
-                        bindingRegistry.requireReadySessionRecord(context);
+                        requireTerminalSession(context, harness, runtime);
                         ToolExecutionRecord active = activeTerminalHold(context);
                         if (active != null) {
                             requireTerminalHoldOwner(active, harness, runtime);
@@ -249,13 +262,12 @@ final class TerminalHolds {
                 BrokerValues.requireId(terminalId, "terminalId"), "terminalId");
         String callId = BrokerValues.requireId(executionCallId, "executionCallId");
         String runtime = "terminal-" + DigestUtils.sha256Hex(harness + ":" + terminal);
-        return mapStoreFailure(safeStage(() -> broker.acquire(harness, runtime, TERMINAL_TURN_KIND, null, null)
-                .thenCompose(ignored -> bindingRegistry.requireReadySession(harness, runtime))
+        return mapStoreFailure(safeStage(() -> bindingRegistry.requireReadySession(harness, runtime)
                 .thenCompose(context -> {
                     ToolExecutionRecord settled;
                     context.lock();
                     try {
-                        bindingRegistry.requireReadySessionRecord(context);
+                        requireTerminalSession(context, harness, runtime);
                         ToolExecutionRecord active = activeTerminalHold(context);
                         // Only the hold this attach newly admitted may be
                         // discharged, and only while no reusing attach has
@@ -294,7 +306,9 @@ final class TerminalHolds {
                     // no-op: there is no active hold left to discharge.
                     Throwable cause = error.getCause() != null ? error.getCause() : error;
                     if (cause instanceof RuntimeBrokerException brokerError
-                            && "runtime_session_not_acquirable".equals(brokerError.getCode())) {
+                            && ("runtime_session_not_acquirable".equals(brokerError.getCode())
+                                    || "runtime_session_not_found".equals(brokerError.getCode())
+                                    || "runtime_session_not_ready".equals(brokerError.getCode()))) {
                         return null;
                     }
                     if (cause instanceof RuntimeException runtimeError) {
@@ -308,5 +322,13 @@ final class TerminalHolds {
         if (executionCallId != null) {
             reusedHolds.remove(executionCallId);
         }
+    }
+
+    private void requireTerminalSession(SessionContext context, String harness, String runtime) {
+        bindingRepository.requireHarnessAdmission(context.binding().getRequest(),
+                context.session().getScope(), harness, null);
+        requireSameSession(context.session(), new RuntimeSession(harness, runtime,
+                TERMINAL_TURN_KIND, context.session().getScope()));
+        bindingRegistry.requireReadySessionRecord(context);
     }
 }

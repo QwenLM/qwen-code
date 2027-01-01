@@ -397,8 +397,7 @@ class HostedExtensionsIT {
     }
 
     private String turnStatus(String session, String turn) {
-        return jdbc.queryForObject("SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
-                String.class, tenant, session, turn);
+        return HostedGateTestSupport.turnStatus(jdbc, tenant, session, turn);
     }
 
     private void replaceHarness() throws Exception {
@@ -588,17 +587,7 @@ class HostedExtensionsIT {
     }
 
     private List<JsonNode> events(String kind) throws Exception {
-        if (!Files.exists(evidence)) {
-            return List.of();
-        }
-        List<JsonNode> result = new ArrayList<>();
-        for (String line : Files.readAllLines(evidence)) {
-            JsonNode event = json.readTree(line);
-            if (kind.equals(event.path("event").asText())) {
-                result.add(event);
-            }
-        }
-        return result;
+        return HostedGateTestSupport.evidenceEvents(evidence, kind);
     }
 
     private void assertEffects(String... expected) throws Exception {

@@ -83,11 +83,11 @@ export function getStatusColor(
 export function getStatusIcon(status: string): string {
   switch (status) {
     case 'connected':
-      return '✓';
+      return '●';
     case 'connecting':
       return '…';
     case 'disconnected':
-      return '✗';
+      return '×';
     default:
       return '?';
   }

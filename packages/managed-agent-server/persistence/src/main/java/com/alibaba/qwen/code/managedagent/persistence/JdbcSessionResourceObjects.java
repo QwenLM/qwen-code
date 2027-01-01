@@ -77,6 +77,11 @@ public class JdbcSessionResourceObjects {
 
     public record Allocation(String resourceId, String objectKey, long byteLength, String digest) { }
 
+    public boolean isEnabled() {
+        ManagedAgentSettings.SessionResources config = settings == null ? null : settings.getSessionResources();
+        return config != null && config.isEnabled() && objects != null;
+    }
+
     private ManagedAgentSettings.SessionResources config() {
         ManagedAgentSettings.SessionResources config = settings.getSessionResources();
         if (config == null || !config.isEnabled()) {

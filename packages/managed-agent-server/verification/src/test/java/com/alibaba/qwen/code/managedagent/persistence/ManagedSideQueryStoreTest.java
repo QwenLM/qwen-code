@@ -2,14 +2,18 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.managedprobes.PublicationProbeWiring;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -338,6 +342,42 @@ class ManagedSideQueryStoreTest {
         Query query = tx(() -> queries.get(tenant, actor, session, id));
         assertThat(query.source().completedTurnSequence()).isEqualTo(8);
         assertThat(query.source().committedSequence()).isEqualTo(9);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void readsJournalPinnedOssObjectResourceThroughSessionResourcesWiring() throws Exception {
+        var objects = new PublicationProbeWiring.InMemoryObjectStore();
+        ObjectProvider<ToolPublicationObjectStore> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(objects);
+        queries.setSessionResources(new ManagedAgentProperties(), provider);
+
+        appendDelta(1, 1, "input.accepted", Map.of("turnId", "t-1", "source", "web_shell"), null, "a".repeat(64));
+        byte[] payload = "x".repeat(96 * 1024).getBytes(StandardCharsets.UTF_8);
+        String digest = JournalStoreRows.sha256(payload);
+        String objectKey = "side-query-oss/" + tenant + "/" + session + "/msg-oss-1";
+        objects.putIfAbsent(objectKey, payload);
+        jdbc.update("INSERT INTO ma_resource (tenant_id,workspace_id,session_id,resource_id,kind,schema_version,"
+                        + "byte_length,sha256,storage_kind,object_key,state,gmt_create)"
+                        + " VALUES (?,'ws',?,'msg-oss-1','managed-message',1,?,?,'OSS_OBJECT',?,'REFERENCED',1)",
+                tenant, session, payload.length, digest, objectKey);
+        jdbc.update("INSERT INTO ma_resource_ref (owner_kind,owner_ref,owner_revision,tenant_id,workspace_id,"
+                        + "session_id,journal_revision,resource_id,gmt_create)"
+                        + " VALUES ('JOURNAL',?,1,?,'ws',?,1,'msg-oss-1',1)",
+                ManagedSchemaKeys.identity(ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, tenant, session)),
+                tenant, session);
+
+        String id = tx(() -> queries.admit(tenant, actor, session, btw("key-oss", "question"), true)).query().queryId();
+        Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));
+        var stored = queries.resource(tenant, session, id, claim, "msg-oss-1");
+        assertThat(stored.kind()).isEqualTo("managed-message");
+        assertThat(stored.bytes()).isEqualTo(payload);
+
+        objects.deleteIfPresent(objectKey);
+        assertThatThrownBy(() -> queries.resource(tenant, session, id, claim, "msg-oss-1"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getCode())
+                        .isEqualTo("side_query_resource_unavailable"));
     }
 
     private void appendDelta(long revision, long sequence, String kind, Map<String, String> payload,

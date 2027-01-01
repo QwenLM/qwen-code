@@ -7,6 +7,7 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
+import { runGuardedAction } from '../app-guarded-navigation';
 import { clearInitialConnectionsSettingsCategory } from '../config/remote-connections';
 import type { WebShellSettingsRouteOptions } from '../navigation';
 import {
@@ -23,15 +24,25 @@ export function resolveSettingsCrossLinkGates({
   managedLocalOpsEnabled = hasManagedAppMarker(),
   hostFooter,
   settingsPresentation,
+  allowAddModel = true,
 }: {
   settingsAvailable: boolean;
   managedMode: boolean;
   managedLocalOpsEnabled?: boolean;
   hostFooter: false | { items?: readonly string[] } | undefined;
   settingsPresentation: WebShellSettingsOptions | undefined;
-}): { canOpenLocalControlSettings: boolean; canOpenDaemonStatus: boolean } {
+  allowAddModel?: boolean;
+}): {
+  canOpenLocalControlSettings: boolean;
+  canOpenDaemonStatus: boolean;
+  canAddModelInSettings: boolean;
+  canOpenModelManagement: boolean;
+} {
   const footerAllowed = (item: string) =>
     hostFooter !== false && (hostFooter?.items?.includes(item) ?? true);
+  const canAddModelInSettings =
+    allowAddModel &&
+    isItemVisible('builtin:model-management', settingsPresentation);
   return {
     canOpenLocalControlSettings:
       settingsAvailable &&
@@ -39,6 +50,12 @@ export function resolveSettingsCrossLinkGates({
       isItemVisible('builtin:local-control', settingsPresentation),
     canOpenDaemonStatus:
       (!managedMode || managedLocalOpsEnabled) && footerAllowed('daemonStatus'),
+    canAddModelInSettings,
+    canOpenModelManagement:
+      settingsAvailable &&
+      !managedMode &&
+      footerAllowed('settings') &&
+      canAddModelInSettings,
   };
 }
 
@@ -113,7 +130,7 @@ export function dispatchSettingsSubDialog(
     reloadProviders: () => Promise<unknown>;
     setModelSettingScope: (scope: SettingsScope) => void;
     setModelDialogMode: (
-      mode: 'advisor' | 'compaction' | 'image' | 'fast' | 'vision',
+      mode: 'advisor' | 'compaction' | 'video' | 'image' | 'fast' | 'vision',
     ) => void;
     openVoiceModelPicker: (
       scope: SettingsScope,
@@ -131,7 +148,7 @@ export function dispatchSettingsSubDialog(
   if (key !== 'voiceModel') {
     deps.setModelSettingWorkspaceCwd(deps.settingsWorkspaceCwd);
   }
-  if (key === 'advisorModel' || key === 'imageModel') {
+  if (key === 'advisorModel' || key === 'imageModel' || key === 'videoModel') {
     if (key === 'advisorModel') {
       // Advisor is user-only, so it always reads the session catalogs and must
       // refresh them even when a Settings workspace is selected.
@@ -139,7 +156,13 @@ export function dispatchSettingsSubDialog(
       void deps.reloadProviders();
     }
     deps.setModelSettingScope(scope);
-    deps.setModelDialogMode(key === 'advisorModel' ? 'advisor' : 'image');
+    deps.setModelDialogMode(
+      key === 'advisorModel'
+        ? 'advisor'
+        : key === 'videoModel'
+          ? 'video'
+          : 'image',
+    );
   } else if (key === 'fastModel') {
     deps.setModelSettingScope(scope);
     deps.setModelDialogMode('fast');
@@ -155,6 +178,17 @@ export function dispatchSettingsSubDialog(
     deps.setModelSettingScope(scope);
     deps.setShowFallbacksDialog(true);
   }
+}
+
+export interface SettingsFocusTarget {
+  category: string;
+  targetId: string;
+  scope?: SettingsScope;
+}
+
+export interface SettingsFocusRequest {
+  targetId: string;
+  nonce: number;
 }
 
 export function useSettingsPanelNavigation({
@@ -173,7 +207,7 @@ export function useSettingsPanelNavigation({
   openPanel: (
     panel: 'settings' | 'status',
     options?: WebShellSettingsRouteOptions,
-  ) => void;
+  ) => boolean;
   closeMobileDrawer: () => void;
   setDaemonStatusTabRequest: Dispatch<
     SetStateAction<{ tab: 'overview' | 'metrics'; key: number }>
@@ -193,6 +227,9 @@ export function useSettingsPanelNavigation({
   >(() =>
     navigation?.route.page === 'settings' ? navigation.route.scope : undefined,
   );
+  const [settingsFocusRequest, setSettingsFocusRequest] = useState<
+    SettingsFocusRequest | undefined
+  >(undefined);
 
   useEffect(() => {
     if (initialConnectionsSettingsCategory) {
@@ -215,6 +252,7 @@ export function useSettingsPanelNavigation({
         activePanel === 'status' ? settingsInitialScope : undefined;
       setSettingsInitialCategory(undefined);
       setSettingsInitialScope(undefined);
+      setSettingsFocusRequest(undefined);
     } else if (activePanel !== 'status') {
       lastSettingsScopeRef.current = undefined;
     }
@@ -245,32 +283,86 @@ export function useSettingsPanelNavigation({
     [navigationRef],
   );
 
-  const handleOpenLocalControlSettings = useCallback(() => {
-    // The Daemon Status entrance runs after the settings panel unmounted and the
-    // transition reset cleared settingsInitialScope, so fall back to the last
-    // scope the user actually had; otherwise the round trip would drop a
-    // deliberate User choice back onto the default Workspace tab.
-    const scope = settingsInitialScope ?? lastSettingsScopeRef.current;
-    setSettingsInitialCategory('Daemon');
-    setSettingsInitialScope(scope);
-    openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
-  }, [openPanel, settingsInitialScope]);
+  const handleOpenLocalControlSettings = useCallback(
+    () =>
+      runGuardedAction(() => {
+        // The Daemon Status entrance runs after the settings panel unmounted and the
+        // transition reset cleared settingsInitialScope, so fall back to the last
+        // scope the user actually had; otherwise the round trip would drop a
+        // deliberate User choice back onto the default Workspace tab.
+        const scope = settingsInitialScope ?? lastSettingsScopeRef.current;
+        if (
+          !openPanel('settings', {
+            category: 'Daemon',
+            ...(scope ? { scope } : {}),
+          })
+        )
+          return false;
+        setSettingsInitialCategory('Daemon');
+        setSettingsInitialScope(scope);
+        return true;
+      }),
+    [openPanel, settingsInitialScope],
+  );
 
-  const handleOpenDaemonStatus = useCallback(() => {
-    closeMobileDrawer();
-    setDaemonStatusTabRequest((prev) => ({
-      tab: 'overview',
-      key: prev.key + 1,
-    }));
-    openPanel('status');
-  }, [closeMobileDrawer, openPanel, setDaemonStatusTabRequest]);
+  const handleOpenSettingTarget = useCallback(
+    (target: SettingsFocusTarget) =>
+      runGuardedAction(() => {
+        const scope =
+          target.scope ?? settingsInitialScope ?? lastSettingsScopeRef.current;
+        if (
+          !openPanel('settings', {
+            category: target.category,
+            ...(scope ? { scope } : {}),
+          })
+        )
+          return false;
+        closeMobileDrawer();
+        setSettingsInitialCategory(target.category);
+        setSettingsInitialScope(scope);
+        setSettingsFocusRequest((prev) => ({
+          targetId: target.targetId,
+          nonce: (prev?.nonce ?? 0) + 1,
+        }));
+        return true;
+      }),
+    [closeMobileDrawer, openPanel, settingsInitialScope],
+  );
+
+  const handleOpenModelSettings = useCallback(
+    (afterOpen?: () => void) =>
+      runGuardedAction(() => {
+        if (!openPanel('settings', { category: 'Model' })) return false;
+        setSettingsInitialCategory('Model');
+        afterOpen?.();
+        return true;
+      }),
+    [openPanel],
+  );
+
+  const handleOpenDaemonStatus = useCallback(
+    () =>
+      runGuardedAction(() => {
+        if (!openPanel('status')) return false;
+        closeMobileDrawer();
+        setDaemonStatusTabRequest((prev) => ({
+          tab: 'overview',
+          key: prev.key + 1,
+        }));
+        return true;
+      }),
+    [closeMobileDrawer, openPanel, setDaemonStatusTabRequest],
+  );
 
   return {
     settingsInitialCategory,
     settingsInitialScope,
+    settingsFocusRequest,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
+    handleOpenModelSettings,
+    handleOpenSettingTarget,
     handleOpenDaemonStatus,
   };
 }

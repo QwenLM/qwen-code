@@ -47,47 +47,53 @@ import {
   WorkspaceMismatchError,
 } from './bridgeErrors.js';
 import type { StandaloneSessionSpawnError } from './bridgeErrors.js';
-import { SessionRetirementLedger } from './session-retirement.js';
+import { SessionRetirementLedger } from './session/session-retirement.js';
 import {
   DAEMON_OWNED_STANDALONE_CREATION_KEY,
   SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
   SESSION_SOURCE_META_KEY,
-} from './session-source.js';
+} from './session/session-source.js';
 import {
   classifyTurnErrorKind,
   extractErrorMessage,
   extractErrorCode,
 } from './bridge.js';
-import { NdJsonQueueLimitError } from './ndJsonStream.js';
+import { NdJsonQueueLimitError } from './channel/ndJsonStream.js';
 import { BridgeClient } from './bridgeClient.js';
 import {
   BridgeChannelClosedError,
   BridgeTimeoutError,
   SessionRestoreTimeoutError,
+  createIdleWorkspaceMcpStatus,
+  createIdleWorkspaceSkillsStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
 } from './status.js';
+import type {
+  MemoryImportPlanParams,
+  MemoryImportPlanResult,
+} from '@qwen-code/acp-protocol/child/families/memory.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
-} from './externalToolGuard.js';
-import type { ChannelFactory } from './channel.js';
+} from './permission/externalToolGuard.js';
+import type { ChannelFactory } from './channel/channel.js';
 import type {
   BridgeOptions,
   BridgeFreshSessionAdmissionContext,
   BridgeRuntimeEpochSource,
   BridgeTelemetry,
 } from './bridgeOptions.js';
-import { createInMemoryChannel } from './inMemoryChannel.js';
-import { createTranscriptHookLifecycleUpdate } from './transcript-replay.js';
+import { createInMemoryChannel } from './channel/inMemoryChannel.js';
+import { createTranscriptHookLifecycleUpdate } from './replay/transcript-replay.js';
 import {
   EventBus,
   DEFAULT_RING_MAX_BYTES,
   MAX_RING_MAX_BYTES,
   type BridgeEvent,
 } from './eventBus.js';
-import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
+import { TurnBoundaryCompactionEngine } from './replay/compactionEngine.js';
 import {
   ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -119,8 +125,6 @@ import {
   MID_TURN_QUEUE_DRAIN_METHOD,
   PROMPT_CANCEL_METHOD,
   PROMPT_CANCEL_REASON_META_KEY,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-  TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
   ACTIVE_WORK_CLOSE_RETRY_BASE_MS,
   ACTIVE_WORK_CLOSE_RETRY_CEILING_MS,
   activeWorkCloseRetryDelayMs,
@@ -131,8 +135,8 @@ import {
   CHANNEL_LIVENESS_INTERVAL_MS,
   CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
   CHANNEL_LIVENESS_TIMEOUT_CODE,
-} from './channel-liveness.js';
-import { sampleChannelProcess } from './channel-process-sample.js';
+} from './channel/channel-liveness.js';
+import { sampleChannelProcess } from './channel/channel-process-sample.js';
 import {
   ApprovalMode,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
@@ -170,14 +174,14 @@ import {
 import {
   SessionArtifactAuthorizationError,
   SessionArtifactStore,
-} from './sessionArtifacts.js';
-import { SessionAttachmentStore } from './sessionAttachments.js';
-import { MultiClientPermissionMediator } from './permissionMediator.js';
+} from './session/sessionArtifacts.js';
+import { SessionAttachmentStore } from './session/sessionAttachments.js';
+import { MultiClientPermissionMediator } from './permission/permissionMediator.js';
 
 // The wiring tests below control the process snapshot deterministically;
 // every other test in this file runs channels without a pid, where the real
 // sampler returns undefined anyway.
-vi.mock('./channel-process-sample.js', () => ({
+vi.mock('./channel/channel-process-sample.js', () => ({
   sampleChannelProcess: vi.fn(() => undefined),
 }));
 
@@ -1024,7 +1028,10 @@ describe('createAcpSessionBridge', () => {
       ).toEqual({
         'qwen.goalProposals': true,
         'qwen.asyncUserQuestions': true,
+        'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
+        'qwen.videoArtifacts': true,
+        'qwen.recoveredShellReportsAck': true,
         'qwen.modRows': ['AssistantMessage', 'Thinking'],
       });
 
@@ -3075,9 +3082,8 @@ describe('createAcpSessionBridge', () => {
     });
     expect(handle.killed).toBe(true);
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3089,20 +3095,26 @@ describe('createAcpSessionBridge', () => {
   });
 
   it('starts a workspace-owned channel for import consolidation without a chat session', async () => {
-    const proposal = {
-      decision: 'skip',
-      reason: 'No durable knowledge.',
-      documents: [],
+    const id = 'a'.repeat(64);
+    const proposal: MemoryImportPlanResult = {
+      items: [
+        {
+          id,
+          decision: 'skip',
+          reason: 'No durable knowledge.',
+          documents: [],
+        },
+      ],
     };
-    const input = {
+    const input: MemoryImportPlanParams = {
       scope: 'project',
-      source: 'Synthetic historical context',
+      sources: [{ id, content: 'Synthetic historical context' }],
       existing: [],
     };
     const handle = makeChannel({
       extMethodImpl: async (method) =>
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan
-          ? proposal
+          ? { ...proposal }
           : {},
     });
     const channelFactory = vi.fn().mockResolvedValue(handle.channel);
@@ -3151,7 +3163,10 @@ describe('createAcpSessionBridge', () => {
     });
     expect(handle.killed).toBe(true);
     await expect(
-      bridge.invokeWorkspaceCommand('qwen/control/workspace/other'),
+      bridge.invokeWorkspaceCommand(
+        SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+        { cwd: WS_A },
+      ),
     ).rejects.toBeInstanceOf(SessionNotFoundError);
     expect(channelFactory).toHaveBeenCalledTimes(1);
 
@@ -3204,6 +3219,17 @@ describe('createAcpSessionBridge', () => {
         },
       });
 
+      const output = {
+        language: 'zh',
+        syncOutputLanguage: true,
+        scope: 'workspace',
+        outputOnly: true,
+      } as const;
+      await bridge.setUserLanguage(output);
+      expect(handle.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.userLanguage,
+        params: output,
+      });
       await bridge.shutdown();
     });
   });
@@ -3261,9 +3287,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.initializeWorkspaceMcp();
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3273,9 +3298,8 @@ describe('createAcpSessionBridge', () => {
     expect(handle.killed).toBe(true);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3319,9 +3343,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.initializeWorkspaceMcp();
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'completed',
@@ -3331,9 +3354,8 @@ describe('createAcpSessionBridge', () => {
 
     await bridge.preheat({ keepAliveMs: 600_000 });
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3535,14 +3557,13 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.manageMcpServer('aone', 'disable', undefined);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3622,14 +3643,13 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.manageMcpServer('aone', 'authenticate', undefined);
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3691,7 +3711,7 @@ describe('createAcpSessionBridge', () => {
     await bridge.initializeWorkspaceMcp();
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     await bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
@@ -3699,9 +3719,8 @@ describe('createAcpSessionBridge', () => {
     );
 
     await expect(
-      bridge.queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+      bridge.queryWorkspaceStatus(SERVE_STATUS_EXT_METHODS.workspaceMcp, () =>
+        createIdleWorkspaceMcpStatus(WS_A),
       ),
     ).resolves.toMatchObject({
       discoveryState: 'not_started',
@@ -3765,7 +3784,7 @@ describe('createAcpSessionBridge', () => {
     );
     await bridge.queryWorkspaceStatus(
       SERVE_STATUS_EXT_METHODS.workspaceMcp,
-      () => ({ discoveryState: 'not_started', servers: [] }),
+      () => createIdleWorkspaceMcpStatus(WS_A),
     );
     expect(handle.killed).toBe(true);
     expect(toolsRequests).toBe(2);
@@ -18056,104 +18075,7 @@ describe('createAcpSessionBridge', () => {
       await bridge.shutdown();
     });
 
-    it('clears the Guard wait owner when a queued prompt is promoted', async () => {
-      let resolveFirst!: () => void;
-      const firstDone = new Promise<void>((resolve) => {
-        resolveFirst = resolve;
-      });
-      let resolveSecond!: () => void;
-      const secondDone = new Promise<void>((resolve) => {
-        resolveSecond = resolve;
-      });
-      const handle = makeChannel({
-        promptImpl: async (req: PromptRequest) => {
-          const text = (req.prompt[0] as { text?: string }).text;
-          if (text === 'first') await firstDone;
-          if (text === 'second') await secondDone;
-          return { stopReason: 'end_turn' } as PromptResponse;
-        },
-      });
-      const bridge = makeBridge({
-        channelFactory: async () => handle.channel,
-      });
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-
-      const first = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'first' }],
-        },
-        undefined,
-        { promptId: 'promotion-owner' },
-      );
-      const second = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'second' }],
-        },
-        undefined,
-        { promptId: 'promoted-prompt' },
-      );
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toMatchObject([
-          { promptId: 'promotion-owner', state: 'running' },
-          { promptId: 'promoted-prompt', state: 'queued' },
-        ]);
-      });
-      await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          {
-            sessionId: session.sessionId,
-            promptId: 'promotion-owner',
-          },
-        ),
-      ).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
-
-      resolveFirst();
-      await first;
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toMatchObject([
-          { promptId: 'promoted-prompt', state: 'running' },
-        ]);
-      });
-
-      const third = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'third' }],
-        },
-        undefined,
-        { promptId: 'removed-after-promotion' },
-      );
-      await vi.waitFor(() => {
-        expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(2);
-      });
-      expect(
-        bridge.removePendingPrompt(
-          session.sessionId,
-          'removed-after-promotion',
-        ),
-      ).toEqual({ removed: true });
-      expect(
-        handle.agent.extMethodCalls.some(
-          (call) => call.method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-        ),
-      ).toBe(false);
-
-      resolveSecond();
-      await second;
-      await expect(third).rejects.toBeDefined();
-      await bridge.shutdown();
-    });
-
-    it('publishes a terminal and releases the Guard when queued dispatch expires', async () => {
+    it('publishes a terminal when queued dispatch expires', async () => {
       let releaseFirst!: () => void;
       const firstDone = new Promise<void>((resolve) => {
         releaseFirst = resolve;
@@ -18185,15 +18107,6 @@ describe('createAcpSessionBridge', () => {
         undefined,
         { promptId: 'queued', dispatchSignal: dispatch.signal },
       );
-      const claim = () =>
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          { sessionId, promptId: 'running' },
-        );
-      await expect(claim()).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
 
       const timeout = new DOMException('Dispatch timed out', 'TimeoutError');
       dispatch.abort(timeout);
@@ -18206,16 +18119,6 @@ describe('createAcpSessionBridge', () => {
         state: 'error',
         error: { message: timeout.message },
       });
-      await vi.waitFor(() => {
-        expect(handle.agent.extMethodCalls).toContainEqual({
-          method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-          params: { sessionId, promptId: 'running' },
-        });
-      });
-      await expect(claim()).resolves.toEqual({
-        claimed: true,
-        hasQueuedPrompt: false,
-      });
       releaseFirst();
       await expect(first).resolves.toEqual({ stopReason: 'end_turn' });
       await expect(second).rejects.toBe(timeout);
@@ -18224,7 +18127,7 @@ describe('createAcpSessionBridge', () => {
     });
 
     it.each(['dispatch guard', 'ACP rejection'] as const)(
-      'releases the Guard wait owner when a promoted prompt fails at %s',
+      'settles a promoted prompt that fails at %s',
       async (failure) => {
         let releaseFirst!: () => void;
         const firstDone = new Promise<void>((resolve) => {
@@ -18273,23 +18176,13 @@ describe('createAcpSessionBridge', () => {
           },
         );
         void second.catch(() => {});
-        await expect(
-          handle.agentConnection.extMethod(
-            TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-            { sessionId, promptId: 'running' },
-          ),
-        ).resolves.toEqual({ claimed: false, hasQueuedPrompt: true });
 
         releaseFirst();
         await first;
         await expect(second).rejects.toThrow(refusal);
         await vi.waitFor(() => {
-          expect(handle.agent.extMethodCalls).toContainEqual({
-            method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-            params: { sessionId, promptId: 'running' },
-          });
+          expect(bridge.getPendingPrompts(sessionId)).toEqual([]);
         });
-        expect(bridge.getPendingPrompts(sessionId)).toEqual([]);
         expect(handle.agent.promptCalls).toHaveLength(
           failure === 'dispatch guard' ? 1 : 2,
         );
@@ -18308,12 +18201,6 @@ describe('createAcpSessionBridge', () => {
             await firstDone;
           }
           return { stopReason: 'end_turn' } as PromptResponse;
-        },
-        extMethodImpl: async (method) => {
-          if (method === TODO_STOP_GUARD_QUEUE_RELEASE_METHOD) {
-            throw new Error('release failed');
-          }
-          return {};
         },
       });
       const bridge = makeBridge({
@@ -18353,52 +18240,10 @@ describe('createAcpSessionBridge', () => {
       const queuedId = pending[1]?.promptId;
       expect(queuedId).toBe('prompt-removed');
 
-      await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-          {
-            sessionId: session.sessionId,
-            promptId: 'prompt-running',
-          },
-        ),
-      ).resolves.toEqual({
-        claimed: false,
-        hasQueuedPrompt: true,
-      });
-      await expect(
-        handle.agentConnection.extMethod(MID_TURN_QUEUE_DRAIN_METHOD, {
-          sessionId: session.sessionId,
-          todoStopGuardWatchQueuedPrompt: true,
-        }),
-      ).resolves.toMatchObject({ hasQueuedPrompt: true });
-
-      const stderrSpy = vi
-        .spyOn(process.stderr, 'write')
-        .mockImplementation(() => true);
-      try {
-        const result = bridge.removePendingPrompt(session.sessionId, queuedId!);
-        expect(result.removed).toBe(true);
-        expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0);
-        expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(1);
-        await vi.waitFor(() => {
-          expect(handle.agent.extMethodCalls).toContainEqual({
-            method: TODO_STOP_GUARD_QUEUE_RELEASE_METHOD,
-            params: {
-              sessionId: session.sessionId,
-              promptId: 'prompt-running',
-            },
-          });
-        });
-        await vi.waitFor(() => {
-          expect(stderrSpy).toHaveBeenCalledWith(
-            expect.stringContaining(
-              'Todo Stop Guard queued-prompt release failed',
-            ),
-          );
-        });
-      } finally {
-        stderrSpy.mockRestore();
-      }
+      const result = bridge.removePendingPrompt(session.sessionId, queuedId!);
+      expect(result.removed).toBe(true);
+      expect(getEventListeners(caller.signal, 'abort')).toHaveLength(0);
+      expect(bridge.getPendingPrompts(session.sessionId)).toHaveLength(1);
 
       const again = bridge.removePendingPrompt(
         session.sessionId,
@@ -20303,22 +20148,12 @@ describe('createAcpSessionBridge', () => {
     });
 
     it('publishes a deadline turn_error, unlocks the FIFO, and clears active state when the agent wedges (DAEMON-003)', async () => {
-      let markFollowupStarted!: () => void;
-      const followupStarted = new Promise<void>((resolve) => {
-        markFollowupStarted = resolve;
-      });
-      let releaseFollowup!: () => void;
-      const followupGate = new Promise<void>((resolve) => {
-        releaseFollowup = resolve;
-      });
       const handle = makeChannel({
         promptImpl: async (request) => {
           const text = (request.prompt[0] as { text?: string }).text;
           if (text === 'wedge') {
             return new Promise<PromptResponse>(() => {});
           }
-          markFollowupStarted();
-          await followupGate;
           return { stopReason: 'end_turn' };
         },
         cancelImpl: () => new Promise<void>(() => {}),
@@ -20357,27 +20192,17 @@ describe('createAcpSessionBridge', () => {
         expect(handle.agent.cancelCalls.length).toBeGreaterThan(0);
       });
       // FIFO released: a follow-up prompt dispatches and completes.
-      const followup = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'after the wedge' }],
-        },
-        undefined,
-        { promptId: 'prompt-after' },
-      );
-      await followupStarted;
       await expect(
-        handle.agentConnection.extMethod(
-          TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
+        bridge.sendPrompt(
+          session.sessionId,
           {
             sessionId: session.sessionId,
-            promptId: 'prompt-wedged',
+            prompt: [{ type: 'text', text: 'after the wedge' }],
           },
+          undefined,
+          { promptId: 'prompt-after' },
         ),
-      ).resolves.toEqual({ claimed: false, hasQueuedPrompt: false });
-      releaseFollowup();
-      await expect(followup).resolves.toEqual({ stopReason: 'end_turn' });
+      ).resolves.toEqual({ stopReason: 'end_turn' });
       expect(terminalsFor(events, 'prompt-wedged')).toHaveLength(1);
       await vi.waitFor(() => {
         expect(terminalsFor(events, 'prompt-after')).toHaveLength(1);
@@ -23397,6 +23222,7 @@ describe('createAcpSessionBridge', () => {
       expect(switched.value?.data).toEqual({
         sessionId: session.sessionId,
         modelId: 'qwen-route:v1:abcdefghijklmnop',
+        initialSelection: true,
       });
       const settingsChanged = await it.next();
       expect(settingsChanged.value?.type).toBe('settings_changed');
@@ -26851,6 +26677,7 @@ describe('createAcpSessionBridge', () => {
       expect(next.value?.data).toEqual({
         sessionId: session.sessionId,
         modelId: 'qwen-route:v1:opaque',
+        initialSelection: true,
       });
       const settingsChanged = await it.next();
       expect(settingsChanged.value?.type).toBe('settings_changed');
@@ -30174,7 +30001,9 @@ describe('createAcpSessionBridge', () => {
         expect(collected[0]?.data).toEqual({
           sessionId: session.sessionId,
           modelId,
-          ...(subscriptionSignedOut ? { subscriptionSignedOut: true } : {}),
+          ...(subscriptionSignedOut
+            ? { subscriptionSignedOut: true }
+            : { initialSelection: true }),
         });
         abort.abort();
         await bridge.shutdown();
@@ -32521,8 +32350,18 @@ describe('createAcpSessionBridge', () => {
       await expect(
         bridge.closeSession(session.sessionId, undefined, {
           requireIdle: true,
+          requireAgentClose: true,
+          skipTitleReanchor: true,
         }),
       ).resolves.toBeUndefined();
+      expect(handle.agent.extMethodCalls.at(-1)).toMatchObject({
+        method: 'qwen/control/session/close',
+        params: {
+          requireFlush: true,
+          onlyIfUnheld: true,
+          skipTitleReanchor: true,
+        },
+      });
       expect(bridge.sessionCount).toBe(0);
       await bridge.shutdown();
     });
@@ -37060,7 +36899,7 @@ describe('preheat', () => {
 
   it('reaps an idle-timeout-zero preheat after workspace status settles', async () => {
     const statusResult = deferred<Record<string, unknown>>();
-    const statusMethod = 'qwen/status/workspace/test';
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceHooks;
     const handle = makeChannel({
       extMethodImpl: async (method) => {
         if (method === statusMethod) return await statusResult.promise;
@@ -37073,9 +36912,7 @@ describe('preheat', () => {
     });
     await bridge.preheat();
 
-    const status = bridge.queryWorkspaceStatus(statusMethod, () => ({
-      idle: true,
-    }));
+    const status = bridge.queryWorkspaceStatus(statusMethod, vi.fn());
     await vi.waitFor(() =>
       expect(handle.agent.extMethodCalls).toContainEqual({
         method: statusMethod,
@@ -37120,7 +36957,7 @@ describe('preheat', () => {
     await expect(
       bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceSkills,
-        () => ({ initialized: false, skills: [] }),
+        () => createIdleWorkspaceSkillsStatus(WS_A),
       ),
     ).resolves.toMatchObject({ initialized: true, runtimeEpoch: 1 });
 
@@ -37327,7 +37164,14 @@ describe('preheat', () => {
             workspaceCwd: WS_A,
             initialized: true,
             discoveryState: 'completed',
-            servers: [{ name: 'aone', mcpStatus: 'connected' }],
+            servers: [
+              { name: 'aone', mcpStatus: 'connected' },
+              {
+                name: 'generated-ui',
+                mcpStatus: 'connected',
+                configOrigin: 'bundled',
+              },
+            ],
           };
         }
         if (
@@ -37353,7 +37197,7 @@ describe('preheat', () => {
       await bridge.preheat({ keepAliveMs: 600_000 });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       void status.catch(() => undefined);
       await vi.advanceTimersByTimeAsync(0);
@@ -37367,6 +37211,11 @@ describe('preheat', () => {
           }),
         ]),
       );
+      expect(
+        firstHandle.agent.extMethodCalls.filter(
+          (call) => call.params['serverName'] === 'generated-ui',
+        ),
+      ).toEqual([]);
 
       await vi.advanceTimersByTimeAsync(50);
       await expect(status).resolves.toMatchObject({
@@ -37428,7 +37277,7 @@ describe('preheat', () => {
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       await vi.advanceTimersByTimeAsync(50);
 
@@ -37471,7 +37320,7 @@ describe('preheat', () => {
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       const status = bridge.queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceMcp,
-        () => ({ discoveryState: 'not_started', servers: [] }),
+        () => createIdleWorkspaceMcpStatus(WS_A),
       );
       void status.catch(() => undefined);
 
@@ -37563,7 +37412,7 @@ describe('preheat', () => {
   it('transfers an outer reservation before an idle workspace call drains', async () => {
     const statusResult = deferred<Record<string, unknown>>();
     const initializeResult = deferred<Record<string, unknown>>();
-    const statusMethod = 'qwen/status/workspace/reservation-race';
+    const statusMethod = SERVE_STATUS_EXT_METHODS.workspaceHooks;
     const handle = makeChannel({
       extMethodImpl: async (method) => {
         if (method === statusMethod) return await statusResult.promise;
@@ -37579,9 +37428,7 @@ describe('preheat', () => {
     });
     await bridge.preheat();
 
-    const status = bridge.queryWorkspaceStatus(statusMethod, () => ({
-      idle: true,
-    }));
+    const status = bridge.queryWorkspaceStatus(statusMethod, vi.fn());
     await vi.waitFor(() =>
       expect(handle.agent.extMethodCalls).toContainEqual({
         method: statusMethod,

@@ -20,7 +20,7 @@ import {
 } from '@opentelemetry/api';
 import { logs, type LogAttributes } from '@opentelemetry/api-logs';
 import { SERVICE_NAME } from './constants.js';
-import { isTelemetrySdkInitialized } from './sdk.js';
+import { isTelemetrySdkInitialized } from './sdk-state.js';
 import { shouldForceSampled } from './tracer.js';
 import { truncateSpanError } from './session-tracing.js';
 import {

@@ -48,6 +48,40 @@ export const CONTEXT_COMPRESSION_UX_MESSAGES_EN: Record<
   'contextCompressionUx.disabled.unsupported':
     'This backend does not support compressing context.',
 };
+export const CONTEXT_COMPRESSION_UX_MESSAGES_JA: Record<
+  string,
+  ContextCompressionUxMessage
+> = {
+  'contextCompressionUx.compressing': 'コンテキストを圧縮中…',
+  'contextCompressionUx.elapsedSeconds': (v) => `${v?.seconds ?? 0}s`,
+  'contextCompressionUx.cancel': '圧縮をキャンセル',
+  'contextCompressionUx.cancelling': 'キャンセル中…',
+  'contextCompressionUx.retry': '再試行',
+  'contextCompressionUx.completedComparison': (v) =>
+    `圧縮: ${v?.from ?? ''} → ${v?.to ?? ''} (リリース ${v?.tokens ?? ''} トークン)`,
+  'contextCompressionUx.completedTokens': (v) =>
+    `圧縮: ${v?.from ?? ''} → ${v?.to ?? ''} トークン`,
+  'contextCompressionUx.failedWithMessage': (v) =>
+    `圧縮に失敗しました: ${v?.message ?? ''}`,
+  'contextCompressionUx.disabled.disconnected':
+    'セッションが切断されました。コンテキストを圧縮するには再接続してください。',
+  'contextCompressionUx.disabled.loading':
+    'セッションのトランスクリプトを読み込み中です。コンテキストを圧縮する前にお待ちください。',
+  'contextCompressionUx.disabled.catching_up':
+    'セッションが追いつく処理中です。コンテキストを圧縮する前にお待ちください。',
+  'contextCompressionUx.disabled.busy':
+    'ターンが実行中です。コンテキストを圧縮する前に、完了を待ってください。',
+  'contextCompressionUx.disabled.write_blocked':
+    '保留中の変更が書き込みをブロックしています。コンテキストを圧縮する前に解決してください。',
+  'contextCompressionUx.disabled.commands_loading':
+    '利用可能なコマンドを読み込み中です。コンテキストを圧縮する前にお待ちください。',
+  'contextCompressionUx.disabled.goal_loading':
+    'Goal の状態を読み込み中です。コンテキストを圧縮する前にお待ちください。',
+  'contextCompressionUx.disabled.goal_blocked':
+    'ゴールが実行中です。コンテキストを圧縮する前に、一時停止または完了してください。',
+  'contextCompressionUx.disabled.unsupported':
+    'このバックエンドはコンテキストの圧縮をサポートしていません。',
+};
 
 export const CONTEXT_COMPRESSION_UX_MESSAGES_ZH: Record<
   string,

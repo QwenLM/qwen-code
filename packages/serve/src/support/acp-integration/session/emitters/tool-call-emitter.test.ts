@@ -71,6 +71,27 @@ describe('ToolCallEmitter', () => {
     emitter = new ToolCallEmitter(mockContext);
   });
 
+  it('tags skill invocation starts without labelling discovery', async () => {
+    await emitter.emitStart({
+      toolName: 'skill',
+      callId: 'skill-1',
+      args: { skill: 'probe' },
+    });
+    await emitter.emitStart({
+      toolName: 'skill',
+      callId: 'skill-2',
+      args: { query: 'probe' },
+    });
+
+    expect(sendUpdateSpy.mock.calls[0]?.[0]).toMatchObject({
+      toolCallId: 'skill-1',
+      _meta: { skillActivation: { trigger: 'auto' } },
+    });
+    expect(sendUpdateSpy.mock.calls[1]?.[0]?._meta).not.toHaveProperty(
+      'skillActivation',
+    );
+  });
+
   it('emits lifecycle without overwriting card content or status', async () => {
     await emitter.emitLifecycle({
       v: 1,
@@ -435,6 +456,22 @@ describe('ToolCallEmitter', () => {
   });
 
   describe('emitResult', () => {
+    it('preserves MCP cancellation in metadata without changing ACP status', async () => {
+      await emitter.emitResult({
+        callId: 'cancelled-call',
+        toolName: 'mcp__browser__click',
+        success: false,
+        wasCancelled: true,
+        message: createMockMessage('Stopped'),
+      });
+      expect(sendUpdateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'failed',
+          _meta: expect.objectContaining({ wasCancelled: true }),
+        }),
+      );
+    });
+
     it('should emit tool_call_update with completed status on success', async () => {
       await emitter.emitResult({
         toolName: 'test_tool',

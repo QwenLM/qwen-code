@@ -1327,6 +1327,9 @@ describe('AgentCore approval response deduplication', () => {
       async () => {
         await vi.waitFor(() => expect(approvals).toHaveLength(2));
         expect(resolved).not.toHaveBeenCalled();
+        expect(approvals.map((event) => event.approvalSignal?.aborted)).toEqual(
+          [false, false],
+        );
 
         currentScheduler().onToolCallsUpdate?.([
           scheduled(req),
@@ -1338,6 +1341,9 @@ describe('AgentCore approval response deduplication', () => {
           callId: req.callId,
           timestamp: expect.any(Number),
         });
+        expect(approvals.map((event) => event.approvalSignal?.aborted)).toEqual(
+          [true, false],
+        );
 
         // An automatic or IDE decision bypasses the inline respond callback.
         currentScheduler().onToolCallsUpdate?.([
@@ -1347,6 +1353,9 @@ describe('AgentCore approval response deduplication', () => {
         expect(resolved).toHaveBeenCalledTimes(2);
         expect(resolved).toHaveBeenLastCalledWith(
           expect.objectContaining({ callId: sibling.callId }),
+        );
+        expect(approvals.map((event) => event.approvalSignal?.aborted)).toEqual(
+          [true, true],
         );
         expect(results).toEqual([]);
       },

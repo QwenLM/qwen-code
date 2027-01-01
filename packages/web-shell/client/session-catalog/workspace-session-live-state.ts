@@ -87,7 +87,7 @@ function isBatchLimitRejectedError(error: unknown): boolean {
   );
 }
 
-function resolveBatchChunkLimit(configured: number | undefined): number {
+export function resolveBatchChunkLimit(configured: number | undefined): number {
   return typeof configured === 'number' &&
     Number.isInteger(configured) &&
     configured >= 1
@@ -532,7 +532,11 @@ export function useWorkspaceSessionLiveState(
         if (fallbackLoaded) {
           catalogStore.clearLiveStateError(state.workspaceCwd);
         } else {
-          catalogStore.recordLiveStateError(state.workspaceCwd, error);
+          catalogStore.recordLiveStateError(
+            state.workspaceCwd,
+            error,
+            !state.interactiveRefreshRequested,
+          );
         }
       }
       finishPoll(state);
@@ -582,6 +586,9 @@ export function useWorkspaceSessionLiveState(
         !state.invalidationRequested &&
         versionsEqual(state.acceptedVersion, live.catalogVersion)
       ) {
+        if (live.catalogVersion !== undefined) {
+          catalogStore.markLiveStateCatalogVerified(state.workspaceCwd);
+        }
         state.lastLiveSessionsDigest = nextLiveDigest;
         if (liveDigestChanged) {
           onCatalogVersionChangeRef.current?.(state.workspaceCwd);
@@ -590,6 +597,7 @@ export function useWorkspaceSessionLiveState(
         finishPoll(state);
         return;
       }
+      catalogStore.clearLiveStateCatalogVerified(state.workspaceCwd);
       // Interactive requests bypass the reconcile cooldown. Lifecycle
       // invalidations get one prompt reconcile per cooldown window — tracked
       // on a separate timestamp so a single local create stays immediate
@@ -629,7 +637,11 @@ export function useWorkspaceSessionLiveState(
           }
           state.reconcileRetryAt =
             Date.now() + SESSION_LIVE_STATE_ERROR_RETRY_MS;
-          catalogStore.recordLiveStateError(state.workspaceCwd, error);
+          catalogStore.recordLiveStateError(
+            state.workspaceCwd,
+            error,
+            !state.interactiveRefreshRequested,
+          );
           console.warn('[session-live-state] reconciliation failed:', error);
         }
       } finally {

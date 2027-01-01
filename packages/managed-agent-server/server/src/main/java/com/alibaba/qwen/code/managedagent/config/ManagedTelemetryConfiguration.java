@@ -340,6 +340,11 @@ public class ManagedTelemetryConfiguration {
                     String poolName = StringUtils.defaultIfBlank(
                             druid.getName(), index == 0 ? "managedAgentDataSource" : "managedAgentDataSource-" + index);
                     index++;
+                    for (var filter : druid.getProxyFilters()) {
+                        if (filter instanceof ManagedLocalDbDiagnostics diagnostics) {
+                            diagnostics.bindTo(registry);
+                        }
+                    }
                     Gauge.builder("jdbc.connections.active", druid, DruidDataSource::getActiveCount)
                             .description("Current number of active JDBC connections")
                             .tag("name", poolName)

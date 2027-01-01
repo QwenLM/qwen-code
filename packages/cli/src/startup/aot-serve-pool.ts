@@ -14,7 +14,7 @@ export function configureAotServePool(): void {
   if (
     argv[2] !== 'serve' ||
     process.platform !== 'linux' ||
-    process.arch !== 'x64' ||
+    (process.arch !== 'x64' && process.arch !== 'arm64') ||
     !aotBundleDir()
   ) {
     return;

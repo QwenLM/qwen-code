@@ -13,6 +13,8 @@ import com.alibaba.qwen.code.runtimebroker.host.MacOsHostIdentity;
 import com.alibaba.qwen.code.runtimebroker.host.RuntimeStateFiles;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.codec.digest.HmacAlgorithms;
+import org.apache.commons.codec.digest.HmacUtils;
 
 import java.io.IOException;
 import java.net.URI;
@@ -42,6 +44,10 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Private local-disk authority; its records never contain worker credentials. */
 final class LocalRuntimeStore {
     private static final int RECORD_LIMIT = 64 * 1024;
+    private static final Set<String> RECORD_KEYS =
+            Set.of("version", "handle", "state", "pid", "started", "endpoint");
+    private static final Set<String> POOLED_RECORD_KEYS =
+            Set.of("version", "handle", "state", "pid", "started", "endpoint", "pooled");
     private static final Set<Path> IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private final Path directory;
     private final UserPrincipal owner;
@@ -101,8 +107,16 @@ final class LocalRuntimeStore {
 
     enum State { INTENT, LAUNCHING, REGISTERED, READY, RETIRING, RETIRED }
 
-    record Registration(RuntimeResourceHandle handle, State state, long pid, String started, URI endpoint) {
+    record Registration(RuntimeResourceHandle handle, State state, long pid, String started, URI endpoint,
+            boolean pooled) {
+        Registration(RuntimeResourceHandle handle, State state, long pid, String started, URI endpoint) {
+            this(handle, state, pid, started, endpoint, false);
+        }
+
         Registration {
+            if (pooled && handle != null && RuntimeProviderKinds.isLocalProcessCgroup(handle)) {
+                throw new IllegalArgumentException("Cgroup worker cannot be a pooled registration");
+            }
             if (handle == null || !supported(handle) || state == null
                     || pid < 0 || (pid == 0) != (started == null)
                     || ((state == State.REGISTERED || state == State.READY) && pid == 0)
@@ -133,7 +147,7 @@ final class LocalRuntimeStore {
         }
 
         Registration withState(State next) {
-            return new Registration(handle, next, pid, started, endpoint);
+            return new Registration(handle, next, pid, started, endpoint, pooled);
         }
 
         ProcessHandle process() {
@@ -169,7 +183,7 @@ final class LocalRuntimeStore {
         } catch (NoSuchFileException absent) {
             return true;
         } catch (IOException | IllegalArgumentException uncertain) {
-            return false;
+            return Files.notExists(stat);
         }
     }
 
@@ -244,6 +258,16 @@ final class LocalRuntimeStore {
     static boolean supported(RuntimeResourceHandle handle) {
         return handle != null && RuntimeProviderKinds.LOCAL_PROCESS.equals(handle.getKind())
                 && (handle.getVersion() == 2 || RuntimeProviderKinds.isLocalProcessCgroup(handle));
+    }
+
+    byte[] poolKey(byte[] credentialKey) {
+        return new HmacUtils(HmacAlgorithms.HMAC_SHA_256, credentialKey)
+                .hmac("managed-runtime-pool/1:" + identity.hostId() + ":" + identity.bootId()
+                        + ":" + identity.pidNamespace() + ":" + identity.timeNamespace());
+    }
+
+    boolean hasConfinement() {
+        return cgroupRoot != null || privateRootfs != null;
     }
 
     <T> T locked(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
@@ -334,6 +358,23 @@ final class LocalRuntimeStore {
                 && !identity.bootId().equals(registration.handle().getValue().get("bootId"));
     }
 
+    Long registeredPid(String requestId, String handleJson) {
+        if (requestId == null || handleJson == null) {
+            return null;
+        }
+        try {
+            Registration registration = new Resource(digest(requestId.getBytes(StandardCharsets.UTF_8))).read();
+            if (registration != null
+                    && registration.state() == State.READY && sameBoot(registration)
+                    && registration.handle().toJson().equals(handleJson) && registration.process() != null) {
+                return registration.pid();
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            // Diagnostics must not turn a missing or unverified registration into a live process.
+        }
+        return null;
+    }
+
     boolean sameBoot(Registration registration) {
         return identity.hostId().equals(registration.handle().getValue().get("hostId"))
                 && identity.bootId().equals(registration.handle().getValue().get("bootId"))
@@ -381,8 +422,11 @@ final class LocalRuntimeStore {
             try {
                 Map<String, Object> value = JsonCodec.parseObject(readBounded(record), "local Runtime registration");
                 boolean contained = Objects.equals(value.get("version"), 2);
-                if (!value.keySet().equals(Set.of("version", "handle", "state", "pid", "started", "endpoint"))
-                        || !contained && !Objects.equals(value.get("version"), 1)) {
+                boolean keysMatch = value.keySet().equals(RECORD_KEYS)
+                        || value.keySet().equals(POOLED_RECORD_KEYS);
+                Object pooledValue = value.get("pooled");
+                if (!keysMatch || (!value.keySet().contains("pooled") ? pooledValue != null
+                        : !(pooledValue instanceof Boolean)) || !contained && !Objects.equals(value.get("version"), 1)) {
                     throw blocked();
                 }
                 return new Registration(RuntimeResourceHandle.fromJson(RuntimeProviderKinds.LOCAL_PROCESS,
@@ -390,7 +434,8 @@ final class LocalRuntimeStore {
                         (String) value.get("handle")), State.valueOf((String) value.get("state")),
                         ((Number) value.get("pid")).longValue(),
                         "".equals(value.get("started")) ? null : (String) value.get("started"),
-                        "".equals(value.get("endpoint")) ? null : URI.create((String) value.get("endpoint")));
+                        "".equals(value.get("endpoint")) ? null : URI.create((String) value.get("endpoint")),
+                        Boolean.TRUE.equals(pooledValue));
             } catch (RuntimeException error) {
                 throw blocked();
             }
@@ -404,6 +449,9 @@ final class LocalRuntimeStore {
             value.put("pid", registration.pid());
             value.put("started", registration.started() == null ? "" : registration.started());
             value.put("endpoint", registration.endpoint() == null ? "" : registration.endpoint().toString());
+            if (registration.pooled()) {
+                value.put("pooled", true);
+            }
             Path temporary = Files.createTempFile(directory, "registration-", ".tmp",
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             try {

@@ -556,7 +556,7 @@ it.each(WEB_SHELL_LANGUAGES)(
         edited,
       ]);
       expect(area.isConnected).toBe(false);
-      expect(chips()).toHaveLength(0);
+      expect(prOptions.clear).toHaveBeenCalled();
       render({
         prOptions,
         summary: {

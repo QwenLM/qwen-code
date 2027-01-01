@@ -20,6 +20,18 @@ export const REMOTE_ACCESS_APPROVAL_MESSAGES_EN: Record<string, MessageValue> =
     'remoteAccess.externalFallbackHint':
       'To allow another Web Shell page across origins, sign in on this daemon or pass --allow-origin <origin> when starting qwen serve.',
   };
+export const REMOTE_ACCESS_APPROVAL_MESSAGES_JA: Record<string, MessageValue> =
+  {
+    'remoteAccess.dismissOrigin': '閉じる',
+    'remoteAccess.rejectedOriginsExternalHint':
+      'オリジンの許可はすぐに反映され、再起動やアクティブなセッションの切断なしにユーザー設定に保存されます。',
+    'remoteAccess.externalOriginsHint':
+      '変更はすぐに有効になり、アクティブなセッションを切断せずにユーザー設定 (serve.allowedOrigins) に保存され、デーモンの再起動後も維持されます。',
+    'remoteAccess.staticOrigins':
+      '起動フラグまたはポリシーにより許可（読み取り専用）',
+    'remoteAccess.externalFallbackHint':
+      '別のオリジンにある Web Shell ページを許可するには、このデーモンにサインインするか、qwen serve の起動時に --allow-origin <origin> を指定してください。',
+  };
 
 export const REMOTE_ACCESS_APPROVAL_MESSAGES_ZH: Record<string, MessageValue> =
   {

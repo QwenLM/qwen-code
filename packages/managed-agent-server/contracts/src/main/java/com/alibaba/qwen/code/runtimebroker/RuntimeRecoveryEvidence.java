@@ -12,6 +12,9 @@ public record RuntimeRecoveryEvidence(String evidenceId, Fact fact,
         String provisionRequestId, String runtimeInstanceId,
         String runtimeIncarnation, String leaseId, long epoch,
         RuntimeResourceHandle resourceHandle) {
+    /** Source of the evidence an external provider gives when it confirms that a Worker is gone for good. */
+    public static final String PROVIDER_TERMINATION = "external-provider-termination";
+
     public enum Fact {
         JOURNAL_LOST,
         WRITERS_STOPPED

@@ -160,6 +160,7 @@ vi.mock('./acp-integration/acpAgent.js', () => ({
 
 vi.mock('./acp-integration/acp-standby-handoff.js', () => ({
   maybeAwaitAcpStandbyBind: vi.fn().mockResolvedValue(undefined),
+  consumeColdDirectBindBootstrapEnv: vi.fn(() => undefined),
 }));
 
 vi.mock('./nonInteractiveCli.js', () => ({

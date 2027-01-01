@@ -324,6 +324,7 @@ describe('明确的执行环境错误', () => {
     ['ENFILE', 'open_files_limit_reached'],
     ['EIO', 'filesystem_io_failed'],
     ['ESTALE', 'filesystem_io_failed'],
+    ['EXDEV', 'filesystem_io_failed'],
     ['ENOMEM', 'memory_insufficient'],
     ['EBUSY', 'filesystem_busy'],
     ['ETXTBSY', 'filesystem_busy'],
@@ -363,7 +364,7 @@ describe('明确的执行环境错误', () => {
     },
   );
 
-  it.each(['EACCES', 'EPERM', 'EIO', 'ESTALE', 'EBUSY'])(
+  it.each(['EACCES', 'EPERM', 'EIO', 'ESTALE', 'EXDEV', 'EBUSY'])(
     '%s 缺少文件系统证据或来自其他系统调用时不推断环境故障',
     (code) => {
       expect(getExecutionEnvironmentError({ code })).toBeUndefined();
@@ -441,5 +442,24 @@ describe('明确的执行环境错误', () => {
     expect(
       getExecutionEnvironmentError('Process exited with code 137'),
     ).toBeUndefined();
+  });
+
+  it('识别 Windows 透明加密驱动在 rename 时返回的 EXDEV 错误', () => {
+    const error = Object.assign(
+      new Error(
+        "EXDEV: cross-device link not permitted, rename 'C:\\Users\\demo\\state.json.tmp' -> 'C:\\Users\\demo\\state.json'",
+      ),
+      {
+        code: 'EXDEV',
+        syscall: 'rename',
+        path: 'C:\\Users\\demo\\state.json.tmp',
+      },
+    );
+    expect(getExecutionEnvironmentError(error, 'win32')?.code).toBe(
+      'filesystem_io_failed',
+    );
+    expect(getExecutionEnvironmentError(error.message, 'win32')?.code).toBe(
+      'filesystem_io_failed',
+    );
   });
 });

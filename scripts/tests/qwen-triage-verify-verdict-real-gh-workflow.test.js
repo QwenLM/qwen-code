@@ -43,6 +43,7 @@ import {
   TERMINAL_BRANCH_CASES,
   assertVerdictHeader,
   publishScript,
+  rawPreflightWorkflow,
   rawWorkflow,
   verdictMarker,
 } from './verify-publish-harness.js';
@@ -56,7 +57,11 @@ const cancelDoc = parse(
 const finalizeRun = cancelDoc.jobs['cancel-verify'].steps[1].run;
 const sweepRun = cancelDoc.jobs['cancel-verify'].steps[0].run;
 const triageDoc = parse(rawWorkflow);
-const resolvePrRun = triageDoc.jobs.verify.steps.find((s) => s.id === 'pr').run;
+const preflightDoc = parse(rawPreflightWorkflow);
+// PR resolution, and its OWN_META_JQ parser, moved to the trusted pre-flight.
+const resolvePrRun = preflightDoc.jobs.preflight.steps.find(
+  (s) => s.id === 'pr',
+).run;
 const deepenRun = triageDoc.jobs.verify.steps.find(
   (s) => s.name === 'Deepen history for the verify round',
 ).run;

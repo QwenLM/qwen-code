@@ -4,9 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonEvent } from '@qwen-code/sdk/daemon';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
-import type {
-  SessionCatalogSnapshot,
-  SessionCatalogQuery,
+import {
+  getSessionCatalogQueryKey,
+  getSessionCatalogStore,
+  type SessionCatalogSnapshot,
+  type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
 import {
   activityBatch,
@@ -31,7 +33,6 @@ const fixtures = vi.hoisted(() => ({
   pollIntervals: [] as Array<number | undefined>,
   byCursor: undefined as Map<string, SessionCatalogSnapshot> | undefined,
   patch: vi.fn(),
-  invalidate: vi.fn(),
   reload: vi.fn().mockResolvedValue(undefined),
   stage: vi.fn().mockResolvedValue({ workspaceCwd: '/work', pages: [] }),
   commit: vi.fn(() => true),
@@ -64,19 +65,6 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
         )
       : fixtures.snapshots;
   },
-}));
-vi.mock('../../session-catalog/session-catalog-store', () => ({
-  getSessionCatalogQueryKey: (query: { workspaceCwd: string }) =>
-    `key:${query.workspaceCwd}`,
-  getSessionCatalogStore: () => ({
-    patchSession: fixtures.patch,
-    invalidateWorkspace: fixtures.invalidate,
-    loadOnce: fixtures.reload,
-    refresh: fixtures.reload,
-    stageWorkspaceRefresh: fixtures.stage,
-    commitWorkspaceRefresh: fixtures.commit,
-    getSnapshot: fixtures.getSnapshot,
-  }),
 }));
 
 function event(sessionUpdate: string, text: string): DaemonEvent {
@@ -144,10 +132,14 @@ describe('activity controller', () => {
     workspaceByCwd: vi.fn(() => ({
       updateSessionOrganization: organizationWrite,
       archiveSessionsData: archived,
-      unarchiveSessionsData: vi.fn(),
+      unarchiveSessionsData: vi.fn(async (ids: string[]) => ({
+        unarchived: ids,
+        alreadyActive: [],
+      })),
       getSessionTranscriptPage: vi.fn().mockResolvedValue({ events: [] }),
     })),
   } as unknown as DaemonClient;
+  const store = getSessionCatalogStore(client);
   function Harness({ sortBy }: { sortBy?: 'createdAt' }) {
     controller = useActivityCatalog({
       client,
@@ -170,6 +162,13 @@ describe('activity controller', () => {
   };
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(store, 'patchSession').mockImplementation(fixtures.patch);
+    vi.spyOn(store, 'refresh').mockImplementation(fixtures.reload);
+    vi.spyOn(store, 'stageWorkspaceRefresh').mockImplementation(fixtures.stage);
+    vi.spyOn(store, 'commitWorkspaceRefresh').mockImplementation(
+      fixtures.commit,
+    );
+    vi.spyOn(store, 'getSnapshot').mockImplementation(fixtures.getSnapshot);
     fixtures.reload.mockResolvedValue(undefined);
     fixtures.stage.mockResolvedValue({ workspaceCwd: '/work', pages: [] });
     fixtures.commit.mockReturnValue(true);
@@ -200,6 +199,7 @@ describe('activity controller', () => {
     await act(async () => root.unmount());
     container.remove();
     vi.restoreAllMocks();
+    store.dispose();
   });
   it('does not write read state when hydrating or previewing the current conversation', async () => {
     await render();
@@ -343,7 +343,7 @@ describe('activity controller', () => {
     // closed, so a workspace whose catalog fails would never be read and the
     // panel would sit on "Checking conversations…" with no failure notice.
     expect(fixtures.stage).toHaveBeenCalledWith('/work', {
-      onlyKeys: ['key:/work'],
+      onlyKeys: [getSessionCatalogQueryKey(fixtures.queries[0]!)],
     });
     expect(fixtures.commit).toHaveBeenCalled();
   });
@@ -461,6 +461,18 @@ describe('activity controller', () => {
       interactive: true,
     });
     expect(organizationWrite).not.toHaveBeenCalled();
+  });
+  it('marks and undoes the activity archive only in its workspace', async () => {
+    archived.mockResolvedValueOnce({ archived: ['one'], alreadyArchived: [] });
+    await render();
+    const { succeeded, failed } = await controller.archive(controller.entries);
+    expect(failed).toBe(0);
+    expect(store.isSessionArchived('one', '/work')).toBe(true);
+    expect(store.isSessionArchived('one')).toBe(false);
+    store.markSessionsArchived(['one']);
+    expect((await controller.undo(succeeded)).failed).toBe(0);
+    expect(store.isSessionArchived('one', '/work')).toBe(false);
+    expect(store.isSessionArchived('one')).toBe(true);
   });
   it('does not navigate away from a different conversation when an archive finishes late', async () => {
     let complete!: (value: {

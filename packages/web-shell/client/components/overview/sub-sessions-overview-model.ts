@@ -50,6 +50,7 @@ export type SubSessionTaskKind =
   | 'waiting'
   | 'completed'
   | 'failed'
+  | 'interrupted'
   | 'cancelled'
   | 'unknown';
 
@@ -348,6 +349,7 @@ function selectChosenTaskEntry(
 function aggregateTaskEntries(entries: readonly TaskEntry[]): AggregatedTask {
   const chosen = selectChosenTaskEntry(entries)!;
   const taskCount = entries.length;
+  const bucket = classifySubSessionBucket(chosen.task);
   if (chosen.task.lostContact) {
     return {
       state: {
@@ -361,7 +363,7 @@ function aggregateTaskEntries(entries: readonly TaskEntry[]): AggregatedTask {
   }
   return {
     state: {
-      kind: classifySubSessionBucket(chosen.task),
+      kind: bucket,
       task: chosen.task,
       taskCount,
     },
@@ -694,6 +696,7 @@ export function matchesSubSessionFilter(
       return (
         row.sessionStatus === 'error' ||
         row.task.kind === 'failed' ||
+        row.task.kind === 'interrupted' ||
         (row.task.kind === 'unknown' &&
           row.task.unknownReason === 'contact-lost')
       );
@@ -753,6 +756,7 @@ export function getSubSessionRowPriority(row: SubSessionRow): number {
   if (
     row.sessionStatus === 'error' ||
     row.task.kind === 'failed' ||
+    row.task.kind === 'interrupted' ||
     (row.task.kind === 'unknown' && row.task.unknownReason === 'contact-lost')
   ) {
     return ROW_PRIORITY.error;

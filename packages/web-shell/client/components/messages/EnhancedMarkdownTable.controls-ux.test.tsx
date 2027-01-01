@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, type ReactNode } from 'react';
+import { act, Profiler, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
@@ -13,6 +13,7 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../../test/zh-tw-glyphs';
 import { getSelectedReplyContent } from '../../utils/selectionClipboard';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
+import { TableHeaderSortLabel } from './TableToolbarControls';
 import * as tableControlsReal from './markdown-table-controls-messages';
 import * as tableControlsStub from './markdown-table-controls-messages.transcript-stub';
 
@@ -174,6 +175,38 @@ describe('EnhancedMarkdownTable controls UX', () => {
     click(toggleAllTable);
     expect(toolbarToggle.disabled).toBe(true);
     expect(checkbox.disabled).toBe(true);
+  });
+
+  it('mounts text as buttons and inspects rich headers again after text', () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    roots.push({ root, container });
+    function firstLabel(content: ReactNode) {
+      const labels: string[] = [];
+      act(() => {
+        root.render(
+          <Profiler
+            id="label"
+            onRender={() => {
+              labels.push(container.firstElementChild!.tagName);
+            }}
+          >
+            <TableHeaderSortLabel
+              header={{ content, text: 'Total' }}
+              columnIndex={0}
+              onSort={vi.fn()}
+            />
+          </Profiler>,
+        );
+      });
+      return labels[0];
+    }
+
+    const formatted = <em>Total</em>;
+    expect(firstLabel('Total')).toBe('BUTTON');
+    expect(firstLabel(formatted)).toBe('SPAN');
+    expect(firstLabel(['To', 'tal'])).toBe('BUTTON');
+    expect(firstLabel(formatted)).toBe('SPAN');
   });
 
   it('sorts when clicking column header text and preserves header text in selection copy', () => {
@@ -598,7 +631,7 @@ describe('EnhancedMarkdownTable controls UX', () => {
     ).toBe('تجميد العمود الأول');
   });
 
-  it('keeps all 5 locale catalogs complete, zh-TW traditional, plural forms accurate, and transcript stub symmetric', () => {
+  it('keeps all 6 locale catalogs complete, zh-TW traditional, plural forms accurate, and transcript stub symmetric', () => {
     const enKeys = Object.keys(
       tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
     ).sort();
@@ -611,6 +644,7 @@ describe('EnhancedMarkdownTable controls UX', () => {
       tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
       tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_RU,
       tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,
+      tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_JA,
     ];
     for (const catalog of catalogs) {
       expect(Object.keys(catalog).sort()).toEqual(enKeys);
@@ -624,7 +658,7 @@ describe('EnhancedMarkdownTable controls UX', () => {
       expect(`${key}: ${sample}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
     }
 
-    // Verify pluralized clearAllFiltersAria across EN / ZH / ZH-TW / RU / AR.
+    // Verify pluralized clearAllFiltersAria across EN / ZH / ZH-TW / RU / AR / JA.
     const evalAria = (
       catalog: typeof tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_EN,
       count: number,
@@ -666,6 +700,12 @@ describe('EnhancedMarkdownTable controls UX', () => {
     expect(
       evalAria(tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_AR, 11),
     ).toBe('مسح 11 مرشحًا نشطًا');
+    expect(
+      evalAria(tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_JA, 1),
+    ).toBe('アクティブなフィルターを 1 件クリア');
+    expect(
+      evalAria(tableControlsReal.MARKDOWN_TABLE_CONTROLS_MESSAGES_JA, 3),
+    ).toBe('アクティブなフィルターを 3 件クリア');
 
     // The transcript stub keeps the English fallback (the enhanced table stays
     // in that bundle, so an empty EN map would render raw keys) and empties
@@ -681,6 +721,7 @@ describe('EnhancedMarkdownTable controls UX', () => {
       'MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW',
       'MARKDOWN_TABLE_CONTROLS_MESSAGES_RU',
       'MARKDOWN_TABLE_CONTROLS_MESSAGES_AR',
+      'MARKDOWN_TABLE_CONTROLS_MESSAGES_JA',
     ] as const) {
       expect(tableControlsStub[name]).toEqual({});
     }

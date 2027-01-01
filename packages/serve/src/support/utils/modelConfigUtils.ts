@@ -27,7 +27,6 @@ import type {
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
 import type { Settings } from '@qwen-code/settings/config/settings.js';
-import { getBuiltinDeepSeekReasoning } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
 import { sanitizeProviderBaseUrl } from './acpModelUtils.js';
 
 /**
@@ -635,12 +634,10 @@ export function resolveCliGenerationConfig(
     generationConfig.thinkingMandatory !== true
   ) {
     generationConfig.reasoning = false;
-    if (getBuiltinDeepSeekReasoning({ ...generationConfig, authType })) {
-      resolved.sources['reasoning'] = {
-        kind: 'settings',
-        settingsPath: 'model.reasoningEffort',
-      };
-    }
+    resolved.sources['reasoning'] = {
+      kind: 'settings',
+      settingsPath: 'model.reasoningEffort',
+    };
   } else if (
     !inputs.deferReasoningEffort &&
     reasoningEffort &&

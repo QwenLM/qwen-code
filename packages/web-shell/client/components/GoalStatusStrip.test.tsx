@@ -8,7 +8,6 @@ import {
   GoalStatusStrip,
   getGoalActiveTimeMs,
   goalStatusTone,
-  hasVisibleGoal,
 } from './GoalStatusStrip';
 
 function snapshot(
@@ -51,6 +50,7 @@ describe('GoalStatusStrip', () => {
   function render(
     status: NonNullable<GoalSnapshotV2['goal']>['status'],
     overrides: Partial<NonNullable<GoalSnapshotV2['goal']>> = {},
+    props: { busy?: boolean; readOnly?: boolean } = {},
   ) {
     const handlers = {
       onEdit: vi.fn(),
@@ -64,6 +64,7 @@ describe('GoalStatusStrip', () => {
           <GoalStatusStrip
             snapshot={snapshot(status, overrides)}
             {...handlers}
+            {...props}
           />
         </I18nProvider>,
       );
@@ -83,8 +84,113 @@ describe('GoalStatusStrip', () => {
     expect(strip?.hasAttribute('data-web-shell-goal-status')).toBe(true);
   });
 
+  function click(selector: string) {
+    act(() => document.querySelector<HTMLButtonElement>(selector)!.click());
+  }
+
+  it('reveals the stop reason and usage, resetting disclosure for another goal', () => {
+    const handlers = render('blocked', { lastReason: 'Needs input' });
+    const toggle = container.querySelector('button[aria-expanded]')!;
+    const details = document.getElementById(
+      toggle.getAttribute('aria-controls')!,
+    )!;
+    expect(details.hidden).toBe(true);
+    click('button[aria-expanded="false"]');
+    expect(details.hidden).toBe(false);
+    expect(details.textContent).toContain('Needs input');
+    expect(details.textContent).toContain('4s');
+    click('[aria-label="Resume goal"]');
+    expect(handlers.onResume).toHaveBeenCalledOnce();
+    expect(handlers.onResume).toHaveBeenCalledWith();
+    render('active', { goalId: 'another' });
+    expect(
+      container.querySelector('button[aria-expanded="false"]'),
+    ).not.toBeNull();
+  });
+
+  it('hides turn and token figures with the collapsed panel and shows them when expanded', () => {
+    render('paused', {
+      turnCount: 2,
+      turnBudget: 20,
+      tokensUsed: 1234,
+      tokenBudget: 5000,
+    });
+    const turns = container.querySelector('[data-testid="goal-active-turns"]')!;
+    const tokens = container.querySelector(
+      '[data-testid="goal-active-tokens"]',
+    )!;
+    expect(turns.closest('[hidden]')).not.toBeNull();
+    expect(tokens.closest('[hidden]')).not.toBeNull();
+
+    click('button[aria-expanded="false"]');
+    expect(turns.closest('[hidden]')).toBeNull();
+    expect(tokens.closest('[hidden]')).toBeNull();
+    expect(turns.textContent).toContain('2');
+    expect(tokens.textContent).toContain('1.2k');
+  });
+
+  it.each(['token_budget', 'time_budget', 'turn_budget'] as const)(
+    'confirms %s renewal and discards a stale confirmation',
+    (limitKind) => {
+      const first = render('usage_limited', { limitKind });
+      click('[aria-label="Authorize and resume"]');
+      expect(
+        document.querySelector('[role="alertdialog"]')?.textContent,
+      ).toContain('ship every surface');
+      expect(
+        document
+          .querySelector('[data-goal-focus-owner]')
+          ?.getAttribute('data-goal-focus-owner'),
+      ).toBe('goal-1');
+      expect(first.onResume).not.toHaveBeenCalled();
+      const next = render('usage_limited', { limitKind, revision: 3 });
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+      click('[aria-label="Authorize and resume"]');
+      click('[data-slot="alert-dialog-action"]');
+      expect(next.onResume).toHaveBeenCalledOnce();
+      expect(next.onResume).toHaveBeenCalledWith({
+        goalId: 'goal-1',
+        revision: 3,
+        status: 'usage_limited',
+        limitKind,
+      });
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    },
+  );
+
+  it('drops a pending confirmation when the goal changes without a revision bump', () => {
+    render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    render('active');
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    const current = render('usage_limited', { limitKind: 'turn_budget' });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    click('[aria-label="Authorize and resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    click('[data-slot="alert-dialog-action"]');
+    expect(current.onResume).toHaveBeenCalledOnce();
+    expect(current.onResume).toHaveBeenCalledWith({
+      goalId: 'goal-1',
+      revision: 2,
+      status: 'usage_limited',
+      limitKind: 'turn_budget',
+    });
+  });
+
+  it('keeps a pending clear confirmation when only the goal status changes', () => {
+    render('active');
+    click('button[aria-expanded="false"]');
+    click('[aria-label="Clear goal"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    const paused = render('paused');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(paused.onClear).not.toHaveBeenCalled();
+  });
+
   it('shows pause for an active Goal and wires actions', () => {
     const handlers = render('active');
+    click('button[aria-expanded="false"]');
     expect(container.textContent).toContain('In progress');
     expect(container.textContent).toContain('ship every surface');
 
@@ -102,8 +208,104 @@ describe('GoalStatusStrip', () => {
 
     expect(handlers.onEdit).toHaveBeenCalledOnce();
     expect(handlers.onPause).toHaveBeenCalledOnce();
+    click('[data-slot="alert-dialog-cancel"]');
+    expect(handlers.onClear).not.toHaveBeenCalled();
+    click('[aria-label="Clear goal"]');
+    click('[data-slot="alert-dialog-action"]');
     expect(handlers.onClear).toHaveBeenCalledOnce();
+    expect(handlers.onClear).toHaveBeenCalledWith(
+      {
+        goalId: 'goal-1',
+        revision: 2,
+        status: 'active',
+        limitKind: undefined,
+      },
+      expect.anything(),
+    );
     expect(container.querySelector('[aria-label="Resume goal"]')).toBeNull();
+  });
+
+  it('focuses the summary when a confirmed control removes its trigger', () => {
+    render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    click('[data-slot="alert-dialog-action"]');
+    render('active');
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+  });
+
+  it('does not reopen a confirmation after a failed control attempt', () => {
+    const handlers = render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    click('[data-slot="alert-dialog-action"]');
+    expect(handlers.onResume).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    render('usage_limited', { limitKind: 'token_budget' }, { busy: true });
+    render('usage_limited', { limitKind: 'token_budget' }, { busy: false });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+
+  it('closes a pending confirmation and focuses the summary when readOnly turns on', () => {
+    render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    render('usage_limited', { limitKind: 'token_budget' }, { readOnly: true });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+  });
+
+  it('focuses the summary after direct resume and pause controls disappear', () => {
+    render('blocked');
+    const resume = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Resume goal"]',
+    )!;
+    resume.focus();
+    act(() => resume.click());
+    render('active');
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+
+    const pause = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Pause goal"]',
+    )!;
+    pause.focus();
+    act(() => pause.click());
+    render('paused');
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+  });
+
+  it('clears a confirmation when the goal is replaced and keeps focus usable', () => {
+    render('usage_limited', { limitKind: 'token_budget' });
+    click('[aria-label="Authorize and resume"]');
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+    (document.activeElement as HTMLElement).blur();
+    render('usage_limited', { goalId: 'goal-2', limitKind: 'token_budget' });
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
+  });
+
+  it('moves focus to the summary when a replacement collapses focused details', () => {
+    render('active');
+    click('button[aria-expanded="false"]');
+    const clear = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Clear goal"]',
+    )!;
+    clear.focus();
+    render('active', { goalId: 'goal-2' });
+    expect(
+      container.querySelector('button[aria-expanded="false"]'),
+    ).not.toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('button[aria-expanded="false"]'),
+    );
   });
 
   it('shows resume for recoverable stopped states and hides completed Goals', () => {
@@ -396,19 +598,77 @@ describe('GoalStatusStrip', () => {
     expect(goalStatusTone('complete')).toBe('done');
   });
 
-  it('hides only absent and completed goals from the list-facing surfaces', () => {
-    // The strip, the sidebar reservation and the marker guard all read this
-    // one predicate, so every non-complete state must stay visible.
-    for (const status of [
-      'active',
-      'paused',
-      'blocked',
-      'usage_limited',
-    ] as const) {
-      expect(hasVisibleGoal({ status })).toBe(true);
-    }
-    expect(hasVisibleGoal({ status: 'complete' })).toBe(false);
-    expect(hasVisibleGoal(null)).toBe(false);
-    expect(hasVisibleGoal(undefined)).toBe(false);
+  it('opens stage progress when onOpenStages is wired and hides it otherwise', () => {
+    render('active');
+    expect(
+      container.querySelector('[data-testid="goal-open-stages"]'),
+    ).toBeNull();
+
+    const onOpenStages = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GoalStatusStrip
+            snapshot={snapshot('active')}
+            onEdit={vi.fn()}
+            onPause={vi.fn()}
+            onResume={vi.fn()}
+            onClear={vi.fn()}
+            onOpenStages={onOpenStages}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-open-stages"]',
+    );
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    expect(onOpenStages).toHaveBeenCalledOnce();
+  });
+
+  it('hides edit, pause, resume, and clear controls when readOnly is true', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GoalStatusStrip
+            snapshot={snapshot('paused')}
+            readOnly
+            onEdit={vi.fn()}
+            onPause={vi.fn()}
+            onResume={vi.fn()}
+            onClear={vi.fn()}
+            onOpenGoals={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-testid="goal-open-goals"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Edit goal"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Pause goal"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Resume goal"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Clear goal"]'),
+    ).toBeNull();
+
+    render('paused');
+    expect(
+      container.querySelector('button[aria-label="Edit goal"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Resume goal"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('button[aria-label="Clear goal"]'),
+    ).not.toBeNull();
   });
 });

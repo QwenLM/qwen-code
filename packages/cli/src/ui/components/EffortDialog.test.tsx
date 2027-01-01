@@ -21,7 +21,7 @@ describe('EffortDialog', () => {
     const { lastFrame } = renderWithProviders(
       <EffortDialog
         onSelect={vi.fn()}
-        efforts={['medium', 'low']}
+        reasoning={{ thinking: true, efforts: ['medium', 'low'] }}
         thinkingStrength={[
           { level: 'medium', budget_tokens: 16384 },
           { level: 'low', budget_tokens: 4096 },
@@ -45,10 +45,49 @@ describe('EffortDialog', () => {
 
     const frame = lastFrame() ?? '';
     expect(frame).toContain('Reasoning Effort');
+    expect(frame).not.toContain('Default —');
     for (const tier of ['low', 'medium', 'high', 'xhigh', 'max']) {
       expect(frame).toContain(tier);
     }
     expect(frame).toContain('Use Enter to select, Esc to cancel');
+  });
+
+  it.each([undefined, 'medium'] as const)(
+    'focuses a non-first model default without saving it when the selection is %s',
+    (currentEffort) => {
+      const onSelect = vi.fn();
+      const { lastFrame } = renderWithProviders(
+        <EffortDialog
+          onSelect={onSelect}
+          currentEffort={currentEffort}
+          reasoning={{
+            thinking: true,
+            efforts: ['low', 'high', 'xhigh'],
+            defaultEffort: 'high',
+          }}
+        />,
+      );
+      expect(lastFrame()).toMatch(/›\s*2\.\s*high — Default/);
+      expect(onSelect).not.toHaveBeenCalled();
+    },
+  );
+
+  it('marks the model default independently of the selected tier', () => {
+    const { lastFrame } = renderWithProviders(
+      <EffortDialog
+        onSelect={vi.fn()}
+        currentEffort="high"
+        reasoning={{
+          thinking: true,
+          efforts: ['high', 'xhigh'],
+          defaultEffort: 'xhigh',
+        }}
+      />,
+    );
+    const frame = lastFrame() ?? '';
+    expect(frame).toMatch(/›\s*1\.\s*high — Strong reasoning for hard tasks\./);
+    expect(frame).toContain('xhigh — Default — Extended reasoning');
+    expect(frame.match(/Default —/g)).toHaveLength(1);
   });
 
   it('shows the "no effort configured" hint when currentEffort is unset', () => {
@@ -71,7 +110,10 @@ describe('EffortDialog', () => {
 
   it('lists only the tiers the resolved model exposes', () => {
     const { lastFrame } = renderWithProviders(
-      <EffortDialog onSelect={vi.fn()} efforts={['high', 'max']} />,
+      <EffortDialog
+        onSelect={vi.fn()}
+        reasoning={{ thinking: true, efforts: ['high', 'max'] }}
+      />,
     );
 
     const frame = lastFrame() ?? '';
@@ -90,13 +132,26 @@ describe('EffortDialog', () => {
       <EffortDialog
         onSelect={vi.fn()}
         currentEffort="low"
-        efforts={['high', 'max']}
+        reasoning={{ thinking: true, efforts: ['high', 'max'] }}
       />,
     );
 
     const frame = lastFrame() ?? '';
     expect(frame).toContain('low is not available for this model');
     expect(frame).not.toContain('No effort configured');
+  });
+
+  it('offers only cancellation when a switch leaves no tiers', () => {
+    const onSelect = vi.fn();
+    const { lastFrame } = renderWithProviders(
+      <EffortDialog
+        onSelect={onSelect}
+        reasoning={{ thinking: true, efforts: [] }}
+      />,
+    );
+    expect(lastFrame()).toContain('does not expose reasoning effort tiers');
+    expect(lastFrame()).not.toContain('Use Enter');
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('registers an active Escape handler that cancels with undefined', () => {

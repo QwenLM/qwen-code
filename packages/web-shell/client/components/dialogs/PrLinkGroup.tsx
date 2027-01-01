@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLinkIcon } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -16,6 +16,7 @@ import {
   watchPrUrlKey,
   parseAutofixPrInput,
 } from '../../utils/autofixPrWatches';
+import { mergePrActivitySnapshots } from '../../utils/prAttention';
 import { githubEventWebUrl } from '../channels/channel-platform';
 import { Button } from '../ui/button';
 import {
@@ -23,15 +24,29 @@ import {
   type OpenPrConsoleHandler,
 } from '../SessionPrBadge';
 import type { Row } from './AutofixPrWatchesDialog';
+import {
+  mergeStackActivityHistory,
+  type StackConflictActivity,
+} from '../autofixPr/watch-stack-conflict';
 import styles from './AutofixPrWatchesDialog.module.css';
 
 type Load = NonNullable<ReturnType<typeof useWorkspaceActions>['listPrLinks']>;
-type Snapshot = Awaited<ReturnType<Load>> & { cwd: string };
-interface Group {
+type RawSnapshot = Awaited<ReturnType<Load>>;
+type RawLink = RawSnapshot['links'][number];
+type Link = RawLink & {
+  observedActivity?: RawLink['activity'];
+  activityHistory?: StackConflictActivity[];
+};
+type Snapshot = Omit<RawSnapshot, 'links'> & { cwd: string; links: Link[] };
+interface PendingRequest {
+  refresh: ReadonlyMap<string, unknown>;
+  promise: Promise<RawSnapshot>;
+}
+export interface PrGroup {
   key: string;
   url: string;
   rows: Row[];
-  links: Array<Snapshot['links'][number] & { cwd: string }>;
+  links: Array<Link & { cwd: string }>;
   channels: Set<string>;
 }
 
@@ -40,6 +55,105 @@ export { canonicalKey };
 function parseObservedAt(value: string | undefined) {
   const ms = value ? Date.parse(value) : NaN;
   return Number.isFinite(ms) ? ms : -Infinity;
+}
+
+function rawLinkKey(link: RawLink): string {
+  return `${link.kind}\0${link.sessionId}\0${link.url}`;
+}
+
+function historyOf(link: Link): StackConflictActivity[] {
+  return (
+    link.activityHistory ??
+    (link.observedActivity
+      ? [link.observedActivity]
+      : link.activity
+        ? [link.activity]
+        : [])
+  );
+}
+
+function mergePartialLinks(
+  previous: readonly Link[],
+  incoming: readonly RawLink[],
+  preserveBindings = true,
+): Link[] {
+  const merged = new Map<string, Link>();
+  for (const link of incoming) {
+    merged.set(rawLinkKey(link), {
+      ...link,
+      ...(link.activity
+        ? { activityHistory: mergeStackActivityHistory([link.activity]) }
+        : {}),
+    });
+  }
+  for (const link of previous) {
+    if (!preserveBindings && link.kind !== 'verify') continue;
+    const key = rawLinkKey(link);
+    const fresh = merged.get(key);
+    if (!fresh) {
+      merged.set(key, {
+        ...link,
+        activityHistory: mergeStackActivityHistory(historyOf(link)),
+      });
+      continue;
+    }
+    const activity = mergePrActivitySnapshots([fresh.activity, link.activity]);
+    // Stack advice needs an intact observation even across partial refreshes.
+    const previousActivity = link.observedActivity ?? link.activity;
+    const observedActivity =
+      parseObservedAt(fresh.activity?.observedAt) >=
+      parseObservedAt(previousActivity?.observedAt)
+        ? fresh.activity
+        : previousActivity;
+    merged.set(key, {
+      ...link,
+      ...fresh,
+      observedActivity,
+      activityHistory: mergeStackActivityHistory(
+        historyOf(link),
+        fresh.activity,
+      ),
+      ...(activity ? { activity } : {}),
+    });
+  }
+  return [...merged.values()];
+}
+
+function linksArePartial(snapshot: RawSnapshot): boolean {
+  return snapshot.bindingsPartial === true || snapshot.linksPartial === true;
+}
+
+function buildSnapshot(
+  snapshot: RawSnapshot,
+  cwd: string,
+  previous: Snapshot | undefined,
+): Snapshot {
+  const previousByKey = new Map(
+    (previous?.links ?? []).map((link) => [rawLinkKey(link), link]),
+  );
+  const links = snapshot.links.map((link) => {
+    const prior = previousByKey.get(rawLinkKey(link));
+    const activityHistory = mergeStackActivityHistory(
+      prior ? historyOf(prior) : undefined,
+      link.activity,
+    );
+    return activityHistory.length > 0 ? { ...link, activityHistory } : link;
+  });
+  return {
+    ...snapshot,
+    links:
+      linksArePartial(snapshot) && previous
+        ? mergePartialLinks(
+            previous.links,
+            snapshot.links,
+            !(
+              snapshot.linksPartial === true &&
+              snapshot.bindingsPartial === false
+            ),
+          )
+        : links,
+    cwd,
+  };
 }
 
 export function usePrGroups(
@@ -57,46 +171,134 @@ export function usePrGroups(
     () => ({
       targets: JSON.parse(scopeKey) as [string, string][],
       load: listPrLinks,
-      pending: new Map<string, Promise<Awaited<ReturnType<Load>>>>(),
+      pending: new Map<string, PendingRequest>(),
     }),
     [scopeKey, listPrLinks],
   );
   const [result, setResult] = useState<{
     scope: typeof scope;
+    refresh: ReadonlyMap<string, unknown>;
     snapshots: Map<string, Snapshot>;
+    failed: Set<string>;
+    loading: Set<string>;
   }>();
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
   useEffect(() => () => scope.pending.clear(), [scope]);
   useEffect(() => {
     const { load, pending } = scope;
     if (!load || !refresh) return;
+    function startRequest(
+      id: string,
+      cwd: string,
+      requestRefresh: ReadonlyMap<string, unknown>,
+    ) {
+      const entry: PendingRequest = {
+        refresh: requestRefresh,
+        promise: load!(cwd),
+      };
+      pending.set(id, entry);
+      const settle = (snapshot: RawSnapshot | undefined) => {
+        if (pending.get(id) !== entry) return;
+        pending.delete(id);
+        const latestRefresh = refreshRef.current;
+        if (latestRefresh && latestRefresh !== requestRefresh) {
+          if (snapshot) {
+            setResult((previous) => {
+              const sameScope = previous?.scope === scope;
+              const snapshots = new Map(
+                sameScope ? previous.snapshots : undefined,
+              );
+              const loading = new Set(sameScope ? previous.loading : undefined);
+              snapshots.set(
+                id,
+                buildSnapshot(snapshot, cwd, snapshots.get(id)),
+              );
+              loading.add(id);
+              return {
+                scope,
+                refresh: latestRefresh,
+                snapshots,
+                failed: new Set(sameScope ? previous.failed : undefined),
+                loading,
+              };
+            });
+          }
+          startRequest(id, cwd, latestRefresh);
+          return;
+        }
+        setResult((previous) => {
+          const sameScope = previous?.scope === scope;
+          const snapshots = new Map(sameScope ? previous.snapshots : undefined);
+          const failed = new Set(sameScope ? previous.failed : undefined);
+          const loading = new Set(sameScope ? previous.loading : undefined);
+          loading.delete(id);
+          if (snapshot) {
+            snapshots.set(id, buildSnapshot(snapshot, cwd, snapshots.get(id)));
+            if (linksArePartial(snapshot)) {
+              failed.add(id);
+            } else {
+              failed.delete(id);
+            }
+          } else {
+            failed.add(id);
+          }
+          return {
+            scope,
+            refresh: latestRefresh ?? requestRefresh,
+            snapshots,
+            failed,
+            loading,
+          };
+        });
+      };
+      void entry.promise.then(
+        (snapshot) => settle(snapshot),
+        () => settle(undefined),
+      );
+    }
     for (const [id, cwd] of scope.targets) {
       if (pending.has(id)) continue;
-      const request = load(cwd);
-      pending.set(id, request);
-      void request
-        .catch(() => ({ links: [], partial: true }))
-        .then((snapshot) => {
-          if (pending.get(id) !== request) return;
-          pending.delete(id);
-          setResult((previous) => ({
-            scope,
-            snapshots: new Map(
-              previous?.scope === scope ? previous.snapshots : undefined,
-            ).set(id, { ...snapshot, cwd }),
-          }));
-        });
+      startRequest(id, cwd, refresh);
     }
+    setResult((previous) => {
+      const sameScope = previous?.scope === scope;
+      return {
+        scope,
+        refresh,
+        snapshots: new Map(sameScope ? previous.snapshots : undefined),
+        failed: new Set(sameScope ? previous.failed : undefined),
+        loading: new Set(scope.targets.map(([id]) => id)),
+      };
+    });
   }, [scope, refresh]);
+  const sameScopeResult = result?.scope === scope;
+  const resultCurrent = sameScopeResult && result.refresh === refresh;
+  const confirmedCwds = useMemo(() => {
+    const confirmed = new Set<string>();
+    if (!refresh || !scope.load || !resultCurrent) return confirmed;
+    for (const [id, cwd] of scope.targets) {
+      if (
+        !result.loading.has(id) &&
+        !result.failed.has(id) &&
+        result.snapshots.has(id)
+      ) {
+        confirmed.add(cwd);
+      }
+    }
+    return confirmed;
+  }, [refresh, result, resultCurrent, scope]);
+  const anyWorkspaceFailed = sameScopeResult && result.failed.size > 0;
   const data = useMemo(
     () =>
       scope.targets.flatMap(([id]) =>
-        result?.scope === scope ? (result.snapshots.get(id) ?? []) : [],
+        sameScopeResult ? (result.snapshots.get(id) ?? []) : [],
       ),
-    [scope, result],
+    [scope, result, sameScopeResult],
   );
   const grouped = useMemo(() => {
-    const byKey = new Map<string, Group>();
-    const group = (rawKey: string, url: string): Group => {
+    const byKey = new Map<string, PrGroup>();
+    const group = (rawKey: string, url: string): PrGroup => {
       const key = canonicalKey(rawKey);
       let entry = byKey.get(key);
       if (!entry) {
@@ -107,7 +309,7 @@ export function usePrGroups(
     };
     for (const row of rows)
       group(watchPrUrlKey(row.watch) ?? row.key, row.watch.url).rows.push(row);
-    let anyPartial = hasUntrusted;
+    let anyPartial = hasUntrusted || anyWorkspaceFailed;
     for (const { links, cwd, partial: incomplete } of data) {
       if (incomplete) anyPartial = true;
       for (const link of links) {
@@ -139,12 +341,20 @@ export function usePrGroups(
         (a, b) => Number(b.key === target) - Number(a.key === target),
       );
     return { groups: ordered, targetKey: target || undefined, anyPartial };
-  }, [rows, data, targetUrl, hasUntrusted]);
+  }, [rows, data, targetUrl, hasUntrusted, anyWorkspaceFailed]);
   return {
     groups: grouped.groups,
     targetKey: grouped.targetKey,
     partial: grouped.anyPartial,
-    loading: !!listPrLinks && data.length < scope.targets.length,
+    loading:
+      !!listPrLinks &&
+      (!resultCurrent ||
+        scope.targets.some(
+          ([id]) =>
+            result.loading.has(id) ||
+            (!result.snapshots.has(id) && !result.failed.has(id)),
+        )),
+    confirmedCwds,
   };
 }
 
@@ -172,7 +382,7 @@ export function PrLinkGroup({
   onOpenSession,
   onOpenPrConsole,
 }: {
-  group: Group;
+  group: PrGroup;
   onOpenSession: (id: string, cwd: string) => void;
   onOpenPrConsole?: OpenPrConsoleHandler;
 }) {

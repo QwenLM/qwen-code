@@ -276,29 +276,17 @@ describe('SessionOverviewPanel PR actions workspace routing and gating', () => {
       });
     };
 
-    // Secondary trusted session executes Update Branch via /wsB, never /w.
+    // Secondary trusted session executes Update Branch directly via /wsB, never /w.
     await openDetailsFor('Secondary PR');
-    const trigger = portalRoot.querySelector<HTMLButtonElement>(
-      '[data-web-shell-session-pr-actions-trigger="https://github.com/o/r/pull/22"]',
+    const updateBtn = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-update-branch="https://github.com/o/r/pull/22"]',
     )!;
-    expect(trigger).not.toBeNull();
-    act(() => {
-      trigger.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-          button: 0,
-          pointerType: 'mouse',
-        }),
-      );
-      trigger.click();
-    });
-    const updateItem = portalRoot.querySelector<HTMLElement>(
-      '[data-web-shell-pr-menu-update-branch]',
-    )!;
-    expect(updateItem).not.toBeNull();
+    expect(updateBtn).not.toBeNull();
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+    ).toBeNull();
     await act(async () => {
-      updateItem.click();
+      updateBtn.click();
       await Promise.resolve();
     });
     expect(workspaceByCwd).toHaveBeenCalledWith('/wsB');
@@ -313,13 +301,13 @@ describe('SessionOverviewPanel PR actions workspace routing and gating', () => {
     // Untrusted session withholds PR actions.
     await openDetailsFor('Untrusted PR');
     expect(
-      portalRoot.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+      portalRoot.querySelector('[data-web-shell-session-pr-update-branch]'),
     ).toBeNull();
 
     // Standalone session withholds PR actions.
     await openDetailsFor('Standalone PR');
     expect(
-      portalRoot.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+      portalRoot.querySelector('[data-web-shell-session-pr-update-branch]'),
     ).toBeNull();
   });
 });

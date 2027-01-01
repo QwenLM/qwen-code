@@ -31,6 +31,18 @@ const WORKER_ENV_KEYS = [
   'QWEN_SESSION_SCAN_DISABLE',
 ] as const;
 
+// dir-fingerprint is Unix-only in the helper: Windows deterministically reports
+// `unsupported`, which the TS layer surfaces as undefined.
+function expectFingerprintOutcome(
+  result: Awaited<ReturnType<typeof fingerprintCatalogDirWithRust>>,
+): void {
+  if (process.platform === 'win32') {
+    expect(result).toBeUndefined();
+  } else {
+    expect(result?.kind).toBe('fingerprinted');
+  }
+}
+
 function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -175,7 +187,7 @@ describe('acquireSessionScannerWorkerLifecycle', () => {
       );
 
       expect(catalog?.entries).toHaveLength(1);
-      expect(fingerprint?.kind).toBe('fingerprinted');
+      expectFingerprintOutcome(fingerprint);
       expect(promptTimes?.get('k1')?.status).toBe('ok');
 
       const statsAfterScans = getSessionScannerWorkerStatsForTesting(
@@ -212,13 +224,19 @@ describe('acquireSessionScannerWorkerLifecycle', () => {
       const fixture = createChatsFixture(dir);
 
       const cleanup = acquireSessionScannerWorkerLifecycle();
+      // Warm the worker with a cross-platform op so Windows exercises the same
+      // lifecycle path, then check the platform-specific fingerprint outcome.
+      const catalog = await scanCatalogWithRust(fixture.chatsDir, {
+        maxFiles: 20,
+      });
+      expect(catalog?.entries).toHaveLength(1);
       const fingerprint = await fingerprintCatalogDirWithRust(
         fixture.chatsDir,
         {
           maxFiles: 20,
         },
       );
-      expect(fingerprint?.kind).toBe('fingerprinted');
+      expectFingerprintOutcome(fingerprint);
 
       const statsBefore = getSessionScannerWorkerStatsForTesting(
         nativeBinary!,
@@ -231,6 +249,67 @@ describe('acquireSessionScannerWorkerLifecycle', () => {
       await cleanup();
       expect(hasActiveSessionScannerWorkerOwners()).toBe(false);
       expect(getSessionScannerWorkerStatsForTesting()).toEqual([]);
+      expect(isPidAlive(workerPid!)).toBe(false);
+    },
+  );
+
+  // Windows always gets this frame; a catalog-relevant name that is not valid
+  // UTF-8 produces it too, so the fallback branch is exercised for real here.
+  // Linux only: APFS rejects such names with EILSEQ, matching the Rust fixture
+  // in dir_fingerprint.rs, which is cfg(target_os = "linux").
+  it.skipIf(!nativeBinary || process.platform !== 'linux')(
+    'surfaces an unsupported fingerprint as undefined and keeps the same worker serving requests',
+    async () => {
+      const dir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-worker-unsupported-'),
+      );
+      tempDirs.push(dir);
+      const fixture = createChatsFixture(dir);
+      const cleanup = acquireSessionScannerWorkerLifecycle();
+
+      const warm = await scanCatalogWithRust(fixture.chatsDir, {
+        maxFiles: 20,
+      });
+      expect(warm?.entries).toHaveLength(1);
+      const statsBefore = getSessionScannerWorkerStatsForTesting(
+        nativeBinary!,
+      ) as SessionScannerWorkerStats | undefined;
+      const workerPid = statsBefore?.pid;
+      expect(workerPid).toBeTruthy();
+
+      const nonUtf8Path = Buffer.concat([
+        Buffer.from(`${fixture.chatsDir}${path.sep}`),
+        Buffer.from([0xff]),
+        Buffer.from('.jsonl'),
+      ]);
+      fs.writeFileSync(nonUtf8Path, '{}\n');
+      try {
+        const fingerprint = await fingerprintCatalogDirWithRust(
+          fixture.chatsDir,
+          { maxFiles: 20 },
+        );
+        expect(fingerprint).toBeUndefined();
+      } finally {
+        fs.unlinkSync(nonUtf8Path);
+      }
+
+      const statsAfter = getSessionScannerWorkerStatsForTesting(
+        nativeBinary!,
+      ) as SessionScannerWorkerStats | undefined;
+      expect(statsAfter?.alive).toBe(true);
+      expect(statsAfter?.spawnCount).toBe(1);
+      expect(statsAfter?.pid).toBe(workerPid);
+
+      const after = await scanCatalogWithRust(fixture.chatsDir, {
+        maxFiles: 20,
+      });
+      expect(after?.entries).toHaveLength(1);
+      const statsFinal = getSessionScannerWorkerStatsForTesting(
+        nativeBinary!,
+      ) as SessionScannerWorkerStats | undefined;
+      expect(statsFinal?.pid).toBe(workerPid);
+
+      await cleanup();
       expect(isPidAlive(workerPid!)).toBe(false);
     },
   );

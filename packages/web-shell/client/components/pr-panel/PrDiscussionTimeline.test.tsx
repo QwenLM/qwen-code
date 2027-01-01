@@ -334,4 +334,111 @@ describe('PrDiscussionTimeline', () => {
       'Fallback recent comment.',
     );
   });
+
+  it('clears active filters and scrolls to the target comment on first and repeated fragment navigations', () => {
+    const scrollCalls: Array<{ testId: string | null; args: unknown[] }> = [];
+    const scrollSpy = vi
+      .spyOn(Element.prototype, 'scrollIntoView')
+      .mockImplementation(function (this: Element, ...args: unknown[]) {
+        scrollCalls.push({
+          testId: this.getAttribute('data-testid'),
+          args,
+        });
+      });
+
+    const discussion = sampleTimeline();
+    const renderProps = (props: Partial<PrDiscussionTimelineProps> = {}) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <PrDiscussionTimeline
+              prNumber={108}
+              prUrl={SAMPLE_PR_URL}
+              now={SAMPLE_NOW_SECONDS}
+              discussion={discussion}
+              {...props}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    mount({ discussion, navigationSeq: 1 });
+    act(() => byId('pr-discussion-filter-unresolved')!.click());
+    expect(byId('pr-discussion-comment-IC_1')).toBeNull();
+
+    // First filtered navigation: clears Unresolved threads, mounts IC_1, and scrolls once.
+    renderProps({ initialFragment: 'issuecomment-1', navigationSeq: 2 });
+    expect(byId('pr-discussion-filter-all')?.getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(
+      byId('pr-discussion-comment-IC_1')?.getAttribute('data-highlighted'),
+    ).toBe('true');
+    expect(scrollCalls).toEqual([
+      {
+        testId: 'pr-discussion-comment-IC_1',
+        args: [{ block: 'center', behavior: 'smooth' }],
+      },
+    ]);
+
+    // Manual filter toggle without a new navigation does not re-scroll.
+    act(() => byId('pr-discussion-filter-unresolved')!.click());
+    act(() => byId('pr-discussion-filter-all')!.click());
+    expect(scrollCalls).toHaveLength(1);
+
+    // Re-selecting Unresolved threads and repeating the exact same fragment clears filter and scrolls again.
+    act(() => byId('pr-discussion-filter-unresolved')!.click());
+    expect(byId('pr-discussion-comment-IC_1')).toBeNull();
+    renderProps({ initialFragment: 'issuecomment-1', navigationSeq: 3 });
+    expect(byId('pr-discussion-filter-all')?.getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(
+      byId('pr-discussion-comment-IC_1')?.getAttribute('data-highlighted'),
+    ).toBe('true');
+    expect(scrollCalls).toHaveLength(2);
+    expect(scrollCalls[1]?.testId).toBe('pr-discussion-comment-IC_1');
+
+    // Navigating to a review thread comment under Comments filter clears filter and scrolls.
+    act(() => byId('pr-discussion-filter-comments')!.click());
+    expect(byId('pr-review-thread-comment-RTC_2')).toBeNull();
+    renderProps({ initialFragment: 'discussion_r202', navigationSeq: 4 });
+    expect(byId('pr-discussion-filter-all')?.getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(
+      byId('pr-review-thread-comment-RTC_2')?.getAttribute('data-highlighted'),
+    ).toBe('true');
+    expect(scrollCalls).toHaveLength(3);
+    expect(scrollCalls[2]?.testId).toBe('pr-review-thread-comment-RTC_2');
+
+    // Navigating to an unresolved thread while Unresolved threads is active waits until All is restored before scrolling.
+    act(() => byId('pr-discussion-filter-unresolved')!.click());
+    const scrollDuringAll = vi.fn();
+    scrollSpy.mockImplementation(function (this: Element) {
+      scrollDuringAll({
+        testId: this.getAttribute('data-testid'),
+        allPressed: byId('pr-discussion-filter-all')?.getAttribute(
+          'aria-pressed',
+        ),
+        commentsVisible: byId('pr-discussion-comment-IC_1') !== null,
+      });
+    });
+    renderProps({ initialFragment: 'discussion_r101', navigationSeq: 5 });
+    expect(scrollDuringAll).toHaveBeenCalledTimes(1);
+    expect(scrollDuringAll).toHaveBeenCalledWith({
+      testId: 'pr-review-thread-comment-RTC_1',
+      allPressed: 'true',
+      commentsVisible: true,
+    });
+
+    // Plain PR navigation without a fragment preserves the active filter.
+    act(() => byId('pr-discussion-filter-unresolved')!.click());
+    renderProps({ initialFragment: undefined, navigationSeq: 6 });
+    expect(
+      byId('pr-discussion-filter-unresolved')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(byId('pr-discussion-comment-IC_1')).toBeNull();
+  });
 });

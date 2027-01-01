@@ -8,15 +8,22 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+  WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY,
+  WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
+  WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
   changeWorkspaceGitHubPrState,
   disableWorkspaceGitHubPrAutoMerge,
   dismissWorkspaceGitHubPrReview,
   enableWorkspaceGitHubPrAutoMerge,
   fetchWorkspaceGitHubPrDecision,
   getWorkspaceGitHubPrMergeInfo,
+  getWorkspaceGitHubPrRetargetInfo,
   listWorkspaceGitHubPrBlockingReviews,
   mergeWorkspaceGitHubPr,
   rerunWorkspaceGitHubPrFailedChecks,
+  retargetWorkspaceGitHubPr,
+  setWorkspaceGitHubPrFileViewed,
   submitWorkspaceGitHubPrReview,
   updateWorkspaceGitHubPrBranch,
   updateWorkspaceGitHubPrLabels,
@@ -25,6 +32,7 @@ import {
   type DaemonGitHubPrDecisionResponse,
   type DaemonGitHubPullRequestChecks,
   type DaemonGitHubPullRequestFile,
+  type DaemonGitHubPullRequestFileViewedState,
   type DaemonGitHubRepoPermission,
   type DaemonPrAutomationReport,
   type DaemonSessionPrInfo,
@@ -61,13 +69,24 @@ import { writeClipboardText } from '../../utils/clipboard';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { SubmitPrReviewDialog } from '../dialogs/SubmitPrReviewDialog';
+import { syncWorkspacePrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { DismissPrReviewDialog } from '../sidebar/DismissPrReviewDialog';
 import { MergePrDialog } from '../sidebar/MergePrDialog';
+import { RetargetPrDialog } from '../sidebar/RetargetPrDialog';
 import {
   extractPrActionErrorMessage,
   type SessionPrActionHandlers,
   type SessionPrMergeHandlers,
+  type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
+import {
+  STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL,
+  deriveSessionPrStackRetargetContextForPr,
+  formatPrMergeSuccess,
+  hasStackRelationship,
+  useStackCatalogSessions,
+} from '../sidebar/session-pr-stack-context';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -76,6 +95,9 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { PrDiscussionTimeline } from './PrDiscussionTimeline';
+import { PrDependencyCandidate } from './PrDependencyCandidate';
+import { PrReviewGuideSection } from './PrReviewGuideSection';
+import type { PrPanelSection } from './pr-link';
 import {
   PrPanelChangesSection,
   PrPanelChecksDetails,
@@ -84,16 +106,35 @@ import {
   isSafeHttpUrl,
   type FilesLoadState,
 } from './PrPanelSections';
+import {
+  allocateDiscussionActionSeq,
+  applyReactionGroupsToDiscussion,
+  applyReviewThreadReplyToDiscussion,
+  applyReviewThreadResolutionToDiscussion,
+  createEmptyDiscussionActionLedger,
+  reconcileDiscussionActions,
+  usePrDiscussionActions,
+  type PendingDiscussionActionLedger,
+} from './pr-discussion-reconcile.js';
 import type {
   PrCreateCommentResult,
   PrDiscussionAddToChatPayload,
   PrDiscussionComment,
   PrDiscussionData,
   PrDiscussionResponse,
+  PrReactionContent,
+  PrReactionGroup,
+  PrReactionMutationResult,
+  PrReviewThreadComment,
+  PrReviewThreadReplyResult,
+  PrReviewThreadResolutionResult,
 } from './pr-discussion-types.js';
+import type { PrPanelDraftStore, PrPostedComment } from './pr-panel-drafts';
+import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
+import { parseGitHubPrUrl } from './pr-link';
 import styles from './PrPanelView.module.css';
 
-export type PrPanelSection = 'summary' | 'changes';
+export type { PrPanelSection };
 
 export interface PrPanelMetadata {
   title: string;
@@ -111,8 +152,6 @@ export interface PrPanelViewProps {
   initialSection?: PrPanelSection;
   initialFragment?: string;
   navigationSeq?: number;
-  gitCwd?: string;
-  gitSessionId?: string;
   now?: number;
   onMetadataLoaded?: (meta: PrPanelMetadata) => void;
   onAddToChatText?: (text: string) => void;
@@ -134,7 +173,46 @@ export interface PrPanelViewProps {
     before?: string;
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
-  createComment?: (body: string) => Promise<PrCreateCommentResult>;
+  createComment?: (
+    body: string,
+    repo: string,
+  ) => Promise<PrCreateCommentResult>;
+  discussionActionsSupported?: boolean;
+  replyToReviewThread?: (
+    threadId: string,
+    body: string,
+    repo?: string,
+  ) => Promise<PrReviewThreadReplyResult>;
+  setReviewThreadResolution?: (
+    threadId: string,
+    resolved: boolean,
+    repo?: string,
+  ) => Promise<PrReviewThreadResolutionResult>;
+  toggleReaction?: (
+    subjectId: string,
+    content: PrReactionContent,
+    action: 'add' | 'remove',
+    repo?: string,
+  ) => Promise<PrReactionMutationResult>;
+  fileDiffSupported?: boolean;
+  fetchFileDiff?: PrFileDiffFetcher;
+  draftStore?: PrPanelDraftStore | null;
+}
+
+interface PendingViewedMutation {
+  token: number;
+  previousState: DaemonGitHubPullRequestFileViewedState | undefined;
+  prKey: string;
+  headSha: string;
+  expectedPrNodeId?: string;
+}
+
+interface DeferredViewedOutcome {
+  prKey: string;
+  headSha: string;
+  expectedPrNodeId?: string;
+  state: DaemonGitHubPullRequestFileViewedState | undefined;
+  prNodeId?: string;
 }
 
 const WRITE_PERMS = new Set<DaemonGitHubRepoPermission>([
@@ -161,6 +239,9 @@ const CHECKS_TONES: Record<DaemonGitHubPullRequestChecks, string> = {
   none: styles.pillNeutral,
 };
 
+const REPOSITORY_CHANGED_MESSAGE =
+  'The repository changed during the request. Reload the pull request and try again.';
+
 function daemonErrorMessage(err: unknown): string | null {
   if (!err || typeof err !== 'object') return null;
   const body = (err as { body?: unknown }).body;
@@ -173,6 +254,34 @@ function daemonErrorMessage(err: unknown): string | null {
     return err.message.trim().slice(0, 240);
   }
   return null;
+}
+
+function normalizeGitHubPrUrl(url: string | undefined): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '').toLowerCase()}`;
+  } catch {
+    return url.trim().toLowerCase();
+  }
+}
+
+function sameGitHubPullRequestUrl(
+  left: string | undefined,
+  right: string | undefined,
+): boolean {
+  if (!left || !right) return true;
+  try {
+    const a = new URL(left);
+    const b = new URL(right);
+    return (
+      a.host.toLowerCase() === b.host.toLowerCase() &&
+      a.pathname.replace(/\/+$/, '').toLowerCase() ===
+        b.pathname.replace(/\/+$/, '').toLowerCase()
+    );
+  } catch {
+    return left === right;
+  }
 }
 
 function mergeGatePillClass(
@@ -234,12 +343,18 @@ function mergeCommentsById(
       merged.push(item);
     }
   }
-  return merged;
+  return merged.sort((left, right) => {
+    const byTime = Date.parse(left.createdAt) - Date.parse(right.createdAt);
+    if (byTime !== 0) return byTime;
+    if (left.id === right.id) return 0;
+    return left.id < right.id ? -1 : 1;
+  });
 }
 
 function computeActionFlags(
   decision: DaemonGitHubPrDecision | undefined,
   actionsSupported: boolean,
+  retargetSupported: boolean,
   rerunnableCount: number,
   filesHeadMismatch: boolean,
 ) {
@@ -278,6 +393,7 @@ function computeActionFlags(
   const canEditLabels = actionsSupported && canTriage;
   const canConvertToDraft =
     canChangeState && isOpenOrDraft && !decision?.isDraft;
+  const canRetarget = retargetSupported && isOpenOrDraft && canWrite;
   const canClosePr = canChangeState && isOpenOrDraft;
   const canReopenPr = canChangeState && decision?.state === 'closed';
   return {
@@ -301,6 +417,7 @@ function computeActionFlags(
       decision?.state !== 'merged',
     canDismiss,
     canUpdateBranch,
+    canRetarget,
     canRerunCi,
     canEditLabels,
     canConvertToDraft,
@@ -309,6 +426,7 @@ function computeActionFlags(
     hasOverflowActions:
       canDismiss ||
       canUpdateBranch ||
+      canRetarget ||
       canRerunCi ||
       canEditLabels ||
       canConvertToDraft ||
@@ -375,8 +493,6 @@ export function PrPanelView({
   initialSection = 'summary',
   initialFragment,
   navigationSeq,
-  gitCwd,
-  gitSessionId,
   now,
   onMetadataLoaded,
   onAddToChatText,
@@ -386,10 +502,36 @@ export function PrPanelView({
   discussionSupported = false,
   fetchDiscussion,
   createComment,
+  discussionActionsSupported = false,
+  replyToReviewThread,
+  setReviewThreadResolution,
+  toggleReaction,
+  fileDiffSupported,
+  fetchFileDiff,
+  draftStore,
 }: PrPanelViewProps) {
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
   const [linkCopied, flashLinkCopied] = useCopiedFlash();
+
+  const syncPrHandledInEventInbox = useCallback(
+    (includeMergeReady = false, expectedHeadSha?: string) => {
+      if (!expectedHeadSha) return;
+      const cachedSessions = client
+        ? getSessionCatalogStore(client).peekWorkspaceSessions(workspaceCwd)
+        : undefined;
+      void syncWorkspacePrHandledInEventInbox({
+        sessions: cachedSessions,
+        workspaceCwd,
+        prUrl,
+        includeMergeReady,
+        expectedHeadSha,
+        client,
+        workspaces: capabilities?.workspaces,
+      });
+    },
+    [capabilities?.workspaces, client, prUrl, workspaceCwd],
+  );
 
   const decisionSupported =
     capabilities?.features?.includes(
@@ -398,6 +540,26 @@ export function PrPanelView({
   const actionsSupported =
     capabilities?.features?.includes(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY) ===
     true;
+  const retargetSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY,
+    ) === true;
+  const guideSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
+    ) === true;
+  const viewedFilesSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
+    ) === true;
+  const effectiveFileDiffSupported =
+    fileDiffSupported ??
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+    ) === true;
+
+  const [guideMounted, setGuideMounted] = useState(initialSection === 'guide');
+  const [guideRefreshSeq, setGuideRefreshSeq] = useState(0);
 
   const [tickNow, setTickNow] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -418,12 +580,22 @@ export function PrPanelView({
   const [refreshing, setRefreshing] = useState(false);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [discussion, setDiscussion] = useState<PrDiscussionData | null>(null);
+  const [discussionWorkspace, setDiscussionWorkspace] = useState<string>();
+  const [conversationTarget, setConversationTarget] = useState('');
   const [discussionLoading, setDiscussionLoading] = useState(false);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [filesState, setFilesState] = useState<FilesLoadState>({
     kind: 'idle',
   });
+  const [pendingViewedPaths, setPendingViewedPaths] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [diffHeadMismatch, setDiffHeadMismatch] = useState(false);
+  const [filesEpoch, setFilesEpoch] = useState(0);
+  const [manualRefreshEpoch, setManualRefreshEpoch] = useState(0);
+  const [pendingServerDiffRefresh, setPendingServerDiffRefresh] =
+    useState(false);
   const [fileFilterQuery, setFileFilterQuery] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -433,6 +605,7 @@ export function PrPanelView({
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false);
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const [dismissDialogOpen, setDismissDialogOpen] = useState(false);
+  const [retargetDialogOpen, setRetargetDialogOpen] = useState(false);
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
   const [labelsEditorOpen, setLabelsEditorOpen] = useState(false);
   const [newLabelInput, setNewLabelInput] = useState('');
@@ -440,24 +613,62 @@ export function PrPanelView({
   const [expandedReportIds, setExpandedReportIds] = useState<Set<string>>(
     () => new Set(),
   );
+  const [retargetDefaultBranch, setRetargetDefaultBranch] = useState<
+    string | undefined
+  >(undefined);
 
+  const summaryTabRef = useRef<HTMLButtonElement>(null);
+  const retargetDefaultBranchKeyRef = useRef<string | undefined>(undefined);
   const decisionGenRef = useRef(0);
   const decisionAbortRef = useRef<AbortController | null>(null);
+  const decisionResponseRef = useRef<DaemonGitHubPrDecisionResponse | null>(
+    null,
+  );
+  decisionResponseRef.current = decisionResponse;
   const discussionGenRef = useRef(0);
   const discussionAbortRef = useRef<AbortController | null>(null);
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
+  const discussionInFlightRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
-  const discussionEventSeqRef = useRef(0);
+  const conversationTargetRef = useRef('');
+  const canSubmitCommentRef = useRef(false);
+  const discussionResetSeqRef = useRef(0);
+  const discussionActionLedgerRef = useRef<PendingDiscussionActionLedger>(
+    createEmptyDiscussionActionLedger(),
+  );
+  const activePrKeyRef = useRef('');
+  activePrKeyRef.current = `${workspaceCwd}\u0000${repo ?? ''}\u0000${prNumber}`;
   const postedCommentsRef = useRef<
     Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
   >([]);
   const decisionHeadShaRef = useRef<string | null>(null);
+  const actionExpectedHeadRef = useRef<string | null>(null);
+  const pendingViewedMutationsRef = useRef<Map<string, PendingViewedMutation>>(
+    new Map(),
+  );
+  const nextViewedMutationTokenRef = useRef(0);
+  const deferredViewedOutcomesRef = useRef<Map<string, DeferredViewedOutcome>>(
+    new Map(),
+  );
+  const activeFilesHeadShaRef = useRef('');
+  const lastKnownViewedByHeadRef = useRef<{
+    headSha: string;
+    byPath: Map<string, DaemonGitHubPullRequestFileViewedState>;
+    prNodeId?: string;
+  } | null>(null);
   const filesHeadShaRef = useRef<string | null>(null);
+  const filesRepositoryChangePausedRef = useRef(false);
   const headMismatchLatchedRef = useRef(false);
   const mismatchDecisionHeadRef = useRef<string | null | undefined>(undefined);
   const filesGenRef = useRef(0);
+  const activeFilesFetchGenRef = useRef<number | null>(null);
+  const readyFilesGenRef = useRef(0);
   const aliveRef = useRef(true);
+  const filesStateRef = useRef<FilesLoadState>(filesState);
+  filesStateRef.current = filesState;
+  const viewedPrKeyRef = useRef(`${workspaceCwd}\u0000${prNumber}`);
+  viewedPrKeyRef.current = `${workspaceCwd}\u0000${prNumber}`;
   const clientRef = useRef(client);
   clientRef.current = client;
   const onMetadataLoadedRef = useRef(onMetadataLoaded);
@@ -465,21 +676,180 @@ export function PrPanelView({
   const fetchDiscussionRef = useRef(fetchDiscussion);
   fetchDiscussionRef.current = fetchDiscussion;
 
+  const decision = decisionResponse?.decision;
+  const catalogSessions = useStackCatalogSessions(
+    workspaceCwd,
+    (retargetSupported || actionsSupported) && decision !== undefined,
+  );
+  const effectivePrUrl = decision?.url || discussion?.url || prUrl;
+  const target = useMemo(
+    () => parseGitHubPrUrl(effectivePrUrl),
+    [effectivePrUrl],
+  );
+  const actionRepo =
+    repo || (target?.number === prNumber ? target.repoSlug : undefined);
+  const discussionIdentityKey = useMemo(() => {
+    const repoKey = (target?.repoSlug ?? repo ?? '').toLowerCase();
+    return `${workspaceCwd}\u0000${repoKey}\u0000${prNumber}`;
+  }, [target, prNumber, repo, workspaceCwd]);
+
+  const clearPendingViewedMutations = useCallback(() => {
+    pendingViewedMutationsRef.current.clear();
+    deferredViewedOutcomesRef.current.clear();
+    if (aliveRef.current) setPendingViewedPaths(new Set());
+  }, []);
+
+  const invalidateFilesForRepositoryChange = useCallback(
+    (detail: string | null = REPOSITORY_CHANGED_MESSAGE) => {
+      filesGenRef.current += 1;
+      filesHeadShaRef.current = null;
+      readyFilesGenRef.current = 0;
+      headMismatchLatchedRef.current = false;
+      mismatchDecisionHeadRef.current = undefined;
+      filesRepositoryChangePausedRef.current = true;
+      const nextState: FilesLoadState = {
+        kind: 'error',
+        cliUnavailable: false,
+        detail,
+      };
+      filesStateRef.current = nextState;
+      setFilesState(nextState);
+      setFilesEpoch((n) => n + 1);
+      activeFilesHeadShaRef.current = '';
+      activeFilesFetchGenRef.current = null;
+      clearPendingViewedMutations();
+      lastKnownViewedByHeadRef.current = null;
+      setDiffHeadMismatch(false);
+      setPendingServerDiffRefresh(false);
+      setFileFilterQuery('');
+    },
+    [clearPendingViewedMutations],
+  );
+
+  const resumeFilesAfterTargetConfirmed = useCallback(() => {
+    if (!filesRepositoryChangePausedRef.current) return;
+    filesRepositoryChangePausedRef.current = false;
+    filesStateRef.current = { kind: 'idle' };
+    setFilesState({ kind: 'idle' });
+  }, []);
+
+  const resetDiscussion = useCallback(() => {
+    discussionAbortRef.current?.abort();
+    olderAbortRef.current?.abort();
+    loadingOlderRef.current = false;
+    discussionGenRef.current += 1;
+    discussionResetSeqRef.current += 1;
+    discussionRef.current = null;
+    conversationTargetRef.current = '';
+    postedCommentsRef.current = [];
+    discussionActionLedgerRef.current = createEmptyDiscussionActionLedger();
+    setConversationTarget('');
+    setDiscussion(null);
+    setDiscussionError(null);
+    setDiscussionLoading(false);
+    setLoadingOlder(false);
+  }, []);
+
+  const clearTargetDialogs = useCallback(() => {
+    setReviewDialogOpen(false);
+    setMergeDialogOpen(false);
+    setDismissDialogOpen(false);
+    setRetargetDialogOpen(false);
+    setConfirmCloseOpen(false);
+    setLabelsEditorOpen(false);
+    setNewLabelInput('');
+  }, []);
+
+  const invalidateStaleRepositoryState = useCallback(
+    (detail: string | null = REPOSITORY_CHANGED_MESSAGE) => {
+      decisionAbortRef.current?.abort();
+      decisionHeadShaRef.current = null;
+      decisionResponseRef.current = null;
+      setDecisionResponse(null);
+      clearTargetDialogs();
+      invalidateFilesForRepositoryChange(detail);
+      resetDiscussion();
+    },
+    [clearTargetDialogs, invalidateFilesForRepositoryChange, resetDiscussion],
+  );
+
+  const handleRepositoryChanged = useCallback(
+    (message: string = REPOSITORY_CHANGED_MESSAGE) => {
+      invalidateStaleRepositoryState(message);
+      setDecisionError(message);
+      if (!decisionSupported) setDiscussionError(message);
+    },
+    [decisionSupported, invalidateStaleRepositoryState],
+  );
+
+  const activateConversationTarget = useCallback(
+    (url: string, source: 'decision' | 'discussion'): boolean => {
+      const normalized = normalizeGitHubPrUrl(url);
+      if (!normalized) return false;
+      const previous = conversationTargetRef.current;
+      if (previous === normalized) return false;
+      conversationTargetRef.current = normalized;
+      setConversationTarget(normalized);
+      clearTargetDialogs();
+      if (previous === '') return false;
+      discussionResetSeqRef.current += 1;
+      postedCommentsRef.current = [];
+      invalidateFilesForRepositoryChange();
+      const current = discussionRef.current;
+      if (current && normalizeGitHubPrUrl(current.url) !== normalized) {
+        discussionRef.current = null;
+        setDiscussion(null);
+        setDiscussionError(null);
+      }
+      if (source !== 'discussion') return false;
+      const currentDecision = decisionResponseRef.current?.decision;
+      if (
+        currentDecision &&
+        normalizeGitHubPrUrl(currentDecision.url) !== normalized
+      ) {
+        decisionAbortRef.current?.abort();
+        decisionHeadShaRef.current = null;
+        decisionResponseRef.current = null;
+        setDecisionResponse(null);
+        setLabelsEditorOpen(false);
+        setDecisionError(null);
+        return true;
+      }
+      return false;
+    },
+    [clearTargetDialogs, invalidateFilesForRepositoryChange],
+  );
+
+  const rememberConfirmedViewedState = useCallback(
+    (
+      headSha: string,
+      filePath: string,
+      state: DaemonGitHubPullRequestFileViewedState | undefined,
+      prNodeId?: string,
+    ) => {
+      if (!headSha) return;
+      const existing = lastKnownViewedByHeadRef.current;
+      const byPath =
+        existing && existing.headSha === headSha
+          ? new Map(existing.byPath)
+          : new Map<string, DaemonGitHubPullRequestFileViewedState>();
+      if (state === undefined) byPath.delete(filePath);
+      else byPath.set(filePath, state);
+      lastKnownViewedByHeadRef.current = {
+        headSha,
+        byPath,
+        prNodeId: prNodeId ?? existing?.prNodeId,
+      };
+    },
+    [],
+  );
+
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
     };
   }, []);
-
-  const selector = useMemo(
-    () => ({
-      ...(repo ? { repo } : {}),
-      ...(gitCwd ? { cwd: gitCwd } : {}),
-      ...(gitSessionId ? { sessionId: gitSessionId } : {}),
-    }),
-    [repo, gitCwd, gitSessionId],
-  );
 
   const loadDecision = useCallback(
     async (refresh: boolean) => {
@@ -492,6 +862,7 @@ export function PrPanelView({
       const controller = new AbortController();
       decisionAbortRef.current = controller;
       const gen = ++decisionGenRef.current;
+      const targetAtStart = conversationTargetRef.current;
       if (refresh) setRefreshing(true);
       else setDecisionLoading(true);
       setDecisionError(null);
@@ -500,9 +871,23 @@ export function PrPanelView({
           clientRef.current,
           workspaceCwd,
           prNumber,
-          { ...selector, refresh, signal: controller.signal },
+          { ...(repo ? { repo } : {}), refresh, signal: controller.signal },
         );
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
+        const fetchedTarget = normalizeGitHubPrUrl(data.decision.url);
+        const currentTarget = conversationTargetRef.current;
+        if (
+          currentTarget !== '' &&
+          fetchedTarget !== '' &&
+          fetchedTarget !== currentTarget &&
+          currentTarget !== targetAtStart
+        ) {
+          if (targetAtStart === '') {
+            handleRepositoryChanged();
+          }
+          return;
+        }
+        activateConversationTarget(data.decision.url, 'decision');
         const nextHeadSha = data.decision.headSha ?? null;
         const prevDecisionHeadSha = decisionHeadShaRef.current;
         const loadedFilesHeadSha = filesHeadShaRef.current;
@@ -516,9 +901,17 @@ export function PrPanelView({
         ) {
           filesGenRef.current += 1;
           filesHeadShaRef.current = null;
+          activeFilesHeadShaRef.current = '';
+          activeFilesFetchGenRef.current = null;
+          clearPendingViewedMutations();
+          filesStateRef.current = { kind: 'idle' };
+          readyFilesGenRef.current = 0;
+          setDiffHeadMismatch(false);
           setFilesState({ kind: 'idle' });
         }
+        decisionResponseRef.current = data;
         setDecisionResponse(data);
+        resumeFilesAfterTargetConfirmed();
         onMetadataLoadedRef.current?.({
           title: data.decision.title,
           state: data.decision.state,
@@ -527,7 +920,11 @@ export function PrPanelView({
         });
       } catch (err) {
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
-        setDecisionError(extractPrActionErrorMessage(err));
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          handleRepositoryChanged(extractPrActionErrorMessage(err));
+        } else {
+          setDecisionError(extractPrActionErrorMessage(err));
+        }
       } finally {
         if (decisionGenRef.current === gen && aliveRef.current) {
           setDecisionLoading(false);
@@ -535,7 +932,16 @@ export function PrPanelView({
         }
       }
     },
-    [decisionSupported, workspaceCwd, prNumber, selector],
+    [
+      decisionSupported,
+      workspaceCwd,
+      prNumber,
+      repo,
+      clearPendingViewedMutations,
+      handleRepositoryChanged,
+      resumeFilesAfterTargetConfirmed,
+      activateConversationTarget,
+    ],
   );
 
   const hasDiscussionFetcher = Boolean(fetchDiscussion);
@@ -550,7 +956,9 @@ export function PrPanelView({
       const controller = new AbortController();
       discussionAbortRef.current = controller;
       const gen = ++discussionGenRef.current;
-      const startedAtSeq = ++discussionEventSeqRef.current;
+      const startedAtSeq = allocateDiscussionActionSeq();
+      const targetAtStart = conversationTargetRef.current;
+      discussionInFlightRef.current = true;
       olderAbortRef.current?.abort();
       loadingOlderRef.current = false;
       setLoadingOlder(false);
@@ -562,6 +970,24 @@ export function PrPanelView({
           return;
         }
         const fetched = res.discussion;
+        const fetchedTarget = normalizeGitHubPrUrl(fetched.url);
+        const currentTarget = conversationTargetRef.current;
+        if (
+          currentTarget !== '' &&
+          fetchedTarget !== '' &&
+          fetchedTarget !== currentTarget &&
+          currentTarget !== targetAtStart
+        ) {
+          if (targetAtStart === '') {
+            handleRepositoryChanged();
+          }
+          return;
+        }
+        if (!decisionSupported) setDecisionError(null);
+        const invalidatedDecision = activateConversationTarget(
+          fetched.url,
+          'discussion',
+        );
         // Reconcile only comments whose write completed after this GET began;
         // a refresh started after submission is authoritative and must allow
         // deletions on GitHub to disappear.
@@ -571,7 +997,7 @@ export function PrPanelView({
             !fetched.comments.some((c) => c.id === entry.comment.id),
         );
         postedCommentsRef.current = stillNewerPosted;
-        const nextDiscussion =
+        const withComments =
           stillNewerPosted.length > 0
             ? {
                 ...fetched,
@@ -585,83 +1011,272 @@ export function PrPanelView({
                     : undefined,
               }
             : fetched;
-        discussionRef.current = nextDiscussion;
-        setDiscussion(nextDiscussion);
+        const reconciled = reconcileDiscussionActions(
+          withComments,
+          startedAtSeq,
+          discussionActionLedgerRef.current,
+        );
+        discussionActionLedgerRef.current = reconciled.nextLedger;
+        discussionRef.current = reconciled.discussion;
+        setDiscussionWorkspace(res.workspaceCwd);
+        setDiscussion(reconciled.discussion);
+        if (!decisionSupported) resumeFilesAfterTargetConfirmed();
+        if (invalidatedDecision && decisionSupported) {
+          void loadDecision(true);
+        }
       } catch (err) {
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        setDiscussionError(extractPrActionErrorMessage(err));
+        const message = extractPrActionErrorMessage(err);
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          handleRepositoryChanged(message);
+          return;
+        }
+        setDiscussionError(message);
       } finally {
-        if (discussionGenRef.current === gen && aliveRef.current) {
-          setDiscussionLoading(false);
+        if (discussionGenRef.current === gen) {
+          discussionInFlightRef.current = false;
+          if (aliveRef.current) {
+            setDiscussionLoading(false);
+          }
         }
       }
     },
-    [discussionSupported, hasDiscussionFetcher],
+    [
+      discussionSupported,
+      decisionSupported,
+      hasDiscussionFetcher,
+      handleRepositoryChanged,
+      resumeFilesAfterTargetConfirmed,
+      activateConversationTarget,
+      loadDecision,
+    ],
   );
 
-  const loadFiles = useCallback(async () => {
-    const gen = ++filesGenRef.current;
-    filesHeadShaRef.current = null;
-    setFilesState({ kind: 'loading' });
-    try {
-      for (let attempt = 0; attempt <= 1; attempt += 1) {
-        const res = await clientRef.current
-          .workspaceByCwd(workspaceCwd)
-          .workspaceGitHubPullRequestFiles(
-            prNumber,
-            gitCwd,
-            gitSessionId,
-            repo,
-          );
-        if (filesGenRef.current !== gen || !aliveRef.current) return;
-        if (!res.available) {
-          filesHeadShaRef.current = null;
-          setFilesState({ kind: 'unavailable' });
-          return;
-        }
-        const expectedHeadSha = decisionHeadShaRef.current;
-        if (
-          expectedHeadSha !== null &&
-          Boolean(res.headSha) &&
-          res.headSha !== expectedHeadSha
-        ) {
-          // Discard a files snapshot from a superseded head (for instance from
-          // an overlapping shared read) and re-fetch once; never display stale
-          // files as current.
-          if (attempt < 1) {
-            continue;
-          }
-          filesHeadShaRef.current = null;
-          setFilesState({
-            kind: 'error',
-            cliUnavailable: false,
-            headMismatch: true,
-            detail: `${res.headSha.slice(0, 7)} ≠ ${expectedHeadSha.slice(0, 7)}`,
-          });
-          return;
-        }
-        filesHeadShaRef.current = res.headSha || null;
-        setFilesState({ kind: 'ready', data: res });
-        return;
-      }
-    } catch (err) {
-      if (filesGenRef.current !== gen || !aliveRef.current) return;
+  const loadFiles = useCallback(
+    async (refresh = false) => {
+      if (filesRepositoryChangePausedRef.current) return;
+      const gen = ++filesGenRef.current;
       filesHeadShaRef.current = null;
-      const cliUnavailable =
-        getDaemonErrorCode(err) === 'github_cli_unavailable';
-      setFilesState({
-        kind: 'error',
-        cliUnavailable,
-        detail: cliUnavailable ? null : daemonErrorMessage(err),
-      });
-    }
-  }, [workspaceCwd, prNumber, gitCwd, gitSessionId, repo]);
+      activeFilesFetchGenRef.current = gen;
+      const commitFilesState = (next: FilesLoadState) => {
+        filesStateRef.current = next;
+        setFilesState(next);
+      };
+      readyFilesGenRef.current = 0;
+      setDiffHeadMismatch(false);
+      commitFilesState({ kind: 'loading' });
+      try {
+        for (let attempt = 0; attempt <= 1; attempt += 1) {
+          const forceRefresh = refresh || attempt > 0;
+          const workspace = clientRef.current.workspaceByCwd(workspaceCwd);
+          const res = forceRefresh
+            ? await workspace.workspaceGitHubPullRequestFiles(
+                prNumber,
+                undefined,
+                undefined,
+                repo,
+                true,
+              )
+            : await workspace.workspaceGitHubPullRequestFiles(
+                prNumber,
+                undefined,
+                undefined,
+                repo,
+              );
+          if (filesGenRef.current !== gen || !aliveRef.current) return;
+          if (!res.available) {
+            filesHeadShaRef.current = null;
+            activeFilesHeadShaRef.current = '';
+            clearPendingViewedMutations();
+            commitFilesState({ kind: 'unavailable' });
+            return;
+          }
+          const expectedHeadSha = decisionHeadShaRef.current;
+          if (
+            expectedHeadSha !== null &&
+            Boolean(res.headSha) &&
+            res.headSha !== expectedHeadSha
+          ) {
+            // Discard a files snapshot from a superseded head (for instance from
+            // an overlapping shared read) and re-fetch once; never display stale
+            // files as current.
+            if (attempt < 1) {
+              continue;
+            }
+            filesHeadShaRef.current = null;
+            activeFilesHeadShaRef.current = '';
+            clearPendingViewedMutations();
+            commitFilesState({
+              kind: 'error',
+              cliUnavailable: false,
+              headMismatch: true,
+              detail: `${res.headSha.slice(0, 7)} ≠ ${expectedHeadSha.slice(0, 7)}`,
+            });
+            return;
+          }
+          const responseHead = res.headSha || '';
+          const previousActiveHead = activeFilesHeadShaRef.current;
+          if (
+            previousActiveHead !== '' &&
+            responseHead !== '' &&
+            previousActiveHead !== responseHead
+          ) {
+            clearPendingViewedMutations();
+          }
+          activeFilesHeadShaRef.current = responseHead;
+          filesHeadShaRef.current = res.headSha || null;
+          let nextData = res;
+          if (res.viewedStateStatus === 'unavailable') {
+            const prior = lastKnownViewedByHeadRef.current;
+            const sameNodeId =
+              res.prNodeId === undefined ||
+              prior?.prNodeId === undefined ||
+              res.prNodeId === prior.prNodeId;
+            if (
+              prior !== null &&
+              res.headSha !== '' &&
+              prior.headSha === res.headSha &&
+              sameNodeId
+            ) {
+              nextData = {
+                ...res,
+                ...(res.prNodeId === undefined && prior.prNodeId !== undefined
+                  ? { prNodeId: prior.prNodeId }
+                  : {}),
+                files: res.files.map((file) => {
+                  if (file.viewedState !== undefined) return file;
+                  const preserved = prior.byPath.get(file.path);
+                  return preserved !== undefined
+                    ? { ...file, viewedState: preserved }
+                    : file;
+                }),
+              };
+            } else if (
+              prior !== null &&
+              res.headSha !== '' &&
+              (prior.headSha !== res.headSha || !sameNodeId)
+            ) {
+              lastKnownViewedByHeadRef.current = null;
+            }
+          } else if (res.headSha !== '') {
+            const byPath = new Map<
+              string,
+              DaemonGitHubPullRequestFileViewedState
+            >();
+            for (const file of res.files) {
+              if (file.viewedState !== undefined) {
+                byPath.set(file.path, file.viewedState);
+              }
+            }
+            if (byPath.size > 0 || res.viewedStateStatus === 'available') {
+              lastKnownViewedByHeadRef.current = {
+                headSha: res.headSha,
+                byPath,
+                prNodeId: res.prNodeId,
+              };
+            }
+          }
+          const deferred = deferredViewedOutcomesRef.current;
+          if (deferred.size > 0) {
+            const prKey = viewedPrKeyRef.current;
+            const applied: Array<{
+              path: string;
+              outcome: DeferredViewedOutcome;
+            }> = [];
+            let nextPrNodeId = nextData.prNodeId;
+            const responsePrNodeId = nextData.prNodeId;
+            const files = nextData.files.map((file) => {
+              const outcome = deferred.get(file.path);
+              if (
+                !outcome ||
+                outcome.prKey !== prKey ||
+                outcome.headSha !== responseHead ||
+                (outcome.expectedPrNodeId !== undefined &&
+                  responsePrNodeId !== outcome.expectedPrNodeId)
+              ) {
+                return file;
+              }
+              applied.push({ path: file.path, outcome });
+              if (outcome.prNodeId !== undefined) {
+                nextPrNodeId = outcome.prNodeId;
+              }
+              if (outcome.state === undefined) {
+                const { viewedState: _removed, ...rest } = file;
+                return rest;
+              }
+              return { ...file, viewedState: outcome.state };
+            });
+            for (const [path, outcome] of Array.from(deferred.entries())) {
+              if (outcome.prKey === prKey && outcome.headSha === responseHead) {
+                deferred.delete(path);
+              }
+            }
+            for (const entry of applied) {
+              rememberConfirmedViewedState(
+                responseHead,
+                entry.path,
+                entry.outcome.state,
+                entry.outcome.prNodeId,
+              );
+            }
+            nextData = {
+              ...nextData,
+              files,
+              ...(nextPrNodeId !== undefined ? { prNodeId: nextPrNodeId } : {}),
+            };
+          }
+          readyFilesGenRef.current = gen;
+          setFilesEpoch((n) => n + 1);
+          commitFilesState({ kind: 'ready', data: nextData });
+          return;
+        }
+      } catch (err) {
+        if (filesGenRef.current !== gen || !aliveRef.current) return;
+        const code = getDaemonErrorCode(err);
+        if (
+          code === 'github_repository_changed' ||
+          code === 'github_repository_unconfirmed'
+        ) {
+          handleRepositoryChanged(extractPrActionErrorMessage(err));
+          return;
+        }
+        filesHeadShaRef.current = null;
+        const cliUnavailable = code === 'github_cli_unavailable';
+        commitFilesState({
+          kind: 'error',
+          cliUnavailable,
+          detail: cliUnavailable ? null : daemonErrorMessage(err),
+        });
+      } finally {
+        if (activeFilesFetchGenRef.current === gen) {
+          activeFilesFetchGenRef.current = null;
+        }
+      }
+    },
+    [
+      workspaceCwd,
+      prNumber,
+      repo,
+      clearPendingViewedMutations,
+      rememberConfirmedViewedState,
+      handleRepositoryChanged,
+    ],
+  );
+
+  const activeFileDiffFetcher = effectiveFileDiffSupported
+    ? fetchFileDiff
+    : undefined;
 
   useEffect(() => {
     setActiveSection(initialSection);
+    setGuideMounted(initialSection === 'guide');
   }, [initialSection, navigationSeq, prNumber, workspaceCwd]);
+
+  useEffect(() => {
+    if (activeSection === 'guide') setGuideMounted(true);
+  }, [activeSection]);
 
   useEffect(() => {
     if (initialFragment?.trim()) setActiveSection('summary');
@@ -669,20 +1284,31 @@ export function PrPanelView({
 
   useEffect(() => {
     filesGenRef.current += 1;
+    filesRepositoryChangePausedRef.current = false;
     olderAbortRef.current?.abort();
     loadingOlderRef.current = false;
     setLoadingOlder(false);
     decisionHeadShaRef.current = null;
     filesHeadShaRef.current = null;
+    readyFilesGenRef.current = 0;
     headMismatchLatchedRef.current = false;
     mismatchDecisionHeadRef.current = undefined;
     postedCommentsRef.current = [];
+    discussionActionLedgerRef.current = createEmptyDiscussionActionLedger();
     setDecisionResponse(null);
     setDecisionError(null);
     discussionRef.current = null;
     setDiscussion(null);
     setDiscussionError(null);
+    setDiffHeadMismatch(false);
     setFilesState({ kind: 'idle' });
+    activeFilesHeadShaRef.current = '';
+    activeFilesFetchGenRef.current = null;
+    clearPendingViewedMutations();
+    lastKnownViewedByHeadRef.current = null;
+    filesStateRef.current = { kind: 'idle' };
+    setManualRefreshEpoch(0);
+    setPendingServerDiffRefresh(false);
     setFileFilterQuery('');
     setFeedback(null);
     setConfirmCloseOpen(false);
@@ -697,7 +1323,170 @@ export function PrPanelView({
       discussionAbortRef.current?.abort();
       olderAbortRef.current?.abort();
     };
-  }, [loadDecision, loadDiscussion]);
+  }, [loadDecision, loadDiscussion, clearPendingViewedMutations]);
+
+  const handleToggleFileViewed = useCallback(
+    async (file: DaemonGitHubPullRequestFile) => {
+      if (!viewedFilesSupported) return;
+      if (pendingViewedMutationsRef.current.has(file.path)) return;
+      const prKey = viewedPrKeyRef.current;
+      const currentState = filesStateRef.current;
+      const headSha =
+        currentState.kind === 'ready' ? currentState.data.headSha : '';
+      const previousState = file.viewedState;
+      const expectedPrNodeId =
+        currentState.kind === 'ready' ? currentState.data.prNodeId : undefined;
+      const nextViewed = previousState !== 'VIEWED';
+      const optimisticState: DaemonGitHubPullRequestFileViewedState = nextViewed
+        ? 'VIEWED'
+        : 'UNVIEWED';
+      const token = ++nextViewedMutationTokenRef.current;
+
+      const applyFileStateOnly = (
+        state: DaemonGitHubPullRequestFileViewedState | undefined,
+        prNodeId?: string,
+      ) => {
+        setFilesState((prev) => {
+          if (prev.kind !== 'ready') return prev;
+          const updatedFiles = prev.data.files.map((item) => {
+            if (item.path !== file.path) return item;
+            if (state === undefined) {
+              const { viewedState: _removed, ...rest } = item;
+              return rest;
+            }
+            return { ...item, viewedState: state };
+          });
+          const next: FilesLoadState = {
+            kind: 'ready',
+            data: {
+              ...prev.data,
+              ...(prNodeId !== undefined ? { prNodeId } : {}),
+              files: updatedFiles,
+            },
+          };
+          filesStateRef.current = next;
+          return next;
+        });
+      };
+
+      const isActiveMutation = (): boolean => {
+        if (!aliveRef.current) return false;
+        if (viewedPrKeyRef.current !== prKey) return false;
+        return (
+          pendingViewedMutationsRef.current.get(file.path)?.token === token
+        );
+      };
+
+      pendingViewedMutationsRef.current.set(file.path, {
+        token,
+        previousState,
+        prKey,
+        headSha,
+        expectedPrNodeId,
+      });
+      setPendingViewedPaths(new Set(pendingViewedMutationsRef.current.keys()));
+      applyFileStateOnly(optimisticState);
+
+      try {
+        const result = await setWorkspaceGitHubPrFileViewed(
+          clientRef.current,
+          workspaceCwd,
+          prNumber,
+          {
+            path: file.path,
+            viewed: nextViewed,
+            ...(repo ? { repo } : {}),
+            ...(expectedPrNodeId !== undefined ? { expectedPrNodeId } : {}),
+          },
+        );
+        if (!isActiveMutation()) return;
+        const latest = filesStateRef.current;
+        const targetMatches = (responsePrNodeId?: string): boolean =>
+          expectedPrNodeId === undefined ||
+          responsePrNodeId === expectedPrNodeId;
+        if (
+          latest.kind === 'ready' &&
+          activeFilesFetchGenRef.current === null &&
+          (headSha === '' || latest.data.headSha === headSha) &&
+          targetMatches(latest.data.prNodeId)
+        ) {
+          rememberConfirmedViewedState(
+            headSha,
+            file.path,
+            result.viewedState,
+            result.prNodeId,
+          );
+          applyFileStateOnly(result.viewedState, result.prNodeId);
+        } else if (
+          activeFilesFetchGenRef.current !== null ||
+          latest.kind !== 'ready'
+        ) {
+          deferredViewedOutcomesRef.current.set(file.path, {
+            prKey,
+            headSha,
+            expectedPrNodeId,
+            state: result.viewedState,
+            prNodeId: result.prNodeId,
+          });
+        }
+      } catch (err) {
+        if (!isActiveMutation()) return;
+        const latest = filesStateRef.current;
+        const targetMatches = (responsePrNodeId?: string): boolean =>
+          expectedPrNodeId === undefined ||
+          responsePrNodeId === expectedPrNodeId;
+        if (
+          latest.kind === 'ready' &&
+          activeFilesFetchGenRef.current === null &&
+          (headSha === '' || latest.data.headSha === headSha) &&
+          targetMatches(latest.data.prNodeId)
+        ) {
+          applyFileStateOnly(previousState);
+        } else if (
+          activeFilesFetchGenRef.current !== null ||
+          latest.kind !== 'ready'
+        ) {
+          deferredViewedOutcomesRef.current.set(file.path, {
+            prKey,
+            headSha,
+            expectedPrNodeId,
+            state: previousState,
+          });
+        }
+        const code = getDaemonErrorCode(err);
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? (err as { status?: unknown }).status
+            : undefined;
+        const detail = extractPrActionErrorMessage(err);
+        setFeedback({
+          kind: 'error',
+          text:
+            code === 'pr_action_forbidden' || status === 403
+              ? t('prPanel.files.viewedForbidden')
+              : detail || t('prPanel.files.viewedSyncFailed'),
+        });
+      } finally {
+        const pending = pendingViewedMutationsRef.current.get(file.path);
+        if (pending?.token === token) {
+          pendingViewedMutationsRef.current.delete(file.path);
+          if (aliveRef.current) {
+            setPendingViewedPaths(
+              new Set(pendingViewedMutationsRef.current.keys()),
+            );
+          }
+        }
+      }
+    },
+    [
+      viewedFilesSupported,
+      workspaceCwd,
+      prNumber,
+      repo,
+      t,
+      rememberConfirmedViewedState,
+    ],
+  );
 
   useEffect(() => {
     if (activeSection === 'changes' && filesState.kind === 'idle') {
@@ -731,6 +1520,14 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
+        const fetchedTarget = normalizeGitHubPrUrl(res.discussion.url);
+        const expectedTarget =
+          conversationTargetRef.current ||
+          normalizeGitHubPrUrl(discussionRef.current?.url);
+        if (fetchedTarget !== expectedTarget) {
+          handleRepositoryChanged();
+          return;
+        }
         const prev = discussionRef.current;
         const next = prev
           ? {
@@ -752,7 +1549,12 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        setDiscussionError(extractPrActionErrorMessage(err));
+        const message = extractPrActionErrorMessage(err);
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          handleRepositoryChanged(message);
+          return;
+        }
+        setDiscussionError(message);
       })
       .finally(() => {
         if (discussionGenRef.current === gen && aliveRef.current) {
@@ -760,18 +1562,91 @@ export function PrPanelView({
           setLoadingOlder(false);
         }
       });
-  }, [discussionSupported, discussion]);
+  }, [discussionSupported, discussion, handleRepositoryChanged]);
+
+  const deliverCommentSuccess = useCallback(
+    (comment: PrPostedComment, postedAtSeq: number) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingCommentSuccesses: [
+          ...(state.pendingCommentSuccesses ?? []),
+          { comment, postedAtSeq },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
+  const deliverReplySuccess = useCallback(
+    (threadId: string, comment: PrReviewThreadComment, postedAtSeq: number) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingReplySuccesses: [
+          ...(state.pendingReplySuccesses ?? []),
+          { threadId, comment, postedAtSeq },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
+  const deliverResolutionSuccess = useCallback(
+    (
+      thread: PrReviewThreadResolutionResult['thread'],
+      updatedAtSeq: number,
+    ) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingResolutionSuccesses: [
+          ...(state.pendingResolutionSuccesses ?? []),
+          { thread, updatedAtSeq },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
+
+  const deliverReactionSuccess = useCallback(
+    (
+      subjectId: string,
+      reactionGroups: readonly PrReactionGroup[],
+      updatedAtSeq: number,
+    ) => {
+      if (!draftStore) return;
+      draftStore.update(discussionIdentityKey, (state) => ({
+        ...state,
+        pendingReactionSuccesses: [
+          ...(state.pendingReactionSuccesses ?? []),
+          { subjectId, reactionGroups, updatedAtSeq },
+        ],
+      }));
+    },
+    [discussionIdentityKey, draftStore],
+  );
 
   const handleCreateComment = useCallback(
     async (body: string) => {
       if (!createComment) return;
-      const result = await createComment(body);
-      if (!aliveRef.current) return;
+      if (!canSubmitCommentRef.current || !actionRepo) {
+        throw new Error(t('prPanel.discussion.composer.failed'));
+      }
+      const resetSeq = discussionResetSeqRef.current;
+      const prKey = activePrKeyRef.current;
+      const result = await createComment(body, actionRepo);
+      // Acknowledge the original draft without appending to a reset timeline.
+      if (discussionResetSeqRef.current !== resetSeq) return;
+      const postedAtSeq = allocateDiscussionActionSeq();
       const appended: PrDiscussionComment = {
         ...result.comment,
         kind: 'issue_comment',
       };
-      const postedAtSeq = ++discussionEventSeqRef.current;
+      if (!aliveRef.current || activePrKeyRef.current !== prKey) {
+        deliverCommentSuccess(result.comment, postedAtSeq);
+        return;
+      }
       postedCommentsRef.current = [
         ...postedCommentsRef.current.filter(
           (entry) => entry.comment.id !== appended.id,
@@ -794,26 +1669,249 @@ export function PrPanelView({
         void loadDiscussion(true);
       }
     },
-    [createComment, loadDiscussion],
+    [
+      createComment,
+      actionRepo,
+      deliverCommentSuccess,
+      discussionResetSeqRef,
+      loadDiscussion,
+      t,
+    ],
   );
 
+  const {
+    handleReplyToReviewThread,
+    handleSetReviewThreadResolution,
+    handleToggleReaction,
+    pendingReactionSubjectIds,
+  } = usePrDiscussionActions({
+    aliveRef,
+    activePrKeyRef,
+    discussionActionLedgerRef,
+    discussionRef,
+    fetchDiscussionRef,
+    setDiscussion,
+    loadDiscussion,
+    loadDecision,
+    replyToReviewThread,
+    deliverReplySuccess,
+    deliverResolutionSuccess,
+    deliverReactionSuccess,
+    setReviewThreadResolution,
+    toggleReaction,
+    actionRepo,
+    draftStore,
+    draftKey: discussionIdentityKey,
+    formatErrorMessage: extractPrActionErrorMessage,
+  });
+
+  useEffect(() => {
+    if (!draftStore) return;
+    const applyPendingSuccesses = () => {
+      const state = draftStore.get(discussionIdentityKey);
+      const pendingReplies = state.pendingReplySuccesses ?? [];
+      const pendingComments = state.pendingCommentSuccesses ?? [];
+      const pendingResolutions = state.pendingResolutionSuccesses ?? [];
+      const pendingReactions = state.pendingReactionSuccesses ?? [];
+      if (
+        pendingReplies.length === 0 &&
+        pendingComments.length === 0 &&
+        pendingResolutions.length === 0 &&
+        pendingReactions.length === 0
+      ) {
+        return;
+      }
+      draftStore.update(discussionIdentityKey, (current) => {
+        if (
+          (current.pendingReplySuccesses?.length ?? 0) === 0 &&
+          (current.pendingCommentSuccesses?.length ?? 0) === 0 &&
+          (current.pendingResolutionSuccesses?.length ?? 0) === 0 &&
+          (current.pendingReactionSuccesses?.length ?? 0) === 0
+        ) {
+          return current;
+        }
+        const next = { ...current };
+        delete next.pendingReplySuccesses;
+        delete next.pendingCommentSuccesses;
+        delete next.pendingResolutionSuccesses;
+        delete next.pendingReactionSuccesses;
+        return next;
+      });
+      for (const entry of pendingReplies) {
+        const ledger = discussionActionLedgerRef.current;
+        ledger.threadReplies = [
+          ...ledger.threadReplies.filter(
+            (e) => e.comment.id !== entry.comment.id,
+          ),
+          {
+            threadId: entry.threadId,
+            comment: entry.comment,
+            postedAtSeq: entry.postedAtSeq,
+          },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReviewThreadReplyToDiscussion(
+            prev,
+            entry.threadId,
+            entry.comment,
+          );
+          discussionRef.current = next;
+          setDiscussion(next);
+        } else if (
+          fetchDiscussionRef.current &&
+          !discussionInFlightRef.current
+        ) {
+          void loadDiscussion(true);
+        }
+      }
+      for (const entry of pendingComments) {
+        const appended: PrDiscussionComment = {
+          ...entry.comment,
+          kind: 'issue_comment',
+        };
+        postedCommentsRef.current = [
+          ...postedCommentsRef.current.filter(
+            (item) => item.comment.id !== appended.id,
+          ),
+          { comment: appended, postedAtSeq: entry.postedAtSeq },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const alreadyPresent = prev.comments.some(
+            (c) => c.id === appended.id,
+          );
+          const next: PrDiscussionData = {
+            ...prev,
+            comments: mergeCommentsById(prev.comments, [appended]),
+            commentsTotalCount:
+              !alreadyPresent && prev.commentsTotalCount !== undefined
+                ? prev.commentsTotalCount + 1
+                : prev.commentsTotalCount,
+          };
+          discussionRef.current = next;
+          setDiscussion(next);
+        } else if (
+          fetchDiscussionRef.current &&
+          !discussionInFlightRef.current
+        ) {
+          void loadDiscussion(true);
+        }
+      }
+      for (const entry of pendingResolutions) {
+        const ledger = discussionActionLedgerRef.current;
+        ledger.threadResolutions = [
+          ...ledger.threadResolutions.filter(
+            (e) => e.thread.id !== entry.thread.id,
+          ),
+          { thread: entry.thread, updatedAtSeq: entry.updatedAtSeq },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReviewThreadResolutionToDiscussion(
+            prev,
+            entry.thread,
+          );
+          discussionRef.current = next;
+          setDiscussion(next);
+        }
+        void loadDecision(true);
+      }
+      for (const entry of pendingReactions) {
+        const ledger = discussionActionLedgerRef.current;
+        ledger.reactions = [
+          ...ledger.reactions.filter((e) => e.subjectId !== entry.subjectId),
+          {
+            subjectId: entry.subjectId,
+            reactionGroups: [...entry.reactionGroups],
+            updatedAtSeq: entry.updatedAtSeq,
+          },
+        ];
+        const prev = discussionRef.current;
+        if (prev) {
+          const next = applyReactionGroupsToDiscussion(prev, entry.subjectId, [
+            ...entry.reactionGroups,
+          ]);
+          discussionRef.current = next;
+          setDiscussion(next);
+        }
+      }
+    };
+    applyPendingSuccesses();
+    return draftStore.subscribe(discussionIdentityKey, applyPendingSuccesses);
+  }, [
+    discussionIdentityKey,
+    draftStore,
+    loadDecision,
+    loadDiscussion,
+    setDiscussion,
+  ]);
+
   const handleRefreshAll = useCallback(() => {
+    setManualRefreshEpoch((n) => n + 1);
+    setPendingServerDiffRefresh(true);
     void loadDecision(true);
     void loadDiscussion(true);
+    if (activeSection === 'guide') {
+      setGuideRefreshSeq((n) => n + 1);
+    }
     // Resolving a known mismatch must revalidate files even on Summary: when
     // the branch returns to the same decision head, neither release condition
     // can otherwise become true and submission would stay blocked forever.
     if (activeSection === 'changes' || headMismatchLatchedRef.current) {
-      void loadFiles();
-    } else if (filesState.kind !== 'idle') {
+      void loadFiles(true);
+    } else if (
+      filesState.kind !== 'idle' &&
+      !filesRepositoryChangePausedRef.current
+    ) {
       filesGenRef.current += 1;
       filesHeadShaRef.current = null;
+      activeFilesFetchGenRef.current = null;
+      filesStateRef.current = { kind: 'idle' };
+      readyFilesGenRef.current = 0;
+      setDiffHeadMismatch(false);
       setFilesState({ kind: 'idle' });
     }
   }, [activeSection, filesState.kind, loadDecision, loadDiscussion, loadFiles]);
 
-  const decision = decisionResponse?.decision;
-  const effectivePrUrl = decision?.url || prUrl;
+  const handleRetryDecision = useCallback(() => {
+    void loadDecision(false);
+    if (discussionSupported && fetchDiscussionRef.current) {
+      void loadDiscussion(true);
+    }
+  }, [discussionSupported, loadDecision, loadDiscussion]);
+
+  const handleDiffHeadMismatch = useCallback(() => {
+    if (
+      readyFilesGenRef.current === 0 ||
+      filesGenRef.current !== readyFilesGenRef.current
+    ) {
+      return;
+    }
+    headMismatchLatchedRef.current = true;
+    if (
+      mismatchDecisionHeadRef.current === undefined ||
+      (mismatchDecisionHeadRef.current === null &&
+        decisionHeadShaRef.current !== null)
+    ) {
+      mismatchDecisionHeadRef.current = decisionHeadShaRef.current;
+    }
+    setDiffHeadMismatch(true);
+  }, []);
+
+  const canSubmitComment =
+    Boolean(actionRepo) &&
+    decisionError === null &&
+    (!decisionSupported ||
+      (decision !== undefined &&
+        !decisionLoading &&
+        !refreshing &&
+        sameGitHubPullRequestUrl(decision.url, discussion?.url)));
+  canSubmitCommentRef.current = canSubmitComment;
+  const canShowCommentComposer =
+    decisionError === null &&
+    !(refreshing && decision !== undefined) &&
+    (decision !== undefined || discussion !== undefined);
   const safePrUrl = isSafeHttpUrl(effectivePrUrl) ? effectivePrUrl : undefined;
   const effectiveTitle =
     decision?.title || discussion?.title || initialTitle || `#${prNumber}`;
@@ -833,6 +1931,70 @@ export function PrPanelView({
         : null,
     [effectivePrUrl, decision],
   );
+  const defaultBranch = decision?.defaultBranch ?? retargetDefaultBranch;
+  const rawStackContext = useMemo(
+    () =>
+      dialogPr
+        ? deriveSessionPrStackRetargetContextForPr(catalogSessions, {
+            number: dialogPr.number,
+            url: dialogPr.url,
+            headRefName: dialogPr.headRefName,
+            baseRefName: dialogPr.baseRefName,
+            state: dialogPr.state,
+          })
+        : undefined,
+    [catalogSessions, dialogPr],
+  );
+  const probeStackContext = useMemo(
+    () =>
+      dialogPr
+        ? deriveSessionPrStackRetargetContextForPr(
+            catalogSessions,
+            {
+              number: dialogPr.number,
+              url: dialogPr.url,
+              headRefName: dialogPr.headRefName,
+              baseRefName: dialogPr.baseRefName,
+              state: dialogPr.state,
+            },
+            { defaultBranch: STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL },
+          )
+        : undefined,
+    [dialogPr, catalogSessions],
+  );
+  const stackContext = useMemo(() => {
+    if (!dialogPr) return undefined;
+    if (defaultBranch) {
+      return deriveSessionPrStackRetargetContextForPr(
+        catalogSessions,
+        {
+          number: dialogPr.number,
+          url: dialogPr.url,
+          headRefName: dialogPr.headRefName,
+          baseRefName: dialogPr.baseRefName,
+          state: dialogPr.state,
+        },
+        { defaultBranch },
+      );
+    }
+    if (retargetSupported) return undefined;
+    if (!rawStackContext?.needsRetargetAfterUpstreamMerge) {
+      return rawStackContext;
+    }
+    return {
+      ...rawStackContext,
+      isStackedTarget: rawStackContext.targetsOpenUpstreamPr,
+      needsRetargetAfterUpstreamMerge: false,
+      recommendedBaseBranch: undefined,
+      syncFollowUpPrompt: undefined,
+    };
+  }, [
+    catalogSessions,
+    defaultBranch,
+    dialogPr,
+    rawStackContext,
+    retargetSupported,
+  ]);
 
   const handleAfterMutation = useCallback(
     (resultText?: string, kind: 'success' | 'error' = 'success') => {
@@ -846,20 +2008,35 @@ export function PrPanelView({
     [discussionSupported, loadDecision, loadDiscussion],
   );
 
+  // Reads follow the checkout. Actions belong to the PR the user is viewing.
+  const selector = useMemo(
+    () => (actionRepo ? { repo: actionRepo } : {}),
+    [actionRepo],
+  );
   const mergeHandlers = useMemo<SessionPrMergeHandlers>(
     () => ({
       getMergeInfo: () =>
         getWorkspaceGitHubPrMergeInfo(client, workspaceCwd, prNumber, selector),
-      merge: (_p, opts) =>
-        mergeWorkspaceGitHubPr(client, workspaceCwd, prNumber, opts, selector),
-      enableAutoMerge: (_p, opts) =>
-        enableWorkspaceGitHubPrAutoMerge(
+      merge: (_p, opts) => {
+        actionExpectedHeadRef.current = opts.expectedHeadSha;
+        return mergeWorkspaceGitHubPr(
           client,
           workspaceCwd,
           prNumber,
           opts,
           selector,
-        ),
+        );
+      },
+      enableAutoMerge: (_p, opts) => {
+        actionExpectedHeadRef.current = opts.expectedHeadSha;
+        return enableWorkspaceGitHubPrAutoMerge(
+          client,
+          workspaceCwd,
+          prNumber,
+          opts,
+          selector,
+        );
+      },
       disableAutoMerge: () =>
         disableWorkspaceGitHubPrAutoMerge(
           client,
@@ -885,18 +2062,90 @@ export function PrPanelView({
           prNumber,
           selector,
         ),
-      dismissReview: (_p, reviewId, message) =>
-        dismissWorkspaceGitHubPrReview(
+      dismissReview: (_p, reviewId, message) => {
+        actionExpectedHeadRef.current = decisionHeadShaRef.current;
+        return dismissWorkspaceGitHubPrReview(
           client,
           workspaceCwd,
           prNumber,
           reviewId,
           { message },
           selector,
+        );
+      },
+    }),
+    [client, workspaceCwd, prNumber, selector],
+  );
+
+  const retargetHandlers = useMemo<SessionPrRetargetHandlers>(
+    () => ({
+      getRetargetInfo: () =>
+        getWorkspaceGitHubPrRetargetInfo(
+          client,
+          workspaceCwd,
+          prNumber,
+          selector,
+        ),
+      retarget: (_p, options) =>
+        retargetWorkspaceGitHubPr(
+          client,
+          workspaceCwd,
+          prNumber,
+          options,
+          selector,
         ),
     }),
     [client, workspaceCwd, prNumber, selector],
   );
+
+  const needsStackDefault = hasStackRelationship(probeStackContext);
+  const dialogDefaultBranchKey = dialogPr
+    ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
+    : undefined;
+  useEffect(() => {
+    setRetargetDefaultBranch(undefined);
+    retargetDefaultBranchKeyRef.current = undefined;
+  }, [dialogDefaultBranchKey]);
+  useEffect(() => {
+    if (
+      !retargetSupported ||
+      !dialogPr ||
+      !dialogDefaultBranchKey ||
+      decision?.defaultBranch ||
+      retargetDefaultBranch ||
+      !needsStackDefault ||
+      retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
+    ) {
+      return;
+    }
+    retargetDefaultBranchKeyRef.current = dialogDefaultBranchKey;
+    let cancelled = false;
+    void Promise.resolve(retargetHandlers.getRetargetInfo(dialogPr))
+      .then((info) => {
+        if (cancelled) return;
+        const branch = info?.defaultBranch?.trim();
+        if (branch) setRetargetDefaultBranch(branch);
+      })
+      .catch(() => {
+        if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
+          retargetDefaultBranchKeyRef.current = undefined;
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
+        retargetDefaultBranchKeyRef.current = undefined;
+      }
+    };
+  }, [
+    decision?.defaultBranch,
+    dialogDefaultBranchKey,
+    dialogPr,
+    retargetDefaultBranch,
+    retargetHandlers,
+    retargetSupported,
+    needsStackDefault,
+  ]);
 
   const runDirectAction = async (
     actionKey: string,
@@ -943,6 +2192,7 @@ export function PrPanelView({
         { expectedHeadSha },
         selector,
       );
+      syncPrHandledInEventInbox(false, expectedHeadSha);
       return t('prDecision.actions.branchUpdated');
     });
   };
@@ -1028,6 +2278,7 @@ export function PrPanelView({
           }),
         };
       }
+      syncPrHandledInEventInbox(false, expectedHeadSha);
       return `${t('prDecision.actions.rerunQueued', { count: res.rerunRunIds.length })}${extraMsg}`;
     });
   };
@@ -1043,6 +2294,7 @@ export function PrPanelView({
 
   const decisionHeadSha = decision?.headSha;
   const knownFilesHeadMismatch =
+    diffHeadMismatch ||
     (filesState.kind === 'error' && filesState.headMismatch === true) ||
     (filesState.kind === 'ready' &&
       decisionHeadSha !== undefined &&
@@ -1056,19 +2308,25 @@ export function PrPanelView({
   // A pending or failed reload leaves the decision head unchanged, so the block
   // holds. Files stay lazily unloaded on Summary, so agreement is not required.
   const filesAgreeWithDecision =
+    !refreshing &&
+    decisionError === null &&
     filesState.kind === 'ready' &&
     decisionHeadSha !== undefined &&
     Boolean(filesState.data.headSha) &&
     filesState.data.headSha === decisionHeadSha;
   if (knownFilesHeadMismatch) {
     headMismatchLatchedRef.current = true;
-    if (mismatchDecisionHeadRef.current === undefined) {
+    if (
+      mismatchDecisionHeadRef.current === undefined ||
+      (mismatchDecisionHeadRef.current === null &&
+        decisionHeadSha !== undefined)
+    ) {
       mismatchDecisionHeadRef.current = decisionHeadSha ?? null;
     }
   } else if (
     filesAgreeWithDecision ||
     (decisionHeadSha !== undefined &&
-      mismatchDecisionHeadRef.current !== undefined &&
+      mismatchDecisionHeadRef.current != null &&
       decisionHeadSha !== mismatchDecisionHeadRef.current)
   ) {
     headMismatchLatchedRef.current = false;
@@ -1078,8 +2336,16 @@ export function PrPanelView({
     knownFilesHeadMismatch || headMismatchLatchedRef.current;
 
   const perms = computeActionFlags(
-    decision,
+    actionRepo &&
+      decisionError === null &&
+      !decisionLoading &&
+      !refreshing &&
+      decision !== undefined &&
+      normalizeGitHubPrUrl(decision.url) === conversationTarget
+      ? decision
+      : undefined,
     actionsSupported,
+    retargetSupported,
     rerunnableFailedRunIds.length,
     effectiveHeadMismatch,
   );
@@ -1151,6 +2417,11 @@ export function PrPanelView({
     });
   }, []);
 
+  const handleOpenGuideFile = useCallback((filePath: string) => {
+    setFileFilterQuery(filePath);
+    setActiveSection('changes');
+  }, []);
+
   return (
     <div className={styles.panel} data-testid="pr-panel-view">
       <div className={styles.toolbar} data-testid="pr-panel-toolbar">
@@ -1160,6 +2431,7 @@ export function PrPanelView({
           aria-label={t('prPanel.tabs.ariaLabel')}
         >
           <button
+            ref={summaryTabRef}
             type="button"
             role="tab"
             aria-selected={activeSection === 'summary'}
@@ -1168,6 +2440,16 @@ export function PrPanelView({
             onClick={() => setActiveSection('summary')}
           >
             {t('prPanel.tabs.summary')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'guide'}
+            className={`${styles.segmentBtn} ${activeSection === 'guide' ? styles.segmentBtnActive : ''}`}
+            data-testid="pr-panel-tab-guide"
+            onClick={() => setActiveSection('guide')}
+          >
+            {t('prPanel.tabs.guide')}
           </button>
           <button
             type="button"
@@ -1315,6 +2597,15 @@ export function PrPanelView({
                     {t('prDecision.actions.updateBranch')}
                   </DropdownMenuItem>
                 )}
+                {perms.canRetarget && (
+                  <DropdownMenuItem
+                    data-testid="pr-panel-menu-retarget"
+                    onSelect={() => setRetargetDialogOpen(true)}
+                  >
+                    <GitBranchIcon size={14} aria-hidden="true" />
+                    {t('prDecision.actions.changeBase')}
+                  </DropdownMenuItem>
+                )}
                 {perms.canRerunCi && (
                   <DropdownMenuItem
                     data-testid="pr-panel-menu-rerun-ci"
@@ -1358,6 +2649,7 @@ export function PrPanelView({
                   <>
                     {(perms.canDismiss ||
                       perms.canUpdateBranch ||
+                      perms.canRetarget ||
                       perms.canRerunCi ||
                       perms.canEditLabels ||
                       perms.canConvertToDraft ||
@@ -1481,6 +2773,9 @@ export function PrPanelView({
                       decision?.reviewDecision === 'changes_requested'
                     }
                     compact
+                    onStarted={() =>
+                      syncPrHandledInEventInbox(false, decisionHeadSha)
+                    }
                   />
                 )}
               </div>
@@ -1565,7 +2860,7 @@ export function PrPanelView({
                     type="button"
                     className={styles.compactBtn}
                     data-testid="pr-panel-decision-retry"
-                    onClick={() => void loadDecision(false)}
+                    onClick={handleRetryDecision}
                   >
                     <RefreshCwIcon size={13} aria-hidden="true" />
                     {t('prDecision.retry')}
@@ -1761,10 +3056,40 @@ export function PrPanelView({
           </>
         )}
 
+        {activeSection === 'summary' &&
+          discussionSupported &&
+          discussion &&
+          !discussionLoading &&
+          !discussionError &&
+          !decisionLoading &&
+          !decisionError &&
+          !refreshing &&
+          discussionWorkspace === workspaceCwd &&
+          decisionResponse?.workspaceCwd === workspaceCwd &&
+          decision?.number === prNumber &&
+          decision.url === discussion.url &&
+          decision.headSha &&
+          decision.headSha === discussion.headSha &&
+          (decision.state === 'open' || decision.state === 'draft') && (
+            <PrDependencyCandidate
+              {...{
+                discussion,
+                workspaceCwd,
+                prUrl,
+                prNumber,
+                repo,
+                onUnmountFocus: () => summaryTabRef.current?.focus(),
+              }}
+            />
+          )}
         {(discussionSupported || decision !== undefined) && (
           <PrDiscussionTimeline
+            key={`${prNumber}:${conversationTarget}`}
             prNumber={prNumber}
             prUrl={effectivePrUrl}
+            identityKey={discussionIdentityKey}
+            draftStore={draftStore}
+            pendingReactionSubjects={pendingReactionSubjectIds}
             now={effectiveNow}
             discussion={discussion}
             discussionLoading={discussionLoading}
@@ -1784,32 +3109,94 @@ export function PrPanelView({
             fallbackAuthor={decision?.author}
             fallbackComments={decision?.recentComments}
             initialFragment={initialFragment}
+            navigationSeq={navigationSeq}
             onAddToChat={handleDiscussionAddToChat}
-            canComment={Boolean(discussionSupported && createComment)}
+            canComment={Boolean(
+              discussionSupported && createComment && canShowCommentComposer,
+            )}
+            canSubmitComment={canSubmitComment}
             onSubmitComment={
-              discussionSupported && createComment
+              discussionSupported && createComment && canShowCommentComposer
                 ? handleCreateComment
+                : undefined
+            }
+            canReplyToThreads={Boolean(
+              discussionActionsSupported && replyToReviewThread,
+            )}
+            onReplyToThread={
+              discussionActionsSupported && replyToReviewThread
+                ? handleReplyToReviewThread
+                : undefined
+            }
+            canResolveThreads={Boolean(
+              discussionActionsSupported && setReviewThreadResolution,
+            )}
+            onSetThreadResolution={
+              discussionActionsSupported && setReviewThreadResolution
+                ? handleSetReviewThreadResolution
+                : undefined
+            }
+            canReact={Boolean(discussionActionsSupported && toggleReaction)}
+            onToggleReaction={
+              discussionActionsSupported && toggleReaction
+                ? handleToggleReaction
                 : undefined
             }
             hidden={activeSection !== 'summary'}
           />
         )}
 
+        {guideMounted && (
+          <PrReviewGuideSection
+            workspaceCwd={workspaceCwd}
+            prNumber={prNumber}
+            prUrl={effectivePrUrl}
+            repo={repo}
+            currentHeadSha={decision?.headSha}
+            supported={guideSupported}
+            hidden={activeSection !== 'guide'}
+            refreshSeq={guideRefreshSeq}
+            onOpenFileDiff={handleOpenGuideFile}
+            onAddToChatText={onAddToChatText}
+          />
+        )}
+
         {activeSection === 'changes' && (
           <PrPanelChangesSection
             prNumber={prNumber}
+            prUrl={effectivePrUrl}
             filesState={filesState}
+            filesResetKey={`${workspaceCwd}:${prNumber}:${repo ?? ''}:${filesState.kind === 'ready' ? filesState.data.headSha : ''}:${filesEpoch}:${manualRefreshEpoch}`}
+            refreshServerDiffOnFirstExpand={pendingServerDiffRefresh}
+            onInitialDiffRefreshConsumed={() =>
+              setPendingServerDiffRefresh(false)
+            }
             fileFilterQuery={fileFilterQuery}
             onFileFilterChange={setFileFilterQuery}
             onRetry={() => {
-              if (filesState.kind === 'error' && filesState.headMismatch) {
+              if (
+                filesRepositoryChangePausedRef.current &&
+                !decisionSupported &&
+                !(discussionSupported && hasDiscussionFetcher)
+              ) {
+                resumeFilesAfterTargetConfirmed();
+              } else if (
+                filesRepositoryChangePausedRef.current ||
+                (filesState.kind === 'error' && filesState.headMismatch)
+              ) {
                 handleRefreshAll();
               } else {
                 void loadFiles();
               }
             }}
+            onRefreshPr={handleRefreshAll}
+            onDiffHeadMismatch={handleDiffHeadMismatch}
+            fetchFileDiff={activeFileDiffFetcher}
             onAddToChatText={onAddToChatText}
             formatFileAddToChat={formatFileAddToChat}
+            viewedSupported={viewedFilesSupported}
+            pendingViewedPaths={pendingViewedPaths}
+            onToggleFileViewed={handleToggleFileViewed}
           />
         )}
       </div>
@@ -1843,20 +3230,37 @@ export function PrPanelView({
           onOpenChange={setMergeDialogOpen}
           pr={dialogPr}
           mergeActions={mergeHandlers}
+          stackContext={stackContext}
+          onOpenRetarget={
+            perms.canRetarget ? () => setRetargetDialogOpen(true) : undefined
+          }
           headMismatch={effectiveHeadMismatch}
           panelHeadSha={decisionHeadSha}
           onReloadHead={handleRefreshAll}
-          onActionCompleted={(outcome) =>
+          onActionCompleted={(outcome) => {
+            if (
+              outcome.action === 'merged' ||
+              outcome.action === 'auto_merge_enabled'
+            ) {
+              syncPrHandledInEventInbox(
+                true,
+                actionExpectedHeadRef.current ?? undefined,
+              );
+            }
             handleAfterMutation(
-              t(
-                outcome.action === 'merged'
-                  ? 'prDecision.actions.mergeCompleted'
-                  : outcome.action === 'auto_merge_enabled'
-                    ? 'prDecision.actions.autoMergeEnabled'
-                    : 'prDecision.actions.autoMergeDisabled',
-              ),
-            )
-          }
+              outcome.action === 'merged'
+                ? formatPrMergeSuccess(
+                    t,
+                    t('prDecision.actions.mergeCompleted'),
+                    stackContext,
+                  )
+                : t(
+                    outcome.action === 'auto_merge_enabled'
+                      ? 'prDecision.actions.autoMergeEnabled'
+                      : 'prDecision.actions.autoMergeDisabled',
+                  ),
+            );
+          }}
         />
       )}
 
@@ -1866,13 +3270,36 @@ export function PrPanelView({
           onOpenChange={setDismissDialogOpen}
           pr={dialogPr}
           prActions={dismissHandlers}
-          onDismissed={(outcome) =>
+          onDismissed={(outcome) => {
+            syncPrHandledInEventInbox(
+              false,
+              actionExpectedHeadRef.current ?? undefined,
+            );
             handleAfterMutation(
               t('prDecision.actions.dismissCompleted', {
                 count: outcome.dismissedCount,
               }),
-            )
-          }
+            );
+          }}
+        />
+      )}
+      {dialogPr && perms.canRetarget && (
+        <RetargetPrDialog
+          open={retargetDialogOpen}
+          onOpenChange={setRetargetDialogOpen}
+          pr={dialogPr}
+          retargetActions={retargetHandlers}
+          stackContext={stackContext}
+          onRetargeted={(outcome) => {
+            handleAfterMutation(
+              t('prDecision.actions.baseUpdated', {
+                branch: outcome.baseBranch ?? '',
+              }),
+            );
+            if (filesState.kind === 'ready' || filesState.kind === 'loading') {
+              void loadFiles();
+            }
+          }}
         />
       )}
     </div>

@@ -14,23 +14,30 @@ import styles from './WebShellSidebar.module.css';
 
 export function SessionBackgroundTag({
   variant,
+  iconOnly,
 }: {
   variant: SidebarBackgroundTagVariant;
+  iconOnly: boolean;
 }) {
   const { t } = useI18n();
   const keys = getSidebarBackgroundTagKeys(variant);
   return (
     <span
       className={`${styles.sessionBackgroundTag} ${
-        variant === 'concurrent' ? styles.sessionBackgroundTagConcurrent : ''
+        variant === 'concurrent'
+          ? styles.sessionBackgroundTagConcurrent
+          : styles.sessionBackgroundRunning
       }`}
       data-web-shell-session-background-tag={variant}
+      data-web-shell-session-background-running={
+        variant === 'background-only' || undefined
+      }
       role="img"
       aria-label={t(keys.ariaKey)}
       title={t(keys.ariaKey)}
     >
-      <TerminalIcon size={10} aria-hidden="true" />
-      <span>{t(keys.shortKey)}</span>
+      <TerminalIcon size={iconOnly ? 12 : 10} aria-hidden="true" />
+      {!iconOnly && <span>{t(keys.shortKey)}</span>}
     </span>
   );
 }

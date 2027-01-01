@@ -221,6 +221,27 @@ describe('getPillLabel', () => {
     ).toBe('2 tasks done');
   });
 
+  it('counts active videos in the pill', () => {
+    expect(
+      getPillLabel([
+        {
+          kind: 'video',
+          taskId: 'vid_1',
+          toolCallId: 'call',
+          sessionId: 's',
+          operation: 'text',
+          createdAt: 1,
+          startTime: 1,
+          status: 'running',
+          phase: 'running',
+          active: true,
+          canRetry: false,
+          outputs: [],
+        },
+      ]),
+    ).toBe('1 video');
+  });
+
   it('uses singular form for one running dream', () => {
     expect(getPillLabel([dreamEntry({ dreamId: 'd-1' })])).toBe('1 dream');
   });

@@ -10,6 +10,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Message } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../../utils/reply-quote';
 import { MessageList, type MessageListHandle } from '../MessageList';
 import type {
   ManagedAgentProvider,
@@ -263,6 +267,30 @@ it('searches loaded user and assistant messages, highlights snippets, and scroll
   expect(document.activeElement).toBe(getTrigger());
 });
 
+it('searches stripped user message bodies without leaking quote protocol headers', async () => {
+  const quote = createReplyQuote({
+    messageId: 'a-quoted',
+    text: 'Hi',
+  })!;
+  await renderSearch({
+    messages: [
+      userMessage(
+        'u-quoted',
+        expandPromptWithReplyQuotes([quote], 'Why did this happen?'),
+      ),
+      assistantMessage('a-quoted', 'Because of the retry policy.'),
+    ],
+  });
+  await openDialog();
+  await setQuery('Why');
+
+  const options = getResultOptions();
+  expect(options).toHaveLength(1);
+  expect(options[0]!.textContent).toContain('Why did this happen?');
+  expect(options[0]!.textContent).not.toContain('qwen-quote://');
+  expect(options[0]!.querySelector('mark')?.textContent).toBe('Why');
+});
+
 it('shows no-results state and locate error when scrollToMessage fails', async () => {
   scrollToMessage.mockReturnValue(false);
   await renderSearch();
@@ -432,7 +460,7 @@ it('prevents Escape from arming or cancelling an active turn while the search di
   expect(onCancel).not.toHaveBeenCalled();
 });
 
-it('scrolls the active result only when the active descendant changes, not on streaming rerenders', async () => {
+it('scrolls the active result only when the active descendant changes and invalidates cached matches on content or role updates', async () => {
   const scrollIntoView = vi.fn();
   const descriptor = Object.getOwnPropertyDescriptor(
     Element.prototype,
@@ -447,10 +475,15 @@ it('scrolls the active result only when the active descendant changes, not on st
     const messages = [
       userMessage('m-1', 'alpha target'),
       assistantMessage('m-2', 'beta target'),
+      assistantMessage('m-3', 'gamma pending'),
     ];
     await renderSearch({ messages });
     await openDialog();
     await setQuery('target');
+    expect(getResultOptions().map((option) => option.textContent)).toEqual([
+      'Youalpha target',
+      'Assistantbeta target',
+    ]);
     expect(scrollIntoView).toHaveBeenCalled();
     scrollIntoView.mockClear();
 
@@ -458,8 +491,27 @@ it('scrolls the active result only when the active descendant changes, not on st
       messages: [
         messages[0]!,
         { ...messages[1]!, content: 'beta target streaming delta' },
+        { ...messages[2]!, content: 'gamma target arrived' },
       ],
     });
+    expect(getResultOptions().map((option) => option.textContent)).toEqual([
+      'Youalpha target',
+      'Assistantbeta target streaming delta',
+      'Assistantgamma target arrived',
+    ]);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    await renderSearch({
+      messages: [
+        messages[0]!,
+        { ...messages[1]!, content: 'beta rewritten without keyword' },
+        userMessage('m-3', 'gamma target arrived'),
+      ],
+    });
+    expect(getResultOptions().map((option) => option.textContent)).toEqual([
+      'Youalpha target',
+      'Yougamma target arrived',
+    ]);
     expect(scrollIntoView).not.toHaveBeenCalled();
 
     const input = getSearchInput()!;

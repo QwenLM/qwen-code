@@ -45,7 +45,7 @@ test('the right panel drawer offers and opens usage on a phone @smoke', async ({
 });
 
 for (const view of ['rich', 'sparse'] as const) {
-  test(`Managed usage tab fits a phone viewport (${view}) @smoke`, async ({
+  test(`Managed usage tab fits a phone viewport (${view})`, async ({
     page,
   }) => {
     await page.goto(`${FIXTURE}?view=${view}`);

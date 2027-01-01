@@ -94,7 +94,7 @@ describe('async questions', () => {
             messages.push(answer);
             return { available: true };
           }
-          return { messages: messages.splice(0), hasQueuedPrompt: false };
+          return { messages: messages.splice(0) };
         },
       );
       const call = { id: 'wait', name: 'wait_for_user_input', args: {} };

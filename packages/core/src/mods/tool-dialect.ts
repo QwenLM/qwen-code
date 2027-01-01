@@ -6,7 +6,7 @@
 
 import { ToolNames } from '../tools/tool-names.js';
 import { record, type ModEvent, type ModInput } from './dispatch.js';
-import { MOD_TOOL_RESERVED } from './tool-events.js';
+import { MOD_TOOL_RESERVED, type ModToolsHeard } from './tool-events.js';
 import type { ModToolDialect } from './types.js';
 
 const contracts: Record<string, { tool: string; fields: string[] }> = {
@@ -17,6 +17,29 @@ const contracts: Record<string, { tool: string; fields: string[] }> = {
   },
   [ToolNames.WRITE_FILE]: { tool: 'Write', fields: ['file_path', 'content'] },
 };
+
+/** The names a Mod's matchers see for the built-in tools. */
+export const modToolNames = (dialect?: ModToolDialect): string[] =>
+  dialect === 'claude'
+    ? Object.values(contracts).map(({ tool }) => tool)
+    : Object.values(ToolNames);
+
+/**
+ * What a Mod hears, in native tool names. The Claude dialect shows its hooks no
+ * tool but those it has a contract for.
+ */
+export const nativeToolsHeard = (
+  heard: ModToolsHeard,
+  dialect?: ModToolDialect,
+): ModToolsHeard =>
+  dialect === 'claude'
+    ? {
+        names: Object.keys(contracts).filter((name) =>
+          heard.names.includes(contracts[name].tool),
+        ),
+        others: false,
+      }
+    : heard;
 
 const pick = (value: ModInput, keys: readonly string[]): ModInput =>
   Object.fromEntries(

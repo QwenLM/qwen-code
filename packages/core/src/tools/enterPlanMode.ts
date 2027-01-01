@@ -9,7 +9,7 @@ import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { ApprovalMode } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { InputFormat } from '../output/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -119,7 +119,8 @@ class EnterPlanModeToolInvocation extends BaseToolInvocation<
     // exit paths require user interaction that cannot be fulfilled.
     const isAcpMode =
       this.config.getExperimentalZedIntegration?.() ||
-      this.config.getInputFormat?.() === InputFormat.STREAM_JSON;
+      (this.config.getInputFormat?.() === InputFormat.STREAM_JSON &&
+        this.config.getSdkMode());
 
     if (!this.config.isInteractive() && !isAcpMode) {
       return {
