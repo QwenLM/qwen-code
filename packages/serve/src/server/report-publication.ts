@@ -621,10 +621,18 @@ function inspectText(input: string): boolean {
 }
 
 const HEADER_URL_ATTRIBUTE = /^(?:href|src|action|formaction|poster|cite)$/i;
-const credentialInstruction = new RegExp(
-  `^(?:change|reset|rotate|update) (?:your|the) (?:${REPORT_CREDENTIAL_NAME_SOURCE}|secret keys?)[.!?]?$`,
-  'iu',
-);
+
+function isCredentialInstruction(label: string): boolean {
+  const text = label.replace(/[.!?]$/, '');
+  const subject = text.replace(
+    /^(?:learn how to )?(?:change|reset|rotate|update|show|hide|view) (?:(?:your|the) )?| (?:reset|change|rotation|recovery) (?:instructions?|guide)$/i,
+    '',
+  );
+  return (
+    subject !== text &&
+    (explicitCredential.test(subject) || /^secret keys?$/i.test(subject))
+  );
+}
 
 function tooltipLabel(label: string): string {
   // Keep the metadata label so its cells still get the value-shape check.
@@ -632,6 +640,27 @@ function tooltipLabel(label: string): string {
   if (isMetadataLabel(topic)) return topic;
   const subject = topic.replace(/^(?:(?:cost|price) per|\S+) /i, '');
   return isMetadataLabel(subject) ? subject : label;
+}
+
+function linkField(piece: string, hasCaption: boolean): string {
+  if (
+    !hasCaption ||
+    /^[\p{L}\p{N}_ ]+$/u.test(piece) ||
+    explicitCredential.test(piece)
+  ) {
+    return piece;
+  }
+  // Check both a dotted field name and the stem of a filename.
+  for (const part of new Set([piece, piece.replace(/\.[^.]+$/, '')])) {
+    const field = headerLabel(part.replace(/[.-]/g, ' '));
+    if (
+      isReportCredentialName(field.replace(/\s+/g, '')) &&
+      !isTokenColumn(field) &&
+      !isCredentialInstruction(field)
+    )
+      return field;
+  }
+  return '';
 }
 
 function headerCandidates(prepared: TextVariants): string[] {
@@ -674,21 +703,13 @@ function headerCandidates(prepared: TextVariants): string[] {
           }
         }
         for (const piece of pieces) {
-          // With a caption, distinguish field names from help slugs and filenames.
-          if (
-            (!visible && !hasAlt) ||
-            /^[\p{L}\p{N}_ ]+$/u.test(piece) ||
-            explicitCredential.test(piece)
-          ) {
-            values.push(piece);
-          }
+          values.push(linkField(piece, Boolean(visible) || hasAlt));
         }
         continue;
       }
       const label = headerLabel(value);
       if (visible && /^title$/i.test(name)) {
-        if (!credentialInstruction.test(label))
-          values.push(tooltipLabel(label));
+        if (!isCredentialInstruction(label)) values.push(tooltipLabel(label));
         continue;
       }
       const hint = /^alt$/i.test(name) && isTokenColumn(label);
