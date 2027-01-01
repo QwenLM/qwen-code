@@ -1,0 +1,541 @@
+name: 'Release Qwen Code Next (npm)'
+
+run-name: "Release Qwen Code Next (npm) ${{ inputs.version || format('PR #{0} dry run', github.event.pull_request.number) }}"
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release-qwen-next-npm.yml'
+      - 'esbuild.config.js'
+      - 'scripts/build-qwen-next-bundle.mjs'
+      - 'scripts/cli-entry.js'
+      - 'scripts/copy_bundle_assets.js'
+      - 'scripts/prepare-package.js'
+      - 'packages/qwen/src/serve/serve-host.ts'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Prerelease version to publish for @qwen-code/qwen-code (use 'auto' to increment the latest 1.0.0-<preid>.N on npm, or an explicit version like 1.0.0-beta.2 / 1.0.0-rc.1)."
+        required: true
+        default: 'auto'
+        type: 'string'
+      npm_tag:
+        description: 'npm prerelease dist-tag for publishing (never latest/preview/nightly).'
+        required: true
+        default: 'next'
+        type: 'choice'
+        options:
+          - 'next'
+          - 'beta'
+          - 'rc'
+      dry_run:
+        description: 'Build, smoke-test both engines, and upload tarball without publishing to npm.'
+        required: true
+        default: true
+        type: 'boolean'
+
+permissions:
+  contents: 'read'
+
+concurrency:
+  group: "${{ github.event_name == 'workflow_dispatch' && 'release-qwen-next-npm' || format('release-qwen-next-npm-pr-{0}', github.event.pull_request.number) }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+jobs:
+  build:
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 60
+    if: "github.repository == 'QwenLM/qwen-code'"
+    permissions:
+      contents: 'read'
+    outputs:
+      release_sha: '${{ steps.source.outputs.sha }}'
+      version: '${{ steps.validate.outputs.version }}'
+      npm_tag: '${{ steps.validate.outputs.npm_tag }}'
+      is_dry_run: '${{ steps.validate.outputs.is_dry_run }}'
+      artifact_sha256: '${{ steps.pack.outputs.artifact_sha256 }}'
+
+    steps:
+      - name: 'Validate release inputs'
+        id: 'validate'
+        env:
+          INPUT_VERSION: '${{ inputs.version }}'
+          INPUT_NPM_TAG: '${{ inputs.npm_tag }}'
+          INPUT_DRY_RUN: '${{ inputs.dry_run }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: |-
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
+            VERSION="1.0.0-beta.${PR_NUMBER}"
+            NPM_TAG='next'
+            DRY_RUN='true'
+          else
+            NPM_TAG="${INPUT_NPM_TAG}"
+            DRY_RUN="${INPUT_DRY_RUN}"
+            [[ "${NPM_TAG}" =~ ^(next|beta|rc)$ ]] || {
+              echo "::error::Invalid npm_tag: ${NPM_TAG} (expected next, beta, or rc)"
+              exit 1
+            }
+            if [[ "${INPUT_VERSION}" == 'auto' ]]; then
+              PREID='beta'
+              if [[ "${NPM_TAG}" == 'rc' ]]; then
+                PREID='rc'
+              fi
+              VERSION="$(PREID="${PREID}" node --input-type=module -e '
+                const preid = process.env.PREID;
+                const url = "https://registry.npmjs.org/@qwen-code%2fqwen-code";
+                let res;
+                for (let attempt = 1; attempt <= 3; attempt++) {
+                  res = await fetch(url, { headers: { Accept: "application/vnd.npm.install-v1+json" } });
+                  if (res.ok) break;
+                  if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 2000));
+                }
+                if (!res || !res.ok) {
+                  throw new Error(`Failed to query npm registry for auto version (HTTP ${res?.status ?? "network"})`);
+                }
+                const packument = await res.json();
+                const re = new RegExp(`^1\\.0\\.0-${preid}\\.(0|[1-9][0-9]*)$`);
+                let maxN = 0;
+                for (const ver of Object.keys(packument.versions ?? {})) {
+                  const m = ver.match(re);
+                  if (m) maxN = Math.max(maxN, Number(m[1]));
+                }
+                process.stdout.write(`1.0.0-${preid}.${maxN + 1}`);
+              ')"
+              echo "Resolved auto prerelease version: ${VERSION} (npm_tag=${NPM_TAG})"
+            else
+              VERSION="${INPUT_VERSION}"
+            fi
+          fi
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(beta|next|rc)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "::error::Invalid prerelease version: ${VERSION} (expected X.Y.Z-(beta|next|rc).N or auto)"
+            exit 1
+          }
+          [[ "${NPM_TAG}" =~ ^(next|beta|rc)$ ]] || {
+            echo "::error::Invalid npm_tag: ${NPM_TAG} (expected next, beta, or rc)"
+            exit 1
+          }
+          [[ "${DRY_RUN}" =~ ^(true|false)$ ]] || {
+            echo "::error::Invalid dry_run: ${DRY_RUN}"
+            exit 1
+          }
+          {
+            echo "version=${VERSION}"
+            echo "npm_tag=${NPM_TAG}"
+            echo "is_dry_run=${DRY_RUN}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: 'Checkout'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: 'Pin candidate source'
+        id: 'source'
+        run: 'echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"'
+
+      - name: 'Setup Node.js'
+        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+          registry-url: 'https://registry.npmjs.org'
+          scope: '@qwen-code'
+
+      - name: 'Install npm 11'
+        run: 'npm install --global npm@11.19.0'
+
+      - name: 'Pin the Managed server for the bundled stable CLI'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+        run: |-
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { inspectRuntimePinMarker, MANIFEST_RELATIVE_PATH, pinManagedRuntimeManifest, runtimeAssetName } from './.github/scripts/managed-runtime-manifest.mjs';
+          import pkg from './package.json' with { type: 'json' };
+
+          function release(version) {
+            const url = `repos/${process.env.GITHUB_REPOSITORY}/releases/tags/v${version}`;
+            return JSON.parse(execFileSync('gh', ['api', url], { encoding: 'utf8' }));
+          }
+
+          const stable = release(pkg.version);
+          const { status, marker } = inspectRuntimePinMarker(stable.body);
+          if (status === 'invalid') throw new Error('Invalid Managed runtime pin on the stable release');
+          const runtimeVersion = marker?.version ?? pkg.version;
+          const { assets } = runtimeVersion === pkg.version ? stable : release(runtimeVersion);
+          const asset = assets.find(a => a.name === runtimeAssetName(runtimeVersion));
+          const serverSha256 = asset?.digest?.replace(/^sha256:/, '');
+          if (!serverSha256 || (marker && marker.jarSha256 !== serverSha256)) {
+            throw new Error(`Missing or mismatched Managed JAR for ${runtimeVersion}`);
+          }
+          const { pinned } = pinManagedRuntimeManifest({
+            manifestPath: MANIFEST_RELATIVE_PATH, runtimeVersion, serverSha256, assetSize: asset.size,
+          });
+          if (!pinned) throw new Error('Managed runtime manifest missing');
+          NODE
+
+      - name: 'Install dependencies and build packages'
+        env:
+          QWEN_SKIP_PREPARE: '1'
+          QWEN_WEB_SHELL_VERSION: '${{ steps.validate.outputs.version }}'
+        run: |-
+          set -euo pipefail
+          corepack enable && corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
+          npm run build
+
+      - name: 'Bundle dual-engine CLI'
+        env:
+          VERSION: '${{ steps.validate.outputs.version }}'
+        run: |-
+          set -euo pipefail
+          QWEN_BUNDLE_NEXT=1 QWEN_NEXT_VERSION="$VERSION" npm run bundle
+
+      - name: 'Prepare and pack @qwen-code/qwen-code (next)'
+        id: 'pack'
+        env:
+          VERSION: '${{ steps.validate.outputs.version }}'
+        run: |-
+          set -euo pipefail
+          npm run prepare:package -- --next-package --package-version "$VERSION"
+          release_dir="$RUNNER_TEMP/qwen-next-npm-release"
+          mkdir -p "$release_dir"
+          packed_filename="$(npm pack ./dist --ignore-scripts --json --pack-destination "$release_dir" | jq -r '.[0].filename')"
+          [[ -n "$packed_filename" && -f "$release_dir/$packed_filename" ]] || {
+            echo "::error::Failed to pack tarball into $release_dir"
+            exit 1
+          }
+          mv "$release_dir/$packed_filename" "$release_dir/qwen-code-next.tgz"
+          (
+            cd "$release_dir"
+            LC_ALL=C sha256sum qwen-code-next.tgz > SHA256SUMS
+            echo "artifact_sha256=$(sha256sum SHA256SUMS | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+          )
+
+      - name: 'Smoke-test installed tarball'
+        env:
+          VERSION: '${{ steps.validate.outputs.version }}'
+        run: |-
+          set -euo pipefail
+          unset QWEN_ENGINE
+          export HOME="$RUNNER_TEMP/clean-home"
+          mkdir -p "$HOME"
+
+          npm install --global --prefix "$RUNNER_TEMP/npm-global" "$RUNNER_TEMP/qwen-next-npm-release/qwen-code-next.tgz"
+
+          QWEN_BIN="$RUNNER_TEMP/npm-global/bin/qwen"
+          QWEN_NEXT_BIN="$RUNNER_TEMP/npm-global/bin/qwen-next"
+          [[ -x "$QWEN_BIN" ]] || { echo "::error::Missing executable $QWEN_BIN"; exit 1; }
+          [[ -x "$QWEN_NEXT_BIN" ]] || { echo "::error::Missing executable $QWEN_NEXT_BIN"; exit 1; }
+
+          [[ "$("$QWEN_BIN" --version)" == "$VERSION" ]] || {
+            echo "::error::qwen --version did not match $VERSION"
+            exit 1
+          }
+          [[ "$("$QWEN_NEXT_BIN" --version)" == "$VERSION" ]] || {
+            echo "::error::qwen-next --version did not match $VERSION"
+            exit 1
+          }
+
+          [[ "$("$QWEN_BIN" serve --version)" == "$VERSION" ]] || {
+            echo "::error::qwen serve --version did not match $VERSION"
+            exit 1
+          }
+          "$QWEN_BIN" --help > /dev/null
+
+          set +e
+          channel_out="$("$QWEN_BIN" serve --channel telegram 2>&1)"
+          channel_rc=$?
+          set -e
+          [[ "$channel_rc" -ne 0 ]] || {
+            echo '::error::Expected default next engine serve --channel telegram to fail'
+            exit 1
+          }
+          grep -Fq 'is not supported in this version yet' <<< "$channel_out" || {
+            echo "::error::Unexpected output for serve --channel telegram: $channel_out"
+            exit 1
+          }
+
+          legacy_help="$("$QWEN_BIN" --engine=legacy --help)"
+          grep -Fq 'extensions' <<< "$legacy_help" || {
+            echo "::error::Expected --engine=legacy --help to contain 'extensions'"
+            exit 1
+          }
+
+          legacy_serve_help="$(QWEN_ENGINE=legacy "$QWEN_BIN" serve --help)"
+          grep -Fq -- '--channel' <<< "$legacy_serve_help" || {
+            echo "::error::Expected QWEN_ENGINE=legacy serve --help to contain '--channel'"
+            exit 1
+          }
+
+          set +e
+          invalid_out="$("$QWEN_BIN" --engine=invalid --version 2>&1)"
+          invalid_rc=$?
+          set -e
+          [[ "$invalid_rc" -ne 0 ]] || {
+            echo '::error::Expected --engine=invalid to fail closed'
+            exit 1
+          }
+          grep -Fq 'Expected "next" or "legacy"' <<< "$invalid_out" || {
+            echo "::error::Unexpected output for --engine=invalid: $invalid_out"
+            exit 1
+          }
+
+          # Verify real headless `-p` turns and `qwen serve` + WebShell on both engines
+          QWEN_BIN="$QWEN_BIN" node --input-type=module <<'NODE'
+          import { spawn } from 'node:child_process';
+          import fs from 'node:fs';
+          import http from 'node:http';
+          import path from 'node:path';
+
+          const qwenBin = process.env.QWEN_BIN;
+          const homeDir = process.env.HOME;
+          const wsDir = path.join(homeDir, 'ws');
+          fs.mkdirSync(path.join(homeDir, '.qwen'), { recursive: true });
+          fs.mkdirSync(wsDir, { recursive: true });
+          fs.writeFileSync(
+            path.join(homeDir, '.qwen', 'settings.json'),
+            JSON.stringify({
+              security: { auth: { selectedType: 'openai' } },
+              model: { name: 'mock-model' },
+            }),
+          );
+
+          const captured = [];
+          const server = http.createServer((req, res) => {
+            let body = '';
+            req.on('data', (chunk) => { body += chunk; });
+            req.on('end', () => {
+              let parsed = {};
+              try { parsed = JSON.parse(body || '{}'); } catch {}
+              captured.push({
+                url: req.url,
+                tools: (parsed.tools ?? []).map((t) => t.function?.name ?? t.name).filter(Boolean),
+              });
+              const replyText = 'SMOKE_MOCK_OK';
+              if (parsed.stream) {
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                res.write(`data: ${JSON.stringify({ id: 'mock-1', object: 'chat.completion.chunk', created: 1, model: 'mock-model', choices: [{ index: 0, delta: { role: 'assistant', content: replyText }, finish_reason: null }] })}\n\n`);
+                res.write(`data: ${JSON.stringify({ id: 'mock-1', object: 'chat.completion.chunk', created: 1, model: 'mock-model', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+                res.write('data: [DONE]\n\n');
+                res.end();
+              } else {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ id: 'mock-1', object: 'chat.completion', created: 1, model: 'mock-model', choices: [{ index: 0, message: { role: 'assistant', content: replyText }, finish_reason: 'stop' }] }));
+              }
+            });
+          });
+          await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+          const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+          const baseEnv = {
+            ...process.env,
+            HOME: homeDir,
+            QWEN_TELEMETRY_DISABLED: '1',
+            OPENAI_API_KEY: 'sk-smoke',
+            OPENAI_BASE_URL: baseUrl,
+            OPENAI_MODEL: 'mock-model',
+          };
+          delete baseEnv.QWEN_ENGINE;
+
+          const runAsync = (args) =>
+            new Promise((resolve, reject) => {
+              const child = spawn(qwenBin, args, { cwd: wsDir, env: baseEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+              let stdout = '';
+              let stderr = '';
+              child.stdout.on('data', (d) => { stdout += d.toString(); });
+              child.stderr.on('data', (d) => { stderr += d.toString(); });
+              child.stdin.end();
+              const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error(`Timed out: qwen ${args.join(' ')}`)); }, 45_000);
+              child.on('error', reject);
+              child.on('close', (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+            });
+
+          const checkServe = async (label, args, port, token) => {
+            const child = spawn(qwenBin, [...args, 'serve', '--port', String(port), '--hostname', '127.0.0.1', '--token', token, '--workspace', wsDir], { cwd: wsDir, env: baseEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+            let out = '';
+            let err = '';
+            child.stdout.on('data', (d) => { out += d.toString(); });
+            child.stderr.on('data', (d) => { err += d.toString(); });
+            try {
+              const deadline = Date.now() + 20_000;
+              let healthy = false;
+              while (Date.now() < deadline) {
+                if (child.exitCode !== null) throw new Error(`${label} serve exited (${child.exitCode}): ${err} ${out}`);
+                try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) { healthy = true; break; } } catch {}
+                await new Promise((r) => setTimeout(r, 250));
+              }
+              if (!healthy) throw new Error(`${label} serve failed /health check: ${err}`);
+              const rootRes = await fetch(`http://127.0.0.1:${port}/`);
+              const html = await rootRes.text();
+              if (rootRes.status !== 200 || !html.includes('assets/')) {
+                throw new Error(`${label} serve / did not serve bundled WebShell (status=${rootRes.status})`);
+              }
+              const statusRes = await fetch(`http://127.0.0.1:${port}/daemon/status`, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              const statusJson = await statusRes.json();
+              const reportedVersion = statusJson.daemon?.qwenCodeVersion;
+              if (statusRes.status !== 200 || reportedVersion !== process.env.VERSION) {
+                throw new Error(`${label} serve /daemon/status version mismatch: expected ${process.env.VERSION}, got ${reportedVersion}`);
+              }
+            } finally {
+              if (child.exitCode === null) {
+                child.kill('SIGTERM');
+                await new Promise((r) => { const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} r(); }, 5000); child.once('exit', () => { clearTimeout(t); r(); }); });
+              }
+            }
+          };
+
+          try {
+            captured.length = 0;
+            const nextRes = await runAsync(['-p', 'say hello']);
+            if (nextRes.status !== 0 || !nextRes.stdout.includes('SMOKE_MOCK_OK')) {
+              throw new Error(`next -p failed (status=${nextRes.status}): stdout=${nextRes.stdout} stderr=${nextRes.stderr}`);
+            }
+            const nextReq = captured.find((r) => r.tools.length > 0);
+            if (!nextReq || (!nextReq.tools.includes('Bash') && !nextReq.tools.includes('Read'))) {
+              throw new Error(`next -p did not send 1.x tool names: ${JSON.stringify(captured)}`);
+            }
+
+            captured.length = 0;
+            const legacyRes = await runAsync(['--engine=legacy', '-p', 'say hello']);
+            if (legacyRes.status !== 0 || !legacyRes.stdout.includes('SMOKE_MOCK_OK')) {
+              throw new Error(`legacy -p failed (status=${legacyRes.status}): stdout=${legacyRes.stdout} stderr=${legacyRes.stderr}`);
+            }
+            const legacyReq = captured.find((r) => r.tools.length > 0);
+            if (!legacyReq || (!legacyReq.tools.includes('run_shell_command') && !legacyReq.tools.includes('read_file'))) {
+              throw new Error(`legacy -p did not send 0.x tool names: ${JSON.stringify(captured)}`);
+            }
+
+            await checkServe('next', [], 14180, 'ci-next-token');
+            await checkServe('legacy', ['--engine=legacy'], 14181, 'ci-legacy-token');
+          } finally {
+            server.close();
+          }
+          NODE
+
+      - name: 'Upload release artifact'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'qwen-code-next-npm-release'
+          path: '${{ runner.temp }}/qwen-next-npm-release'
+          if-no-files-found: 'error'
+          retention-days: 7
+          overwrite: true
+
+      - name: 'Dry-run npm publish check'
+        if: "${{ steps.validate.outputs.is_dry_run == 'true' }}"
+        env:
+          NPM_TAG: '${{ steps.validate.outputs.npm_tag }}'
+        run: |-
+          set -euo pipefail
+          npm publish "$RUNNER_TEMP/qwen-next-npm-release/qwen-code-next.tgz" --ignore-scripts --access public --tag="$NPM_TAG" --dry-run
+
+  publish:
+    needs: ['build']
+    runs-on: 'ubuntu-24.04'
+    timeout-minutes: 20
+    environment:
+      name: 'production-release'
+    if: "github.event_name == 'workflow_dispatch' && github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && needs.build.outputs.is_dry_run == 'false'"
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    steps:
+      - name: 'Validate candidate SHA and artifact metadata'
+        env:
+          RELEASE_SHA: '${{ needs.build.outputs.release_sha }}'
+          ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+          VERSION: '${{ needs.build.outputs.version }}'
+          NPM_TAG: '${{ needs.build.outputs.npm_tag }}'
+        run: |-
+          set -euo pipefail
+          [[ "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid release_sha: ${RELEASE_SHA}"; exit 1; }
+          [[ "${ARTIFACT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid artifact_sha256: ${ARTIFACT_SHA256}"; exit 1; }
+          [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-(beta|next|rc)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::Invalid prerelease version: ${VERSION}"; exit 1; }
+          [[ "${NPM_TAG}" =~ ^(next|beta|rc)$ ]] || { echo "::error::Invalid npm_tag: ${NPM_TAG}"; exit 1; }
+
+      - name: 'Checkout verified candidate commit'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.build.outputs.release_sha }}'
+          persist-credentials: false
+
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.build.outputs.release_sha }}'
+        run: |-
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "${actual_sha}" == "${RELEASE_SHA}" ]] || {
+            echo "::error::Checked out ${actual_sha}, expected ${RELEASE_SHA}"
+            exit 1
+          }
+
+      - name: 'Setup Node.js'
+        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+          registry-url: 'https://registry.npmjs.org'
+          scope: '@qwen-code'
+
+      - name: 'Install npm 11'
+        run: 'npm install --global npm@11.19.0'
+
+      - name: 'Download release artifact'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'qwen-code-next-npm-release'
+          path: '${{ runner.temp }}/qwen-next-npm-release'
+
+      - name: 'Verify artifact SHA-256 digests'
+        env:
+          ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+          VERSION: '${{ needs.build.outputs.version }}'
+        run: |-
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/qwen-next-npm-release"
+          actual_files="$(find . -maxdepth 2 -not -path . | sed 's|^\./||' | LC_ALL=C sort)"
+          expected_files=$'SHA256SUMS\nqwen-code-next.tgz'
+          [[ "${actual_files}" == "${expected_files}" ]] || {
+            echo "::error::Unexpected files in qwen-code-next-npm-release artifact: ${actual_files}"
+            exit 1
+          }
+          printf '%s  SHA256SUMS\n' "${ARTIFACT_SHA256}" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          tar -xOf qwen-code-next.tgz package/package.json | node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync(0, "utf8"));
+            if (pkg.name !== "@qwen-code/qwen-code" || pkg.version !== process.env.VERSION) {
+              console.error("::error::Unexpected tarball manifest: " + pkg.name + "@" + pkg.version);
+              process.exit(1);
+            }
+          '
+
+      - name: 'Publish @qwen-code/qwen-code'
+        env:
+          VERSION: '${{ needs.build.outputs.version }}'
+          NPM_TAG: '${{ needs.build.outputs.npm_tag }}'
+        run: |-
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/qwen-next-npm-release/qwen-code-next.tgz"
+          local_integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+          if remote_integrity=$(npm view "@qwen-code/qwen-code@${VERSION}" dist.integrity --json 2>"${RUNNER_TEMP}/qwen-next-npm-error"); then
+            [[ "$(jq -r . <<< "$remote_integrity")" == "$local_integrity" ]] || {
+              echo '::error::@qwen-code/qwen-code version already exists with different bytes'
+              exit 1
+            }
+            tagged=$(npm view "@qwen-code/qwen-code@${VERSION}" "dist-tags.${NPM_TAG}" --json | jq -r .)
+            [[ "$tagged" == "$VERSION" ]] || {
+              echo "::error::Version $VERSION already exists but $NPM_TAG points to ${tagged:-no version}. Promote it separately."
+              exit 1
+            }
+            echo "@qwen-code/qwen-code@$VERSION is already published under $NPM_TAG."
+          elif grep -q 'E404' "${RUNNER_TEMP}/qwen-next-npm-error"; then
+            npm publish "$tarball" --ignore-scripts --provenance --access public --tag="$NPM_TAG"
+          else
+            cat "${RUNNER_TEMP}/qwen-next-npm-error" >&2
+            exit 1
+          fi

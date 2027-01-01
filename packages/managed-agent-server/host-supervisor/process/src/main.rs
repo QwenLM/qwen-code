@@ -1,54 +1,23 @@
 // Copyright 2026 Qwen Team
 // SPDX-License-Identifier: Apache-2.0
 
-use std::fs::{self, File};
+#[cfg(test)]
+use d62_process::handle_pid;
+use d62_process::{exited, observe, socket, verify_live_handle};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
-#[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
-}
-
 unsafe extern "C" {
-    fn pidfd_open(pid: i32, flags: u32) -> i32;
-    fn poll(fds: *mut PollFd, count: usize, timeout: i32) -> i32;
     fn pipe2(fds: *mut i32, flags: i32) -> i32;
     fn dup2(oldfd: i32, newfd: i32) -> i32;
     fn close(fd: i32) -> i32;
     fn dup(fd: i32) -> i32;
     fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-}
-
-fn exited(handle: &OwnedFd, timeout: i32) -> io::Result<bool> {
-    const POLLIN: i16 = 1;
-    const POLLHUP: i16 = 16;
-    let mut p = PollFd {
-        fd: handle.as_raw_fd(),
-        events: POLLIN,
-        revents: 0,
-    };
-    // SAFETY: one writable pollfd, with its descriptor borrowed for the call.
-    match unsafe { poll(&mut p, 1, timeout) } {
-        -1 => Err(io::Error::last_os_error()),
-        0 => Ok(false),
-        1 if p.revents == POLLIN || p.revents == (POLLIN | POLLHUP) => Ok(true),
-        _ => Err(io::Error::other("unexpected pidfd event")),
-    }
-}
-
-fn handle_pid(handle: &OwnedFd) -> io::Result<i32> {
-    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", handle.as_raw_fd()))?;
-    info.lines()
-        .find_map(|line| line.strip_prefix("Pid:\t")?.parse().ok())
-        .ok_or_else(|| io::Error::other("pidfd fdinfo lacks Pid"))
 }
 
 struct Fixture {
@@ -107,13 +76,7 @@ impl Fixture {
             child,
             output: File::from(r_pipe),
         };
-        let pidfd = unsafe { pidfd_open(fixture.child.id() as i32, 0) };
-        if pidfd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: pidfd_open returned a fresh descriptor with no other owner.
-        let handle = unsafe { OwnedFd::from_raw_fd(pidfd) };
-        assert!(!exited(&handle, 0)?);
+        let handle = observe(&fixture.child)?;
         Ok((fixture, handle))
     }
 
@@ -124,11 +87,7 @@ impl Fixture {
     }
 
     fn socket(&self, slot: i32) -> io::Result<(u64, u64)> {
-        let meta = fs::metadata(format!("/proc/{}/fd/{slot}", self.child.id()))?;
-        if !meta.file_type().is_socket() {
-            return Err(io::Error::other("not a socket"));
-        }
-        Ok((meta.dev(), meta.ino()))
+        socket(&self.child, slot)
     }
 
     fn finish(mut self, handle: &OwnedFd, timeout_ms: i32) -> io::Result<()> {
@@ -233,13 +192,6 @@ fn supervise() -> io::Result<()> {
     println!(
         "listener=closed accepted=retained pidfd=exited peer=live-at-exit restart=distinct domain=unconfirmed"
     );
-    Ok(())
-}
-
-fn verify_live_handle(child: &Child, handle: &OwnedFd) -> io::Result<()> {
-    if handle_pid(handle)? != child.id() as i32 || exited(handle, 0)? {
-        return Err(io::Error::other("stale or mismatched pidfd"));
-    }
     Ok(())
 }
 

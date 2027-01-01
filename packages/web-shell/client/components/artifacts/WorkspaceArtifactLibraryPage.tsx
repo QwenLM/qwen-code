@@ -14,6 +14,11 @@ import {
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { Button } from '../ui/button';
+import {
+  WorkspaceToolScopeBanner,
+  type ActiveManagedToolContext,
+} from '../WorkspaceToolScopeBanner';
+import { workspaceLabelForCwd } from '../../utils/workspace';
 import { ArtifactDetail } from './ArtifactPanel';
 import {
   artifactDisplayName,
@@ -27,6 +32,8 @@ export const DEFAULT_ARTIFACT_LIBRARY_RENDER_STEP = 50;
 
 export interface WorkspaceArtifactLibraryPageProps {
   workspaceCwd: string | undefined;
+  workspaceLabel?: string;
+  activeManagedContext?: ActiveManagedToolContext;
   onOpenSession: (
     sessionId: string,
     archiveState: 'active' | 'archived',
@@ -67,6 +74,8 @@ function describeRequestError(
 
 export function WorkspaceArtifactLibraryPage({
   workspaceCwd,
+  workspaceLabel: workspaceLabelProp,
+  activeManagedContext,
   onOpenSession,
   onJumpToSessionArtifact,
   reader: readerProp,
@@ -197,12 +206,45 @@ export function WorkspaceArtifactLibraryPage({
     library.progress.total !== undefined
       ? `${library.progress.received}/${library.progress.total}`
       : `${library.progress.received}`;
+  const resolvedWorkspaceLabel = workspaceCwd
+    ? (workspaceLabelProp ??
+      workspaceLabelForCwd(
+        workspaceCwd,
+        workspace.capabilities?.workspaces ?? [],
+      ))
+    : undefined;
+  const targetDisplay =
+    resolvedWorkspaceLabel &&
+    workspaceCwd &&
+    resolvedWorkspaceLabel !== workspaceCwd
+      ? `${resolvedWorkspaceLabel} (${workspaceCwd})`
+      : (resolvedWorkspaceLabel ?? workspaceCwd);
+  const managedFallbackNotice =
+    activeManagedContext && targetDisplay
+      ? activeManagedContext.workspaceLabel
+        ? t('workspaceArtifactLibrary.managedFallbackNotice', {
+            managedWorkspace: activeManagedContext.workspaceLabel,
+            daemonWorkspace: targetDisplay,
+          })
+        : t('workspaceArtifactLibrary.managedUnboundNotice', {
+            daemonWorkspace: targetDisplay,
+          })
+      : undefined;
 
   return (
     <div
       className={styles.container}
       data-testid="workspace-artifact-library-page"
     >
+      {workspaceCwd && (
+        <WorkspaceToolScopeBanner
+          tone={activeManagedContext ? 'caution' : 'neutral'}
+          serviceLabel={t('workspaceTools.service.localDaemon')}
+          targetLabel={resolvedWorkspaceLabel}
+          targetPath={workspaceCwd}
+          notice={managedFallbackNotice}
+        />
+      )}
       <div className={styles.toolbar}>
         <p className={styles.description}>
           {t('workspaceArtifactLibrary.description')}
@@ -312,7 +354,11 @@ export function WorkspaceArtifactLibraryPage({
             className={styles.emptyState}
             data-testid="workspace-artifact-library-empty"
           >
-            {t('workspaceArtifactLibrary.empty')}
+            {targetDisplay
+              ? t('workspaceArtifactLibrary.emptyInWorkspace', {
+                  workspace: targetDisplay,
+                })
+              : t('workspaceArtifactLibrary.empty')}
           </p>
         )}
 

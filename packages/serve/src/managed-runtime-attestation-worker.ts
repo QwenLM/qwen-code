@@ -45,7 +45,10 @@ import {
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
-import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import type {
+  ManagedRuntimeTerminals,
+  UserShellEnvironmentFactory,
+} from './managed-runtime-terminal.js';
 import { runPrivateRootShell } from './managed-private-root.js';
 import {
   EXTERNAL_PUBLICATION_ROUTES,
@@ -116,6 +119,7 @@ export interface ManagedRuntimeAttestationWorkerOptions
   extends ManagedRuntimeWorkerRuntimeOptions {
   readonly disableShell?: boolean;
   readonly externalStorage?: ManagedRuntimeExternalStorageOption;
+  readonly createUserShellEnvironment?: UserShellEnvironmentFactory;
 }
 
 export interface ManagedRuntimeAttestationWorkerHandle {
@@ -807,6 +811,7 @@ export async function startManagedRuntimeAttestationWorker(
       boot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
       boot.capabilityDigest === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST);
   let terminals: ManagedRuntimeTerminals | undefined;
+  let drainUserShell: (() => Promise<void>) | undefined;
   try {
     if (routePlan.routes.includes(MANAGED_USER_SHELL_WORKER_ROUTE)) {
       const [
@@ -820,14 +825,22 @@ export async function startManagedRuntimeAttestationWorker(
       ]);
       terminals = new ManagedRuntimeTerminals(
         boot,
-        boot.version === 2 ? boot.mountRoot : boot.workspaceCwd,
+        boot.version === 2
+          ? { mountRoot: boot.mountRoot, executor }
+          : boot.workspaceCwd,
         process.env,
       );
       if (interactiveTerminal) {
         terminals.register(server);
       }
+      publication?.attachTerminals(terminals);
       registerManagedTerminalRoutes(app, boot, terminals);
-      registerManagedUserShellRoutes(app, boot, terminals);
+      drainUserShell = registerManagedUserShellRoutes(
+        app,
+        boot,
+        terminals,
+        options?.createUserShellEnvironment,
+      );
     }
   } catch (error) {
     terminals?.dispose();
@@ -955,6 +968,7 @@ export async function startManagedRuntimeAttestationWorker(
               server.close((error) => (error ? reject(error) : resolve()));
               server.closeAllConnections();
             }),
+            drainUserShell?.(),
             csiMount?.close(),
             publication?.close(),
             publicationServer &&

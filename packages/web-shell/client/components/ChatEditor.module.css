@@ -1946,6 +1946,30 @@
   margin-inline-end: -5px;
 }
 
+/* Only idle Live Voice gives up its slot when Send appears. */
+.sendSlot {
+  display: none;
+}
+
+.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden])
+  .sendSlot {
+  display: block;
+  flex: 0 0 var(--toolbar-submit-placeholder-width, 32px);
+  width: var(--toolbar-submit-placeholder-width, 32px);
+}
+
+.toolbarRight:has([data-web-shell-model-button]):has(> .sendBtn[hidden]):has(
+    [data-web-shell-live-inline-trigger][data-active='false']
+  )
+  .sendSlot {
+  display: none;
+}
+
+:global([data-web-shell-care-mode='true']) .toolbarRight {
+  /* Care Mode uses a 44px submit button plus its 4px start margin. */
+  --toolbar-submit-placeholder-width: 48px;
+}
+
 .editorShell[data-web-shell-compact-composer] .toolbarRight {
   gap: 0;
   margin-inline-end: 0;
@@ -2783,6 +2807,16 @@
 .modeToolBtn,
 .modelToolBtn {
   min-width: 0;
+}
+
+.modelName {
+  max-width: min(25cqi, 240px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modelEffort {
+  white-space: pre;
 }
 
 .toolBtn:not(:disabled):not([data-disabled]):hover {

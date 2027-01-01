@@ -762,6 +762,39 @@ describe('<Footer />', () => {
       expect(lastFrame()).not.toContain('? for shortcuts');
     });
 
+    it('keeps footer height constant across Responding and Idle when status line is active in VP mode', () => {
+      useStatusLineMock.mockReturnValue({
+        lines: ['status info'],
+        useThemeColors: false,
+        respectUserColors: false,
+        hideContextIndicator: false,
+      });
+      const responding = renderWithWidth(
+        120,
+        createMockUIState({
+          isInputActive: true,
+          useTerminalBuffer: true,
+          streamingState: StreamingState.Responding,
+          showAutoAcceptIndicator: ApprovalMode.AUTO,
+        }),
+      );
+      const idle = renderWithWidth(
+        120,
+        createMockUIState({
+          isInputActive: true,
+          useTerminalBuffer: true,
+          streamingState: StreamingState.Idle,
+          showAutoAcceptIndicator: ApprovalMode.AUTO,
+        }),
+      );
+      expect(responding.lastFrame()!.split('\n').length).toBe(
+        idle.lastFrame()!.split('\n').length,
+      );
+      expect(responding.lastFrame()).not.toContain(
+        'Enter to steer · Ctrl+Q to queue',
+      );
+    });
+
     it('renders status line with respectUserColors enabled', () => {
       useStatusLineMock.mockReturnValue({
         lines: ['\x1b[38;2;99;102;241m🤖 qwen\x1b[0m'],

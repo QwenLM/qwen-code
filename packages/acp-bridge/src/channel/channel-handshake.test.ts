@@ -24,7 +24,10 @@ import { SERVE_STATUS_EXT_METHODS } from '../status.js';
 
 describe('channel handshake', () => {
   it('advertises model route health ingestion in the initialize request meta', () => {
-    const request = createChannelInitializeRequest('private-parent', false);
+    const request = createChannelInitializeRequest('private-parent', {
+      readTextFile: false,
+      writeTextFile: true,
+    });
     expect(request._meta?.[MODEL_ROUTE_HEALTH_META_KEY]).toBe(1);
   });
 
@@ -41,7 +44,7 @@ describe('channel handshake', () => {
     expect(
       createChannelInitializeRequest(
         recorded._meta[PRIVATE_PARENT_CAPABILITY_META_KEY],
-        false,
+        { readTextFile: false, writeTextFile: true },
       ),
     ).toEqual(recorded);
   });

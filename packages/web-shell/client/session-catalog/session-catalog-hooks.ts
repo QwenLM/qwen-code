@@ -720,10 +720,13 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
   });
   const reloadPage = result.reload;
   const reload = useCallback(
-    async (reloadOptions: { interactive?: boolean } = {}) => {
+    async (
+      reloadOptions: { interactive?: boolean; failOnError?: boolean } = {},
+    ) => {
       try {
         return (await reloadPage(reloadOptions))?.sessions;
-      } catch {
+      } catch (error) {
+        if (reloadOptions.failOnError) throw error;
         return undefined;
       }
     },

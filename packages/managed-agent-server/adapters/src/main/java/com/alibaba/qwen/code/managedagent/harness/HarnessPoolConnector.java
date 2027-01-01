@@ -796,6 +796,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSameWorkspaceWorktreeDelegation() {
+        return feature(HarnessFeature.SAME_WORKSPACE_WORKTREE_DELEGATION);
+    }
+
+    @Override
     public boolean supportsAutoApproval() {
         return feature(HarnessFeature.AUTO_APPROVAL);
     }
@@ -808,6 +813,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public boolean supportsAgentDefinitionApprovalSelection() {
         return feature(HarnessFeature.AGENT_DEFINITION_APPROVAL_SELECTION);
+    }
+
+    @Override
+    public boolean supportsExternalShellApprovalSelection() {
+        return feature(HarnessFeature.EXTERNAL_SHELL_APPROVAL_SELECTION);
     }
 
     @Override

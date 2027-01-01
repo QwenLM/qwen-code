@@ -165,7 +165,7 @@ export const WorkspaceExecutionPill = React.forwardRef<
   );
 });
 
-function nodeStatusDotClass(
+export function nodeStatusDotClass(
   state: PersonalWorkerNodeState | undefined,
 ): string {
   switch (state) {

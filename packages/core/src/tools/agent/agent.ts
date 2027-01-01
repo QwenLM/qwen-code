@@ -727,7 +727,7 @@ export function stampBackgroundPromptPolicy(
 // `updateDescriptionAndSchema()` rebuilds from it after — define it once so
 // the cold-start copy cannot drift away from the tested, assembled one.
 const AGENT_DESCRIPTION_FIRST_LINE =
-  'Delegate complex, independent work to specialized agents for explicit parallel requests or broad codebase research that clearly needs more than 3 searches.';
+  'Delegate substantial independent tasks, parallel checks or reviews to specialized agents; use for broad codebase research needing more than 3 searches.';
 
 /** AgentTool's own char budget; the scheduler truncates past it tail-first. */
 const AGENT_TOOL_MAX_OUTPUT_CHARS = 32_000;

@@ -32,6 +32,10 @@ import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import {
+  createDaemonSkillFilesClient,
+  type DaemonSkillFilesClient,
+} from './skill-files.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
@@ -47,6 +51,7 @@ import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
+import { makeSessionReport } from './report-draft.js';
 import { makeSessionSwarmRequests } from './session-swarm-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
@@ -277,6 +282,7 @@ import type {
   DaemonGitWorktreeStatus,
   DaemonGitWorktreeArtifactReleasePreviewResult,
   DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernatePreviewResult,
   DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
@@ -5727,6 +5733,8 @@ export class DaemonClient {
     return (await res.json()) as DaemonSessionRecapResult;
   }
 
+  readonly sessionReport = makeSessionReport(this.jsonRequest.bind(this));
+
   suggestSessionTitle(
     sessionId: string,
     opts?: DaemonSessionTitleSuggestionOptions,
@@ -6961,6 +6969,13 @@ export class DaemonClient {
       `/workspace/config/skills/${urlEncode(skillName)}?scope=${scope}`,
       'Skill',
       { method: 'DELETE', mode: 'rest' },
+    );
+  }
+
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) => this.jsonRequest(path, label, opts),
+      '/workspace/config/skills',
     );
   }
 
@@ -10242,6 +10257,17 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       { method: 'POST', body: { path, planId }, mode: 'rest' },
     );
   }
+
+  workspaceGitWorktreeHibernatePreview(
+    path: string,
+  ): Promise<DaemonGitWorktreeHibernatePreviewResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeHibernatePreviewResult>(
+      this.workspaceSelector,
+      '/git/worktrees/hibernate/preview',
+      'POST /workspaces/:workspace/git/worktrees/hibernate/preview',
+      { method: 'POST', body: { path }, mode: 'rest' },
+    );
+  }
   workspaceGitWorktreeStatuses(
     paths: string[],
   ): Promise<DaemonGitWorktreeStatusesResult> {
@@ -10645,6 +10671,19 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       `/config/skills/${urlEncode(skillName)}?scope=${scope}`,
       'DELETE /workspaces/:workspace/config/skills/:name',
       { method: 'DELETE', mode: 'rest' },
+    );
+  }
+
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) =>
+        this.client.workspaceJsonRequest(
+          this.workspaceSelector,
+          path,
+          label,
+          opts,
+        ),
+      '/config/skills',
     );
   }
 

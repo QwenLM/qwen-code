@@ -21,6 +21,10 @@ import lockfile from 'proper-lockfile';
 import type { LockOptions } from 'proper-lockfile';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
+  hasReportDraftState,
+  reportDraftPath,
+} from '@qwen-code/qwen-code-core/services/session-report-storage.js';
+import {
   SessionWriterError,
   type SessionWriterLease,
 } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
@@ -254,6 +258,22 @@ function importTranscriptPath(service: SessionService, sessionId: string) {
   return path.join(
     service.getChatsDirForArchiveState('active'),
     sessionId + '.jsonl',
+  );
+}
+
+export function assertDestinationReportStateAbsent(
+  service: SessionService,
+  sessionId: string,
+) {
+  const file = reportDraftPath(
+    path.dirname(service.getChatsDirForArchiveState('active')),
+    sessionId,
+  );
+  check(
+    !hasReportDraftState(file),
+    'session_artifact_snapshot',
+    'The destination has saved report state for this ID. Resolve that state or import with a new session ID.',
+    409,
   );
 }
 
@@ -687,6 +707,10 @@ export async function importSession(
               }),
           );
         ctx.assertCurrent();
+        assertDestinationReportStateAbsent(
+          createWorkspaceRuntimeSessionService(runtime),
+          sessionId,
+        );
         reservation = await deps.requestedSessionIdAdmission.reserveCreate(
           sessionId,
           runtime,

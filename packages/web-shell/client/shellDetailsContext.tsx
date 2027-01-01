@@ -31,6 +31,10 @@ export interface ShellDetailsContextValue {
   onOpen: OpenShellDetails;
   getTask: (taskId: string) => DaemonSessionShellTaskStatus | undefined;
   canOpen?: boolean;
+  sessionId?: string;
+  snapshotAt?: number;
+  runningShells?: readonly DaemonSessionShellTaskStatus[];
+  getTaskRuntime?: DaemonSessionActions['getTaskRuntime'];
 }
 
 export type ShellDetailsOpener = (
@@ -52,7 +56,9 @@ export function ShellDetailsProvider({
   getTask,
   canOpen,
   children,
-}: PropsWithChildren<ShellDetailsContextValue>) {
+}: PropsWithChildren<
+  Pick<ShellDetailsContextValue, 'onOpen' | 'getTask' | 'canOpen'>
+>) {
   const value = useMemo(
     () => ({ onOpen, getTask, canOpen }),
     [canOpen, getTask, onOpen],
@@ -163,6 +169,12 @@ export function useShellDetailsValue({
     return map;
   }, [tasks]);
 
+  const snapshotRef = useRef({ tasks, at: Date.now() });
+  if (snapshotRef.current.tasks !== tasks) {
+    snapshotRef.current = { tasks, at: Date.now() };
+  }
+  const snapshotAt = snapshotRef.current.at;
+
   const taskMapRef = useRef(taskMap);
   taskMapRef.current = taskMap;
   const sessionIdRef = useRef(sessionId);
@@ -198,6 +210,24 @@ export function useShellDetailsValue({
 
   return useMemo(() => {
     if (!onOpenShell && taskMap.size === 0) return undefined;
-    return { onOpen, getTask, canOpen: Boolean(onOpenShell) };
-  }, [getTask, onOpen, onOpenShell, taskMap.size]);
+    return {
+      onOpen,
+      getTask,
+      canOpen: Boolean(onOpenShell),
+      sessionId,
+      snapshotAt,
+      getTaskRuntime: sessionActions.getTaskRuntime,
+      runningShells: Array.from(taskMap.values()).filter(
+        (task) => task.isBackgrounded === true && task.status === 'running',
+      ),
+    };
+  }, [
+    getTask,
+    onOpen,
+    onOpenShell,
+    sessionActions,
+    sessionId,
+    snapshotAt,
+    taskMap,
+  ]);
 }

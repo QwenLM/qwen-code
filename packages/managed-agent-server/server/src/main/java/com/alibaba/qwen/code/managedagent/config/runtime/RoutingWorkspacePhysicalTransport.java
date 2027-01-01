@@ -347,6 +347,12 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public CompletionStage<Boolean> recoverExternalFileDrain(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
+        return delegate(request, lease).recoverExternalFileDrain(lease, request, seed, registrationRevision);
+    }
+
+    @Override
     public CompletionStage<Void> stopExternalWorkspaceDrained(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
         return delegate(request, lease).stopExternalWorkspaceDrained(

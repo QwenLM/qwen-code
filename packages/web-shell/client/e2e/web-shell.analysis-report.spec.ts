@@ -1,8 +1,200 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from './utils/test';
+import type { ReportDocumentV1 } from '../components/table-analysis/session-report';
 import {
   applyTextFilter,
   openDaemonTable,
 } from './web-shell.table-controls.fixtures';
+
+test('@smoke captures only selected snapshots and downloads the exact saved preview', async ({
+  page,
+  baseURL,
+}, info) => {
+  const calls: string[] = [];
+  page.on('request', (req) => {
+    if (/\/session\/[^/]+\/report/.test(req.url())) calls.push(req.method());
+  });
+  const { scenario, daemon } = await openDaemonTable(page, baseURL!, {
+    width: 1440,
+    height: 900,
+    theme: 'light',
+    trusted: true,
+  });
+  let document: ReportDocumentV1 | null = null;
+  const html = '<!doctype html><p>Saved only</p>';
+  await page.route(
+    `**/session/${scenario.sessionId}/report**`,
+    async (route) => {
+      const req = route.request();
+      if (req.method() === 'PUT') {
+        expect(req.postDataJSON().expectedRevision).toBe(0);
+        document = { ...req.postDataJSON().document, revision: 1 };
+      }
+      if (req.method() === 'POST') {
+        expect(req.postDataJSON()).toEqual({ expectedRevision: 1 });
+        await route.fulfill({ json: { revision: 1, html } });
+        return;
+      }
+      await route.fulfill({
+        json: { revision: document?.revision ?? 0, document },
+      });
+    },
+  );
+  await applyTextFilter(
+    page,
+    'Filter Region',
+    'markdown-table-text-filter-1',
+    'Berlin',
+  );
+  await page.locator('[data-web-shell-table-chart-trigger]').click();
+  await page.locator('[data-web-shell-analysis-open]').click();
+  const local = page.locator('[data-web-shell-analysis-report]');
+  await local.getByText('Analysis report').click();
+  await local.getByLabel('Table sample').check();
+  await local.getByLabel('Chart snapshot').check();
+  await local.getByLabel('Conclusion').fill('Only Berlin');
+  expect(calls).toEqual([]);
+  await local.getByText('Add to session report').click();
+  const dialog = page.locator('[data-web-shell-session-report]');
+  await expect(dialog.getByText(/session’s server/)).toBeVisible();
+  await expect(dialog.getByText('Worker')).toBeVisible();
+  expect(calls).toEqual(['GET']);
+  const title = dialog.getByLabel('Title', { exact: true });
+  await title.fill('Berlin report');
+  const approval = page.getByTestId('project-hooks-approval-card');
+  for (const pendingApproval of [true, false]) {
+    scenario.workspaceOverviews[scenario.workspaceCwd] = {
+      hooks: {
+        pendingApproval,
+        pendingApprovalHash: 'changed',
+        pendingApprovalHooks: ['New project hook'],
+      },
+    };
+    await daemon.sendEvent({
+      v: 1,
+      id: pendingApproval ? 4 : 5,
+      type: 'settings_reloaded',
+      data: { workspaceCwd: scenario.workspaceCwd },
+    });
+    await expect(approval).toBeVisible({ visible: pendingApproval });
+    await expect(dialog).toBeVisible({ visible: !pendingApproval });
+  }
+  await expect(title).toHaveValue('Berlin report');
+  const reloaded = page.waitForResponse(
+    `**/session/${scenario.sessionId}/load`,
+  );
+  await daemon.sendEvent({
+    v: 1,
+    id: 6,
+    type: 'session_messages_deleted',
+    originatorClientId: 'peer',
+    data: {
+      sessionId: scenario.sessionId,
+      deletedGroupIds: ['other'],
+      deletedPromptIds: ['other'],
+    },
+  });
+  await reloaded;
+  await expect(title).toBeEnabled();
+  await expect(title).toHaveValue('Berlin report');
+  await expect(dialog.locator('section')).toHaveCount(3);
+  expect(calls).toEqual(['GET']);
+  await dialog.screenshot({ path: info.outputPath('desktop.png') });
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(dialog.getByText(/Saved · v1/)).toBeVisible();
+  expect(document).toMatchObject({
+    title: 'Berlin report',
+    blocks: [
+      { type: 'table', scope: { actualRows: 2, sourceType: 'Markdown' } },
+      {
+        type: 'chart',
+        image: {
+          kind: 'png-data-uri',
+          dataUri: expect.stringMatching(/^data:image\/png;base64,iVBOR/),
+        },
+      },
+      { type: 'text', text: 'Only Berlin' },
+    ],
+  });
+  expect(JSON.stringify(document)).not.toMatch(/Tokyo|Gateway|<svg/);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dialog).toBeVisible();
+  await dialog.screenshot({ path: info.outputPath('mobile.png') });
+  expect(
+    await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
+  ).toBeLessThanOrEqual(1);
+  await dialog.getByText('Preview saved version').click();
+  await expect(dialog.locator('iframe')).toHaveAttribute('sandbox', '');
+  await expect(dialog.locator('iframe')).toHaveAttribute('srcdoc', html);
+  const download = page.waitForEvent('download');
+  await dialog.getByText('Download HTML').click();
+  expect(await readFile(await (await download).path(), 'utf8')).toBe(html);
+  expect(calls).toEqual(['GET', 'PUT', 'POST']);
+  await dialog.locator('[data-slot="dialog-close"]').click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page
+    .getByRole('button', { name: 'Session report', exact: true })
+    .click();
+  await expect(dialog.getByText('Worker')).toBeVisible();
+  expect(calls).toEqual(['GET', 'PUT', 'POST', 'GET']);
+});
+
+test('@smoke reserves composing Escape for the IME and returns focus on close', async ({
+  page,
+  baseURL,
+}) => {
+  const { scenario } = await openDaemonTable(page, baseURL!, {
+    width: 1440,
+    height: 900,
+    trusted: true,
+  });
+  await page.route(`**/session/${scenario.sessionId}/report`, (route) =>
+    route.fulfill({ json: { revision: 0, document: null } }),
+  );
+  await applyTextFilter(
+    page,
+    'Filter Region',
+    'markdown-table-text-filter-1',
+    'Berlin',
+  );
+  await page.locator('[data-web-shell-table-chart-trigger]').click();
+  await page.locator('[data-web-shell-analysis-open]').click();
+  const local = page.locator('[data-web-shell-analysis-report]');
+  await local.getByText('Analysis report').click();
+  const note = local.getByLabel('Conclusion');
+  await note.fill('Unsaved panel note');
+  await expect(page.locator('[data-table-add]')).toHaveCount(1);
+  const composer = page
+    .locator('[data-web-shell-composer-editor] .cm-content')
+    .first();
+  await composer.press('!');
+  await expect(page.locator('[data-table-add]')).toHaveCount(0);
+  await expect(local.getByText('Add to session report')).toBeVisible();
+  const prompts: string[] = [];
+  page.on('dialog', async (dialog) => {
+    prompts.push(dialog.message());
+    await dialog.accept();
+  });
+  const opener = page.getByRole('button', {
+    name: 'Session report',
+    exact: true,
+  });
+  await opener.press('Enter');
+  const dialog = page.locator('[data-web-shell-session-report]');
+  const title = dialog.getByLabel('Title', { exact: true });
+  await title.focus();
+  await title.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await expect(title).toBeFocused();
+  await title.fill('New edit');
+  await title.dispatchEvent('keydown', { key: 'Escape', keyCode: 229 });
+  await expect(title).toBeFocused();
+  expect(prompts).toEqual([]);
+  await title.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
+  await expect(note).toHaveValue('Unsaved panel note');
+  expect(prompts).toEqual(['Discard unsaved changes?']);
+});
 
 test('@smoke keeps the report draft and frozen chart across dock and drawer layouts', async ({
   page,
@@ -33,6 +225,7 @@ test('@smoke keeps the report draft and frozen chart across dock and drawer layo
   const preview = report.getByRole('button', { name: 'Local preview' });
   const doc = report.frameLocator('iframe').frameLocator('iframe');
   await toggle.click();
+  await expect(report.getByText('Add to session report')).toHaveCount(0);
   await table.check();
   await chart.check();
   await panel.getByRole('button', { name: 'Line', exact: true }).click();

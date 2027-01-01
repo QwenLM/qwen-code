@@ -67,6 +67,7 @@ import {
   SESSION_MESSAGE_INPUT_SOURCE,
   SessionMessageNotReadyError,
 } from '../hosted-session-message-session.js';
+import { readHostedWakeSettings } from '../hosted-turn-settings.js';
 import { pendingSessionInputs } from '../hosted-wake-intake.js';
 import {
   error,
@@ -234,6 +235,7 @@ export function childAgentsOf(session: HostedSession) {
         const modelSelection = await readHostedTurnModelSelection(
           session.managed,
           promptId,
+          () => readHostedWakeSettings(session, promptId),
         );
         const parentMode =
           selection.mode === 'auto' ? ('default' as const) : selection.mode;
@@ -295,8 +297,13 @@ export function childAgentsOf(session: HostedSession) {
       },
       queueConsumption: (childRunId: string) =>
         session.childConsumption.add(childRunId),
-      ...(session.crossWorkspaceDelegation && session.stores
+      ...((session.crossWorkspaceDelegation ||
+        session.sameWorkspaceWorktreeDelegation) &&
+      session.stores
         ? {
+            delegationEnabled: () => session.crossWorkspaceDelegation === true,
+            worktreeDelegationEnabled: () =>
+              session.sameWorkspaceWorktreeDelegation === true,
             delegate: (childRunId: string) =>
               session.stores!.delegationsDispatch(childRunId),
           }

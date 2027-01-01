@@ -107,6 +107,7 @@ import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/i
 import type { RankedInputHistoryMatch } from '../utils/inputHistoryTypes';
 import {
   isBuiltinProviderEnabled,
+  resolveActionScopedBuiltinAtProviders,
   useAtMentionMenu,
   type AtMentionEditor,
   type AtMentionMenuState,
@@ -1901,6 +1902,16 @@ export function useComposerCore(
     atProviders,
   );
   const { clear: clearAsset, current: assetRef } = assets;
+  const effectiveBuiltinAtProviders = useMemo(
+    () =>
+      workspaceFeaturesEnabled
+        ? builtinAtProviders
+        : resolveActionScopedBuiltinAtProviders(
+            fileReferenceActions,
+            builtinAtProviders,
+          ),
+    [workspaceFeaturesEnabled, fileReferenceActions, builtinAtProviders],
+  );
   const atMenu = useAtMentionMenu({
     viewRef,
     getTouchEditor: getTouchAtEditor,
@@ -1910,7 +1921,7 @@ export function useComposerCore(
     workspaceActionsRef,
     workspaceKey: workspaceActionsRef.current?.scopeKey ?? atWorkspaceCwd,
     workspaceClient: workspace?.client,
-    builtinProviders: builtinAtProviders,
+    builtinProviders: effectiveBuiltinAtProviders,
     providers: assets.providers,
     assetSource: assets.adapter,
     onUploadRequest: onFileUploadRequest,

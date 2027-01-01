@@ -42,6 +42,90 @@ export type DaemonSessionSwarmWorkItemStatus =
   | 'done'
   | 'stopped';
 
+export type DaemonSessionSwarmBoardMessageType =
+  | 'post'
+  | 'fact'
+  | 'fail'
+  | 'patch_summary';
+
+export type DaemonSessionSwarmReasoningEffort =
+  | 'none'
+  | 'default'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export type DaemonSessionSwarmWorkflowRunStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'budget_exceeded';
+
+export interface DaemonSessionSwarmWorkflowRunUsage {
+  runId: string;
+  title?: string;
+  itemCount: number;
+  dispatchedCount: number;
+  outputTokens: number;
+  status: DaemonSessionSwarmWorkflowRunStatus;
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface DaemonSessionSwarmUsageLedger {
+  schemaVersion: 1;
+  budgetTokens: number | null;
+  totalOutputTokens: number;
+  workflowOutputTokens: number;
+  memberOutputTokens: number;
+  memberTokensByName: Record<string, number>;
+  workflowRuns: DaemonSessionSwarmWorkflowRunUsage[];
+  updatedAt: number;
+}
+
+export type DaemonSessionSwarmDreamStatus =
+  | 'merged'
+  | 'noop'
+  | 'skipped'
+  | 'conflict'
+  | 'failed';
+
+export interface DaemonSessionSwarmDreamResult {
+  schemaVersion: 1;
+  swarmId: string;
+  status: DaemonSessionSwarmDreamStatus;
+  reason?: string;
+  entryCount: number;
+  writtenFiles: string[];
+  skippedDuplicateCount: number;
+  rejectedInvalidCount: number;
+  rejectedSecretCount: number;
+  mergedCommitSha?: string;
+  error?: string;
+  startedAt: number;
+  completedAt: number;
+}
+
+export interface DaemonSessionSwarmActivateBudget {
+  maxTokens?: number;
+  maxCostUsd?: number;
+}
+
+export interface DaemonSessionSwarmKvCacheWarmingConfig {
+  enabled?: boolean;
+  intervalMs?: number;
+  minContextTokens?: number;
+}
+
+export interface DaemonSessionSwarmDreamConsolidationConfig {
+  enabled?: boolean;
+  maxEntries?: number;
+}
+
 export interface DaemonSessionSwarmBoardMessage {
   seq: number;
   agent: string;
@@ -50,7 +134,12 @@ export interface DaemonSessionSwarmBoardMessage {
   all: boolean;
   refs: number[];
   kind?: 'brief' | 'post' | 'system';
+  messageType?: DaemonSessionSwarmBoardMessageType;
+  scope?: string;
+  basis?: string;
+  resolvesFailSeqs?: number[];
   requestId?: string;
+  attachmentPath?: string;
   ts: number;
 }
 
@@ -64,9 +153,12 @@ export interface DaemonSessionSwarmMember {
   transcriptPath?: string;
   color?: string;
   model?: string;
+  reasoningEffort?: DaemonSessionSwarmReasoningEffort;
   workspaceMode: DaemonSessionSwarmWorkspaceMode;
   workspacePath: string;
   worktreeBranch?: string;
+  forkedFrom?: string;
+  resetCount?: number;
   state: DaemonSessionSwarmMemberState;
   canReceiveDirectMessage?: boolean;
   activity?: string;
@@ -75,7 +167,7 @@ export interface DaemonSessionSwarmMember {
   postsCount: number;
   lastPostSeq: number;
   lastReadSeq: number;
-  lastNudgedSeq: number;
+  lastNudgedSeq?: number;
   waitSince?: number;
   mentionsOnly?: boolean;
   createdAt: number;
@@ -152,6 +244,8 @@ export interface DaemonSessionSwarmSnapshotResponse {
   swarm: DaemonSessionSwarmSummary;
   members: DaemonSessionSwarmMember[];
   plan: DaemonSessionSwarmPlan | null;
+  usage?: DaemonSessionSwarmUsageLedger;
+  dream?: DaemonSessionSwarmDreamResult | null;
   head: number;
   posts: DaemonSessionSwarmBoardMessage[];
   incremental: boolean;
@@ -166,6 +260,10 @@ export interface DaemonSessionSwarmActivateRequest {
   title?: string;
   goal?: string;
   swarmId?: string;
+  budget?: DaemonSessionSwarmActivateBudget;
+  budgetTokens?: number | null;
+  kvCacheWarming?: DaemonSessionSwarmKvCacheWarmingConfig;
+  dreamConsolidation?: DaemonSessionSwarmDreamConsolidationConfig;
 }
 
 export interface DaemonSessionSwarmStopResponse {

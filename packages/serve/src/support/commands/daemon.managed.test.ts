@@ -837,17 +837,23 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         dataDirectory,
       } as const;
       const record = makeManagedRecord({
+        pid: process.pid,
         managedLocal,
         managedOnlyWorkspaces: [],
       });
+      mockedProcessLiveness.alivePids.add(process.pid);
       const deps: DaemonRestartDeps = {
         run: vi.fn(() => ({ status: 0 })),
         entries: () => [{ path: root, record: { ...record, pid: 9999 } }],
         hostedBy: () => false,
         validateWorkspaces: async () => undefined,
-        rejectsToken: async () => false,
+        rejectsToken: vi.fn(async () => true),
       };
-      const restart = plan(record);
+      const env = { QWEN_SERVER_TOKEN: 'setup-only' };
+      const restart = plan(record, {}, env);
+      expect(plan(record, { token: 'explicit' }).error).toContain('--token');
+      expect(restart.env?.['QWEN_SERVER_TOKEN']).toBeUndefined();
+      expect(env.QWEN_SERVER_TOKEN).toBe('setup-only');
       expect(restart.startArgs).toContain('--team');
       expect(plan({ ...record, hostname: 'localhost' }).error).toContain(
         'literal loopback',
@@ -872,7 +878,27 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         cliVersion: '1.0.0',
         runtimeFingerprint: `sha256:${'a'.repeat(64)}`,
       });
+      const probe = vi.fn(async () => Response.json({ needsSetup: false }));
+      vi.stubGlobal('fetch', probe);
+      await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(1);
+      expect(probe).not.toHaveBeenCalled();
+      const { createTeamUsers } = await import('../../managed-team-users.js');
+      await createTeamUsers(dataDirectory, local.state).setup('test-password');
       await local.release();
+      for (const stale of [
+        { ...record, startedAt: 'invalid' },
+        { ...record, pidNamespace: 'foreign' },
+        { ...record, url: 'http://127.0.0.1:4180' },
+        { ...record, managedOnlyWorkspaces: undefined },
+      ]) {
+        await expect(runDaemonRestart(stale, plan(stale), deps)).resolves.toBe(
+          1,
+        );
+      }
+      expect(probe).not.toHaveBeenCalled();
+      probe.mockResolvedValueOnce(Response.json({ needsSetup: true }));
+      await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(1);
+      expect(probe).toHaveBeenCalledOnce();
       const legacy = makeManagedRecord({
         managedLocal: { enabled: true, managedOnly: true, dataDirectory },
       });
@@ -882,6 +908,36 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(deps.run).not.toHaveBeenCalled();
       await expect(runDaemonRestart(record, restart, deps)).resolves.toBe(0);
       expect(deps.run).toHaveBeenCalledTimes(2);
+      expect(deps.rejectsToken).not.toHaveBeenCalled();
+      expect(probe).toHaveBeenLastCalledWith(
+        new URL('/team/auth/status', record.url),
+        expect.not.objectContaining({ headers: expect.anything() }),
+      );
+      vi.stubEnv('QWEN_SERVER_TOKEN', 'setup-only');
+      const detail = vi.fn(async () => DAEMON_DETAIL_AUTH_REQUIRED);
+      probe.mockResolvedValueOnce(Response.json({ needsSetup: true }));
+      expect(await waitForDaemonReady(record, undefined, 0, 1, detail)).toEqual(
+        { status: 'ok', issues: [] },
+      );
+      probe.mockResolvedValueOnce(Response.json({ needsSetup: false }));
+      expect(await waitForDaemonReady(record, undefined, 0, 1, detail)).toEqual(
+        { status: 'ok', issues: [] },
+      );
+      expect(detail).not.toHaveBeenCalled();
+      for (const replacement of [
+        legacy,
+        { ...record, managedLocal: { ...managedLocal, dataDirectory: root } },
+        { ...record, url: 'http://127.0.0.1:4180' },
+      ]) {
+        await expect(
+          runDaemonRestart(record, restart, {
+            ...deps,
+            entries: () => [
+              { path: root, record: { ...replacement, pid: 9999 } },
+            ],
+          }),
+        ).resolves.toBe(1);
+      }
       vi.mocked(spawn).mockReturnValueOnce(
         Object.assign(makeFakeChild(54321), { exitCode: 2 }),
       );

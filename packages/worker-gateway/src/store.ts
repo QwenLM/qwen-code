@@ -5,6 +5,7 @@
  */
 
 import fs from 'node:fs';
+import { GatewayError } from './errors.js';
 import path from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import type {
@@ -116,6 +117,12 @@ export interface GatewayStore {
 
   // Personal workspaces
   upsertWorkspace(record: PersonalWorkspaceRecord): void;
+  removeWorkspace(record: PersonalWorkspaceRecord): void;
+  removedWorkspaceRevision(
+    tenantId: string,
+    actorId: string,
+    workspaceId: string,
+  ): number | null;
   findWorkspaceById(
     tenantId: string,
     workspaceId: string,
@@ -248,6 +255,14 @@ CREATE TABLE IF NOT EXISTS personal_workspaces (
 CREATE INDEX IF NOT EXISTS idx_workspaces_owner
   ON personal_workspaces (tenant_id, actor_id, node_id);
 
+CREATE TABLE IF NOT EXISTS removed_workspaces (
+  tenant_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  registration_revision INTEGER NOT NULL,
+  PRIMARY KEY (tenant_id, workspace_id)
+);
+
 CREATE TABLE IF NOT EXISTS runtime_leases (
   lease_id TEXT PRIMARY KEY,
   lease_token_hash TEXT NOT NULL,
@@ -271,6 +286,14 @@ CREATE TABLE IF NOT EXISTS runtime_leases (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS confirmed_drains (
+  lease_id TEXT PRIMARY KEY REFERENCES runtime_leases(lease_id) ON DELETE CASCADE,
+  response TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS invalidate_drain_on_reuse
+AFTER UPDATE ON runtime_leases WHEN NEW.state <> 'STOPPED'
+BEGIN DELETE FROM confirmed_drains WHERE lease_id = OLD.lease_id; END;
 
 CREATE INDEX IF NOT EXISTS idx_leases_provision_req
   ON runtime_leases (provision_request_id);
@@ -387,6 +410,7 @@ function mapWorkspaceRow(row: SqlRow): PersonalWorkspaceRecord {
 function mapLeaseRow(row: SqlRow): RuntimeLeaseRecord {
   return {
     leaseId: str(row, 'lease_id'),
+    filesDrain: row['files_drain'] === 1,
     leaseTokenHash: str(row, 'lease_token_hash'),
     leaseEpoch: num(row, 'lease_epoch'),
     handle: str(row, 'handle'),
@@ -426,6 +450,18 @@ export class SqliteGatewayStore implements GatewayStore {
     this.#db.exec('PRAGMA foreign_keys = ON;');
     this.#db.exec('PRAGMA busy_timeout = 5000;');
     this.#db.exec(SCHEMA_SQL);
+    this.runInTransaction(() => {
+      if (
+        !this.#db
+          .prepare('PRAGMA table_info(runtime_leases)')
+          .all()
+          .some((row) => row['name'] === 'files_drain')
+      ) {
+        this.#db.exec(
+          'ALTER TABLE runtime_leases ADD COLUMN files_drain INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+    });
     const grantsSql = this.#db
       .prepare(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='runner_grants'",
@@ -892,11 +928,12 @@ export class SqliteGatewayStore implements GatewayStore {
   }
 
   markStaleNodesOffline(staleBefore: number, now: number): number {
+    // Expiry stops new work. Keep the connection ID to verify in-flight replies.
     const res = this.#db
       .prepare(
         `UPDATE worker_nodes
-         SET online_state = 'OFFLINE', active_connection_id = NULL, updated_at = ?
-         WHERE online_state = 'ONLINE' AND last_heartbeat_at > 0 AND last_heartbeat_at <= ?`,
+         SET online_state = 'OFFLINE', updated_at = ?
+         WHERE online_state = 'ONLINE' AND last_heartbeat_at > 0 AND last_heartbeat_at < ?`,
       )
       .run(now, staleBefore);
     return Number(res.changes);
@@ -970,6 +1007,39 @@ export class SqliteGatewayStore implements GatewayStore {
         expectedGeneration,
       );
     return Number(res.changes) === 1 ? nextGeneration : null;
+  }
+
+  removedWorkspaceRevision(
+    tenantId: string,
+    actorId: string,
+    workspaceId: string,
+  ): number | null {
+    const row = this.#db
+      .prepare(
+        `SELECT registration_revision FROM removed_workspaces
+      WHERE tenant_id = ? AND actor_id = ? AND workspace_id = ?`,
+      )
+      .get(tenantId, actorId, workspaceId);
+    return row ? num(row, 'registration_revision') : null;
+  }
+
+  removeWorkspace(record: PersonalWorkspaceRecord): void {
+    this.#db
+      .prepare(
+        `INSERT OR REPLACE INTO removed_workspaces
+      (tenant_id, workspace_id, actor_id, registration_revision) VALUES (?, ?, ?, ?)`,
+      )
+      .run(
+        record.tenantId,
+        record.workspaceId,
+        record.actorId,
+        record.registrationRevision,
+      );
+    this.#db
+      .prepare(
+        `DELETE FROM personal_workspaces WHERE tenant_id = ? AND workspace_id = ?`,
+      )
+      .run(record.tenantId, record.workspaceId);
   }
 
   upsertWorkspace(record: PersonalWorkspaceRecord): void {
@@ -1076,25 +1146,33 @@ export class SqliteGatewayStore implements GatewayStore {
   }
 
   upsertLease(record: RuntimeLeaseRecord): void {
-    this.#db
+    const result = this.#db
       .prepare(
         `INSERT INTO runtime_leases (
-          lease_id, lease_token_hash, lease_epoch, handle,
+          files_drain, lease_id, lease_token_hash, lease_epoch, handle,
           runtime_instance_id, runtime_incarnation, provision_request_id,
           identity, tenant_id, actor_id, workspace_id, node_id,
           canonical_root, virtual_mount_root, provider_id, physical_key,
           registration_revision, storage_ref, state, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(lease_id) DO UPDATE SET
-          lease_token_hash = excluded.lease_token_hash,
-          lease_epoch = excluded.lease_epoch,
           handle = excluded.handle,
-          runtime_instance_id = excluded.runtime_instance_id,
-          runtime_incarnation = excluded.runtime_incarnation,
-          state = excluded.state,
-          updated_at = excluded.updated_at`,
+          updated_at = excluded.updated_at
+        WHERE runtime_leases.state='RUNNING' AND excluded.state='RUNNING'
+          AND (runtime_leases.handle=excluded.handle OR
+            (substr(runtime_leases.handle,1,4)<>'str:' AND substr(runtime_leases.handle,1,5)<>'json:'
+             AND 'str:'||runtime_leases.handle=excluded.handle))
+          AND runtime_leases.tenant_id=excluded.tenant_id
+          AND runtime_leases.actor_id=excluded.actor_id AND runtime_leases.workspace_id=excluded.workspace_id
+          AND runtime_leases.node_id=excluded.node_id AND runtime_leases.identity IS excluded.identity
+          AND runtime_leases.registration_revision=excluded.registration_revision
+          AND runtime_leases.storage_ref=excluded.storage_ref AND runtime_leases.provision_request_id=excluded.provision_request_id
+          AND runtime_leases.lease_epoch=excluded.lease_epoch AND runtime_leases.lease_token_hash=excluded.lease_token_hash
+          AND runtime_leases.runtime_instance_id=excluded.runtime_instance_id
+          AND runtime_leases.runtime_incarnation=excluded.runtime_incarnation`,
       )
       .run(
+        record.filesDrain ? 1 : 0,
         record.leaseId,
         record.leaseTokenHash,
         record.leaseEpoch,
@@ -1116,6 +1194,12 @@ export class SqliteGatewayStore implements GatewayStore {
         record.state,
         record.createdAt,
         record.updatedAt,
+      );
+    if (result.changes !== 1)
+      throw new GatewayError(
+        409,
+        'lease_conflict',
+        'The original lease changed during provision.',
       );
   }
 
@@ -1144,6 +1228,55 @@ export class SqliteGatewayStore implements GatewayStore {
       )
       .get(provisionRequestId);
     return row ? mapLeaseRow(row) : null;
+  }
+
+  confirmedDrain(leaseId: string): string | null {
+    const row = this.#db
+      .prepare('SELECT response FROM confirmed_drains WHERE lease_id=?')
+      .get(leaseId);
+    return row ? str(row, 'response') : null;
+  }
+
+  stopIfCurrent(
+    lease: RuntimeLeaseRecord,
+    now: number,
+    response?: string,
+  ): boolean {
+    return this.runInTransaction(() => {
+      const updated = this.#db
+        .prepare(
+          `UPDATE runtime_leases SET state='STOPPED',updated_at=?
+        WHERE lease_id=? AND state='RUNNING' AND lease_epoch=? AND runtime_instance_id=?
+        AND runtime_incarnation=? AND lease_token_hash=? AND registration_revision=?
+        AND tenant_id=? AND actor_id=? AND workspace_id=? AND node_id=? AND identity IS ?
+        AND storage_ref=? AND provision_request_id=? AND files_drain=?`,
+        )
+        .run(
+          now,
+          lease.leaseId,
+          lease.leaseEpoch,
+          lease.runtimeInstanceId,
+          lease.runtimeIncarnation,
+          lease.leaseTokenHash,
+          lease.registrationRevision,
+          lease.tenantId,
+          lease.actorId,
+          lease.workspaceId,
+          lease.nodeId,
+          lease.identity,
+          lease.storageRef,
+          lease.provisionRequestId,
+          lease.filesDrain ? 1 : 0,
+        );
+      if (updated.changes !== 1) return false;
+      if (response !== undefined)
+        this.#db
+          .prepare(
+            'INSERT INTO confirmed_drains (lease_id,response) VALUES (?,?)',
+          )
+          .run(lease.leaseId, response);
+      return true;
+    });
   }
 
   updateLeaseState(

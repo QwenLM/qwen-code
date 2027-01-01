@@ -17,6 +17,8 @@ import {
 export class StalledToolError extends Error {}
 
 const reasons = {
+  shellRead:
+    'The same read-only shell command keeps returning identical output. Use the earlier result or explain what information is missing.',
   shell:
     'The same shell commands keep failing with the same exit codes. Check for partial effects and address the cause or explain the blocker before retrying.',
   transcript:
@@ -47,6 +49,9 @@ const WARNING_ROUNDS = 6;
 const RECOVERY_ROUNDS = 2;
 const POLL_INTERVAL_MS = 10_000;
 const SEARCH_HISTORY_LIMIT = 32;
+const SHELL_FAILURE_CYCLE_LIMIT = 8;
+const SHELL_FAILURE_HISTORY_LIMIT =
+  SHELL_FAILURE_CYCLE_LIMIT + WARNING_ROUNDS + 2 * RECOVERY_ROUNDS;
 const READ_WINDOW =
   /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/;
 // Both renderers append their notice after their own `---` rule, so only one
@@ -177,8 +182,9 @@ export class StalledToolGuard {
   private matchedBatch = 0;
   private batch = 0;
   private transcript?: string;
-  private lastShellFailure?: ShellFailure;
-  private previousShellFailure?: ShellFailure;
+  private readonly shellFailures: ShellFailure[] = [];
+  private shellFailureCycle?: number;
+  private lastShellRead?: { key: string; at: number };
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -194,6 +200,11 @@ export class StalledToolGuard {
     this.resetProgress();
   }
 
+  resumeAfterCompaction(): void {
+    // Discount the summary latency, but still allow a paced poll after it.
+    if (this.lastShellRead) this.lastShellRead.at = Date.now();
+  }
+
   private resetProgress(): void {
     this.files.clear();
     this.extents.clear();
@@ -202,8 +213,9 @@ export class StalledToolGuard {
     this.matchedBatch = 0;
     this.batch = 0;
     this.transcript = undefined;
-    this.lastShellFailure = undefined;
-    this.previousShellFailure = undefined;
+    this.shellFailures.length = 0;
+    this.shellFailureCycle = undefined;
+    this.lastShellRead = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
@@ -282,27 +294,36 @@ export class StalledToolGuard {
       }
       byId.delete(result.id);
       const name = canonicalToolName(call.name);
+      const source = getToolOutputProvenance(part);
+      const shell =
+        parts.length === 1 &&
+        name === ToolNames.SHELL &&
+        source?.toolType === 'native' &&
+        source.callId === result.id
+          ? source
+          : undefined;
       if (result.response?.['error'] !== undefined) {
-        const source = getToolOutputProvenance(part);
-        if (
-          parts.length === 1 &&
-          name === ToolNames.SHELL &&
-          source?.toolType === 'native' &&
-          source.callId === result.id &&
-          source.shellFailure
-        ) {
-          return this.observeShellFailure(source.shellFailure, pending);
+        if (shell?.shellFailure) {
+          return this.observeShellFailure(shell.shellFailure, pending);
         }
         this.reset();
         return;
       }
-      if (this.lastShellFailure) this.reset();
       const args = call.args ?? {};
       const output = result.response?.['output'];
       if (typeof output !== 'string' || !output || output.length > 256_000) {
         this.reset();
         return;
       }
+      if (shell?.shellReadKey && shell.truncated === false) {
+        const last = this.lastShellRead;
+        const repeated =
+          last?.key === shell.shellReadKey && now - last.at < POLL_INTERVAL_MS;
+        if (!repeated) this.reset();
+        this.lastShellRead = { key: shell.shellReadKey, at: now };
+        return repeated ? this.escalate('shellRead', pending) : undefined;
+      }
+      if (this.shellFailures.length || this.lastShellRead) this.reset();
       const started = this.waitStarted;
       this.waitStarted = undefined;
       const file =
@@ -356,8 +377,7 @@ export class StalledToolGuard {
         this.resetProgress();
         return;
       }
-      // A shell command prints the same thing while its side effects advance,
-      // so only a tool that reports status gives evidence here.
+      // Only a status result can establish progress for a background wait.
       const quick = started !== undefined && now - started < POLL_INTERVAL_MS;
       if (
         sleep ||
@@ -369,7 +389,6 @@ export class StalledToolGuard {
         if (!sleep) {
           next = { pattern: 'wait', name, args, output };
         } else if (parts.length === 1) {
-          const source = getToolOutputProvenance(part);
           // A requested line range is marked truncated by read_file. Only
           // the registry can confirm completion from a partial snapshot.
           if (
@@ -405,7 +424,6 @@ export class StalledToolGuard {
         this.lastStatusAt = next ? now : undefined;
         this.status = next;
       } else if (ordinaryRead) {
-        const source = getToolOutputProvenance(part);
         results.push(
           (!source?.truncated && isUnchangedReadPlaceholder(output)) ||
             this.read(file, Number(args['offset'] ?? 0), output)
@@ -413,7 +431,7 @@ export class StalledToolGuard {
             : undefined,
         );
       } else if (name === ToolNames.GREP) {
-        const entry = getToolOutputProvenance(part)?.truncated
+        const entry = source?.truncated
           ? undefined
           : searchEvidence(args, output);
         if (entry) searched.push({ at: results.length, entry });
@@ -447,20 +465,43 @@ export class StalledToolGuard {
   }
 
   private observeShellFailure(failure: ShellFailure, pending: Content) {
-    const last = this.lastShellFailure;
-    const previous = this.previousShellFailure;
-    const sameCommand = last?.commandKey === failure.commandKey;
-    // A single repeated command has no second slot. Switching between a
-    // one-command retry and an alternating pair starts a new streak.
-    const repeats = sameCommand
-      ? !previous && last.exitCode === failure.exitCode
-      : previous?.commandKey === failure.commandKey &&
-        previous.exitCode === failure.exitCode;
-    if (!repeats) this.reset();
-    this.previousShellFailure = sameCommand ? undefined : last;
-    this.lastShellFailure = failure;
-    if (repeats) return this.escalate('shell', pending);
-    return;
+    if (!this.shellFailures.length) this.reset();
+    const failures = this.shellFailures;
+    failures.push(failure);
+    if (failures.length > SHELL_FAILURE_HISTORY_LIMIT) failures.shift();
+
+    // Count consecutive matches one period apart. A longer exact cycle and a
+    // repeated command can both be measured against the same history.
+    let repeats = 0;
+    let cycle: number | undefined;
+    for (let period = 1; period <= SHELL_FAILURE_CYCLE_LIMIT; period++) {
+      let matched = 0;
+      for (let index = failures.length - 1; index >= period; index--) {
+        const current = failures[index];
+        const earlier = failures[index - period];
+        if (
+          current.commandKey !== earlier.commandKey ||
+          current.exitCode !== earlier.exitCode
+        ) {
+          break;
+        }
+        matched++;
+      }
+      if (matched > 0 && matched >= repeats) {
+        repeats = matched;
+        cycle = period;
+      }
+    }
+    if (cycle !== this.shellFailureCycle) {
+      this.pattern = undefined;
+      this.rounds = 0;
+      this.shellFailureCycle = cycle;
+    }
+    if (!repeats) return;
+    if (this.pattern !== 'shell') return this.escalate('shell', pending);
+    this.pattern = 'shell';
+    this.rounds = repeats - 1;
+    return this.escalate('shell', pending);
   }
 
   private escalate(pattern: Pattern, pending: Content): Decision | undefined {

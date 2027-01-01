@@ -78,6 +78,8 @@ import {
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 import {
+  getShellReadKey,
+  getToolOutputProvenance,
   isToolOutputTruncated,
   recordShellFailure,
 } from '@qwen-code/qwen-code-core/tools/tool-output-size.js';
@@ -1899,9 +1901,12 @@ export async function registerCreateSubSessionTool(
     else registry.registerTool(new Tool(config));
   }
   if (!changed) return false;
-  const llmClient = config.getLlmClient();
-  if (!options?.deferSetTools) await llmClient.setTools();
-  await llmClient.refreshStartupContextReminder?.();
+  if (!options?.deferSetTools) {
+    const llmClient = config.getLlmClient();
+    await llmClient.setTools();
+    await llmClient.refreshStartupContextReminder?.();
+    await llmClient.refreshSystemInstruction?.();
+  }
   return true;
 }
 
@@ -17686,6 +17691,19 @@ export class Session implements SessionContext {
             }
           }
 
+          if (
+            status === 'success' &&
+            policyToolName === ToolNames.SHELL &&
+            responseParts[0]
+          ) {
+            const source = getToolOutputProvenance(responseParts[0]);
+            if (source?.truncated === false) {
+              source.shellReadKey = await getShellReadKey(
+                invocation.params,
+                toolResult,
+              );
+            }
+          }
           const interruptedBeforeCompletion =
             toolResult.interruptedBeforeCompletion === true;
           const forUserMessage =

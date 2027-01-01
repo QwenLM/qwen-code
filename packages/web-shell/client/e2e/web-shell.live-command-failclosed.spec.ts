@@ -79,6 +79,11 @@ test('collapsed live command rows never render terminal output or a line count @
   const summary = page.locator('button[class*="chatSummary"]').first();
   await expect(summary).toBeVisible({ timeout: 30000 });
 
+  const ring = summary.locator('svg[data-slot="spinner"]');
+  await expect(ring).toHaveCSS('animation-duration', '1.15s');
+  await expect(ring).not.toHaveCSS('animation-name', 'none');
+  await expect(ring).toHaveCSS('width', '14px');
+  await expect(ring).toHaveCSS('stroke-width', '1.7px');
   const html = await summary.evaluate((el) => el.outerHTML);
   const text = await summary.innerText();
   const lineCountPattern =
@@ -143,7 +148,53 @@ test('collapsed live command rows never render terminal output or a line count @
   // level deeper.
   const firstTool = page.locator('[class*="lineExpandable"]').first();
   await firstTool.click();
+  const detailRing = page.locator('[class*="shellStatus"] svg').first();
+  await expect(detailRing).toHaveCSS('animation-duration', '1.15s');
+  await expect(detailRing).not.toHaveCSS('animation-name', 'none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(detailRing).toHaveCSS('animation-name', 'none');
   await expect(
     page.locator('[class*="shellDetails"] > pre').first(),
   ).toContainText('supersecret');
+});
+
+test('a restored wait resolves a completed shell outside the transcript window @smoke', async ({
+  page,
+}) => {
+  const now = Date.now();
+  const sessionId = 'test-session';
+  await page.clock.setFixedTime(now);
+  const scenario = createWebShellDaemonScenario({
+    sessionId,
+    events: [
+      call('wait', 'Wait for bg_1a2b3c4d', 'sleep 30', '', now - 5_000, 1),
+      { ...replayCompleteEvent({ sessionId }), id: 2 },
+    ],
+    workflowTasks: [
+      {
+        kind: 'shell',
+        id: 'bg_1a2b3c4d',
+        isBackgrounded: true,
+        command: 'npm run build',
+        label: 'Build',
+        description: 'Build',
+        cwd: '/workspace',
+        status: 'completed',
+        startTime: now - 20_000,
+        endTime: now - 1_000,
+        runtimeMs: 19_000,
+      },
+    ],
+  });
+  const daemon = await installMockDaemon(page, scenario);
+  await page.route(`**/session/${sessionId}/status`, (route) =>
+    route.fulfill({
+      json: { ...scenario.sessions[0], hasRunningBackgroundTasks: false },
+    }),
+  );
+  await page.goto(`/session/${sessionId}?language=en&theme=light`);
+  await daemon.sse.waitForConnection(sessionId);
+  const wait = page.locator('button [data-waiting]');
+  await expect(wait).toContainText('0:25 left in wait');
+  await expect(wait).toContainText('npm run build · Completed');
 });

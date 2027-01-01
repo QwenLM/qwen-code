@@ -69,6 +69,11 @@ public interface ManagedWorkspaceRegistry {
         return Set.of();
     }
 
+    /** Whether this binding targets a registered EXTERNAL workspace storage. */
+    default boolean isExternal(ContextBinding binding) {
+        return false;
+    }
+
     /** Whether this binding still identifies a registered, shared external package Workspace. */
     default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
 
@@ -86,6 +91,9 @@ public interface ManagedWorkspaceRegistry {
         }
         return allowed;
     }
+
+    /** Effective profile for built-in creation, or null for a non-external Workspace. */
+    String externalCreationProfile(String tenantId, String actorId, String workspaceId, boolean shellEnabled);
 
     /** Whether the external foreground-Shell profile is negotiated and current. */
     public boolean externalShellAllowed(ContextBinding binding);

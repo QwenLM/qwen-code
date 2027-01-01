@@ -24,6 +24,7 @@ import {
   PERSONAL_WORKER_BASE_RUNTIME_PATHS,
   PERSONAL_WORKER_SHELL_RUNTIME_PATHS,
 } from '@qwen-code/serve/managed-runtime-worker-routes.js';
+import { WORKSPACE_CAPABILITY_DIGEST } from '@qwen-code/serve/managed-workspace-activation.js';
 import {
   assertPersonalWorkerShellTransportSecure,
   evaluateDirectoryAccess,
@@ -32,7 +33,12 @@ import {
   isPathWithinRoots,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
+import { createPersonalCommandEnvironment } from './personal-worker-command-environment.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
+import {
+  handleWorkspaceGit as handleLegacyWorkspaceGit,
+  workspaceIdentity,
+} from './personal-worker-git-legacy.js';
 import {
   diskFreeBytes,
   WorkerResourceSampler,
@@ -237,6 +243,7 @@ interface PendingProvisionEntry {
 }
 
 interface ManagedLocalRuntime {
+  readonly filesStorageId?: string;
   readonly runtimeInstanceId: string;
   readonly runtimeIncarnation: string;
   readonly leaseId: string;
@@ -424,6 +431,25 @@ export class PersonalWorkerAgent {
       }
     }
 
+    const reportLeases = (message: unknown) => {
+      if (message !== 'worker.listFiles' || !process.connected) return;
+      const leases = [];
+      for (const {
+        filesStorageId,
+        leaseId,
+        runtimeInstanceId,
+      } of this.#runtimes.values()) {
+        if (filesStorageId)
+          leases.push({
+            storageId: filesStorageId,
+            leaseId,
+            runtimeInstanceId,
+          });
+      }
+      process.send?.({ type: 'worker.files', leases }, () => {});
+    };
+    if (process.env['QWEN_MANAGED_WORKER_IPC'] === '1')
+      process.on('message', reportLeases);
     let useLongPoll = this.#preferLongPoll;
     let nextWsRetryAt = 0;
     let reconnectDelayMs = this.#initialReconnectDelayMs;
@@ -514,6 +540,7 @@ export class PersonalWorkerAgent {
         }
       }
     } finally {
+      process.off('message', reportLeases);
       reportGateway('offline');
       externalSignal?.removeEventListener('abort', onExternalAbort);
       await this.stop();
@@ -834,17 +861,26 @@ export class PersonalWorkerAgent {
       allowed: true,
       canonicalRoot: access.canonicalPath,
       displayName: displayName || path.basename(access.canonicalPath),
+      markerId: (await workspaceIdentity(access.canonicalPath)).markerId,
     });
   }
 
   async #handleWorkspaceGit(
     req: RelayedWorkerRequest,
   ): Promise<RelayedWorkerReply> {
-    const reply = await runPersonalWorkerWorkspaceGit({
-      body: parseJsonObject(req.body),
-      allowedRoots: this.#config.allowedRoots,
-      clientVersion: this.#clientVersion,
-    });
+    const body = parseJsonObject(req.body);
+    if (body && typeof body['protocolVersion'] === 'number') {
+      const reply = await runPersonalWorkerWorkspaceGit({
+        body,
+        allowedRoots: this.#config.allowedRoots,
+        clientVersion: this.#clientVersion,
+      });
+      return this.#jsonReply(reply.status, reply.body, reply.errorCode);
+    }
+    const reply = await handleLegacyWorkspaceGit(
+      req,
+      this.#config.allowedRoots,
+    );
     return this.#jsonReply(reply.status, reply.body, reply.errorCode);
   }
 
@@ -1051,6 +1087,11 @@ export class PersonalWorkerAgent {
         undefined,
         {
           disableShell: !this.#config.allowShell,
+          createUserShellEnvironment: () =>
+            createPersonalCommandEnvironment(
+              canonicalRoot,
+              this.#config.allowedRoots,
+            ),
           ...(externalStorage ? { externalStorage } : {}),
         },
       );
@@ -1075,6 +1116,11 @@ export class PersonalWorkerAgent {
 
     presence.publishRuntimeUrl(handle.ready.url);
     const record: ManagedLocalRuntime = {
+      filesStorageId:
+        boot.isolationClass === 'session' &&
+        boot.capabilityDigest === WORKSPACE_CAPABILITY_DIGEST
+          ? boot.storageId
+          : undefined,
       runtimeInstanceId: boot.runtimeInstanceId,
       runtimeIncarnation: boot.runtimeIncarnation,
       leaseId: boot.leaseId,

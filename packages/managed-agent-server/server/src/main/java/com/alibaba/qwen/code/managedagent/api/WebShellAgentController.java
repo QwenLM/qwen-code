@@ -318,7 +318,7 @@ public class WebShellAgentController {
             @Valid @RequestBody WebShellSessionOptionsRequest request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(service.queryWebShellSessionOptions(tenant.tenantId(),
-                        tenant.requireActorId(), request.agentId()));
+                        tenant.requireActorId(), request.agentId(), request.workspaceId()));
     }
 
     @PostMapping("/turns/submit")

@@ -531,11 +531,8 @@ public final class JdbcExternalWorkspaceOwnership {
                 JdbcRepositorySupport.setIdentity(statement, 1, holderKey(binding, session));
                 JdbcRepositorySupport.setIdentity(statement, 2, binding.getBindingId());
                 statement.setLong(3, binding.getGeneration());
-                JdbcRepositorySupport.setIdentity(statement, 4,
-                        HarnessOwnership.sharesRuntimeSessions(
-                                binding.getRequest())
-                                        ? null
-                                        : session.getRuntimeSessionId());
+                JdbcRepositorySupport.setIdentity(statement, 4, HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                        ? null : session.getRuntimeSessionId());
                 JdbcRepositorySupport.setIdentity(statement, 5, owner.registration().ownerKey());
                 if (statement.executeUpdate() != 1) {
                     throw unavailable();
@@ -580,12 +577,18 @@ public final class JdbcExternalWorkspaceOwnership {
     public static void releaseStopped(Connection connection, Owner owner, RuntimeBindingRecord current,
             RuntimeBindingRecord claim, RuntimeSessionRecord session) throws SQLException {
         requireStopped(connection, current, claim, session);
-        requireDrainMembers(connection, owner, current);
         var saved = JdbcRuntimeSessionRepository.selectSession(connection, current.getRequest().getScope(), session.getRuntimeSessionId(), true);
         if (saved == null || !saved.sameIdentity(session)
                 || saved.getState() != RuntimeSessionRecord.State.RELEASING && saved.getState() != RuntimeSessionRecord.State.RELEASED) {
             throw unavailable();
         }
+        if (IdleBindingCheck.stoppedExternalSessionBinding(current) && !owner.empty()
+                && !current.getBindingId().equals(owner.bindingId())
+                && saved.getState() == RuntimeSessionRecord.State.RELEASED
+                && !member(connection, current, saved, owner.registration().ownerKey(), false)) {
+            return;
+        }
+        requireDrainMembers(connection, owner, current);
         if (!owner.empty() && !owner.matches(current, session)) {
             member(connection, current, session, owner.registration().ownerKey(), false);
             return;
@@ -689,18 +692,22 @@ public final class JdbcExternalWorkspaceOwnership {
         if (!binding.getBindingId().equals(owner.bindingId()) || !Long.valueOf(binding.getGeneration()).equals(owner.generation())) {
             throw busy();
         }
-        String expected = HarnessOwnership.sharesRuntimeSessions(
-                        binding.getRequest())
+        String expected = HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
                 ? sharedHolderKey(binding)
-                : ManagedIdentityRefs.ref(ManagedIdentityRefs.HOLDER_REF_BYTES,
-                        "external-workspace-holder/1",
-                        binding.getBindingId(),
-                        Long.toString(binding.getGeneration()),
-                        owner.sessionId());
+                : sessionHolderKey(binding.getBindingId(), binding.getGeneration(), owner.sessionId());
         if (!expected.equals(owner.holder())) {
             throw unavailable();
         }
         return true;
+    }
+
+    public static void requireStopMembers(Connection connection, Owner owner, RuntimeBindingRecord binding) throws SQLException {
+        if (!owner.empty() && !binding.getBindingId().equals(owner.bindingId()) && owner.sessionId() != null
+                && sessionHolderKey(owner.bindingId(), owner.generation(), owner.sessionId()).equals(owner.holder())
+                && IdleBindingCheck.cancelledShellWaiter(connection, owner, binding)) {
+            return;
+        }
+        requireDrainMembers(connection, owner, binding);
     }
 
     public static void requireDrainMembers(Connection connection, Owner owner, RuntimeBindingRecord binding) throws SQLException {
@@ -759,12 +766,13 @@ public final class JdbcExternalWorkspaceOwnership {
     }
 
     private static String holderKey(RuntimeBindingRecord binding, RuntimeSessionRecord session) {
-        if (HarnessOwnership.sharesRuntimeSessions(binding.getRequest())) {
-            return sharedHolderKey(binding);
-        }
+        return HarnessOwnership.sharesRuntimeSessions(binding.getRequest()) ? sharedHolderKey(binding)
+                : sessionHolderKey(binding.getBindingId(), binding.getGeneration(), session.getRuntimeSessionId());
+    }
+
+    private static String sessionHolderKey(String bindingId, long generation, String sessionId) {
         return ManagedIdentityRefs.ref(ManagedIdentityRefs.HOLDER_REF_BYTES,
-                "external-workspace-holder/1", binding.getBindingId(),
-                Long.toString(binding.getGeneration()), session.getRuntimeSessionId());
+                "external-workspace-holder/1", bindingId, Long.toString(generation), sessionId);
     }
 
     private static String sharedHolderKey(RuntimeBindingRecord binding) {
@@ -782,11 +790,9 @@ public final class JdbcExternalWorkspaceOwnership {
         return new RuntimeBrokerException(409, "workspace_busy", "External storage retains its original Runtime owner.", true);
     }
 
-    private static boolean isExternalWorkspaceRequest(
-            RuntimeProvisionRequest request) {
+    private static boolean isExternalWorkspaceRequest(RuntimeProvisionRequest request) {
         return request != null
-                && RuntimeProviderKinds.EXTERNAL_WORKSPACE
-                        .equals(request.getProvisionerKind())
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(request.getProvisionerKind())
                 && request.getScope() != null
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());
     }

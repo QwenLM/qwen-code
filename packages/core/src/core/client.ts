@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import {
   subscriptionQuotaFromError,
   type SubscriptionQuotaDisplay,
@@ -163,6 +164,7 @@ import {
 } from '../memory/tree.js';
 import { isManagedMemoryPath } from '../memory/paths.js';
 import { isProjectSkillPath } from '../skills/skill-paths.js';
+import { resolveProjectSkillsAnchorRoot } from '../skills/skill-manager.js';
 import {
   ToolNames,
   canonicalToolName,
@@ -723,6 +725,7 @@ type MainSessionPromptConfig = Pick<
       | 'getCodeModeSession'
       | 'getPromptToolSnapshot'
       | 'getPromptAgentReachable'
+      | 'getPromptLocalSubSessionReachable'
       | 'getShellExecutionSandbox'
     >
   >;
@@ -751,6 +754,8 @@ export function getMainSessionBaseSystemPrompt(
           mainSession: true,
           declaredTools: config.getPromptToolSnapshot?.(),
           agentReachable: config.getPromptAgentReachable?.(),
+          localSubSessionReachable:
+            config.getPromptLocalSubSessionReachable?.(),
           executionSandboxFilesystem:
             config.getShellExecutionSandbox?.()?.filesystem,
           executionSandboxBackend:
@@ -909,17 +914,42 @@ export class LlmClient {
     this.skillRemindersInitialized = true;
   }
 
-  private agentReachable(declared: ReadonlySet<string | undefined>): boolean {
-    // Agent is direct-only in Code Mode; registration alone does not imply visibility.
+  private toolReachable(
+    name: string,
+    declared: ReadonlySet<string | undefined>,
+  ): boolean {
     return (
-      declared.has(ToolNames.AGENT) ||
+      declared.has(name) ||
       (this.config.getToolMode?.() !== ToolMode.CodeModeOnly &&
         hasDeferredToolBridge(declared) &&
         this.config
           .getToolRegistry()
           .getDeferredToolSummary()
-          .some((tool) => tool.name === ToolNames.AGENT))
+          .some((tool) => tool.name === name))
     );
+  }
+
+  private agentReachable(declared: ReadonlySet<string | undefined>): boolean {
+    // Agent is direct-only in Code Mode; registration alone does not imply visibility.
+    return this.toolReachable(ToolNames.AGENT, declared);
+  }
+
+  private syncLocalSubSessionReachable(
+    declared?: ReadonlySet<string | undefined>,
+  ): void {
+    const reachable =
+      Boolean(this.config.getSubSessionSpawner?.()) &&
+      this.toolReachable(
+        ToolNames.CREATE_SUB_SESSION,
+        declared ??
+          new Set(
+            this.config
+              .getToolRegistry()
+              .getFunctionDeclarations()
+              .map((d) => d.name),
+          ),
+      );
+    this.config.setPromptLocalSubSessionReachable?.(reachable);
   }
 
   private async visibleAgents(
@@ -2663,6 +2693,7 @@ export class LlmClient {
       return;
     }
     await this.config.getToolRegistry().warmAll();
+    this.syncLocalSubSessionReachable();
     this.coreSystemPromptSource = undefined;
     this.chat.setSystemInstruction(this.getMainSessionSystemInstruction());
     if (this.lastSessionStartContext && this.lastSessionStartSource) {
@@ -3284,6 +3315,7 @@ export class LlmClient {
       this.config.setPromptToolSnapshot?.(declaredTools);
       const agentReachable = this.agentReachable(declaredTools);
       this.config.setPromptAgentReachable?.(agentReachable);
+      this.syncLocalSubSessionReachable(declaredTools);
       const agents = await profiler.time('agent_reminder_seed', () =>
         this.visibleAgents(agentReachable),
       );
@@ -3630,7 +3662,7 @@ export class LlmClient {
       messageType === SendMessageType.UserQuery ||
       messageType === SendMessageType.ToolResult
     ) {
-      const projectRoot = this.config.getProjectRoot();
+      const projectRoot = resolveProjectSkillsAnchorRoot(this.config);
       const sessionId = this.config.getSessionId();
       const mgr = this.config.getMemoryManager();
       const autoSkillEnabled = this.config.getAutoSkillEnabled();
@@ -3816,11 +3848,14 @@ export class LlmClient {
 
     if (args && SKILL_WRITE_TOOL_NAMES.has(toolName)) {
       const filePath = args['file_path'] ?? args['path'] ?? args['target_file'];
-      if (
-        typeof filePath === 'string' &&
-        isProjectSkillPath(filePath, this.config.getProjectRoot())
-      ) {
-        this.skillsModifiedInSession = true;
+      if (typeof filePath === 'string') {
+        const anchorRoot = resolveProjectSkillsAnchorRoot(this.config);
+        const resolvedPath = path.isAbsolute(filePath)
+          ? filePath
+          : path.resolve(this.config.getProjectRoot(), filePath);
+        if (isProjectSkillPath(resolvedPath, anchorRoot)) {
+          this.skillsModifiedInSession = true;
+        }
       }
     }
     this.toolCallCount += 1;

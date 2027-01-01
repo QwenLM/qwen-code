@@ -6,6 +6,7 @@
 
 import type { Locator, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './utils/test';
+import { openSidebarSettings } from './utils/sidebar';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -58,12 +59,14 @@ async function setupInbox(
     height,
     displayName,
     failCasesAfterSave = false,
+    dropSaveResponse,
     holdSave,
   }: {
     width: number;
     height: number;
     displayName?: string;
     failCasesAfterSave?: boolean;
+    dropSaveResponse?: boolean;
     holdSave?: Promise<void>;
   },
 ) {
@@ -139,6 +142,7 @@ async function setupInbox(
         saved = structuredClone(payload.settings);
         revision += 1;
         patches += 1;
+        if (dropSaveResponse) return await route.abort('connectionreset');
         return await route.fulfill({ json: view() });
       } catch {
         return;
@@ -197,6 +201,117 @@ async function dirtySettings(page: Page) {
   await page
     .getByRole('textbox', { name: 'Instructions', exact: true })
     .fill('edited');
+}
+
+test('retries a temporary settings failure only on request @smoke', async ({
+  page,
+}, testInfo) => {
+  const inbox = await setupInbox(page, testInfo, { width: 390, height: 844 });
+  await openModelSettings(page);
+  await dirtySettings(page);
+  let attempts = 0;
+  await page.route('**/daemon/inbox/agent/settings', (route) => {
+    if (route.request().method() === 'PATCH' && ++attempts === 1) {
+      return route.fulfill({ status: 503, json: {} });
+    }
+    return route.fallback();
+  });
+  const save = page.getByRole('button', { name: 'Save settings', exact: true });
+  await save.click();
+  await expect(
+    page.getByText(/Service temporarily unavailable\. Your draft/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('textbox', { name: 'Instructions', exact: true }),
+  ).toHaveValue('edited');
+  expect(attempts).toBe(1);
+  await save.click();
+  await inbox.patchDone;
+  await expect(page.getByText('Settings saved', { exact: true })).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(inbox.patchCount()).toBe(1);
+});
+
+test('discarding a draft after a lost save response keeps the mode unconfirmed until refresh @smoke', async ({
+  page,
+}, testInfo) => {
+  const inbox = await setupInbox(page, testInfo, {
+    width: 390,
+    height: 844,
+    dropSaveResponse: true,
+  });
+  await openModelSettings(page);
+  await chooseModel(page, 'Decision model', 'Model 1');
+  await page.getByRole('radio', { name: 'Automatic within grants' }).click();
+  await page
+    .getByRole('button', { name: 'Save settings', exact: true })
+    .click();
+  const warning = page.getByText(/Save not confirmed/);
+  await expect(warning).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(warning).toBeVisible();
+  const status = page.getByTestId('inbox-scheduler-status');
+  await expect(status).toContainText('Last confirmed mode: Off');
+  await expect(page.getByText('Saved mode', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(status).toContainText('Automatic within grants');
+  await expect(warning).toHaveCount(0);
+  expect(inbox.patchCount()).toBe(1);
+});
+
+for (const target of ['General', 'Model']) {
+  test(`Manage models opens ${target} via ${target === 'General' ? 'cancel then sidebar' : 'confirmation'} @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await setupInbox(page, testInfo, { width: 1360, height: 900 });
+    await page.route('**/workspace/settings', (route) =>
+      route.fulfill({
+        json: {
+          settings: [
+            {
+              key: 'general.enableAutoUpdate',
+              type: 'boolean',
+              label: 'Enable Auto Update',
+              category: 'General',
+              requiresRestart: false,
+              default: true,
+              values: { effective: true },
+            },
+          ],
+        },
+      }),
+    );
+    await page.route('**/daemon/inbox/agent/settings', (route) =>
+      route.fulfill({
+        json: {
+          revision: 1,
+          settings: baseSettings,
+          workspaceIds: ['project'],
+          modelServiceIds: [],
+        },
+      }),
+    );
+    await openModelSettings(page);
+    const simulate = page.getByRole('radio', { name: 'Simulate only' });
+    await simulate.click();
+    const manage = page.getByRole('button', { name: 'Manage models' });
+    if (target === 'General') {
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await manage.click();
+      await expect(simulate).toBeChecked();
+      page.once('dialog', (dialog) => dialog.accept());
+      await openSidebarSettings(page);
+    } else {
+      page.once('dialog', (dialog) => dialog.accept());
+      await manage.click();
+    }
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Settings' })
+        .locator('button[aria-current="page"]'),
+    ).toContainText(target);
+  });
 }
 
 async function chooseModel(page: Page, label: string, option: string) {

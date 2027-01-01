@@ -1375,6 +1375,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/support/utils/interactive-mode.ts',
+    {
+      reason:
+        'The whole-CLI sandbox launcher sets SANDBOX for the child process. Project program startup reads it to distinguish containers from local runs and Seatbelt.',
+      accesses: { 'key:SANDBOX': 1 },
+    },
+  ],
+  [
     'packages/serve/src/support/utils/modelConfigUtils.ts',
     {
       reason:

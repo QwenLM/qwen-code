@@ -950,6 +950,29 @@ class AutomationScannerTest {
     }
 
     @Test
+    void projectionAndScheduledDecisionKeepTheSameShardAcrossAnEdit() {
+        var automation = define("* * * * *", "allow", "none", null, true);
+        int shard = Integer.parseInt(automation.id().substring(5, 7), 16);
+        assertThat(jdbc.queryForObject("SELECT shard_id FROM ma_schedule"
+                + " WHERE tenant_id = ? AND schedule_id = ?", Integer.class, tenant, automation.id())).isEqualTo(shard);
+        int storedShard = (shard + 1) % 256;
+        jdbc.update("UPDATE ma_schedule SET shard_id = ? WHERE tenant_id = ? AND schedule_id = ?",
+                storedShard, tenant, automation.id());
+        clock.set(T0 + MINUTE + 1_000);
+        scanner.scan();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_automation_scheduler", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT shard_id FROM ma_schedule_occurrence"
+                + " WHERE tenant_id = ? AND schedule_id = ?", Integer.class, tenant, automation.id()))
+                .isEqualTo(storedShard);
+        service.update(tenant, ACTOR, automation.id(), "new-cron",
+                new AutomationDefinitionRequest(null, null, "*/5 * * * *", null, null,
+                        null, null, null, null, null));
+        assertThat(jdbc.queryForObject("SELECT shard_id FROM ma_schedule"
+                + " WHERE tenant_id = ? AND schedule_id = ? AND cron = '*/5 * * * *'",
+                Integer.class, tenant, automation.id())).isEqualTo(storedShard);
+    }
+
+    @Test
     void skipsSchedulesWhoseNextHintIsStillInTheFuture() {
         PublicAutomation automation = define("* * * * *", "skip", "none", null,
                 true);
