@@ -782,7 +782,7 @@ describe('worker service subcommands and connect --install-service', () => {
       const unit = await runnerUnitPath(base);
       await fs.writeFile(
         unit,
-        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/bin/qwen worker runner start --config ${configPath}\nEnvironment=EXTRA=1\n`,
+        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/bin/qwen worker runner start --config "${configPath}"\nEnvironment=EXTRA=1\n`,
       );
       const disconnect = () =>
         runWorkerCli(['disconnect', '--config', configPath]);

@@ -8,20 +8,34 @@ import { realpathSync } from 'node:fs';
 import {
   mkdir,
   mkdtemp,
+  readFile,
+  readdir,
   realpath,
   rm,
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import lockfile from 'proper-lockfile';
 import yargs from 'yargs';
 import { mockCompromisedLock } from '../test-utils/mock-compromised-lock.js';
-import { workerCommand } from './worker.js';
-import { runnerRuntimeDir } from '../worker/runner-service.js';
+import { connectPersonalWorker, workerCommand } from './worker.js';
+import { isolateRunnerUnits } from '../test-utils/isolate-runner-units.js';
+import {
+  assertRunnerDisconnected,
+  checkRunnerPairing,
+  runnerRuntimeDir,
+} from '../worker/runner-service.js';
+
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  execFile: () => {
+    throw new Error('User bus unavailable');
+  },
+}));
 
 const service = vi.hoisted(() => vi.fn().mockResolvedValue('ok'));
 const runFleet = vi.hoisted(() => vi.fn());
@@ -34,7 +48,11 @@ vi.mock('../worker/runner-service.js', async (original) => ({
 }));
 
 function parse(...args: string[]) {
-  return yargs(['worker', 'runner', ...args])
+  return parseWorker('runner', ...args);
+}
+
+function parseWorker(...args: string[]) {
+  return yargs(['worker', ...args])
     .command(workerCommand)
     .exitProcess(false)
     .fail((message, error) => {
@@ -108,6 +126,10 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     service.mockClear();
     runFleet.mockClear();
     dir = await realpath(await mkdtemp(join(tmpdir(), 'runner unit ')));
+    const user = os.userInfo();
+    vi.spyOn(os, 'userInfo').mockReturnValue({ ...user, homedir: dir });
+    vi.stubEnv('HOME', dir);
+    vi.stubEnv('XDG_CONFIG_HOME', join(dir, '.config'));
     vi.stubEnv('QWEN_CODE_CLI', undefined);
     process.argv = [process.execPath, join(dir, 'cli.js')];
     await writeFile(process.argv[1], '');
@@ -119,6 +141,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
   });
   afterEach(async () => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     process.argv = originalArgv;
     process.exitCode = originalExitCode;
     vi.unstubAllEnvs();
@@ -188,6 +211,98 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
       lockSpy.mockRestore();
     }
   });
+  it('does not publish a foreground runner if the pairing changed while waiting for the lock', async () => {
+    const lock = lockfile.lock;
+    vi.spyOn(lockfile, 'lock').mockImplementationOnce(async (file, options) => {
+      await writeFile(worker, JSON.stringify({ ...pairing, allowShell: true }));
+      return lock(file, options);
+    });
+    await expect(parse('start', ...args)).rejects.toThrow(/pairing changed/);
+    expect(runFleet).not.toHaveBeenCalled();
+  });
+
+  it('rejects a symlinked foreground registry', async () => {
+    await mkdir(join(dir, '.qwen'));
+    await symlink(dir, join(dir, '.qwen', 'worker-runners'));
+    await expect(parse('start', ...args)).rejects.toThrow(
+      /private runner directory/,
+    );
+    expect(runFleet).not.toHaveBeenCalled();
+  });
+
+  it('removes only dead runner records and refuses unreadable live records', async () => {
+    isolateRunnerUnits([dir]);
+    const registry = join(dir, '.qwen', 'worker-runners');
+    await mkdir(registry, { recursive: true, mode: 0o700 });
+    await writeFile(join(registry, '2147483647-abcd.json'), '{}');
+    const kill = vi.spyOn(process, 'kill').mockImplementationOnce(() => {
+      throw Object.assign(new Error('no process'), { code: 'ESRCH' });
+    });
+    await assertRunnerDisconnected(worker);
+    expect(kill).toHaveBeenCalledWith(2147483647, 0);
+    expect(await readdir(registry)).toEqual([]);
+    await writeFile(join(registry, process.pid + '-abcd.json'), '{}');
+    await expect(assertRunnerDisconnected(worker)).rejects.toThrow(
+      /Invalid runner record/,
+    );
+    expect(await readdir(registry)).toHaveLength(1);
+  });
+
+  it('protects live foreground paths across pairings until the fleet exits', async () => {
+    isolateRunnerUnits([dir]);
+    const workspace = join(dir, 'workspace');
+    const safe = join(dir, 'safe');
+    await mkdir(workspace);
+    await mkdir(safe);
+    const registry = join(dir, '.qwen', 'worker-runners');
+    await writeManager({ stateDir: join(workspace, 'state') });
+    const add = (root: string) =>
+      parseWorker('roots', 'add', root, '--config', worker);
+    runFleet.mockImplementationOnce(async () => {
+      await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+      await expect(
+        parseWorker('disconnect', '--config', worker),
+      ).rejects.toThrow(/foreground runner/);
+      const fetchImpl = vi.fn();
+      await expect(
+        connectPersonalWorker({
+          configPath: worker,
+          serverUrl: 'https://gateway.example',
+          roots: [safe],
+          allowShell: true,
+          enrollmentToken: 'test-pairing',
+          fetchImpl,
+        }),
+      ).rejects.toThrow(/foreground runner/);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      const other = join(dir, 'other.json');
+      await assertRunnerDisconnected(other);
+      await writeManager();
+      vi.stubEnv('HOME', join(dir, 'other-home'));
+      vi.stubEnv('XDG_CONFIG_HOME', join(dir, 'other-config'));
+      for (const root of [
+        workspace,
+        join(dir, 'log'),
+        registry,
+        runnerRuntimeDir(),
+      ]) {
+        await expect(checkRunnerPairing(other, [root])).rejects.toThrow(
+          /outside worker roots/,
+        );
+      }
+      await add(safe);
+      const [entry] = await readdir(registry);
+      expect(await readFile(join(registry, entry), 'utf8')).not.toContain(
+        pairing.deviceToken,
+      );
+    });
+    await parse('start', ...args);
+    expect(runFleet).toHaveBeenCalledOnce();
+    expect(await readdir(registry)).toEqual([]);
+    await assertRunnerDisconnected(worker);
+    await add(workspace);
+  });
+
   it('cleans up foreground signals after a Fleet failure', async () => {
     const counts = () =>
       ['SIGTERM', 'SIGINT'].map((signal) => process.listenerCount(signal));
@@ -196,6 +311,7 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     runFleet.mockRejectedValueOnce(new Error('fleet failed'));
     await expect(parse('start', ...args)).rejects.toThrow(/fleet failed/);
     expect(counts()).toEqual(before);
+    expect(await readdir(join(dir, '.qwen', 'worker-runners'))).toEqual([]);
     expect(process.exitCode).toBe(code);
   });
 
@@ -542,6 +658,9 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
 
   it('checks the default directories added to the service PATH', async () => {
     vi.stubEnv('PATH', '/opt/commands');
+    const launcher = join(dir, 'qwen');
+    await writeFile(launcher, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_CODE_CLI', launcher);
     await writeFile(
       worker,
       JSON.stringify({ ...pairing, allowedRoots: ['/usr/local/bin'] }),
@@ -660,6 +779,16 @@ describe.runIf(process.platform === 'linux')('worker runner', () => {
     );
     expect(service).not.toHaveBeenCalled();
   });
+  it.each(['null', 'false', '"secret"'])(
+    'refuses a non-object manager config (%s)',
+    async (json) => {
+      await writeFile(manager, json);
+      await expect(parse('start', ...args)).rejects.toThrow(
+        /^A local Docker manager configuration is required\.$/,
+      );
+      expect(runFleet).not.toHaveBeenCalled();
+    },
+  );
   it('does not expose malformed credential contents', async () => {
     await writeFile(worker, 'private-device-not-json');
     await expect(parse('enable', ...args)).rejects.toThrow(

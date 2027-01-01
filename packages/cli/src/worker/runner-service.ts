@@ -6,7 +6,7 @@
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, promises as fs } from 'node:fs';
+import { constants, promises as fs, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
@@ -28,6 +28,11 @@ import {
   serviceCommandEnv,
   serviceCommandError,
 } from './personal-worker-service.js';
+import {
+  loginHome,
+  runningRunners,
+  runnerRegistryDir,
+} from './runner-registry.js';
 
 const unit = 'qwen-worker-runner.service';
 const exec = promisify(execFile);
@@ -224,15 +229,6 @@ function unitPath() {
   return path.join(path.dirname(servicePath), unit);
 }
 
-function loginHome() {
-  try {
-    return os.userInfo().homedir;
-  } catch {
-    // A container UID may have no passwd entry.
-    return undefined;
-  }
-}
-
 function refuseAmbiguousConfig(fragment = unit): never {
   throw new Error(
     `Cannot determine the pairing used by ${fragment}. Stop and remove the modified service before changing the pairing.`,
@@ -403,23 +399,22 @@ export function assertRunnerPaths(
   config: Record<string, unknown>,
   roots: readonly string[],
 ) {
+  const privatePaths = [configPath, managerPath];
   for (const key of ['stateDir', 'logDir', 'dockerSocket']) {
     const value = config?.[key];
-    if (key === 'dockerSocket' && value === undefined) continue;
+    if (key === 'dockerSocket' && value === undefined) {
+      privatePaths.push('/var/run/docker.sock');
+      continue;
+    }
     if (typeof value !== 'string' || !path.isAbsolute(value)) {
       throw new Error(
         `Invalid runner manager configuration in ${managerPath}. Set ${key} to an absolute path.`,
       );
     }
+    privatePaths.push(value);
   }
-  const privatePaths = [
-    configPath,
-    managerPath,
-    config?.['stateDir'],
-    config?.['logDir'],
-    config?.['dockerSocket'] ?? '/var/run/docker.sock',
-  ];
   assertPrivatePaths(privatePaths, roots);
+  return privatePaths;
 }
 
 function assertPrivatePaths(
@@ -465,14 +460,13 @@ export function runnerRuntimeDir(moduleUrl = import.meta.url) {
 }
 
 export function assertRunnerRuntime(runtime: string, roots: readonly string[]) {
-  assertPrivatePaths(
-    [
-      runtime,
-      path.join(runtime, 'fleet.mjs'),
-      path.join(runtime, 'manager.mjs'),
-    ],
-    roots,
-  );
+  const paths = [
+    runtime,
+    path.join(runtime, 'fleet.mjs'),
+    path.join(runtime, 'manager.mjs'),
+  ];
+  assertPrivatePaths(paths, roots);
+  return paths;
 }
 
 export function assertRunnerLauncher(
@@ -506,12 +500,11 @@ export function assertRunnerSearchPath(
   value: string,
   roots: readonly string[],
 ) {
-  assertPrivatePaths(
-    value
-      .split(path.delimiter)
-      .map((dir) => (path.isAbsolute(dir) ? dir : path.resolve(dir))),
-    roots,
-  );
+  const paths = value
+    .split(path.delimiter)
+    .map((dir) => (path.isAbsolute(dir) ? dir : path.resolve(dir)));
+  assertPrivatePaths(paths, roots);
+  return paths;
 }
 
 // This applies to edited and shared units too. A checksum only establishes
@@ -588,10 +581,20 @@ function checkInstalledSearchPath(
       if (raw.replaceAll('%%', '').includes('%')) ambiguous();
       const literal = raw.replaceAll('%%', '%');
       const paths = literal.split(':');
-      if (paths.some((dir) => !path.isAbsolute(dir))) ambiguous();
-      // A single filename may itself contain a colon on Linux.
+      if (paths.some((dir) => !path.isAbsolute(dir))) {
+        // A real Linux filename can contain a colon. Never apply this
+        // exception to search lists or ignore an absolute list entry.
+        if (
+          key.endsWith('PATH') ||
+          key.endsWith('_DIRS') ||
+          key === 'SSL_CERT_DIR' ||
+          !path.isAbsolute(literal) ||
+          !statSync(literal, { throwIfNoEntry: false })?.isFile()
+        )
+          ambiguous();
+      }
       if (key !== 'PATH' && paths.length > 1) paths.push(literal);
-      assertPrivatePaths(paths, roots);
+      assertPrivatePaths(paths.filter(path.isAbsolute), roots);
     }
   }
   return seen;
@@ -680,7 +683,7 @@ export function assertRunnerUnitPaths(
   files = userUnitPaths(),
 ) {
   if (!roots.length) return;
-  const locations = new Set<string>();
+  const locations = new Set([runnerRegistryDir()]);
   const overrides = dropInNames();
   for (const file of files) {
     const dir = path.dirname(file);
@@ -756,6 +759,17 @@ export async function checkRunnerPairing(
       if (entries?.some((entry) => entry.endsWith('.conf'))) refuseDropIn();
     }
   }
+  for await (const active of runningRunners()) {
+    if (
+      (!addedRoots || requireDisconnected) &&
+      usesPairing(active.pairing, configPath)
+    ) {
+      throw new Error(
+        'Stop the foreground runner using this pairing first. For an installed service, run "qwen worker runner disable".',
+      );
+    }
+    if (addedRoots) assertPrivatePaths(active.paths, addedRoots);
+  }
   // A unit may be temporarily hidden by directory permissions. Reserve the
   // search locations even if the user bus is offline and no unit was readable.
   if (addedRoots) assertRunnerUnitPaths(addedRoots, files);
@@ -795,7 +809,9 @@ async function inspectUnit(
     .split(/\r?\n/)
     .filter((line) => !/^\s*[#;]/.test(line))
     .join('\n')
-    .replace(/\\\n/g, ' ');
+    .replace(/(?<!\\)(\\+)\n/g, (match, run: string) =>
+      run.length % 2 === 1 ? run.slice(0, -1) + ' ' : match,
+    );
   const lines = definition.split('\n');
   const hasPath =
     addedRoots?.length && checkInstalledSearchPath(lines, addedRoots, file);

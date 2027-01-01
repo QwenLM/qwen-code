@@ -11,7 +11,11 @@ import { vi } from 'vitest';
 // the login user's and system-wide units from these tests.
 export function isolateRunnerUnits(fixtures: readonly string[]) {
   const check = (file: unknown) => {
-    if (typeof file !== 'string' || !file.includes('/systemd/')) return;
+    if (
+      typeof file !== 'string' ||
+      (!file.includes('/systemd/') && !file.endsWith('/.qwen/worker-runners'))
+    )
+      return;
     if (!fixtures.some((dir) => file.startsWith(dir + path.sep))) {
       throw Object.assign(new Error('No fixture unit'), { code: 'ENOENT' });
     }

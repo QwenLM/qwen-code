@@ -757,7 +757,7 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
       path.join(xdg, 'systemd', 'user', SYSTEMD_UNIT_NAME),
     );
     const unitContent = await fs.readFile(installed.servicePath, 'utf8');
-    expect(unitContent).toContain(`--config ${configPath}`);
+    expect(unitContent).toContain(`--config ${escapeSystemdArg(configPath)}`);
     expect(unitContent).not.toContain('qpw_super_secret_token_never_in_unit');
 
     const status = await getPersonalWorkerServiceStatus({ configPath, env });
@@ -896,7 +896,7 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
       },
     });
     expect(await fs.readFile(envInstalled.servicePath, 'utf8')).toContain(
-      `--config ${envConfigPath}`,
+      `--config ${escapeSystemdArg(envConfigPath)}`,
     );
 
     // Unsupported platform fails cleanly; invalid --lines rejected.

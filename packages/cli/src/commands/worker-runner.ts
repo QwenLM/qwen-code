@@ -21,6 +21,7 @@ import {
   buildServicePathEnv,
   resolveWorkerLauncher,
 } from '../worker/personal-worker-service.js';
+import { registerRunner } from '../worker/runner-registry.js';
 import {
   assertRunnerLauncher,
   assertRunnerUnitPaths,
@@ -125,10 +126,12 @@ async function prepare(options: Options) {
   }
 
   const runtime = runnerRuntimeDir();
-  assertRunnerRuntime(runtime, worker.allowedRoots);
+  const paths = assertRunnerRuntime(runtime, worker.allowedRoots);
   assertRunnerUnitPaths(worker.allowedRoots);
   if (process.env['PATH'] !== undefined) {
-    assertRunnerSearchPath(process.env['PATH'], worker.allowedRoots);
+    paths.push(
+      ...assertRunnerSearchPath(process.env['PATH'], worker.allowedRoots),
+    );
   }
   const {
     validateManagerConfig,
@@ -138,8 +141,10 @@ async function prepare(options: Options) {
     pathToFileURL(path.join(runtime, 'fleet.mjs')).href
   );
   validateManagerConfig(config);
-  assertRunnerPaths(configPath, managerPath, config, worker.allowedRoots);
-  return { args, runFleet, config, worker };
+  paths.push(
+    ...assertRunnerPaths(configPath, managerPath, config, worker.allowedRoots),
+  );
+  return { args, runFleet, config, worker, paths, configPath };
 }
 
 async function enableRunner(options: Options, interrupt: AbortSignal) {
@@ -188,13 +193,35 @@ export function runnerCommand(
           'Run the local manager in the foreground',
           runnerOptions,
           async (argv) => {
-            const { config, worker, runFleet } = await prepare(argv);
+            const { config, worker, runFleet, configPath, paths } =
+              await prepare(argv);
             const sig = signals();
+            let unregister: (() => Promise<void>) | undefined;
             try {
-              await runFleet(config, worker, sig.signal);
-              if (sig.signal.aborted) process.exitCode = sig.exitCode();
+              // Publish under the same lock as connect, disconnect and roots
+              // changes. Release it before serving so unrelated roots still work.
+              await withPersonalWorkerLock(
+                configPath,
+                'config',
+                async (lock) => {
+                  const current = await loadPersonalWorkerConfig(configPath);
+                  if (JSON.stringify(current) !== JSON.stringify(worker)) {
+                    throw new Error(
+                      'Worker pairing changed during runner startup. Retry start.',
+                    );
+                  }
+                  unregister = await registerRunner(
+                    { pairing: configPath, paths },
+                    AbortSignal.any([lock, sig.signal]),
+                  );
+                },
+              );
+              if (!sig.signal.aborted)
+                await runFleet(config, worker, sig.signal);
             } finally {
+              if (sig.signal.aborted) process.exitCode = sig.exitCode();
               sig.dispose();
+              await unregister?.();
             }
           },
         )

@@ -83,6 +83,42 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
+  it.each([2, 4])(
+    'keeps directives after %i literal trailing backslashes',
+    async (count) => {
+      const workspace = path.join(root, 'workspace');
+      const literal = 'Environment=OTHER=value' + '\\'.repeat(count);
+      await install(
+        `Environment=PATH=/bin\n${literal}\nEnvironment="PATH=${workspace}/tools"`,
+      );
+      await expect(add(workspace)).rejects.toThrow(
+        /Check the Environment directive/,
+      );
+      await install(`${literal}\nEnvironment="PATH=${workspace}/tools"`);
+      await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
+      await install(`Environment=PATH=/bin\n${literal}`);
+      await expect(assertRunnerDisconnected(configPath)).rejects.toThrow(
+        /runner disable/,
+      );
+      await add(workspace);
+    },
+  );
+
+  it.each([1, 3])(
+    'folds a continuation after %i trailing backslashes',
+    async (count) => {
+      await install(
+        'Environment=PATH=/bin\nDescription=value' +
+          '\\'.repeat(count) +
+          '\n# continued comment\nEnvironmentFile=/etc/ignored',
+      );
+      await add(path.join(root, 'workspace'));
+      await expect(assertRunnerDisconnected(configPath)).rejects.toThrow(
+        /runner disable/,
+      );
+    },
+  );
+
   it.each(['user.control', 'user'])(
     'inspects XDG_CONFIG_HOME/systemd/%s',
     async (name) => {
@@ -170,7 +206,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       const workspace = path.join(root, 'workspace');
       await fs.writeFile(
         file,
-        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/usr/bin/env ${name}=${workspace}/bin:/usr/bin /bin/qwen worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=/usr/bin/env "${name}=${workspace}/bin:/usr/bin" /bin/qwen worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
       );
       await expect(add(workspace)).rejects.toThrow(
         name === 'PATH'
@@ -293,6 +329,31 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
     },
   );
 
+  it.each(['SSL_CERT_FILE', 'MYTOOL'])(
+    'checks literal colon filenames for %s',
+    async (name) => {
+      const certs = path.join(root, 'certs');
+      await fs.mkdir(certs);
+      const cert = path.join(certs, 'issuer:root.pem');
+      await fs.writeFile(cert, 'fixture');
+      await install(`Environment=PATH=/usr/bin "${name}=${cert}"`);
+      await add(path.join(root, 'workspace'));
+      await expect(add(certs)).rejects.toThrow(/outside worker roots/);
+      for (const key of [
+        'PATH',
+        'PYTHONPATH',
+        'XDG_DATA_DIRS',
+        'SSL_CERT_DIR',
+      ]) {
+        const prefix = key === 'PATH' ? '' : 'PATH=/usr/bin ';
+        await install(`Environment=${prefix}"${key}=${cert}"`);
+        await expect(add(path.join(root, 'workspace'))).rejects.toThrow(
+          'Check the Environment directive',
+        );
+      }
+    },
+  );
+
   it('protects a literal configuration path with a colon in a directory name', async () => {
     const workspace = path.join(root, 'repo:', 'work');
     await install(
@@ -314,7 +375,7 @@ describe.runIf(process.platform === 'linux')('offline runner pairing', () => {
       const workspace = path.join(root, 'workspace');
       await fs.writeFile(
         file,
-        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart=${prefix}${workspace}/bin/qwen worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
+        `[Service]\nEnvironment=PATH=/usr/bin:/bin\nExecStart="${prefix}${workspace}/bin/qwen" worker runner start --config /tmp/paired.json --manager-config "${manager}"\n`,
       );
       await expect(add(workspace)).rejects.toThrow(/outside worker roots/);
       await add(path.join(root, 'other'));

@@ -24,11 +24,15 @@ qwen worker runner resume
 qwen worker runner disable
 ```
 
-本机启用后，在本地服务状态中批准上报的配置。已有 Gateway 授权可能立即恢复执行。下线设备时先在 Web Shell 排空并确认清理，再卸载本地服务，最后断开配对。前台管理器需自行停止。使用 `journalctl --user -u qwen-worker-runner.service` 排查问题。
+本机启用后，在本地服务状态中批准上报的配置。已有 Gateway 授权可能立即恢复执行。下线设备时先在 Web Shell 排空并确认清理，再卸载本地服务，最后断开配对。断开配对或启用 Shell 权限前，请先停止前台管理器。使用 `journalctl --user -u qwen-worker-runner.service` 排查问题。
 
 同一系统账户下的所有 Worker 配置都必须让工作区根目录避开已安装 Runner 的配对、配置、运行模块、可执行文件搜索路径、systemd 服务单元和覆盖目录、状态、日志和 Docker 套接字。在 Linux 上，即使尚未安装 Runner，工作区根目录也必须避开 systemd 服务单元目录、其子目录和用户管理器的配置目录（`environment.d`、`systemd/user.conf`、`systemd/user.conf.d` 和 `systemd/user-environment-generators`）。其他配对可以单独断开。CLI 在配对前、保存配对前、添加工作区根目录及每次执行 `worker start` 时，都会检查已安装 Runner 的私有路径。执行服务命令时请保持 `HOME` 和 `XDG_CONFIG_HOME` 一致。若 systemd 加载了其他服务文件，CLI 会提示其位置。启动或恢复服务后，CLI 会向 systemd 确认服务正在运行且已启用自启动。排空期间仍可查询状态。
 
-CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker connect`、`worker disconnect`、`worker roots add` 和 `worker start` 也被禁止操作其他配对。添加或加载根目录时，CLI 会检查已安装服务单元 `[Service]` 段中的环境变量，包括手工修改的配置和冒号分隔路径列表中的每一项。HOME、XDG 目录、TLS 信任文件、Git 和 Docker 配置路径都应使用 Worker 根目录之外的绝对路径。若设置了 `NODE_OPTIONS`、`OPENSSL_CONF` 等加载器变量，CLI 将无法验证服务单元。请使用启动器的绝对路径，只设置一次 PATH，并明确写出各项绝对路径。若 systemd 提示服务定义已变更，请先检查变更，再运行 `systemctl --user daemon-reload`。外部环境文件、动态占位符或搜索路径覆盖设置可能导致检查无法完成。`RootDirectory`、`BindPaths` 等文件系统覆盖配置会改变服务内部路径的含义，CLI 也会拒绝这类配置。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。即使用户总线离线，CLI 也会检查登录用户和当前 shell 的主目录、共享用户服务、按短横线前缀匹配的覆盖目录和 `service.d`。改为启用 Shell 或远程明文 HTTP 的配对前，先卸载 Runner 服务。启用 Runner 前请先停止同一账户的其他 Worker 并检查其根目录。安装时只能检查当前配对。每次 `worker start` 都会按实际生效的 Shell 权限检查配对，并比对已保存或临时指定的根目录和已安装的 Runner 路径。
+前台管理器运行期间，CLI 会在登录账户的 ~/.qwen/worker-runners 目录（0700）下记录配对文件路径和受保护的路径。每条记录仅当前用户可读写（0600），不含凭证。其他 CLI 进程仍可添加无关目录。管理器退出时会清理记录。若进程被强制终止，下次检查配对时会先确认进程已不存在，再删除记录。
+
+CLI 需要显式指定配对文件的绝对路径。动态参数、隐式配对、无法解析的包装命令或 systemd 覆盖配置可能导致 `worker connect`、`worker disconnect`、`worker roots add` 和 `worker start` 也被禁止操作其他配对。添加或加载根目录时，CLI 会检查已安装服务单元 `[Service]` 段中的环境变量，包括手工修改的配置和冒号分隔路径列表中的每一项。已存在的单个文件名可以包含冒号，例如 issuer:root.pem。搜索路径列表的每一项仍须使用绝对路径。HOME、XDG 目录、TLS 信任文件、Git 和 Docker 配置路径都应使用 Worker 根目录之外的绝对路径。若设置了 `NODE_OPTIONS`、`OPENSSL_CONF` 等加载器变量，CLI 将无法验证服务单元。请使用启动器的绝对路径，只设置一次 PATH，并明确写出各项绝对路径。若 systemd 提示服务定义已变更，请先检查变更，再运行 `systemctl --user daemon-reload`。外部环境文件、动态占位符或搜索路径覆盖设置可能导致检查无法完成。`RootDirectory`、`BindPaths` 等文件系统覆盖配置会改变服务内部路径的含义，CLI 也会拒绝这类配置。请先停止 Runner，移除覆盖文件或手工修改的服务单元后重试。即使用户总线离线，CLI 也会检查登录用户和当前 shell 的主目录、共享用户服务、按短横线前缀匹配的覆盖目录和 `service.d`。改为启用 Shell 或远程明文 HTTP 的配对前，先卸载 Runner 服务。启用 Runner 前请先停止同一账户的其他 Worker 并检查其根目录。安装时只能检查当前配对。每次 `worker start` 都会按实际生效的 Shell 权限检查配对，并比对已保存或临时指定的根目录和已安装的 Runner 路径。
+
+请使用可信的服务账户，并检查继承的环境设置（包括 environment.d 和 DefaultEnvironment）是否指向 Worker 根目录内。CLI 会检查服务单元本身并保护用户服务管理器的配置路径，无法确认从管理器继承的所有环境变量值。
 
 请使用已安装的 `qwen` 启动器，或用 Node.js 运行 `cli.js` 或 `index.js`。`start` 和 `enable` 都会检查当前 PATH，包括相对工作目录的路径。管理服务时只在 `/usr/bin` 和 `/bin` 中查找 `systemctl` 和 `journalctl`。CLI 会检查 Node.js 解释器和 `env` 包装命令中明确写出的 PATH。显式指定 `--config` 时可以保留 `QWEN_PERSONAL_WORKER_CONFIG`，其他包装命令中的变量赋值可能阻止配对变更。
 
