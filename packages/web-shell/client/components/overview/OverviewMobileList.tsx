@@ -59,6 +59,7 @@ import {
   DrawerTitle,
 } from '../ui/drawer';
 import { Input } from '../ui/input';
+import { RunningRingIcon } from '../ui/running-ring';
 import {
   getSessionIdentity,
   isCancellableCard,
@@ -841,10 +842,7 @@ export function OverviewMobileList({
                                 )}
                               >
                                 {card.status === 'running' ? (
-                                  <span
-                                    className={styles.loading}
-                                    aria-hidden="true"
-                                  />
+                                  <RunningRingIcon className="size-3 shrink-0 text-muted-foreground" />
                                 ) : card.status === 'needsApproval' ? (
                                   <ShieldQuestionIcon
                                     className="size-3.5"

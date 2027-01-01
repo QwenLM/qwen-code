@@ -517,6 +517,26 @@ describe('OverviewMobileList component', () => {
     ).toBeNull();
   });
 
+  it('shows a decorative running ring only on the active mobile row', () => {
+    const active = makeCard('active', {
+      status: 'running',
+      hasActivePrompt: true,
+    });
+    const idle = makeCard('idle', { status: 'idle' });
+    mount(
+      <MobileListHarness
+        data={[makeDisplayRow(active), makeDisplayRow(idle)]}
+      />,
+    );
+    const [runningRow, idleRow] = mobileRows();
+    const cue = q(runningRow!, '[data-web-shell-session-status-cue="running"]');
+    expect(cue?.getAttribute('title')).toBe('Running');
+    const ring = cue?.querySelector('svg[aria-hidden="true"]');
+    expect(ring?.querySelector('circle[stroke-opacity]')).toBeTruthy();
+    expect(ring?.classList.contains('motion-reduce:animate-none')).toBe(true);
+    expect(q(idleRow!, '[data-web-shell-session-status-cue]')).toBeNull();
+  });
+
   it('renders Row 3 on demand for non-idle status, queued, background, PR summary, child aggregate, worktree restore, and model select-group', () => {
     const onOpenSession = vi.fn();
     const onToggleGroupExpanded = vi.fn();

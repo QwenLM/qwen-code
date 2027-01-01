@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-CSS borders and loader glyphs depict the same running state with different speeds and reduced-motion behavior. Reuse `RunningRingIcon` at eight sites under `packages/web-shell/client/components` without changing the primitive, state resolution, mobile overview, or ordinary loaders.
+CSS borders and loader glyphs depict the same running state with different speeds and reduced-motion behavior. Reuse `RunningRingIcon` at nine sites under `packages/web-shell/client/components` without changing the primitive, state resolution or ordinary loaders. `OverviewMobileList` keeps its 12px muted running cue and status hook at 390px; the refresh `Spinner` is unchanged.
 
 ## Decisions
 

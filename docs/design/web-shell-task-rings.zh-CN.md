@@ -4,7 +4,7 @@
 
 ## 问题与范围
 
-CSS 边框和加载图标表示相同的运行状态，但转速和减弱动态行为不同。在 `packages/web-shell/client/components` 下八处复用 `RunningRingIcon`，不改共享组件、状态判定、移动概览或普通加载器。
+CSS 边框和加载图标表示相同的运行状态，但转速和减弱动态行为不同。在 `packages/web-shell/client/components` 下九处复用 `RunningRingIcon`，不改共享组件、状态判定或普通加载器。`OverviewMobileList` 在 390px 窄屏保留 12px 弱色运行提示及状态标记，刷新 `Spinner` 不变。
 
 ## 决策
 
