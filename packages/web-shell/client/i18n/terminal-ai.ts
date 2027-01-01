@@ -18,7 +18,7 @@ export const terminalAi = {
     'terminal.ai.ask': 'Ask AI',
     'terminal.ai.prompt': 'Analyze this terminal output:',
     'terminal.ai.warning': 'Check for secrets before sharing.',
-    'terminal.ai.clip': 'Chat excerpt limited to 4096 characters.',
+    'terminal.ai.clip': 'Chat excerpt limited to 4096 UTF-16 code units.',
     'terminal.ai.blocked': 'Switch to a message draft first.',
     'terminal.ai.blockedPrefix':
       'The draft starts with /, ! or ！ — remove the leading symbol to append the excerpt.',
@@ -35,7 +35,7 @@ export const terminalAi = {
     'terminal.ai.ask': '让 AI 分析',
     'terminal.ai.prompt': '请分析以下终端输出：',
     'terminal.ai.warning': '分享前请检查敏感信息。',
-    'terminal.ai.clip': '对话摘录仅取前 4096 个字符。',
+    'terminal.ai.clip': '对话摘录仅取前 4096 个 UTF-16 码元。',
     'terminal.ai.blocked': '请先切换到消息草稿。',
     'terminal.ai.blockedPrefix':
       '草稿以 /、! 或 ！ 开头——请删除开头的符号后再追加摘录。',
@@ -51,7 +51,7 @@ export const terminalAi = {
     'terminal.ai.ask': '請 AI 分析',
     'terminal.ai.prompt': '請分析以下終端輸出：',
     'terminal.ai.warning': '分享前請檢查敏感資訊。',
-    'terminal.ai.clip': '對話摘錄僅取前 4096 個字元。',
+    'terminal.ai.clip': '對話摘錄僅取前 4096 個 UTF-16 碼元。',
     'terminal.ai.blocked': '請先切換至訊息草稿。',
     'terminal.ai.blockedPrefix':
       '草稿以 /、! 或 ！ 開頭——請刪除開頭符號後再附加摘錄。',
@@ -68,7 +68,7 @@ export const terminalAi = {
     'terminal.ai.ask': 'AI に分析を依頼',
     'terminal.ai.prompt': '次の端末出力を分析してください：',
     'terminal.ai.warning': '共有前に機密情報を確認してください。',
-    'terminal.ai.clip': 'チャットには先頭 4096 文字のみ。',
+    'terminal.ai.clip': 'チャットには先頭 4096 UTF-16 コード単位のみ。',
     'terminal.ai.blocked': 'メッセージの下書きに切り替えてください。',
     'terminal.ai.blockedPrefix':
       '下書きが /、!、！ で始まっています。先頭の記号を削除してから抜粋を追加してください。',
@@ -85,7 +85,7 @@ export const terminalAi = {
     'terminal.ai.ask': 'Спросить ИИ',
     'terminal.ai.prompt': 'Проанализируй вывод терминала:',
     'terminal.ai.warning': 'Проверьте наличие секретных данных.',
-    'terminal.ai.clip': 'В чат попадут первые 4096 символов.',
+    'terminal.ai.clip': 'В чат попадут первые 4096 кодовых единиц UTF-16.',
     'terminal.ai.blocked': 'Переключитесь на черновик сообщения.',
     'terminal.ai.blockedPrefix':
       'Черновик начинается с /, ! или ！ — удалите первый символ, чтобы добавить фрагмент.',
@@ -101,7 +101,7 @@ export const terminalAi = {
     'terminal.ai.ask': 'تحليل بالذكاء الاصطناعي',
     'terminal.ai.prompt': 'حلل مخرجات الطرفية التالية:',
     'terminal.ai.warning': 'تحقق من البيانات الحساسة قبل المشاركة.',
-    'terminal.ai.clip': 'تقتصر المحادثة على أول 4096 حرفًا.',
+    'terminal.ai.clip': 'تقتصر المحادثة على أول 4096 وحدة UTF-16.',
     'terminal.ai.blocked': 'انتقل إلى مسودة رسالة أولاً.',
     'terminal.ai.blockedPrefix':
       'تبدأ المسودة بـ / أو ! أو ！ — احذف الرمز الأول لإضافة المقتطف.',

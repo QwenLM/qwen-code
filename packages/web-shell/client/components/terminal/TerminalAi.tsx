@@ -43,8 +43,19 @@ export interface TerminalBridge {
   composer: TableComposer;
   cwd: string;
   sessionId?: string;
+  revision?: number;
   command?: string;
+  editCommand?: (command: string) => void;
   dismiss(): void;
+}
+
+export function isSafeTerminalCommand(text: string): boolean {
+  return !!text.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
+}
+
+function clearTerminalSelection(term: Terminal) {
+  term.clearSelection();
+  term.select?.(0, 0, 0);
 }
 
 export function terminalAiComposer(
@@ -87,7 +98,12 @@ export function useTerminalAi(
     cwd: string;
     id: string;
     command: string;
+    revision: number;
   }>();
+  const revisionRef = useRef(0);
+  const editedCommandRef = useRef<
+    { revision: number; command: string } | undefined
+  >(undefined);
   const targets = tabs.filter(
     (tab) =>
       tab.kind === 'terminal' &&
@@ -96,17 +112,18 @@ export function useTerminalAi(
       tab.sessionId === sessionId,
   );
   const active = targets.find((tab) => tab.id === current);
-  const valid =
-    composer &&
-    cwd &&
-    draft &&
-    draft.scope === composer.scope &&
-    draft.cwd === cwd &&
-    draft.id === active?.id;
+  const ownerMatches =
+    !!cwd &&
+    !!draft &&
+    (!composer ||
+      (draft.scope === composer.scope &&
+        draft.cwd === cwd &&
+        draft.id === active?.id));
   useLayoutEffect(() => {
-    if (draft && !valid) setDraft(undefined);
-  }, [draft, valid]);
+    if (draft && !ownerMatches) setDraft(undefined);
+  }, [draft, ownerMatches]);
   if (!composer || !cwd) return {};
+  const valid = !!draft && ownerMatches;
   const menu: Targets = {
     tabs: targets,
     current,
@@ -119,14 +136,25 @@ export function useTerminalAi(
       if (id) select(id);
       const targetId = id ?? create();
       if (!targetId) return;
-      setDraft({ scope: composer.scope, cwd, id: targetId, command });
+      const revision = ++revisionRef.current;
+      editedCommandRef.current = { revision, command };
+      setDraft({ scope: composer.scope, cwd, id: targetId, command, revision });
     },
   };
+  const edited =
+    draft && editedCommandRef.current?.revision === draft.revision
+      ? editedCommandRef.current.command
+      : draft?.command;
   const panel: TerminalBridge = {
     composer,
     cwd,
     sessionId,
-    command: valid ? draft.command : undefined,
+    revision: valid && draft ? draft.revision : undefined,
+    command: valid && draft ? edited : undefined,
+    editCommand: (command) => {
+      if (!draft) return;
+      editedCommandRef.current = { revision: draft.revision, command };
+    },
     dismiss: () => setDraft(undefined),
   };
   return { menu, panel };
@@ -145,7 +173,7 @@ export function TerminalCommand({
   const interactive = useTranscriptRenderMode() === 'interactive';
   const triggerRef = useRef<HTMLButtonElement>(null);
   const stagedRef = useRef(false);
-  if (!interactive || !menu || !command.trim()) return null;
+  if (!interactive || !menu || !isSafeTerminalCommand(command)) return null;
   const stage = (id?: string) => {
     stagedRef.current = true;
     menu.stage(command, id);
@@ -214,15 +242,17 @@ export function TerminalPreview({
     if (focusTerminal) focusTerminal();
     else term?.focus();
   };
-  const safe = !!text.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text);
+  const safe = isSafeTerminalCommand(text);
   return (
     <section
-      className="flex max-h-[45%] flex-col gap-1 overflow-auto bg-background p-2 text-xs text-foreground"
+      className="absolute inset-x-2 bottom-2 z-10 flex max-h-[45%] flex-col gap-1 overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md"
       onBlur={(event) => {
         const next = event.relatedTarget;
         if (
           next instanceof Element &&
-          next.closest('[data-slot="dropdown-menu-content"]')
+          next.closest(
+            '[data-slot="dropdown-menu-content"][data-state="closed"]',
+          )
         ) {
           refocus();
         }
@@ -243,7 +273,11 @@ export function TerminalPreview({
           className="block w-full rounded border bg-background p-1 font-mono"
           rows={2}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            const next = e.target.value;
+            setText(next);
+            bridge.editCommand?.(next);
+          }}
         />
       </label>
       <div className="flex flex-wrap gap-1">
@@ -286,7 +320,10 @@ export function TerminalSelection({
   const hadSelection = useRef(false);
   useLayoutEffect(() => {
     const update = () => {
-      setSelection(term.getSelection());
+      const next = term.getSelection();
+      if (!next && sectionRef.current?.contains(document.activeElement))
+        term.focus();
+      setSelection(next);
       setBlocked(undefined);
     };
     update();
@@ -325,7 +362,7 @@ export function TerminalSelection({
       prefix + (ask ? m['terminal.ai.prompt'] + '\n' : '') + quote + '\n',
       { position: 'end', suppressSessionSuggestion: true },
     );
-    term.clearSelection();
+    clearTerminalSelection(term);
     const focus = () => {
       if (composer.isCurrent() && composer.editor.current === editor)
         editor.focus();
@@ -359,10 +396,33 @@ export function TerminalSelection({
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault();
-          term.clearSelection();
+          clearTerminalSelection(term);
           setSelection('');
           setBlocked(undefined);
           term.focus();
+          return;
+        }
+        const terminalKey =
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.nativeEvent.isComposing &&
+          event.target === sectionRef.current &&
+          (event.key.length === 1 ||
+            [
+              'Backspace',
+              'Delete',
+              'ArrowLeft',
+              'ArrowRight',
+              'ArrowUp',
+              'ArrowDown',
+              'Home',
+              'End',
+            ].includes(event.key));
+        if (terminalKey) {
+          event.preventDefault();
+          term.focus();
+          term.input?.(event.key, true);
         }
       }}
     >
