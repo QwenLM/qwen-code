@@ -245,6 +245,7 @@ export function buildLaunchAgentPlist(spec: {
   label: string;
   programArguments: readonly string[];
   pathEnv: string;
+  extraEnv?: Record<string, string>;
   stdoutLogPath: string;
   stderrLogPath: string;
 }): string {
@@ -253,13 +254,19 @@ export function buildLaunchAgentPlist(spec: {
     .join('\n');
   const kv = (k: string, v: string) =>
     `  <key>${k}</key>\n  <string>${escapePlistXml(v)}</string>`;
+  const env = [['PATH', spec.pathEnv], ...Object.entries(spec.extraEnv ?? {})]
+    .map(
+      ([key, value]) =>
+        `    <key>${escapePlistXml(key)}</key>\n    <string>${escapePlistXml(value)}</string>`,
+    )
+    .join('\n');
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
     '<plist version="1.0">\n<dict>',
     kv('Label', spec.label),
     `  <key>ProgramArguments</key>\n  <array>\n${args}\n  </array>`,
-    `  <key>EnvironmentVariables</key>\n  <dict>\n    <key>PATH</key>\n    <string>${escapePlistXml(spec.pathEnv)}</string>\n  </dict>`,
+    `  <key>EnvironmentVariables</key>\n  <dict>\n${env}\n  </dict>`,
     '  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <true/>\n  <key>ThrottleInterval</key>\n  <integer>5</integer>',
     kv('StandardOutPath', spec.stdoutLogPath),
     kv('StandardErrorPath', spec.stderrLogPath),
@@ -270,10 +277,17 @@ export function buildLaunchAgentPlist(spec: {
 export function buildSystemdUserUnit(spec: {
   programArguments: readonly string[];
   pathEnv: string;
+  extraEnv?: Record<string, string>;
 }): string {
+  const env = [['PATH', spec.pathEnv], ...Object.entries(spec.extraEnv ?? {})]
+    .map(
+      ([key, value]) =>
+        `Environment="${escapeSystemdEnvValue(key)}=${escapeSystemdEnvValue(value)}"`,
+    )
+    .join('\n');
   return [
     '[Unit]\nDescription=Qwen Code Personal NAT Worker\nAfter=network-online.target\nWants=network-online.target',
-    `[Service]\nType=simple\nExecStart=${spec.programArguments.map(escapeSystemdArg).join(' ')}\nEnvironment="PATH=${escapeSystemdEnvValue(spec.pathEnv)}"\nRestart=on-failure\nRestartSec=5\nSuccessExitStatus=143\nStandardOutput=journal\nStandardError=journal`,
+    `[Service]\nType=simple\nExecStart=${spec.programArguments.map(escapeSystemdArg).join(' ')}\n${env}\nRestart=on-failure\nRestartSec=5\nSuccessExitStatus=143\nStandardOutput=journal\nStandardError=journal`,
     '[Install]\nWantedBy=default.target\n',
   ].join('\n\n');
 }
@@ -600,6 +614,10 @@ async function installLockedService(
     target.platform,
     [path.dirname(programArguments[0])],
   );
+  // A published 0.x launcher rejects unknown arguments, so the engine selection
+  // travels as service environment instead of in the saved argv.
+  const extraEnv =
+    procEnv['QWEN_ENGINE'] === 'legacy' ? { QWEN_ENGINE: 'legacy' } : undefined;
   const previous = await readServiceDefinition(target.servicePath);
   signal.throwIfAborted();
 
@@ -620,6 +638,7 @@ async function installLockedService(
       label: target.serviceName,
       programArguments,
       pathEnv,
+      extraEnv,
       stdoutLogPath: target.stdoutLogPath!,
       stderrLogPath: target.stderrLogPath!,
     });
@@ -706,7 +725,7 @@ async function installLockedService(
   }
   await writeFileAtomic(
     target.servicePath,
-    buildSystemdUserUnit({ programArguments, pathEnv }),
+    buildSystemdUserUnit({ programArguments, pathEnv, extraEnv }),
     signal,
   );
   let enableAttempted = false;

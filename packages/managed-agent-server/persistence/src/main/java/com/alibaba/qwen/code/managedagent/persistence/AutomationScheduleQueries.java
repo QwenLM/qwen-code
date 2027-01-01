@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.ScheduleCursor;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.SchedulePage;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.ScheduleRow;
+import com.alibaba.qwen.code.managedagent.repository.AutomationShards;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -12,6 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
@@ -140,10 +142,41 @@ final class AutomationScheduleQueries {
         return count == null ? 0 : count;
     }
 
-    static AutomationLedgerStore.DeliveryBacklog deliveryBacklog(JdbcTemplate jdbc, long now, long capacity) {
+    static AutomationShards schedulerShards(JdbcTemplate jdbc, String owner) {
+        List<String> owners = new ArrayList<>(jdbc.queryForList("SELECT node_id FROM ma_automation_scheduler"
+                + " WHERE lease_until >= " + ManagedSchemaTime.SQL_NOW + " AND node_id <> ?", String.class, owner));
+        // Include a joining scanner locally before advertising it to other scanners.
+        owners.add(owner);
+        return AutomationShards.ownedBy(owners, owner);
+    }
+
+    static void renewScheduler(JdbcTemplate jdbc, String owner, long leaseMillis) {
+        String now = ManagedSchemaTime.SQL_NOW;
+        jdbc.update("INSERT INTO ma_automation_scheduler (node_id, lease_until, gmt_create, gmt_modified)"
+                        + " VALUES (?, LEAST(" + now + " + ?, " + Long.MAX_VALUE + "), " + now + ", " + now + ")"
+                        + " ON DUPLICATE KEY UPDATE lease_until = VALUES(lease_until), gmt_modified = VALUES(gmt_modified)",
+                owner, leaseMillis);
+        jdbc.update("DELETE FROM ma_automation_scheduler WHERE lease_until < " + now + " LIMIT 100");
+    }
+
+    private static String shardFilter(AutomationShards shards, String prefix, List<Object> args) {
+        if (shards.equals(AutomationShards.ALL)) {
+            return "";
+        }
+        if (shards.isEmpty()) {
+            return " AND 1 = 0";
+        }
+        args.addAll(shards.ids());
+        return " AND " + prefix + "shard_id IN (" + String.join(",", Collections.nCopies(shards.ids().size(), "?")) + ")";
+    }
+
+    static AutomationLedgerStore.DeliveryBacklog deliveryBacklog(JdbcTemplate jdbc, long now, long capacity,
+            AutomationShards shards) {
+        List<Object> args = new ArrayList<>(List.of(now, AutomationLedgerStore.OUTCOME_FIRING));
         return jdbc.query("SELECT tenant_id, COUNT(*), MIN(gmt_create),"
                         + " SUM(CASE WHEN next_retry_at <= ? THEN 1 ELSE 0 END)"
-                        + " FROM ma_schedule_occurrence WHERE outcome = ? GROUP BY tenant_id",
+                        + " FROM ma_schedule_occurrence WHERE outcome = ?"
+                        + shardFilter(shards, "", args) + " GROUP BY tenant_id",
                 rs -> {
                     var counts = new java.util.HashMap<String, Long>();
                     long pending = 0;
@@ -158,18 +191,24 @@ final class AutomationScheduleQueries {
                     }
                     return new AutomationLedgerStore.DeliveryBacklog(pending,
                             pending == 0 ? 0 : oldest, pressure, counts);
-                }, now, AutomationLedgerStore.OUTCOME_FIRING);
+                }, args.toArray());
     }
 
     /** A disabled or retired definition's lost answer still needs recovery. */
-    static List<ScheduleRow> findFiringSchedules(JdbcTemplate jdbc, long now, int limit) {
+    static List<ScheduleRow> findFiringSchedules(JdbcTemplate jdbc, long now, int limit, AutomationShards shards) {
+        List<Object> args = new ArrayList<>(List.of(AutomationLedgerStore.OUTCOME_FIRING, now));
+        // MySQL may drive the semi-join from either side. Narrow the firing
+        // index before probing schedules, not just the final result set.
+        String occurrences = shardFilter(shards, "o.", args);
+        String schedules = shardFilter(shards, "s.", args);
+        args.add(limit);
         return jdbc.query("SELECT " + ManagedSchemaProjection.SCHEDULE.columns("s") + " FROM ma_schedule s"
                         + " WHERE (s.lease_until IS NULL OR s.lease_until < " + ManagedSchemaTime.SQL_NOW + ")"
                         + " AND EXISTS (SELECT 1 FROM ma_schedule_occurrence o"
                         + " WHERE o.tenant_id = s.tenant_id AND o.schedule_id = s.schedule_id"
-                        + " AND o.outcome = ? AND o.next_retry_at <= ?)"
+                        + " AND o.outcome = ? AND o.next_retry_at <= ?" + occurrences + ")" + schedules
                         + " ORDER BY s.gmt_modified, s.schedule_id LIMIT ?",
-                AutomationLedgerRows.SCHEDULE, AutomationLedgerStore.OUTCOME_FIRING, now, limit);
+                AutomationLedgerRows.SCHEDULE, args.toArray());
     }
 
     static long claim(JdbcTemplate jdbc, String tenantId, String scheduleId, String owner,
@@ -202,16 +241,18 @@ final class AutomationScheduleQueries {
 
     static List<ScheduleRow> findArmed(JdbcTemplate jdbc, RowMapper<ScheduleRow> mapper,
             String liveState, long now, int limit, Set<String> excludedKeys,
-            Set<String> saturatedTenants, boolean initializeFirst, AutomationLedgerStore.DueCursor after) {
+            Set<String> saturatedTenants, boolean initializeFirst, AutomationLedgerStore.DueCursor after,
+            AutomationShards shards) {
         StringBuilder sql = new StringBuilder("SELECT ")
                 .append(ManagedSchemaProjection.SCHEDULE.columns())
                 .append(" FROM ma_schedule WHERE state = ? AND is_enabled = TRUE"
                         + " AND blocked_reason IS NULL AND (lease_until IS NULL OR lease_until < "
                         + ManagedSchemaTime.SQL_NOW + ")");
         List<Object> args = new ArrayList<>(List.of(liveState));
+        sql.append(shardFilter(shards, "", args));
         if (!saturatedTenants.isEmpty()) {
             sql.append(" AND tenant_id NOT IN (")
-                    .append(String.join(",", java.util.Collections.nCopies(saturatedTenants.size(), "?")))
+                    .append(String.join(",", Collections.nCopies(saturatedTenants.size(), "?")))
                     .append(")");
             args.addAll(saturatedTenants);
         }
@@ -238,7 +279,7 @@ final class AutomationScheduleQueries {
                 + " ORDER BY next_fire_at, schedule_id, tenant_id LIMIT ?", mapper, dueArgs.toArray());
         if (after != null && due.isEmpty()) {
             return findArmed(jdbc, mapper, liveState, now, limit, excludedKeys,
-                    saturatedTenants, initializeFirst, null);
+                    saturatedTenants, initializeFirst, null, shards);
         }
         int reserve = limit == 1 && !initializeFirst ? 0 : Math.max(1, limit / 10);
         int slots = Math.max(reserve, limit - due.size());

@@ -36,19 +36,18 @@ import { useManagedGitMenu } from '../use-managed-git-menu';
 import { usePersonalWorkerCatalog } from './PersonalWorkerCatalogProvider';
 import { withWorkerTimeout } from './personal-worker-binding';
 import {
-  formatPersonalWorkerNodeStateLabel,
-  type PersonalWorkerWorkspaceMeta,
-} from './personal-worker-workspace-meta';
-import {
-  isWorkerGatewayClientError,
-  type WorkerGatewayClient,
-} from './worker-gateway-client';
+  formatPersonalWorkerGitUnavailable,
+  WorkerDiff,
+  type PersonalWorkerDiffState,
+  type PersonalWorkerGitResult,
+} from './PersonalWorkerDiffDialog';
+import { type PersonalWorkerWorkspaceMeta } from './personal-worker-workspace-meta';
+import { isWorkerGatewayClientError } from './worker-gateway-client';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 type Panel = 'rename' | 'remove' | 'diff';
 
-type ReadGit = WorkerGatewayClient['readWorkspaceGit'];
-type GitResult = Awaited<ReturnType<ReadGit>>;
+type GitResult = PersonalWorkerGitResult;
 
 // Bound automatic reads across all mounted navigation lists. Interactive diffs never queue behind them.
 const waiting = new Set<() => void>();
@@ -102,7 +101,7 @@ export function PersonalWorkerWorkspaceMenu({
   const [status, setStatus] = useState<GitResult | 'upgrade'>();
   const [failed, setFailed] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
-  const [diff, setDiff] = useState<GitResult | 'failed'>();
+  const [diff, setDiff] = useState<PersonalWorkerDiffState>();
   const [diffRetry, setDiffRetry] = useState(0);
   useEffect(() => {
     if (!summary.current || typeof IntersectionObserver === 'undefined') return;
@@ -142,8 +141,17 @@ export function PersonalWorkerWorkspaceMenu({
           isWorkerGatewayClientError(failure) && failure.status === 501
             ? 'upgrade'
             : 'failed';
-        if (operation === 'diff')
-          setDiff(reason === 'failed' ? 'failed' : undefined);
+        if (operation === 'diff') {
+          if (
+            isWorkerGatewayClientError(failure) &&
+            failure.status === 409 &&
+            failure.code === 'workspace_git_not_repository'
+          ) {
+            setDiff('notRepo');
+          } else {
+            setDiff(reason === 'failed' ? 'failed' : undefined);
+          }
+        }
         if (operation === 'status') {
           setStatus(reason === 'upgrade' ? 'upgrade' : undefined);
           setFailed(reason === 'failed');
@@ -167,10 +175,11 @@ export function PersonalWorkerWorkspaceMenu({
     !(git && status === undefined && !failed)
       ? manageWorkspace
       : undefined;
-  const unavailable =
-    nodeState && nodeState !== 'ONLINE'
-      ? `${formatPersonalWorkerNodeStateLabel(nodeState, copy)} · ${t('gitDiff.unavailable')}`
-      : t('gitDiff.unavailable');
+  const unavailable = formatPersonalWorkerGitUnavailable(
+    nodeState,
+    copy,
+    t('gitDiff.unavailable'),
+  );
   const diffTitle = `${t('sidebar.workspaceDiff')} · ${t('sidebar.workspaceReadOnly')}`;
   const removing = panel === 'remove';
   const title =
@@ -460,54 +469,6 @@ export function PersonalWorkerWorkspaceMenu({
             )}
           </DialogContent>
         </Dialog>
-      )}
-    </>
-  );
-}
-
-function WorkerDiff({
-  result,
-  onRetry,
-}: {
-  result?: GitResult | 'failed';
-  onRetry: () => void;
-}) {
-  const { t } = useI18n();
-  const copy = useWorkerWorkspaceMessages();
-  if (result === 'failed') {
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p role="alert" className="text-sm text-destructive">
-          {t('gitDiff.error')}
-        </p>
-        <Button type="button" variant="outline" onClick={onRetry}>
-          {t('common.retry')}
-        </Button>
-      </div>
-    );
-  }
-  if (typeof result !== 'object') return t('gitDiff.loading');
-  return (
-    <>
-      <div className="flex min-w-0 items-center gap-1 tabular-nums">
-        <GitBranchIcon size={14} className="shrink-0" aria-hidden="true" />
-        <bdi className="min-w-0 [overflow-wrap:anywhere]">
-          {result.branch ?? t('git.detached')}
-        </bdi>{' '}
-        · <span className="shrink-0">{copy.changedFiles(result.changed)}</span>
-      </div>
-      {result.diff ? (
-        <pre
-          dir="ltr"
-          tabIndex={0}
-          className="max-h-[60dvh] min-w-0 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]"
-        >
-          {result.diff}
-        </pre>
-      ) : result.changed ? (
-        t('gitDiff.noDiff')
-      ) : (
-        t('gitDiff.empty')
       )}
     </>
   );

@@ -1,10 +1,10 @@
-package com.alibaba.qwen.code.managedagent.session;
+package com.alibaba.qwen.code.managedagent.contracts.session;
 
 /**
  * The approval mode of a delegated Session, never wider than the delegating
  * Session's: the matrix of the daemon's {@code delegatedApprovalMode}.
  */
-final class DelegatedApprovalMode {
+public final class DelegatedApprovalMode {
     private DelegatedApprovalMode() {
     }
 
@@ -12,7 +12,7 @@ final class DelegatedApprovalMode {
      * The mode for a caller in {@code caller} and a destination whose new
      * Sessions start in {@code target}, or null when no mode satisfies both.
      */
-    static String of(String caller, String target) {
+    public static String of(String caller, String target) {
         return switch (caller) {
             case "yolo" -> switch (target) {
                 case "default", "auto-edit", "auto", "yolo" -> target;

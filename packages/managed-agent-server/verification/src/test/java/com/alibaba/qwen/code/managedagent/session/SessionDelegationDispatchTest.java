@@ -2,20 +2,30 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegatedApprovalMode;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Answer;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Dispatch;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.context.SpringBootTest;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -42,6 +52,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertThat(sessionsOf("ws-b")).containsExactly(answer.targetSessionId());
         var target = store.requireSession(tenant, answer.targetSessionId());
         assertThat(target.status()).isEqualTo("ACTIVE");
+        assertThat(target.workspace().getCwdRelative()).isEqualTo(".");
         assertThat(target.title()).isEqualTo("Check the API");
         assertThat(target.approvalMode()).isEqualTo("default");
         assertThat(store.findChildLineage(tenant, answer.targetSessionId())).isNull();
@@ -61,6 +72,65 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         grant("ws-b", OWNER, null);
         assertThat(dispatch(session)).isEqualTo(answer);
         assertThat(sessionsOf("ws-b")).hasSize(1);
+    }
+
+    @Test
+    void startsInTheImportedProjectOnlyAfterEveryoneHasAccess(@TempDir Path temp) throws IOException {
+        String workspace = importProject(temp);
+        String session = session("ws-a", "default");
+        turnBy(session, ASKER);
+        String prompt = promptOf(session);
+        assertUnavailable(session, "hidden", workspace, prompt);
+        assertThat(sessionsOf(workspace)).isEmpty();
+
+        grant(workspace, ASKER, "OPERATOR");
+        delegate(session, RUN, workspace, "sent", prompt);
+        Answer answer = dispatch(session);
+
+        assertThat(answer.state()).isEqualTo("dispatched");
+        assertThat(store.requireSession(tenant, answer.targetSessionId()).workspace().getCwdRelative()).isEqualTo("L");
+        assertThat(store.requireSession(tenant, session).workspace().getCwdRelative()).isEqualTo(".");
+        assertThat(dispatch(session)).isEqualTo(answer);
+        assertThat(sessionsOf(workspace)).containsExactly(answer.targetSessionId());
+        assertThat(turnsOf(answer.targetSessionId())).containsExactly(answer.targetTurnId());
+    }
+
+    @Test
+    void replayAndFollowUpKeepAnOlderDelegationAtTheStorageRoot(@TempDir Path temp) throws IOException {
+        String workspace = importProject(temp);
+        String session = session("ws-a", "default");
+        delegate(session, RUN, workspace, "sent", promptOf(session));
+        var original = sessions.createDelegatedSession(tenant, OWNER, defaultOrigin(session, workspace),
+                new WorkspaceSelection(workspace, "."), "Check the API", "Look at the API of this Workspace.", "default");
+
+        Answer replay = dispatch(session);
+        assertThat(replay.targetSessionId()).isEqualTo(original.sessionId());
+        assertThat(replay.targetTurnId()).isEqualTo(original.turnId());
+        assertThat(turnsOf(original.sessionId())).containsExactly(original.turnId());
+
+        idle(original.sessionId());
+        followUp(session, "second", workspace, original.sessionId());
+        Row next = dispatches.settle(tenant, session, "second");
+        assertThat(next.targetSessionId()).isEqualTo(original.sessionId());
+        assertThat(turnsOf(original.sessionId())).containsExactly(original.turnId(), next.targetTurnId());
+        assertThat(sessionsOf(workspace)).containsExactly(original.sessionId());
+        assertThat(store.requireSession(tenant, original.sessionId()).workspace().getCwdRelative()).isEqualTo(".");
+    }
+
+    private String importProject(Path temp) throws IOException {
+        Path project = Files.createDirectories(temp.resolve("projects/L")).toRealPath();
+        Files.createDirectory(project.resolve(".git"));
+        var broker = properties.getRuntimeBroker();
+        broker.setStateDirectory(Files.createDirectory(temp.resolve("runtime")).toRealPath().toString());
+        broker.setVerifiedWorkspaceRecoveryEnabled(true);
+        broker.setLocalDirectoryImportEnabled(true);
+        rebuild();
+        var guard = new WorkspaceStorageGuard(jdbc, transactions, properties,
+                path -> new StorageIdentityReader.Identity(path.toString(), tenant, "1", "2", "birth"));
+        var imported = new WorkspaceCreationStore(jdbc, transactions, guard, registry, properties, json, Clock.systemUTC())
+                .create(tenant, OWNER, "Imported", "import", null, null, project.toString());
+        assertThat(imported.defaultCwdRelative()).isEqualTo("L");
+        return imported.workspaceId();
     }
 
     @ParameterizedTest
@@ -103,6 +173,10 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
 
         delegate(session, "second", "ws-b", "sent", "first:accept:notify");
         assertThat(dispatches.settle(tenant, session, "second").actorId()).isEqualTo(ASKER);
+        delegate(session, "blocked", "ws-b", "sent", "first:blocked:notify");
+        Row blocked = dispatches.settle(tenant, session, "blocked");
+        assertThat(blocked.hasTarget()).isTrue();
+        assertThat(blocked.actorId()).isEqualTo(ASKER);
         delegate(session, "third", "ws-b", "sent", "none:accept:notify");
         assertThat(dispatches.settle(tenant, session, "third").failureCode()).isEqualTo("delegation_actor_unknown");
     }
@@ -112,6 +186,10 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         String same = session("ws-a", "default");
         delegate(same, RUN, "ws-a", "sent", promptOf(same));
         assertRefused(same, "delegation_same_workspace");
+        assertCode(() -> sessions.createDelegatedSession(tenant, OWNER, defaultOrigin(same, "ws-a"),
+                new WorkspaceSelection("ws-a", "."), "Title", "Prompt", "default"),
+                409, "delegation_same_workspace");
+        assertThat(sessionsOf("ws-a")).containsExactly(same);
 
         String ownerOnly = delegating();
         jdbc.update("UPDATE ma_session SET owner_only = 1 WHERE tenant_id = ? AND session_id = ?", tenant, ownerOnly);
@@ -186,8 +264,9 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         String stoppedFirst = delegating();
         assertThat(delegations.recordWithoutTarget(tenant, stoppedFirst, RUN, SessionDelegationStore.STOP_REQUESTED,
                 null)).isTrue();
-        assertCode(() -> sessions.createDelegatedSession(tenant, OWNER, new DelegationOrigin(stoppedFirst, RUN,
-                Set.of()), "ws-b", "Title", "Prompt", "default"), 409, SessionDelegationStore.ALREADY_RECORDED);
+        assertCode(() -> sessions.createDelegatedSession(tenant, OWNER, defaultOrigin(stoppedFirst, "ws-b"),
+                new WorkspaceSelection("ws-b", "."), "Title", "Prompt", "default"),
+                409, SessionDelegationStore.ALREADY_RECORDED);
         assertThat(sessionsOf("ws-b")).isEmpty();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id = ? AND session_id"
                 + " <> ? AND namespace = 'SESSION_CREATE_ACTOR'", Integer.class, tenant, stoppedFirst)).isZero();
@@ -223,6 +302,81 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         sessions.createWorkspaceSession(tenant, OWNER, key, "qwen-code", null, "Other", null,
                 List.of(new InputBlock("input_text", "Other")), new WorkspaceSelection("ws-b", "."), "default");
         assertCode(() -> dispatch(session), 503, "delegation_unsettled");
+    }
+
+    @Test
+    void aDelayedDispatchCannotBorrowALaterModeEvenAfterARoundTrip() {
+        String session = delegating();
+        String prompt = promptOf(session);
+        delegate(session, "later", "ws-b", "sent", prompt);
+        idle(session);
+        properties.getHarness().setApprovalMode("yolo");
+        rebuild();
+        sessions.changeWebShellSessionApproval(tenant, OWNER, session, "widen", "yolo", 0);
+        assertRefused(session, "delegation_approval_mode");
+        Answer refusal = dispatch(session);
+        sessions.changeWebShellSessionApproval(tenant, OWNER, session, "restore", "default", 1);
+        assertThat(dispatches.settle(tenant, session, "later").failureCode()).isEqualTo("delegation_approval_mode");
+        turnBy(session, OWNER);
+        delegate(session, "fresh", "ws-b", "sent", promptOf(session));
+        Row success = dispatches.settle(tenant, session, "fresh");
+        assertThat(success.hasTarget()).isTrue();
+        assertThat(dispatch(session)).isEqualTo(refusal);
+        assertThat(sessionsOf("ws-b")).containsExactly(success.targetSessionId());
+    }
+
+    @Test
+    void refusesBothChangedRulesAndMatchingRulesThatCreationWouldDrop() {
+        when(harness.supportsPermissionRules()).thenReturn(true);
+        String session = delegating();
+        idle(session);
+        sessions.changeWebShellSessionApproval(tenant, OWNER, session, "rules", "default", 0, null,
+                Map.of("allow", List.of(), "ask", List.of(), "deny", List.of("Bash")));
+        assertRefused(session, "delegation_approval_mode");
+        turnBy(session, OWNER);
+        delegate(session, "matching", "ws-b", "sent", promptOf(session));
+        assertThat(dispatches.settle(tenant, session, "matching").failureCode()).isEqualTo("delegation_approval_mode");
+        assertThat(sessionsOf("ws-b")).isEmpty();
+    }
+
+    @Test
+    void admissionRechecksTheSourceAndActualFirstTurn() {
+        String session = delegating();
+        var origin = defaultOrigin(session, "ws-b");
+        var selection = new WorkspaceSelection("ws-b", ".");
+        assertCode(() -> sessions.createDelegatedSession(tenant, OWNER, origin, selection, "Title", "Prompt", "yolo"),
+                409, "delegation_approval_mode");
+        idle(session);
+        sessions.changeWebShellSessionApproval(tenant, OWNER, session, "widen", "yolo", 0);
+        assertCode(() -> sessions.createDelegatedSession(tenant, OWNER, origin, selection, "Title", "Prompt", "default"),
+                409, "delegation_approval_mode");
+        assertThat(sessionsOf("ws-b")).isEmpty();
+        assertThat(delegations.find(tenant, session, RUN)).isNull();
+    }
+
+    @Test
+    void admissionRechecksInjectedAuthorsAndTheirGrants() {
+        String session = delegating();
+        var stale = defaultOrigin(session, "ws-b");
+        injectedBy(session, ASKER);
+        var selection = new WorkspaceSelection("ws-b", ".");
+        assertCode(() -> sessions.createDelegatedSession(tenant, OWNER, stale, selection, "Title", "Prompt", "default"),
+                409, "delegation_actor_unknown");
+        var bound = new DelegationOrigin(session, RUN, Set.of(ASKER), stale.binding());
+        grant("ws-b", ASKER, "READER");
+        assertCode(() -> sessions.createDelegatedSession(tenant, OWNER, bound, selection, "Title", "Prompt", "default"),
+                403, "workspace_forbidden");
+        assertThat(sessionsOf("ws-b")).isEmpty();
+        assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
+        grant("ws-b", ASKER, "OPERATOR");
+        assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
+        delegate(session, "after-grant", "ws-b", "sent", promptOf(session));
+        assertThat(dispatches.settle(tenant, session, "after-grant").hasTarget()).isTrue();
+    }
+
+    DelegationOrigin defaultOrigin(String session, String workspace) {
+        return new DelegationOrigin(session, RUN, Set.of(), new DelegationOrigin.Binding(
+                promptOf(session), "default", 0, workspace, null, "default", 0, false));
     }
 
     private Answer dispatch(String session) {

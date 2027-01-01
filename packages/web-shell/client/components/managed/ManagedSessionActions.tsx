@@ -33,9 +33,10 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { DialogShell } from '../dialogs/DialogShell';
-import type {
-  ManagedAgentSessionSummary,
-  ManagedLifecycleAction,
+import {
+  canRetryManagedLifecycleOperation,
+  type ManagedAgentSessionSummary,
+  type ManagedLifecycleAction,
 } from './managed-agent-provider';
 import type { ManagedLifecycleState } from './use-managed-session-lifecycle';
 
@@ -126,9 +127,6 @@ export function ManagedSessionActions({
   const menuHandoff = useManagedGitMenu();
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
-  const canManage = Object.entries(session.capabilities).some(
-    ([key, value]) => key.startsWith('session') && value === true,
-  );
   const sheet = useContext(ManagedSheetContext);
   const gateway = useContext(ManagedGatewayContext);
   const standalone = useContext(StandaloneContext);
@@ -182,7 +180,10 @@ export function ManagedSessionActions({
   );
   const disabled = Boolean(state?.canConfirm || state?.busy);
   const confirm =
-    state?.canConfirm && !state.busy && (canManage || state.status !== 'failed')
+    state?.canConfirm &&
+    !state.busy &&
+    (state.status !== 'failed' ||
+      canRetryManagedLifecycleOperation(session, state))
       ? t(
           state.status === 'failed'
             ? 'managed.lifecycle.retry'

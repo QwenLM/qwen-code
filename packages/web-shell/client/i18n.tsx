@@ -25,6 +25,7 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { WORKSPACE_TOOL_SCOPE_MESSAGES_EN } from './components/workspace-tool-scope-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
@@ -53,6 +54,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_EN } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_EN } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_EN } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
@@ -370,8 +372,12 @@ const EN: Messages = {
     'Showing top matches. Refine your search to see more.',
   'managed.prompt': 'Message the managed agent',
   'managed.queue.title': 'Queued messages',
+  'managed.queue.pausedTitle': 'Message queue · Paused',
+  'managed.queue.emptyPausedNotice':
+    'No messages queued. New messages will stay paused in the queue until you resume it.',
   'managed.queue.paused': 'Paused',
   'managed.queue.resume': 'Continue sending',
+  'managed.queue.resumeEmpty': 'Resume queue',
   'managed.queue.edit': 'Edit',
   'managed.queue.withdraw': 'Withdraw',
   'managed.queue.discard': 'Discard from queue',
@@ -3926,6 +3932,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'shell.result.empty': 'No output',
   'shell.result.unavailable': 'Output is unavailable for this tool call.',
   'shell.result.exited': (v) => `Exited with code ${v?.code}`,
+  'shell.wait.title': 'Timed wait',
+  'shell.wait.planned': 'Planned',
+  'shell.wait.actual': 'Actual',
   'shell.card.aborted': 'Aborted',
   'shell.card.timedOut': 'Timed out',
   'shell.card.failed': 'Failed',
@@ -5758,6 +5767,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Updated task list${v?.count === 1 ? '' : ` ${v?.count ?? 0} times`}`,
   'toolGroup.summary.provideInformation': 'Provide information',
   'toolGroup.summary.askedQuestions': actionCount('question', 'Asked '),
+  'toolGroup.summary.waited': actionCount('wait', 'Waited ', 'time'),
   'toolGroup.summary.otherTools': actionCount(
     'other call',
     'Called ',
@@ -6637,6 +6647,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...WORKSPACE_TOOL_SCOPE_MESSAGES_EN,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_EN,
   ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
@@ -6675,6 +6686,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
   ...WORKSPACE_PRS_S4_MESSAGES_EN,
+  ...SKILL_EDITOR_MESSAGES_EN,
   ...PR_PANEL_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
   ...WATCH_FIX_CHECK_MESSAGES_EN,
