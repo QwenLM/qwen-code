@@ -281,7 +281,14 @@ export interface BackgroundNotificationTurn {
    * What the turn reports. `peer` is a message from another session rather
    * than a task, and its `taskId` is the id of the message.
    */
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'video';
+  kind:
+    | 'agent'
+    | 'monitor'
+    | 'shell'
+    | 'workflow'
+    | 'peer'
+    | 'video'
+    | 'teammate';
   /** The tool call that started the task. */
   toolUseId?: string;
   /** The turn that started the task. */

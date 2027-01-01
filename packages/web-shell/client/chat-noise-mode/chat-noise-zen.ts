@@ -17,7 +17,7 @@ import {
   hasNonEmptyText,
   hasPendingApprovalOrQuestion,
   isAgentDirectReply,
-  isCrossSessionReplyStart,
+  isMessageReplyStart,
   isDisplayItemRevealed,
   isErrorSystemMessage,
   isExecutionWorkStep,
@@ -82,7 +82,7 @@ function collectZenRetainedAssistantIndices(
     const item = sourceItems[i]!;
     if (
       (item.type === 'message' && isMidTurnSteerMessage(item.message)) ||
-      isCrossSessionReplyStart(item)
+      isMessageReplyStart(item)
     ) {
       boundaries.push(i);
     }
@@ -233,7 +233,7 @@ function filterZenItem(
         isMidTurnSteerMessage(message) ||
         isErrorSystemMessage(message) ||
         message.source === 'prompt_cancelled' ||
-        isCrossSessionReplyStart(item)
+        isMessageReplyStart(item)
       ) {
         return [item];
       }

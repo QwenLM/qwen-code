@@ -971,6 +971,8 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       'shell',
       'workflow',
       'peer',
+      'video',
+      'teammate',
     ] as const) {
       expect(
         Public.parseDaemonBackgroundTurn({

@@ -1710,8 +1710,16 @@ export interface DaemonBackgroundTurn {
    * this one, which the receiving session's cross-session gate accepted.
    * It is not a task: its `taskId` is the message id, and `tasks/cancel`
    * does not answer to it.
+   * `teammate` is a local Agent Team report, also without a task entry.
    */
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'video';
+  kind:
+    | 'agent'
+    | 'monitor'
+    | 'shell'
+    | 'workflow'
+    | 'peer'
+    | 'video'
+    | 'teammate';
   toolUseId?: string;
   sourceTurnId?: string;
   label?: string;

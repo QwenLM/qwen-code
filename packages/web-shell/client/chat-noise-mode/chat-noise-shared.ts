@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isReplyTurn } from '../utils/background-turn';
 import type { ACPToolCall, Message } from '../adapters/types';
 import {
   backgroundShellTaskId,
@@ -107,21 +108,12 @@ export function isMidTurnSteerMessage(message: Message): boolean {
   );
 }
 
-function isTurnFromSession(data: unknown): boolean {
-  if (!data || typeof data !== 'object' || !('backgroundTask' in data)) {
-    return false;
-  }
-  const task = (data as { backgroundTask?: { fromSession?: unknown } })
-    .backgroundTask;
-  return Boolean(task?.fromSession);
-}
-
-export function isCrossSessionReplyStart(item: DisplayItem): boolean {
+export function isMessageReplyStart(item: DisplayItem): boolean {
   return (
     item.type === 'message' &&
     item.message.role === 'system' &&
     item.message.source === 'background_notification_turn_started' &&
-    isTurnFromSession(item.message.data)
+    isReplyTurn(item.message)
   );
 }
 

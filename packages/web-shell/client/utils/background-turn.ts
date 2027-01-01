@@ -6,6 +6,33 @@
 
 import type { DaemonBackgroundTurn } from '@qwen-code/sdk/daemon';
 
+const backgroundTurnKinds = new Set<unknown>([
+  'agent',
+  'monitor',
+  'shell',
+  'workflow',
+  'peer',
+  'video',
+  'teammate',
+] satisfies DaemonBackgroundTurn['kind'][]);
+
+export function isReplyTurn(msg: {
+  backgroundTurn?: DaemonBackgroundTurn;
+  data?: unknown;
+}): boolean {
+  const data = msg.data as
+    | {
+        kind?: unknown;
+        backgroundTask?: { fromSession?: unknown };
+      }
+    | undefined;
+  return (
+    msg.backgroundTurn?.kind === 'teammate' ||
+    data?.kind === 'teammate' ||
+    !!data?.backgroundTask?.fromSession
+  );
+}
+
 /**
  * Browser-safe runtime parser matching `parseDaemonBackgroundTurn` in
  * `@qwen-code/sdk/daemon` so shared message components do not pull daemon
@@ -23,11 +50,7 @@ export function parseBackgroundTurn(
     !record['turnId'] ||
     typeof record['taskId'] !== 'string' ||
     !record['taskId'] ||
-    (record['kind'] !== 'agent' &&
-      record['kind'] !== 'monitor' &&
-      record['kind'] !== 'shell' &&
-      record['kind'] !== 'workflow' &&
-      record['kind'] !== 'peer') ||
+    !backgroundTurnKinds.has(record['kind']) ||
     typeof record['startedAt'] !== 'number' ||
     !Number.isFinite(record['startedAt']) ||
     record['startedAt'] < 0 ||

@@ -63,7 +63,10 @@ import {
 } from '../customization';
 import { useI18n } from '../i18n';
 import { isAutomaticTriggerSource } from '../utils/automatic-trigger';
-import { isBackgroundMarkerOwnedByTurn } from '../utils/background-turn';
+import {
+  isBackgroundMarkerOwnedByTurn,
+  isReplyTurn,
+} from '../utils/background-turn';
 import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
@@ -637,11 +640,7 @@ function findFinalAnswerIndex(
   let hasLaterWork = false;
   for (let i = end; i > start; i--) {
     const item = items[i]!;
-    if (
-      item.type === 'message' &&
-      item.message.role === 'system' &&
-      item.message.source === 'background_notification_turn_started'
-    ) {
+    if (isAnyBackgroundRoundMarker(item)) {
       hasLaterWork = false;
     } else if (isExecutionWorkStep(item)) {
       hasLaterWork = true;
@@ -742,15 +741,6 @@ function findAnswerStartIndex(
   return answerStartIdx;
 }
 
-function isTurnFromSession(data: unknown): boolean {
-  if (!data || typeof data !== 'object' || !('backgroundTask' in data)) {
-    return false;
-  }
-  const task = (data as { backgroundTask?: { fromSession?: unknown } })
-    .backgroundTask;
-  return !!task?.fromSession;
-}
-
 /**
  * A turn's hideable "steps": tool activity, plans, mid-turn assistant text,
  * non-final background notifications, and background result markers. Final
@@ -778,15 +768,11 @@ function isHideableStep(
       if (item.message.source === 'background_notification') {
         return !isFinalAnswer;
       }
-      // A turn another session's reply started keeps its source in view.
-      if (
-        item.message.source === 'background_notification_turn_started' &&
-        isTurnFromSession(item.message.data)
-      ) {
-        return false;
+      // Keep the sender visible when collapsing steps in a message exchange.
+      if (item.message.source === 'background_notification_turn_started') {
+        return !isReplyTurn(item.message);
       }
       return (
-        item.message.source === 'background_notification_turn_started' ||
         item.message.source === 'background_task_completed' ||
         item.message.source === 'vision_bridge_notice'
       );
@@ -2003,20 +1989,14 @@ export function applyTurnCollapse(
     };
     let promptAnswerEnd = start;
     let exchangeStart = start;
-    let exchangeFromSession = false;
+    let isMessageExchange = false;
     let segmentOwnedByTurn = true;
     for (let i = start + 1; i <= end; i++) {
       const item = items[i]!;
-      if (
-        item.type !== 'message' ||
-        item.message.role !== 'system' ||
-        item.message.source !== 'background_notification_turn_started'
-      ) {
-        continue;
-      }
-      const nextFromSession = isTurnFromSession(item.message.data);
+      if (!isAnyBackgroundRoundMarker(item)) continue;
+      const nextIsMessage = isReplyTurn(item.message);
       const owned =
-        !nextFromSession &&
+        !nextIsMessage &&
         isBackgroundMarkerOwnedByTurn(
           item.message,
           turnId,
@@ -2036,8 +2016,8 @@ export function applyTurnCollapse(
             ),
         );
       if (exchangeStart === start) promptAnswerEnd = i - 1;
-      if (segmentOwnedByTurn && !exchangeFromSession) {
-        if (nextFromSession) {
+      if (segmentOwnedByTurn && !isMessageExchange) {
+        if (nextIsMessage) {
           // A relay only takes over the prompt segment, so an owned marker's
           // own status row must not displace that segment's answer.
           keepExchangeAnswer(start, promptAnswerEnd, false);
@@ -2045,10 +2025,10 @@ export function applyTurnCollapse(
           keepExchangeAnswer(exchangeStart, i - 1, false);
         }
       }
-      if (exchangeFromSession) keepExchangeAnswer(exchangeStart, i - 1);
+      if (isMessageExchange) keepExchangeAnswer(exchangeStart, i - 1);
       segmentOwnedByTurn = owned;
       exchangeStart = i;
-      exchangeFromSession = nextFromSession;
+      isMessageExchange = nextIsMessage;
     }
     const isAnswerAt = (i: number) =>
       (i >= answerStartIdx && i <= answerIdx) ||
@@ -2323,9 +2303,7 @@ function isAnyBackgroundRoundMarker(item: DisplayItem): item is Extract<
 
 function isBackgroundRoundStartItem(item: DisplayItem): boolean {
   return (
-    isAnyBackgroundRoundMarker(item) &&
-    !isTurnFromSession(item.message.data) &&
-    item.message.backgroundTurn?.kind !== 'peer'
+    isAnyBackgroundRoundMarker(item) && !isBackgroundMessageTurn(item.message)
   );
 }
 
@@ -2349,10 +2327,10 @@ function backgroundSystemNoticeStatus(data: unknown): string | undefined {
   return typeof status === 'string' ? status : undefined;
 }
 
-function isBackgroundSystemCrossSessionOrPeer(
+function isBackgroundMessageTurn(
   msg: Extract<Message, { role: 'system' }>,
 ): boolean {
-  if (isTurnFromSession(msg.data) || msg.backgroundTurn?.kind === 'peer') {
+  if (isReplyTurn(msg) || msg.backgroundTurn?.kind === 'peer') {
     return true;
   }
   if (!msg.data || typeof msg.data !== 'object' || Array.isArray(msg.data)) {
@@ -2443,7 +2421,7 @@ function isFoldableBackgroundRoundSegment(
         break;
       case 'system': {
         if (msg.variant === 'error') return false;
-        if (isBackgroundSystemCrossSessionOrPeer(msg)) return false;
+        if (isBackgroundMessageTurn(msg)) return false;
         const noticeStatus = backgroundSystemNoticeStatus(msg.data);
         if (noticeStatus === 'failed' || noticeStatus === 'cancelled') {
           return false;

@@ -590,7 +590,8 @@ export function parseBackgroundNotificationTurn(
       kind !== 'shell' &&
       kind !== 'workflow' &&
       kind !== 'video' &&
-      kind !== 'peer') ||
+      kind !== 'peer' &&
+      kind !== 'teammate') ||
     typeof startedAt !== 'number' ||
     !Number.isFinite(startedAt) ||
     startedAt < 0

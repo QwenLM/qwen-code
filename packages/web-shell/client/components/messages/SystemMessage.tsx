@@ -373,6 +373,8 @@ export const SystemMessage = memo(function SystemMessage({
       .join(' · ');
     // A reply from another session opens that session, not task details.
     const fromSession = backgroundTask?.fromSession;
+    const isPeer = turn?.kind === 'peer';
+    const isTeammate = turn?.kind === 'teammate';
     const openFromSession =
       openSession && turn && typeof fromSession?.sessionId === 'string'
         ? () =>
@@ -424,11 +426,13 @@ export const SystemMessage = memo(function SystemMessage({
         </span>
         <span className="shrink-0 text-muted-foreground">
           {t(
-            turn?.kind === 'peer' || backgroundTask?.fromSession
+            isPeer || fromSession
               ? 'background.peer'
-              : turn?.kind === 'agent'
-                ? 'background.agent'
-                : 'background.task',
+              : isTeammate
+                ? 'background.teammate'
+                : turn?.kind === 'agent'
+                  ? 'background.agent'
+                  : 'background.task',
           )}
         </span>
         <span aria-hidden="true" className="text-muted-foreground">
@@ -458,11 +462,13 @@ export const SystemMessage = memo(function SystemMessage({
               {t('background.source')}
             </Button>
           )}
-          {/* A peer turn has no task behind it to show the details of. */}
+          {/* Messages have no task details. Videos open via their artifact tabs. */}
           {(openFromSession ||
             (backgroundDetails &&
               detailsTurn &&
-              detailsTurn.kind !== 'peer')) && (
+              !isPeer &&
+              !isTeammate &&
+              turn?.kind !== 'video')) && (
             <Button
               type="button"
               variant="ghost"

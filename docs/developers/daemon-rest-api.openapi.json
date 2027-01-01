@@ -4047,7 +4047,15 @@
               },
               "kind": {
                 "type": "string",
-                "enum": ["agent", "monitor", "shell", "workflow", "peer"]
+                "enum": [
+                  "agent",
+                  "monitor",
+                  "shell",
+                  "workflow",
+                  "peer",
+                  "video",
+                  "teammate"
+                ]
               },
               "toolUseId": {
                 "type": "string"

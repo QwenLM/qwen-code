@@ -19,7 +19,7 @@ import {
   findTurnAnswerRange,
   hasPendingApprovalOrQuestion,
   isAgentDirectReply,
-  isCrossSessionReplyStart,
+  isMessageReplyStart,
   isDisplayItemRevealed,
   makeLiveIndicatorItem,
   rangeHasRunningTool,
@@ -65,7 +65,7 @@ function isFoldableStepCandidate(
       );
     case 'system':
       if (item.message.source === 'background_notification') return true;
-      if (isCrossSessionReplyStart(item)) return false;
+      if (isMessageReplyStart(item)) return false;
       return (
         item.message.source === 'background_notification_turn_started' ||
         item.message.source === 'background_task_completed' ||

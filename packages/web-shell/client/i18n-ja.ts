@@ -3731,6 +3731,7 @@ ${v.url}`
   'background.running': 'バックグラウンドタスク実行中',
   'background.task': 'バックグラウンドタスク',
   'background.peer': 'セッション間メッセージ',
+  'background.teammate': 'チームメイトからのメッセージ',
   'background.details': '詳細を表示',
   'background.processing': (v) => `処理中 ${v?.label ?? ''} 件の結果`,
   'background.peerFrom': (v) => `別のセッションから (${v?.who ?? ''})`,

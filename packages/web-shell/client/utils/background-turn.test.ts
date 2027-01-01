@@ -22,6 +22,15 @@ const validTurn: DaemonBackgroundTurn = {
 };
 
 describe('parseBackgroundTurn', () => {
+  it.each(['teammate', 'video'] as const)(
+    'accepts %s turns through both parsers',
+    (kind) => {
+      const turn = { ...validTurn, kind };
+      expect(parseBackgroundTurn(turn)).toEqual(turn);
+      expect(parseDaemonBackgroundTurn(turn)).toEqual(turn);
+    },
+  );
+
   it.each([
     { label: 'valid agent turn with optional fields', value: validTurn },
     {

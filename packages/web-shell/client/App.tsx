@@ -9391,7 +9391,12 @@ export function App({
         // hydrate a pending tab for it. A rendering of its own is a
         // follow-up; until then there is nothing to open.
         // Video files already have individual artifact tabs.
-        if (turn.kind === 'peer' || turn.kind === 'video') return;
+        if (
+          turn.kind === 'peer' ||
+          turn.kind === 'teammate' ||
+          turn.kind === 'video'
+        )
+          return;
         const tab: ArtifactPanelTab =
           turn.kind === 'workflow'
             ? {

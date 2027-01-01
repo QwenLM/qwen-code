@@ -361,6 +361,48 @@ describe('applyChatNoiseMode', () => {
   });
 
   describe('zen', () => {
+    it.each([
+      ['teammate', true],
+      ['teammate', false],
+      ['shell', true],
+    ] as const)(
+      'filters consecutive %s turns without losing replies (metadata: %s)',
+      (kind, withMetadata) => {
+        const source = [
+          itemOf(userMsg('u')),
+          itemOf(assistantMsg('a', 'On it.')),
+        ];
+        for (const id of ['one', 'two']) {
+          const backgroundTurn = {
+            kind,
+            turnId: id,
+            taskId: id,
+            startedAt: 1600,
+          };
+          source.push(
+            itemOf(
+              systemMsg(id, 'Report', {
+                source: 'background_notification_turn_started',
+                ...(withMetadata ? { backgroundTurn } : {}),
+                data: backgroundTurn,
+              }),
+            ),
+            itemOf(assistantMsg('reply-' + id, 'Thanks.', { backgroundTurn })),
+          );
+        }
+        const out = applyChatNoiseMode(source, {
+          mode: 'zen',
+          sourceItems: source,
+          isResponding: false,
+        });
+        expect(itemSummary(out)).toEqual(
+          kind === 'teammate'
+            ? itemSummary(source)
+            : ['user:u', 'assistant:reply-two'],
+        );
+      },
+    );
+
     it('hides routine tools, thinking, plans, and intermediate narration while retaining only user prompts and final answers', () => {
       const source: DisplayItem[] = [
         itemOf(userMsg('u1', 'refactor module', 1_000)),
