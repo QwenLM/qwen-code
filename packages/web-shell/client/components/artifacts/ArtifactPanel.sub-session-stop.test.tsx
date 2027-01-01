@@ -36,7 +36,6 @@ const { mockActions, mockWorkspace, mockWorkspaceActions } = vi.hoisted(() => ({
     client: {
       workspaceByCwd: vi.fn(),
       readSessionArtifactContent: vi.fn(),
-      cancel: vi.fn(),
     },
   },
 }));
@@ -110,20 +109,24 @@ function sessionTab(sessionId: string): ArtifactPanelTab {
 
 function subSessionPanel(
   tasks: readonly DaemonSessionSubSessionTaskStatus[],
-  {
-    activeSessionId = 'child-1',
-    tabs,
-    activeTabId,
-    onCloseTab = vi.fn(),
-    onError,
-  }: {
+  options: {
     activeSessionId?: string;
     tabs?: readonly ArtifactPanelTab[];
     activeTabId?: string;
     onCloseTab?: ArtifactPanelProps['onCloseTab'];
-    onError?: ArtifactPanelProps['onError'];
+    onCancelSubSession?: ArtifactPanelProps['onCancelSubSession'];
+    cancellingSubSessionIds?: ArtifactPanelProps['cancellingSubSessionIds'];
   } = {},
 ) {
+  const {
+    activeSessionId = 'child-1',
+    tabs,
+    activeTabId,
+    onCloseTab = vi.fn(),
+    cancellingSubSessionIds,
+  } = options;
+  const onCancelSubSession =
+    'onCancelSubSession' in options ? options.onCancelSubSession : vi.fn();
   const sessionIds = [
     ...new Set([activeSessionId, ...tasks.map((task) => task.sessionId)]),
   ];
@@ -134,12 +137,13 @@ function subSessionPanel(
         tabs={tabs ?? sessionIds.map(sessionTab)}
         activeTabId={activeTabId ?? `session:${activeSessionId}`}
         subSessionTasks={tasks}
+        onCancelSubSession={onCancelSubSession}
+        cancellingSubSessionIds={cancellingSubSessionIds}
         reviewChanges={[]}
         selectedReviewPath={null}
         onSelectTab={() => {}}
         onCloseTab={onCloseTab}
         onOpenFilePreview={() => {}}
-        onError={onError}
         onClose={() => {}}
       />
     </I18nProvider>
@@ -160,16 +164,6 @@ function stopButton(container: HTMLElement) {
   );
 }
 
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
-
 afterEach(() => {
   for (const { root, container } of mounted) {
     act(() => root.unmount());
@@ -177,36 +171,29 @@ afterEach(() => {
   }
   mounted.length = 0;
   vi.restoreAllMocks();
-  mockWorkspace.client.cancel.mockReset();
 });
 
 describe('ArtifactPanel sub-session tab', () => {
-  it('cancels only the active child and keeps its transcript open', async () => {
-    mockWorkspace.client.cancel.mockResolvedValue(undefined);
+  it('cancels only the active child via the shared handler and keeps its transcript open', () => {
+    const onCancelSubSession = vi.fn();
     const onCloseTab = vi.fn();
+    const child1 = subSessionTask('child-1');
+    const child2 = subSessionTask('child-2');
     const { root, container } = mountPanel();
 
     act(() => {
       root.render(
-        subSessionPanel(
-          [subSessionTask('child-1'), subSessionTask('child-2')],
-          { onCloseTab },
-        ),
+        subSessionPanel([child1, child2], { onCancelSubSession, onCloseTab }),
       );
     });
     const stop = stopButton(container);
     expect(stop).toBeDefined();
-    await act(async () => {
+    act(() => {
       stop?.click();
-      await Promise.resolve();
     });
 
-    expect(mockWorkspace.client.cancel).toHaveBeenCalledTimes(1);
-    expect(mockWorkspace.client.cancel).toHaveBeenCalledWith(
-      'child-1',
-      undefined,
-      { cancelReason: 'user' },
-    );
+    expect(onCancelSubSession).toHaveBeenCalledTimes(1);
+    expect(onCancelSubSession).toHaveBeenCalledWith(child1);
     expect(onCloseTab).not.toHaveBeenCalled();
     expect(
       container.querySelector('[data-testid="session-panel"]')?.textContent,
@@ -214,10 +201,10 @@ describe('ArtifactPanel sub-session tab', () => {
 
     act(() => {
       root.render(
-        subSessionPanel([
-          subSessionTask('child-1', { status: 'cancelled' }),
-          subSessionTask('child-2'),
-        ]),
+        subSessionPanel(
+          [subSessionTask('child-1', { status: 'cancelled' }), child2],
+          { onCancelSubSession },
+        ),
       );
     });
     expect(stopButton(container)).toBeUndefined();
@@ -226,126 +213,71 @@ describe('ArtifactPanel sub-session tab', () => {
     ).toContain('session:child-1');
   });
 
-  it('offers Stop while waiting for input and deduplicates an in-flight cancel', async () => {
-    const pending = deferred();
-    mockWorkspace.client.cancel.mockReturnValue(pending.promise);
+  it('offers Stop while waiting for input and reflects shared pending state', () => {
+    const onCancelSubSession = vi.fn();
+    const task = subSessionTask('child-1', { waitingForInput: true });
     const { root, container } = mountPanel();
 
     act(() => {
       root.render(
-        subSessionPanel([subSessionTask('child-1', { waitingForInput: true })]),
+        subSessionPanel([task], {
+          onCancelSubSession,
+          cancellingSubSessionIds: new Set(['child-1']),
+        }),
       );
     });
     const stop = stopButton(container);
     expect(stop).toBeDefined();
-    act(() => stop?.click());
     expect(stop?.disabled).toBe(true);
     act(() => stop?.click());
-    expect(mockWorkspace.client.cancel).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      pending.resolve();
-      await pending.promise;
-      await Promise.resolve();
-    });
-    expect(stop?.disabled).toBe(false);
-  });
-
-  it('keeps in-flight cancels independent per child across tab switches', async () => {
-    const first = deferred();
-    const second = deferred();
-    mockWorkspace.client.cancel.mockImplementation((sessionId: string) =>
-      sessionId === 'child-1' ? first.promise : second.promise,
-    );
-    const { root, container } = mountPanel();
-    const tasks = [subSessionTask('child-1'), subSessionTask('child-2')];
+    expect(onCancelSubSession).not.toHaveBeenCalled();
 
     act(() => {
-      root.render(subSessionPanel(tasks, { activeSessionId: 'child-1' }));
-    });
-    act(() => stopButton(container)?.click());
-    expect(stopButton(container)?.disabled).toBe(true);
-
-    act(() => {
-      root.render(subSessionPanel(tasks, { activeSessionId: 'child-2' }));
-    });
-    act(() => stopButton(container)?.click());
-    expect(mockWorkspace.client.cancel).toHaveBeenNthCalledWith(
-      1,
-      'child-1',
-      undefined,
-      { cancelReason: 'user' },
-    );
-    expect(mockWorkspace.client.cancel).toHaveBeenNthCalledWith(
-      2,
-      'child-2',
-      undefined,
-      { cancelReason: 'user' },
-    );
-    expect(stopButton(container)?.disabled).toBe(true);
-
-    act(() => {
-      root.render(subSessionPanel(tasks, { activeSessionId: 'child-1' }));
-    });
-    expect(stopButton(container)?.disabled).toBe(true);
-    expect(mockWorkspace.client.cancel).toHaveBeenCalledTimes(2);
-
-    await act(async () => {
-      first.resolve();
-      await first.promise;
-      await Promise.resolve();
-    });
-    act(() => {
-      root.render(subSessionPanel(tasks, { activeSessionId: 'child-2' }));
-    });
-    expect(stopButton(container)?.disabled).toBe(true);
-
-    await act(async () => {
-      second.resolve();
-      await second.promise;
-      await Promise.resolve();
+      root.render(
+        subSessionPanel([task], {
+          onCancelSubSession,
+          cancellingSubSessionIds: new Set(),
+        }),
+      );
     });
     expect(stopButton(container)?.disabled).toBe(false);
+    act(() => stopButton(container)?.click());
+    expect(onCancelSubSession).toHaveBeenCalledTimes(1);
+    expect(onCancelSubSession).toHaveBeenCalledWith(task);
   });
 
-  it('keeps the active child pending when the other child settles first', async () => {
-    const first = deferred();
-    const second = deferred();
-    mockWorkspace.client.cancel.mockImplementation((sessionId: string) =>
-      sessionId === 'child-1' ? first.promise : second.promise,
-    );
-    const { root, container } = mountPanel();
+  it('isolates pending state per child across tab switches', () => {
+    const onCancelSubSession = vi.fn();
     const tasks = [subSessionTask('child-1'), subSessionTask('child-2')];
+    const { root, container } = mountPanel();
 
     act(() => {
-      root.render(subSessionPanel(tasks, { activeSessionId: 'child-1' }));
-    });
-    act(() => stopButton(container)?.click());
-    act(() => {
-      root.render(subSessionPanel(tasks, { activeSessionId: 'child-2' }));
-    });
-    act(() => stopButton(container)?.click());
-    act(() => {
-      root.render(subSessionPanel(tasks, { activeSessionId: 'child-1' }));
+      root.render(
+        subSessionPanel(tasks, {
+          activeSessionId: 'child-1',
+          onCancelSubSession,
+          cancellingSubSessionIds: new Set(['child-1']),
+        }),
+      );
     });
     expect(stopButton(container)?.disabled).toBe(true);
 
-    await act(async () => {
-      second.resolve();
-      await second.promise;
-      await Promise.resolve();
-    });
-    expect(stopButton(container)?.disabled).toBe(true);
-
-    await act(async () => {
-      first.resolve();
-      await first.promise;
-      await Promise.resolve();
+    act(() => {
+      root.render(
+        subSessionPanel(tasks, {
+          activeSessionId: 'child-2',
+          onCancelSubSession,
+          cancellingSubSessionIds: new Set(['child-1']),
+        }),
+      );
     });
     expect(stopButton(container)?.disabled).toBe(false);
+    act(() => stopButton(container)?.click());
+    expect(onCancelSubSession).toHaveBeenCalledTimes(1);
+    expect(onCancelSubSession).toHaveBeenCalledWith(tasks[1]);
   });
 
-  it('does not offer Stop for settled, interrupted, or unknown tasks', () => {
+  it('does not offer Stop for settled, interrupted, unknown, or uncancelable tasks', () => {
     const { root, container } = mountPanel();
 
     for (const status of [
@@ -363,9 +295,19 @@ describe('ArtifactPanel sub-session tab', () => {
       root.render(subSessionPanel([subSessionTask('child-2')]));
     });
     expect(stopButton(container)).toBeUndefined();
+
+    act(() => {
+      root.render(
+        subSessionPanel([subSessionTask('child-1')], {
+          onCancelSubSession: undefined,
+        }),
+      );
+    });
+    expect(stopButton(container)).toBeUndefined();
   });
 
   it('does not offer Stop for a remote tab', () => {
+    const onCancelSubSession = vi.fn();
     const { root, container } = mountPanel();
     const remoteTab: ArtifactPanelTab = {
       ...sessionTab('child-1'),
@@ -380,11 +322,12 @@ describe('ArtifactPanel sub-session tab', () => {
         subSessionPanel([subSessionTask('child-1')], {
           tabs: [remoteTab],
           activeTabId: remoteTab.id,
+          onCancelSubSession,
         }),
       );
     });
     expect(stopButton(container)).toBeUndefined();
-    expect(mockWorkspace.client.cancel).not.toHaveBeenCalled();
+    expect(onCancelSubSession).not.toHaveBeenCalled();
   });
 
   it('does not offer Stop for a task running on a linked daemon', () => {
@@ -419,70 +362,27 @@ describe('ArtifactPanel sub-session tab', () => {
     expect(stopButton(container)).toBeUndefined();
   });
 
-  it('reports a cancel failure without closing the transcript and allows retry', async () => {
-    const failure = new Error('synthetic cancel failure');
-    const onError = vi.fn();
-    const onCloseTab = vi.fn();
-    mockWorkspace.client.cancel
-      .mockRejectedValueOnce(failure)
-      .mockResolvedValueOnce(undefined);
+  it('keeps Stop when a child has a settled task and a running follow-up', () => {
+    const onCancelSubSession = vi.fn();
     const { root, container } = mountPanel();
+    const settled = subSessionTask('child-1', {
+      id: 'task:child-1-old',
+      status: 'completed',
+    });
+    const running = subSessionTask('child-1', {
+      id: 'task:child-1-new',
+      status: 'running',
+    });
 
     act(() => {
-      root.render(
-        subSessionPanel([subSessionTask('child-1')], { onError, onCloseTab }),
-      );
-    });
-    const stop = stopButton(container);
-    await act(async () => {
-      stop?.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(onError).toHaveBeenCalledWith(failure, 'Failed to cancel task');
-    expect(onCloseTab).not.toHaveBeenCalled();
-    expect(stop?.disabled).toBe(false);
-    expect(
-      container.querySelector('[data-testid="session-panel"]')?.textContent,
-    ).toContain('session:child-1');
-
-    await act(async () => {
-      stop?.click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(mockWorkspace.client.cancel).toHaveBeenCalledTimes(2);
-    expect(onCloseTab).not.toHaveBeenCalled();
-  });
-
-  it('keeps Stop when a child has a settled task and a running follow-up', async () => {
-    const { root, container } = mountPanel();
-    const tasks = [
-      subSessionTask('child-1', {
-        id: 'task:child-1-old',
-        status: 'completed',
-      }),
-      subSessionTask('child-1', {
-        id: 'task:child-1-new',
-        status: 'running',
-      }),
-    ];
-
-    act(() => {
-      root.render(subSessionPanel(tasks));
+      root.render(subSessionPanel([settled, running], { onCancelSubSession }));
     });
     const stop = stopButton(container);
     expect(stop).toBeDefined();
 
-    await act(async () => {
+    act(() => {
       stop?.click();
-      await Promise.resolve();
     });
-    expect(mockWorkspace.client.cancel).toHaveBeenCalledWith(
-      'child-1',
-      undefined,
-      { cancelReason: 'user' },
-    );
+    expect(onCancelSubSession).toHaveBeenCalledWith(running);
   });
 });

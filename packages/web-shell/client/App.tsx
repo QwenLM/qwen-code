@@ -28876,6 +28876,8 @@ export function App({
     onOpenNestedSubagent: openSubagentPanelForSession,
     agentTasks: tracedEnvironmentAgentTasks,
     subSessionTasks: subSessions.tasks,
+    onCancelSubSession: subSessions.props.onCancelSubSession,
+    cancellingSubSessionIds: subSessions.props.cancellingSubSessionIds,
     explainTask: activeExplainTask,
     onExplainTask: explainComposerTask,
     taskExplanation,

@@ -33,15 +33,15 @@
 
 ## 设计
 
-`App.tsx` 通过 `artifactPanelSharedProps` 传递保留的 `subSessions.tasks` 快照，而不是刷新请求在飞时为 `undefined` 的 `currentTasks`（那会卸载 Stop 按钮）。`ArtifactPanel.tsx` 使用 `useSubSessionStop` 只按 `sessionId` 匹配本地 `session` 标签页（`kind === 'session'` 且没有 `remote` 目标），而不是按完成通知的 task id 匹配，因为同一子会话可以具有多个后续任务 id。带 `daemonLink` 的任务会被跳过，因为其 `sessionId` 属于所链接的 daemon，而不属于当前页面 client。
+`App.tsx` 通过 `artifactPanelSharedProps` 传递保留的 `subSessions.tasks` 快照以及共享的 `subSessions.props.onCancelSubSession` 处理器和 `subSessions.props.cancellingSubSessionIds` 等待集合，而不是刷新请求在飞时为 `undefined` 的 `currentTasks`（那会卸载 Stop 按钮）。`ArtifactPanel.tsx` 使用 `useSubSessionStop` 只按 `sessionId` 匹配本地 `session` 标签页（`kind === 'session'` 且没有 `remote` 目标），而不是按完成通知的 task id 匹配，因为同一子会话可以具有多个后续任务 id。带 `daemonLink` 的任务会被跳过，因为其 `sessionId` 属于所链接的 daemon，而不属于当前页面 client。
 
-当匹配任务的 `status === 'running'` 时，头部显示使用既有 `tasks.action.stop` 文案的共享 `Button`。等待权限或问题不会隐藏按钮，因为任务仍在运行。
+当匹配任务的 `status === 'running'` 且 `onCancelSubSession` 可用时，头部显示使用既有 `tasks.action.stop` 文案的共享 `Button`。等待权限或问题不会隐藏按钮，因为任务仍在运行。
 
-点击 Stop 后捕获当前标签页的 `sessionId`，并等待 `workspace.client.cancel(sessionId)`。处理器不调用父会话的 `sessionActions.cancel()`，也不关闭标签页。按 session 记录的 pending 集合同步驱动重复请求守卫与按钮的 disabled 状态，因此取消一个子会话不会重新启用另一个仍在等待的子会话，切换标签页也不会泄漏 pending 状态。失败通过既有 `onError` 和 `tasks.cancelFailed` 报告，保留 transcript 并允许重试。
+点击 Stop 会调用来自 `useEnvironmentSubSessions` 的共享 `onCancelSubSession(activeTask)`，发送 `client.cancel(sessionId, undefined, { cancelReason: 'user' })`。处理器不调用父会话的 `sessionActions.cancel()`，也不关闭标签页。与底部 composer 任务条和环境面板复用同一套 `cancellingSubSessionIds` 与 `onCancelSubSession`，可使所有入口的 pending 状态保持同步、按 session 去重而不影响兄弟子会话、成功后立即通过 `cancelRefreshNonce` 刷新任务快照、失败时通过统一的 `subSessionFleet.stopFailed` toast 报错并保留 transcript 以允许重试。
 
 `ChatPane` 向 `StreamingStatus` 传入 `cancelHint={!readOnly}`，因此只读子会话面板即使存在活动 prompt 也不显示 `esc to cancel` 提示；父 composer 的提示和两次 Escape 取消行为保持不变。
 
-取消后，`sub_session_task_changed` 与既有慢轮询刷新快照。终态或缺失的运行任务会移除按钮，客户端不虚构本地终态。
+取消后，`cancelRefreshNonce`、`sub_session_task_changed` 与既有慢轮询共同刷新快照。终态或缺失的运行任务会移除按钮，客户端不虚构本地终态。
 
 ## 排队后续任务的契约
 

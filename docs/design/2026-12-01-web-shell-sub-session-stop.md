@@ -33,15 +33,15 @@ Non-goals:
 
 ## Design
 
-`App.tsx` passes the retained `subSessions.tasks` snapshot through `artifactPanelSharedProps`, not `currentTasks`, which is `undefined` while a tasks refresh is in flight and would unmount the Stop button. `ArtifactPanel.tsx` uses `useSubSessionStop` to match a local `session` tab (`kind === 'session'` with no `remote` target) by `sessionId`, not by completion task id, because one child session can have multiple follow-up task ids. Tasks with a `daemonLink` are skipped because their `sessionId` belongs to that linked daemon, not the page client.
+`App.tsx` passes the retained `subSessions.tasks` snapshot along with the shared `subSessions.props.onCancelSubSession` handler and `subSessions.props.cancellingSubSessionIds` pending set through `artifactPanelSharedProps` — not `currentTasks`, which is `undefined` while a tasks refresh is in flight and would unmount the Stop button. `ArtifactPanel.tsx` uses `useSubSessionStop` to match a local `session` tab (`kind === 'session'` with no `remote` target) by `sessionId`, not by completion task id, because one child session can have multiple follow-up task ids. Tasks with a `daemonLink` are skipped because their `sessionId` belongs to that linked daemon, not the page client.
 
-When a matching task has `status === 'running'`, the header shows the shared `Button` labeled with the existing `tasks.action.stop` text. Waiting for a permission or question does not hide the button because the task is still running.
+When a matching task has `status === 'running'` and `onCancelSubSession` is available, the header shows the shared `Button` labeled with the existing `tasks.action.stop` text. Waiting for a permission or question does not hide the button because the task is still running.
 
-Clicking Stop captures the active tab's `sessionId` and awaits `workspace.client.cancel(sessionId)`. The handler never calls the parent's `sessionActions.cancel()` and never closes the tab. A per-session pending set drives both the duplicate-request guard and the button's disabled state, so cancelling one child never re-enables another pending child and switching tabs does not leak pending state. A failure is reported through the existing `onError` callback with `tasks.cancelFailed`, leaves the transcript open, and permits retry.
+Clicking Stop invokes the shared `onCancelSubSession(activeTask)` from `useEnvironmentSubSessions`, which posts `client.cancel(sessionId, undefined, { cancelReason: 'user' })`. The handler never calls the parent's `sessionActions.cancel()` and never closes the tab. Sharing `cancellingSubSessionIds` and `onCancelSubSession` with the composer task chips and environment fleet panel keeps pending state synchronized across all surfaces, deduplicates concurrent clicks per session without affecting siblings, triggers an immediate task snapshot refresh (`cancelRefreshNonce`) on success, reports failures through the unified `subSessionFleet.stopFailed` toast, leaves the transcript open, and permits retry.
 
 `ChatPane` passes `cancelHint={!readOnly}` to `StreamingStatus`. The read-only child pane therefore omits the `esc to cancel` hint even when its session has an active prompt; the parent composer's hint and two-press Escape cancellation are unchanged.
 
-After cancellation, `sub_session_task_changed` and the existing slow poll refresh the snapshot. A terminal or missing running task removes the button. No local terminal status is invented.
+After cancellation, `cancelRefreshNonce`, `sub_session_task_changed`, and the existing slow poll refresh the snapshot. A terminal or missing running task removes the button. No local terminal status is invented.
 
 ## Contract for queued follow-ups
 

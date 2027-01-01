@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import type { DaemonSessionSubSessionTaskStatus } from '@qwen-code/sdk/daemon';
 
 interface SubSessionTab {
@@ -15,61 +14,38 @@ function localSessionId(tab: SubSessionTab | undefined): string | undefined {
 export function useSubSessionStop({
   activeTab,
   tasks,
-  client,
-  onError,
-  cancelFailedMessage,
+  onCancelSubSession,
+  cancellingSubSessionIds,
 }: {
   activeTab: SubSessionTab | undefined;
   tasks: readonly DaemonSessionSubSessionTaskStatus[];
-  client: {
-    cancel: (
-      sessionId: string,
-      clientId?: string,
-      options?: { cancelReason?: 'interrupted' | 'user' },
-    ) => Promise<unknown>;
-  };
-  onError?: (error: unknown, fallback: string) => void;
-  cancelFailedMessage: string;
+  onCancelSubSession?: (
+    task: DaemonSessionSubSessionTaskStatus,
+  ) => Promise<void> | void;
+  cancellingSubSessionIds?: ReadonlySet<string>;
 }) {
-  const [cancelingIds, setCancelingIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   const activeSessionId = localSessionId(activeTab);
-  const showStop =
-    activeSessionId !== undefined &&
-    tasks.some(
-      (task) =>
-        task.sessionId === activeSessionId &&
-        !task.daemonLink &&
-        task.status === 'running',
-    );
-  const cancelActiveSubSession = async () => {
-    if (
-      activeSessionId === undefined ||
-      !showStop ||
-      cancelingIds.has(activeSessionId)
-    ) {
+  const activeTask =
+    activeSessionId !== undefined && onCancelSubSession
+      ? tasks.find(
+          (task) =>
+            task.sessionId === activeSessionId &&
+            !task.daemonLink &&
+            task.status === 'running',
+        )
+      : undefined;
+  const stopDisabled =
+    activeTask !== undefined &&
+    (cancellingSubSessionIds?.has(activeTask.sessionId) ?? false);
+  const cancelActiveSubSession = () => {
+    if (!activeTask || !onCancelSubSession || stopDisabled) {
       return;
     }
-    const sessionId = activeSessionId;
-    setCancelingIds((current) => new Set(current).add(sessionId));
-    try {
-      await client.cancel(sessionId, undefined, { cancelReason: 'user' });
-    } catch (error) {
-      onError?.(error, cancelFailedMessage);
-    } finally {
-      setCancelingIds((current) => {
-        if (!current.has(sessionId)) return current;
-        const next = new Set(current);
-        next.delete(sessionId);
-        return next;
-      });
-    }
+    return onCancelSubSession(activeTask);
   };
   return {
-    showStop,
-    stopDisabled:
-      activeSessionId !== undefined && cancelingIds.has(activeSessionId),
+    showStop: activeTask !== undefined,
+    stopDisabled,
     cancelActiveSubSession,
   };
 }
