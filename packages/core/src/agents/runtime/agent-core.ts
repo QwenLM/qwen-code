@@ -84,6 +84,10 @@ import { isShellProgressData } from '../../tools/tools.js';
 import { buildAdvisorReminder } from '../../core/advisor-policy.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
 import {
+  canPromptForToolApproval,
+  needsConfirmation,
+} from '../../core/permissionFlow.js';
+import {
   isToolResultBoundaryDiagnosticsEnabled,
   observeToolResultBoundary,
   toolResultBoundaryArtifact,
@@ -742,7 +746,7 @@ export class AgentCore {
     const [envHistory] = hasInitialMessages
       ? [[]]
       : await getInitialChatHistory(this.runtimeContext, undefined, {
-          includeDeferredToolsReminder: this.toolConfig?.deferMcpTools
+          includeDeferredToolsReminder: this.shouldDeferMcpTools()
             ? ({ name, serverName }) =>
                 !!serverName && !this.isToolDisallowedByAgentConfig(name)
             : false,
@@ -803,6 +807,29 @@ export class AgentCore {
   }
 
   // ─── Tool Preparation ─────────────────────────────────────
+
+  private shouldDeferMcpTools(): boolean {
+    if (!this.toolConfig?.deferMcpTools) return false;
+    const config = this.runtimeContext;
+    if (canPromptForToolApproval(config)) return true;
+
+    // A matching hook can ask even in YOLO. Never run it to probe discovery.
+    if (
+      config
+        .getHookSystem()
+        ?.hasHooksMatchingTool(
+          'PreToolUse',
+          ToolNames.TOOL_SEARCH,
+          this.hookExecutionOwner?.sessionId,
+        )
+    )
+      return false;
+
+    return !(
+      config.getPermissionManager()?.hasAskRuleForTool(ToolNames.TOOL_SEARCH) &&
+      needsConfirmation('ask', config.getApprovalMode(), ToolNames.TOOL_SEARCH)
+    );
+  }
 
   /**
    * Returns true if this agent's effective tool surface will include the Skill
@@ -942,7 +969,7 @@ export class AgentCore {
         // Custom wildcards still inherit full schemas. A built-in worker
         // needs them too if it cannot both discover and call hidden tools.
         const deferMcp =
-          this.toolConfig.deferMcpTools &&
+          this.shouldDeferMcpTools() &&
           isDirectToolBridgeAvailable(toolRegistry);
         const deferredNames: string[] = [];
         for (const declaration of toolRegistry.getFunctionDeclarations({

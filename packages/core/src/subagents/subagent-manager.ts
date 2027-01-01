@@ -54,7 +54,6 @@ import {
 import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
-import { needsConfirmation } from '../core/permissionFlow.js';
 import type { ReasoningEffort } from '../core/reasoning-effort.js';
 import {
   createRuntimeContentGeneratorView,
@@ -1185,19 +1184,7 @@ export class SubagentManager {
         !toolConfig.disallowedTools?.includes(ToolNames.TOOL_SEARCH) &&
         !toolConfig.disallowedTools?.includes(ToolNames.TOOL_CALL)
       ) {
-        // A background worker can have tool_search registered but no way
-        // to confirm it. Direct calls still go through target permissions.
-        const cannotConfirmSearch =
-          runtimeContext.getShouldAvoidPermissionPrompts?.() &&
-          runtimeContext.getPermissionManager()?.hasMatchingAskRule({
-            toolName: ToolNames.TOOL_SEARCH,
-          }) &&
-          needsConfirmation(
-            'ask',
-            runtimeContext.getApprovalMode(),
-            ToolNames.TOOL_SEARCH,
-          );
-        toolConfig.deferMcpTools = !cannotConfirmSearch;
+        toolConfig.deferMcpTools = true;
       }
 
       // When the model selector specifies a different provider, or the

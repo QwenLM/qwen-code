@@ -16,6 +16,8 @@ import { ContextState } from '../agents/runtime/agent-headless.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import type { ConfigParameters } from '../config/config.js';
 import { StreamEventType } from '../core/llm-chat.js';
+import { HookSystem } from '../hooks/hookSystem.js';
+import { InputFormat } from '../output/types.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { streamOf } from '../test-utils/model-fixtures.js';
@@ -54,6 +56,12 @@ async function launch(
   const parent = makeFakeConfig({ skipStartupContext: true, ...options });
   parent['permissionManager'] = new PermissionManager(parent);
   parent['permissionManager'].initialize();
+  if (options.userHooks) {
+    const hooks = new HookSystem(parent);
+    await hooks.initialize({ skipFileWatching: true });
+    onTestFinished(() => hooks.close());
+    vi.spyOn(parent, 'getHookSystem').mockReturnValue(hooks);
+  }
   const registry = await parent.createToolRegistry(undefined, {
     skipDiscovery: true,
   });
@@ -235,18 +243,29 @@ describe('general-purpose MCP declarations', () => {
     ]);
   });
 
-  it.each(['allow', 'ask'] as const)(
-    'keeps direct MCP calls subject to %s when background discovery needs confirmation',
-    async (permission) => {
+  it.each([
+    { interactive: false, rule: ToolNames.TOOL_SEARCH },
+    { interactive: true, background: true, rule: 'tool_search(query:*)' },
+    { interactive: true, background: true, rule: ToolNames.TOOL_SEARCH },
+    {
+      interactive: true,
+      background: true,
+      rule: ToolNames.TOOL_SEARCH,
+      askTarget: true,
+    },
+    {
+      interactive: false,
+      inputFormat: InputFormat.STREAM_JSON,
+      rule: ToolNames.TOOL_SEARCH,
+    },
+  ])(
+    'preserves direct MCP permissions when discovery cannot be confirmed (%j)',
+    async ({ rule, askTarget, ...options }) => {
       const agent = await launch(worker, {
-        background: true,
-        interactive: true,
+        ...options,
         approvalMode: ApprovalMode.AUTO_EDIT,
         permissions: {
-          ask:
-            permission === 'ask'
-              ? [ToolNames.TOOL_SEARCH, mcp.name]
-              : [ToolNames.TOOL_SEARCH],
+          ask: askTarget ? [rule, mcp.name] : [rule],
           allow: [mcp.name],
         },
       });
@@ -259,7 +278,7 @@ describe('general-purpose MCP declarations', () => {
         { id: 'direct', name: mcp.name, args },
       ]);
       const response = JSON.stringify(results.get('direct'));
-      if (permission === 'ask') {
+      if (askTarget) {
         expect(response).toContain('background agents cannot prompt');
         expect(callTool).not.toHaveBeenCalled();
       } else {
@@ -271,11 +290,50 @@ describe('general-purpose MCP declarations', () => {
     },
   );
 
+  it('rechecks scoped session rules when rebuilding declarations', async () => {
+    const { core, parent, names } = await launch(worker, { background: true });
+    expect(names).not.toContain(mcp.name);
+    parent
+      .getPermissionManager()!
+      .addSessionAskRule(`tool_search(query:select:${mcp.name})`);
+    expect((await core.prepareTools()).map((tool) => tool.name)).toContain(
+      mcp.name,
+    );
+  });
+
+  it('keeps schemas when a matching hook could require confirmation even in YOLO', async () => {
+    const { names, history } = await launch(worker, {
+      interactive: false,
+      approvalMode: ApprovalMode.YOLO,
+      userHooks: {
+        PreToolUse: [
+          {
+            matcher: ToolNames.TOOL_SEARCH,
+            hooks: [{ type: 'command', command: 'echo ok' }],
+          },
+        ],
+      },
+    });
+    expect(names).toContain(mcp.name);
+    expect(history).not.toContain(mcp.name);
+  });
+
   it.each([
     { background: true, approvalMode: ApprovalMode.AUTO_EDIT, ask: [] },
     {
-      background: false,
+      interactive: true,
       approvalMode: ApprovalMode.AUTO_EDIT,
+      ask: [ToolNames.TOOL_SEARCH],
+    },
+    {
+      interactive: false,
+      experimentalZedIntegration: true,
+      ask: [ToolNames.TOOL_SEARCH],
+    },
+    {
+      interactive: false,
+      inputFormat: InputFormat.STREAM_JSON,
+      sdkMode: true,
       ask: [ToolNames.TOOL_SEARCH],
     },
     {
@@ -285,10 +343,9 @@ describe('general-purpose MCP declarations', () => {
     },
   ])(
     'keeps deferring when discovery is usable (%j)',
-    async ({ background, approvalMode, ask }) => {
+    async ({ ask, ...options }) => {
       const { names, history } = await launch(worker, {
-        background,
-        approvalMode,
+        ...options,
         permissions: { ask },
       });
       expect(names).not.toContain(mcp.name);
