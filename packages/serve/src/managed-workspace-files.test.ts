@@ -438,6 +438,34 @@ describe('Managed Workspace file snapshots', () => {
     }
   });
 
+  it('counts the cursor when it fills a page of rules', async () => {
+    await fs.mkdir(path.join(root, '.qwen/rules'), { recursive: true });
+    const [a, b, c] = ['a', 'b', 'c'].map((name) => `.qwen/rules/${name}.md`);
+    const page = (text: string) => ({
+      protocolVersion: 1,
+      rules: [
+        { name: a, text },
+        { name: b, text: 'b' },
+      ],
+      next: b,
+      truncated: false,
+    });
+    const text = 'a'.repeat(
+      56 * 1024 - Buffer.byteLength(JSON.stringify(page(''))),
+    );
+    await fs.writeFile(path.join(root, a!), text);
+    await fs.writeFile(path.join(root, b!), 'b');
+    await fs.writeFile(path.join(root, c!), 'c');
+    expect(await request('instructions', { rules: true })).toEqual(page(text));
+
+    await fs.appendFile(path.join(root, a!), 'a');
+    expect(await request('instructions', { rules: true })).toEqual({
+      ...page(text),
+      rules: [{ name: a, text: `${text}a` }],
+      next: a,
+    });
+  });
+
   it('preserves root and sibling symlink scopes while deduplicating along ancestor chains', async () => {
     await fs.mkdir(path.join(root, 'pkg'), { recursive: true });
     await fs.writeFile(

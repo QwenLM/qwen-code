@@ -15078,7 +15078,7 @@
           },
           "skipped": {
             "type": "array",
-            "description": "The files that the last import left out.",
+            "description": "The files that the last import left out. A symlink is not followed and not listed.",
             "items": {
               "type": "object",
               "additionalProperties": false,

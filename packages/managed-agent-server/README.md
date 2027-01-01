@@ -568,9 +568,10 @@ new Session starts without rules.
   also if there are none. Replace them with the current files through
   `POST /v1/agents/workspaces/{workspaceId}/rules` (operator grant) and
   `{ "expectedRevision": n, "importFromWorkspace": true }`. Symlinks are not
-  followed. If the import fails, or the Qwen Code of an SSH node is too old to read
-  rules, nothing is stored and the next Session tries again. As for instructions,
-  reading a `LOCAL` Workspace needs `verified-workspace-recovery-enabled`.
+  followed and not listed in `skipped`. If the import fails, or the Qwen Code of an
+  SSH node is too old to read rules, nothing is stored and the next Session tries
+  again. As for instructions, reading a `LOCAL` Workspace needs
+  `verified-workspace-recovery-enabled`.
 - **`EXTERNAL` Workspaces.** The operator passes `ruleFiles` to
   `workspace:materialize-external`, or replaces the whole set with
   `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/rules` and
@@ -579,7 +580,8 @@ new Session starts without rules.
   with `ruleFiles` already has revision 1. An empty list removes the rules.
 - **Reading.** `GET` on both routes returns the stored files and their revision, the
   files that the last import left out with a reason (`skipped`), and whether it
-  stopped before it saw every file (`truncated`).
+  stopped before it saw every file (`truncated`). Such an import still replaces the
+  stored rules.
 - **Limits.** 64 KiB per file, 128 files, 512 KiB in total, and 255 bytes per name. A
   host write above a limit is refused as a whole. An import leaves out the file, or
   the remaining files in name order. An imported file must also fit in one answer of

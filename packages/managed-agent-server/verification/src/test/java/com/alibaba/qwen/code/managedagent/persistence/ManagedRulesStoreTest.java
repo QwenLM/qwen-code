@@ -252,7 +252,9 @@ class ManagedRulesStoreTest {
     void anImportKeepsTheFilesWithinTheLimitsAndNamesTheOthers() {
         String longest = ".qwen/rules/" + "规".repeat(80) + ".md";
         String text = "规".repeat(WorkspaceRules.MAX_FILE_BYTES / 3) + "x";
+        // A page can name a file again that an earlier page already had: the first one counts.
         assertThat(select(new ReadRule(SQL.name(), SQL.text(), null), new ReadRule(BASE.name(), BASE.text(), null),
+                new ReadRule(BASE.name(), "again", null), new ReadRule(SQL.name(), null, "unreadable"),
                 new ReadRule("QWEN.md", "other", null), new ReadRule(".qwen/rules/../a.md", "other", null),
                 new ReadRule(longest, text, null),
                 new ReadRule(".qwen/rules/" + "规".repeat(80) + "x.md", "x", null),

@@ -135,7 +135,8 @@ imported before this feature existed.
 The import uses the existing `instructions` operation of the file worker with a
 new flag, `rules: true`. The worker then walks only `.qwen/rules`, with the
 existing paging, depth, entry and time limits, and takes up to 256 files. It
-takes regular files and does not follow symlinks, as locally. Unlike locally, this
+takes regular files and does not follow symlinks, as locally. A linked rule file
+is therefore not among the files that it names as left out. Unlike locally, this
 includes `.qwen` and `.qwen/rules` themselves: if one of them is a link, there are
 no rules. The worker answers each file whole or with the reason why it is left out:
 
@@ -307,7 +308,8 @@ for one Turn does not change the rules, and the other way round.
   `file_too_large`, `name_too_long`, `invalid_text`, `unreadable`, or
   `limit_reached` for the files after a limit of the whole set. `truncated` is
   true if the scan stopped before it saw every file, or could not read a
-  directory.
+  directory. Such an import still replaces the stored rules: otherwise a Workspace
+  with more than 256 rule files could never be imported again.
 - An imported file must also fit in one answer of the file worker, which holds
   56 KiB of JSON. A file just below 64 KiB is therefore skipped.
 - The limit of the encoded record counts the files, not `skipped`.

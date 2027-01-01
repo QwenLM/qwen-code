@@ -74,8 +74,8 @@ Sessions of the Managed Agent, including the ones of `qwen serve --managed`, als
 - The first Session of a local or SSH Workspace imports the rules, and every Session keeps the rules it started with. After you add, change or remove a rule, also if the Workspace had none before, import again with `POST /v1/agents/workspaces/{workspaceId}/rules` and `{ "expectedRevision": n, "importFromWorkspace": true }`. `GET` on the same route returns the stored rules, their revision, and the files that the import left out.
 - There is no trust prompt: adding the Workspace is the act of trust.
 - A conditional rule is added to the system prompt from the next request on. It stays there after a compaction or a restart.
-- An import finds no rules if `.qwen` or `.qwen/rules` is itself a symlink. A rule whose glob names the target of a symlink does not match a tool call that uses the link.
-- An import keeps up to 128 files and 512 KiB in total. A file above about 56 KiB is left out.
+- An import does not follow symlinks. It ignores a linked rule file without listing it, and finds no rules if `.qwen` or `.qwen/rules` is itself a symlink. A rule whose glob names the target of a symlink does not match a tool call that uses the link.
+- An import keeps up to 128 files and 512 KiB in total. A file above about 56 KiB is left out. If an import could not see every file, the answer has `truncated: true`, and the files it did see still replace the stored rules.
 
 ## See also
 
