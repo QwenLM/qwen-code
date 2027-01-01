@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionFile;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionSet;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.WorkspaceRules;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -47,6 +49,12 @@ public final class ExternalWorkspaceMaterializationStore {
 
     public Receipt materialize(String tenant, String registeredAliasId, String displayName,
             String ownerActorId, String idempotencyKey, List<InstructionTexts.InstructionFile> instructionFiles) {
+        return materialize(tenant, registeredAliasId, displayName, ownerActorId, idempotencyKey, instructionFiles, null);
+    }
+
+    public Receipt materialize(String tenant, String registeredAliasId, String displayName,
+            String ownerActorId, String idempotencyKey, List<InstructionTexts.InstructionFile> instructionFiles,
+            List<WorkspaceRules.RuleFile> ruleFiles) {
         try {
             if (tenant == null || !tenant.matches("[A-Za-z0-9._:-]{1,128}")
                     || registeredAliasId == null || !registeredAliasId.matches("[A-Za-z0-9._-]{1,128}")
@@ -73,14 +81,19 @@ public final class ExternalWorkspaceMaterializationStore {
                 ? null : InstructionTexts.toStorageJson(1L, new InstructionSet(normalized, false));
         boolean rootOnly = normalized != null
                 && normalized.stream().noneMatch(file -> file.name().contains("/"));
+        String rules = ruleFiles == null ? null : WorkspaceRules.encode(WorkspaceRules.normalize(ruleFiles));
         WorkspaceStorageKindGuard.requireFreshTransaction();
-        String digest = normalized == null
-                ? ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId)
-                : ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId,
-                        instructionsFiles == null ? instructions : instructionsFiles);
+        List<String> request = new ArrayList<>(List.of(registeredAliasId, displayName, ownerActorId));
+        if (normalized != null) {
+            request.add(instructionsFiles == null ? instructions : instructionsFiles);
+        }
+        if (rules != null) {
+            request.addAll(List.of("rules", rules));
+        }
+        String digest = ManagedSchemaKeys.key(request.toArray(String[]::new));
         // Pre-V11 receipts hashed rendered root instructions; accept that legacy
         // digest on replay only when the retried payload is still root-only.
-        String legacyRootDigest = rootOnly && instructionsFiles != null
+        String legacyRootDigest = rootOnly && instructionsFiles != null && rules == null
                 ? ManagedSchemaKeys.key(registeredAliasId, displayName, ownerActorId, instructions) : null;
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant, 10);
@@ -150,12 +163,13 @@ public final class ExternalWorkspaceMaterializationStore {
                     displayName, ownerActorId, "ACTIVE", now);
             jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
                     + " display_name, config_ref, policy_ref, materialization_receipt_key, state, workspace_kind, is_default, gmt_create, gmt_modified,"
-                    + " instructions_revision, instructions_source, instructions_text, instructions_files)"
-                    + " VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'ACTIVE', 'ROOT', FALSE, ?, ?, ?, ?, ?, ?)", tenant,
+                    + " instructions_revision, instructions_source, instructions_text, instructions_files,"
+                    + " rules_revision, rules_files)"
+                    + " VALUES (?, ?, 1, ?, ?, ?, ?, ?, 'ACTIVE', 'ROOT', FALSE, ?, ?, ?, ?, ?, ?, ?, ?)", tenant,
                     registeredAliasId, registeredAliasId, displayName, WorkspaceExecutionProfile.CONFIG_REF,
                     WorkspaceExecutionProfile.POLICY_REF, receiptKey, now, now, instructions == null ? null : 1L,
                     instructions == null ? null : ManagedInstructionStore.SOURCE_IMPORTED, instructions,
-                    instructionsFiles);
+                    instructionsFiles, rules == null ? null : 1L, rules);
             jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
                     + " VALUES (?, ?, ?, 'OWNER')", tenant, registeredAliasId, ownerActorId);
             ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,

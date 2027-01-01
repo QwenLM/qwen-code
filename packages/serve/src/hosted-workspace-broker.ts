@@ -521,33 +521,39 @@ export class HostedWorkspaceBroker {
       }));
   }
 
-  async readWorkspaceContext(): Promise<{
+  /** With a `turnSignal`, the read is repeated while the Broker is out. */
+  async readWorkspaceContext(turnSignal?: AbortSignal): Promise<{
     cwdRelative: string;
     contextRevision: string;
+    projectRelative?: string;
   } | null> {
-    const response = await this.harnessRequest('/runtimes:capabilities', {});
+    const response = await (turnSignal
+      ? this.repeatRequest(
+          '/runtimes:capabilities',
+          {},
+          turnSignal,
+          true,
+          isBrokerOutage,
+        )
+      : this.harnessRequest('/runtimes:capabilities', {}));
     this.readRuntime(response);
     if (response['workspaceContext'] == null) return null;
     const context = object(response['workspaceContext']);
     const cwd = context['cwdRelative'];
     const revision = context['contextRevision'];
+    const project = context['projectRelative'];
     if (
-      typeof cwd === 'string' &&
-      [...cwd].some((character) => character.codePointAt(0)! < 32)
-    )
-      throw new Error('Invalid saved Workspace context.');
-    if (
-      typeof cwd !== 'string' ||
-      !cwd ||
-      cwd.startsWith('/') ||
-      cwd.includes('\\') ||
-      cwd.includes('://') ||
-      cwd.split('/').some((part) => !part || part === '..') ||
+      !isRelativeDirectory(cwd) ||
+      (project !== undefined && !isRelativeDirectory(project)) ||
       typeof revision !== 'string' ||
       !/^[1-9][0-9]{0,18}$/.test(revision)
     )
       throw new Error('Invalid saved Workspace context.');
-    return { cwdRelative: cwd, contextRevision: revision };
+    return {
+      cwdRelative: cwd,
+      contextRevision: revision,
+      ...(project === undefined ? {} : { projectRelative: project }),
+    };
   }
 
   async mcpDefinitions(
@@ -1773,27 +1779,33 @@ export class HostedWorkspaceBroker {
   }
 
   /**
-   * Repeats a request that the Broker deduplicates until it gets an answer,
-   * for up to `BROKER_CLAIM_WAIT_MS` over all attempts. An aborted
-   * `turnSignal` ends the repeats, never a request in flight.
+   * Repeats a request that the Broker deduplicates while `repeats` accepts its
+   * failure, by default until it gets an answer, for up to
+   * `BROKER_CLAIM_WAIT_MS` over all attempts. An aborted `turnSignal` ends the
+   * repeats, never a request in flight.
    */
   private async repeatRequest(
     path: string,
     body: Record<string, unknown>,
     turnSignal?: AbortSignal,
+    harnessScoped = false,
+    repeats: (cause: unknown) => boolean = isBrokerTransportFailure,
   ): Promise<Record<string, unknown>> {
     const end = Date.now() + BROKER_CLAIM_WAIT_MS;
     for (;;) {
       try {
-        return await this.claimRequest(
+        return await this.request(
           path,
           body,
-          end - Date.now(),
+          harnessScoped,
+          undefined,
           turnSignal,
+          undefined,
+          end - Date.now(),
         );
       } catch (cause) {
         if (
-          !isBrokerTransportFailure(cause) ||
+          !repeats(cause) ||
           turnSignal?.aborted ||
           Date.now() >= end - BROKER_REQUEST_TIMEOUT_MS
         )
@@ -1933,6 +1945,17 @@ export class HostedWorkspaceBroker {
       return parsed;
     }
   }
+}
+
+function isRelativeDirectory(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !value.startsWith('/') &&
+    !value.includes('\\') &&
+    !value.includes('://') &&
+    !value.split('/').some((part) => !part || part === '..') &&
+    ![...value].some((character) => character.codePointAt(0)! < 32)
+  );
 }
 
 /** The settled result of an execution status, in Tool v2's shape. */

@@ -556,6 +556,32 @@ Workspace files), and writes use `expectedRevision`. Editing a repository
 synced. See the [base design](../../docs/design/2026-12-10-hosted-managed-instructions.md)
 and [hierarchical design](../../docs/design/2026-12-23-hosted-hierarchical-instructions.md).
 
+### Workspace rules
+
+A host can also supply the `.qwen/rules/**/*.md` files of a Workspace. A rule
+without `paths` frontmatter is in every model request of a new Session. A rule
+with `paths` joins the model requests of a Session after a tool read or edited a
+matching file. The Harness must advertise `workspace-rules/1`; on an older one, a
+new Session starts without rules.
+
+- Pass `ruleFiles` to `workspace:materialize-external`, or replace the whole set
+  with `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/rules` and
+  `{ "expectedRevision": n, "ruleFiles": [{ "name": ".qwen/rules/base.md", "text": "..." }] }`.
+  Omit `expectedRevision` for the first write. An empty list removes the rules.
+  `GET` on the same route returns the stored files and their revision.
+- Each `name` is relative to the Workspace root, starts with `.qwen/rules/` and
+  ends with `.md`. A write is refused as a whole above 64 KiB per file, 128 files
+  or 512 KiB in total.
+- A Session pins the rules when the Harness first creates it, so a sync affects
+  only Sessions created afterwards. Everyone who can read the Workspace's Sessions
+  can see the effect of its rules.
+- One model request holds up to 64 KiB of rules without `paths` and 64 KiB of
+  active ones. A rule that does not fit is left out whole and named in the prompt,
+  and so is a rule whose text or `paths` take too long to check.
+
+Rules are not imported from `LOCAL` and `SSH_LOCAL` storage yet. See the
+[design](../../docs/design/2026-12-31-managed-workspace-rules.md).
+
 ## Public Session lifecycle
 
 Close, archive and delete are durable `ma_operation` execution units. Each answers
