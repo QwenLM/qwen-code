@@ -227,13 +227,59 @@ function dropOnOtherWorkspace() {
   dispatch('dragend');
 }
 
-async function startPendingMove() {
-  const response = Promise.withResolvers<DaemonSessionMoveResult>();
-  workspace.client.moveSession.mockReturnValue(response.promise);
+async function submitMenuMove() {
   const menu = await openSessionMenu();
   act(() => click(menuItem(menu, 'Move to workspace…')!));
   await flushSidebar();
+  expect(targetButton('/tmp/project')).toBeUndefined();
   await act(async () => click(targetButton(OTHER_CWD)!));
+}
+
+function projectSessions() {
+  return [
+    { ...makeSession('s1', 'First'), workspaceCwd: '/tmp/project' },
+    { ...makeSession('s2', 'Second'), workspaceCwd: '/tmp/project' },
+  ];
+}
+
+async function submitBulkMove(...order: number[]) {
+  const select = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Select sessions"]',
+  );
+  expect(select).not.toBeNull();
+  act(() => click(select!));
+  await flushSidebar();
+  const toggle = container.querySelector<HTMLElement>(
+    '[class*="sessionTreeToggle"]',
+  );
+  if (toggle) {
+    act(() => click(toggle));
+    await flushSidebar();
+  }
+  const checkboxes =
+    container.querySelectorAll<HTMLElement>('[role="checkbox"]');
+  expect(checkboxes.length).toBeGreaterThanOrEqual(order.length);
+  act(() => {
+    for (const index of order) click(checkboxes[index]!);
+  });
+  await flushSidebar();
+  const move = container.querySelector<HTMLButtonElement>(
+    '[data-web-shell-sidebar-bulk-move]',
+  );
+  expect(move).not.toBeNull();
+  expect(move?.disabled).toBe(false);
+  act(() => click(move!));
+  await flushSidebar();
+  const target = targetButton(OTHER_CWD);
+  expect(target).toBeDefined();
+  await act(async () => click(target!));
+  await flushSidebar();
+}
+
+async function startPendingMove() {
+  const response = Promise.withResolvers<DaemonSessionMoveResult>();
+  workspace.client.moveSession.mockReturnValue(response.promise);
+  await submitMenuMove();
   expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
   return (movedSessionIds?: string[]) =>
     response.resolve({
@@ -341,11 +387,7 @@ describe('WebShellSidebar move session', () => {
     renderSidebar();
     await flushSidebar();
 
-    const menu = await openSessionMenu();
-    act(() => click(menuItem(menu, 'Move to workspace…')!));
-    await flushSidebar();
-    expect(targetButton('/tmp/project')).toBeUndefined();
-    await act(async () => click(targetButton(OTHER_CWD)!));
+    await submitMenuMove();
     await flushSidebar();
 
     expect(workspace.client.moveSession).toHaveBeenCalledWith('s1', {
@@ -371,94 +413,54 @@ describe('WebShellSidebar move session', () => {
     expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
   });
 
-  it.each(['menu', 'drag then edit'])(
-    'guards the open session move via %s',
-    async (action) => {
-      connection.sessionId = 's1';
-      renderSidebar({}, 's1');
-      await flushSidebar();
-      const response = Promise.withResolvers<DaemonSessionMoveResult>();
-      workspace.client.moveSession.mockReturnValue(response.promise);
-      const guard = vi.fn<(proceed: () => void) => void>();
-      const unregister = registerUnsavedNavigationGuard(guard);
-      try {
-        if (action === 'menu') {
-          const menu = await openSessionMenu();
-          act(() => click(menuItem(menu, 'Move to workspace…')!));
-          await flushSidebar();
-          await act(async () => click(targetButton(OTHER_CWD)!));
-        } else dropOnOtherWorkspace();
-        expect(guard).toHaveBeenCalledOnce();
-        expect(workspace.client.moveSession).not.toHaveBeenCalled();
-        expect(loadSession).not.toHaveBeenCalled();
-        await act(async () => guard.mock.calls[0]![0]());
-        expect(workspace.client.moveSession).toHaveBeenCalledOnce();
-        expect(loadSession).not.toHaveBeenCalled();
-        if (action !== 'menu') invalidateNavigationApproval();
-        await act(async () =>
-          response.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD }),
-        );
-        if (action !== 'menu') {
-          expect(guard).toHaveBeenCalledTimes(2);
-          expect(loadSession).not.toHaveBeenCalled();
-          await act(async () => guard.mock.calls[1]![0]());
-        }
-        expect(loadSession).toHaveBeenCalledOnce();
-        expect(workspace.client.moveSession).toHaveBeenCalledOnce();
-      } finally {
-        unregister();
-      }
-    },
-  );
-  it.each(['drag', 'bulk'])(
-    'reports a held source close when the user declines to follow a %s move',
-    async (action) => {
-      connection.sessionId = 's1';
-      renderSidebar({}, 's1');
-      await flushSidebar();
-      act(() => reportSession('s1'));
-      const response = Promise.withResolvers<DaemonSessionMoveResult>();
-      workspace.client.moveSession.mockReturnValue(response.promise);
-      const guard = vi.fn<(proceed: () => void, cancel: () => void) => void>();
-      const unregister = registerUnsavedNavigationGuard(guard);
-      try {
-        if (action === 'drag') dropOnOtherWorkspace();
-        else {
-          act(() =>
-            click(
-              container.querySelector('button[aria-label="Select sessions"]')!,
-            ),
-          );
-          await flushSidebar();
-          act(() => click(container.querySelector('[role="checkbox"]')!));
-          await flushSidebar();
-          act(() =>
-            click(
-              container.querySelector('[data-web-shell-sidebar-bulk-move]')!,
-            ),
-          );
-          await flushSidebar();
-          await act(async () => click(targetButton(OTHER_CWD)!));
-        }
-        await act(async () => guard.mock.calls[0]![0]());
-        expect(workspace.client.moveSession).toHaveBeenCalledOnce();
-        invalidateNavigationApproval();
-        act(() => reportSession(undefined));
-        await act(async () =>
-          response.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD }),
-        );
+  it.each([
+    ['menu', 'unchanged'],
+    ['drag', 'follow'],
+    ['drag', 'decline'],
+    ['bulk', 'decline'],
+  ])('guards the open session move via %s (%s)', async (action, decision) => {
+    connection.sessionId = 's1';
+    renderSidebar({}, 's1');
+    await flushSidebar();
+    act(() => reportSession('s1'));
+    const response = Promise.withResolvers<DaemonSessionMoveResult>();
+    workspace.client.moveSession.mockReturnValue(response.promise);
+    const guard = vi.fn<(proceed: () => void, cancel: () => void) => void>();
+    const unregister = registerUnsavedNavigationGuard(guard);
+    try {
+      if (action === 'menu') await submitMenuMove();
+      else if (action === 'bulk') await submitBulkMove(0);
+      else dropOnOtherWorkspace();
+      expect(guard).toHaveBeenCalledOnce();
+      expect(workspace.client.moveSession).not.toHaveBeenCalled();
+      expect(loadSession).not.toHaveBeenCalled();
+      await act(async () => guard.mock.calls[0]![0]());
+      expect(workspace.client.moveSession).toHaveBeenCalledOnce();
+      expect(loadSession).not.toHaveBeenCalled();
+      if (decision !== 'unchanged') invalidateNavigationApproval();
+      if (decision === 'decline') act(() => reportSession(undefined));
+      await act(async () =>
+        response.resolve({ sessionId: 's1', workspaceCwd: OTHER_CWD }),
+      );
+      if (decision !== 'unchanged') {
         expect(guard).toHaveBeenCalledTimes(2);
+        expect(loadSession).not.toHaveBeenCalled();
         expect(location.pathname).toBe('/session/s1');
-        await act(async () => guard.mock.calls[1]![1]());
+        const [follow, decline] = guard.mock.calls[1]!;
+        await act(async () => (decision === 'decline' ? decline() : follow()));
+      }
+      expect(workspace.client.moveSession).toHaveBeenCalledOnce();
+      if (decision === 'decline') {
         expect(loadSession).not.toHaveBeenCalled();
         expect(location.pathname).toBe('/');
-        expect(workspace.client.moveSession).toHaveBeenCalledOnce();
         expect(document.querySelector('[role="dialog"]')).toBeNull();
-      } finally {
-        unregister();
+      } else {
+        expect(loadSession).toHaveBeenCalledOnce();
       }
-    },
-  );
+    } finally {
+      unregister();
+    }
+  });
   it('replaces the current history entry when following a move', async () => {
     connection.sessionId = 's1';
     renderSidebar({}, 's1');
@@ -555,33 +557,26 @@ describe('WebShellSidebar move session', () => {
     },
   );
 
-  it('follows the open session after moving from a non-chat route', async () => {
-    connection.sessionId = 's1';
-    renderSidebar({}, 's1');
-    await flushSidebar();
-    window.history.replaceState(null, '', '/settings');
-    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
-    const completeMove = await startPendingMove();
-    connection.sessionId = null;
-    renderSidebar({}, 's1');
-    await act(async () => completeMove());
-    expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
-  });
-
-  it('does not follow a non-chat-route move after another in-app navigation', async () => {
-    connection.sessionId = 's1';
-    renderSidebar({}, 's1');
-    await flushSidebar();
-    window.history.replaceState(null, '', '/settings');
-    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
-    const completeMove = await startPendingMove();
-    window.history.replaceState(null, '', '/');
-    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
-    connection.sessionId = null;
-    renderSidebar({}, 's1');
-    await act(async () => completeMove());
-    expect(loadSession).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    'follows a move from a non-chat route only if navigation is unchanged (navigated: %s)',
+    async (navigated) => {
+      connection.sessionId = 's1';
+      renderSidebar({}, 's1');
+      await flushSidebar();
+      window.history.replaceState(null, '', '/settings');
+      act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+      const completeMove = await startPendingMove();
+      if (navigated) {
+        window.history.replaceState(null, '', '/');
+        act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+      }
+      connection.sessionId = null;
+      renderSidebar({}, 's1');
+      await act(async () => completeMove());
+      if (navigated) expect(loadSession).not.toHaveBeenCalled();
+      else expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
+    },
+  );
 
   it('does not follow the move while browser history navigation is still loading', async () => {
     connection.sessionId = 's1';
@@ -605,10 +600,7 @@ describe('WebShellSidebar move session', () => {
     );
     renderSidebar();
     await flushSidebar();
-    const menu = await openSessionMenu();
-    act(() => click(menuItem(menu, 'Move to workspace…')!));
-    await flushSidebar();
-    await act(async () => click(targetButton(OTHER_CWD)!));
+    await submitMenuMove();
     await flushSidebar();
 
     expect(
@@ -635,10 +627,7 @@ describe('WebShellSidebar move session', () => {
     );
     renderSidebar();
     await flushSidebar();
-    const menu = await openSessionMenu();
-    act(() => click(menuItem(menu, 'Move to workspace…')!));
-    await flushSidebar();
-    await act(async () => click(targetButton(OTHER_CWD)!));
+    await submitMenuMove();
     await flushSidebar();
 
     expect(
@@ -902,16 +891,7 @@ describe('WebShellSidebar move session', () => {
   });
 
   it('moves multiple selected sessions via the multi-select bulk move action', async () => {
-    active.sessions = [
-      {
-        ...makeSession('s1', 'First'),
-        workspaceCwd: '/tmp/project',
-      },
-      {
-        ...makeSession('s2', 'Second'),
-        workspaceCwd: '/tmp/project',
-      },
-    ];
+    active.sessions = projectSessions();
     workspace.client.moveSession.mockImplementation(
       async (sessionId: string, opts: { targetCwd: string }) => ({
         sessionId,
@@ -921,93 +901,27 @@ describe('WebShellSidebar move session', () => {
     renderSidebar();
     await flushSidebar();
 
-    const selectToggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Select sessions"]',
-    );
-    expect(selectToggle).not.toBeNull();
-    act(() => click(selectToggle!));
-    await flushSidebar();
-
-    const checkboxes = [
-      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
-    ];
-    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
-    act(() => {
-      click(checkboxes[0]!);
-      click(checkboxes[1]!);
-    });
-    await flushSidebar();
-
-    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-sidebar-bulk-move]',
-    );
-    expect(bulkMoveBtn).not.toBeNull();
-    expect(bulkMoveBtn?.disabled).toBe(false);
-    act(() => click(bulkMoveBtn!));
-    await flushSidebar();
-
-    const targetButton = [
-      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    ].find((btn) => btn.textContent?.includes('/tmp/other'));
-    expect(targetButton).toBeDefined();
-    await act(async () => {
-      click(targetButton!);
-      await Promise.resolve();
-    });
-    await flushSidebar();
+    await submitBulkMove(0, 1);
 
     expect(workspace.client.moveSession).toHaveBeenCalledTimes(2);
-    expect(workspace.client.moveSession).toHaveBeenCalledWith('s1', {
-      targetCwd: '/tmp/other',
-      workspaceCwd: '/tmp/project',
-    });
-    expect(workspace.client.moveSession).toHaveBeenCalledWith('s2', {
-      targetCwd: '/tmp/other',
-      workspaceCwd: '/tmp/project',
-    });
+    for (const id of ['s1', 's2']) {
+      expect(workspace.client.moveSession).toHaveBeenCalledWith(id, {
+        targetCwd: OTHER_CWD,
+        workspaceCwd: '/tmp/project',
+      });
+    }
   });
 
   it('keeps the bulk dialog open when the guard cancels the move', async () => {
     connection.sessionId = 's1';
-    active.sessions = [
-      { ...makeSession('s1', 'First'), workspaceCwd: '/tmp/project' },
-      { ...makeSession('s2', 'Second'), workspaceCwd: '/tmp/project' },
-    ];
+    active.sessions = projectSessions();
     renderSidebar({}, 's1');
     await flushSidebar();
     const unregister = registerUnsavedNavigationGuard((_proceed, cancel) => {
       cancel();
     });
     try {
-      act(() =>
-        click(
-          container.querySelector<HTMLButtonElement>(
-            'button[aria-label="Select sessions"]',
-          )!,
-        ),
-      );
-      await flushSidebar();
-      const checkboxes = [
-        ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
-      ];
-      act(() => {
-        click(checkboxes[0]!);
-        click(checkboxes[1]!);
-      });
-      await flushSidebar();
-      act(() =>
-        click(
-          container.querySelector<HTMLButtonElement>(
-            '[data-web-shell-sidebar-bulk-move]',
-          )!,
-        ),
-      );
-      await flushSidebar();
-      const target = Array.from(
-        document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-      ).find((button) => button.textContent?.includes('/tmp/other'))!;
-      await act(async () => click(target));
-      await flushSidebar();
+      await submitBulkMove(0, 1);
       expect(workspace.client.moveSession).not.toHaveBeenCalled();
       expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     } finally {
@@ -1034,44 +948,7 @@ describe('WebShellSidebar move session', () => {
     renderSidebar();
     await flushSidebar();
 
-    const selectToggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Select sessions"]',
-    );
-    expect(selectToggle).not.toBeNull();
-    act(() => click(selectToggle!));
-    await flushSidebar();
-
-    const toggle = container.querySelector<HTMLElement>(
-      '[class*="sessionTreeToggle"]',
-    );
-    act(() => click(toggle!));
-    await flushSidebar();
-    const checkboxes = [
-      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
-    ];
-    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
-    act(() => {
-      click(checkboxes[1]!);
-      click(checkboxes[0]!);
-    });
-    await flushSidebar();
-
-    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-sidebar-bulk-move]',
-    );
-    expect(bulkMoveBtn).not.toBeNull();
-    act(() => click(bulkMoveBtn!));
-    await flushSidebar();
-
-    const targetButton = [
-      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    ].find((btn) => btn.textContent?.includes('/tmp/other'));
-    expect(targetButton).toBeDefined();
-    await act(async () => {
-      click(targetButton!);
-      await Promise.resolve();
-    });
-    await flushSidebar();
+    await submitBulkMove(1, 0);
 
     expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
     expect(workspace.client.moveSession).toHaveBeenCalledWith('parent', {
@@ -1093,33 +970,7 @@ describe('WebShellSidebar move session', () => {
     renderSidebar({}, 's2');
     await flushSidebar();
 
-    const selectToggle = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Select sessions"]',
-    )!;
-    act(() => click(selectToggle));
-    await flushSidebar();
-    const checkboxes = [
-      ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
-    ];
-    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
-    act(() => {
-      click(checkboxes[0]!);
-      click(checkboxes[1]!);
-    });
-    await flushSidebar();
-
-    const bulkMoveBtn = container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-sidebar-bulk-move]',
-    )!;
-    act(() => click(bulkMoveBtn));
-    await flushSidebar();
-    const targetBtn = [
-      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    ].find((btn) => btn.textContent?.includes('/tmp/other'))!;
-    await act(async () => {
-      click(targetBtn);
-      await Promise.resolve();
-    });
+    await submitBulkMove(0, 1);
     expect(workspace.client.moveSession).toHaveBeenCalledTimes(1);
 
     await act(async () => {
