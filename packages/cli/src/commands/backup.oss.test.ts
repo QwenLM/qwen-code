@@ -201,13 +201,21 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     }
     transport.mockRejectedValue(new Error(sts.securityToken));
     const previous = process.exitCode;
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((_chunk, _encoding, callback) => {
+        callback?.();
+        return true;
+      });
     try {
       expect(await status()).toEqual({
         verification: 'manifests-only',
         targets: [{ status: 'unavailable' }],
       });
+      expect(stderr).not.toHaveBeenCalled();
       expect(process.exitCode).toBe(1);
     } finally {
+      stderr.mockRestore();
       process.exitCode = previous;
     }
   });
