@@ -1499,7 +1499,7 @@ async function runPreparedHostedHarnessTextTurn(
           stage: 'fast',
           durationMs: 0,
         };
-      const messages: Content[] = modelRecords.flatMap<Content>((record) => {
+      const messages: Content[] = modelRecords.flatMap((record): Content[] => {
         if (
           record.type !== 'user' &&
           record.type !== 'assistant' &&
@@ -1509,8 +1509,8 @@ async function runPreparedHostedHarnessTextTurn(
         if (input.excludedPromptIds?.has(record.daemonPromptId ?? ''))
           return [];
         if (record.type === 'tool_result') {
-          const parts =
-            record.message?.parts?.flatMap<Part>((part) => {
+          const parts: Part[] =
+            record.message?.parts?.flatMap((part): Part[] => {
               const reply = part.functionResponse;
               if (!reply || reply.name !== ToolNames.ASK_USER_QUESTION)
                 return [];

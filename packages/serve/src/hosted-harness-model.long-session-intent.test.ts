@@ -130,7 +130,7 @@ async function captureEditPermissionRequest(
   );
 
   expect(classify).toHaveBeenCalledTimes(1);
-  return classify.mock.calls[0]![0] as {
+  return classify.mock.calls[0]![0] as unknown as {
     messages: readonly Content[];
     earlierUserIntent?: {
       entries: ReadonlyArray<{ ordinal: number; text: string }>;
