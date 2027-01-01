@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -50,6 +51,9 @@ import java.util.concurrent.ThreadPoolExecutor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 /** What a dispatch answers, whom it checks and what it leaves behind (#22906). */
@@ -95,6 +99,32 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         grant("ws-b", OWNER, null);
         assertThat(dispatch(session)).isEqualTo(answer);
         assertThat(sessionsOf("ws-b")).hasSize(1);
+    }
+
+    @Test
+    void crossWorkspaceFollowUpRejectsNestedStackFields() {
+        String parent = delegating();
+        Row original = dispatches.settle(tenant, parent, RUN);
+        String target = original.targetSessionId();
+        idle(target);
+        for (String field : List.of("baseSessionId", "dependsOnSessionIds")) {
+            ObjectNode launch = json.createObjectNode().put("schemaVersion", 1)
+                    .put("sourcePromptId", promptOf(parent)).put("targetWorkspaceId", "ws-b");
+            var follow = launch.putObject("followUp").put("targetSessionId", target).put("prompt", "Continue");
+            if (field.equals("baseSessionId")) {
+                follow.put(field, "another");
+            } else {
+                follow.putArray(field).add("another");
+            }
+            delegate(parent, field, "ws-b", "sent", launch);
+            Row refused = dispatches.settle(tenant, parent, field);
+            assertThat(refused.failureCode()).isEqualTo("delegation_unavailable");
+            assertThat(refused.hasTarget()).isFalse();
+            assertThat(turnsOf(target)).containsExactly(original.targetTurnId());
+        }
+        followUp(parent, "plain", "ws-b", target);
+        Row plain = dispatches.settle(tenant, parent, "plain");
+        assertThat(turnsOf(target)).containsExactly(original.targetTurnId(), plain.targetTurnId());
     }
 
     @Test
@@ -321,7 +351,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
     }
 
     private JdbcLocalDelivery.Delivery current(JdbcSessionWorktreeStore trees, String parent, String workspace, String target) {
-        var reader = new JdbcLocalDelivery(jdbc, trees, new LocalWorktreeFiles(), properties);
+        var reader = new JdbcLocalDelivery(jdbc, trees, new LocalWorktreeFiles(), properties, null);
         return new TransactionTemplate(transactions).execute(status -> reader.current(tenant, parent, workspace, target, records));
     }
 
@@ -591,6 +621,48 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
         grant("ws-b", ASKER, "OPERATOR");
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void consumptionBetweenResolutionAndAdmissionRequiresIntactEvidence(boolean corrupt, @TempDir Path temp)
+            throws Exception {
+        var env = localWorktreeEnv(temp, false);
+        try {
+            String parent = env.parent();
+            String workspace = env.workspace();
+            delegate(parent, "a", workspace, "sent", worktreeLaunch(parent, workspace, "A", null, null));
+            Row a = dispatches.settle(tenant, parent, "a");
+            String child = a.targetSessionId();
+            String head = commitAndDeliver(parent, "a", child, a.targetTurnId(), driveWorktree(env, child), "from-a");
+            var creating = spy(sessions);
+            doAnswer(call -> {
+                consumeDelivery(parent, "a");
+                assertThat(records.childRunBody(tenant, parent, "a").at("/run/delivery/state").asText())
+                        .isEqualTo("consumed");
+                if (corrupt) {
+                    assertThat(jdbc.update("UPDATE ma_resource SET sha256 = ? WHERE tenant_id = ? AND session_id = ?"
+                            + " AND resource_id = (SELECT record_resource_id FROM ma_session_record"
+                            + " WHERE tenant_id = ? AND session_id = ? AND domain = 'child_run' AND record_id = 'a')",
+                            "0".repeat(64), tenant, parent, tenant, parent)).isEqualTo(1);
+                }
+                return call.callRealMethod();
+            }).when(creating).createDelegatedSession(any(), any(), any(), any(), any(), any(), any());
+            var racing = new SessionDelegationService(writers, delegations, records, creating, store, registry, harness,
+                    properties, json);
+            delegate(parent, "b", workspace, "sent", worktreeLaunch(parent, workspace, "B", child, null));
+            Row b = racing.settle(tenant, parent, "b");
+            assertThat(dispatches.settle(tenant, parent, "b")).isEqualTo(b);
+            if (corrupt) {
+                assertThat(b.failureCode()).isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+                assertThat(b.hasTarget()).isFalse();
+            } else {
+                assertThat(b.hasTarget()).as("B: %s", b.failureCode()).isTrue();
+                assertThat(git(driveWorktree(env, b.targetSessionId()), "rev-parse", "HEAD")).isEqualTo(head);
+            }
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
+        }
     }
 
     @Test

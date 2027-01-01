@@ -1,6 +1,9 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -31,13 +34,15 @@ public final class JdbcLocalDelivery {
     private final JdbcSessionWorktreeStore trees;
     private final WorktreeFiles files;
     private final ManagedAgentSettings settings;
+    private final ToolPublicationObjectStore objects;
 
     public JdbcLocalDelivery(JdbcTemplate jdbc, JdbcSessionWorktreeStore trees, WorktreeFiles files,
-            ManagedAgentSettings settings) {
+            ManagedAgentSettings settings, ToolPublicationObjectStore objects) {
         this.jdbc = jdbc;
         this.trees = trees;
         this.files = files;
         this.settings = settings;
+        this.objects = objects;
     }
 
     public record Delivery(String childRunId, String targetSessionId, String targetTurnId, String head,
@@ -221,12 +226,28 @@ public final class JdbcLocalDelivery {
                 throw baseUnavailable("The referenced local delivery worktree changed.");
             }
             String resourceId = settledRecordResourceId(tenant, parent, workspace, link.run());
-            if (StringUtils.isBlank(receipt.recordResourceId()) || !receipt.recordResourceId().equals(resourceId)) {
+            String frozen = receipt.recordResourceId();
+            if (StringUtils.isAnyBlank(frozen, resourceId)
+                    || !frozen.equals(resourceId) && !consumedDelivery(tenant, parent, frozen, resourceId)) {
                 throw baseUnavailable("The referenced local delivery settlement changed.");
             }
         }
         if (!matchedBase) {
             throw baseUnavailable("The selected base session was not resolved.");
+        }
+    }
+
+    private boolean consumedDelivery(String tenant, String parent, String frozen, String current) {
+        try {
+            JsonNode accepted = ToolPublicationContract.readJson(SessionResourceObjectReader
+                    .readExtensionResource(jdbc, objects, tenant, parent, frozen).bytes());
+            JsonNode consumed = ToolPublicationContract.readJson(SessionResourceObjectReader
+                    .readExtensionResource(jdbc, objects, tenant, parent, current).bytes());
+            return "accepted".equals(accepted.at("/run/delivery/state").textValue())
+                    && "consumed".equals(consumed.at("/run/delivery/state").textValue())
+                    && ManagedExtensionRecords.isChildRunSuccessor(accepted, consumed);
+        } catch (ManagedAgentException | ToolPublicationContract.ContractViolationException invalid) {
+            return false;
         }
     }
 
