@@ -104,7 +104,7 @@ function evidence(card: SessionCard) {
   return JSON.stringify([
     card.updatedAt,
     card.status,
-    card.hasActivePrompt,
+    card.hasActivePrompt === true,
     card.pendingPromptCount,
     card.hasRunningBackgroundTasks,
     card.prs?.map((pr) => [pr.url, pr.state]),

@@ -7,12 +7,16 @@ import type {
 import {
   deriveSessionStacks,
   sameStackPrSnapshot,
+  selectStackMemberDeliveryPr,
   sortSessionStackSiblings,
   stackDeliveryUrl,
   type SessionStackInfo,
 } from './session-stack';
 import { deriveStackLifecycle } from './session-stack-lifecycle';
-import { sessionStackEntryLabel } from './SessionTreeControls';
+import {
+  buildSessionStackDetails,
+  sessionStackEntryLabel,
+} from './SessionTreeControls';
 
 const REPO = 'https://github.com/o/r';
 
@@ -874,5 +878,50 @@ describe('sessionStackEntryLabel', () => {
 
   it('falls back to the name when the session holds no PR', () => {
     expect(sessionStackEntryLabel(session('a'), 'Untitled')).toBe('a');
+  });
+
+  it('attaches the exact same delivery PR to stack details entries and skips review/verify bindings', () => {
+    const mergedOld = {
+      ...pr(100, { head: 'feat/old' }),
+      state: 'merged' as const,
+    };
+    const openCurrent = {
+      ...pr(101, { head: 'feat/a' }),
+      state: 'open' as const,
+    };
+    const reviewOnly = {
+      ...pr(999, { head: 'feat/other' }),
+      source: 'review' as const,
+      state: 'closed' as const,
+    };
+    const base = session('a', { prs: [mergedOld, openCurrent, reviewOnly] });
+    const child = session('b', {
+      displayName: 'Follow-up',
+      prs: [{ ...pr(102, { head: 'feat/b', base: 'feat/a' }), state: 'open' }],
+    });
+    const reviewOnlyChild = session('c', {
+      displayName: 'Review follow-up',
+      dependsOnSessionIds: ['b'],
+      prs: [reviewOnly],
+    });
+    const stacks = deriveSessionStacks([base, child, reviewOnlyChild]);
+    const details = buildSessionStackDetails({
+      stack: stacks.get('b'),
+      session: child,
+      workspaceCwd: '/w',
+      untitledLabel: 'Untitled',
+      readOnly: false,
+      canOpenWorkspace: () => true,
+      onOpenSession: () => undefined,
+    });
+
+    expect(selectStackMemberDeliveryPr(base.prs)).toBe(openCurrent);
+    expect(selectStackMemberDeliveryPr(reviewOnlyChild.prs)).toBeUndefined();
+    expect(details?.entries[0]?.label).toBe('#101');
+    expect(details?.entries[0]?.pr).toBe(openCurrent);
+    expect(details?.entries[1]?.label).toBe('#102');
+    expect(details?.entries[1]?.pr).toBe(child.prs![0]);
+    expect(details?.entries[2]?.label).toBe('Review follow-up');
+    expect(details?.entries[2]?.pr).toBeUndefined();
   });
 });

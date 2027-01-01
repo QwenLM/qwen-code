@@ -486,6 +486,24 @@ describe('DefaultAppLayout', () => {
     expect(lines.slice(20).join('\n')).toContain('Composer');
   });
 
+  it('does not render a backgrounded Composer beneath the startup FolderTrustDialog', () => {
+    mockedUseAgentViewState.mockReturnValue({
+      activeView: 'main',
+      agents: new Map(),
+    });
+    dialogManagerMockState.lineCount = 3;
+    const { lastFrame } = renderLayout({
+      ...baseUIState,
+      dialogsVisible: true,
+      isFolderTrustDialogOpen: true,
+      useTerminalBuffer: true,
+      terminalHeight: 24,
+    });
+    const output = lastFrame() ?? '';
+    expect(output).toContain('DialogManager 1');
+    expect(output).not.toContain('Composer');
+  });
+
   it('does not cap a tall dialog when height constraints are disabled', () => {
     mockedUseAgentViewState.mockReturnValue({
       activeView: 'main',

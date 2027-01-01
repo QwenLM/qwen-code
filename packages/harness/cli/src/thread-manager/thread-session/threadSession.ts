@@ -2007,6 +2007,15 @@ export class ThreadSession implements ThreadSessionInternals {
     });
     // 镜像一份到 Config：子 agent 不经 SessionQueryRunner，只从 Config 取。
     config.setModelPolicyCallbacks(getModelPolicy);
+    const beforeInterTurnDrain =
+      this.host.requests.beforeInterTurnDrain?.bind(this.host.requests);
+    // Retiring still runs background continuations, but the host can no longer
+    // submit to this session: a message pulled then would be lost.
+    config.beforeInterTurnDrain =
+      beforeInterTurnDrain &&
+      (async (scope) => {
+        if (!this.terminated) await beforeInterTurnDrain(scope);
+      });
     config.queryEventRuntime = this.params.queryEventRuntime;
 
     const runnerConfig: SessionQueryRunnerConfig = {

@@ -486,7 +486,7 @@ export function WorkspaceBindingCreator({
   const [supportsApprovalModeSelection, setSupportsApprovalModeSelection] =
     useState(false);
   const [sessionOptions, setSessionOptions] = useState<
-    ManagedSessionOptions & { agentId: string }
+    ManagedSessionOptions & { agentId: string; workspaceId: string }
   >();
   const [catalogModels, setCatalogModels] = useState<
     readonly ManagedModelOption[] | null
@@ -536,6 +536,7 @@ export function WorkspaceBindingCreator({
   }, [selected, provider.extensions, clientId]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const selectionRemoved = useRef(false);
   const requestedWorkspaceRef = useRef(workspaceId);
   requestedWorkspaceRef.current = workspaceId;
   const handledWorkspaceRequest = useRef(workspaceId);
@@ -1027,6 +1028,7 @@ export function WorkspaceBindingCreator({
   ]);
 
   useEffect(() => {
+    if (selected) selectionRemoved.current = false;
     try {
       sessionStorage.setItem(selectionKey, selected);
     } catch {
@@ -1071,7 +1073,17 @@ export function WorkspaceBindingCreator({
     hasPendingWorkspace: Boolean(pendingWorkspace),
     busy: busy || workspaceCreating,
     managedModeLabel: t('managed.managedMode'),
-    onRefreshRevision: () => setRevision((current) => current + 1),
+    onRefreshRevision: (removedId) => {
+      if (removedId && removedId === selectedRef.current) {
+        // A draft for the removed Worker must not move to the local default.
+        selectionRemoved.current = true;
+        setSelected('');
+        setCwdRelative('.');
+        cwdEdited.current = false;
+        setUnconfirmedRetention(undefined);
+      }
+      setRevision((current) => current + 1);
+    },
     onCloseDirectoryPicker: () => setDirectoryPicker(undefined),
     onCloseWorkspaceDialog: () => setWorkspaceDialogOpen(false),
     onWorkspaceCreationOpenChange,
@@ -1276,7 +1288,7 @@ export function WorkspaceBindingCreator({
               );
             }
           }
-        } else {
+        } else if (!selectionRemoved.current) {
           setUnconfirmedRetention(undefined);
           setSelected(page.defaultWorkspace?.workspaceId ?? '');
           setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');
@@ -1320,6 +1332,7 @@ export function WorkspaceBindingCreator({
           throw new Error(t('managed.approvalOptionsInvalid'));
         const options = await binding.getSessionOptions(agentId, {
           clientId,
+          workspaceId: selected || undefined,
           signal: abort.signal,
         });
         if (abort.signal.aborted) return;
@@ -1357,6 +1370,7 @@ export function WorkspaceBindingCreator({
         setSessionOptions((current) => ({
           ...options,
           agentId,
+          workspaceId: selected,
           approvalMode:
             current?.agentId === agentId &&
             options.availableApprovalModes.includes(current.approvalMode)
@@ -1378,6 +1392,7 @@ export function WorkspaceBindingCreator({
     binding,
     clientId,
     agentId,
+    selected,
     supportsApprovalModeSelection,
     optionsRevision,
     t,
@@ -1436,7 +1451,10 @@ export function WorkspaceBindingCreator({
   ]);
 
   const currentOptions =
-    sessionOptions?.agentId === agentId ? sessionOptions : undefined;
+    sessionOptions?.agentId === agentId &&
+    sessionOptions.workspaceId === selected
+      ? sessionOptions
+      : undefined;
   const reasoningEffortSupported =
     currentOptions?.reasoningEffortSupported === true;
   const selectedCatalogModel =
