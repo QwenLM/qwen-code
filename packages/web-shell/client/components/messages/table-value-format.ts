@@ -248,9 +248,17 @@ export function areDimensionsComparable(
   return compareGroup(a) === compareGroup(b);
 }
 
-export function compareCellText(a: string, b: string): number {
-  const parsedA = parseNumericValue(a);
-  const parsedB = parseNumericValue(b);
+const cellCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+export function compareCellText(
+  a: string,
+  b: string,
+  parsedA = parseNumericValue(a),
+  parsedB = parseNumericValue(b),
+): number {
   // Lexicographic total order: numeric cells sort before text cells, numeric
   // cells order by dimension family then normalized magnitude. Mixing numeric
   // and locale comparisons per pair would make the comparator non-transitive
@@ -266,10 +274,7 @@ export function compareCellText(a: string, b: string): number {
   } else if (parsedB !== null) {
     return 1;
   }
-  return a.localeCompare(b, undefined, {
-    numeric: true,
-    sensitivity: 'base',
-  });
+  return cellCollator.compare(a, b);
 }
 
 function scalePercentFilterValue(
