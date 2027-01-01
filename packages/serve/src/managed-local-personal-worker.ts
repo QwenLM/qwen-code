@@ -17,7 +17,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { isLoopbackWorkerGatewayHost } from './managed-local-worker-management.js';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
@@ -349,12 +348,20 @@ export class ManagedLocalPersonalWorker {
   }
 
   start(): Promise<WorkerStatus> {
-    return this.serialize(() => this.startWorker(false));
+    return this.serialize(() => this.startWorker());
   }
 
-  private async startWorker(resume: boolean): Promise<WorkerStatus> {
+  private async startWorker(resume?: {
+    inactiveOrigins: readonly string[];
+  }): Promise<WorkerStatus> {
     const status = await this.status();
-    if (resume && !status.enabled) return status;
+    if (resume) {
+      if (!status.enabled || !status.serverUrl) return status;
+      const url = new URL(status.serverUrl).href;
+      if (resume.inactiveOrigins.some((origin) => url === `${origin}/`)) {
+        return status;
+      }
+    }
     if (!status.paired || this.closed)
       throw new Error('Cannot start personal worker.');
     if (!this.child) {
@@ -408,7 +415,7 @@ export class ManagedLocalPersonalWorker {
   }
 
   async repointBundledGateway(
-    previousPort: number,
+    previousOrigin: string,
     nextPublicUrl: string,
   ): Promise<boolean> {
     return this.serialize(async () => {
@@ -421,12 +428,7 @@ export class ManagedLocalPersonalWorker {
       ) {
         throw new Error('Invalid personal worker configuration.');
       }
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(readFileSync(this.config, 'utf8'));
-      } catch {
-        return false;
-      }
+      const parsed: unknown = JSON.parse(readFileSync(this.config, 'utf8'));
       if (
         !parsed ||
         typeof parsed !== 'object' ||
@@ -434,27 +436,11 @@ export class ManagedLocalPersonalWorker {
         (parsed as Record<string, unknown>)['version'] !== 1 ||
         typeof (parsed as Record<string, unknown>)['serverUrl'] !== 'string'
       ) {
-        return false;
+        throw new Error('Invalid personal worker configuration.');
       }
       const record = parsed as Record<string, unknown>;
-      let currentUrl: URL;
-      try {
-        currentUrl = new URL(record['serverUrl'] as string);
-      } catch {
-        return false;
-      }
-      if (
-        currentUrl.protocol !== 'http:' ||
-        !isLoopbackWorkerGatewayHost(currentUrl.hostname) ||
-        currentUrl.port !== String(previousPort) ||
-        currentUrl.pathname !== '/' ||
-        currentUrl.search ||
-        currentUrl.hash ||
-        currentUrl.username ||
-        currentUrl.password
-      ) {
-        return false;
-      }
+      const currentUrl = new URL(record['serverUrl'] as string);
+      if (currentUrl.href !== `${previousOrigin}/`) return false;
       const temp = path.join(
         this.home,
         `.config.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
@@ -474,9 +460,9 @@ export class ManagedLocalPersonalWorker {
     });
   }
 
-  async resume(): Promise<void> {
+  async resume(inactiveOrigins: readonly string[] = []): Promise<void> {
     try {
-      await this.serialize(() => this.startWorker(true));
+      await this.serialize(() => this.startWorker({ inactiveOrigins }));
     } catch {
       // An optional worker must never block managed-local startup.
     }

@@ -528,20 +528,58 @@ if (action === 'connect') {
     expect(await worker.status()).toEqual(empty);
   });
 
+  it('keeps a disabled bundled gateway pairing idle without blocking other gateways', async () => {
+    const origin = 'http://127.0.0.1:54321';
+    await worker.pair({ ...input, serverUrl: origin + '/' });
+    await writeFile(file('enabled'), '');
+    await worker.resume(['http://127.0.0.1:54999', origin]);
+    expect(await worker.status()).toMatchObject({
+      enabled: true,
+      running: false,
+      serverUrl: origin + '/',
+    });
+    await worker.resume(['http://[::1]:54321']);
+    expect((await worker.status()).running).toBe(true);
+  });
+
+  it.each(['[::1]', '127.0.0.2', 'localhost'])(
+    'preserves a different gateway on the same port at %s',
+    async (host) => {
+      const serverUrl = `http://${host}:54321`;
+      await worker.pair({ ...input, serverUrl });
+      expect(
+        await worker.repointBundledGateway(
+          'http://127.0.0.1:54321',
+          'http://127.0.0.1:54999',
+        ),
+      ).toBe(false);
+      expect((await worker.status()).serverUrl).toBe(serverUrl);
+    },
+  );
+
   it('repoints a paired loopback bundled gateway URL on port reallocation without touching external gateways', async () => {
     await worker.pair({ ...input, serverUrl: 'http://127.0.0.1:54321' });
     expect(
-      await worker.repointBundledGateway(54321, 'http://127.0.0.1:54999'),
+      await worker.repointBundledGateway(
+        'http://127.0.0.1:54321',
+        'http://127.0.0.1:54999',
+      ),
     ).toBe(true);
     expect((await worker.status()).serverUrl).toBe('http://127.0.0.1:54999');
     expect(
-      await worker.repointBundledGateway(54321, 'http://127.0.0.1:55000'),
+      await worker.repointBundledGateway(
+        'http://127.0.0.1:54321',
+        'http://127.0.0.1:55000',
+      ),
     ).toBe(false);
     expect((await worker.status()).serverUrl).toBe('http://127.0.0.1:54999');
     await worker.disconnect();
     await worker.pair({ ...input, serverUrl: 'https://gateway.example.test' });
     expect(
-      await worker.repointBundledGateway(54999, 'http://127.0.0.1:55001'),
+      await worker.repointBundledGateway(
+        'http://127.0.0.1:54999',
+        'http://127.0.0.1:55001',
+      ),
     ).toBe(false);
     expect((await worker.status()).serverUrl).toBe(
       'https://gateway.example.test',

@@ -751,13 +751,6 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
   return returnPath;
 }
 
-/**
- * Pure, side-effect-free option resolver for the optional Managed Local
- * `worker-gateway` integration. Returns `{ mode: 'disabled', enabled: false }`
- * unless explicitly opted in via `input` or the provided `env` map. Performs a
- * read-only entry-file and SQLite dbPath validation for spawn mode against
- * `cwd`, matching the child process working directory.
- */
 const BUNDLED_DEFAULT_SUPPRESSOR_ENV_KEYS = [
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicHost,
@@ -776,6 +769,10 @@ export function hasBundledWorkerGatewayDefaultSuppressor(
   );
 }
 
+/**
+ * Only personal Managed Local launches opt into the bundled default. Validate
+ * the entry and SQLite path relative to the gateway child's working directory.
+ */
 export function resolveManagedLocalWorkerGatewayConfig(
   input: ManagedLocalWorkerGatewayInput = {},
   env: NodeJS.ProcessEnv = {},

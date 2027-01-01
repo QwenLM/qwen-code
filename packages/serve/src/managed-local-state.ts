@@ -26,7 +26,9 @@ import lockfile from 'proper-lockfile';
 import { z } from 'zod';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from './host.js';
+import { isLoopbackBind } from './loopback-binds.js';
 import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
+import type { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
 import {
   archiveAndResetManagedLocalDatabase,
   computeRuntimeFileFingerprint,
@@ -234,6 +236,22 @@ const gatewayPorts = z
   })
   .partial()
   .strict();
+const gatewayOrigin = z.string().refine((value) => {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === 'http:' &&
+    url.port !== '0' &&
+    isLoopbackBind(url.hostname) &&
+    url.origin === value
+  );
+});
+const bundledGateway = z
+  .object({
+    origin: gatewayOrigin,
+    previousOrigin: gatewayOrigin.optional(),
+  })
+  .strict();
 
 export type ManagedLocalState = LocalIdentity & {
   installationId: string;
@@ -248,6 +266,7 @@ export type ManagedLocalState = LocalIdentity & {
   harnessPort: number;
   internalPort?: number;
   workerGatewayPorts?: z.infer<typeof gatewayPorts>;
+  bundledGateway?: z.infer<typeof bundledGateway>;
 };
 
 const HEX_SECRETS = [
@@ -296,6 +315,8 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     typeof state['capabilityDigest'] !== 'string' ||
     !/^sha256:[0-9a-f]{64}$/u.test(state['capabilityDigest']) ||
     (parsedGatewayPorts !== undefined && !parsedGatewayPorts.success) ||
+    (state['bundledGateway'] !== undefined &&
+      !bundledGateway.safeParse(state['bundledGateway']).success) ||
     ['javaPort', 'harnessPort'].some(
       (key) =>
         !Number.isInteger(state[key]) ||
@@ -374,7 +395,10 @@ export interface OpenManagedLocalStateOptions {
 export interface ManagedLocalStateHandle {
   directory: string;
   state: ManagedLocalState;
-  previousWorkerGatewayPublicPort?: number;
+  syncBundledGateway(
+    origin: string,
+    worker: Pick<ManagedLocalPersonalWorker, 'repointBundledGateway'>,
+  ): Promise<void>;
   storageBackup: ManagedLocalStartupStorageResult;
   ambientGitAncestors: readonly string[];
   markStartupReady(): Promise<ManagedLocalStorageMeta>;
@@ -420,7 +444,9 @@ export function resolveManagedLocalDataDirectory(directory: string): string {
   return path.resolve(directory);
 }
 
-async function canonicalizeBeforeCreate(requested: string): Promise<string> {
+export async function canonicalizeManagedLocalDataDirectory(
+  requested: string,
+): Promise<string> {
   const missingSegments: string[] = [];
   let cursor = requested;
   for (;;) {
@@ -1109,7 +1135,8 @@ export async function resetManagedLocalStorageBeforeStartup(
   options?: { reasonNote?: string; now?: () => Date },
 ): Promise<ResetManagedLocalStorageResult> {
   const requested = resolveManagedLocalDataDirectory(directory);
-  const preCreateCanonical = await canonicalizeBeforeCreate(requested);
+  const preCreateCanonical =
+    await canonicalizeManagedLocalDataDirectory(requested);
   await validateGitAncestors(preCreateCanonical);
   let requestedStats;
   try {
@@ -1180,7 +1207,8 @@ export async function openManagedLocalState(
   options?: OpenManagedLocalStateOptions,
 ): Promise<ManagedLocalStateHandle> {
   const requested = resolveManagedLocalStateDirectory(directory, options?.team);
-  const preCreateCanonical = await canonicalizeBeforeCreate(requested);
+  const preCreateCanonical =
+    await canonicalizeManagedLocalDataDirectory(requested);
   let ambientGitAncestors = await validateGitAncestors(preCreateCanonical);
   await mkdir(requested, { recursive: true, mode: 0o700 });
   if ((await lstat(requested)).isSymbolicLink())
@@ -1271,7 +1299,12 @@ export async function openManagedLocalState(
       };
       await writeState(canonical, state);
     }
-    let previousWorkerGatewayPublicPort: number | undefined;
+    // Older state files only recorded the implicit IPv4 loopback port.
+    if (!state.bundledGateway && state.workerGatewayPorts?.publicPort) {
+      state.bundledGateway = {
+        origin: `http://127.0.0.1:${state.workerGatewayPorts.publicPort}`,
+      };
+    }
     const requestedGatewayPorts = options?.gatewayPorts;
     if (
       requestedGatewayPorts &&
@@ -1303,12 +1336,7 @@ export async function openManagedLocalState(
         );
         while (taken.has(port)) port = await freePort();
         reserved.add(port);
-        if (port !== previous) {
-          if (key === 'publicPort' && previous !== undefined) {
-            previousWorkerGatewayPublicPort = previous;
-          }
-          changed = true;
-        }
+        if (port !== previous) changed = true;
         ports[key] = port;
       }
       if (changed) {
@@ -1370,9 +1398,23 @@ export async function openManagedLocalState(
     return {
       directory: canonical,
       state,
-      ...(previousWorkerGatewayPublicPort !== undefined
-        ? { previousWorkerGatewayPublicPort }
-        : {}),
+      async syncBundledGateway(origin, worker) {
+        const last = state.bundledGateway;
+        if (last?.origin === origin && !last.previousOrigin) return;
+        // Finish an interrupted rename before starting another transition.
+        if (last?.previousOrigin) {
+          await worker.repointBundledGateway(last.previousOrigin, last.origin);
+        }
+        if (last && last.origin !== origin) {
+          await writeState(canonical, {
+            ...state,
+            bundledGateway: { origin, previousOrigin: last.origin },
+          });
+          await worker.repointBundledGateway(last.origin, origin);
+        }
+        await writeState(canonical, { ...state, bundledGateway: { origin } });
+        state.bundledGateway = { origin };
+      },
       storageBackup,
       ambientGitAncestors,
       markStartupReady: () =>

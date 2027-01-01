@@ -749,6 +749,33 @@ describe('daemon-managed worker-gateway wiring', () => {
       ).resolves.toBeUndefined();
     });
 
+    it.skipIf(process.platform === 'win32')(
+      'reports invalid data directories before the default gateway dbPath on daemon start',
+      async () => {
+        const root = await makeTempDir('daemon-start-data-');
+        const dir = path.join(root, 'data');
+        const config = validateManagedStartOptions(
+          { managed: true, web: true, 'managed-data-dir': dir },
+          {},
+          root,
+        );
+        if (!('managed' in config) || !config.managed) {
+          throw new Error('expected validated managed options');
+        }
+        const prepare = () =>
+          prepareManagedStartChildEnv({}, config, undefined, root);
+        await writeFile(dir, '');
+        await expect(prepare()).rejects.toThrow(
+          'Managed data directory must be a directory',
+        );
+        await rm(dir);
+        await symlink('missing', dir);
+        await expect(prepare()).rejects.toThrow(
+          'Managed data directory cannot be a symbolic link',
+        );
+      },
+    );
+
     it('supports default-gateway EXTERNAL_SHELL restart, checks missing dataDirectory dbPath, honors trusted-local, and detects relaxed profile spellings', async () => {
       const record = makeManagedRecord();
       const shellPlan = buildManagedLocalRestartPlan(

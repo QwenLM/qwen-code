@@ -1853,6 +1853,7 @@ describe('runManagedLocalServe front-door parity', () => {
     mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
     mocks.openState.mockResolvedValue({
       state: { ...sampleState(), internalPort: 5012 },
+      syncBundledGateway: vi.fn(),
       directory,
       release,
     });
@@ -2041,6 +2042,7 @@ describe('runManagedLocalServe front-door parity', () => {
   const spawnCases = [
     'official',
     'official-default',
+    'official-interrupted',
     'custom',
     'custom-no-token',
   ];
@@ -2049,8 +2051,7 @@ describe('runManagedLocalServe front-door parity', () => {
     const officialEntry = await realpath(
       path.resolve(import.meta.dirname, '../../worker-gateway/dist/cli.js'),
     );
-    const isOfficial =
-      scenario === 'official' || scenario === 'official-default';
+    const isOfficial = scenario.startsWith('official');
     const directory = await realpath(
       await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-spawn-')),
     );
@@ -2086,7 +2087,9 @@ describe('runManagedLocalServe front-door parity', () => {
       cliEntry: '/package/cli.js',
     });
     mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    const syncBundledGateway = vi.fn();
     mocks.openState.mockResolvedValue({
+      syncBundledGateway,
       state:
         scenario === 'official-default'
           ? {
@@ -2112,6 +2115,21 @@ describe('runManagedLocalServe front-door parity', () => {
     try {
       if (scenario === 'official') {
         vi.stubEnv('SYSTEMROOT', 'C:\\Windows-upper-probe');
+      }
+      if (scenario === 'official-interrupted') {
+        const saved = vi.fn();
+        syncBundledGateway.mockImplementationOnce(async () => {
+          process.emit('SIGTERM');
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          saved();
+        });
+        await expect(
+          runManagedLocalServe({ port: 0, dataDirectory: directory }),
+        ).rejects.toThrow('Managed startup interrupted');
+        expect(saved).toHaveBeenCalledBefore(release);
+        expect(release).toHaveBeenCalledOnce();
+        expect(mocks.startWeb).not.toHaveBeenCalled();
+        return;
       }
       const handle = await runManagedLocalServe({
         port: 0,
@@ -2185,6 +2203,11 @@ describe('runManagedLocalServe front-door parity', () => {
       const web = mocks.startWeb.mock.calls[0]![1].managedLocalWeb;
       const broker = web.personalWorker.controller['broker'];
       if (isOfficial) {
+        expect(syncBundledGateway).toHaveBeenCalledWith(
+          'http://127.0.0.1:18780',
+          web.personalWorker.controller,
+        );
+        expect(syncBundledGateway).toHaveBeenCalledBefore(mocks.startWeb);
         expect(broker).toMatchObject({
           internalUrl: 'http://127.0.0.1:5011',
           harnessToken: sampleState().harnessToken,
@@ -2236,6 +2259,7 @@ describe('runManagedLocalServe front-door parity', () => {
           'same-origin Worker management is disabled',
         );
       } else {
+        expect(syncBundledGateway).not.toHaveBeenCalled();
         expect(broker).toBeUndefined();
         expect(
           gateway[2].env.WORKER_GATEWAY_JAVA_OPERATOR_TOKEN,

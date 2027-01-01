@@ -43,6 +43,7 @@ Two separate gaps prevent `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` from working 
 2. **Workspace fallback scoped strictly to `packages/serve/(src|dist)`**: Source and compiled workspace launches (`tsx`, vitest, `packages/serve/dist`) still resolve `packages/worker-gateway/dist/cli.js` (available after `npm run build` without requiring a root bundle) or fall back to `dist/worker-gateway/cli.js`. An incomplete installed bundle never walks up ancestor directories.
 3. **Loopback-only auto-generated management token**: Generating `wg_mgmt_<hex>` inside `resolveManagedLocalWorkerGatewayConfig` mirrors the existing `wg_prov_<hex>` provider token generation, stays ephemeral per launch (never serialized back into daemon restart env), is added to `managed-local-serve`'s `redactedSecrets`, and hardens loopback management endpoints against unauthenticated local calls. Non-loopback hosts continue to fail closed without an explicit token; custom entries and external gateways never receive an auto-generated token or Java operator credentials.
 4. **Error preservation when no bundled entry exists**: If a caller enables spawn mode without `entryPath`/`command`/`args` in an unbuilt checkout where no candidate exists, resolution throws an error retaining the `Spawn mode requires entryPath, command/args, or QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY` message.
+5. **Recovering a local pairing across restarts**. The launcher records the active bundled gateway origin separately from its preferred automatic ports. A fixed port can then take effect without replacing the saved automatic port. While holding the instance lock, the launcher saves both origins before atomically replacing a matching Worker configuration. It clears the previous origin only after the update succeeds or the Worker is paired elsewhere. A retry can finish an interrupted update before auto-resume, even if the port changes again. A port-only state file identifies the original default host `127.0.0.1`.
 
 ## Constraints and risks
 
@@ -61,6 +62,7 @@ Two separate gaps prevent `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` from working 
    - `dist/worker-gateway/cli.js` runs self-contained from a relocated directory without `node_modules`.
    - `resolveManagedLocalWorkerGatewayConfig({ enabled: true })` from the bundled layout resolves `dist/worker-gateway/cli.js`, passes `isManagedWorkerGatewayEntry`, and auto-generates `wg_mgmt_*` on loopback while rejecting non-loopback without explicit token and withholding tokens from custom entries.
    - `prepare-package.js` succeeds with `worker-gateway` in `dist/package.json` `files` and fails when `dist/worker-gateway/cli.js` is removed.
+5. Restart after a failed launch and after switching between automatic and fixed ports. A paired local Worker follows the bundled gateway. Turning off the gateway pauses automatic startup for its Worker and preserves the pairing. Workers paired to a different loopback host on the same port or to an external HTTPS gateway keep their URLs and can still resume. Daemon start and restart report invalid data directories before checking the default gateway database path.
 
 ## Open questions
 

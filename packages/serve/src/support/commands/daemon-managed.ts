@@ -43,7 +43,10 @@ import {
   MANAGED_SECURITY_PROFILE_KEY,
   resolveManagedLocalSecurityProfile,
 } from '../../managed-local-frontdoor-options.js';
-import { readManagedLocalStateFile } from '../../managed-local-state.js';
+import {
+  canonicalizeManagedLocalDataDirectory,
+  readManagedLocalStateFile,
+} from '../../managed-local-state.js';
 import {
   assertWorkerGatewaySpawnPortsAvailable,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
@@ -463,6 +466,7 @@ export async function prepareManagedStartChildEnv(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, managedConfig);
+  await canonicalizeManagedLocalDataDirectory(managedConfig.effectiveDataDir);
   Object.assign(
     env,
     buildManagedLocalWorkerGatewayChildEnv(

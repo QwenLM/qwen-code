@@ -1773,6 +1773,7 @@ export async function runManagedLocalServe(
     const hostCliVersion = await getServeHost()
       .getVersion()
       .catch(() => undefined);
+    if (closing) throw new Error('Managed startup interrupted.');
     const normalizedHostCliVersion = normalizeHostVersion(hostCliVersion);
     const resolveHostCliVersion = () =>
       readCliEntryPackageVersion(runtime.cliEntry) ??
@@ -1794,22 +1795,22 @@ export async function runManagedLocalServe(
       resolveHostCliVersion,
     );
     let personalWorkerRepointFailed = false;
-    if (
-      managedSpawn &&
-      local.previousWorkerGatewayPublicPort !== undefined &&
-      local.previousWorkerGatewayPublicPort !== managedSpawn.publicPort
-    ) {
+    if (managedSpawn) {
       try {
-        await personalWorker.repointBundledGateway(
-          local.previousWorkerGatewayPublicPort,
+        pendingStartupMetaWrite = local.syncBundledGateway(
           managedSpawn.publicUrl,
+          personalWorker,
         );
+        await pendingStartupMetaWrite;
       } catch {
         personalWorkerRepointFailed = true;
         writeStderrLine(
-          'qwen serve --managed: could not update personal worker gateway port; skipping auto-resume.',
+          'qwen serve --managed: could not update personal worker gateway address. Skipping auto-resume.',
         );
+      } finally {
+        pendingStartupMetaWrite = undefined;
       }
+      if (closing) throw new Error('Managed startup interrupted.');
     }
     const management =
       workerGatewayConfig.mode === 'external'
@@ -2119,7 +2120,17 @@ export async function runManagedLocalServe(
       throw failure ?? new Error('Managed startup interrupted.');
     }
     if (!personalWorkerRepointFailed) {
-      void personalWorker.resume().catch(() => {
+      const activeOrigin =
+        workerGatewayConfig.mode === 'disabled'
+          ? undefined
+          : workerGatewayConfig.publicUrl;
+      const inactiveOrigins = [
+        state.bundledGateway?.origin,
+        state.bundledGateway?.previousOrigin,
+      ].filter(
+        (origin): origin is string => !!origin && origin !== activeOrigin,
+      );
+      void personalWorker.resume(inactiveOrigins).catch(() => {
         writeStderrLine(
           'qwen serve --managed: could not resume personal worker.',
         );

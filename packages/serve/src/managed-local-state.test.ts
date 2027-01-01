@@ -121,7 +121,6 @@ describe.skipIf(process.platform === 'win32')(
         });
         await reopened.release();
         const next = reopened.state.workerGatewayPorts!;
-        expect(reopened.previousWorkerGatewayPublicPort).toBeUndefined();
         expect(next.publicPort).toBe(ports.publicPort);
         expect(Object.values(next)).not.toContain(ports.providerPort);
         expect(Object.values(next)).not.toContain(ports.proxyPort);
@@ -131,7 +130,6 @@ describe.skipIf(process.platform === 'win32')(
           frontDoorPort: next.publicPort,
         });
         await repointed.release();
-        expect(repointed.previousWorkerGatewayPublicPort).toBe(next.publicPort);
         expect(repointed.state.workerGatewayPorts!.publicPort).not.toBe(
           next.publicPort,
         );
