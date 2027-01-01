@@ -16,13 +16,6 @@ type Target = Pick<
   'sessionId' | 'workspaceCwd' | 'worktree'
 >;
 
-export class WorktreeSnapshotUnavailableError extends Error {
-  constructor() {
-    super('Worktree snapshot unavailable');
-    this.name = 'WorktreeSnapshotUnavailableError';
-  }
-}
-
 export function canSendAfterRestore({
   sessionId,
   workspaceCwd,

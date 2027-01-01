@@ -11928,6 +11928,9 @@ it('allows up to 1 MiB inline for managed-hook-plan and managed-hook-input witho
   expect(managedSessionInlineResourceBytes('managed-hook-input')).toBe(
     MANAGED_SESSION_LIMITS.maxEventBytes,
   );
+  expect(managedSessionInlineResourceBytes('managed-workspace-rules')).toBe(
+    1024 * 1024,
+  );
   expect(managedSessionInlineResourceBytes('managed-hook-result')).toBe(
     HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes,
   );

@@ -106,6 +106,8 @@ export function compressionFor(
         session.skills?.instructions(),
         session.userInstructions,
         session.workspaceContext,
+        session.rules?.baseline,
+        session.rules?.active,
       ]
         .filter(Boolean)
         .join('\n\n'),
