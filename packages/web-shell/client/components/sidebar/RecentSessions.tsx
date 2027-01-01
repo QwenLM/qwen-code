@@ -897,7 +897,8 @@ export function RecentSessions({
     );
 
   // A persisted collapse still needs the first page to decide whether to show its toggle.
-  const shouldLoad = expanded || loading || entries.length === 0;
+  const [loadedKey, setLoadedKey] = useState(refreshKey);
+  const shouldLoad = expanded || loading || refreshKey !== loadedKey;
   useEffect(() => {
     if (!shouldLoad || refreshPaused || !daemonAvailable) return;
     let disposed = false;
@@ -1184,6 +1185,7 @@ export function RecentSessions({
         });
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(failedScopes.size > 0 || standaloneCacheInvalid);
+        setLoadedKey(refreshKey);
         setLoading(false);
       } finally {
         inFlight = undefined;

@@ -394,27 +394,6 @@ describe('recent sessions', () => {
     expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(1);
   });
 
-  it('discovers the first hidden session on refresh without polling a collapsed list', async () => {
-    vi.useFakeTimers();
-    window.localStorage.setItem(
-      'qwen.web-shell.sidebar.workspace-expanded:recent-sessions',
-      'false',
-    );
-    await render();
-    expect(container.childElementCount).toBe(0);
-    await act(async () => vi.advanceTimersByTimeAsync(30_000));
-    expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
-    listStandaloneSessionsPage.mockResolvedValue({
-      sessions: [session('new', '2026-10-21')],
-    });
-    await render(undefined, false, undefined, undefined, undefined, {
-      refreshKey: 1,
-    });
-    expect(
-      container.querySelector('button')?.getAttribute('aria-expanded'),
-    ).toBe('false');
-  });
-
   it('stops polling while collapsed and reads again when expanded', async () => {
     vi.useFakeTimers();
     listStandaloneSessionsPage.mockResolvedValue({

@@ -41,6 +41,8 @@ let client: DaemonClient;
 async function render(
   options: {
     refreshPaused?: boolean;
+    refreshKey?: number;
+    workspaceListRef?: { current: HTMLDivElement };
     workspaces?: DaemonWorkspaceCapability[];
     includeStandalone?: boolean;
     onNewSession?: () => void;
@@ -51,6 +53,8 @@ async function render(
     root.render(
       <RecentSessions
         client={client}
+        refreshKey={options.refreshKey}
+        workspaceListRef={options.workspaceListRef}
         onNewSession={options.onNewSession ?? (() => {})}
         newSessionDisabled={options.newSessionDisabled ?? false}
         workspaces={
@@ -75,6 +79,40 @@ async function render(
     ),
   );
 }
+
+it.each([false, true])(
+  'finds newly hidden rows on refresh without polling (existing row: %s)',
+  async (existing) => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(
+      'qwen.web-shell.sidebar.workspace-expanded:recent-sessions',
+      'false',
+    );
+    const tree = document.createElement('div');
+    const visible = session('seen', '2026-10-20');
+    if (existing) {
+      tree.dataset.workspaceRow = JSON.stringify(['/project', 'seen']);
+      listWorkspaceSessionsPage.mockImplementation(async (cwd) => ({
+        sessions: cwd === '/project' ? [visible] : [],
+      }));
+    }
+    const options = { workspaceListRef: { current: tree } };
+    const surface = document.createElement('div');
+    surface.appendChild(tree);
+    await render(options);
+    expect(container.childElementCount).toBe(0);
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('new', '2026-10-21', { sourceType: 'standalone' })],
+    });
+    await render({ ...options, refreshKey: 1 });
+    const toggle = container.querySelector<HTMLButtonElement>('button')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    await click(toggle);
+    expect(rowButtons().map((button) => button.textContent)).toEqual(['new']);
+  },
+);
 
 function rowButtons() {
   return [
