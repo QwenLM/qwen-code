@@ -75,6 +75,10 @@ final class AgentSessionQueries {
         return JdbcSessionWorktreeStore.descriptors(worktreeFiles, jdbc, tenantId, sessionIds);
     }
 
+    String projectRelative(String tenantId, String cwdRelative) {
+        return ProjectDirectories.projectRelative(jdbc, tenantId, cwdRelative);
+    }
+
     String findChildWorkspaceCwd(String tenantId,
             String parentSessionId, String childRunId) {
         List<String> rows = jdbc.queryForList(
@@ -423,8 +427,8 @@ final class AgentSessionQueries {
     }
 
     List<WebShellModelOption> modelOptions(
-            String tenantId, String actorId, boolean hostModelCatalogSupported) {
-        return modelCatalog.visibleOptions(tenantId, actorId, hostModelCatalogSupported);
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return modelCatalog.visibleOptions(tenantId, actorId, hostModelCatalogSupported, modelReasoningSupported);
     }
 
     void putCompressionModelSelection(Map<String, Object> request,

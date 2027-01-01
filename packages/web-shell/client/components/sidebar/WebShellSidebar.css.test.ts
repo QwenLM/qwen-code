@@ -357,9 +357,9 @@ describe('WebShellSidebar session row actions stylesheet', () => {
 
   it('covers coarse-pointer touch devices and mobile drawers with enlarged touch targets without tripping on fine-pointer hover:none', () => {
     expect(touchMedia).toMatch(/@media\s+\(pointer:\s*coarse\)/);
-    expect(touchMedia).toMatch(
-      /\.unifiedFooterRow\s+\[data-web-shell-settings-shortcut\]\s*\{[^}]*min-width:\s*var\(--sidebar-touch-target\);[^}]*min-height:\s*var\(--sidebar-touch-target\);/,
-    );
+    const more = declsOf('.railMoreButton', touchMedia);
+    expect(more.get('min-width')).toBe('var(--sidebar-touch-target)');
+    expect(more.get('min-height')).toBe('var(--sidebar-touch-target)');
     expect(mediaText(/hover:\s*none\)\s*,/)).toBe('');
     const touchRow = declsOf(`${WIDE} ${ROW}`);
     expect(touchRow.get('min-height')).toBe('40px');
@@ -1059,14 +1059,13 @@ describe('background status tag stylesheet contract', () => {
     );
   });
 
-  it('derives the warning pill text and tint from one bare token', () => {
-    // Two different fallbacks for the same token let the text and its tint
-    // diverge once a host omits --warning-color. The sibling card pill uses the
-    // bare token, so this rule follows it rather than a second convention.
+  it('mixes background work teal with the sidebar foreground for readable text', () => {
     const tag = declsOf('.sessionBackgroundTag');
-    expect(tag.get('color')).toBe('var(--warning-color)');
-    expect(tag.get('background')).toBe(
-      'color-mix(in srgb, var(--warning-color) 15%, transparent)',
+    expect(tag.get('color')?.replace(/\s+/g, ' ')).toBe(
+      'color-mix( in srgb, var(--session-background-color) 45%, var(--sidebar-foreground) )',
+    );
+    expect(tag.get('background')?.replace(/\s+/g, ' ')).toBe(
+      'color-mix( in srgb, var(--session-background-color) 10%, transparent )',
     );
   });
 });

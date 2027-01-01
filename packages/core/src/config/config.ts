@@ -95,10 +95,6 @@ import {
 import { stripRuntimeSnapshotPrefix } from '../utils/runtimeModelPrefix.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
-import {
-  resolveActiveExecutionPolicy,
-  resolveSessionExecutionPolicy,
-} from '../services/shell-execution-policy.js';
 import type { VisionBridgeModelSelection } from '../services/visionBridge/vision-bridge-service.js';
 import {
   getQualifiedVisionModelId,
@@ -255,6 +251,7 @@ import {
   createDenialState,
   resetDenialState,
 } from '../permissions/denialTracking.js';
+import { ClassifierHealth } from '../permissions/classifier-health.js';
 import { parseRule } from '../permissions/rule-parser.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
@@ -1531,11 +1528,13 @@ export interface ConfigParameters {
   /**
    * The current project hooks block carries a stored approval. Unlike
    * `projectHooksPendingApproval === false`, this never doubles as "nothing
-   * to approve": callers set it only for a genuine `approved` decision, so
-   * execution authority survives the YOLO exemption (where the pending flag
-   * is undefined) without mistaking an empty workspace for an approval.
+   * to approve": callers set it only for a genuine `approved` decision, or
+   * when nobody can decide (unattended runs), so execution authority survives
+   * the YOLO exemption without mistaking an empty workspace for an approval.
    */
   projectHooksApproved?: boolean;
+  /** Unattended CLI sessions require folder trust even for approved project hooks. */
+  requireTrustedFolderForProjectHooks?: boolean;
   /**
    * The raw workspace hooks block for display only, supplied when the
    * settings layer withheld the workspace scope (feature on, folder
@@ -2625,6 +2624,7 @@ export class Config {
   private projectHooksPendingApproval?: boolean;
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
+  private readonly requireTrustedFolderForProjectHooks: boolean;
   private readonly projectHooksDisplayOnly?: Record<string, unknown>;
   private projectHooksApprovalSubject?: ConfigParameters['projectHooksApprovalSubject'];
   private readonly projectHooksYoloExempt: boolean;
@@ -2690,6 +2690,7 @@ export class Config {
     seenVersion: 0,
   };
   private autoModeDenialState: AutoModeDenialState = createDenialState();
+  private classifierHealth?: { scope: string; health: ClassifierHealth };
   private readonly accessibility: AccessibilitySettings;
   private readonly showResponseTokensPerSecond: boolean;
   private readonly telemetrySettings: ResolvedTelemetrySettings;
@@ -2886,9 +2887,6 @@ export class Config {
   private readonly preventSystemSleep: boolean;
   private readonly skipNextSpeakerCheck: boolean;
   private shellExecutionConfig: ShellExecutionConfig;
-  // cwd is mutable. A directory change must never grant new writable mounts.
-  private readonly initialShellRoot: string;
-  private shellPolicySource: ShellExecutionConfig['executionPolicy'];
   private arenaManager: ArenaManager | null = null;
   private arenaManagerChangeCallback:
     | ((manager: ArenaManager | null) => void)
@@ -3185,6 +3183,8 @@ export class Config {
     this.projectHooksPendingApproval = params.projectHooksPendingApproval;
     this.projectHooksRejected = params.projectHooksRejected ?? false;
     this.projectHooksApproved = params.projectHooksApproved ?? false;
+    this.requireTrustedFolderForProjectHooks =
+      params.requireTrustedFolderForProjectHooks ?? false;
     this.projectHooksDisplayOnly = params.projectHooksDisplayOnly;
     this.projectHooksApprovalSubject = params.projectHooksApprovalSubject;
     this.projectHooksYoloExempt = params.projectHooksYoloExempt ?? false;
@@ -3444,13 +3444,14 @@ export class Config {
       params.shouldUseNodePtyShell ?? shouldDefaultToNodePty();
     this.preventSystemSleep = params.preventSystemSleep ?? true;
     this.skipNextSpeakerCheck = params.skipNextSpeakerCheck ?? true;
-    this.initialShellRoot = this.targetDir;
     this.shellExecutionConfig = {
-      terminalWidth: 80,
-      terminalHeight: 24,
-      showColor: false,
+      terminalWidth: params.shellExecutionConfig?.terminalWidth ?? 80,
+      terminalHeight: params.shellExecutionConfig?.terminalHeight ?? 24,
+      showColor: params.shellExecutionConfig?.showColor ?? false,
+      pager: params.shellExecutionConfig?.pager,
+      maxBufferedOutputBytes:
+        params.shellExecutionConfig?.maxBufferedOutputBytes,
     };
-    this.setShellExecutionConfig(params.shellExecutionConfig ?? {});
     this.truncateToolOutputThreshold =
       params.truncateToolOutputThreshold ??
       DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD;
@@ -6143,6 +6144,7 @@ export class Config {
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
+    if (isSessionTransition) this.classifierHealth = undefined;
     if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
@@ -7078,6 +7080,8 @@ export class Config {
    * Pass undefined or an empty string to clear the fast model override.
    */
   setFastModel(model: string | undefined): void {
+    if (this.fastModel !== (model || undefined))
+      this.classifierHealth = undefined;
     this.fastModel = model || undefined;
   }
 
@@ -10024,6 +10028,23 @@ export class Config {
     return this.permissionsAutoMode;
   }
 
+  getClassifierHealth(): ClassifierHealth {
+    const generation = this.getContentGeneratorConfig();
+    const scope = JSON.stringify([
+      this.getSessionId(),
+      this.getApprovalModeRevision(),
+      generation?.authType,
+      generation?.baseUrl,
+      this.getModel(),
+      this.getFastModel(),
+      this.getAutoModeSettings().classifier,
+    ]);
+    if (this.classifierHealth?.scope !== scope) {
+      this.classifierHealth = { scope, health: new ClassifierHealth() };
+    }
+    return this.classifierHealth.health;
+  }
+
   /**
    * Returns the AUTO mode denialTracking state for the current session.
    * Used by the scheduler to decide whether to fall back from classifier
@@ -12325,17 +12346,21 @@ export class Config {
   private readProjectHooks():
     | { [K in HookEventName]?: HookDefinition[] }
     | undefined {
-    if (this.getBareMode() || this.isSafeMode()) {
+    if (
+      this.getBareMode() ||
+      this.isSafeMode() ||
+      (this.requireTrustedFolderForProjectHooks && !this.isTrustedFolder())
+    ) {
       return undefined;
     }
     // Repo-supplied hooks run with either authority: a cleared approval gate
     // (an approved block, or no approvable object — then the block is empty),
     // or explicit folder trust. Approval is the finer grant — it authorizes
     // these hooks, not the folder's other executable settings — so the trust
-    // gate must not swallow it. Without an approval, explicit trust is
+    // gate must not swallow it. Without a cleared gate, explicit trust is
     // required in EVERY mode: a disabled folder-trust feature never
-    // authorizes repo hooks, headless included. Embedders enable the feature
-    // and record their managed directories in the trust store, or approve.
+    // authorizes repo hooks by itself. When the CLI allows automatic startup,
+    // undecided hooks still pass the folder trust check above.
     if (
       !this.isProjectHooksApprovalCleared() &&
       !this.isExplicitlyTrustedFolder()
@@ -12690,21 +12715,6 @@ export class Config {
   }
 
   setShellExecutionConfig(config: ShellExecutionConfig): void {
-    const has = (k: keyof ShellExecutionConfig) =>
-      Object.prototype.hasOwnProperty.call(config, k);
-    // A resize may spread the last snapshot back into this setter. Keep the
-    // source policy so its derived root never becomes an explicit override.
-    const source =
-      has('executionPolicy') &&
-      config.executionPolicy !== this.shellExecutionConfig.executionPolicy
-        ? config.executionPolicy
-        : this.shellPolicySource;
-    this.shellPolicySource = resolveActiveExecutionPolicy(source);
-    const root = has('sessionRoot')
-      ? config.sessionRoot
-      : this.shellExecutionConfig.sessionRoot;
-    const sessionRoot =
-      root ?? (this.shellPolicySource ? this.initialShellRoot : undefined);
     this.shellExecutionConfig = {
       terminalWidth:
         config.terminalWidth ?? this.shellExecutionConfig.terminalWidth,
@@ -12712,19 +12722,12 @@ export class Config {
         config.terminalHeight ?? this.shellExecutionConfig.terminalHeight,
       showColor: config.showColor ?? this.shellExecutionConfig.showColor,
       // pager: undefined is a valid explicit clear; ?? would preserve the old value.
-      pager: has('pager') ? config.pager : this.shellExecutionConfig.pager,
+      pager: Object.prototype.hasOwnProperty.call(config, 'pager')
+        ? config.pager
+        : this.shellExecutionConfig.pager,
       maxBufferedOutputBytes:
         config.maxBufferedOutputBytes ??
         this.shellExecutionConfig.maxBufferedOutputBytes,
-      ...(sessionRoot !== undefined ? { sessionRoot } : {}),
-      ...(this.shellPolicySource
-        ? {
-            executionPolicy: resolveSessionExecutionPolicy(
-              this.shellPolicySource,
-              sessionRoot,
-            ),
-          }
-        : {}),
     };
   }
   getScreenReader(): boolean {

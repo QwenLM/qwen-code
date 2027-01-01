@@ -4374,6 +4374,7 @@ export class LlmChat {
             compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
           ) {
             compressionInfo.triggerReason = 'stalled_tool_calls';
+            this.toolProgress.resumeAfterCompaction();
             // The summary already contains the completed batch. Its tool calls
             // were folded, so sending their responses again would orphan them.
             userContent = {

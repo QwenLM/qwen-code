@@ -3344,6 +3344,12 @@ ${v.url}`
   'update.restarting': '再起動中…',
   'update.readyTitle': (v) => `更新: v${v?.version} して再起動`,
   'update.manualTitle': (v) => `更新: v${v?.version} (手動)`,
+  'update.adoptTitle': (v) => `更新: v${v?.version} (承認が必要)`,
+  'update.retryTitle': (v) =>
+    v?.version ? `更新: v${v.version} を再試行` : '更新を再試行',
+  'update.adoptButton': '許可して更新を準備',
+  'update.adoptHint':
+    '更新後、Local Managed は Qwen がバージョンごとにキャッシュしたランタイムを使用します。元のランタイムは変更されません。',
   'update.manualHint':
     'このインストールは Web Shell から更新できません。更新手順:',
   'update.failed':
@@ -3859,11 +3865,11 @@ ${v.url}`
   'localCommand.prsUnsupported':
     'このデーモンはプルリクエストの一覧表示に対応していません。',
   'prCommand.usage':
-    '使い方: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    '使い方: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'このセッションに紐付けられた PR はありません。',
   'prCommand.boundList': (v) => `紐付け済み PR: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'PR の参照が不正です。使用法: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'PR の参照が不正です。使用法: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `PR を解決できませんでした: PR #${v?.number ?? ''} gh 経由。代わりに完全な PR URL を指定してください。`,
   'prCommand.ghUnavailable':
@@ -6559,6 +6565,38 @@ ${v?.facts ?? ''}`,
   ...MANAGED_LOCAL_OPS_MESSAGES_JA,
   ...MONITOR_MESSAGES_JA,
   ...WORKTREE_LOCK_MESSAGES_JA,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          'セッション数またはプロセス数が上限に達しました。空きができてから確認してください。',
+        'worktreeRestore.untrusted':
+          'ワークスペースが信頼されていません。元のディレクトリと信頼設定を確認してください。',
+        'worktreeRestore.runtime':
+          'ワークスペースの準備ができていません。再試行の前に状態を確認してください。',
+        'worktreeRestore.unavailable':
+          'スナップショットを復元できません。一覧を更新し、元のワークスペースで利用可能か確認してください。',
+        'worktreeRestore.busy':
+          'セッションは使用中です。処理が終わってから一覧を更新してください。',
+        'worktreeRestore.overloaded':
+          'サーバーが過負荷です。しばらくしてからセッションの状態を確認してください。',
+        'worktreeRestore.unsupported':
+          'ここでは復元できません。元のワークスペースでセッションを確認してください。',
+        'worktreeRestore.workspace':
+          'ワークスペースが一致しません。元のワークスペースとセッションのディレクトリを確認してください。',
+        'worktreeRestore.session':
+          'アクティブな一覧でセッションを特定できません。一覧を更新し、アーカイブも確認してください。',
+        'worktreeRestore.superseded':
+          'この作業ツリーセッションは新しいセッションに置き換えられました。セッション一覧を更新し、後継セッションを開いてください。',
+        'worktreeRestore.checkout':
+          '作業ツリーがないか、アクセスできません。元のディレクトリと権限を確認してください。',
+        'worktreeRestore.integrity':
+          '作業ツリーを検証できません。変更前に所有者とメタデータを確認してください。',
+        'worktreeRestore.unknown':
+          '復元結果を確認できません。再試行の前に接続を確認し、セッション一覧を更新してください。',
+        'worktreeRestore.openFailed':
+          '復元しましたが、セッションを開けませんでした。一覧を更新して開き直してください。',
+      }),
   ...LIVE_COMMAND_MESSAGES.ja,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
   ...GOAL_STAGES_MESSAGES_JA,

@@ -20,6 +20,6 @@ import { supportsWindowsVtMouseInput } from '../utils/mouse.js';
  */
 export function useMouseTrackingEnabled(): boolean {
   const settingEnabled =
-    useContext(SettingsContext)?.merged.ui?.mouseTracking !== false;
+    useContext(SettingsContext)?.merged?.ui?.mouseTracking !== false;
   return settingEnabled && supportsWindowsVtMouseInput();
 }

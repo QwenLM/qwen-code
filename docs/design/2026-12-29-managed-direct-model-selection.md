@@ -25,7 +25,7 @@ Out of scope:
 - An HTTP route or a public request field for direct selection.
 - A provider URL or API key per selection. Immutable `model_config` covers that case.
 - A call from Managed Agent to the host at each Turn to check access again. See the design decisions.
-- Turns that the Harness starts itself. See the constraints.
+- Turns that the Harness starts itself. A [later design](2026-12-31-managed-wake-model-selection.md) (#23483) covers them.
 
 ## Proposed solution
 
@@ -90,7 +90,7 @@ On MySQL 8.4.2 the new columns and the two `DROP CONSTRAINT` statements are acce
 
 Another OPERATOR of a shared Session therefore cannot spend the first user's access. To continue, the host passes a selection for that actor, or the actor chooses a model from a catalog if there is one.
 
-A public child Session copies the selection of the Turn that launched it, now with its declaration, but not the grant. Its only Turn is admitted together with it and needs no check. A manual compression of the child is new work, though. Without a grant it goes through the catalog check, so it fails with `409 model_unavailable` unless a catalog lists the model. The same already happens to a child whose agent names a model outside the catalog. Automatic compaction is not affected.
+A public child Session copies the selection of the Turn that launched it, now with its declaration, but not the grant. Its only Turn is admitted together with it and needs no check. A manual compression of the child is new work, though. Without a grant it goes through the catalog check, so it fails with `409 model_unavailable` unless a catalog lists the model and allows the inherited effort. The request then carries the declaration of the catalog entry, not the inherited one. The same already happens to a child whose agent names a model outside the catalog. Automatic compaction is not affected.
 
 ### 5. Queued messages
 
@@ -114,7 +114,7 @@ No change. The Harness already supports declarations since [#23224](https://gith
 
 A direct selection with an effort needs the server half of the thinking-off design. This change implements the shared part of it: the declaration's type and validation, its storage, the `model-reasoning/1` check, the field in the Java SDK, the copy to child Sessions, and the readback of `"none"`.
 
-What stays with #22945 is the catalog: accepting a declaration in a published entry, offering `"none"` to browser and ACP callers, and showing them the default tier and whether thinking can be turned off.
+The rest followed with #22945: a published entry accepts a declaration, and Web Shell callers can select `"none"` and see the default tier and whether thinking can be turned off.
 
 ## Design decisions and rationale
 
@@ -129,14 +129,14 @@ What stays with #22945 is the catalog: accepting a declaration in a published en
 - **Revocation is not immediate.** The grant stays valid until the host passes another selection. Queued messages of the same actor start without the host, so a host that removes access has to change the selection or close the Session.
 - **An unknown model name fails late.** The server cannot check that the gateway serves the model. A wrong name fails in the first Turn.
 - **Effort needs a Chat Completions gateway.** The Harness refuses every `reasoning` declaration on other protocols. On those gateways a direct selection works with `modelId` and `contextWindowSize` only.
-- **Harness-started Turns do not use the Session's selection.** Turns for background Shell, monitor, loop, automation and channel notifications run on the model of the agent definition or on the deployment default. This already applies to catalog selections. Hosts that depend on per-user access should know it, and a fix belongs in a separate change, because it needs a new query from the Harness to the server.
+- **Turns that the Harness starts itself use the stored selection.** Turns for background Shell, monitor, loop, automation and channel notifications have no actor whose grant could be checked, so a direct selection stays in use for them until the host selects again. This needs a server and a Harness with the [query for wake Turns](2026-12-31-managed-wake-model-selection.md) (#23483). Before that, they run on the model of the agent definition or on the deployment default.
 - **Browser users can replace a direct selection** if the tenant has a catalog and they are OPERATOR. The next direct change of the host then fails with `model_selection_conflict` until it reads the new revision.
 - **Rollout order.** Upgrade all Harnesses, then the server. Until the Harness has the required capabilities, the server refuses direct selections.
 - **The migration blocks writes.** `ma_session` and `ma_turn` cannot be written while MySQL copies them. Operators of large installations need a maintenance window, and the release notes have to say so.
 
 ## Validation plan and acceptance criteria
 
-The statement about Turns that the Harness starts itself comes from reading the code. The locking behavior in section 3 was measured statement by statement on a local MySQL 8.4.2 with empty tables.
+The locking behavior in section 3 was measured statement by statement on a local MySQL 8.4.2 with empty tables.
 
 The implementation is complete when:
 

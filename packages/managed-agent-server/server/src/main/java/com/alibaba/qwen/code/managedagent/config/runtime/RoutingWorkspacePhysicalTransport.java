@@ -153,6 +153,11 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
     }
 
     @Override
+    public boolean supportsBackgroundWork(RuntimeLease lease) {
+        return delegate(lease).supportsBackgroundWork(lease);
+    }
+
+    @Override
     public CompletionStage<String> fence(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference) {
         return delegate(lease).fence(lease, session, reference);
@@ -339,6 +344,12 @@ final class RoutingWorkspacePhysicalTransport implements WorkspacePhysicalTransp
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
         return delegate(request, lease).externalPublicationReady(
                 lease, request, seed, registrationRevision);
+    }
+
+    @Override
+    public CompletionStage<Boolean> recoverExternalFileDrain(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
+        return delegate(request, lease).recoverExternalFileDrain(lease, request, seed, registrationRevision);
     }
 
     @Override

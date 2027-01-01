@@ -132,6 +132,10 @@ class ManagedAgentReadEntries {
         return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
     }
 
+    public String projectRelative(String tenantId, String cwdRelative) {
+        return sessionQueries.projectRelative(tenantId, cwdRelative);
+    }
+
     public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
         return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
     }
@@ -207,8 +211,8 @@ class ManagedAgentReadEntries {
     }
 
     public List<WebShellModelOption> modelOptions(
-            String tenantId, String actorId, boolean hostModelCatalogSupported) {
-        return sessionQueries.modelOptions(tenantId, actorId, hostModelCatalogSupported);
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
+        return sessionQueries.modelOptions(tenantId, actorId, hostModelCatalogSupported, modelReasoningSupported);
     }
 
     public Map<String, WebShellModelSelection> findModelSelections(String tenantId,

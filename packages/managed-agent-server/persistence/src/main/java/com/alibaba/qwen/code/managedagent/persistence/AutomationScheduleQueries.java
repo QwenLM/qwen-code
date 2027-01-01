@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.RowMapper;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 final class AutomationScheduleQueries {
     private AutomationScheduleQueries() {
@@ -139,7 +140,56 @@ final class AutomationScheduleQueries {
         return count == null ? 0 : count;
     }
 
-    /** Live, enabled, unblocked definitions whose lease is free or expired. */
+    static AutomationLedgerStore.DeliveryBacklog deliveryBacklog(JdbcTemplate jdbc, long now, long capacity) {
+        return jdbc.query("SELECT tenant_id, COUNT(*), MIN(gmt_create),"
+                        + " SUM(CASE WHEN next_retry_at <= ? THEN 1 ELSE 0 END)"
+                        + " FROM ma_schedule_occurrence WHERE outcome = ? GROUP BY tenant_id",
+                rs -> {
+                    var counts = new java.util.HashMap<String, Long>();
+                    long pending = 0;
+                    long oldest = Long.MAX_VALUE;
+                    long pressure = 0;
+                    while (rs.next()) {
+                        counts.put(rs.getString(1), rs.getLong(2));
+                        pending += rs.getLong(2);
+                        oldest = Math.min(oldest, rs.getLong(3));
+                        // A single tenant cannot consume both delivery windows.
+                        pressure += Math.min(capacity, rs.getLong(4));
+                    }
+                    return new AutomationLedgerStore.DeliveryBacklog(pending,
+                            pending == 0 ? 0 : oldest, pressure, counts);
+                }, now, AutomationLedgerStore.OUTCOME_FIRING);
+    }
+
+    /** A disabled or retired definition's lost answer still needs recovery. */
+    static List<ScheduleRow> findFiringSchedules(JdbcTemplate jdbc, long now, int limit) {
+        return jdbc.query("SELECT " + ManagedSchemaProjection.SCHEDULE.columns("s") + " FROM ma_schedule s"
+                        + " WHERE (s.lease_until IS NULL OR s.lease_until < " + ManagedSchemaTime.SQL_NOW + ")"
+                        + " AND EXISTS (SELECT 1 FROM ma_schedule_occurrence o"
+                        + " WHERE o.tenant_id = s.tenant_id AND o.schedule_id = s.schedule_id"
+                        + " AND o.outcome = ? AND o.next_retry_at <= ?)"
+                        + " ORDER BY s.gmt_modified, s.schedule_id LIMIT ?",
+                AutomationLedgerRows.SCHEDULE, AutomationLedgerStore.OUTCOME_FIRING, now, limit);
+    }
+
+    static long claim(JdbcTemplate jdbc, String tenantId, String scheduleId, String owner,
+            long leaseMillis, long now) {
+        int claimed = jdbc.update("UPDATE ma_schedule"
+                        + " SET lease_owner = ?, lease_until = LEAST(" + ManagedSchemaTime.SQL_NOW
+                        + " + ?, " + Long.MAX_VALUE + "),"
+                        + " fence = fence + 1, gmt_modified = ?"
+                        + " WHERE tenant_id = ? AND schedule_id = ?"
+                        + " AND (lease_until IS NULL OR lease_until < " + ManagedSchemaTime.SQL_NOW + ")",
+                owner, leaseMillis, now, tenantId, scheduleId);
+        if (claimed != 1) {
+            return -1;
+        }
+        return jdbc.query("SELECT fence FROM ma_schedule"
+                        + " WHERE tenant_id = ? AND schedule_id = ? AND lease_owner = ?",
+                (result, row) -> result.getLong("fence"), tenantId, scheduleId,
+                owner).stream().findFirst().orElse(-1L);
+    }
+
     static List<ScheduleRow> findArmed(JdbcTemplate jdbc, RowMapper<ScheduleRow> mapper,
             String liveState, int limit) {
         return jdbc.query("SELECT " + ManagedSchemaProjection.SCHEDULE.columns() + " FROM ma_schedule"
@@ -148,5 +198,65 @@ final class AutomationScheduleQueries {
                         + " AND (lease_until IS NULL OR lease_until < " + ManagedSchemaTime.SQL_NOW + ")"
                         + " ORDER BY gmt_modified, schedule_id LIMIT ?", mapper,
                 liveState, limit);
+    }
+
+    static List<ScheduleRow> findArmed(JdbcTemplate jdbc, RowMapper<ScheduleRow> mapper,
+            String liveState, long now, int limit, Set<String> excludedKeys,
+            Set<String> saturatedTenants, boolean initializeFirst, AutomationLedgerStore.DueCursor after) {
+        StringBuilder sql = new StringBuilder("SELECT ")
+                .append(ManagedSchemaProjection.SCHEDULE.columns())
+                .append(" FROM ma_schedule WHERE state = ? AND is_enabled = TRUE"
+                        + " AND blocked_reason IS NULL AND (lease_until IS NULL OR lease_until < "
+                        + ManagedSchemaTime.SQL_NOW + ")");
+        List<Object> args = new ArrayList<>(List.of(liveState));
+        if (!saturatedTenants.isEmpty()) {
+            sql.append(" AND tenant_id NOT IN (")
+                    .append(String.join(",", java.util.Collections.nCopies(saturatedTenants.size(), "?")))
+                    .append(")");
+            args.addAll(saturatedTenants);
+        }
+        for (String key : excludedKeys) {
+            int separator = key.indexOf('\0');
+            if (separator > 0 && separator < key.length() - 1) {
+                sql.append(" AND NOT (tenant_id = ? AND schedule_id = ?)");
+                args.add(key.substring(0, separator));
+                args.add(key.substring(separator + 1));
+            }
+        }
+        var dueArgs = new ArrayList<>(args);
+        dueArgs.add(now);
+        String seek = "";
+        if (after != null) {
+            // MySQL 8.4 filters a row-value comparison after scanning the preceding keys.
+            seek = " AND (next_fire_at > ? OR (next_fire_at = ? AND (schedule_id > ?"
+                    + " OR (schedule_id = ? AND tenant_id > ?))))";
+            dueArgs.addAll(List.of(after.at(), after.at(), after.scheduleId(),
+                    after.scheduleId(), after.tenantId()));
+        }
+        dueArgs.add(limit);
+        var due = jdbc.query(sql + " AND next_fire_at <= ?" + seek
+                + " ORDER BY next_fire_at, schedule_id, tenant_id LIMIT ?", mapper, dueArgs.toArray());
+        if (after != null && due.isEmpty()) {
+            return findArmed(jdbc, mapper, liveState, now, limit, excludedKeys,
+                    saturatedTenants, initializeFirst, null);
+        }
+        int reserve = limit == 1 && !initializeFirst ? 0 : Math.max(1, limit / 10);
+        int slots = Math.max(reserve, limit - due.size());
+        if (slots == 0) {
+            return due;
+        }
+        var coldArgs = new ArrayList<>(args);
+        coldArgs.add(slots);
+        var cold = jdbc.query(sql + " AND next_fire_at IS NULL"
+                + " ORDER BY gmt_modified, schedule_id, tenant_id LIMIT ?", mapper, coldArgs.toArray());
+        List<ScheduleRow> result = new ArrayList<>();
+        var ready = due.iterator();
+        var init = cold.iterator();
+        while (result.size() < limit && (ready.hasNext() || init.hasNext())) {
+            boolean takeInit = !ready.hasNext() || (init.hasNext()
+                    && result.size() % 10 == (initializeFirst ? 0 : Math.min(9, limit - 1)));
+            result.add(takeInit ? init.next() : ready.next());
+        }
+        return result;
     }
 }

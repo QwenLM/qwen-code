@@ -571,7 +571,8 @@ public final class ApiModels {
         }
     }
 
-    public record WebShellSessionOptionsRequest(@NotBlank @Size(max = 128) String agentId) {
+    public record WebShellSessionOptionsRequest(@NotBlank @Size(max = 128) String agentId,
+            @Size(min = 1, max = 128) String workspaceId) {
     }
 
     public record WebShellSessionOptions(String approvalMode, List<String> availableApprovalModes,
@@ -643,7 +644,11 @@ public final class ApiModels {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellModelOption(String modelId, String label,
-            List<String> reasoningEfforts, Long contextWindowSize) {
+            List<String> reasoningEfforts, Long contextWindowSize, WebShellModelReasoning reasoning) {
+        public WebShellModelOption(String modelId, String label,
+                List<String> reasoningEfforts, Long contextWindowSize) {
+            this(modelId, label, reasoningEfforts, contextWindowSize, null);
+        }
         public WebShellModelOption(String modelId, String label,
                 List<String> reasoningEfforts) {
             this(modelId, label, reasoningEfforts, null);
@@ -652,6 +657,10 @@ public final class ApiModels {
             this(modelId, label, null, null);
         }
     }
+
+    /** What a client can offer for a model with a reasoning declaration. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WebShellModelReasoning(boolean canDisable, boolean toggleOnly, String defaultEffort) {}
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellModelSelection(String modelId, long revision,

@@ -102,7 +102,7 @@ test.describe('mixed workspace names on touch', () => {
       await expect(row.getByText('Managed', { exact: true })).toBeVisible();
       await expect(row.getByText('This machine')).toBeVisible();
       const actions = row.locator('[data-workspace-actions] button');
-      await expect(actions).toHaveCount(4);
+      await expect(actions).toHaveCount(3);
       await expectNameFits(row, name);
     }
   });
@@ -115,7 +115,7 @@ test('keeps Russian workspace labels clear of desktop actions @smoke', async ({
   const row = page.locator('aside [data-managed-workspace="alpha"]');
   const badge = row.getByTestId('managed-workspace-execution-badge');
   const actions = row.locator('[data-workspace-actions]');
-  await expect(actions.locator('button')).toHaveCount(4);
+  await expect(actions.locator('button')).toHaveCount(3);
   await expect(badge).toBeVisible();
   const height = await row.evaluate((el) => el.clientHeight);
   await row.getByText('alpha', { exact: true }).hover();
@@ -230,6 +230,29 @@ async function openManagedSession(
   await page.goto(entry);
 }
 
+for (const managedOnly of [true, false]) {
+  test(`keeps the entire Managed menu clickable in the ${managedOnly ? 'standalone' : 'unified'} sidebar @smoke`, async ({
+    page,
+  }) => {
+    await openManagedSession(page, { managedOnly });
+    const row = page.locator('aside [data-managed-session-id="two"]');
+    const title = row.locator('[data-web-shell-session-title]');
+    const menu = row.locator('button[aria-haspopup="menu"]');
+    await expect(title).toBeVisible();
+    const width = await title.evaluate((el) => el.clientWidth);
+    await title.hover();
+    await expect(page.getByRole('dialog', { name: 'Task two' })).toBeVisible();
+    expect(await title.evaluate((el) => el.clientWidth)).toBe(width);
+    const box = (await menu.boundingBox())!;
+    const bounds = (await row.boundingBox())!;
+    expect(box.x + box.width - (bounds.x + bounds.width)).toBeCloseTo(
+      managedOnly ? 0 : 8,
+    );
+    await page.mouse.click(box.x + box.width - 4, box.y + box.height / 2);
+    await expect(page.getByRole('menu')).toBeVisible();
+  });
+}
+
 const managedBadge = (id: string) =>
   `[data-managed-session-id="${id}"] [data-web-shell-pr-badge]`;
 
@@ -337,6 +360,81 @@ test('keeps a single keyboard-owned PR preview across a shadow portal', async ({
   await expect(badge).toBeFocused();
 });
 
+function managedOpsStatus(overrides: Record<string, unknown> = {}) {
+  return {
+    overallStatus: 'ok',
+    java: { status: 'up', ready: true, components: {} },
+    harness: { status: 'ok', state: 'ACCEPTING' },
+    storage: { status: 'ok' },
+    logs: { sources: [] },
+    takeover: {
+      leaseTakeoverActive: false,
+      leaseTakeoverRemainingMs: 0,
+      writerLeaseDurationMs: 60000,
+    },
+    workers: {
+      status: 'ok',
+      items: [],
+      total: 0,
+      alive: 0,
+      ready: 0,
+      stale: 0,
+      retired: 0,
+    },
+    ...overrides,
+  };
+}
+
+test('keeps the session readable beside the Russian remote release action on narrow screens @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await openManagedSession(page, {
+    entry: '/?managed=1&lang=ru&managedSession=one',
+  });
+  await page.route('**/managed/local/ops/status', (route) =>
+    route.fulfill({ json: managedOpsStatus() }),
+  );
+  await page.route('**/managed/local/resources', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            id: 'bound:4',
+            workspaceId: 'project',
+            workspaceName: 'Project',
+            sessions: [{ id: 'one', title: 'Task one' }],
+            state: 'unknown',
+            external: true,
+            canReleaseExternal: true,
+          },
+        ],
+      },
+    }),
+  );
+  await page.locator('button[aria-controls][aria-label="Развернуть"]').click();
+  await page.locator('[data-managed-primary-nav-item="local-ops"]').click();
+  const dialog = page.getByRole('dialog', { name: 'Локальная среда Managed' });
+  await dialog
+    .getByRole('button', { name: 'Ресурсы среды выполнения' })
+    .click();
+  const link = dialog.getByRole('link', { name: 'Task one' });
+  const release = dialog.getByRole('button', {
+    name: 'Освободить удалённую среду',
+  });
+  await expect(release).toBeVisible();
+  await expect(link).toBeVisible();
+  await expect(dialog.getByText(/Простаивает \(удалённо\)/)).toBeVisible();
+  const title = (await link.boundingBox())!;
+  expect(title.y + title.height).toBeLessThanOrEqual(
+    (await release.boundingBox())!.y,
+  );
+  await release.click();
+  await expect(
+    dialog.getByRole('listitem').filter({ hasText: 'bound:4' }),
+  ).toContainText('Task one');
+});
+
 test('hides Worker management on a gateway without diagnostics @smoke', async ({
   page,
 }) => {
@@ -376,8 +474,12 @@ for (const running of [true, false]) {
         await page.keyboard.press('Escape');
       } else await page.keyboard.press('Control+y');
     };
+    await page.route('**/v1/personal-workers/nodes*', (route) =>
+      route.fulfill({ json: { nodes: [] } }),
+    );
     await page.getByRole('button', { name: 'Worker management' }).click();
     const workers = page.locator('section[aria-label="Worker management"]');
+    await expect(workers.getByText('No paired devices')).toBeVisible();
     const refresh = workers.getByRole('button', { name: 'Refresh' });
     await refresh.click();
     await expect(workers.getByRole('alert')).toBeVisible();
@@ -449,16 +551,18 @@ for (const managedOnly of [false, true]) {
       await page.locator('button[aria-controls][aria-label="Expand"]').click();
     } else await openManagedHome(page, true, [], 'en', true);
     let fail = false;
+    await page.route('**/v1/personal-workers/nodes*', (route) =>
+      route.fulfill({
+        json: {
+          nodes: [{ nodeId: 'n1', displayName: 'RemoteOrange', online: !fail }],
+        },
+      }),
+    );
     await page.route('**/managed/local/ops/status', (route) =>
       fail
         ? route.fulfill({ status: 503 })
         : route.fulfill({
-            json: {
-              overallStatus: 'ok',
-              java: { status: 'up', ready: true, components: {} },
-              harness: { status: 'ok', state: 'ACCEPTING' },
-              storage: { status: 'ok' },
-              takeover: { active: false, writerLeaseDurationMs: 60000 },
+            json: managedOpsStatus({
               workers: {
                 status: 'ok',
                 items,
@@ -469,7 +573,7 @@ for (const managedOnly of [false, true]) {
                 retired: 0,
                 totalRssBytes: 134217728,
               },
-            },
+            }),
           }),
     );
     await page
@@ -479,13 +583,29 @@ for (const managedOnly of [false, true]) {
     const view = page
       .getByRole('heading', { name: 'Worker management', level: 1 })
       .locator('xpath=ancestor::section[1]');
-    await expect(view.getByText('binding-8')).toBeVisible();
+    await expect(view.getByText('RemoteOrange')).toBeVisible();
+    await expect(view.getByText('Online', { exact: true })).toBeVisible();
+    await expect(
+      view.getByRole('heading', { name: 'My Workers' }),
+    ).toBeVisible();
+    await expect(view.getByText('PID 42')).toBeHidden();
+    await view
+      .locator('summary')
+      .filter({ hasText: 'Local Worker diagnostics' })
+      .evaluate((el) => {
+        const d = el.closest('details');
+        if (d && !d.open) (el as HTMLElement).click();
+      });
+    await expect(view.getByRole('heading', { name: 'PID 42' })).toBeVisible();
     await expect(view.getByRole('article')).toHaveCount(1);
     await expect(view.getByText('PID 42')).toBeVisible();
     expect(await view.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
       true,
     );
+    await expect(view.getByText('binding-8')).toBeHidden();
     await page.screenshot({ path: testInfo.outputPath('workers.png') });
+    await view.getByText('PID 42').click();
+    await expect(view.getByText('binding-8')).toBeVisible();
     if (managedOnly) {
       const openWorkers = async () => {
         const entry = page
@@ -497,6 +617,14 @@ for (const managedOnly of [false, true]) {
             .click();
         }
         await entry.click();
+        await view
+          .locator('summary')
+          .filter({ hasText: 'Local Worker diagnostics' })
+          .evaluate((el) => {
+            const d = el.closest('details');
+            if (d && !d.open) (el as HTMLElement).click();
+          });
+        await view.getByText('PID 42').click();
         await expect(view.getByText('binding-8')).toBeVisible();
       };
       const clickSidebar = async (name: string) => {
@@ -544,9 +672,17 @@ for (const managedOnly of [false, true]) {
     fail = true;
     await refresh.click();
     await expect(view.getByRole('alert')).toBeVisible();
+    await expect(view.getByText('Offline', { exact: true })).toBeVisible();
     fail = false;
     items.length = 0;
     await refresh.click();
+    await view
+      .locator('summary')
+      .filter({ hasText: 'Local Worker diagnostics' })
+      .evaluate((el) => {
+        const d = el.closest('details');
+        if (d && !d.open) (el as HTMLElement).click();
+      });
     await expect(
       view.getByText('No persisted durable workers recorded yet.'),
     ).toBeVisible();

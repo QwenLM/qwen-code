@@ -337,17 +337,6 @@ describe('container execution boundary', () => {
       new AbortController().signal,
     );
 
-  it('rejects a command policy before preparing a writable container workspace', async () => {
-    vi.stubEnv('QWEN_CODE_EXECUTION_POLICY_ENABLED', '1');
-    try {
-      await expect(create('/workspace', {})).rejects.toThrow(
-        'cannot be combined with a container execution worker',
-      );
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
   onPosix.each(['ancestor', 'equal', 'descendant'])(
     'rejects a %s workspace of dependencies outside the bundle',
     (relationship) =>

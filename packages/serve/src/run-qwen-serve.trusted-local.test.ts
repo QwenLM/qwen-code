@@ -242,6 +242,41 @@ describe('runQwenServe trusted-local admission', () => {
     }
   });
 
+  it.each([
+    ['owner/repo', true],
+    ['github.com/owner/repo', false],
+  ])('reports invalid operator PR repository keys (%s)', async (key, warns) => {
+    const workspace = newTmpDir('qws-pr-task-settings-');
+    const userSettingsPath = path.join(qwenHome!, 'settings.json');
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({
+        serve: {
+          eventInbox: { githubPrTasks: { repositories: { [key]: 'ws' } } },
+        },
+      }),
+    );
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const handle = await runQwenServe(baseOptions(workspace), {
+      bridge: makeFakeBridge(),
+      channelServicePidfile: makePidfileDeps(),
+      disableChannels: true,
+    });
+    try {
+      await handle.runtimeReady;
+      const diagnostics = stderr.mock.calls
+        .map(([chunk]) => String(chunk))
+        .filter((line) =>
+          line.includes('serve.eventInbox.githubPrTasks.repositories'),
+        );
+      expect(diagnostics).toEqual(
+        warns ? [expect.stringContaining(userSettingsPath)] : [],
+      );
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('allows empty serve.channels arrays on secondary startup workspaces', async () => {
     const root = newTmpDir('qws-trusted-channels-secondary-empty-');
     const primary = path.join(root, 'primary');

@@ -128,6 +128,40 @@ describe('github-prs-session-links', () => {
     ]);
   });
 
+  it('matches legacy binding URL spellings in session links and activity indexes', () => {
+    for (const url of [
+      `${prUrl(60)}/files`,
+      `${prUrl(60)}.diff`,
+      'http://github.com/o/r/pull/60',
+    ]) {
+      const sessions = [
+        {
+          sessionId: 's',
+          workspaceCwd: '/repo',
+          displayName: 'Legacy session',
+          prs: [
+            {
+              number: 60,
+              url,
+              state: 'open' as const,
+              activity: {
+                observedAt: '2026-12-29T00:00:00.000Z',
+                mergeable: 'conflicting' as const,
+              },
+            },
+          ],
+        },
+      ];
+      const links = indexPrLinksFromSessions(sessions);
+      expect(findLinkedSessionsForPr(links, prUrl(60))).toEqual([
+        { sessionId: 's', label: 'Legacy session' },
+      ]);
+      expect(
+        indexPrActivitiesFromSessions(sessions).get(prUrl(60))?.mergeable,
+      ).toBe('conflicting');
+    }
+  });
+
   it('indexes and merges PR activity maps by newest observedAt timestamp', () => {
     const activity = (observedAt: string, status: 'running' | 'failed') => ({
       observedAt,
@@ -194,5 +228,95 @@ describe('github-prs-session-links', () => {
     expect(
       mergePrActivityMaps(fromFullSessions, fromStrippedLinks).get(prUrl(51)),
     ).toMatchObject(expected);
+  });
+
+  it('ignores malformed links and session entries', () => {
+    expect(
+      indexPrSessionLinks([
+        null as never,
+        { url: 42, sessionId: 's' } as never,
+      ]),
+    ).toEqual(new Map());
+    expect(
+      indexPrActivitiesFromLinks([
+        null as never,
+        { url: 42, sessionId: 's' } as never,
+        { url: prUrl(1), sessionId: 's', activity: 'bad' as never },
+      ]),
+    ).toEqual(new Map());
+    expect(
+      indexPrLinksFromSessions([
+        null as never,
+        {
+          sessionId: 's',
+          displayName: 42,
+          prs: [null, { url: 42 }],
+        } as never,
+      ]),
+    ).toEqual(new Map());
+    expect(
+      indexPrActivitiesFromSessions([
+        null as never,
+        {
+          sessionId: 's',
+          prs: [null, { url: 42, activity: {} }],
+        } as never,
+      ]),
+    ).toEqual(new Map());
+    expect(findLinkedSessionsForPr(new Map(), null as never)).toEqual([]);
+  });
+
+  it('skips activities with malformed nested fields', () => {
+    const observedAt = '2026-12-29T00:00:00.000Z';
+    expect(
+      indexPrActivitiesFromLinks([
+        {
+          url: prUrl(1),
+          sessionId: 'a',
+          activity: {
+            observedAt,
+            unresolvedReviewThreadAuthors: 42 as never,
+          },
+        },
+        {
+          url: prUrl(1),
+          sessionId: 'b',
+          activity: {
+            observedAt,
+            approvedBy: 42 as never,
+          },
+        },
+      ]),
+    ).toEqual(new Map());
+    expect(
+      indexPrActivitiesFromSessions([
+        {
+          prs: [
+            {
+              number: 1,
+              url: prUrl(1),
+              activity: {
+                observedAt,
+                unresolvedReviewThreadAuthors: 42 as never,
+              },
+            } as never,
+          ],
+        },
+      ]),
+    ).toEqual(new Map());
+    expect(
+      mergePrActivityMaps(
+        new Map([
+          [
+            prUrl(1),
+            {
+              observedAt,
+              approvedBy: 42 as never,
+            } as never,
+          ],
+        ]),
+        new Map(),
+      ),
+    ).toEqual(new Map());
   });
 });

@@ -102,6 +102,7 @@ import {
   parseHostedTurnSettings,
   readHostedHostInstructions,
   readHostedTurnSettings,
+  readHostedWakeSettings,
 } from '../hosted-turn-settings.js';
 import {
   finishHostedTurnTiming,
@@ -243,24 +244,23 @@ const BUILTIN_APPROVAL_SELECTION_TOOL_PROFILES: readonly string[] = [
   'hosted-workspace-files/2',
 ];
 
-function isExternalShellNonAskingMode(
-  toolProfile: string | undefined,
-  mode: string,
-): boolean {
-  return (
-    toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
-    mode !== 'default' &&
-    mode !== 'auto-edit'
-  );
-}
-
 /** The pinned settings of a Turn that was not just admitted here. */
 export async function hostedTurnSettings(
   session: HostedSession,
   promptId: string,
 ): Promise<ManagedTurnSettings> {
   return await readHostedTurnSettings(session.managed, promptId, () =>
-    Promise.resolve(session.stores?.turnSettings(promptId)),
+    readHostedWakeSettings(session, promptId),
+  );
+}
+
+/** The model of a Turn that was not just admitted here. */
+export async function hostedTurnModelSelection(
+  session: HostedSession,
+  promptId: string,
+): Promise<HostedModelSelection | undefined> {
+  return await readHostedTurnModelSelection(session.managed, promptId, () =>
+    readHostedWakeSettings(session, promptId),
   );
 }
 
@@ -284,17 +284,7 @@ export async function hostedApprovalForTurn(
     session.stores &&
     !session.definition?.['lineage'] &&
     APPROVAL_SELECTION_TOOL_PROFILES.includes(session.toolProfile ?? '');
-  const readLiveApproval = async () => {
-    const current = await session.stores!.approvalSelection();
-    if (
-      current &&
-      isExternalShellNonAskingMode(session.toolProfile, current.mode)
-    )
-      throw new Error(
-        'Hosted approval selection is unavailable for this tool profile.',
-      );
-    return current;
-  };
+  const readLiveApproval = () => session.stores!.approvalSelection();
   const admission = admitted
     ? admitted.approvalSelection
     : await readHostedTurnApprovalSelection(
@@ -523,7 +513,7 @@ export async function startHostedRecoveredTurn(
   }
   try {
     recoveredModelId = (
-      await readHostedTurnModelSelection(session.managed, resume.promptId)
+      await hostedTurnModelSelection(session, resume.promptId)
     )?.modelId;
   } catch {
     // Let executeHostedTurn surface invalid admission records through its normal error path.
@@ -1291,7 +1281,12 @@ export async function executeHostedTurn(
                   agentDefinition: session.agentDefinition,
                   modelConfig: session.modelConfig,
                   userInstructions: session.userInstructions,
-                  workspaceInstructions: session.workspaceContext,
+                  workspaceInstructions: [
+                    session.workspaceContext,
+                    session.rules?.baseline,
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n'),
                   hostInstructions,
                 })
               : await runHostedHarnessTextTurn({
@@ -1384,16 +1379,14 @@ export async function executeHostedTurn(
                   publicChildModelRoute: session.publicChildModelRoute,
                   modelSelection: admitted
                     ? admitted.modelSelection
-                    : await readHostedTurnModelSelection(
-                        session.managed,
-                        promptId,
-                      ),
+                    : await hostedTurnModelSelection(session, promptId),
                   extensionInstructions: session.extensionContext,
                   agentInstructions: await readHostedAgentInstructions(
                     session.agentDefinition,
                     session.managed.resources,
                   ),
                   userInstructions: session.userInstructions,
+                  rules: session.rules,
                   hostInstructions,
                   skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
@@ -1701,10 +1694,6 @@ export function registerHostedPromptRoute({
               ? APPROVAL_SELECTION_TOOL_PROFILES
               : BUILTIN_APPROVAL_SELECTION_TOOL_PROFILES
           ).includes(session.toolProfile ?? '') ||
-          isExternalShellNonAskingMode(
-            session.toolProfile,
-            approvalSelection.mode,
-          ) ||
           (approvalSelection.revision === 0 &&
             (approvalSelection.mode !== session.approval.mode ||
               !isDeepStrictEqual(

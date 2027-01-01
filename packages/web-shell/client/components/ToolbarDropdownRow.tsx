@@ -160,7 +160,8 @@ export function ToolbarDropdownRow({
   const showModelChannels = useContext(ModelChannelsEnabledContext);
   const [customActive, setCustomActive] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const selected = item.id === activeId && !item.disabled;
+  const isUnavailableModel = Boolean(pickerContext) && Boolean(item.disabled);
+  const selected = item.id === activeId && !isUnavailableModel;
   const activeHealth = !item.disabled ? health : undefined;
   const activeHealthSummary = activeHealth
     ? formatModelHealthMetric(activeHealth, language)
@@ -280,7 +281,7 @@ export function ToolbarDropdownRow({
       aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}
       data-disabled={item.disabled ? '' : undefined}
-      data-web-shell-unavailable-model={item.disabled ? '' : undefined}
+      data-web-shell-unavailable-model={isUnavailableModel ? '' : undefined}
       data-model-id={item.id}
       onPointerEnter={(event) => {
         if (event.pointerType === 'touch') return;
@@ -327,9 +328,9 @@ export function ToolbarDropdownRow({
       ) : (
         nativeContent
       )}
-      {hasCheckItems && (!pickerContext || item.disabled) && (
+      {hasCheckItems && (!pickerContext || isUnavailableModel) && (
         <span className={styles.dropdownItemCheck}>
-          {item.disabled ? <LockIcon /> : selected ? <CheckIcon /> : null}
+          {isUnavailableModel ? <LockIcon /> : selected ? <CheckIcon /> : null}
         </span>
       )}
     </button>
@@ -370,7 +371,7 @@ export function ToolbarDropdownRow({
         {button}
       </ChannelAlias>
     );
-  return item.disabled ? (
+  return isUnavailableModel ? (
     <UnavailableModelTooltip
       enabled={!customActive}
       model={{ id: item.id, label: item.label, tooltip: item.tooltip }}

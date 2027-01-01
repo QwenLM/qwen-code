@@ -92,6 +92,9 @@ public final class ManagedSchema {
                 execute(connection, script.sql());
             }
             ManagedSchemaCatalog.validate(connection, parsed, expectedTables, false);
+            if (!connection.getAutoCommit()) {
+                connection.commit();
+            }
         } catch (SQLException exception) {
             throw new IllegalStateException(
                     "Fresh Managed schema initialization failed", exception);

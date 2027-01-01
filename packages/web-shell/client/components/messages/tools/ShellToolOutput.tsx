@@ -5,13 +5,13 @@ import {
   CircleCheckIcon,
   CircleXIcon,
   CopyIcon,
-  LoaderCircleIcon,
 } from 'lucide-react';
+import { RunningRingIcon } from '../../ui/running-ring';
 import type { ACPToolCall } from '../../../adapters/types';
 import { backgroundShellTaskId } from '../../../adapters/toolClassification';
 import { useSharedNow } from '../../../hooks/useSharedNow';
 import { parseShellLiveOutput } from './shellLiveOutput';
-import { formatElapsed } from './toolDisplay';
+import { formatElapsed, formatFinishedElapsed } from './toolDisplay';
 import { useCopiedFlash } from '../../../hooks/useCopiedFlash';
 import { useI18n } from '../../../i18n';
 import { useTranscriptRenderMode } from '../../../transcriptRenderMode';
@@ -27,6 +27,9 @@ import {
   sanitizeControlChars,
 } from '../toolFormatting';
 import styles from './ToolChrome.module.css';
+
+// Keep the guard inline so esbuild drops clipboard actions from HTML exports.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
 
 export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   const { t } = useI18n();
@@ -93,9 +96,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   }, [output, documentMode, active]);
   const elapsed = active
     ? formatElapsed(tool.startTime, now)
-    : tool.endTime !== undefined
-      ? formatElapsed(tool.startTime, tool.endTime)
-      : '';
+    : formatFinishedElapsed(tool);
   const command =
     typeof tool.args?.command === 'string' ? tool.args.command : '';
   const legacyOutputRepeatsCommand =
@@ -122,16 +123,11 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
   // A sticky cancellation marker can outlive an active status, and such a card
   // already labels itself Cancelled, so it keeps the settled spacing.
   const waiting = active && !cancelled && !output;
-  const StatusIcon =
-    active && !cancelled
-      ? LoaderCircleIcon
-      : !cancelled
-        ? failed
-          ? CircleXIcon
-          : result?.exitCode === 0
-            ? CircleCheckIcon
-            : null
-        : null;
+  const StatusIcon = failed
+    ? CircleXIcon
+    : result?.exitCode === 0
+      ? CircleCheckIcon
+      : null;
   const status = cancelled
     ? t('shell.result.cancelled')
     : result?.outcome === 'timed_out'
@@ -185,16 +181,14 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
           <span
             className={`${styles.shellStatus} ${failed ? styles.shellFailure : ''}`}
           >
-            {StatusIcon && (
-              <StatusIcon
-                className={
-                  active ? 'animate-spin motion-reduce:animate-none' : undefined
-                }
-                size={14}
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-            )}
+            {!cancelled &&
+              (active ? (
+                typeof __QWEN_HTML_EXPORT__ === 'undefined' && (
+                  <RunningRingIcon />
+                )
+              ) : StatusIcon ? (
+                <StatusIcon size={14} strokeWidth={1.5} aria-hidden="true" />
+              ) : null)}
             {status}
             {elapsed && <span>{elapsed}</span>}
           </span>
@@ -221,7 +215,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                 {sanitizeControlChars(command)}
               </pre>
             </details>
-            {!documentMode && (
+            {typeof __QWEN_HTML_EXPORT__ === 'undefined' && !documentMode && (
               <Button
                 type="button"
                 variant="ghost"
@@ -239,7 +233,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
             )}
           </div>
         )}
-        {copyFailed && (
+        {typeof __QWEN_HTML_EXPORT__ === 'undefined' && copyFailed && (
           <div role="status" className={styles.shellFailure}>
             {t('copy.failedFallback')}
           </div>
@@ -268,7 +262,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                   : emptyOutput}
             </pre>
           </details>
-          {!documentMode && (
+          {typeof __QWEN_HTML_EXPORT__ === 'undefined' && !documentMode && (
             <Button
               type="button"
               variant="ghost"
