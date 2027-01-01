@@ -69,6 +69,7 @@
   - 已准入的同一 `requestId` 会跳过该预检（`WorkspaceGitJournal.admitted`）并直接重放已记录结果：响应丢失后在新回合运行期间重试，仍返回缓存结果而非 `workspace_busy`。
   - 预检是尽力而为：若回合在预检与 `acquire` 之间启动，仍会以 `409 workspace_git_conflict` 失败，并只留下可由同一 `requestId` 重放恢复的 `pending` 行。
   - `WorkspaceGitFence.acquire(...)` 内持有 `ma_storage_owner FOR UPDATE` 行锁的权威 `requireIdle` 完整保留，彻底防止预检与加锁之间的 TOCTOU 竞态。
+  - 该预检与扩大的未结算态拦截覆盖所有 LOCAL 写操作；只读 `preview`/`refs` 不经过围栏。
 
 ### 3. 显式 opt-in 装配、能力投影与 OpenAPI 契约
 
@@ -92,13 +93,13 @@
 - 会话工作区与 `session` 能力投影永不暴露、也永不执行 `switchBranch`。
 - 运行时依赖：D73（#23730）提供的 Worker 宣告 `workspaceGitSwitchPlan: 1`；在其合入前，显式 opt-in 会失效关闭并禁用本地 Git witness（影响全部 LOCAL Git 操作，而不只是 `switchBranch`）。
 - 空闲切换假设部署在回合之间释放 runtime 会话；若某部署跨回合保活 runtime 会话，该 `ACTIVE` 会话整个生命周期都会报告 `workspace_busy`。
-- 目标树包含符号链接时不受支持：`WorkspaceGitAccess.checkTree` 拒绝检出中的任何符号链接，成功切入此类树后，后续访问校验会失效关闭并返回 `409 workspace_git_scope_invalid`；worker 侧的符号链接目标预检属后续工作，运维须保证切换目标不含符号链接。
+- 符号链接目标：D73（#23730）Worker 在 `gitPlan` `prepare` 阶段直接拒绝目标树含跟踪符号链接（`120000`）的 `switchBranch`，此时尚未记录任何 `isolationId`、未启动可写 `/checkout` 绑定、也未取得围栏。若绕过或 Worker 回归导致 `run` 后仍出现符号链接，`WorkspaceGitAccess.checkTree` 会失效关闭：请求返回 `409 workspace_git_conflict`，journal 保持 `blocked`，`ma_storage_owner.holder_id` 保持占用直至人工对账；`checkTree` 永不放宽。
 - 不引入数据库迁移、不新增对外 HTTP 路径；OpenAPI 文档严格小于 `1,048,576` 字节。
 
 ## 验收标准
 
-1. `LinuxGitSupervisorTest` 覆盖：`read`（含 `switchBranch` `gitPlan`）仅 `--ro-bind /checkout`、`reserve` 维持 `--ro-bind /checkout` + `--bind /checkout/.git`、`reserveSwitchBranch` 仅对合法离线 `gitRefs`/`switchBranch` 请求启用 `--bind /checkout` + `--unshare-net`、非法/混入 `gitPlan`/`sessionFileScope`/出口字段/重复键载荷在 `bwrap` 启动前被拒绝，以及 `LocalGitSupervisor.reserveSwitchBranch` 默认失效关闭。
+1. `LinuxGitSupervisorTest` 覆盖：`read`（含 `switchBranch` `gitPlan`）仅 `--ro-bind /checkout`、`reserve` 维持 `--ro-bind /checkout` + `--bind /checkout/.git`、所有模式均保留 `--unshare-net`、且仅 `reserveSwitchBranch` 对合法离线 `gitRefs`/`switchBranch` 请求启用 `--bind /checkout`，非法/混入 `gitPlan`/`sessionFileScope`/出口字段/重复键载荷在 `bwrap` 启动前被拒绝，以及 `LocalGitSupervisor.reserveSwitchBranch` 默认失效关闭。
 2. `WorkspaceGitWitnessTest` 与 `WorkspaceGitLocalRunnerTest` 覆盖：`switchBranch` 走 `reserveSwitchBranch`（绝不走 `reserve`），其余写操作走 `reserve`（绝不走 `reserveSwitchBranch`）。
 3. `WorkspaceGitFenceTest`（及 `WorkspaceGitFenceMySqlIT`）覆盖：`checkIdle` 与 `acquire` 均拦截 `RECOVERY_BLOCKED` 回合、`queued`/`claimed`/`recovery_blocked` 用户消息、未过期/畸形 `ACTION`、`IMPORTING` 会话及 `PENDING` `SESSION_COMMAND`，并放行空闲 `ACTIVE` 会话与已过期动作。
-4. `WorkspaceGitMutationsTest` 覆盖：未结算会话态在写 journal 前即返回可重试 `workspace_busy` 且 `ma_workspace_git_journal` 零脏行；空闲 `ACTIVE` 会话可顺利完成 `switchBranch`。
+4. `WorkspaceGitMutationsTest` 覆盖：未结算会话态在写 journal 前即返回可重试 `workspace_busy` 且 `ma_workspace_git_journal` 零脏行；工作区繁忙时只读 `preview`/`refs` 仍成功；空闲 `ACTIVE` 会话可顺利完成 `switchBranch`；并覆盖 Worker 在 `prepare` 拒绝符号链接目标时 journal 为 `failed` 且无 owner holder，而 `run` 后遗留符号链接使 journal 变为 `blocked` 并保持 `ma_storage_owner.holder_id` 占用。
 5. `ManagedLocalGitConfigurationTest`、`ManagedWorkspaceGitConfigurationTest`、`WorkspaceGitProjectionTest` 与 `ManagedAgentApiContractTest` 覆盖：显式 opt-in（`preview` + `refs` + `switchBranch`）、缺 `workspaceGitSwitchPlan: 1` 启动拒绝、仅工作区投影暴露（`session` 投影永不含 `switchBranch`）、OpenAPI 枚举一致与 `< 1 MiB` 体积门禁。

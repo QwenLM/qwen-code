@@ -153,8 +153,9 @@ class LinuxGitSupervisorTest {
             verify(group).prepare(captor.capture());
             List<String> command = captor.getValue().command();
             assertTrue(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
-            assertFalse(command.contains("--bind"));
+            assertEquals(0, countFlag(command, "--bind"));
             assertTrue(command.contains("--unshare-net"));
+            assertFalse(command.contains("--share-net"));
         }
 
         @Test
@@ -171,7 +172,9 @@ class LinuxGitSupervisorTest {
             assertTrue(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
             assertTrue(hasFlagTriple(command, "--bind", checkout.resolve(".git").toString(), "/checkout/.git"));
             assertFalse(hasFlagTriple(command, "--bind", checkout.toString(), "/checkout"));
+            assertEquals(1, countFlag(command, "--bind"));
             assertTrue(command.contains("--unshare-net"));
+            assertFalse(command.contains("--share-net"));
         }
 
         @Test
@@ -193,10 +196,15 @@ class LinuxGitSupervisorTest {
             List<String> command = captor.getValue().command();
             assertTrue(hasFlagTriple(command, "--bind", checkout.toString(), "/checkout"));
             assertFalse(hasFlagTriple(command, "--ro-bind", checkout.toString(), "/checkout"));
+            assertEquals(1, countFlag(command, "--bind"));
             assertTrue(command.contains("--unshare-net"));
+            assertFalse(command.contains("--share-net"));
             assertTrue(hasFlagPair(command, "--cap-drop", "ALL"));
             assertTrue(hasFlagTriple(command, "--ro-bind", "/worker-image", "/"));
             assertTrue(hasFlagPair(command, "--tmpfs", "/tmp"));
+            int image = indexOfTriple(command, "--ro-bind", "/worker-image", "/");
+            int bind = indexOfTriple(command, "--bind", checkout.toString(), "/checkout");
+            assertTrue(image >= 0 && bind > image && command.indexOf("/usr/bin/node") > bind);
         }
 
         @ParameterizedTest
@@ -240,12 +248,27 @@ class LinuxGitSupervisorTest {
         }
 
         private boolean hasFlagTriple(List<String> command, String flag, String source, String target) {
-            for (int i = 0; i + 2 < command.size(); i++) {
-                if (flag.equals(command.get(i)) && source.equals(command.get(i + 1)) && target.equals(command.get(i + 2))) {
-                    return true;
+            return indexOfTriple(command, flag, source, target) >= 0;
+        }
+
+        private int countFlag(List<String> command, String flag) {
+            int count = 0;
+            for (String argument : command) {
+                if (flag.equals(argument)) {
+                    count++;
                 }
             }
-            return false;
+            return count;
+        }
+
+        private int indexOfTriple(List<String> command, String flag, String source, String target) {
+            for (int i = 0; i + 2 < command.size(); i++) {
+                if (flag.equals(command.get(i)) && source.equals(command.get(i + 1))
+                        && target.equals(command.get(i + 2))) {
+                    return i;
+                }
+            }
+            return -1;
         }
 
         @ParameterizedTest

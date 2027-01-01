@@ -196,6 +196,9 @@ class ManagedWorkspaceGitConfigurationTest extends WorkspaceFileStoreFixture {
                     });
             when(supervisor.authorizedIndexVersion(any(), anyString(), eq("actor"), eq(locator), eq("switchBranch"))).thenReturn(1);
             assertThat(summary(context).gitOperations()).containsExactly("preview", "stage", "refs", "createBranch", "switchBranch");
+            assertThatThrownBy(() -> context.getBean(WorkspaceGitCommands.class).handle("tenant", "actor", switchRequest))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isNotEqualTo("workspace_git_unsupported"));
             assertThat(capabilities.session("tenant", "actor", null)).isEmpty();
             var sessionTree = new Descriptor("id", "session-1", workspace, "ready", "main", "a".repeat(40), "src", "op", 1, null);
             assertThat(capabilities.session("tenant", "actor", sessionTree)).isEmpty();

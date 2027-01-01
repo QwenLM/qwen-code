@@ -74,7 +74,7 @@ Audit of all paths where a linked session worktree (`.qwen-managed-worktrees/<wo
 
 | Layer | Behavior |
 | --- | --- |
-| `WorkspaceGitAccess.checkout` (line 225) | Rejects `"switchBranch".equals(operation)` whenever `scope.sessionFileScope() != null` with `409 workspace_git_scope_invalid`. Covers `resolve`, `recheck`, and `recheckHeld`. |
+| `WorkspaceGitAccess.checkout` (line 213) | Rejects `"switchBranch"` whenever `locator.sessionId() != null`, with or without a `ma_session_worktree` row, with `409 workspace_git_scope_invalid`. Covers `resolve`, `recheck`, and `recheckHeld`. |
 | `WorkspaceGitAccess.checkout` (line 241) | Rejects direct workspace locators whose `cwdRelative` contains `.qwen-managed-*` via `WorkspaceGitProtocol.path(cwd)` with `409 workspace_git_scope_invalid`. |
 | `WorkspaceGitMutations.handle` (lines 82, 87) | Calls `access.resolve(..., "switchBranch")` first (`409 workspace_git_scope_invalid` before journal admission or runner calls), and also rejects `.qwen-managed-worktrees/` on line 87 (`409 workspace_git_unsupported`). |
 | `WorkspaceGitLocalRunner` (D74 defense-in-depth) | `inspect` only accepts `preview`/`refs` (rejects `switchBranch` with `503`). Both `inspect` and `begin` now also enforce `ordinaryCheckout(target)` (`"."` or `WorkspaceGitProtocol.path(cwd)` when `target.binding() != null`), failing closed with `503` before touching the supervisor. In addition, `request(...)` independently verifies `root.resolve(".git")` matches `target.commonId()`. |
