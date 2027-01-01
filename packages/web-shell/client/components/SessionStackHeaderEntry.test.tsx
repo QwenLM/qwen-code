@@ -7,6 +7,7 @@ import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
 import { SessionStackHeaderEntry } from './SessionStackHeaderEntry';
+import prStyles from './SessionPrStateIcon.module.css';
 
 function makeSession(
   sessionId: string,
@@ -102,8 +103,16 @@ describe('SessionStackHeaderEntry', () => {
 
   it('offers every upstream when a session has multiple upstreams', async () => {
     const client = stackedClient([
-      makeSession('a', { prs: [pr(101, 'feat/a')] }),
-      makeSession('b', { prs: [pr(102, 'feat/b')] }),
+      makeSession('a', { prs: [{ ...pr(101, 'feat/a'), state: 'merged' }] }),
+      makeSession('b', {
+        prs: [
+          {
+            ...pr(102, 'feat/b'),
+            state: 'open',
+            activity: { observedAt: '2026-01-01T00:00:00Z', checks: 'failing' },
+          },
+        ],
+      }),
       makeSession('c', {
         dependsOnSessionIds: ['b', 'a'],
         prs: [pr(103, 'feat/c')],
@@ -127,7 +136,8 @@ describe('SessionStackHeaderEntry', () => {
       '[data-testid="chat-header-session-stack"]',
     );
     expect(pill?.textContent).toBe('3/3');
-    const label = 'Stack 3/3 · Choose an upstream session';
+    const label =
+      'Stack 3/3 · Choose an upstream session · #101 · Merged, #102 · Checks failing';
     expect(pill?.getAttribute('aria-label')).toBe(label);
     expect(pill?.title).toBe(label);
     await act(async () => {
@@ -138,7 +148,24 @@ describe('SessionStackHeaderEntry', () => {
     });
     expect(onOpen).not.toHaveBeenCalled();
     const items = [...document.querySelectorAll('[role="menuitem"]')];
-    expect(items.map((item) => item.textContent)).toEqual(['#101', '#102']);
+    expect(items.map((item) => item.getAttribute('aria-label'))).toEqual([
+      '#101 · Merged',
+      '#102 · Checks failing',
+    ]);
+    expect(items.map((item) => item.textContent)).toEqual([
+      '#101Merged',
+      '#102Checks failing',
+    ]);
+    expect(
+      items[0]!
+        .querySelector('svg')
+        ?.classList.contains(prStyles.sessionPrStateMerged),
+    ).toBe(true);
+    expect(
+      items[1]!
+        .querySelector('svg')
+        ?.classList.contains(prStyles.sessionPrStateOpen),
+    ).toBe(true);
     act(() => (items[1] as HTMLElement).click());
     await act(async () => {
       await Promise.resolve();

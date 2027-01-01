@@ -850,6 +850,31 @@ describe('deriveSessionStacks — evidence scope and determinism', () => {
 });
 
 describe('sessionStackEntryLabel', () => {
+  it.each(['open', undefined] as const)(
+    'prefers the latest active delivery (%s) over a later merged PR',
+    (state) => {
+      const active = { ...pr(101), state };
+      const member = session('a', {
+        prs: [
+          { ...pr(100), state: 'open' },
+          active,
+          { ...pr(102), state: 'merged' },
+        ],
+      });
+      expect(selectStackMemberDeliveryPr(member.prs)).toBe(active);
+      expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#101');
+    },
+  );
+
+  it('falls back to the latest terminal delivery when none are active', () => {
+    const closed = { ...pr(102), state: 'closed' as const };
+    const member = session('a', {
+      prs: [{ ...pr(101), state: 'merged' }, closed],
+    });
+    expect(selectStackMemberDeliveryPr(member.prs)).toBe(closed);
+    expect(sessionStackEntryLabel(member, 'Untitled')).toBe('#102');
+  });
+
   it('names the latest delivered PR, skipping reviewed and verified bindings', () => {
     const member = session('a', {
       prs: [

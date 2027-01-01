@@ -10,6 +10,11 @@ import { parseGitHubPrUrl } from '../pr-panel/pr-link';
 import { describeCompactPrStatus } from '../SessionPrBadge';
 import { SessionPrStateIcon } from '../SessionPrStateIcon';
 import {
+  stackMemberSummary,
+  StackPrStatusLabel,
+  useStackPrAttention,
+} from '../StackPrStatus';
+import {
   getSessionIdentity,
   indexSessionCardsBySessionId,
   type SessionCard,
@@ -77,6 +82,7 @@ export function OverviewStackGroup({
       reasonLabel: (reason: string) => string;
     }
 )) {
+  useStackPrAttention();
   if (!members.length) return null;
   const deliveries = groupDeliveries(members);
   const index = indexSessionCardsBySessionId(members);
@@ -160,18 +166,21 @@ export function OverviewStackGroup({
                     pr,
                     t,
                   );
-                  const ariaName = prStatus.summary
-                    ? `${label} · ${prStatus.summary}`
-                    : label;
-                  const statusBadge = prStatus.statusLabel ? (
-                    <span
-                      className={`text-xs font-normal ${prStatus.statusToneClass ?? ''}`}
-                      data-web-shell-overview-stack-pr-status=""
-                      data-pr-tone={prStatus.statusTone}
-                    >
-                      {prStatus.statusLabel}
-                    </span>
-                  ) : null;
+                  const ariaName = stackMemberSummary(label, prStatus);
+                  const content = (
+                    <>
+                      <SessionPrStateIcon
+                        state={pr.state}
+                        isDraft={prStatus.isDraft}
+                      />
+                      <bdi dir="ltr">{label}</bdi>
+                      <StackPrStatusLabel
+                        overview
+                        status={prStatus}
+                        className="text-xs"
+                      />
+                    </>
+                  );
                   return onOpenPr ? (
                     <Button
                       type="button"
@@ -184,12 +193,7 @@ export function OverviewStackGroup({
                       title={ariaName}
                       onClick={() => onOpenPr(card, pr)}
                     >
-                      <SessionPrStateIcon
-                        state={pr.state}
-                        isDraft={prStatus.isDraft}
-                      />
-                      <bdi dir="ltr">{label}</bdi>
-                      {statusBadge}
+                      {content}
                     </Button>
                   ) : (
                     <span
@@ -197,12 +201,7 @@ export function OverviewStackGroup({
                       className="inline-flex items-center gap-1.5 tabular-nums [&_svg]:size-3.5 [&_svg]:shrink-0"
                       title={ariaName}
                     >
-                      <SessionPrStateIcon
-                        state={pr.state}
-                        isDraft={prStatus.isDraft}
-                      />
-                      <bdi dir="ltr">{label}</bdi>
-                      {statusBadge}
+                      {content}
                     </span>
                   );
                 })}

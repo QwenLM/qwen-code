@@ -56,9 +56,14 @@ finding it in the list.
 
 ## Proposed changes
 
-- `overview-model.ts`: export `getStackMemberLabel(card, sessionId)` (latest
-  non-review PR number, else display label, else short id) and reuse it from
-  both the overview stack popover and the new side-pane bar.
+- `overview-model.ts`: share `getStackMemberLabel` across the overview popover
+  and side bar. Prefer the latest active delivery PR, then the latest terminal
+  delivery, display label and short id. Derive the number and status from the
+  same binding so a merged PR cannot hide an active blocker.
+- Check that the header menu uses the same priority, that refreshing a PR
+  updates its details and stack entry together, and that acknowledging a
+  comment clears its signal without reopening the view. Read-only chips
+  include the summary for screen readers; buttons announce it only once.
 - `OverviewStackBadge.tsx`: drop its local label helper in favor of the shared
   `getStackMemberLabel`.
 - `OverviewSideStackBar.tsx`: new slim bar rendered only when `card.stack`

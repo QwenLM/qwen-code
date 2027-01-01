@@ -81,6 +81,8 @@ import {
   selectPrimaryPrAttentionItem,
   usePrConsoleOpener,
 } from '../SessionPrBadge';
+import { stackMemberSummary, StackPrSignal } from '../StackPrStatus';
+import { selectStackMemberDeliveryPr } from './session-stack';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import { usePrDiscussionOptional } from '../pr/PrDiscussionContext';
@@ -1208,26 +1210,35 @@ export function SessionDetailsContent({
             })}
             {': '}
             {stack.entries.map((entry, index) => {
-              const prStatus = entry.pr
-                ? describeCompactPrStatus(entry.sessionId, entry.pr, t)
+              const pr =
+                entry.current &&
+                entry.pr &&
+                Object.keys(refreshedPrOverrides).length > 0
+                  ? (selectStackMemberDeliveryPr(
+                      newestFirstEntries.map(({ pr }) => pr).reverse(),
+                    ) ?? entry.pr)
+                  : entry.pr;
+              const memberLabel =
+                pr && pr.number !== entry.pr?.number
+                  ? `#${pr.number}`
+                  : entry.label;
+              const prStatus = pr
+                ? describeCompactPrStatus(entry.sessionId, pr, t)
                 : undefined;
-              const memberSummary = prStatus?.summary
-                ? `${entry.label} · ${prStatus.summary}`
-                : entry.label;
-              const blockingDot = prStatus?.blockingSignal ? (
-                <span
-                  className={`${styles.sessionDetailsStackSignalDot} ${
-                    prStatus.blockingSignal.tone === 'danger'
-                      ? styles.sessionDetailsStackSignalDanger
-                      : styles.sessionDetailsStackSignalWarning
-                  }`}
-                  data-web-shell-session-details-stack-signal={
-                    prStatus.blockingSignal.kind
-                  }
-                  data-pr-tone={prStatus.blockingSignal.tone}
-                  aria-hidden="true"
+              const memberSummary = stackMemberSummary(memberLabel, prStatus);
+              const icon = pr && (
+                <SessionPrStateIcon
+                  state={pr.state}
+                  isDraft={prStatus?.isDraft}
                 />
-              ) : null;
+              );
+              const signal = (
+                <StackPrSignal
+                  status={prStatus}
+                  interactive={Boolean(entry.onOpen)}
+                  className={styles.sessionDetailsStackSignalDot}
+                />
+              );
               return (
                 <Fragment key={entry.sessionId}>
                   {index > 0 && (
@@ -1254,14 +1265,9 @@ export function SessionDetailsContent({
                         entry.onOpen?.();
                       }}
                     >
-                      {entry.pr && (
-                        <SessionPrStateIcon
-                          state={entry.pr.state}
-                          isDraft={prStatus?.isDraft}
-                        />
-                      )}
-                      {entry.label}
-                      {blockingDot}
+                      {icon}
+                      {memberLabel}
+                      {signal}
                     </button>
                   ) : (
                     <span
@@ -1282,20 +1288,12 @@ export function SessionDetailsContent({
                       }
                       title={memberSummary}
                     >
-                      {entry.pr && (
-                        <SessionPrStateIcon
-                          state={entry.pr.state}
-                          isDraft={prStatus?.isDraft}
-                        />
-                      )}
-                      {entry.label}
+                      {icon}
+                      {memberLabel}
                       {entry.current
                         ? ` (${t('sidebar.sessionStackCurrent')})`
                         : ''}
-                      {blockingDot}
-                      {prStatus?.summary ? (
-                        <span className="sr-only">{` · ${prStatus.summary}`}</span>
-                      ) : null}
+                      {signal}
                     </span>
                   )}
                 </Fragment>

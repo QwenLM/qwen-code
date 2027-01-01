@@ -30,11 +30,14 @@ export function selectStackMemberDeliveryPr(
   prs: readonly DaemonSessionPrInfo[] | undefined,
 ): DaemonSessionPrInfo | undefined {
   if (!Array.isArray(prs)) return undefined;
+  let fallback: DaemonSessionPrInfo | undefined;
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i];
-    if (pr && isDelivery(pr)) return pr;
+    if (!pr || !isDelivery(pr)) continue;
+    if (isActivePrState(pr)) return pr;
+    fallback ??= pr;
   }
-  return undefined;
+  return fallback;
 }
 
 function isSessionRow(value: unknown): value is DaemonSessionSummary {

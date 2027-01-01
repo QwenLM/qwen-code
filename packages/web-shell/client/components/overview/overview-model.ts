@@ -184,8 +184,8 @@ export function findSessionCardForMonitorCard(
 export function getStackMemberLabel(
   card: SessionCard | undefined,
   sessionId: string,
+  pr = selectStackMemberDeliveryPr(card?.prs),
 ): string {
-  const pr = selectStackMemberDeliveryPr(card?.prs);
   if (pr) return `#${pr.number}`;
   return card?.label || sessionId.slice(0, 8);
 }

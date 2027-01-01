@@ -43,8 +43,10 @@ Session Overview 的右侧面板可以在队列旁打开会话，但不带任何
 
 ## 方案
 
-- `overview-model.ts`：导出 `getStackMemberLabel(card, sessionId)`（最新非
-  review PR 编号，否则显示名称，否则短 id），供总览依赖链弹层与新的侧边栏共用。
+- `overview-model.ts`：总览弹层与侧边栏共用 `getStackMemberLabel`。优先选最新的活跃交付 PR，
+  再依次回退到最新终态交付 PR、显示名称和短 id。编号和状态来自同一绑定，避免已合入 PR 遮蔽活跃阻塞项。
+- 验证头部菜单使用相同优先级，刷新 PR 后详情与堆叠项同步更新，确认评论后无需重开视图即可清除提示。
+  只读项为屏幕阅读器提供摘要，按钮只播报一次。
 - `OverviewStackBadge.tsx`：移除本地标签函数，改用共享的
   `getStackMemberLabel`。
 - `OverviewSideStackBar.tsx`：仅当 `card.stack` 存在时渲染的紧凑栏。显示带树
