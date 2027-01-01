@@ -84,6 +84,13 @@ export function ManagedGitHubPrsDialogs({
       )}
       {bindPrTarget && (
         <BindSessionPrDialog
+          key={JSON.stringify([
+            storageKey,
+            clientId,
+            bindPrTarget.workspace?.workspaceId,
+            bindPrTarget.sessionId,
+          ])}
+          managedSessionId={bindPrTarget.sessionId}
           workspaceCwd={bindPrTarget.workspace?.workspaceId ?? ''}
           busy={bindPrBusy}
           error={bindPrError}

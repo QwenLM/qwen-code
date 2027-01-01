@@ -48,6 +48,13 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'resources.confirm': 'Confirm release',
   'resources.released': 'Released',
   'resources.skipped': 'Not released',
+  'managed.prRefreshPending':
+    'PR bindings are changing. Refresh when the update finishes.',
+  'managed.prRefreshUnsupported':
+    'This workspace does not support online PR refresh. Your bindings are unchanged.',
+  'managed.prRefreshCredentials':
+    'Refreshing PRs requires GitHub credentials. Your bindings are unchanged.',
+  'managed.prRefreshFailed': 'PR refresh failed. Showing the previous results.',
   'managed.prListExpired': 'This list has expired. Refresh to load it again.',
   'managed.prListTimeout':
     'Refresh timed out. Showing the last successful result.',
@@ -325,6 +332,14 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'resources.confirm': '解放を確定',
   'resources.released': '解放済み',
   'resources.skipped': '未解放',
+  'managed.prRefreshPending':
+    'PR の紐付けを変更中です。完了後に更新してください。',
+  'managed.prRefreshUnsupported':
+    'このワークスペースでは PR のオンライン更新はサポートされていません。紐付けは変更されていません。',
+  'managed.prRefreshCredentials':
+    'PR の更新には GitHub の認証情報が必要です。紐付けは変更されていません。',
+  'managed.prRefreshFailed':
+    'PR の更新に失敗しました。前回の結果を表示しています。',
   'managed.prListExpired': '一覧の有効期限が切れました。更新してください。',
   'managed.prListTimeout':
     '更新がタイムアウトしました。前回取得した結果を表示しています。',
@@ -609,6 +624,10 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'resources.confirm': '确认释放',
   'resources.released': '已释放',
   'resources.skipped': '未释放',
+  'managed.prRefreshPending': '正在更改 PR 绑定，请在完成后刷新。',
+  'managed.prRefreshUnsupported': '此工作区不支持在线刷新 PR，原有绑定已保留。',
+  'managed.prRefreshCredentials': '刷新 PR 需要 GitHub 凭据，原有绑定已保留。',
+  'managed.prRefreshFailed': '刷新 PR 失败，仍显示上次的结果。',
   'managed.prListExpired': '列表已过期，请刷新。',
   'managed.prListTimeout': '刷新超时，正在显示上次成功获取的结果。',
   'managed.workspaceRemovedList': '已移除的工作区',
@@ -877,6 +896,12 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'resources.confirm': '確認釋放',
   'resources.released': '已釋放',
   'resources.skipped': '未釋放',
+  'managed.prRefreshPending': '正在變更 PR 繫結，請在完成後重新整理。',
+  'managed.prRefreshUnsupported':
+    '此工作區不支援線上重新整理 PR，已保留原有繫結。',
+  'managed.prRefreshCredentials':
+    '重新整理 PR 需要 GitHub 憑證，已保留原有繫結。',
+  'managed.prRefreshFailed': '重新整理 PR 失敗，仍顯示上次的結果。',
   'managed.prListExpired': '清單已過期，請重新整理。',
   'managed.prListTimeout': '重新整理逾時，正在顯示上次成功取得的結果。',
   'managed.workspaceRemovedList': '已移除的工作區',
@@ -1146,6 +1171,14 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'resources.confirm': 'Подтвердить освобождение',
   'resources.released': 'Освобождён',
   'resources.skipped': 'Не освобождён',
+  'managed.prRefreshPending':
+    'Привязки PR меняются. Обновите данные после завершения операции.',
+  'managed.prRefreshUnsupported':
+    'Эта рабочая область не поддерживает обновление PR через сеть. Привязки сохранены.',
+  'managed.prRefreshCredentials':
+    'Для обновления PR нужны учётные данные GitHub. Привязки сохранены.',
+  'managed.prRefreshFailed':
+    'Не удалось обновить PR. Показаны предыдущие результаты.',
   'managed.prListExpired': 'Срок действия списка истёк. Обновите его.',
   'managed.prListTimeout':
     'Время обновления истекло. Показан последний успешный результат.',
@@ -1430,6 +1463,13 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'resources.confirm': 'تأكيد التحرير',
   'resources.released': 'تم التحرير',
   'resources.skipped': 'لم يتم التحرير',
+  'managed.prRefreshPending':
+    'يجري تغيير روابط طلبات السحب. حدّثها بعد اكتمال العملية.',
+  'managed.prRefreshUnsupported':
+    'مساحة العمل هذه لا تدعم تحديث طلبات السحب عبر الإنترنت. لم تتغيّر الروابط.',
+  'managed.prRefreshCredentials':
+    'يتطلّب تحديث طلبات السحب بيانات اعتماد GitHub. لم تتغيّر الروابط.',
+  'managed.prRefreshFailed': 'تعذّر تحديث طلبات السحب. تظهر النتائج السابقة.',
   'managed.prListExpired': 'انتهت صلاحية القائمة. حدّثها لتحميلها مجددًا.',
   'managed.prListTimeout': 'انتهت مهلة التحديث. تُعرض آخر نتيجة ناجحة.',
   'managed.workspaceRemovedList': 'مساحات العمل المُزالة',
