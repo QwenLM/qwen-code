@@ -20,6 +20,10 @@ import {
   type SidebarPaletteBridge,
   type UseAppCommandPaletteArgs,
 } from './command-palette-app-wiring';
+import {
+  continueGuardedNavigation,
+  registerUnsavedNavigationGuard,
+} from '../../unsaved-navigation-guard';
 
 const insertCommand: CommandInfo = {
   name: 'review',
@@ -121,6 +125,8 @@ function makeAppPaletteArgs(
     onOpenSettingTarget: vi.fn(),
     projectFeaturesAvailable: true,
     setPluginInitialTab: vi.fn(),
+    setPluginWorkspaceCwd: vi.fn(),
+    setPluginNavigationRequest: vi.fn(),
     openPanel: vi.fn(),
     onOpenTokenUsage: vi.fn(),
     onOpenContextUsage: vi.fn(),
@@ -444,6 +450,7 @@ describe('useAppCommandPalette', () => {
     expect(result.current.onOpenSkills).toBeTypeOf('function');
     act(() => result.current.onOpenSkills?.());
     expect(args.setPluginInitialTab).toHaveBeenCalledExactlyOnceWith('skills');
+    expect(args.setPluginNavigationRequest).toHaveBeenCalledOnce();
     expect(args.closeMobileDrawer).toHaveBeenCalledOnce();
     expect(args.openPanel).toHaveBeenCalledExactlyOnceWith('plugins');
 
@@ -464,6 +471,29 @@ describe('useAppCommandPalette', () => {
     expect(args.setPluginInitialTab).toHaveBeenCalledExactlyOnceWith('skills');
     expect(args.closeMobileDrawer).toHaveBeenCalledOnce();
     expect(args.openPanel).toHaveBeenCalledExactlyOnceWith('plugins');
+  });
+  it('defers opening skills while an unsaved navigation guard is active', () => {
+    const args = makeAppPaletteArgs();
+    const { result } = renderHook(() => useAppCommandPalette(args));
+    const guarded: Array<() => void> = [];
+    const unregister = registerUnsavedNavigationGuard((proceed) => {
+      guarded.push(proceed);
+    });
+    try {
+      act(() => result.current.onOpenSkills?.());
+      expect(args.setPluginInitialTab).not.toHaveBeenCalled();
+      expect(args.setPluginNavigationRequest).not.toHaveBeenCalled();
+      expect(args.openPanel).not.toHaveBeenCalled();
+      expect(guarded).toHaveLength(1);
+      act(() => continueGuardedNavigation(guarded[0]!));
+      expect(args.setPluginInitialTab).toHaveBeenCalledExactlyOnceWith(
+        'skills',
+      );
+      expect(args.setPluginNavigationRequest).toHaveBeenCalledOnce();
+      expect(args.openPanel).toHaveBeenCalledExactlyOnceWith('plugins');
+    } finally {
+      unregister();
+    }
   });
   it('runs palette commands through the shared editor and closes panels', () => {
     vi.useFakeTimers();

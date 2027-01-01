@@ -1460,6 +1460,10 @@ button.livePendingSession:hover {
   --more-indent: 44px;
 }
 
+.compactTreeRow + .showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 30px;
+}
+
 .selectionRow + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 60px;
 }

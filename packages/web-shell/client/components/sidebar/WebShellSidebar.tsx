@@ -125,6 +125,10 @@ import { useSidebarActionQueue } from './use-sidebar-action-queue';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
 import { LanguageSwitcher } from '../LanguageSwitcher';
+import {
+  runNavigationWithGuard,
+  runNavigationWithGuardAsync,
+} from '../../unsaved-navigation-guard';
 import { useWebShellNavigation } from '../../navigation';
 import { resolveLiveSessionWorkspaceCwd } from '../../daemon/session/session-context';
 import {
@@ -1239,23 +1243,26 @@ export function WebShellSidebar({
   // from there would silently clear the user's desktop collapse preference.
   const openNavigation = useCallback(
     (open: (() => unknown) | undefined, restoresColumn = false) => {
-      const opened = open?.();
-      if (opened === false) return;
-      if (railLayout) {
-        setMoreOpen(false);
-        setHomePreviewOpen(false);
-        if (restoresColumn && collapsed) onCollapsedChange(false);
-      }
+      runNavigationWithGuard(() => {
+        const opened = open?.();
+        if (opened === false) return;
+        if (railLayout) {
+          setMoreOpen(false);
+          setHomePreviewOpen(false);
+          if (restoresColumn && collapsed) onCollapsedChange(false);
+        }
+      });
     },
     [railLayout, collapsed, onCollapsedChange],
   );
   const handleLoadStandaloneSession = useMemo(
     () =>
       onLoadStandaloneSession
-        ? (sessionId: string, displayName?: string) => {
-            setHomePreviewOpen(false);
-            return onLoadStandaloneSession(sessionId, displayName);
-          }
+        ? (sessionId: string, displayName?: string) =>
+            runNavigationWithGuardAsync(() => {
+              setHomePreviewOpen(false);
+              return onLoadStandaloneSession(sessionId, displayName);
+            })
         : undefined,
     [onLoadStandaloneSession],
   );
@@ -2633,19 +2640,19 @@ export function WebShellSidebar({
   }, [workspace.client, lockedWorkspaceCwd, activityEnabled]);
   const toggleActivity = useCallback(() => {
     if (!activityEnabled) return;
-    if (
-      !activityOpen &&
-      !homePreviewOpen &&
-      homeHidden &&
-      onOpenHome?.() === false
-    )
-      return;
-    if (!activityOpen) {
-      setSearchOpen(false);
+    const toggle = () => {
+      if (!activityOpen) setSearchOpen(false);
+      setActivityOpen((value) => !value);
+      if (!activityOpen && !homePreviewOpen && collapsed)
+        onCollapsedChange(false);
+    };
+    if (!activityOpen && !homePreviewOpen && homeHidden) {
+      runNavigationWithGuard(() => {
+        if (onOpenHome?.() !== false) toggle();
+      });
+    } else {
+      toggle();
     }
-    setActivityOpen((value) => !value);
-    if (!activityOpen && !homePreviewOpen && collapsed)
-      onCollapsedChange(false);
   }, [
     activityEnabled,
     activityOpen,
@@ -4381,45 +4388,47 @@ export function WebShellSidebar({
 
   const handleNewSession = useCallback(
     (workspaceCwd?: string, fromRecent = false) => {
-      if (creatingSessionRef.current) return;
-      if (overloadPaused) {
-        if (onOverloadRefused) {
-          onOverloadRefused();
-        } else {
-          onError(
-            new Error(t('sidebar.overloadPaused')),
-            t('sidebar.overloadPaused'),
-          );
+      runNavigationWithGuard(() => {
+        if (creatingSessionRef.current) return;
+        if (overloadPaused) {
+          if (onOverloadRefused) {
+            onOverloadRefused();
+          } else {
+            onError(
+              new Error(t('sidebar.overloadPaused')),
+              t('sidebar.overloadPaused'),
+            );
+          }
+          return;
         }
-        return;
-      }
 
-      creatingSessionRef.current = true;
-      setCreatingSession(true);
-      setPendingRecentCreation(
-        fromRecent ? { previousIdentity: currentRowIdentity } : null,
-      );
-      void (async () => {
-        try {
-          const created = await onNewSession(workspaceCwd);
-          if (!created) setPendingRecentCreation(null);
-          if (created && sessionContent === undefined) {
-            bumpWorkspaceReload();
-            const ownerCwd = workspaceCwd ?? primaryWorkspaceCwd;
-            if (ownerCwd) {
-              sessionCatalogController.refreshWorkspace(ownerCwd);
+        creatingSessionRef.current = true;
+        setCreatingSession(true);
+        setPendingRecentCreation(
+          fromRecent ? { previousIdentity: currentRowIdentity } : null,
+        );
+        void (async () => {
+          try {
+            const created = await onNewSession(workspaceCwd);
+            if (!created) setPendingRecentCreation(null);
+            if (created && sessionContent === undefined) {
+              bumpWorkspaceReload();
+              const ownerCwd = workspaceCwd ?? primaryWorkspaceCwd;
+              if (ownerCwd) {
+                sessionCatalogController.refreshWorkspace(ownerCwd);
+              }
             }
+          } catch (err) {
+            setPendingRecentCreation(null);
+            if (!isAbortError(err)) {
+              onError(err, t('sidebar.newSessionFailed'));
+            }
+          } finally {
+            creatingSessionRef.current = false;
+            setCreatingSession(false);
           }
-        } catch (err) {
-          setPendingRecentCreation(null);
-          if (!isAbortError(err)) {
-            onError(err, t('sidebar.newSessionFailed'));
-          }
-        } finally {
-          creatingSessionRef.current = false;
-          setCreatingSession(false);
-        }
-      })();
+        })();
+      });
     },
     [
       bumpWorkspaceReload,
@@ -4439,40 +4448,42 @@ export function WebShellSidebar({
   // new task; only the creation callback differs.
   const handleNewWorktreeSession = useCallback(
     (workspaceCwd?: string) => {
-      if (!onNewWorktreeSession || creatingSessionRef.current) return;
-      if (overloadPaused) {
-        if (onOverloadRefused) {
-          onOverloadRefused();
-        } else {
-          onError(
-            new Error(t('sidebar.overloadPaused')),
-            t('sidebar.overloadPaused'),
-          );
+      runNavigationWithGuard(() => {
+        if (!onNewWorktreeSession || creatingSessionRef.current) return;
+        if (overloadPaused) {
+          if (onOverloadRefused) {
+            onOverloadRefused();
+          } else {
+            onError(
+              new Error(t('sidebar.overloadPaused')),
+              t('sidebar.overloadPaused'),
+            );
+          }
+          return;
         }
-        return;
-      }
 
-      creatingSessionRef.current = true;
-      setCreatingSession(true);
-      void (async () => {
-        try {
-          const created = await onNewWorktreeSession(workspaceCwd);
-          if (created) {
-            bumpWorkspaceReload();
-            const ownerCwd = workspaceCwd ?? primaryWorkspaceCwd;
-            if (ownerCwd) {
-              sessionCatalogController.refreshWorkspace(ownerCwd);
+        creatingSessionRef.current = true;
+        setCreatingSession(true);
+        void (async () => {
+          try {
+            const created = await onNewWorktreeSession(workspaceCwd);
+            if (created) {
+              bumpWorkspaceReload();
+              const ownerCwd = workspaceCwd ?? primaryWorkspaceCwd;
+              if (ownerCwd) {
+                sessionCatalogController.refreshWorkspace(ownerCwd);
+              }
             }
+          } catch (err) {
+            if (!isAbortError(err)) {
+              onError(err, t('sidebar.newSessionFailed'));
+            }
+          } finally {
+            creatingSessionRef.current = false;
+            setCreatingSession(false);
           }
-        } catch (err) {
-          if (!isAbortError(err)) {
-            onError(err, t('sidebar.newSessionFailed'));
-          }
-        } finally {
-          creatingSessionRef.current = false;
-          setCreatingSession(false);
-        }
-      })();
+        })();
+      });
     },
     [
       bumpWorkspaceReload,
@@ -4492,55 +4503,59 @@ export function WebShellSidebar({
       workspaceCwd?: string,
       artifactCount?: number,
       historyMode?: 'replace',
+      approvedNavigation?: boolean,
     ) => {
       const sessionIdentity = getSessionIdentity(
         sessionId,
         workspaceCwd || primaryWorkspaceCwd,
       );
       if (sessionIdentity === currentSessionIdentity) {
-        onSelectCurrentSession?.();
+        if (approvedNavigation) onSelectCurrentSession?.();
+        else runNavigationWithGuard(() => onSelectCurrentSession?.());
         return;
       }
       if (busySessionIdsRef.current.has(sessionIdentity)) return;
-      setCompletedUnreadIds((current) => {
-        if (!current.has(sessionIdentity)) return current;
-        const next = new Set(current);
-        next.delete(sessionIdentity);
-        return next;
-      });
-      setSessionBusy(sessionId, true, workspaceCwd);
-      void (async () => {
-        try {
-          // Preserve the two-argument call shape when no count is known:
-          // embedders (and their tests) pin the exact argument list, and an
-          // explicit undefined third argument is a different call.
-          if (historyMode) {
-            await onLoadSession(
-              sessionId,
-              workspaceCwd,
-              artifactCount,
-              historyMode,
-            );
-          } else if (artifactCount !== undefined) {
-            await onLoadSession(sessionId, workspaceCwd, artifactCount);
-          } else {
-            await onLoadSession(sessionId, workspaceCwd);
+      const beginLoad = () => {
+        setCompletedUnreadIds((current) => {
+          if (!current.has(sessionIdentity)) return current;
+          const next = new Set(current);
+          next.delete(sessionIdentity);
+          return next;
+        });
+        setSessionBusy(sessionId, true, workspaceCwd);
+        void (async () => {
+          try {
+            // Keep the two-argument call shape when no count is known.
+            if (historyMode) {
+              await onLoadSession(
+                sessionId,
+                workspaceCwd,
+                artifactCount,
+                historyMode,
+              );
+            } else if (artifactCount !== undefined) {
+              await onLoadSession(sessionId, workspaceCwd, artifactCount);
+            } else {
+              await onLoadSession(sessionId, workspaceCwd);
+            }
+          } catch (err) {
+            if (isPermanentlyMissingSessionError(err)) {
+              markSessionCatalogDeleted(
+                workspace.client,
+                [sessionId],
+                workspaceCwd ?? primaryWorkspaceCwd,
+              );
+            }
+            if (!isAbortError(err)) {
+              onError(err, t('sidebar.switchFailed'));
+            }
+          } finally {
+            setSessionBusy(sessionId, false, workspaceCwd);
           }
-        } catch (err) {
-          if (isPermanentlyMissingSessionError(err)) {
-            markSessionCatalogDeleted(
-              workspace.client,
-              [sessionId],
-              workspaceCwd ?? primaryWorkspaceCwd,
-            );
-          }
-          if (!isAbortError(err)) {
-            onError(err, t('sidebar.switchFailed'));
-          }
-        } finally {
-          setSessionBusy(sessionId, false, workspaceCwd);
-        }
-      })();
+        })();
+      };
+      if (approvedNavigation) beginLoad();
+      else runNavigationWithGuard(beginLoad);
     },
     [
       currentSessionIdentity,
@@ -6566,7 +6581,7 @@ export function WebShellSidebar({
               }),
               kind: 'open' as const,
               run: () => {
-                void autofixPrCtx.openWatch(entry);
+                void autofixPrCtx.openWatch(entry).catch(() => undefined);
               },
             },
           ];
@@ -7489,7 +7504,7 @@ export function WebShellSidebar({
           recent: Boolean(recent),
         });
         if (isCurrent && !connection.error && standalone) {
-          onSelectCurrentSession?.();
+          runNavigationWithGuard(() => onSelectCurrentSession?.());
         } else if (standalone) standalone.onOpen();
         else
           handleLoadSession(
@@ -8928,7 +8943,10 @@ export function WebShellSidebar({
     {
       onNewSession,
       overloadPaused,
-      onSelectWorkspace,
+      onSelectWorkspace: onSelectWorkspace
+        ? (workspaceCwd) =>
+            runNavigationWithGuard(() => onSelectWorkspace(workspaceCwd))
+        : undefined,
       selectedWorkspaceCwd: workflowWorkspaceCwd,
       onOpenSettings: customSettingsHandler ?? onOpenSettings,
       onOpenPlugins,
@@ -9718,7 +9736,7 @@ export function WebShellSidebar({
           session.artifactCount,
         );
       } else if (current && !connection.error) {
-        onSelectCurrentSession?.();
+        runNavigationWithGuard(() => onSelectCurrentSession?.());
       } else {
         try {
           await handleLoadStandaloneSession?.(
@@ -11737,7 +11755,17 @@ export function WebShellSidebar({
                       standalone,
                     })
                   }
-                  onNewSession={onNewStandaloneSession}
+                  onNewSession={
+                    onNewStandaloneSession
+                      ? () => {
+                          let result: boolean | Promise<boolean> | undefined;
+                          runNavigationWithGuard(() => {
+                            result = onNewStandaloneSession();
+                          });
+                          return result ?? false;
+                        }
+                      : undefined
+                  }
                   newSessionDisabled={newSessionDisabled}
                   onLoadSession={handleLoadStandaloneSession}
                   onRenameSession={(sessionId, displayName) =>

@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => {
     installWorkspaceConfigSkillArchive: vi.fn(),
     getWorkspaceSkillInstallAttempt: vi.fn(),
     deleteWorkspaceConfigSkill: vi.fn(),
+    workspaceConfigSkillFiles: vi.fn(),
   };
   const client = {
     workspaceByCwd: vi.fn(() => workspaceClient),
@@ -36,6 +37,7 @@ const mocks = vi.hoisted(() => {
     installWorkspaceConfigSkillArchive: vi.fn(),
     getWorkspaceSkillInstallAttempt: vi.fn(),
     deleteWorkspaceConfigSkill: vi.fn(),
+    workspaceConfigSkillFiles: vi.fn(),
   };
   const actions = {
     loadSkillsStatus: vi.fn(async () => legacyStatus),
@@ -105,6 +107,7 @@ describe('useDaemonSkills', () => {
       mocks.client.installWorkspaceConfigSkillArchive,
       mocks.client.getWorkspaceSkillInstallAttempt,
       mocks.client.deleteWorkspaceConfigSkill,
+      mocks.client.workspaceConfigSkillFiles,
     ]) {
       fn.mockClear();
     }
@@ -229,6 +232,64 @@ describe('useDaemonSkills', () => {
     });
   });
 
+  it('routes skill file operations by scope and reads through the workspace client', async () => {
+    mocks.context.current.capabilities.features = ['workspace_skill_files'];
+    const makeFiles = () => ({
+      listFiles: vi.fn().mockResolvedValue({ files: [] }),
+      readFile: vi.fn().mockResolvedValue({ content: 'ok' }),
+      create: vi.fn().mockResolvedValue({ skillName: 'x' }),
+      writeFile: vi.fn().mockResolvedValue({ skillName: 'x' }),
+      deleteFile: vi.fn().mockResolvedValue({ deleted: true }),
+      refreshFromSource: vi.fn().mockResolvedValue({ skillName: 'x' }),
+    });
+    const workspaceFiles = makeFiles();
+    const globalFiles = makeFiles();
+    mocks.workspaceClient.workspaceConfigSkillFiles.mockReturnValue(
+      workspaceFiles,
+    );
+    mocks.client.workspaceConfigSkillFiles.mockReturnValue(globalFiles);
+    mocks.workspaceClient.ensureRuntime.mockResolvedValue(undefined);
+    await renderHook();
+    await act(async () => {
+      await result?.listFiles('x');
+      await result?.readFile('x', 'SKILL.md');
+      await result?.create({ name: 'x', description: 'd', scope: 'global' });
+      await result?.create({ name: 'x', description: 'd', scope: 'workspace' });
+      await result?.writeFile('x', {
+        scope: 'global',
+        path: 'SKILL.md',
+        content: 'g',
+      });
+      await result?.writeFile('x', {
+        scope: 'workspace',
+        path: 'SKILL.md',
+        content: 'w',
+      });
+      await result?.deleteFile('x', 'x.md', 'global');
+      await result?.deleteFile('x', 'x.md', 'workspace');
+      await result?.refreshFromSource('x', 'global');
+      await result?.refreshFromSource('x', 'workspace');
+    });
+    expect(workspaceFiles.listFiles).toHaveBeenCalledWith('x', undefined);
+    expect(workspaceFiles.readFile).toHaveBeenCalledWith(
+      'x',
+      'SKILL.md',
+      undefined,
+    );
+    for (const [filesClient, scope] of [
+      [globalFiles, 'global'],
+      [workspaceFiles, 'workspace'],
+    ] as const) {
+      expect(filesClient.create).toHaveBeenCalledOnce();
+      expect(filesClient.writeFile).toHaveBeenCalledWith('x', {
+        scope,
+        path: 'SKILL.md',
+        content: scope === 'global' ? 'g' : 'w',
+      });
+      expect(filesClient.deleteFile).toHaveBeenCalledWith('x', 'x.md', scope);
+      expect(filesClient.refreshFromSource).toHaveBeenCalledWith('x', scope);
+    }
+  });
   it('does not route a legacy secondary workspace to primary', async () => {
     function SecondaryHookHost() {
       result = useDaemonSkills({

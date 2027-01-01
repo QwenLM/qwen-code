@@ -110,6 +110,16 @@ test('changes desktop effort from the hover card without sending a model change 
   await expect(modelButton).toHaveAccessibleName(/Thinking Off/);
   await openReasoning(page, 'qwen3.8-max');
   await expect.poll(() => reloads).toBe(1);
+  const popover = page.locator('[data-web-shell-model-picker]');
+  const rightEdge = (el: Element) => el.getBoundingClientRect().right;
+  await expect
+    .poll(async () =>
+      Math.abs(
+        (await popover.evaluate(rightEdge)) -
+          (await modelButton.evaluate(rightEdge)),
+      ),
+    )
+    .toBeLessThanOrEqual(1);
   const controls = page.locator('[data-web-shell-model-reasoning]');
   await controls.locator('[data-web-shell-effort="medium"]').click();
   await expect(controls).toHaveCount(0);
