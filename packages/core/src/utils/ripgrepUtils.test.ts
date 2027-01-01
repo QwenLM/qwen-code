@@ -12,6 +12,7 @@ import {
   getBuiltinRipgrep,
   resolveRipgrep,
   runRipgrep,
+  withSingleRipgrepThread,
 } from './ripgrepUtils.js';
 import { fileExists } from './fileUtils.js';
 import { execCommand, isCommandAvailable } from './shell-utils.js';
@@ -52,11 +53,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 type RipgrepTestError = Error & {
   code?: string | number | undefined | null;
   signal?: string | null;
+  killed?: boolean;
 };
 
 function createExecError(
   message: string,
-  props: Partial<Pick<RipgrepTestError, 'code' | 'signal'>> = {},
+  props: Partial<Pick<RipgrepTestError, 'code' | 'signal' | 'killed'>> = {},
 ): RipgrepTestError {
   return Object.assign(new Error(message), props);
 }
@@ -570,11 +572,40 @@ describe('ripgrepUtils', () => {
       });
     });
 
-    it('does not retry canceled execution even when stderr mentions thread EAGAIN', async () => {
-      const error = abortError();
-      mockRipgrepAttempt({ error, stderr: THREAD_EAGAIN_STDERR });
+    it('aborts before spawning ripgrep when signal is already aborted', async () => {
+      await expect(
+        runRipgrep(jsonArgs(), abortedSignal()),
+      ).rejects.toMatchObject({
+        name: 'AbortError',
+      });
+      expect(execFile).not.toHaveBeenCalled();
+    });
 
-      const result = await runRipgrep(jsonArgs(), abortedSignal());
+    it('does not retry canceled execution even when stderr mentions thread EAGAIN', async () => {
+      await canUseRipgrep(true);
+      const controller = new AbortController();
+      const error = abortError();
+      execFile.mockImplementationOnce(
+        (
+          _command: string,
+          _args: string[],
+          _options: unknown,
+          callback: (
+            err: RipgrepTestError | null,
+            stdout?: string,
+            stderr?: string,
+          ) => void,
+        ) => {
+          const child = new EventEmitter();
+          queueMicrotask(() => {
+            controller.abort();
+            callback(error, '', THREAD_EAGAIN_STDERR);
+          });
+          return child;
+        },
+      );
+
+      const result = await runRipgrep(jsonArgs(), controller.signal);
 
       expect(execFile).toHaveBeenCalledTimes(1);
       expect(result).toMatchObject({
@@ -587,14 +618,34 @@ describe('ripgrepUtils', () => {
     });
 
     it('marks canceled execution with partial stdout as incomplete and drops the last line', async () => {
+      await canUseRipgrep(true);
+      const controller = new AbortController();
       const error = abortError();
-      mockRipgrepAttempt({
-        error,
-        stdout: 'file.ts:1:complete\nfile.ts:2:partial',
-        stderr: THREAD_EAGAIN_STDERR,
-      });
+      execFile.mockImplementationOnce(
+        (
+          _command: string,
+          _args: string[],
+          _options: unknown,
+          callback: (
+            err: RipgrepTestError | null,
+            stdout?: string,
+            stderr?: string,
+          ) => void,
+        ) => {
+          const child = new EventEmitter();
+          queueMicrotask(() => {
+            controller.abort();
+            callback(
+              error,
+              'file.ts:1:complete\nfile.ts:2:partial',
+              THREAD_EAGAIN_STDERR,
+            );
+          });
+          return child;
+        },
+      );
 
-      const result = await runRipgrep(jsonArgs(), abortedSignal());
+      const result = await runRipgrep(jsonArgs(), controller.signal);
 
       expect(result).toMatchObject({
         stdout: 'file.ts:1:complete',
@@ -603,6 +654,74 @@ describe('ripgrepUtils', () => {
         recovery: onBuiltin({ retryTriggered: false }),
       });
       expect(result.recovery.failureKind).toBeUndefined();
+    });
+
+    it('passes custom RipgrepRunOptions and classifies SIGKILL timeout', async () => {
+      const error = createExecError('Command timed out', {
+        signal: 'SIGKILL',
+        killed: true,
+      });
+      mockRipgrepAttempt({
+        error,
+        stdout: 'file.ts:1:complete\nfile.ts:2:partial',
+      });
+
+      const result = await runRipgrep(
+        ['--json', '--threads', '2', '--', '.'],
+        undefined,
+        true,
+        {
+          timeoutMs: 10_000,
+          maxBufferBytes: 4 * 1024 * 1024,
+          killSignal: 'SIGKILL',
+          cwd: '/tmp',
+        },
+      );
+
+      expect(execFile).toHaveBeenCalledWith(
+        expect.any(String),
+        ['--json', '--threads', '2', '--', '.'],
+        expect.objectContaining({
+          timeout: 10_000,
+          maxBuffer: 4 * 1024 * 1024,
+          killSignal: 'SIGKILL',
+          cwd: '/tmp',
+        }),
+        expect.any(Function),
+      );
+      expect(result).toMatchObject({
+        stdout: 'file.ts:1:complete',
+        incomplete: true,
+        error,
+        recovery: onBuiltin({ retryTriggered: false, failureKind: 'timeout' }),
+      });
+    });
+
+    it('retries --threads 2 on EAGAIN and ignores --threads after --', async () => {
+      expect(
+        withSingleRipgrepThread(['--json', '--threads', '2', '--', '.']),
+      ).toEqual(['--json', '--threads', '1', '--', '.']);
+      expect(
+        withSingleRipgrepThread(['--json', '--', '--threads', '2']),
+      ).toBeNull();
+
+      mockRipgrepAttempt({
+        error: exitError(2),
+        stderr: THREAD_EAGAIN_STDERR,
+      });
+      mockRipgrepAttempt({ stdout: 'file.ts:1:needle\n' });
+
+      const result = await runRipgrep(['--json', '--threads', '2', '--', '.']);
+
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(execFile.mock.calls[1][1]).toEqual([
+        '--json',
+        '--threads',
+        '1',
+        '--',
+        '.',
+      ]);
+      expect(result).toEqual(retriedWithOneThread());
     });
 
     it('does not retry unconfirmed resource unavailable text', async () => {
