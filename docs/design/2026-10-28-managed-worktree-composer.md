@@ -18,6 +18,22 @@ The popover reuses daemon's Git mode/current branch/worktree labels, first-messa
 
 Checking/errors remain visible after closing. Busy/loading/pending state freezes edits and the clear button, while unsupported worktrees can return to current mode. Existing pending requests, including explicit base refs created before this simplification, retry their exact stored payload and idempotency key. File references remain unavailable until the target worktree is ready. Controlled open state retains dialogOpen and disabled on the composer for focus protection. Shared hooks, daemon behavior, backend lifecycle, authorization and storage guards remain unchanged.
 
+## When creation is unavailable
+
+Only `supported: false` from the current provider, client, workspace and directory disables Worktree. Keep that answer while refreshing the same directory, discard stale responses, and let a new result replace it. A failed request, a `pw_` ID or a remote node label does not establish support or denial. LOCAL and SSH_LOCAL use the same check. EXTERNAL has no new creation or cleanup protocol.
+
+On denial, explain that edits affect the original directory without Git worktree isolation. Keep ordinary sends available. An existing isolation choice stays selected and blocks sending until a fresh check succeeds or the user explicitly switches back. Only when the denied picker opens, check the workspace’s retained worktrees: hide empty management, keep existing records accessible even from another directory, and let the manager retry a failed list. Verify these cases and a directory change during refresh.
+
+## Unsent draft isolation
+
+Reloading or revisiting the composer must not restore a first message on the current branch if the user chose Worktree. Keep the existing composer scope, including the provider and any handoff source. Bind the choice to the draft text and exact workspace/relative directory, not to a user preference. Do not store a second copy of the prompt or any capability result. Wait for the real workspace directory, not the provisional `.`. Recheck support before sending; missing or denied support must block creation until the user explicitly resets the choice. Changing sources or clearing the choice must not arm the next draft.
+
+The editor still shares draft text across tabs. Store the isolation choice in `sessionStorage` for this tab only: a relative directory and fingerprints, never the prompt, an absolute path or a URL parameter. An independent tab can read the text without inheriting or clearing the first tab’s choice. A browser that copies session storage on opening a tab gives it an independent snapshot. Closing a tab ends its choice; the old shared digest cannot establish a tab or recover a directory and is not used.
+
+After confirming the workspace and matching the draft, restore a manual directory such as `L/nested-repo` before preflight, even if the workspace defaults to `L`. Verify that only the exact restored directory is checked and sent. A different draft does not inherit isolation. If the saved target cannot be confirmed or the directory check fails, block sending and prompt for reselection rather than sending to the default. An explicit change of directory clears the choice in this tab only.
+
+A frozen creation takes precedence, including its original idempotency key and any legacy base ref. A confirmed creation consumes the choice. A definitive first rejection returns to editing; abandoning local confirmation returns the input, not a reusable request. Verify the restored chip, fresh preflight and `worktree: {}` in the first create request, plus reset, mismatched targets, capability loss and frozen retries. No Worker grants or API changes are involved.
+
 ## Simplification acceptance
 
 Verify that choosing Worktree closes the picker, changes the chip, creates nothing until the first message, and sends worktree: {} with the original input. Verify clear/current mode, unavailable-worktree errors without fallback, manager access, frozen retries including a legacy explicit base ref, and stale-workspace branch rejection. Run focused creator and Local popover tests, repository build/typecheck/bundle, and Chrome against the built frontend with the existing backend. This frontend-only increment needs no new Java package/startup or repeated Java tests; retain the existing shared verification budget and prior backend evidence.

@@ -165,6 +165,7 @@ export class ManagedRuntimeTerminals {
   private readonly mount: ManagedContextMount;
   private readonly wss = new WebSocketServer({ noServer: true });
   private readonly connection: (ws: WebSocket, req: IncomingMessage) => void;
+  private sealed = false;
   private disposed = false;
 
   constructor(
@@ -193,6 +194,7 @@ export class ManagedRuntimeTerminals {
     }
     if (
       this.disposed ||
+      this.sealed ||
       cancellation.aborted ||
       deadline === undefined ||
       deadline <= Date.now() ||
@@ -328,10 +330,10 @@ export class ManagedRuntimeTerminals {
     return undefined;
   }
 
-  private liveCount(selector: string): number {
+  private liveCount(selector?: string): number {
     let live = 0;
     for (const [terminalId, owner] of this.owners) {
-      if (owner !== selector) continue;
+      if (selector !== undefined && owner !== selector) continue;
       // A terminal mid-creation already charges the Session's budget; the
       // registry counts in-flight creations against its own ceiling too.
       if (this.registry.isCreating(terminalId)) {
@@ -342,6 +344,18 @@ export class ManagedRuntimeTerminals {
       if (state && !state.exited && !state.failed) live += 1;
     }
     return live;
+  }
+
+  hasActiveTerminals(): boolean {
+    if (this.liveCount() > 0) return true;
+    for (const state of this.commands.values()) {
+      if (state.exitCode === undefined) return true;
+    }
+    return false;
+  }
+
+  sealAdmission(): void {
+    this.sealed = true;
   }
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -372,7 +386,7 @@ export class ManagedRuntimeTerminals {
       );
       return;
     }
-    if (this.disposed) {
+    if (this.disposed || this.sealed) {
       refuseUpgrade(
         socket,
         503,

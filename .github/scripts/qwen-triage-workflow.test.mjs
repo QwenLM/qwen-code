@@ -652,7 +652,7 @@ describe('qwen-issue-followup-bot.yml: agent settings', () => {
     assert.ok(install, 'the pinned CLI install step must exist');
     assert.match(
       String(install.env?.QWEN_CLI_VERSION),
-      /^\d+\.\d+\.\d+$/,
+      /^\d+\.\d+\.\d+(?:-(?:beta|next|rc)\.\d+)?$/,
       'the install must pin an exact CLI version, not a dist-tag',
     );
     assert.ok(
@@ -695,21 +695,19 @@ describe('qwen-issue-followup-bot.yml: agent settings', () => {
       Array.isArray(core),
       'tools.core must be an array (registration allowlist)',
     );
-    for (const t of [
-      'write_file',
-      'run_shell_command(gh issue view)',
-      'run_shell_command(gh issue list)',
-      'run_shell_command(gh label list)',
-    ]) {
-      assert.ok(core.includes(t), `tools.core must include ${t}`);
-    }
+    assert.deepEqual(
+      core,
+      ['Write', 'Bash'],
+      'tools.core must use canonical bare tool names compatible with both 1.x next and 0.x legacy engines',
+    );
     for (const forbidden of [
+      'write_file',
       'run_shell_command(gh issue comment)',
       'run_shell_command(gh issue edit)',
     ]) {
       assert.ok(
         !core.includes(forbidden),
-        `planner tools.core must not include write command ${forbidden}`,
+        `planner tools.core must not include ${forbidden}`,
       );
     }
     assert.equal(followupJob['runs-on'], 'ubuntu-latest');
