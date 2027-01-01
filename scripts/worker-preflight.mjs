@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util';
 import { getHeapStatistics } from 'node:v8';
 
 import { getPinnedPnpmPackage } from './pnpm-package.js';
+import { findMissingPrerequisiteFiles } from './vitest-global-setup.js';
 
 const PROBE_TIMEOUT_MS = 15_000;
 const PROBE_MAX_BUFFER = 64 * 1024;
@@ -29,6 +30,7 @@ const ENV_ALLOWLIST = [
   'JAVA_HOME',
   'COREPACK_HOME',
   'XDG_CACHE_HOME',
+  'LOCALAPPDATA',
   'PLAYWRIGHT_BROWSERS_PATH',
 ];
 
@@ -247,6 +249,10 @@ export function collectPreflight({
         probeOptions,
       )
     : 'not checked';
+  const missingArtifacts = REQUIRED_ARTIFACTS.filter(
+    (artifact) => !isFile(join(cwd, artifact)),
+  );
+  missingArtifacts.push(...findMissingPrerequisiteFiles(cwd));
 
   return {
     platform: process.platform,
@@ -273,9 +279,7 @@ export function collectPreflight({
       probeOptions,
     ),
     treeFormatterDeclared: checkTreeFormatter(cwd),
-    missingArtifacts: REQUIRED_ARTIFACTS.filter(
-      (artifact) => !isFile(join(cwd, artifact)),
-    ),
+    missingArtifacts: [...new Set(missingArtifacts)],
     browser: browserStatus,
   };
 }

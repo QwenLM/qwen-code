@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { DIST_PREREQUISITES } from '../vitest-global-setup.js';
 import {
   buildProbeInvocation,
   buildSanitizedEnv,
@@ -121,6 +122,7 @@ describe('worker-preflight helpers', () => {
       java_home: '/jdk',
       COREPACK_HOME: '/cache/corepack',
       XDG_CACHE_HOME: '/cache',
+      LocalAppData: 'C:\\Users\\dev\\Local',
       PLAYWRIGHT_BROWSERS_PATH: '/browsers',
       COREPACK_ENABLE_NETWORK: '1',
       COREPACK_ENABLE_AUTO_PIN: '1',
@@ -141,6 +143,7 @@ describe('worker-preflight helpers', () => {
       JAVA_HOME: '/jdk',
       COREPACK_HOME: '/cache/corepack',
       XDG_CACHE_HOME: '/cache',
+      LOCALAPPDATA: 'C:\\Users\\dev\\Local',
       PLAYWRIGHT_BROWSERS_PATH: '/browsers',
       COREPACK_ENABLE_NETWORK: '0',
       COREPACK_ENABLE_AUTO_PIN: '0',
@@ -307,6 +310,9 @@ describe('worker-preflight helpers', () => {
   });
 
   it('distinguishes real formatItemName declarations from comments', () => {
+    expect(hasTreeFormatterDeclaration('xformatItemName?: () => string;')).toBe(
+      false,
+    );
     expect(hasTreeFormatterDeclaration('/* formatItemName?: */')).toBe(false);
     expect(
       hasTreeFormatterDeclaration(
@@ -342,6 +348,17 @@ describe('worker-preflight helpers', () => {
 });
 
 describe('worker-preflight CLI', () => {
+  it('does not run the CLI when imported', () => {
+    const result = spawnSync(
+      process.execPath,
+      ['--input-type=module', '-e', "import './scripts/worker-preflight.mjs'"],
+      { cwd: new URL('../../', import.meta.url), encoding: 'utf8' },
+    );
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+  });
+
   it('exposes worker:preflight in root package.json', () => {
     const rootPkg = JSON.parse(
       readFileSync(new URL('../../package.json', import.meta.url), 'utf8'),
@@ -382,19 +399,20 @@ describe('worker-preflight CLI', () => {
       ripgrep: 'missing',
       dockerCLI: 'missing',
       treeFormatterDeclared: null,
-      missingArtifacts: [
+      missingArtifacts: expect.arrayContaining([
         'packages/core/dist/index.js',
+        'packages/network-policy/package.json',
         'packages/sdk-typescript/dist/daemon/index.d.ts',
         'packages/web-shell/dist/types/index.d.ts',
-      ],
+      ]),
       browser: 'not checked',
     });
     expect(readdirSync(cwd)).toEqual(['package.json']);
   });
 
   it('rejects unknown options cleanly without stack trace', () => {
-    const result = runCli(['--command', 'echo']);
-    expect(result.status).not.toBe(0);
+    const result = runCli(['--command']);
+    expect(result.status).toBe(2);
     expect(result.stdout).toBe('');
     expect(result.stderr).toContain('worker:preflight:');
     expect(result.stderr).not.toMatch(/^\s+at\s+/m);
@@ -457,8 +475,9 @@ describe('worker-preflight CLI', () => {
       'corepack',
       [
         'if (process.env.WORKER_SENTINEL || process.env.OPENAI_API_KEY) process.exit(9);',
+        'if (!process.env.LOCALAPPDATA) process.exit(7);',
         "if (process.env.COREPACK_ENABLE_NETWORK !== '0' || process.env.COREPACK_ENABLE_AUTO_PIN !== '0') process.exit(8);",
-        "console.log('11.24.0');",
+        "process.stdout.write('11.24.0\\r\\n');",
       ].join('\n'),
     );
 
@@ -466,6 +485,7 @@ describe('worker-preflight CLI', () => {
       cwd,
       env: makeTestEnv({
         PATH: binDir,
+        LOCALAPPDATA: cwd,
         WORKER_SENTINEL: 'secret-value',
         OPENAI_API_KEY: 'sk-should-not-pass',
         COREPACK_ENABLE_NETWORK: '1',
@@ -503,38 +523,38 @@ describe('worker-preflight CLI', () => {
     }
   });
 
-  it('checks real build entry artifacts including packages/core/dist/index.js', () => {
+  it('reports missing workspace test prerequisites once alongside SDK and Web Shell artifacts', () => {
     const cwd = createTempDir('artifacts-');
-    writeFileSync(
-      path.join(cwd, 'package.json'),
-      JSON.stringify({ packageManager: 'pnpm@11.24.0' }),
-    );
-
-    // Wrong legacy path must not satisfy packages/core/dist/index.js.
-    mkdirSync(path.join(cwd, 'packages/core/dist/src'), { recursive: true });
-    writeFileSync(path.join(cwd, 'packages/core/dist/src/index.js'), '');
-
-    const before = runCli([], { cwd, env: makeTestEnv({ PATH: cwd }) });
-    expect(before.status).toBe(0);
-    expect(JSON.parse(before.stdout).missingArtifacts).toEqual([
-      'packages/core/dist/index.js',
-      'packages/sdk-typescript/dist/daemon/index.d.ts',
-      'packages/web-shell/dist/types/index.d.ts',
-    ]);
-
-    for (const rel of [
-      'packages/core/dist/index.js',
-      'packages/sdk-typescript/dist/daemon/index.d.ts',
-      'packages/web-shell/dist/types/index.d.ts',
-    ]) {
-      const full = path.join(cwd, rel);
-      mkdirSync(path.dirname(full), { recursive: true });
-      writeFileSync(full, '');
+    const write = (file, contents = '') => {
+      mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+      writeFileSync(path.join(cwd, file), contents);
+    };
+    const missing = () => {
+      const result = runCli([], { cwd, env: makeTestEnv({ PATH: cwd }) });
+      expect(result.status).toBe(0);
+      return JSON.parse(result.stdout).missingArtifacts;
+    };
+    const core = 'packages/core/dist/index.js';
+    const networkPolicy = 'packages/network-policy/dist/index.js';
+    for (const pkg of new Set(Object.values(DIST_PREREQUISITES).flat())) {
+      write(
+        `${pkg}/package.json`,
+        JSON.stringify({ name: path.basename(pkg), main: 'dist/index.js' }),
+      );
+      const entry = `${pkg}/dist/index.js`;
+      if (entry !== networkPolicy && entry !== core) write(entry);
     }
-
-    const after = runCli([], { cwd, env: makeTestEnv({ PATH: cwd }) });
-    expect(after.status).toBe(0);
-    expect(JSON.parse(after.stdout).missingArtifacts).toEqual([]);
+    write('packages/core/dist/src/index.js');
+    const generated = 'packages/cli/src/generated/git-commit.ts';
+    const sdk = 'packages/sdk-typescript/dist/daemon/index.d.ts';
+    const webShell = 'packages/web-shell/dist/types/index.d.ts';
+    expect(missing().sort()).toEqual(
+      [core, networkPolicy, generated, sdk, webShell].sort(),
+    );
+    for (const file of [core, generated, sdk, webShell]) write(file);
+    expect(missing()).toEqual([networkPolicy]);
+    write(networkPolicy);
+    expect(missing()).toEqual([]);
   });
 
   it('skips browser probe by default without importing playwright and reports missing when absent', () => {
@@ -544,6 +564,11 @@ describe('worker-preflight CLI', () => {
       JSON.stringify({ packageManager: 'pnpm@11.24.0' }),
     );
 
+    // Block resolution from ancestor node_modules when TMPDIR is in the repo.
+    writeFakePlaywright(
+      cwd,
+      "throw Object.assign(new Error('missing'), { code: 'ERR_MODULE_NOT_FOUND' });",
+    );
     const missingPkg = runCli(['--browser'], {
       cwd,
       env: makeTestEnv({ PATH: cwd }),
@@ -595,9 +620,14 @@ describe('worker-preflight CLI', () => {
     );
     expect(probeBrowser()).toBe('unavailable');
 
-    writeFakePlaywright(
-      cwd,
-      `export const chromium = {
+    for (const [size, text, expected] of [
+      [3, 'Ready', 'rendered'],
+      [0, 'Ready', 'unavailable'],
+      [3, 'Wrong text', 'unavailable'],
+    ]) {
+      writeFakePlaywright(
+        cwd,
+        `export const chromium = {
         launch: async ({ headless }) => ({
           newPage: async ({ offline }) => {
             if (!headless || !offline) throw new Error('must be headless and offline');
@@ -605,14 +635,15 @@ describe('worker-preflight CLI', () => {
             return {
               setDefaultTimeout: () => {},
               setContent: async (content) => { html = content; },
-              screenshot: async () => Buffer.from([1, 2, 3]),
-              locator: () => ({ innerText: async () => (html.includes('Ready') ? 'Ready' : '') }),
+              screenshot: async () => Buffer.alloc(${size}),
+              locator: () => ({ innerText: async () => (html.includes('Ready') ? ${JSON.stringify(text)} : '') }),
             };
           },
           close: async () => {},
         }),
       };\n`,
-    );
-    expect(probeBrowser()).toBe('rendered');
+      );
+      expect(probeBrowser()).toBe(expected);
+    }
   });
 });
