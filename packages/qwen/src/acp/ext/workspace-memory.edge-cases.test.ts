@@ -8,10 +8,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseDocument } from 'yaml';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
-import type { Config } from '@qwen-code/core';
+import { truncateIndexContent, type Config } from '@qwen-code/core';
 import {
   createWorkspaceMemoryHandlers,
+  withMemoryIndexLock,
   type WorkspaceMemoryHost,
   type WorkspaceMemoryModelRequest,
 } from './workspace-memory.js';
@@ -322,20 +324,21 @@ describe('workspace memory edge cases', () => {
     expect(await fs.readFile(hugeFile, 'utf8')).toContain(hugeBody);
   });
 
-  it('does not let a large user-scope block starve matching project candidates out of the byte budget (R2-2)', async () => {
+  it('does not let a large user-scope block starve equal-score or unmatched project candidates out of the byte budget (R2-2, R3-8)', async () => {
     await Promise.all([
       fs.mkdir(userMem, { recursive: true }),
       fs.mkdir(projectMem, { recursive: true }),
     ]);
-    await Promise.all(
-      Array.from({ length: 201 }, (_, i) =>
-        fs.writeFile(
-          path.join(userMem, `user-note-${String(i).padStart(3, '0')}.md`),
-          `---\nname: user-note-${i}\ndescription: Generic user preference entry number ${i} with extra words\nmetadata:\n  type: user\n---\n\nUser note ${i}.\n`,
-          'utf8',
-        ),
-      ),
+    // Seed 201 newer user-scope entries that ALL match "deploy" equally well,
+    // plus an older project-scope entry matching "deploy" and an unmatched one.
+    const older = new Date(Date.now() - 120_000);
+    const projectTarget = path.join(projectMem, 'proj-deploy-rule.md');
+    await fs.writeFile(
+      projectTarget,
+      '---\nname: proj-deploy-rule\ndescription: Project deploy rule\nmetadata:\n  type: project\n---\n\nProject deploy rule.\n',
+      'utf8',
     );
+    await fs.utimes(projectTarget, older, older);
     await Promise.all(
       Array.from({ length: 200 }, (_, i) =>
         fs.writeFile(
@@ -345,27 +348,40 @@ describe('workspace memory edge cases', () => {
         ),
       ),
     );
-    await fs.writeFile(
-      path.join(projectMem, 'unique-canary-rule.md'),
-      '---\nname: unique-canary-rule\ndescription: Canary deployment freeze\nmetadata:\n  type: project\n---\n\nCanary deploys require approval.\n',
-      'utf8',
+    await Promise.all(
+      Array.from({ length: 201 }, (_, i) =>
+        fs.writeFile(
+          path.join(userMem, `user-deploy-${String(i).padStart(3, '0')}.md`),
+          `---\nname: user-deploy-${i}\ndescription: User deploy preference ${i} with extra details\nmetadata:\n  type: user\n---\n\nUser deploy note ${i}.\n`,
+          'utf8',
+        ),
+      ),
     );
 
-    let capturedPrompt = '';
+    const prompts: string[] = [];
+    let nextIds: string[] = ['project/proj-deploy-rule.md'];
     const api = setup(async (req) => {
-      capturedPrompt = req.prompt;
-      return JSON.stringify({ ids: ['project/unique-canary-rule.md'] });
+      prompts.push(req.prompt);
+      return JSON.stringify({ ids: nextIds });
     });
 
-    const res = await api.forget({
+    const equalScoreRes = await api.forget({
       cwd: workspace,
-      query: 'unique-canary-rule',
+      query: 'deploy',
     });
-    expect(capturedPrompt).toContain('project/unique-canary-rule.md');
-    expect(res).toMatchObject({
+    expect(prompts[0]).toContain('project/proj-deploy-rule.md');
+    expect(equalScoreRes).toMatchObject({
       summary: 'Forgot 1 memory.',
       touchedScopes: ['project'],
     });
+
+    // Unmatched query must also interleave project candidates into the 32 KiB window.
+    nextIds = [];
+    await api.forget({
+      cwd: workspace,
+      query: 'totally-unmatched-needle',
+    });
+    expect(prompts[1]).toContain('project/proj-note-');
   });
 
   it('caps query scoring tokens so beyond-cap tokens do not outrank within-cap matches (R2-4)', async () => {
@@ -441,5 +457,103 @@ describe('workspace memory edge cases', () => {
     for (let i = 0; i < total; i++) {
       expect(index).toContain(`(concurrent-entry-${i}.md)`);
     }
+  });
+
+  it('quotes YAML-special frontmatter scalars, promotes updated over-cap entries, and bounds lock/metadata edge cases (R3-4, R3-6, R3-9, R3-11, R3-12)', async () => {
+    await fs.mkdir(projectMem, { recursive: true });
+    // Seed 210 index entries with target sitting past line 200.
+    const lines: string[] = [];
+    for (let i = 1; i <= 209; i++) {
+      lines.push(`- [item-${i}](item-${i}.md) — Filler entry ${i}`);
+    }
+    lines.push('- [tail-entry](tail-entry.md) — Old tail description');
+    await fs.writeFile(
+      path.join(projectMem, 'MEMORY.md'),
+      `${lines.join('\n')}\n`,
+      'utf8',
+    );
+    const tailFile = path.join(projectMem, 'tail-entry.md');
+    await fs.writeFile(
+      tailFile,
+      '---\nname: tail-entry\ndescription: Old tail description\nmetadata:\n  type: project\n---\n\nOld body.\n',
+      'utf8',
+    );
+    // Oversized description must not evict tail-entry from candidate packing.
+    await fs.writeFile(
+      path.join(projectMem, 'giant-meta.md'),
+      `---\nname: giant-meta\ndescription: ${'d'.repeat(40_000)}\nmetadata:\n  type: project\n---\n\nBody.\n`,
+      'utf8',
+    );
+
+    const api = setup(async () =>
+      JSON.stringify({
+        action: 'update',
+        target: 'project/tail-entry.md',
+        scope: 'project',
+        type: 'project',
+        name: 'Rule: pnpm',
+        description: 'Decision: use pnpm for JS',
+        content: 'Always use pnpm.',
+      }),
+    );
+
+    await api.remember({
+      cwd: workspace,
+      content: 'Update tail-entry',
+      scope: 'project',
+    });
+
+    // R3-6: colon-space scalar is valid YAML with 0 parse errors.
+    const saved = await fs.readFile(tailFile, 'utf8');
+    const fmMatch = saved.match(/^---\n([\s\S]*?)\n---/);
+    expect(fmMatch).not.toBeNull();
+    const doc = parseDocument(fmMatch![1]!, { schema: 'core' });
+    expect(doc.errors).toEqual([]);
+    expect((doc.toJS() as Record<string, unknown>)['description']).toBe(
+      'Decision: use pnpm for JS',
+    );
+
+    // R3-9: updated over-cap entry is promoted into the loaded prefix.
+    const updatedIndex = await fs.readFile(
+      path.join(projectMem, 'MEMORY.md'),
+      'utf8',
+    );
+    expect(truncateIndexContent(updatedIndex)).toContain(
+      '- [Rule: pnpm](tail-entry.md) — Decision: use pnpm for JS',
+    );
+
+    // R3-4 & R3-11: regular-file stale lock times out cleanly (no spin) and
+    // stale lock directory is reclaimed.
+    const lockPath = path.join(projectMem, '.memory-index.lock');
+    await fs.writeFile(lockPath, 'not a dir', 'utf8');
+    const oldTime = new Date(Date.now() - 60_000);
+    await fs.utimes(lockPath, oldTime, oldTime);
+    await expect(
+      withMemoryIndexLock(projectMem, async () => 'ok', {
+        staleMs: 20,
+        timeoutMs: 80,
+      }),
+    ).rejects.toThrow(/Timed out waiting for MEMORY\.md index lock/);
+
+    // AbortSignal stops waiting immediately.
+    const ac = new AbortController();
+    ac.abort(new Error('cancelled'));
+    await expect(
+      withMemoryIndexLock(projectMem, async () => 'ok', {
+        signal: ac.signal,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toThrow(/cancelled/);
+    await fs.rm(lockPath, { force: true });
+
+    // Stale directory lock is reclaimed cleanly.
+    await fs.mkdir(lockPath);
+    await fs.utimes(lockPath, oldTime, oldTime);
+    await expect(
+      withMemoryIndexLock(projectMem, async () => 'reclaimed', {
+        staleMs: 20,
+        timeoutMs: 200,
+      }),
+    ).resolves.toBe('reclaimed');
   });
 });

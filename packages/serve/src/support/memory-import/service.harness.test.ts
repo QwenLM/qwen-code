@@ -10,7 +10,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { MemoryImportModelInput } from '@qwen-code/qwen-code-core/memory/import-model.js';
-import { MemoryImportService } from './service.js';
+import { MemoryImportService, withHarnessMemoryIndexLock } from './service.js';
 import { previewSource } from './source.js';
 
 const fsInterceptors = vi.hoisted(() => ({
@@ -544,7 +544,7 @@ describe('MemoryImportService with harness layout target', () => {
       ]);
     }));
 
-  it('recovers cleanly when the second rename fails mid-publish and when resuming a seeded crash state (R1-10)', () =>
+  it('recovers cleanly when the second rename fails mid-publish and allows unrelated sections with the unpublished body (R1-10, R3-5)', () =>
     inRuntime(async () => {
       await fs.mkdir(userMemoryDir, { recursive: true });
       const source = {
@@ -570,6 +570,7 @@ describe('MemoryImportService with harness layout target', () => {
         return realRename(oldPath, newPath);
       };
 
+      let proposeDocs: string[] = [doc1, doc2];
       const svc = new MemoryImportService({
         projectRoot: projectDir,
         target: {
@@ -583,8 +584,8 @@ describe('MemoryImportService with harness layout target', () => {
           items: input.sources.map((s) => ({
             id: s.id,
             decision: 'new' as const,
-            reason: 'Two facts',
-            documents: [doc1, doc2],
+            reason: 'Facts',
+            documents: proposeDocs,
           })),
         })),
       });
@@ -602,7 +603,32 @@ describe('MemoryImportService with harness layout target', () => {
           `imported-${section.id}-0.md`,
         ]);
 
-        // Retrying the same batch resumes the partial publish and indexes both.
+        // R3-5: an unrelated source proposing doc2 (which never landed) must
+        // NOT be blocked as "Previously edited or forgotten".
+        const otherSource = {
+          version: 1,
+          source: 'codex',
+          files: [
+            {
+              path: 'memory_summary.md',
+              content: '# Testing\nAlways use vitest.',
+            },
+          ],
+        };
+        const otherSection = previewSource(otherSource).sections.find(
+          (s) => s.selectable,
+        )!;
+        proposeDocs = [doc2];
+        const otherTask = await svc.submit(
+          otherSource,
+          [{ id: otherSection.id, scope: 'user' }],
+          'unrelated-vitest-1',
+        );
+        const otherDone = await svc.idle(otherTask.id);
+        expect(otherDone.items[0]?.status).toBe('added');
+
+        // Retrying the original batch resumes the partial publish and indexes both.
+        proposeDocs = [doc1, doc2];
         const retried = await svc.retry(first.id);
         const retriedDone = await svc.idle(retried.id);
         expect(retriedDone.status).toBe('completed');
@@ -619,6 +645,106 @@ describe('MemoryImportService with harness layout target', () => {
       } finally {
         fsInterceptors.rename = null;
       }
+    }));
+
+  it('re-kicks a running task on a fresh service recover() after mid-publish crash and times out on unremovable lock file (R3-3, R3-14)', () =>
+    inRuntime(async () => {
+      await fs.mkdir(userMemoryDir, { recursive: true });
+      const source = {
+        version: 1,
+        source: 'codex',
+        files: [{ path: 'MEMORY.md', content: '# Crash\nTwo facts.' }],
+      };
+      const section = previewSource(source).sections.find((s) => s.selectable)!;
+      const doc1 = USER_DOC;
+      const doc2 = USER_DOC.replace('Prefers pnpm', 'Prefers vitest').replace(
+        'Always use pnpm.',
+        'Always use vitest.',
+      );
+
+      let failOnce = true;
+      fsInterceptors.rename = async (oldPath, newPath, realRename) => {
+        if (failOnce && newPath.endsWith(`imported-${section.id}-1.md`)) {
+          failOnce = false;
+          const err = new Error('ENOSPC') as NodeJS.ErrnoException;
+          err.code = 'ENOSPC';
+          throw err;
+        }
+        return realRename(oldPath, newPath);
+      };
+
+      const makeSvc = () =>
+        new MemoryImportService({
+          projectRoot: projectDir,
+          target: {
+            layout: 'harness',
+            userDir: userMemoryDir,
+            projectDir: projectMemoryDir,
+            anchorDir: configHome,
+          },
+          assertActive: () => {},
+          propose: vi.fn(async (input: MemoryImportModelInput) => ({
+            items: input.sources.map((s) => ({
+              id: s.id,
+              decision: 'new' as const,
+              reason: 'Two facts',
+              documents: [doc1, doc2],
+            })),
+          })),
+        });
+
+      try {
+        const svc1 = makeSvc();
+        const task = await svc1.submit(
+          source,
+          [{ id: section.id, scope: 'user' }],
+          'fresh-recover-1',
+        );
+        await svc1.idle(task.id);
+
+        // Rewind persisted task.json to mid-flight 'running' state (as after SIGKILL).
+        const batchesRoot = path.join(runtimeDir, 'memory-import', 'batches');
+        const owners = await fs.readdir(batchesRoot);
+        const taskJsonPath = path.join(
+          batchesRoot,
+          owners[0]!,
+          task.id,
+          'task.json',
+        );
+        const persisted = JSON.parse(await fs.readFile(taskJsonPath, 'utf8'));
+        persisted.status = 'running';
+        persisted.items[0].status = 'pending';
+        delete persisted.items[0].reason;
+        await fs.writeFile(taskJsonPath, JSON.stringify(persisted), 'utf8');
+
+        // Fresh service process calls recover() and finishes publishing + indexing both.
+        const svc2 = makeSvc();
+        await svc2.recover();
+        const recovered = await svc2.idle(task.id);
+        expect(recovered.status).toBe('completed');
+        expect(recovered.items[0]?.status).toBe('added');
+        const index = await fs.readFile(
+          path.join(userMemoryDir, 'MEMORY.md'),
+          'utf8',
+        );
+        expect(index).toContain(`(imported-${section.id}-0.md)`);
+        expect(index).toContain(`(imported-${section.id}-1.md)`);
+      } finally {
+        fsInterceptors.rename = null;
+      }
+
+      // R3-3: backdated regular-file .memory-index.lock times out instead of spinning.
+      const lockPath = path.join(userMemoryDir, '.memory-index.lock');
+      await fs.writeFile(lockPath, 'stale regular file', 'utf8');
+      const oldTime = new Date(Date.now() - 60_000);
+      await fs.utimes(lockPath, oldTime, oldTime);
+      await expect(
+        withHarnessMemoryIndexLock(userMemoryDir, async () => 'ok', {
+          staleMs: 20,
+          timeoutMs: 80,
+        }),
+      ).rejects.toThrow(/Timed out waiting for MEMORY\.md index lock/);
+      await fs.rm(lockPath, { force: true });
     }));
 
   it('merges competing MEMORY.md edits via CAS retry before rename (R2-3)', () =>

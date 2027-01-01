@@ -148,7 +148,7 @@ export class QwenAcpAppFramework extends AcpAppFramework {
         if (!settings.isTrusted) {
           await config
             .getModelProviderManager()
-            .replaceCustomProviders(settings.user.settings, {});
+            .replaceCustomProviders(settings.user.settings.providers ?? {}, {});
         }
         await config.getModelProviderManager().start();
         try {

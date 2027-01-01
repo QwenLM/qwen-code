@@ -137,7 +137,7 @@ describe('workspace memory import/plan', () => {
         capturedPrompt = req.prompt;
         capturedSystemPrompt = req.systemPrompt;
         return (
-          `Reading {"id": "${ID_A}"} now. Consolidating 2 sources; {project-scoped} notes stay separate.\n` +
+          `Reading {"id": "${ID_A}"} now. Ignoring wrong plan {"items":[{"id":"${ID_A}","decision":"skip","reason":"wrong count","documents":[]}]}. Consolidating 2 sources; {project-scoped} notes stay separate.\n` +
           '```json\n' +
           JSON.stringify(plan) +
           '\n```'
@@ -311,6 +311,16 @@ describe('workspace memory import/plan', () => {
           },
         ],
       }),
+      JSON.stringify({
+        items: [
+          {
+            id: ID_A,
+            decision: 'new',
+            reason: 'reference not allowed in user scope',
+            documents: [VALID_DOC.replace('type: user', 'type: reference')],
+          },
+        ],
+      }),
     ];
     for (const answer of badAnswers) {
       const host = makeHost({ runModel: async () => answer });
@@ -318,6 +328,49 @@ describe('workspace memory import/plan', () => {
         handleWorkspaceMemoryImportPlan(validParams, host),
       ).rejects.toThrow();
     }
+
+    // Mirror direction: project scope rejects type: user but allows type: reference.
+    const projectUserDocHost = makeHost({
+      runModel: async () =>
+        JSON.stringify({
+          items: [
+            {
+              id: ID_A,
+              decision: 'new',
+              reason: 'user type in project scope',
+              documents: [VALID_DOC],
+            },
+          ],
+        }),
+    });
+    await expect(
+      handleWorkspaceMemoryImportPlan(
+        { ...validParams, scope: 'project' },
+        projectUserDocHost,
+      ),
+    ).rejects.toThrow();
+
+    const projectRefHost = makeHost({
+      runModel: async () =>
+        JSON.stringify({
+          items: [
+            {
+              id: ID_A,
+              decision: 'new',
+              reason: 'project reference link',
+              documents: [VALID_DOC.replace('type: user', 'type: reference')],
+            },
+          ],
+        }),
+    });
+    await expect(
+      handleWorkspaceMemoryImportPlan(
+        { ...validParams, scope: 'project' },
+        projectRefHost,
+      ),
+    ).resolves.toMatchObject({
+      items: [{ id: ID_A, decision: 'new' }],
+    });
   });
 
   it('validates structured memory frontmatter rules', () => {

@@ -105,7 +105,7 @@ const TYPES_SECTION_INDIVIDUAL: readonly string[] = [
   '</type>',
   '<type>',
   '    <name>reference</name>',
-  "    <scope>default project (this project's Linear, Slack channel, Grafana board, etc.); save under user when the resource is user-scoped rather than project-scoped.</scope>",
+  "    <scope>always project (this project's Linear, Slack channel, Grafana board, etc.) — do not save reference memories into user scope.</scope>",
   '    <description>Stores pointers to where information can be found in external systems.</description>',
   '</type>',
   '</types>',
@@ -158,7 +158,7 @@ const IMPORT_PLAN_SYSTEM_INSTRUCTION = [
   'Existing memories have precedence. Never overwrite, supersede or contradict them. Return conflict for contradictory or uncertain claims, duplicate for already represented knowledge, skip for no durable knowledge.',
   'Existing entries marked indexOnly contain metadata, not full evidence. If their metadata could overlap a proposed fact and the full evidence is absent, return conflict, never assume the fact is new. Deduplicate across sources in this batch too.',
   'Return new only for independent durable facts not already represented. For mixed new and conflicting material, return conflict for the whole source.',
-  'The requested scope is fixed. User scope must contain only portable user knowledge; project-specific claims submitted to user scope must return conflict.',
+  'The requested scope is fixed. User scope accepts only type: user or type: feedback (portable user knowledge; project-specific or reference claims submitted to user scope must return conflict). Project scope accepts only type: project, type: feedback, or type: reference (never type: user).',
   'Return at most eight concise native Markdown documents per source (each document at most 16,384 bytes) with the required frontmatter, one independently retrievable fact per document. Do not write an index, session IDs, fabricated timestamps or filesystem paths.',
   'Reply with one pretty-printed (indented) JSON object and nothing else, matching this exact structure:',
   '{',
@@ -476,34 +476,61 @@ export function extractFirstJsonObject(
   throw new Error('Invalid import model response.');
 }
 
-export function parseAndValidateImportPlan(
-  text: string,
+function extractDocumentType(
+  content: string,
+): BridgeAutoMemoryTopic | undefined {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const match = normalized.match(/^---\n([\s\S]*?)\n---\n?[\s\S]*$/);
+  if (!match) return undefined;
+  const document = parseDocument(match[1]!, { schema: 'core' });
+  if (document.errors.length > 0 || !isMap(document.contents)) return undefined;
+  try {
+    const raw = document.toJS({ schema: 'core' }) as Record<string, unknown>;
+    const type = stringValue(raw?.['type']);
+    return type && AUTO_MEMORY_TYPES.has(type as BridgeAutoMemoryTopic)
+      ? (type as BridgeAutoMemoryTopic)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isDocumentAllowedForScope(
+  content: string,
+  scope: 'user' | 'project',
+): boolean {
+  const type = extractDocumentType(content);
+  if (!type) return false;
+  return scope === 'user'
+    ? type === 'user' || type === 'feedback'
+    : type === 'project' || type === 'feedback' || type === 'reference';
+}
+
+function validateImportPlanObject(
+  value: Record<string, unknown>,
   expectedIds: readonly string[],
-): MemoryImportPlanResult {
-  const value = extractFirstJsonObject(text, (candidate) =>
-    Array.isArray(candidate['items']),
-  );
+  scope?: 'user' | 'project',
+): MemoryImportPlanResult | { error: string } {
   if (
-    !value ||
-    typeof value !== 'object' ||
     !('items' in value) ||
-    !Array.isArray((value as Record<string, unknown>)['items']) ||
-    ((value as Record<string, unknown>)['items'] as unknown[]).length !==
-      expectedIds.length
+    !Array.isArray(value['items']) ||
+    value['items'].length !== expectedIds.length
   ) {
-    throw new Error('Import response must contain exactly the selected IDs.');
+    return {
+      error: 'Import response must contain exactly the selected IDs.',
+    };
   }
 
   const seen = new Set<string>();
   const items: MemoryImportPlanResult['items'] = [];
-  for (const rawItem of (value as { items: unknown[] }).items) {
+  for (const rawItem of value['items']) {
     if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
-      throw new Error('Invalid import model response.');
+      return { error: 'Invalid import model response.' };
     }
     const item = rawItem as Record<string, unknown>;
     const id = item['id'];
     if (typeof id !== 'string' || !expectedIds.includes(id) || seen.has(id)) {
-      throw new Error('Invalid or duplicate import response ID.');
+      return { error: 'Invalid or duplicate import response ID.' };
     }
     seen.add(id);
 
@@ -522,7 +549,7 @@ export function parseAndValidateImportPlan(
       (decision !== 'new' && documents.length !== 0) ||
       (decision === 'new' && documents.length === 0)
     ) {
-      throw new Error('Invalid import decision.');
+      return { error: 'Invalid import decision.' };
     }
 
     const validDocs: string[] = [];
@@ -530,11 +557,12 @@ export function parseAndValidateImportPlan(
       if (
         typeof doc !== 'string' ||
         Buffer.byteLength(doc, 'utf8') > MAX_DOCUMENT_BYTES ||
-        !isValidStructuredMemoryDocument(doc)
+        !isValidStructuredMemoryDocument(doc) ||
+        (scope && !isDocumentAllowedForScope(doc, scope))
       ) {
-        throw new Error(
-          'Import model returned an invalid native memory document.',
-        );
+        return {
+          error: 'Import model returned an invalid native memory document.',
+        };
       }
       validDocs.push(doc);
     }
@@ -543,6 +571,35 @@ export function parseAndValidateImportPlan(
   }
 
   return { items };
+}
+
+export function parseAndValidateImportPlan(
+  text: string,
+  expectedIds: readonly string[],
+  scope?: 'user' | 'project',
+): MemoryImportPlanResult {
+  let matched: MemoryImportPlanResult | undefined;
+  let lastError: string | undefined;
+  try {
+    extractFirstJsonObject(text, (candidate) => {
+      const checked = validateImportPlanObject(candidate, expectedIds, scope);
+      if ('error' in checked) {
+        lastError = checked.error;
+        return false;
+      }
+      matched = checked;
+      return true;
+    });
+  } catch {
+    if (lastError) {
+      throw new Error(lastError);
+    }
+    throw new Error('Invalid import model response.');
+  }
+  if (!matched) {
+    throw new Error(lastError ?? 'Invalid import model response.');
+  }
+  return matched;
 }
 
 export async function handleWorkspaceMemoryImportPlan(
@@ -611,6 +668,7 @@ export async function handleWorkspaceMemoryImportPlan(
       return parseAndValidateImportPlan(
         answer,
         input.sources.map((s) => s.id),
+        input.scope,
       );
     },
     signal,

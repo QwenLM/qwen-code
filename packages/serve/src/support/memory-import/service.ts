@@ -226,16 +226,19 @@ function publicTask(task: StoredTask): ImportTask {
   });
 }
 const HARNESS_INDEX_LOCK_NAME = '.memory-index.lock';
-const HARNESS_INDEX_LOCK_STALE_MS = 15_000;
+const HARNESS_INDEX_LOCK_STALE_MS = 5_000;
 const HARNESS_INDEX_LOCK_TIMEOUT_MS = 10_000;
 const HARNESS_INDEX_CAS_MAX_ATTEMPTS = 5;
 
-async function withHarnessMemoryIndexLock<T>(
+export async function withHarnessMemoryIndexLock<T>(
   dirReal: string,
   work: () => Promise<T>,
+  options?: { staleMs?: number; timeoutMs?: number },
 ): Promise<T> {
   const lockDir = path.join(dirReal, HARNESS_INDEX_LOCK_NAME);
-  const deadline = Date.now() + HARNESS_INDEX_LOCK_TIMEOUT_MS;
+  const staleMs = options?.staleMs ?? HARNESS_INDEX_LOCK_STALE_MS;
+  const timeoutMs = options?.timeoutMs ?? HARNESS_INDEX_LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   while (true) {
     heldLocks.getStore()?.throwIfAborted();
     try {
@@ -244,9 +247,12 @@ async function withHarnessMemoryIndexLock<T>(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       const stat = await fs.stat(lockDir).catch(() => undefined);
-      if (stat && Date.now() - stat.mtimeMs > HARNESS_INDEX_LOCK_STALE_MS) {
-        await fs.rmdir(lockDir).catch(() => {});
-        continue;
+      if (stat && Date.now() - stat.mtimeMs > staleMs) {
+        const removed = await fs.rmdir(lockDir).then(
+          () => true,
+          () => false,
+        );
+        if (removed) continue;
       }
       if (Date.now() >= deadline) {
         throw new Error('Timed out waiting for MEMORY.md index lock.');
@@ -1556,9 +1562,10 @@ export class MemoryImportService {
             );
           const bodyDigest = digest(parsed.body.trim());
           for (const [sourceId, record] of Object.entries(ledger)) {
-            if (
-              record.outputs.some((output) => output.bodyDigest === bodyDigest)
-            ) {
+            const matchingOutputs = record.outputs.filter(
+              (output) => output.bodyDigest === bodyDigest,
+            );
+            if (matchingOutputs.length > 0) {
               // Publication moves the stage into the memory root, so an
               // intent that never created outputs imported nothing.
               if (
@@ -1571,7 +1578,22 @@ export class MemoryImportService {
                 ))
               )
                 continue;
-              for (const output of record.outputs) {
+              // In harness mode, a partially published intent may have landed
+              // output 0 while output 1 failed mid-publish; only treat a
+              // matching output as conflicting when that output itself landed
+              // and was subsequently modified (never when it never landed).
+              const outputsToCheck =
+                harnessMode && record.phase === 'intent'
+                  ? matchingOutputs
+                  : record.outputs;
+              for (const output of outputsToCheck) {
+                if (
+                  harnessMode &&
+                  record.phase === 'intent' &&
+                  !(await exists(path.join(root, output.relativePath)))
+                ) {
+                  continue;
+                }
                 const file = await this.resolveOutputFile(
                   root,
                   output.relativePath,

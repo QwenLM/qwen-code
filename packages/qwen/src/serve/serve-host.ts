@@ -66,8 +66,11 @@ export function resolveHarnessConfigHomeDir(
     userDefault: string;
     projectDefault: string;
   }) => { userConfigDirName: string },
+  baseDir?: string,
+  platform: NodeJS.Platform = process.platform,
 ): string {
   const sourceEnv = env ?? process.env;
+  const resolvedBase = baseDir ? path.resolve(baseDir) : process.cwd();
   const prefix = process.env['BRAND_ENV_PREFIX'] || 'QWEN_';
   const configDirKey = `${prefix}CONFIG_DIR`;
   const cliHomeKey = `${prefix}CLI_HOME`;
@@ -75,12 +78,17 @@ export function resolveHarnessConfigHomeDir(
 
   const envConfigDir = sourceEnv[configDirKey]?.trim();
   if (envConfigDir) {
-    return path.resolve(envConfigDir).normalize('NFC');
+    return path.resolve(resolvedBase, envConfigDir).normalize('NFC');
   }
 
+  // Match Node's os.homedir() precedence: USERPROFILE on win32, HOME on POSIX.
   const effectiveHome =
-    sourceEnv['HOME'] ||
-    (process.platform === 'win32' ? sourceEnv['USERPROFILE'] : undefined) ||
+    (platform === 'win32'
+      ? sourceEnv['USERPROFILE'] ||
+        (sourceEnv['HOMEDRIVE'] && sourceEnv['HOMEPATH']
+          ? `${sourceEnv['HOMEDRIVE']}${sourceEnv['HOMEPATH']}`
+          : undefined)
+      : sourceEnv['HOME']) ||
     os.homedir() ||
     os.tmpdir();
 
@@ -93,15 +101,16 @@ export function resolveHarnessConfigHomeDir(
       userDefault: process.env['BRAND_USER_CONFIG_DIR_NAME'] || '.qwen',
       projectDefault: process.env['BRAND_PROJECT_CONFIG_DIR_NAME'] || '.qwen',
     });
-    return path
-      .join(envCliHome || effectiveHome, userConfigDirName)
-      .normalize('NFC');
+    const cliHomeBase = envCliHome
+      ? path.resolve(resolvedBase, envCliHome)
+      : effectiveHome;
+    return path.join(cliHomeBase, userConfigDirName).normalize('NFC');
   }
 
   const legacyHomeEnv = sourceEnv['QWEN_HOME']?.trim();
   if (legacyHomeEnv) {
     return path
-      .resolve(expandTilde(legacyHomeEnv, effectiveHome))
+      .resolve(resolvedBase, expandTilde(legacyHomeEnv, effectiveHome))
       .normalize('NFC');
   }
 
@@ -121,7 +130,8 @@ export const qwenServeHost: ServeHost = {
       getConfigHomeDir,
       resolveConfigDirectoryNames,
     } = await import('@qwen-code/core');
-    const storage = new Storage(path.resolve(projectRoot));
+    const resolvedProjectRoot = path.resolve(projectRoot);
+    const storage = new Storage(resolvedProjectRoot);
     await storage.initialize();
     const defaultAnchor = getConfigHomeDir();
     const relProjectDir = path.relative(
@@ -131,6 +141,7 @@ export const qwenServeHost: ServeHost = {
     const anchorDir = resolveHarnessConfigHomeDir(
       env,
       resolveConfigDirectoryNames,
+      resolvedProjectRoot,
     );
     return {
       layout: 'harness',

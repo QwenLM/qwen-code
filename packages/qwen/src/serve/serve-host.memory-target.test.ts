@@ -8,8 +8,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getConfigHomeDir } from '@qwen-code/core';
-import { qwenServeHost } from './serve-host.js';
+import { getConfigHomeDir, resolveConfigDirectoryNames } from '@qwen-code/core';
+import { qwenServeHost, resolveHarnessConfigHomeDir } from './serve-host.js';
 
 describe('qwenServeHost.resolveMemoryImportTarget', () => {
   let root: string;
@@ -123,5 +123,35 @@ describe('qwenServeHost.resolveMemoryImportTarget', () => {
         globalObj[overrideKey] = prevOverride;
       }
     }
+  });
+
+  it('prefers USERPROFILE over HOME on win32 and resolves relative QWEN_CONFIG_DIR/QWEN_CLI_HOME against projectRoot (R3-10, R3-13)', () => {
+    const winHome = resolveHarnessConfigHomeDir(
+      { HOME: '/c/Users/gitbash', USERPROFILE: 'C:\\Users\\dev' },
+      resolveConfigDirectoryNames,
+      projectDir,
+      'win32',
+    );
+    expect(winHome).toBe(path.join('C:\\Users\\dev', '.qwen').normalize('NFC'));
+
+    const relConfig = resolveHarnessConfigHomeDir(
+      { QWEN_CONFIG_DIR: './custom-config' },
+      resolveConfigDirectoryNames,
+      projectDir,
+    );
+    expect(path.isAbsolute(relConfig)).toBe(true);
+    expect(relConfig).toBe(
+      path.resolve(projectDir, 'custom-config').normalize('NFC'),
+    );
+
+    const relCliHome = resolveHarnessConfigHomeDir(
+      { QWEN_CLI_HOME: './cli-home' },
+      resolveConfigDirectoryNames,
+      projectDir,
+    );
+    expect(path.isAbsolute(relCliHome)).toBe(true);
+    expect(relCliHome).toBe(
+      path.join(path.resolve(projectDir, 'cli-home'), '.qwen').normalize('NFC'),
+    );
   });
 });

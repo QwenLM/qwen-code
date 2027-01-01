@@ -61,9 +61,10 @@ const MAX_CANDIDATE_PROMPT_BYTES = 32 * 1024;
 const MAX_SCORE_TOKENS = 64;
 const MAX_SCORE_HAYSTACK_CHARS = 4_096;
 const MEMORY_INDEX_LOCK_NAME = '.memory-index.lock';
-const MEMORY_INDEX_LOCK_STALE_MS = 15_000;
+const MEMORY_INDEX_LOCK_STALE_MS = 5_000;
 const MEMORY_INDEX_LOCK_TIMEOUT_MS = 10_000;
 const MEMORY_INDEX_CAS_MAX_ATTEMPTS = 5;
+const MAX_PARSED_DESCRIPTION_CHARS = 512;
 const MAX_INDEX_TEXT_CHARS = 200;
 const MAX_ERROR_DETAILS_CHARS = 300;
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/;
@@ -268,20 +269,48 @@ function parseHarnessMemoryFile(
   const type: BridgeAutoMemoryTopic =
     rawType && MEMORY_TYPES.includes(rawType) ? rawType : 'project';
   return {
-    name: fm['name'] || fallbackName,
-    description: fm['description'] || '',
+    name: (fm['name'] || fallbackName).slice(0, MAX_INDEX_TEXT_CHARS),
+    description: (fm['description'] || '').slice(
+      0,
+      MAX_PARSED_DESCRIPTION_CHARS,
+    ),
     type,
     content: body.trim(),
   };
 }
 
 function stripSimpleQuotes(value: string): string {
-  if (
-    value.length >= 2 &&
-    ((value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'")))
-  ) {
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      // Fall back to stripping outer quotes.
+    }
     return value.slice(1, -1);
+  }
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1).replace(/''/g, "'");
+  }
+  return value;
+}
+
+const YAML_PLAIN_UNSAFE_START_RE = /^[-?:,[\]{}#&*!|>'"%@`]/;
+const YAML_RESERVED_LITERAL_RE = /^(?:true|false|yes|no|on|off|null|~)$/i;
+
+function formatYamlScalar(value: string): string {
+  if (
+    !value ||
+    YAML_PLAIN_UNSAFE_START_RE.test(value) ||
+    YAML_RESERVED_LITERAL_RE.test(value) ||
+    value.includes(': ') ||
+    value.endsWith(':') ||
+    value.includes(' #') ||
+    value.includes('"') ||
+    value.includes("'") ||
+    value.includes('\\')
+  ) {
+    return JSON.stringify(value);
   }
   return value;
 }
@@ -642,28 +671,59 @@ async function assertSafeMemoryIndex(dirReal: string): Promise<boolean> {
   return Boolean(stat);
 }
 
-async function withMemoryIndexLock<T>(
+async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return;
+  }
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error('Aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function withMemoryIndexLock<T>(
   dirReal: string,
   work: () => Promise<T>,
+  options?: {
+    signal?: AbortSignal;
+    staleMs?: number;
+    timeoutMs?: number;
+  },
 ): Promise<T> {
   const lockDir = path.join(dirReal, MEMORY_INDEX_LOCK_NAME);
-  const deadline = Date.now() + MEMORY_INDEX_LOCK_TIMEOUT_MS;
+  const staleMs = options?.staleMs ?? MEMORY_INDEX_LOCK_STALE_MS;
+  const timeoutMs = options?.timeoutMs ?? MEMORY_INDEX_LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   while (true) {
+    options?.signal?.throwIfAborted();
     try {
       await fs.mkdir(lockDir, { mode: 0o700 });
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       const stat = await fs.stat(lockDir).catch(() => undefined);
-      if (stat && Date.now() - stat.mtimeMs > MEMORY_INDEX_LOCK_STALE_MS) {
-        await fs.rmdir(lockDir).catch(() => {});
-        continue;
+      if (stat && Date.now() - stat.mtimeMs > staleMs) {
+        const removed = await fs.rmdir(lockDir).then(
+          () => true,
+          () => false,
+        );
+        if (removed) continue;
       }
       if (Date.now() >= deadline) {
         throw new Error('Timed out waiting for MEMORY.md index lock');
       }
-      await new Promise((resolve) =>
-        setTimeout(resolve, 10 + Math.floor(Math.random() * 20)),
+      await sleepAbortable(
+        10 + Math.floor(Math.random() * 20),
+        options?.signal,
       );
     }
   }
@@ -677,94 +737,122 @@ async function withMemoryIndexLock<T>(
 async function mutateMemoryIndexAtomically(
   dirReal: string,
   transform: (current: string, exists: boolean) => string | null,
+  signal?: AbortSignal,
 ): Promise<void> {
   const indexPath = getMemoryIndexPath(dirReal);
-  await withMemoryIndexLock(dirReal, async () => {
-    for (let attempt = 0; attempt < MEMORY_INDEX_CAS_MAX_ATTEMPTS; attempt++) {
-      const hasIndex = await assertSafeMemoryIndex(dirReal);
-      const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
-      const beforeHash = sha256(current);
-      const next = transform(current, hasIndex);
-      if (next === null) return;
-      const tempPath = path.join(dirReal, `.MEMORY.md.${randomUUID()}.tmp`);
-      await fs.writeFile(tempPath, next, {
-        encoding: 'utf8',
-        mode: 0o600,
-        flag: 'wx',
-      });
-      try {
-        const latestHasIndex = await assertSafeMemoryIndex(dirReal);
-        const latest = latestHasIndex
-          ? await fs.readFile(indexPath, 'utf8')
-          : '';
-        if (sha256(latest) !== beforeHash) {
-          await fs.rm(tempPath, { force: true }).catch(() => {});
-          if (attempt === MEMORY_INDEX_CAS_MAX_ATTEMPTS - 1) {
-            throw new Error('MEMORY.md changed concurrently during update');
+  await withMemoryIndexLock(
+    dirReal,
+    async () => {
+      for (
+        let attempt = 0;
+        attempt < MEMORY_INDEX_CAS_MAX_ATTEMPTS;
+        attempt++
+      ) {
+        signal?.throwIfAborted();
+        const hasIndex = await assertSafeMemoryIndex(dirReal);
+        const current = hasIndex ? await fs.readFile(indexPath, 'utf8') : '';
+        const beforeHash = sha256(current);
+        const next = transform(current, hasIndex);
+        if (next === null) return;
+        const tempPath = path.join(dirReal, `.MEMORY.md.${randomUUID()}.tmp`);
+        await fs.writeFile(tempPath, next, {
+          encoding: 'utf8',
+          mode: 0o600,
+          flag: 'wx',
+        });
+        try {
+          const latestHasIndex = await assertSafeMemoryIndex(dirReal);
+          const latest = latestHasIndex
+            ? await fs.readFile(indexPath, 'utf8')
+            : '';
+          if (sha256(latest) !== beforeHash) {
+            await fs.rm(tempPath, { force: true }).catch(() => {});
+            if (attempt === MEMORY_INDEX_CAS_MAX_ATTEMPTS - 1) {
+              throw new Error('MEMORY.md changed concurrently during update');
+            }
+            continue;
           }
-          continue;
+          await fs.rename(tempPath, indexPath);
+          return;
+        } catch (error) {
+          await fs.rm(tempPath, { force: true }).catch(() => {});
+          throw error;
         }
-        await fs.rename(tempPath, indexPath);
-        return;
-      } catch (error) {
-        await fs.rm(tempPath, { force: true }).catch(() => {});
-        throw error;
       }
-    }
-  });
+    },
+    { signal },
+  );
 }
 
 async function upsertIndexEntry(
   dirReal: string,
   fileName: string,
   proposal: MemoryProposal,
+  signal?: AbortSignal,
 ): Promise<void> {
   const entry = `- [${sanitizeIndexText(proposal.name)}](${fileName}) — ${sanitizeIndexText(proposal.description)}`;
   const matcher = new RegExp(`\\]\\(${escapeRegExp(fileName)}\\)`);
-  await mutateMemoryIndexAtomically(dirReal, (current) => {
-    const lines = current.split(/\r?\n/);
-    while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
-      lines.pop();
-    }
-    const at = lines.findIndex((line) => matcher.test(line));
-    if (at >= 0) {
-      lines[at] = entry;
-    } else {
-      // Keep normal chronological append when under the read-time load cap;
-      // when an index already exceeds the cap, insert at the top so the new
-      // entry stays inside the loaded prefix without deleting existing lines.
-      const appended = [...lines, entry].join('\n');
-      if (truncateIndexContent(appended).includes(`](${fileName})`)) {
-        lines.push(entry);
-      } else {
-        lines.unshift(entry);
+  await mutateMemoryIndexAtomically(
+    dirReal,
+    (current) => {
+      const lines = current.split(/\r?\n/);
+      while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
+        lines.pop();
       }
-    }
-    return `${lines.join('\n')}\n`;
-  });
+      const at = lines.findIndex((line) => matcher.test(line));
+      if (at >= 0) {
+        lines[at] = entry;
+        // If an updated entry sits past the read-time load cap, promote it to
+        // the head so the refreshed description enters the loaded prefix.
+        if (
+          !truncateIndexContent(lines.join('\n')).includes(`](${fileName})`)
+        ) {
+          lines.splice(at, 1);
+          lines.unshift(entry);
+        }
+      } else {
+        // Keep normal chronological append when under the read-time load cap;
+        // when an index already exceeds the cap, insert at the top so the new
+        // entry stays inside the loaded prefix without deleting existing lines.
+        const appended = [...lines, entry].join('\n');
+        if (truncateIndexContent(appended).includes(`](${fileName})`)) {
+          lines.push(entry);
+        } else {
+          lines.unshift(entry);
+        }
+      }
+      return `${lines.join('\n')}\n`;
+    },
+    signal,
+  );
 }
 
 async function removeIndexEntries(
   dirReal: string,
   fileNames: readonly string[],
+  signal?: AbortSignal,
 ): Promise<void> {
   if (fileNames.length === 0) return;
   const matchers = fileNames.map(
     (name) => new RegExp(`\\]\\(${escapeRegExp(name)}\\)`),
   );
-  await mutateMemoryIndexAtomically(dirReal, (current, hasIndex) => {
-    if (!hasIndex) return null;
-    const lines = current.split(/\r?\n/);
-    const kept = lines.filter(
-      (line) => !matchers.some((matcher) => matcher.test(line)),
-    );
-    if (kept.length === lines.length) return null;
-    while (kept.length > 0 && kept[kept.length - 1]!.trim() === '') {
-      kept.pop();
-    }
-    const joined = kept.join('\n');
-    return joined ? `${joined}\n` : '';
-  });
+  await mutateMemoryIndexAtomically(
+    dirReal,
+    (current, hasIndex) => {
+      if (!hasIndex) return null;
+      const lines = current.split(/\r?\n/);
+      const kept = lines.filter(
+        (line) => !matchers.some((matcher) => matcher.test(line)),
+      );
+      if (kept.length === lines.length) return null;
+      while (kept.length > 0 && kept[kept.length - 1]!.trim() === '') {
+        kept.pop();
+      }
+      const joined = kept.join('\n');
+      return joined ? `${joined}\n` : '';
+    },
+    signal,
+  );
 }
 
 function renderMemoryMarkdown(proposal: MemoryProposal): string {
@@ -772,8 +860,8 @@ function renderMemoryMarkdown(proposal: MemoryProposal): string {
   const safeDescription = sanitizeSingleLine(proposal.description);
   return [
     '---',
-    `name: ${safeName}`,
-    `description: ${safeDescription}`,
+    `name: ${formatYamlScalar(safeName)}`,
+    `description: ${formatYamlScalar(safeDescription)}`,
     'metadata:',
     `  type: ${proposal.type}`,
     '---',
@@ -840,35 +928,26 @@ function rankForgetCandidates(
     }
     selectedByScope = rankedByScope.map((list, i) => list.slice(0, take[i]!));
   }
-  // Place query-matching candidates from any scope first (globally ranked),
-  // then interleave remaining non-matching entries round-robin across scopes so
-  // one large scope never starves the other out of the prompt byte budget.
-  const matched: ScannedMemoryFile[] = [];
-  const unmatchedByScope = selectedByScope.map((list) => {
-    const rest: ScannedMemoryFile[] = [];
-    for (const item of list) {
-      if (scoreCandidate(item) > 0) {
-        matched.push(item);
-      } else {
-        rest.push(item);
+  // Interleave matched candidates round-robin across scopes first (so equal-
+  // score entries in one large scope never starve matching entries in another
+  // scope out of the prompt byte budget), then interleave unmatched entries.
+  const interleave = (lists: readonly ScannedMemoryFile[][]) => {
+    const out: ScannedMemoryFile[] = [];
+    const maxLen = Math.max(0, ...lists.map((list) => list.length));
+    for (let i = 0; i < maxLen; i++) {
+      for (const list of lists) {
+        if (i < list.length) out.push(list[i]!);
       }
     }
-    return rest;
-  });
-  matched.sort(byScoreThenMtime);
-  const interleaved: ScannedMemoryFile[] = [];
-  const maxUnmatched = Math.max(
-    0,
-    ...unmatchedByScope.map((list) => list.length),
+    return out;
+  };
+  const matchedByScope = selectedByScope.map((list) =>
+    list.filter((item) => scoreCandidate(item) > 0),
   );
-  for (let i = 0; i < maxUnmatched; i++) {
-    for (const list of unmatchedByScope) {
-      if (i < list.length) {
-        interleaved.push(list[i]!);
-      }
-    }
-  }
-  return [...matched, ...interleaved];
+  const unmatchedByScope = selectedByScope.map((list) =>
+    list.filter((item) => scoreCandidate(item) === 0),
+  );
+  return [...interleave(matchedByScope), ...interleave(unmatchedByScope)];
 }
 
 function packCandidatesWithinBudget(
@@ -917,7 +996,7 @@ function packCandidatesWithinBudget(
         'utf8',
       ) + (metaEntries.length > 0 ? 1 : 0);
     if (totalBytes + reserveBytes > maxBytes) {
-      break;
+      continue;
     }
     metaEntries.push({ candidate, meta, omittedMeta });
     totalBytes += reserveBytes;
@@ -1279,6 +1358,7 @@ export function createWorkspaceMemoryHandlers(
                 targetRoot.dirReal,
                 candidate.fileName,
                 proposal,
+                signal,
               );
               return path.join(targetRoot.dir, candidate.fileName);
             }
@@ -1288,7 +1368,12 @@ export function createWorkspaceMemoryHandlers(
               proposal.name,
               renderMemoryMarkdown(proposal),
             );
-            await upsertIndexEntry(targetRoot.dirReal, fileName, proposal);
+            await upsertIndexEntry(
+              targetRoot.dirReal,
+              fileName,
+              proposal,
+              signal,
+            );
             return path.join(targetRoot.dir, fileName);
           });
 
@@ -1467,7 +1552,7 @@ export function createWorkspaceMemoryHandlers(
                 touchedTopics.add(candidate.type);
                 touchedScopes.add(candidate.scope);
               }
-              await removeIndexEntries(dirReal, deletedFileNames);
+              await removeIndexEntries(dirReal, deletedFileNames, signal);
             });
           }
 
