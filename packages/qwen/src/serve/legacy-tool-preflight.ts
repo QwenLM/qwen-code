@@ -267,18 +267,23 @@ function collectAgentDirectoryWarnings(
     return;
   }
   for (const entry of entries) {
-    if (!entry.name.endsWith('.md')) continue;
-    // The 1.x loader reads every `*.md` name, so symlinked agents load too.
-    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-    const filePath = join(agentsDir, entry.name);
+    // Mirrors `loadAgentsFromDirectory`: `_`-prefixed entries and symlinks are
+    // never loaded, while subdirectories are scanned recursively.
+    if (entry.name.startsWith('_')) continue;
+    const entryPath = join(agentsDir, entry.name);
+    if (entry.isDirectory()) {
+      collectAgentDirectoryWarnings(scopeLabel, entryPath, seenDirs, warnings);
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     let content: string;
     try {
-      content = readFileSync(filePath, 'utf8');
+      content = readFileSync(entryPath, 'utf8');
     } catch {
       continue;
     }
     for (const problem of findLegacyToolNamesInAgentMarkdown(content)) {
-      warnings.push(`  ${scopeLabel} agent (${filePath}): ${problem}`);
+      warnings.push(`  ${scopeLabel} agent (${entryPath}): ${problem}`);
     }
   }
 }

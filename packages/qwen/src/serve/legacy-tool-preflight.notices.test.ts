@@ -68,17 +68,27 @@ describe('legacy agent tool names and bare deny notices', () => {
     ]);
   });
 
-  it('reads agent frontmatter prefixed by a UTF-8 BOM or written with CRLF', () => {
+  it('reads CRLF frontmatter and skips a BOM the 1.x loader also rejects', () => {
     const problem =
       'tools: `read_file` is a 0.28 tool name; use `Read` instead.';
     expect(
       findLegacyToolNamesInAgentMarkdown(
-        '\uFEFF---\nname: bom\ntools: [read_file]\n---\nHi\n',
+        '---\r\nname: crlf\r\ntools: [read_file]\r\n---\r\nHi\r\n',
       ),
     ).toEqual([problem]);
     expect(
       findLegacyToolNamesInAgentMarkdown(
-        '---\r\nname: crlf\r\ntools: [read_file]\r\n---\r\nHi\r\n',
+        '\uFEFF---\nname: bom\ntools: [read_file]\n---\nHi\n',
+      ),
+    ).toEqual([]);
+  });
+
+  it('reads a flow list spread over lines and keeps parenthesized specs intact', () => {
+    const problem =
+      'tools: `read_file` is a 0.28 tool name; use `Read` instead.';
+    expect(
+      findLegacyToolNamesInAgentMarkdown(
+        '---\nname: flow\ntools: [\n  read_file,\n  Bash(echo read_file, ls)\n]\n---\nHi\n',
       ),
     ).toEqual([problem]);
   });
@@ -144,16 +154,41 @@ describe('legacy agent tool names and bare deny notices', () => {
     expect(trustedWarnings[0]).toContain('use `Grep` instead');
   });
 
+  it('warns for nested agent files and ignores entries the loader skips', async () => {
+    const agents = path.join(home, '.qwen', 'agents');
+    mkdirSync(path.join(agents, 'team'), { recursive: true });
+    writeFileSync(
+      path.join(agents, 'team', 'inner.md'),
+      '---\nname: inner\ntools: [read_file]\n---\nHi\n',
+    );
+    writeFileSync(
+      path.join(agents, '_draft.md'),
+      '---\nname: draft\ntools: [grep_search]\n---\nHi\n',
+    );
+    writeFileSync(
+      path.join(agents, 'notes.txt'),
+      '---\nname: n\ntools: [grep_search]\n---\nHi\n',
+    );
+
+    const warnings: string[] = [];
+    await expect(
+      assertNoLegacyToolNamesForServe(workspace, {
+        writeWarning: (line) => warnings.push(line),
+      }),
+    ).resolves.toBeUndefined();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(path.join('team', 'inner.md'));
+    expect(warnings[0]).toContain('use `Read` instead');
+    expect(warnings[0]).not.toContain('_draft.md');
+    expect(warnings[0]).not.toContain('notes.txt');
+  });
+
   it.skipIf(process.platform === 'win32')(
-    'warns for a symlinked agent file and ignores non-markdown entries',
+    'ignores a symlinked agent file the loader skips',
     async () => {
       const shared = path.join(root, 'shared-agent.md');
       writeFileSync(shared, '---\nname: s\ntools: [read_file]\n---\nHi\n');
       symlinkSync(shared, path.join(home, '.qwen', 'agents', 'linked.md'));
-      writeFileSync(
-        path.join(home, '.qwen', 'agents', 'notes.txt'),
-        '---\nname: n\ntools: [grep_search]\n---\nHi\n',
-      );
 
       const warnings: string[] = [];
       await expect(
@@ -161,10 +196,7 @@ describe('legacy agent tool names and bare deny notices', () => {
           writeWarning: (line) => warnings.push(line),
         }),
       ).resolves.toBeUndefined();
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toContain('linked.md');
-      expect(warnings[0]).toContain('use `Read` instead');
-      expect(warnings[0]).not.toContain('notes.txt');
+      expect(warnings).toHaveLength(0);
     },
   );
 });

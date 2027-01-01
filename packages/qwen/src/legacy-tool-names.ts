@@ -283,8 +283,9 @@ export function findLegacyToolNamesInSettingsWithBuiltins(
   return problems;
 }
 
-// The agent loader's `normalizeContent` strips a leading BOM before matching.
-const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+// Mirrors the loader's `FRONTMATTER_REGEX`, which matches raw content: a
+// BOM-prefixed agent never loads, so its tool names are not actionable.
+const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
 function unquoteYamlScalar(raw: string): string {
   const trimmed = raw.trim();
@@ -327,8 +328,16 @@ function extractFrontmatterToolField(
     const match = new RegExp(`^${field}:(.*)$`).exec(lines[i]!);
     if (!match) continue;
     const inline = match[1]!.replace(/\s+#.*$/, '').trim();
-    if (inline.startsWith('[') && inline.endsWith(']')) {
-      items.push(...splitToolList(inline.slice(1, -1)));
+    if (inline.startsWith('[')) {
+      // A flow list may span lines; the loader parses it as YAML.
+      let flow = inline;
+      while (!flow.endsWith(']') && i + 1 < lines.length) {
+        i += 1;
+        flow += ` ${lines[i]!.replace(/\s+#.*$/, '').trim()}`;
+      }
+      if (flow.endsWith(']')) {
+        items.push(...splitToolList(flow.slice(1, -1)));
+      }
       continue;
     }
     if (inline.length > 0) {
