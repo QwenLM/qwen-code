@@ -91,7 +91,7 @@ describe('BridgeClient — managed sub-session delegation', () => {
         workspace: 'managed:ws_1',
         daemon: 'devbox',
       }),
-    ).rejects.toThrow(/Cannot combine/);
+    ).rejects.toThrow(/cannot be combined/i);
 
     await expect(
       client.extMethod(SERVE_CONTROL_EXT_METHODS.createSubSession, {
@@ -102,7 +102,7 @@ describe('BridgeClient — managed sub-session delegation', () => {
         workspaceGeneration: GEN,
         daemon: 'devbox',
       }),
-    ).rejects.toThrow(/Cannot combine/);
+    ).rejects.toThrow(/cannot be combined/i);
 
     expect(create).not.toHaveBeenCalled();
     expect(resolve).not.toHaveBeenCalled();

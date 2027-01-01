@@ -112,7 +112,6 @@ function makeHarness(
       if (notification) pending.push(notification);
     },
     pendingNotification: (n) => void pending.push(n),
-    notificationDelivered: (n) => void delivered.push(n),
   };
 
   const ac = new AbortController();
@@ -207,6 +206,80 @@ function launchFixture(
 const admission = { sessionId: 'ms_1', turnId: 'mt_1' };
 
 describe('Managed turn tracking', () => {
+  it('releases both reservations when registration throws after admission', async () => {
+    const h = launchFixture(() => jsonRes(admission));
+    const release = vi.fn();
+    h.report.reserve = () => release;
+    h.report.started = () => {
+      throw new Error('cannot record task');
+    };
+    await expect(h.run()).rejects.toThrow('cannot record task');
+    expect(release).toHaveBeenCalledOnce();
+    expect(h.activeSlots()).toBe(0);
+  });
+
+  it('redacts turn errors and split output before settling or notifying', async () => {
+    const h = launchFixture((path) =>
+      path === '/sessions/create'
+        ? jsonRes(admission)
+        : sseRes([
+            event(1, 'item.output_text.delta', { text: 'test-signing-' }),
+            event(2, 'item.output_text.delta', { text: 'key' }),
+            event(3, 'turn.failed', {
+              code: 'oops',
+              message: 'test-signing-key',
+            }),
+          ]),
+    );
+    await h.run();
+    await Promise.all(h.background);
+    expect(h.settled[0]?.result).toBe(
+      '[turn error] oops: [redacted]\n\n[redacted]',
+    );
+    expect(h.delivered).toHaveLength(1);
+    expect(JSON.stringify([h.pending, h.delivered])).not.toContain(
+      'test-signing-key',
+    );
+  });
+
+  it('replays a finished follow-up from the beginning when no task was recorded', async () => {
+    const cursors: unknown[] = [];
+    const h = launchFixture(
+      (path, body) => {
+        if (path === '/sessions/get')
+          return jsonRes({
+            sessionId: 'ms_1',
+            workspaceId: 'ws',
+            lastSequence: 10,
+          });
+        if (path === '/session-approval/query')
+          return jsonRes({ approvalMode: 'default' });
+        if (path === '/turns/submit')
+          return jsonRes({ ...admission, replayed: true });
+        if (path === '/events/stream') {
+          cursors.push(body['afterSequence']);
+          return sseRes(
+            body['afterSequence'] === 0
+              ? [
+                  event(7, 'item.output_text.delta', { text: 'recovered' }),
+                  event(8, 'turn.completed'),
+                ]
+              : [],
+          );
+        }
+        return jsonRes({});
+      },
+      { idleMs: 100 },
+    );
+    await h.run({ sessionId: 'ms_1', idempotencyKey: 'reissue-1' });
+    await Promise.all(h.background);
+    expect(cursors).toEqual([0]);
+    expect(h.settled).toMatchObject([
+      { status: 'completed', result: 'recovered' },
+    ]);
+    expect(h.delivered).toHaveLength(1);
+  });
+
   it('reuses the key after ambiguous failures but separates intentional calls', async () => {
     const keys: string[] = [];
     const h = launchFixture((_path, body) => {
@@ -290,8 +363,13 @@ describe('Managed turn tracking', () => {
   });
 
   it('ends heartbeat-only tracking after two idle windows without cancelling the turn', async () => {
+    const cancelBodies: unknown[] = [];
     const h = launchFixture(
       (path, _body, _headers, signal) => {
+        if (path === '/turns/cancel') {
+          cancelBodies.push(_body);
+          return jsonRes({});
+        }
         if (path === '/sessions/create') return jsonRes(admission);
         return sseRes(
           [':keepalive\n\n'],
@@ -305,6 +383,7 @@ describe('Managed turn tracking', () => {
     await h.run();
     await Promise.all(h.background);
     expect(h.tracking).toContain('no-progress');
+    expect(cancelBodies).toEqual([]);
     expect(h.settled).toMatchObject([
       { status: 'interrupted', lostContact: true },
     ]);
@@ -812,7 +891,7 @@ describe('managed-local-sub-session lifecycle & guards', () => {
       taskId: 'ms_100:mt_100',
     });
     await Promise.all(h2.background);
-    expect(h2.delivered).toHaveLength(2); // deliverCompletion + notificationDelivered
+    expect(h2.delivered).toHaveLength(1);
     expect(h2.delivered[0]!.modelText).toContain(
       '<managed-workspace-id>ws_alpha</managed-workspace-id>',
     );
@@ -868,27 +947,30 @@ describe('managed-local-sub-session lifecycle & guards', () => {
       workspaceGeneration: gen,
       completion: 'first-turn',
     };
-    const badOverrides: Array<Partial<CreateSubSessionInfo>> = [
-      { daemon: 'peer-1' },
-      { isolation: 'worktree' },
-      { baseRef: 'main' },
-      { baseSessionId: 's0' },
-      { dependsOnSessionIds: ['s0'] },
-      { sourceType: 'scheduled_task_run' },
-      {
-        approvedPlan: {
-          mode: ApprovalMode.DEFAULT,
-          cwd: '/tmp',
-          assertCurrent: () => undefined,
+    const badOverrides: Array<[Partial<CreateSubSessionInfo>, RegExp]> = [
+      [{ daemon: 'peer-1' }, /Cannot combine/],
+      [{ isolation: 'worktree' }, /Worktree options/],
+      [{ baseRef: 'main' }, /Worktree options/],
+      [{ baseSessionId: 's0' }, /Worktree options/],
+      [{ dependsOnSessionIds: ['s0'] }, /Worktree options/],
+      [{ sourceType: 'scheduled_task_run' }, /scheduled/i],
+      [
+        {
+          approvedPlan: {
+            mode: ApprovalMode.DEFAULT,
+            cwd: '/tmp',
+            assertCurrent: () => undefined,
+          },
         },
-      },
-      { sessionId: 'ms_1', model: 'm1' },
-      { workspaceGeneration: 'wrong-gen' },
+        /Plan execution/,
+      ],
+      [{ sessionId: 'ms_1', model: 'm1' }, /New-session options/],
+      [{ workspaceGeneration: 'wrong-gen' }, /Target changed/],
     ];
-    for (const override of badOverrides) {
+    for (const [override, reason] of badOverrides) {
       await expect(
         h.delegate.run({ ...baseInfo, ...override }, false, h.report),
-      ).rejects.toThrow();
+      ).rejects.toThrow(reason);
     }
 
     const noManaged = makeHarness(undefined);

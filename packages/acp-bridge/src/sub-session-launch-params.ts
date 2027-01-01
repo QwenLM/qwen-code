@@ -6,7 +6,7 @@
 
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
-  INVALID_MANAGED_WORKSPACE,
+  managedWorkspaceError,
   isManagedSubSessionKey,
   parseManagedSubSessionWorkspace,
 } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
@@ -145,18 +145,13 @@ export function assertValidManagedWorkspaceSelector(
   daemon: unknown,
   sessionId?: unknown,
 ): asserts sessionId is string | undefined {
-  const id = parseManagedSubSessionWorkspace(workspace.trim());
-  if (id === null)
-    throw RequestError.invalidParams(undefined, INVALID_MANAGED_WORKSPACE);
+  const error = managedWorkspaceError(workspace, daemon);
+  if (error) throw RequestError.invalidParams(undefined, error);
   if (
     sessionId !== undefined &&
-    (!id || !isValidCronTaskRoutingId(sessionId))
+    (!parseManagedSubSessionWorkspace(workspace.trim()) ||
+      !isValidCronTaskRoutingId(sessionId))
   ) {
     throw RequestError.invalidParams(undefined, 'Invalid Managed session');
   }
-  if (id !== undefined && daemon !== undefined)
-    throw RequestError.invalidParams(
-      undefined,
-      'Cannot combine a "managed:" workspace target with `daemon`.',
-    );
 }

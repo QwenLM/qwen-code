@@ -23,7 +23,8 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods
 import {
   MAX_SUB_SESSION_PROMPT_CHARS,
   MAX_SUB_SESSION_WORKSPACE_CHARS,
-  INVALID_MANAGED_WORKSPACE,
+  formatManagedSessionTarget,
+  managedWorkspaceError,
   pickSubSessionStrings,
   parseManagedSubSessionWorkspace,
 } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
@@ -588,13 +589,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       const location = response.worktreePath
         ? ` (workspace: ${JSON.stringify(response.workspaceCwd)}, worktree: ${JSON.stringify(response.worktreePath)})`
         : '';
-      const managedTarget = response.managedWorkspaceId
-        ? `managed session \`${response.sessionId}\` in Managed workspace ${
-            response.managedWorkspaceDisplayName
-              ? `${JSON.stringify(response.managedWorkspaceDisplayName)} (${response.managedWorkspaceId})`
-              : JSON.stringify(response.managedWorkspaceId)
-          }${response.managedTurnId ? ` (turn ${response.managedTurnId})` : ''}`
-        : undefined;
+      const managedTarget = formatManagedSessionTarget(response);
       const sessionLink = managedTarget
         ? managedTarget
         : !daemon
@@ -906,15 +901,8 @@ class CreateSubSessionTool extends BaseDeclarativeTool<
       return `Parameter "workspace" must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters.`;
     }
     if (params.workspace !== undefined) {
-      const managedWorkspaceId = parseManagedSubSessionWorkspace(
-        params.workspace.trim(),
-      );
-      if (managedWorkspaceId === null) {
-        return INVALID_MANAGED_WORKSPACE;
-      }
-      if (managedWorkspaceId !== undefined && params.daemon !== undefined) {
-        return 'Parameter "daemon" cannot be combined with a "managed:" workspace target.';
-      }
+      const error = managedWorkspaceError(params.workspace, params.daemon);
+      if (error) return error;
     }
     if (params.daemon !== undefined) {
       if (!DAEMON_LINK_NAME_RE.test(params.daemon)) {

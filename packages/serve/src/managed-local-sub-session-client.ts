@@ -35,10 +35,6 @@ const tryJson = (s: string): unknown => {
     return;
   }
 };
-const redact = (t: string, secs: readonly string[]) => {
-  const s = secs.reduce((a, k) => (k ? a.split(k).join('[redacted]') : a), t);
-  return s.length > 400 ? `${s.slice(0, 400)}...` : s;
-};
 export type ManagedLocalSubSessionClientOptions = Pick<
   ManagedLocalWebOptions,
   'javaUrl' | 'signingKey' | 'tenantId' | 'actorId' | 'agentId' | 'productScope'
@@ -157,6 +153,12 @@ export function createManagedLocalSubSessionClient(
   const gw = wm ? new URL(wm.publicUrl).origin : undefined;
   const secs = [signingKey, ...(opts.redactedSecrets ?? [])].filter(Boolean);
   if (wm?.managementToken) secs.push(wm.managementToken);
+  const redact = (value: string) =>
+    secs.reduce((text, secret) => text.split(secret).join('[redacted]'), value);
+  const diagnostic = (value: string) => {
+    const text = redact(value);
+    return text.length > 400 ? `${text.slice(0, 400)}...` : text;
+  };
   const auth = { method: 'POST', signingKey, tenantId, actorId };
   const postRaw = (ep: string, data: Rec, s?: AbortSignal, key?: string) => {
     const path = `/api/agent/web-shell/v1${ep}`;
@@ -177,7 +179,7 @@ export function createManagedLocalSubSessionClient(
     const transportError = (e: unknown): never => {
       if (s?.aborted) throw e;
       const c = t?.aborted ? 'request_timeout' : 'control_plane_unreachable';
-      const m = t?.aborted ? 'request timed out' : redact(errorText(e), secs);
+      const m = t?.aborted ? 'request timed out' : diagnostic(errorText(e));
       return ce(c, m, t?.aborted ? 504 : 503, true);
     };
     const res = await fetchFn(u, cfg).catch(transportError);
@@ -186,10 +188,10 @@ export function createManagedLocalSubSessionClient(
     const raw = await text();
     const p = tryJson(raw);
     const e = isRecord(p) ? (isRecord(p['error']) ? p['error'] : p) : {};
-    const code = redact(readString(e['code']) ?? `http_${res.status}`, secs);
+    const code = diagnostic(readString(e['code']) ?? `http_${res.status}`);
     const m =
       readString(e['message']) ?? (isRecord(p) ? readString(p['error']) : '');
-    const txt = redact(m || raw.trim() || `HTTP ${res.status}`, secs);
+    const txt = diagnostic(m || raw.trim() || `HTTP ${res.status}`);
     return ce(code, txt, res.status, res.status >= 502 && res.status <= 504);
   }
   async function post(ep: string, data: Rec, s?: AbortSignal, key?: string) {
@@ -223,7 +225,7 @@ export function createManagedLocalSubSessionClient(
     const [wsList, nodes] = await reqs.catch((e: unknown): never => {
       if (s?.aborted) throw e;
       if (e instanceof CE && e.code === 'request_timeout') throw e;
-      return ce('worker_gateway_unavailable', redact(errorText(e), secs), 503);
+      return ce('worker_gateway_unavailable', diagnostic(errorText(e)), 503);
     });
     const ws = wsList.find((e) => isRecord(e) && e['workspaceId'] === wsId);
     const nodeId = isRecord(ws) ? readString(ws['nodeId']) : undefined;
@@ -264,6 +266,7 @@ export function createManagedLocalSubSessionClient(
   const active = new Map<string, { sessionId: string; turnId: string }>();
   return {
     available: true as const,
+    redact,
     agentId,
     active,
     reconnectDelaysMs: opts.reconnectDelaysMs ?? [500, 1500, 3000, 5000],

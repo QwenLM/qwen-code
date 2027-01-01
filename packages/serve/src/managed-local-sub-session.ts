@@ -131,7 +131,7 @@ async function observeTurn(
         : t.out;
     return {
       status,
-      result: truncateUtf16(result, MAX_RESULT_CHARS),
+      result: truncateUtf16(c.redact(result), MAX_RESULT_CHARS),
       stopReason: sr,
       lostContact: lost,
     };
@@ -394,8 +394,7 @@ export function createManagedSubSessionDelegate<B = unknown, C = unknown>(
       person ? 'person' : 'tool',
       tok,
     );
-    let replayed = false;
-    let state: Turn;
+    let tracking = false;
     try {
       freeListed = sent ? r.reserve() : r.reserveFirstTurn();
       c.assertCallerCurrent();
@@ -418,106 +417,121 @@ export function createManagedSubSessionDelegate<B = unknown, C = unknown>(
       const sId =
         readString(raw['sessionId']) ?? followId ?? fail('No sessionId.');
       const tId = readString(raw['turnId']) ?? fail('No turnId.');
-      replayed = raw['replayed'] === true;
+      const replayed = raw['replayed'] === true;
       // A replayed follow-up may already have finished before sessions/get.
-      state = { sessionId: sId, turnId: tId, seq: replayed ? 0 : seq, out: '' };
-    } catch (e) {
-      freeAll();
-      throw e;
-    }
-    const { sessionId: sid, turnId } = state;
-    const taskId = `${sid}:${turnId}`;
-    const label = explicitName || subSessionName(prompt) || sid.slice(0, 8);
-    const cwd = `${PFX}${wsId}`;
-    const meta: ManagedCompletionMeta = {
-      managedWorkspaceId: wsId,
-      managedWorkspaceDisplayName: wsName,
-      managedTurnId: turnId,
-    };
-    const task = {
-      id: taskId,
-      sessionId: sid,
-      workspaceCwd: cwd,
-      label,
-      workspaceId: wsId,
-      workspaceGeneration: gen,
-      ...meta,
-      byPerson: person,
-      promptDerivedLabel: !explicitName,
-    };
-    const baseRes = { sessionId: sid, taskId, ...meta };
-    const alreadyTracked = replayed && host.hasOutgoing(callerId, taskId);
-    if (alreadyTracked && sent) {
-      freeAll();
-      return baseRes;
-    }
-    const report = freeListed && !alreadyTracked ? r : undefined;
-    report?.started(task, person ? sentMessageRecord(task, prompt) : undefined);
-    if (!alreadyTracked) client.active.set(taskId, { sessionId: sid, turnId });
-    const settled = observeTurn(
-      client,
-      state,
-      sig,
-      host.sentModeDrainTimeoutMs,
-      report,
-    )
-      .finally(() => {
-        if (!alreadyTracked) client.active.delete(taskId);
-      })
-      .then(async (o) => {
-        const pair =
-          sent && !o.lostContact && !sig.aborted
-            ? buildSentCompletionPair({
-                sessionId: sid,
-                label,
-                result: o.result,
-                stopReason: o.stopReason,
-                workspaceCwd: cwd,
-                taskId,
-                personMessage: person ? prompt : undefined,
-                managed: meta,
-                redactTitle: !person && !explicitName,
-              })
-            : undefined;
-        report?.settled(
-          o.status,
-          o.result || undefined,
-          o.lostContact,
-          undefined,
-          pair?.persisted,
-        );
-        if (pair) {
-          try {
-            await host.deliverCompletion(
-              c.bridge,
-              callerId,
-              pair.live,
-              c.assertCallerCurrent,
-            );
-            report?.notificationDelivered?.(pair.live);
-          } catch (e) {
-            host.logWarning?.(`managed ${taskId} notify: ${errorText(e)}`);
+      const state: Turn = {
+        sessionId: sId,
+        turnId: tId,
+        seq: replayed ? 0 : seq,
+        out: '',
+      };
+      const { sessionId: sid, turnId } = state;
+      const taskId = `${sid}:${turnId}`;
+      const label = explicitName || subSessionName(prompt) || sid.slice(0, 8);
+      const cwd = `${PFX}${wsId}`;
+      const meta: ManagedCompletionMeta = {
+        managedWorkspaceId: wsId,
+        managedWorkspaceDisplayName: wsName,
+        managedTurnId: turnId,
+      };
+      const task = {
+        id: taskId,
+        sessionId: sid,
+        workspaceCwd: cwd,
+        label,
+        workspaceId: wsId,
+        workspaceGeneration: gen,
+        ...meta,
+        byPerson: person,
+        promptDerivedLabel: !explicitName,
+      };
+      const baseRes = { sessionId: sid, taskId, ...meta };
+      const alreadyTracked = replayed && host.hasOutgoing(callerId, taskId);
+      if (alreadyTracked && sent) return baseRes;
+      const report = freeListed && !alreadyTracked ? r : undefined;
+      report?.started(
+        task,
+        person ? sentMessageRecord(task, prompt) : undefined,
+      );
+      if (!alreadyTracked)
+        client.active.set(taskId, { sessionId: sid, turnId });
+      const settled = observeTurn(
+        client,
+        state,
+        sig,
+        host.sentModeDrainTimeoutMs,
+        report,
+      )
+        .finally(() => {
+          if (!alreadyTracked) client.active.delete(taskId);
+        })
+        .then(async (o) => {
+          const pair =
+            sent && !o.lostContact && !sig.aborted
+              ? buildSentCompletionPair({
+                  sessionId: sid,
+                  label,
+                  result: o.result,
+                  stopReason: o.stopReason,
+                  workspaceCwd: cwd,
+                  taskId,
+                  personMessage: person ? prompt : undefined,
+                  managed: meta,
+                  redactTitle: !person && !explicitName,
+                })
+              : undefined;
+          report?.settled(
+            o.status,
+            o.result || undefined,
+            o.lostContact,
+            undefined,
+            pair?.persisted,
+          );
+          if (pair) {
+            try {
+              await host.deliverCompletion(
+                c.bridge,
+                callerId,
+                pair.live,
+                c.assertCallerCurrent,
+              );
+              report?.notificationDelivered?.(pair.live);
+            } catch (e) {
+              host.logWarning?.(
+                `managed ${taskId} notify: ${client.redact(errorText(e))}`,
+              );
+            }
           }
-        }
-        return o;
-      })
-      .finally(freeAll);
-    host.trackBackgroundWork(settled.then(noop, noop));
-    if (sent) return baseRes;
-    const ac = new AbortController();
-    try {
-      const waitOpts = { signal: AbortSignal.any([sig, ac.signal]) };
-      const wait = delay(host.firstTurnTimeoutMs, 'timeout' as const, waitOpts);
-      const o = await Promise.race([settled, wait]);
-      const result = o === 'timeout' ? state.out : o.result;
-      const stopReason = o === 'timeout' ? 'timeout' : o.stopReason;
-      return { ...baseRes, stopReason, ...(result ? { result } : {}) };
-    } catch (e) {
-      if (sig.aborted) fail('Daemon stopped waiting for managed.');
-      throw e;
+          return o;
+        })
+        .finally(freeAll);
+      tracking = true;
+      host.trackBackgroundWork(settled.then(noop, noop));
+      if (sent) return baseRes;
+      const ac = new AbortController();
+      try {
+        const waitOpts = { signal: AbortSignal.any([sig, ac.signal]) };
+        const wait = delay(
+          host.firstTurnTimeoutMs,
+          'timeout' as const,
+          waitOpts,
+        );
+        const o = await Promise.race([settled, wait]);
+        const result =
+          o === 'timeout'
+            ? truncateUtf16(client.redact(state.out), MAX_RESULT_CHARS)
+            : o.result;
+        const stopReason = o === 'timeout' ? 'timeout' : o.stopReason;
+        return { ...baseRes, stopReason, ...(result ? { result } : {}) };
+      } catch (e) {
+        if (sig.aborted) fail('Daemon stopped waiting for managed.');
+        throw e;
+      } finally {
+        ac.abort();
+        freeLaunch();
+      }
     } finally {
-      ac.abort();
-      freeLaunch();
+      if (!tracking) freeAll();
     }
   }
   return { resolve, run };

@@ -46,7 +46,8 @@ import type { Config, SubSessionWorkspaceBinding } from '../config/config.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import { toolCallIdContext } from '../utils/promptIdContext.js';
 import {
-  INVALID_MANAGED_WORKSPACE,
+  formatManagedSessionTarget,
+  managedWorkspaceError,
   parseManagedSubSessionWorkspace,
 } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import {
@@ -590,13 +591,7 @@ class CreateSubSessionInvocation extends BaseToolInvocation<
       const location = res.worktreePath
         ? ` (workspace: ${JSON.stringify(res.workspaceCwd)}, worktree: ${JSON.stringify(res.worktreePath)})`
         : '';
-      const managedTarget = res.managedWorkspaceId
-        ? `managed session \`${res.sessionId}\` in Managed workspace ${
-            res.managedWorkspaceDisplayName
-              ? `${JSON.stringify(res.managedWorkspaceDisplayName)} (${res.managedWorkspaceId})`
-              : JSON.stringify(res.managedWorkspaceId)
-          }${res.managedTurnId ? ` (turn ${res.managedTurnId})` : ''}`
-        : undefined;
+      const managedTarget = formatManagedSessionTarget(res);
       const sessionLink = managedTarget
         ? managedTarget
         : !daemon
@@ -963,15 +958,8 @@ export class CreateSubSessionTool extends BaseDeclarativeTool<
       return `Parameter "workspace" must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters.`;
     }
     if (params.workspace !== undefined) {
-      const managedWorkspaceId = parseManagedSubSessionWorkspace(
-        params.workspace.trim(),
-      );
-      if (managedWorkspaceId === null) {
-        return INVALID_MANAGED_WORKSPACE;
-      }
-      if (managedWorkspaceId !== undefined && params.daemon !== undefined) {
-        return 'Parameter "daemon" cannot be combined with a "managed:" workspace target.';
-      }
+      const error = managedWorkspaceError(params.workspace, params.daemon);
+      if (error) return error;
     }
     if (params.daemon !== undefined) {
       if (!DAEMON_LINK_NAME.test(params.daemon)) {
