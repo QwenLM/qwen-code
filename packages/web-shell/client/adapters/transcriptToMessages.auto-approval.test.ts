@@ -93,9 +93,12 @@ describe('transcriptBlocksToDaemonMessages autoApproval', () => {
     const messages = transcriptBlocksToDaemonMessages([
       toolBlock('tool-start', 'call-1', 'in_progress', 10, {
         autoApproval: reviewing,
+        startedAt: 10,
       }),
       toolBlock('tool-end', 'call-1', 'completed', 20, {
         autoApproval: approved,
+        startedAt: 10,
+        completedAt: 20,
       }),
     ]);
     const group = messages[0];

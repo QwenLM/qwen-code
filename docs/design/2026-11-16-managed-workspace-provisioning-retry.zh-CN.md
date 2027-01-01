@@ -36,6 +36,10 @@ future 等待和重试退避均切成不超过一秒的间隔，让循环能够�
 
 不修改 daemon 路由、租户检查、Workspace 授权、storage claim、API schema 或数据库操作。明确的代价是：未提交的 Workspace Turn 会等待已启用的 Runtime 准备，即使最终响应不使用工具。
 
+## 热态 Turn 补充（#23371）
+
+Broker 现在为每个已认证的存活绑定记录有界的确认新鲜度时间戳（`DEFAULT_CONFIRM_FRESHNESS = 30s`，在 `EmbeddedRuntimeBroker` 上启用），仅在持久化认证或 `provisioner.confirm` 成功后更新。当存活绑定仍处于 `READY`、未在 drain、本地可用（`isUsable`）、部署证据有效且处于新鲜度窗口内时，`ensureBinding` 跳过冗余远端 `confirm()` 调用——消除 Java 预热、Harness 并行 `broker.warm()` 与随后 acquire 之间的重复远端探测。对于已经挂载的 Workspace Session（`harnessBootId != null`），`prepareRuntime` 会先检查 `RuntimeWarmer.isWarm(sessionId)`，若绑定已在窗口内确认就绪则立即返回，跳过阻塞预热以及重复的 `environment.provisioning`/`environment.ready` 事件。对于共享的外部 Workspace，`isWarm` 仍会询问提供方容器此后是否已终止；如果已终止，则执行完整准备（见[终止设计](2026-12-27-managed-external-worker-termination.zh-CN.md#5-worker-没有回应时broker-主动询问)）。冷启动（`harnessBootId == null`）、过期或重启后的绑定、维护 CLI 工具以及默认/mock 的 `RuntimeWarmer` 实现仍保留完整的同步准备与实时确认。
+
 ## 验证与验收
 
 定向回归应覆盖准备完成后才 load、pending 时不计重试、ready 后只提交一次、永不完成的 warm 有界退出、可重试准备失败的恢复、明确的永久错误、等待期间取消及迟到完成、重试退避期间取消且不重新 warm、租约丢失、未启用 warm、未绑定 Workspace 的纯文本及已提交 Turn 的兼容性，以及 ready 后新旧 load 拒绝。

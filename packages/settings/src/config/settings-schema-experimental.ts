@@ -29,6 +29,93 @@ export const EXPERIMENTAL_FEATURE_SETTINGS = {
       'Enable daemon-managed Swarm multi-session orchestration (/swarm) and the Swarm panel in Web Shell. Disabled by default; takes effect immediately without restarting.',
     showInDialog: true,
   },
+  swarmKvCacheWarming: {
+    type: 'object' as const,
+    label: 'Swarm Coordinator KV-Cache Warming',
+    category: 'Experimental',
+    requiresRestart: false,
+    default: {},
+    description:
+      'Opt-in periodic KV-cache prefix warming for parked Swarm coordinators while workers are active and coordinator context exceeds the configured token threshold. Disabled by default; takes effect on new Swarm activations.',
+    showInDialog: false,
+    properties: {
+      enabled: {
+        type: 'boolean' as const,
+        label: 'Enable Swarm KV-Cache Warming',
+        category: 'Experimental',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Enable periodic KV-cache warming probes for parked Swarm coordinators while workers remain active.',
+        showInDialog: false,
+      },
+      intervalMs: {
+        type: 'number' as const,
+        label: 'Swarm KV-Cache Warming Interval (ms)',
+        category: 'Experimental',
+        requiresRestart: false,
+        default: 240_000,
+        description:
+          'Interval in milliseconds between KV-cache warming probes for a parked coordinator (default 240000 ms).',
+        showInDialog: false,
+        jsonSchemaOverride: {
+          type: 'number',
+          minimum: 1000,
+          maximum: 3600000,
+          default: 240000,
+        },
+      },
+      minContextTokens: {
+        type: 'number' as const,
+        label: 'Swarm KV-Cache Warming Min Context Tokens',
+        category: 'Experimental',
+        requiresRestart: false,
+        default: 32_000,
+        description:
+          'Minimum parked coordinator context tokens required before KV-cache warming runs (default 32000 tokens).',
+        showInDialog: false,
+        jsonSchemaOverride: {
+          type: 'number',
+          minimum: 0,
+          default: 32000,
+        },
+      },
+    },
+  },
+  swarmDreamConsolidation: {
+    type: 'object' as const,
+    label: 'Swarm Offline Dream Consolidation',
+    category: 'Experimental',
+    requiresRestart: false,
+    default: {},
+    description:
+      'Opt-in post-Swarm asynchronous Dream consolidation that distills verified Swarm findings into Git team memory (.qwen/team-memory/) inside an isolated Git worktree and merges back with --ff-only. Requires experimental.swarm and memory.enableTeamMemory. Disabled by default.',
+    showInDialog: false,
+    properties: {
+      enabled: {
+        type: 'boolean' as const,
+        label: 'Enable Swarm Dream Consolidation',
+        category: 'Experimental',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Automatically run asynchronous post-Swarm Dream consolidation into team memory when a Swarm stops.',
+        showInDialog: false,
+      },
+      maxEntries: {
+        type: 'integer' as const,
+        label: 'Swarm Dream Consolidation Max Entries',
+        category: 'Experimental',
+        requiresRestart: false,
+        default: 20,
+        minimum: 1,
+        maximum: 50,
+        description:
+          'Maximum number of distilled memory entries written per Swarm consolidation run. An integer from 1 through 50; an invalid bound disables consolidation.',
+        showInDialog: false,
+      },
+    },
+  },
   mcpEvents: {
     type: 'boolean' as const,
     label: 'MCP Events',

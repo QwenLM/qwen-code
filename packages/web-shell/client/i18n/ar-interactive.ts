@@ -2239,6 +2239,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.stopCaptureHint':
     'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
+  'terminal.tabs.new': 'طرفية جديدة',
+  'terminal.tabs.rename': 'إعادة تسمية الطرفية',
+  'terminal.tabs.close': 'إنهاء وإغلاق',
+  'terminal.tabs.confirm':
+    'هل تريد إنهاء هذه الطرفيات وإغلاقها؟ قد تتوقف الأوامر الجارية. لإبقائها قيد التشغيل، اطوِ اللوحة بدلاً من ذلك.',
+  'terminal.tabs.duplicateTitle': 'توجد طرفية بهذا الاسم بالفعل.',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
     `انتهت العملية برمز الخروج ${v?.['exitCode'] ?? '?'}`,
@@ -2439,6 +2445,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.workspaceOrderError':
     'تعذر تحميل ترتيب مساحات العمل أو حفظه. أعد التحميل وحاول مرة أخرى.',
   'sidebar.workspaceReadOnly': 'للقراءة فقط',
+  'sidebar.workspaceDiff': 'التغييرات',
   'sidebar.workspaceTrustToOpen': 'ثِق في مساحة العمل هذه لفتح الجلسة.',
   'sidebar.addWorkspace': 'إضافة مساحة عمل',
   'sidebar.newWorkspace': 'مساحة عمل جديدة',
@@ -2538,6 +2545,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workspaceDirectories.removeFailed': 'تعذرت إزالة الدليل',
   'sidebar.removeWorkspace': 'إزالة مساحة العمل',
   'sidebar.workspaceActions': 'إجراءات مساحة العمل',
+  'sidebar.workerWorkspaceActions': 'إجراءات مساحة العمل البعيدة',
   'sidebar.renameWorkspace': 'إعادة التسمية…',
   'sidebar.renameWorkspaceTitle': 'إعادة تسمية مساحة العمل',
   'sidebar.workspaceNamePrompt': 'اسم العرض',
@@ -2682,6 +2690,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'update.readyTitle': (v) =>
     `التحديث إلى v${v?.['version'] ?? ''} وإعادة التشغيل`,
   'update.manualTitle': (v) => `التحديث إلى v${v?.['version'] ?? ''} (يدوي)`,
+  'update.adoptTitle': (v) =>
+    `التحديث إلى v${v?.['version'] ?? ''} (يلزم السماح)`,
+  'update.retryTitle': (v) =>
+    v?.['version']
+      ? `إعادة محاولة التحديث إلى v${v['version']}`
+      : 'إعادة محاولة التحديث',
+  'update.adoptButton': 'السماح وتحضير التحديث',
+  'update.adoptHint':
+    'بعد التحديث، سيستخدم Local Managed بيئة التشغيل من ذاكرة Qwen المؤقتة المقسّمة حسب الإصدار. لن تتغير بيئة التشغيل الأصلية.',
   'update.manualHint':
     'لا يمكن تحديث هذا التثبيت من Web Shell. إرشادات التحديث:',
   'update.failed': 'تعذر إتمام التحديث. تحقق من اتصال الخدمة وأعد المحاولة.',
@@ -3308,11 +3325,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
   'prCommand.usage':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'الاستخدام: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':

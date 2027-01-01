@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.daemon.PromptReceipt;
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -27,6 +28,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -114,7 +116,7 @@ class QwenHostedHarnessShellEnvironmentTest {
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
         activeTurn(sessions);
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
-                .thenReturn(new TurnSelection(null, null, INSTRUCTIONS));
+                .thenReturn(new TurnSelection(null, null, INSTRUCTIONS, null));
         assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
         assertThat(older.serves(TENANT, SESSION_ID, null)).isTrue();
@@ -126,7 +128,7 @@ class QwenHostedHarnessShellEnvironmentTest {
         when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
         when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
-                .thenReturn(new TurnSelection(null, null, INSTRUCTIONS));
+                .thenReturn(new TurnSelection(null, null, INSTRUCTIONS, null));
 
         var oldClient = client(List.of("shell-environment/1"));
         assertThatThrownBy(() -> submit(sessions, oldClient)).hasMessageContaining("host instructions");
@@ -138,6 +140,73 @@ class QwenHostedHarnessShellEnvironmentTest {
 
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
         assertThat(sent(sessions, client(List.of("shell-environment/1")))).doesNotContainKey("hostInstructionsRef");
+    }
+
+    @Test
+    void aSessionWithWorkspaceRulesNeverGoesToAnOlderHarness() {
+        var sessions = mock(AgentStateStore.class);
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
+        var instructions = mock(ManagedSessionInstructions.class);
+        var older = connector(sessions, List.of("managed-instructions/1"));
+        older.configureSessionInstructions(instructions);
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isTrue();
+
+        when(instructions.hasRules(TENANT, SESSION_ID)).thenReturn(true);
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
+        assertThatThrownBy(() -> older.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST, "turn-1", () -> true))
+                .hasMessageContaining("Workspace rules");
+
+        // A Harness that knows rules is served without the extra read.
+        clearInvocations(instructions);
+        var current = connector(sessions, List.of("managed-instructions/1", "workspace-rules/1"));
+        current.configureSessionInstructions(instructions);
+        assertThat(current.serves(TENANT, SESSION_ID, null)).isTrue();
+        verify(instructions, never()).hasRules(any(), any());
+    }
+
+    @Test
+    void aSessionWithDisabledSkillsNeverGoesToAnOlderHarness() {
+        var sessions = mock(AgentStateStore.class);
+        var disabled = connector(sessions, List.of("input-attachments/1", "shell-environment/1"));
+        assertThat(disabled.supportsDisabledSkills()).isFalse();
+        assertThat(connector(sessions, List.of("disabled-skills/1")).supportsDisabledSkills()).isTrue();
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false, false, true));
+        assertThat(disabled.serves(TENANT, SESSION_ID, null)).isFalse();
+
+        // The list of one Turn counts too, but it is only read while the feature is on.
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
+        assertThat(disabled.serves(TENANT, SESSION_ID, null)).isTrue();
+        verify(sessions, never()).findActiveTurns(any(), any());
+        var props = properties();
+        props.setSkillDisablingEnabled(true);
+        var older = connector(sessions, List.of("shell-environment/1"), props);
+        activeTurn(sessions);
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(null, null, null, List.of("export")));
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isTrue();
+    }
+
+    @Test
+    void submitSendsTheFrozenDisabledSkillsAndRefusesAnOlderHarnessBeforeSending() {
+        var sessions = mock(AgentStateStore.class);
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID))
+                .thenReturn(new TurnSelection(null, null, null, List.of("data-tools:export", "loop")));
+
+        var oldClient = client(List.of("shell-environment/1"));
+        assertThatThrownBy(() -> submit(sessions, oldClient)).hasMessageContaining("Skill disabling");
+        verify(oldClient, never()).submitTurn(any());
+        assertThat(sent(sessions, client(List.of("disabled-skills/1")))).containsEntry("disabledSkills",
+                List.of("data-tools:export", "loop"));
+
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
+        assertThat(sent(sessions, client(List.of("disabled-skills/1")))).doesNotContainKey("disabledSkills");
     }
 
     private static void activeTurn(AgentStateStore sessions) {
@@ -178,6 +247,11 @@ class QwenHostedHarnessShellEnvironmentTest {
             boolean hostInstructionsEnabled) {
         var props = properties();
         props.setHostInstructionsEnabled(hostInstructionsEnabled);
+        return connector(sessions, features, props);
+    }
+
+    private static QwenHostedHarnessConnector connector(AgentStateStore sessions, List<String> features,
+            ManagedAgentProperties props) {
         var connector = new QwenHostedHarnessConnector(props, sessions, mock(JdbcWorkspaceExecutionStore.class));
         ReflectionTestUtils.setField(connector, "client", client(features));
         return connector;
@@ -209,9 +283,15 @@ class QwenHostedHarnessShellEnvironmentTest {
     }
 
     private static SessionRecord sessionRecord(boolean shellEnvironment, boolean hostInstructions) {
+        return sessionRecord(shellEnvironment, hostInstructions, false);
+    }
+
+    private static SessionRecord sessionRecord(boolean shellEnvironment, boolean hostInstructions,
+            boolean disabledSkills) {
         return new SessionRecord(
                 TENANT, SESSION_ID, "qwen-code", null, null, "ACTIVE", null, null,
                 0L, 0L, 0L, 0L, 0L, null, 0L, null, "default", null, null, 0,
-                null, null, false, null, null, false, true, false, shellEnvironment, hostInstructions);
+                null, null, false, null, null, false, true, false, shellEnvironment, hostInstructions,
+                disabledSkills);
     }
 }

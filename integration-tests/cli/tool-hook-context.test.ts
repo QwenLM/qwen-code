@@ -184,27 +184,26 @@ describe('tool hook additionalContext delivery', () => {
     expect(count(result, marker('PreToolUse', 'call_allow'))).toBe(1);
   });
 
-  it('headless: withholds project hooks while the trust feature is disabled', async () => {
+  it('headless: withholds project hooks in an untrusted folder', async () => {
     const server = await setup(
-      'hook context headless feature off',
+      'hook context headless untrusted',
       'read_file',
       'note.txt',
-      'call_feature_off',
+      'call_untrusted_headless',
     );
-    // The gate must see the feature OFF in the USER scope: a workspace
-    // `security.folderTrust` is stripped by WORKSPACE_RESTRICTED_SETTINGS,
-    // so writing it via setup() would leave the rig's user-scope `true`
-    // in charge and the test would pass on the pre-change code too.
+    // The rig enables folder trust and trusts its directory.
     writeFileSync(
-      join(rig.testDir!, '.qwen-home', 'settings.json'),
-      JSON.stringify({ security: { folderTrust: { enabled: false } } }),
+      join(rig.testDir!, '.qwen-home', 'trustedFolders.json'),
+      JSON.stringify({}),
     );
     await rig.run('read the note', ...fakeModelLaunchArgs(server));
 
     expect(hookHits()).toEqual([]);
-    const result = toolResultFor(server, 'call_feature_off');
+    const result = toolResultFor(server, 'call_untrusted_headless');
     expect(result).toContain('hello from note');
-    expect(count(result, marker('PreToolUse', 'call_feature_off'))).toBe(0);
+    expect(count(result, marker('PreToolUse', 'call_untrusted_headless'))).toBe(
+      0,
+    );
   });
 
   it('headless: delivers PreToolUse context with a denied result', async () => {

@@ -76,6 +76,23 @@
   background: color-mix(in srgb, var(--primary, #3b82f6) 10%, transparent);
 }
 
+.diffLinks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  overflow-wrap: anywhere;
+}
+
+.diffLinks .openGitHubLink {
+  max-width: 100%;
+  white-space: normal;
+}
+
 .headerBlock {
   display: flex;
   flex-direction: column;

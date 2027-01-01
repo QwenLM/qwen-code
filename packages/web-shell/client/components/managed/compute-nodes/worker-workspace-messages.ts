@@ -7,6 +7,10 @@
 import { useI18n, type WebShellLanguage } from '../../../i18n';
 
 export interface WorkerWorkspaceMessages {
+  readonly changedFiles: (count: number) => string;
+  readonly removeConfirmation: string;
+  readonly upgradeWorker: string;
+  readonly managementUnavailable: string;
   readonly executionLocationLabel: string;
   readonly localTargetTitle: string;
   readonly localTargetDescription: string;
@@ -30,20 +34,27 @@ export interface WorkerWorkspaceMessages {
   readonly moreAllowedRoots: (count: number) => string;
   readonly localBadge: string;
   readonly remoteWorkerBadge: string;
-  readonly remoteNodeStatusSuffix: (
-    nodeName: string,
-    statusLabel: string,
-  ) => string;
   readonly statusOnline: string;
   readonly statusDraining: string;
   readonly statusOffline: string;
   readonly statusRevoked: string;
+  readonly statusBusy: string;
+  readonly badgeStatusSuffix: (statusLabel: string) => string;
+  readonly capacitySessions: (
+    active: number | null | undefined,
+    max: number,
+  ) => string;
+  readonly capacityTurns: (
+    active: number | null | undefined,
+    max: number,
+  ) => string;
   readonly tooltipLocal: (label: string) => string;
   readonly tooltipRemote: (
     label: string,
     nodeName: string | undefined,
     statusLabel: string | undefined,
     remotePath: string | undefined,
+    capacityLabel?: string,
   ) => string;
   readonly ariaRemoteWorkspace: (
     label: string,
@@ -61,6 +72,13 @@ export interface WorkerWorkspaceMessages {
 }
 
 const EN_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `${count} changed ${count === 1 ? 'file' : 'files'}`,
+  removeConfirmation:
+    'Remove this workspace? Remote files and session history will not be deleted. Adding the same directory again creates a new workspace.',
+  upgradeWorker:
+    'Upgrade the Worker, then use Add workspace to select the original directory on the same node again. Do not remove this workspace.',
+  managementUnavailable:
+    'Renaming and removal are unavailable for this workspace.',
   executionLocationLabel: 'Execution location',
   localTargetTitle: 'This machine (Local)',
   localTargetDescription: 'Use a folder on this server',
@@ -87,22 +105,25 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `+${count} more`,
   localBadge: 'This machine',
   remoteWorkerBadge: 'Remote worker',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'Online',
   statusDraining: 'Draining',
   statusOffline: 'Offline',
   statusRevoked: 'Revoked',
+  statusBusy: 'Busy',
+  badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} sessions`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} turns`,
   tooltipLocal: (label) => `${label} · This machine (Local)`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `Remote worker: ${nodeName} (${statusLabel})`
         : `Remote worker: ${nodeName}`
       : 'Remote worker';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -121,6 +142,12 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `${count} 个文件有变更`,
+  removeConfirmation:
+    '确认移除此工作区？不会删除远程文件和会话历史。重新添加同一目录会创建新的工作区。',
+  upgradeWorker:
+    '请升级 Worker，然后通过“添加工作区”重新选择同一节点上的原目录。请勿移除此工作区。',
+  managementUnavailable: '此工作区暂不支持重命名和移除。',
   executionLocationLabel: '执行位置',
   localTargetTitle: '本机（Local）',
   localTargetDescription: '使用当前服务器上的目录',
@@ -146,22 +173,25 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `另有 ${count} 个`,
   localBadge: '本机',
   remoteWorkerBadge: '远程节点',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: '在线',
   statusDraining: '排空中',
   statusOffline: '离线',
   statusRevoked: '已吊销',
+  statusBusy: '忙碌',
+  badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} 会话`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} 轮次`,
   tooltipLocal: (label) => `${label} · 本机`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `远程节点：${nodeName}（${statusLabel}）`
         : `远程节点：${nodeName}`
       : '远程节点';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -179,6 +209,12 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `${count} 個檔案有變更`,
+  removeConfirmation:
+    '確定移除此工作區？不會刪除遠端檔案和工作階段記錄。再次新增相同目錄會建立新的工作區。',
+  upgradeWorker:
+    '請升級 Worker，然後透過「新增工作區」重新選擇同一節點上的原目錄。請勿移除此工作區。',
+  managementUnavailable: '此工作區暫不支援重新命名和移除。',
   executionLocationLabel: '執行位置',
   localTargetTitle: '本機（Local）',
   localTargetDescription: '使用目前伺服器上的目錄',
@@ -204,22 +240,25 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `另有 ${count} 個`,
   localBadge: '本機',
   remoteWorkerBadge: '遠端節點',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: '線上',
   statusDraining: '排空中',
   statusOffline: '離線',
   statusRevoked: '已撤銷',
+  statusBusy: '忙碌',
+  badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} 會話`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} 輪次`,
   tooltipLocal: (label) => `${label} · 本機`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `遠端節點：${nodeName}（${statusLabel}）`
         : `遠端節點：${nodeName}`
       : '遠端節點';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -237,6 +276,12 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const JA_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `変更ファイル数：${count}`,
+  removeConfirmation:
+    'このワークスペースを削除しますか？リモートファイルとセッション履歴は削除されません。同じディレクトリを再度追加すると、新しいワークスペースが作成されます。',
+  upgradeWorker:
+    'Worker を更新し、「ワークスペースを追加」から同じノードの元のディレクトリを再選択してください。このワークスペースは削除しないでください。',
+  managementUnavailable: 'このワークスペースの名前変更と削除は利用できません。',
   executionLocationLabel: '実行場所',
   localTargetTitle: 'このマシン（ローカル）',
   localTargetDescription: 'このサーバー上のフォルダーを使用',
@@ -263,22 +308,25 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `他 ${count} 件`,
   localBadge: 'このマシン',
   remoteWorkerBadge: 'リモート Worker',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName}（${statusLabel}）`,
   statusOnline: 'オンライン',
   statusDraining: 'ドレイン中',
   statusOffline: 'オフライン',
   statusRevoked: '失効済み',
+  statusBusy: 'ビジー',
+  badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} セッション`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} ターン`,
   tooltipLocal: (label) => `${label} · このマシン（ローカル）`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `リモート Worker: ${nodeName}（${statusLabel}）`
         : `リモート Worker: ${nodeName}`
       : 'リモート Worker';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -297,6 +345,13 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const RU_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `Изменено файлов: ${count}`,
+  removeConfirmation:
+    'Убрать рабочую область? Файлы на удалённом узле и история сеансов сохранятся. Повторное добавление той же папки создаст новую рабочую область.',
+  upgradeWorker:
+    'Обновите Worker и снова выберите исходную папку на том же узле через «Добавить рабочую область». Не удаляйте эту рабочую область.',
+  managementUnavailable:
+    'Переименование и удаление этой рабочей области недоступны.',
   executionLocationLabel: 'Место выполнения',
   localTargetTitle: 'Этот компьютер (локально)',
   localTargetDescription: 'Использовать папку на этом сервере',
@@ -323,22 +378,25 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `и ещё ${count}`,
   localBadge: 'Этот компьютер',
   remoteWorkerBadge: 'Удалённый узел',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'В сети',
   statusDraining: 'Освобождается',
   statusOffline: 'Не в сети',
   statusRevoked: 'Отозван',
+  statusBusy: 'Занят',
+  badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} сеансов`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} ходов`,
   tooltipLocal: (label) => `${label} · Этот компьютер (локально)`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `Удалённый Worker: ${nodeName} (${statusLabel})`
         : `Удалённый Worker: ${nodeName}`
       : 'Удалённый Worker';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName
@@ -358,6 +416,12 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const AR_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `عدد الملفات المتغيرة: ${count}`,
+  removeConfirmation:
+    'هل تريد إزالة مساحة العمل؟ لن تُحذف الملفات البعيدة أو سجل الجلسات. تؤدي إضافة المجلد نفسه مجددًا إلى إنشاء مساحة عمل جديدة.',
+  upgradeWorker:
+    'حدّث Worker ثم اختر المجلد الأصلي على العقدة نفسها مجددًا عبر «إضافة مساحة عمل». لا تُزِل مساحة العمل هذه.',
+  managementUnavailable: 'إعادة تسمية مساحة العمل هذه وإزالتها غير متاحتين.',
   executionLocationLabel: 'موقع التنفيذ',
   localTargetTitle: 'هذا الجهاز (محلي)',
   localTargetDescription: 'استخدام مجلد على هذا الخادم',
@@ -384,22 +448,25 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   moreAllowedRoots: (count) => `+${count} إضافية`,
   localBadge: 'هذا الجهاز',
   remoteWorkerBadge: 'عقدة بعيدة',
-  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
-    `${nodeName} (${statusLabel})`,
   statusOnline: 'متصل',
   statusDraining: 'جارٍ التفريغ',
   statusOffline: 'غير متصل',
   statusRevoked: 'ملغى',
+  statusBusy: 'مشغول',
+  badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
+  capacitySessions: (active, max) => `${active ?? 0}/${max} جلسات`,
+  capacityTurns: (active, max) => `${active ?? 0}/${max} أدوار`,
   tooltipLocal: (label) => `${label} · هذا الجهاز (محلي)`,
-  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+  tooltipRemote: (label, nodeName, statusLabel, remotePath, capacityLabel) => {
     const hostPart = nodeName
       ? statusLabel
         ? `Worker بعيد: ${nodeName} (${statusLabel})`
         : `Worker بعيد: ${nodeName}`
       : 'Worker بعيد';
+    const capacityPart = capacityLabel ? ` · ${capacityLabel}` : '';
     return remotePath
-      ? `${label} · ${hostPart} · ${remotePath}`
-      : `${label} · ${hostPart}`;
+      ? `${label} · ${hostPart}${capacityPart} · ${remotePath}`
+      : `${label} · ${hostPart}${capacityPart}`;
   },
   ariaRemoteWorkspace: (label, nodeName) =>
     nodeName

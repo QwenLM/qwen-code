@@ -8,7 +8,7 @@ detailed lifecycle semantics.
 
 ## OpenAPI
 
-The curated 28-operation contract is available as
+The curated 32-operation contract is available as
 [OpenAPI 3.1 JSON](https://raw.githubusercontent.com/QwenLM/qwen-code/main/docs/developers/daemon-rest-api.openapi.json).
 Import that URL into an OpenAPI-compatible renderer, client generator, or
 validation tool. The checked-in JSON is the portable interface contract for the
@@ -90,6 +90,20 @@ matching `retry_status` SSE frames (`active: true` while retrying, `active: fals
 when cleared). The state is in-memory only and never persisted. Call
 `POST /session/:id/retry-now` to skip the active wait.
 
+## Session reports
+
+| Operation                                                                                  | Capability | Scope                 | TypeScript SDK                       |
+| ------------------------------------------------------------------------------------------ | ---------- | --------------------- | ------------------------------------ |
+| [`GET /session/:id/report`](./qwen-serve-protocol.md#get-sessionidreport)                  | —          | `persisted-workspace` | `DaemonClient.sessionReport.get`     |
+| [`PUT /session/:id/report`](./qwen-serve-protocol.md#put-sessionidreport)                  | —          | `persisted-workspace` | `DaemonClient.sessionReport.put`     |
+| [`DELETE /session/:id/report`](./qwen-serve-protocol.md#delete-sessionidreport)            | —          | `persisted-workspace` | `DaemonClient.sessionReport.delete`  |
+| [`POST /session/:id/report/preview`](./qwen-serve-protocol.md#post-sessionidreportpreview) | —          | `persisted-workspace` | `DaemonClient.sessionReport.preview` |
+
+The report routes are also exposed on the nested `DaemonClient.sessionReport`
+client (`get`, `put`, `delete`, `discard`, `preview`). They are
+`persisted-workspace` scoped and resolve the owning runtime without falling
+back to the primary workspace.
+
 ## Permissions
 
 | Operation                                                                                               | Capability                | Scope                | TypeScript SDK                            |
@@ -127,7 +141,7 @@ primary runtime; an unresolvable selector answers `400 workspace_mismatch`.
 
 ## Additional documented APIs
 
-The 28 operations above are the stable OpenAPI integration contract. The
+The 32 operations above are the stable OpenAPI integration contract. The
 following operations complete the index of HTTP routes with dedicated protocol
 sections. They are documented v1 surfaces, but they are outside that compact
 OpenAPI contract because they are conditional, administrative, or primarily

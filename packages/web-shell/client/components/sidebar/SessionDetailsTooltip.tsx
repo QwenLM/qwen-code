@@ -39,10 +39,9 @@ import { useI18n } from '../../i18n';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
 import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
-import { relativeTimeLabels } from '../../utils/formatRelativeTime';
+import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import {
   classifySessionBackgroundState,
-  getSidebarBackgroundTagKeys,
   resolveLastChatTimestamp,
 } from '../../utils/session-background-status';
 import type { SessionStackDetails } from './SessionTreeControls';
@@ -73,6 +72,7 @@ import {
 import {
   PrAttentionDetailList,
   PrBadgeInDetailsAnchor,
+  describeCompactPrStatus,
   describeSessionWatch,
   PrAttentionSignalRow,
   describePrAttention,
@@ -99,7 +99,9 @@ import {
   SidebarHoverSuppressionContext,
   dismissPrBadgeTooltips,
   getSessionDetailsFocus,
+  preemptSessionDetailsHover,
   subscribeSessionDetailsHoverDismiss,
+  subscribeSessionDetailsHoverPreempt,
 } from './sidebar-hover-suppression';
 
 export interface SessionDetailsParentInfo {
@@ -881,13 +883,8 @@ export function SessionDetailsContent({
         !seenIssueUrls.has(issue.url) &&
         seenIssueUrls.add(issue.url),
     );
-  // A turn in flight hides the row's background dot and the blocked states
-  // outrank it, so this status is where background work still gets named.
-  // Blocked-state precedence is pinned. The unread arm mirrors the row's dot
-  // precedence — the unread dot outranks the running/active-work dots, the
-  // background dot outranks unread — and carries the suffix for the same
-  // hidden-background reason. The background-only arm already names it and
-  // must not repeat it.
+  // The unread dot can refer to an earlier turn. Don't describe live
+  // concurrent work as finished just because that dot still takes priority.
   const waiting =
     session.isWaitingForPermission || session.isWaitingForUserQuestion;
   const retryLabel = session.retryStatus
@@ -895,8 +892,16 @@ export function SessionDetailsContent({
     : undefined;
   const retrying =
     Boolean(session.retryStatus) && session.hasActivePrompt && !waiting;
-  const backgroundOnly =
-    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const { backgroundOnly, concurrentBackground, hasBackgroundTasks } =
+    classifySessionBackgroundState(session);
+  const showMainChatIdle =
+    backgroundOnly &&
+    session.hasActivePrompt === false &&
+    !waiting &&
+    !statusLabel;
+  const runningLabel = concurrentBackground
+    ? t('bgStatus.details.mainChatRunning')
+    : t('sidebar.running');
   const hasTurnError =
     !waiting &&
     !session.hasActivePrompt &&
@@ -914,10 +919,10 @@ export function SessionDetailsContent({
         ? t('background.running')
         : hasTurnError
           ? t('sessionsOverview.status.error')
-          : completedUnread
-            ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
+          : completedUnread && !concurrentBackground
+            ? t('sidebar.completedUnread')
             : session.hasActivePrompt
-              ? `${retrying && retryLabel ? retryLabel : t('sidebar.running')}${backgroundSuffix}`
+              ? `${retrying && retryLabel ? retryLabel : runningLabel}${backgroundSuffix}`
               : session.activeWorkState === 'active'
                 ? t('sidebar.activeWork')
                 : session.activeWorkState === 'unknown'
@@ -926,17 +931,14 @@ export function SessionDetailsContent({
   const statusIconKind = suppressStatusDot
     ? null
     : resolveSidebarSessionStatus(session, completedUnread);
-  // The background tag and the split time basis follow the shared classifier
-  // so the details popover and the sidebar row agree on what "background"
-  // means.
-  const bgStatus = classifySessionBackgroundState(session);
-  const resolvedLastChatStamp = resolveLastChatTimestamp(session);
-  const resolvedLastChatTime = resolvedLastChatStamp
-    ? relativeTimeLabels(resolvedLastChatStamp, t, Date.now()).full
+  // The row time follows the selected sort order, not necessarily a chat.
+  const lastChatStamp = hasBackgroundTasks
+    ? resolveLastChatTimestamp(session)
+    : undefined;
+  const lastChatTimeText = lastChatStamp
+    ? formatRelativeTime(lastChatStamp, t)
     : '';
-  const lastChatTimeText = resolvedLastChatTime || time;
-  const splitTimeBasis =
-    bgStatus.hasBackgroundTasks && Boolean(lastChatTimeText);
+  const showRowTime = !hasBackgroundTasks && time;
   const archivedAtText =
     session.archivedAt && Number.isFinite(Date.parse(session.archivedAt))
       ? formatDateTime(session.archivedAt)
@@ -987,21 +989,16 @@ export function SessionDetailsContent({
         )}
         {/* An override replaces the line but must keep naming hidden
             background work: the row hides that dot in these states. */}
-        <span>
+        <span
+          className="!whitespace-normal wrap-anywhere"
+          data-web-shell-session-details-concurrent-bg={
+            concurrentBackground && !waiting ? '' : undefined
+          }
+        >
           {statusLabel ? `${statusLabel}${backgroundSuffix}` : status}
         </span>
-        {bgStatus.concurrentBackground && !waiting && (
-          <span
-            className={`${styles.sessionBackgroundTag} ${styles.sessionBackgroundTagConcurrent}`}
-            data-web-shell-session-details-concurrent-bg=""
-            aria-hidden="true"
-          >
-            <TerminalIcon size={10} aria-hidden="true" />
-            <span>{t(getSidebarBackgroundTagKeys('concurrent').shortKey)}</span>
-          </span>
-        )}
       </div>
-      {backgroundOnly && !splitTimeBasis && !waiting && (
+      {showMainChatIdle && !lastChatTimeText && (
         <div
           className={styles.sessionDetailsRow}
           data-web-shell-session-main-chat-idle=""
@@ -1078,7 +1075,7 @@ export function SessionDetailsContent({
           >
             {label}
           </span>
-          {time && !splitTimeBasis && (
+          {showRowTime && (
             <span className={styles.sessionDetailsTime}>
               {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
             </span>
@@ -1095,22 +1092,20 @@ export function SessionDetailsContent({
         </div>
       )}
       {!readOnly && <SessionProgress session={session} />}
-      {splitTimeBasis ? (
+      {lastChatTimeText ? (
         <div
           className={styles.sessionDetailsRow}
           data-web-shell-session-last-chat-time=""
         >
           <Clock3Icon aria-hidden="true" />
-          <span>
+          <span className="!whitespace-normal wrap-anywhere">
             {t('bgStatus.details.lastChat', { time: lastChatTimeText })}
-            {backgroundOnly && !waiting
-              ? ` · ${t('bgStatus.details.mainChatIdle')}`
-              : ''}
+            {showMainChatIdle ? ` · ${t('bgStatus.details.mainChatIdle')}` : ''}
           </span>
         </div>
       ) : (
         isSheet &&
-        time && (
+        showRowTime && (
           <div className={styles.sessionDetailsRow}>
             <Clock3Icon aria-hidden="true" />
             <span>
@@ -1212,49 +1207,100 @@ export function SessionDetailsContent({
               count: stack.size,
             })}
             {': '}
-            {stack.entries.map((entry, index) => (
-              <Fragment key={entry.sessionId}>
-                {index > 0 && (
-                  <ArrowLeftIcon
-                    className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
-                    aria-hidden="true"
-                  />
-                )}
-                {entry.onOpen ? (
-                  <button
-                    type="button"
-                    tabIndex={actionTabIndex}
-                    className="underline decoration-dotted underline-offset-2 hover:text-foreground"
-                    data-web-shell-session-details-stack-member=""
-                    aria-label={t('sidebar.sessionStackMember', {
-                      name: entry.label,
-                    })}
-                    title={entry.label}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onActionTriggered?.();
-                      entry.onOpen?.();
-                    }}
-                  >
-                    {entry.label}
-                  </button>
-                ) : (
-                  <span
-                    className={
-                      entry.current ? 'font-medium text-foreground' : undefined
-                    }
-                    data-web-shell-session-details-stack-current={
-                      entry.current ? '' : undefined
-                    }
-                  >
-                    {entry.label}
-                    {entry.current
-                      ? ` (${t('sidebar.sessionStackCurrent')})`
-                      : ''}
-                  </span>
-                )}
-              </Fragment>
-            ))}
+            {stack.entries.map((entry, index) => {
+              const prStatus = entry.pr
+                ? describeCompactPrStatus(entry.sessionId, entry.pr, t)
+                : undefined;
+              const memberSummary = prStatus?.summary
+                ? `${entry.label} · ${prStatus.summary}`
+                : entry.label;
+              const blockingDot = prStatus?.blockingSignal ? (
+                <span
+                  className={`${styles.sessionDetailsStackSignalDot} ${
+                    prStatus.blockingSignal.tone === 'danger'
+                      ? styles.sessionDetailsStackSignalDanger
+                      : styles.sessionDetailsStackSignalWarning
+                  }`}
+                  data-web-shell-session-details-stack-signal={
+                    prStatus.blockingSignal.kind
+                  }
+                  data-pr-tone={prStatus.blockingSignal.tone}
+                  aria-hidden="true"
+                />
+              ) : null;
+              return (
+                <Fragment key={entry.sessionId}>
+                  {index > 0 && (
+                    <ArrowLeftIcon
+                      className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {entry.onOpen ? (
+                    <button
+                      type="button"
+                      tabIndex={actionTabIndex}
+                      className={`${
+                        entry.pr ? `${styles.sessionDetailsStackMember} ` : ''
+                      }underline decoration-dotted underline-offset-2 hover:text-foreground`}
+                      data-web-shell-session-details-stack-member=""
+                      aria-label={t('sidebar.sessionStackMember', {
+                        name: memberSummary,
+                      })}
+                      title={memberSummary}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onActionTriggered?.();
+                        entry.onOpen?.();
+                      }}
+                    >
+                      {entry.pr && (
+                        <SessionPrStateIcon
+                          state={entry.pr.state}
+                          isDraft={prStatus?.isDraft}
+                        />
+                      )}
+                      {entry.label}
+                      {blockingDot}
+                    </button>
+                  ) : (
+                    <span
+                      className={
+                        [
+                          entry.pr
+                            ? styles.sessionDetailsStackMember
+                            : undefined,
+                          entry.current
+                            ? 'font-medium text-foreground'
+                            : undefined,
+                        ]
+                          .filter(Boolean)
+                          .join(' ') || undefined
+                      }
+                      data-web-shell-session-details-stack-current={
+                        entry.current ? '' : undefined
+                      }
+                      title={memberSummary}
+                    >
+                      {entry.pr && (
+                        <SessionPrStateIcon
+                          state={entry.pr.state}
+                          isDraft={prStatus?.isDraft}
+                        />
+                      )}
+                      {entry.label}
+                      {entry.current
+                        ? ` (${t('sidebar.sessionStackCurrent')})`
+                        : ''}
+                      {blockingDot}
+                      {prStatus?.summary ? (
+                        <span className="sr-only">{` · ${prStatus.summary}`}</span>
+                      ) : null}
+                    </span>
+                  )}
+                </Fragment>
+              );
+            })}
           </span>
         </div>
       )}
@@ -1351,6 +1397,23 @@ export function SessionDetailsContent({
   );
 }
 
+function getTriggerSideOffset(anchor: HTMLElement | null): number {
+  if (!anchor) return 0;
+  const anchorRect = anchor.getBoundingClientRect();
+  let offset = 0;
+  for (const button of anchor.querySelectorAll('button')) {
+    const rect = button.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    // Leave a pixel for arrow hit testing, even when the button is flush.
+    offset = Math.max(
+      offset,
+      rect.right - anchorRect.right + 1,
+      anchorRect.left - rect.left + 1,
+    );
+  }
+  return Math.ceil(offset);
+}
+
 interface SessionDetailsTooltipProps {
   session: DaemonSessionSummary;
   label: string;
@@ -1401,6 +1464,7 @@ export function SessionDetailsTooltip({
   children,
 }: SessionDetailsTooltipProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const [popoverSideOffset, setPopoverSideOffset] = useState(0);
   const open = controlledOpen ?? uncontrolledOpen;
   const setOpen = onOpenChange ?? setUncontrolledOpen;
   const openTimerRef = useRef<number | undefined>(undefined);
@@ -1482,6 +1546,9 @@ export function SessionDetailsTooltip({
     cancelClose();
     if (hoverSuppressedRef.current || open) return;
     cancelOpenTimer();
+    // An older focus timer must not cancel a newer hover when it fires.
+    preemptSessionDetailsHover();
+    const desktop = anchorRef.current?.querySelector('[data-desktop-title]');
     openTimerRef.current = window.setTimeout(() => {
       openTimerRef.current = undefined;
       if (hoverSuppressedRef.current) return;
@@ -1495,6 +1562,7 @@ export function SessionDetailsTooltip({
       }
       dismissPrBadgeTooltips();
       keyboardOwnedRef.current = false;
+      setPopoverSideOffset(desktop ? getTriggerSideOffset(anchor) : 0);
       setOpen(true);
     }, 300);
   };
@@ -1516,14 +1584,6 @@ export function SessionDetailsTooltip({
     return subscribeSessionDetailsHoverDismiss(dismissForNavigation);
   }, [openOnClick, dismissForNavigation]);
 
-  useEffect(() => {
-    if (hoverSuppressionActive) {
-      cancelOpenTimer();
-    }
-    if (!hoverSuppressionActive || openOnClick || !open) return;
-    close();
-  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
-
   const hasOpenPrActionOverlay = useCallback(
     () =>
       Boolean(
@@ -1542,6 +1602,33 @@ export function SessionDetailsTooltip({
       ),
     [],
   );
+
+  useEffect(() => {
+    if (openOnClick) return undefined;
+    return subscribeSessionDetailsHoverPreempt(() => {
+      cancelOpenTimer();
+      if (keyboardOwnedRef.current) return;
+      if (hasActiveSubOverlay()) return;
+      if (sidebarRow && contentRef.current?.querySelector(':focus-visible'))
+        return;
+      dismissForNavigation();
+    });
+  }, [
+    cancelOpenTimer,
+    dismissForNavigation,
+    hasActiveSubOverlay,
+    openOnClick,
+    sidebarRow,
+  ]);
+
+  useEffect(() => {
+    if (hoverSuppressionActive) {
+      cancelOpenTimer();
+    }
+    if (!hoverSuppressionActive || openOnClick || !open) return;
+    close();
+  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
+
   const closeAfterDelay = useCallback(() => {
     cancelOpenTimer();
     cancelClose();
@@ -1553,6 +1640,7 @@ export function SessionDetailsTooltip({
       if (
         sidebarRow &&
         (contentRef.current?.querySelector(':focus-visible') ||
+          anchorRef.current?.matches(':focus-visible') ||
           (keyboardOwnedRef.current &&
             anchorRef.current?.querySelector(
               '[data-web-shell-pr-badge]:focus-visible',
@@ -1646,6 +1734,12 @@ export function SessionDetailsTooltip({
     if (nextOpen) {
       restoreFocusRef.current = false;
       dismissPrBadgeTooltips();
+      const anchor = anchorRef.current;
+      setPopoverSideOffset(
+        anchor?.querySelector('[data-desktop-title]')
+          ? getTriggerSideOffset(anchor)
+          : 0,
+      );
       setOpen(true);
     } else if (!hasOpenPrActionOverlay()) {
       close();
@@ -1673,6 +1767,24 @@ export function SessionDetailsTooltip({
               anchorRef.current = node;
             }}
             asChild
+            onFocus={(event) => {
+              if (
+                event.target === event.currentTarget &&
+                event.currentTarget.matches(':focus-visible') &&
+                event.currentTarget.querySelector('[data-desktop-title]')
+              ) {
+                openAfterDelay();
+              }
+            }}
+            onBlur={(event) => {
+              if (
+                event.target === event.currentTarget &&
+                !pointerInsideRef.current &&
+                event.currentTarget.querySelector('[data-desktop-title]')
+              ) {
+                dismissForNavigation();
+              }
+            }}
             onPointerEnter={(event) => {
               if (event.pointerType === 'touch') return;
               pointerInsideRef.current = true;
@@ -1733,7 +1845,7 @@ export function SessionDetailsTooltip({
         ref={setPopoverContentRef}
         side={side}
         align="start"
-        sideOffset={0}
+        sideOffset={popoverSideOffset}
         collisionBoundary={collisionBoundary ?? undefined}
         collisionPadding={8}
         updatePositionStrategy="always"
@@ -1833,6 +1945,7 @@ export function SessionDetailsTooltip({
               }
         }
         onClick={(event) => event.stopPropagation()}
+        data-trigger-overhang={popoverSideOffset ? '' : undefined}
         className={`${styles.sessionDetailsTooltip} max-h-(--radix-popover-content-available-height)`}
       >
         <SessionDetailsContent

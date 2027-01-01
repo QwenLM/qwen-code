@@ -52,6 +52,7 @@ export interface PendingReplayToolCall {
 
 export interface HistoryReplayPageOptions {
   pendingToolCalls?: PendingReplayToolCall[];
+  ambiguousTimingIds?: TranscriptReplayStateV1['ambiguousTimingIds'];
   finalizeDangling?: boolean;
   skipFinalizeCallIds?: ReadonlySet<string>;
   gaps?: HistoryGap[];
@@ -264,6 +265,7 @@ export class HistoryReplayer {
     const cumulative = this.ctx.cumulativeUsage;
     const initialState: TranscriptReplayStateV1 = {
       v: 1,
+      ambiguousTimingIds: options.ambiguousTimingIds,
       pendingToolCalls: (options.pendingToolCalls ?? []).map(
         toPendingTranscriptToolCall,
       ),

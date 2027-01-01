@@ -783,13 +783,28 @@ export function createInboxPolicyProposalService(
     );
   }
 
+  function createVisibilityCache() {
+    const seen = new Map<string, boolean>();
+    return (workspaceId: string) => {
+      let allowed = seen.get(workspaceId);
+      if (allowed === undefined) {
+        allowed = deps.isWorkspaceVisible(workspaceId);
+        seen.set(workspaceId, allowed);
+      }
+      return allowed;
+    };
+  }
+
   function isPendingValid(
     p: InboxPolicyProposal,
     view: SettingsView | undefined,
     episodes?: readonly InboxEpisode[],
     replacements?: Map<string, CandidateDraft[]>,
+    isWorkspaceVisible: (
+      workspaceId: string,
+    ) => boolean = deps.isWorkspaceVisible,
   ): boolean {
-    if (!deps.isWorkspaceVisible(p.workspaceId)) return false;
+    if (!isWorkspaceVisible(p.workspaceId)) return false;
     if (!view) return true;
     const cfg = view.settings;
     if (!cfg.workspaceIds.includes(p.workspaceId)) return false;
@@ -823,7 +838,7 @@ export function createInboxPolicyProposalService(
         workspaceId: p.workspaceId,
         draftPolicy: p.draftPolicy,
         currentSettings: cfg,
-        isWorkspaceVisible: deps.isWorkspaceVisible,
+        isWorkspaceVisible,
         targetPolicy,
         episodes,
         evidenceEpisodeIds: evidence.evidenceEpisodeIds,
@@ -837,6 +852,9 @@ export function createInboxPolicyProposalService(
     base: ReadonlyMap<string, InboxPolicyProposal>,
     view: SettingsView | undefined,
     nowMs: number,
+    isWorkspaceVisible: (
+      workspaceId: string,
+    ) => boolean = createVisibilityCache(),
   ) {
     let wokenCount = 0;
     let supersededCount = 0;
@@ -858,7 +876,7 @@ export function createInboxPolicyProposalService(
       }
       if (
         (cur.status === 'pending' || cur.status === 'snoozed') &&
-        !isPendingValid(cur, view)
+        !isPendingValid(cur, view, undefined, undefined, isWorkspaceVisible)
       ) {
         const { snoozeUntil: _s, ...rest } = cur;
         cur = {
@@ -872,8 +890,17 @@ export function createInboxPolicyProposalService(
     }
     return { next, counts: { wokenCount, supersededCount } };
   }
-  function reconcileWithView(view: SettingsView | undefined, mode?: 'preview') {
-    const projected = projectReconcile(rows, view, getNow());
+  function reconcileWithView(
+    view: SettingsView | undefined,
+    mode?: 'preview',
+    isWorkspaceVisible?: (workspaceId: string) => boolean,
+  ) {
+    const projected = projectReconcile(
+      rows,
+      view,
+      getNow(),
+      isWorkspaceVisible,
+    );
     if (
       mode !== 'preview' &&
       (projected.counts.wokenCount > 0 || projected.counts.supersededCount > 0)
@@ -886,8 +913,11 @@ export function createInboxPolicyProposalService(
   function requireVisible(rawId: string, mode?: 'preview') {
     const id = parseOrThrow(opaqueId, rawId, 'Invalid proposal id');
     const view = readSettings(true);
-    const proposal = reconcileWithView(view, mode).next.get(id);
-    if (!proposal || !deps.isWorkspaceVisible(proposal.workspaceId)) {
+    const isWorkspaceVisible = createVisibilityCache();
+    const proposal = reconcileWithView(view, mode, isWorkspaceVisible).next.get(
+      id,
+    );
+    if (!proposal || !isWorkspaceVisible(proposal.workspaceId)) {
       throw new InboxProposalError(404, 'Inbox proposal not found');
     }
     return { proposal, view };
@@ -972,16 +1002,21 @@ export function createInboxPolicyProposalService(
         filter,
         'Invalid proposal filter',
       );
-      if (workspaceId !== undefined && !deps.isWorkspaceVisible(workspaceId)) {
+      const isWorkspaceVisible = createVisibilityCache();
+      if (workspaceId !== undefined && !isWorkspaceVisible(workspaceId)) {
         throw new InboxProposalError(403, 'Workspace not authorized');
       }
-      const { next } = reconcileWithView(readSettings(true), mode);
+      const { next } = reconcileWithView(
+        readSettings(true),
+        mode,
+        isWorkspaceVisible,
+      );
       const items: InboxPolicyProposal[] = [];
       for (const p of next.values()) {
-        if (!deps.isWorkspaceVisible(p.workspaceId)) continue;
         if (workspaceId !== undefined && p.workspaceId !== workspaceId)
           continue;
         if (status !== undefined && p.status !== status) continue;
+        if (!isWorkspaceVisible(p.workspaceId)) continue;
         items.push(structuredClone(p));
       }
       return { items: items.sort(compareProposals) };
@@ -1034,10 +1069,12 @@ export function createInboxPolicyProposalService(
         const attemptNowMs = getNow();
         const attemptBaseRows = new Map(rows);
         const committedSignatureAtStart = activeSignature(rows);
+        const attemptVisible = createVisibilityCache();
         const initialReconcile = projectReconcile(
           attemptBaseRows,
           view,
           attemptNowMs,
+          attemptVisible,
         );
         let workingRows = initialReconcile.next;
         const cleaned = new Map(workingRows);
@@ -1051,6 +1088,7 @@ export function createInboxPolicyProposalService(
               view,
               episodesFor(proposal.workspaceId),
               replacements,
+              attemptVisible,
             )
           )
             continue;

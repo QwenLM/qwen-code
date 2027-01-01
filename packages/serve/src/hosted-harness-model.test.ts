@@ -53,6 +53,7 @@ import {
 } from './hosted-harness-model.js';
 import { HostedModelUnavailableError } from './hosted-agent-definition.js';
 import { HostedSkillCatalog } from './hosted-skill-catalog.js';
+import type { HostedWorkspaceRules } from './hosted-workspace-rules.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { HostedModelRequest } from './hosted-model-recovery.js';
 import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
@@ -4155,13 +4156,23 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
       },
     ];
   });
+  const activate = vi.fn<HostedWorkspaceRules['activate']>(async () => {});
   await runHostedHarnessTextTurn({
     ...input,
     agentInstructions: 'AGENT_SECTION',
     extensionInstructions: 'EXTENSION_SECTION',
     skills,
     workspaceContext: { read: () => 'WORKSPACE_SECTION' },
+    rules: {
+      baseline: 'BASELINE_RULES',
+      get active() {
+        return round === 0 ? '' : 'ACTIVE_RULES';
+      },
+      activate,
+    },
+    hostInstructions: 'HOST_SECTION',
     toolTurn: {
+      projectDirectory: async () => 'queries',
       declarations: async () => [{ name: call.name }],
       consumeResults: async () => undefined,
       execute,
@@ -4170,7 +4181,11 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
     },
   });
   expect(execute).toHaveBeenCalledOnce();
+  expect(activate).toHaveBeenCalledOnce();
+  expect(activate.mock.calls[0][0][0].functionCall?.id).toBe(call.callId);
+  expect(await activate.mock.calls[0][2]()).toBe('queries');
   expect(observed).toHaveLength(2);
+  expect(observed[0]).not.toContain('ACTIVE_RULES');
   for (const [index, prompt] of observed.entries()) {
     let position = -1;
     for (const marker of [
@@ -4180,6 +4195,9 @@ it('preserves pinned instruction sources when Todo changes after a tool batch', 
       'PLAN_SECTION',
       index === 0 ? 'TODO_FIRST' : 'TODO_UPDATED',
       'WORKSPACE_SECTION',
+      'BASELINE_RULES',
+      ...(index === 0 ? [] : ['ACTIVE_RULES']),
+      'HOST_SECTION',
     ]) {
       const next = prompt.indexOf(marker);
       expect(next).toBeGreaterThan(position);
@@ -4328,7 +4346,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       modelConfig: async () => sessionModelConfig as never,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9]).toMatchObject({
       modelConfiguration: sessionModelConfig,
@@ -4348,7 +4366,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // loadCliConfig alone leaves no content generator; without initialize +
     // refreshAuth the side query always reports unavailable (the dead gate).
@@ -4374,7 +4392,7 @@ describe('createHostedLoopFireClassifier', () => {
       sessionId: input.sessionId,
       model: { id: 'definition-model' },
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(true);
     // With no digest the fire must pin the definition model exactly like the
     // turn does; reverting the pin to undefined leaves switchModel uncalled.
@@ -4391,7 +4409,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });
@@ -4405,7 +4423,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.unavailable).toBe(true);
     // A persistent build/auth failure must be diagnosable, not silent (N-3).
     expect(log).toHaveBeenCalledWith(expect.stringContaining('config boom'));
@@ -4424,7 +4442,7 @@ describe('createHostedLoopFireClassifier', () => {
       cwd: '/workspace',
       sessionId: input.sessionId,
     });
-    const verdict = await classifyFire(fireInput);
+    const verdict = await classifyFire(fireInput, 'loop:1');
     expect(verdict.allowed).toBe(false);
     expect(verdict.unavailable).toBe(true);
   });

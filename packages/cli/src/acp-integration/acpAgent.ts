@@ -18310,6 +18310,10 @@ class QwenAgent implements Agent {
       settings.user.path,
     );
     sandboxGuards.assertSandboxSessionConfigPreserved(this.config, config);
+    // /clear rotates the recording ID while the ACP transport keeps its ID.
+    const transportSessionId = normalizeSessionIdForLookup(
+      config.getSessionId(),
+    );
     if (
       this.isTrustedManagedParent() &&
       process.env[QWEN_CODE_SERVE_ENV] === '1' &&
@@ -18319,12 +18323,21 @@ class QwenAgent implements Agent {
       config.bindProjectMemoryToWorkspace(
         this.config.getProjectMemoryOwner().memoryBaseDir,
       );
+      if (
+        executionEngine !== 'managed' &&
+        this.hostExecutionEngine !== 'managed' &&
+        !this.conversationsRuntimeProvenance
+      ) {
+        config.restoreSessionImages = async (history) => {
+          const { restoreSessionImages } = await import(
+            './session/restore-session-images.js'
+          );
+          await restoreSessionImages(config, history, transportSessionId);
+        };
+      }
     }
     workflowAncestorTrustSession.config = config;
-    // /clear rotates the recording ID while the ACP transport keeps its ID.
-    workflowAncestorTrustSession.sessionId = normalizeSessionIdForLookup(
-      config.getSessionId(),
-    );
+    workflowAncestorTrustSession.sessionId = transportSessionId;
     if (sessionSource) {
       config.setSessionSource(sessionSource.sourceType, sessionSource.sourceId);
     }
@@ -19389,7 +19402,12 @@ class QwenAgent implements Agent {
           await registerDesktopProjectTool(config, { deferSetTools: true }),
         );
         if (subChanged || desktopChanged) {
-          await config.getLlmClient().setTools();
+          const llmClient = config.getLlmClient();
+          await llmClient.setTools();
+          if (subChanged) {
+            await llmClient.refreshStartupContextReminder?.();
+            await llmClient.refreshSystemInstruction?.();
+          }
         }
       } else {
         await registerCreateSubSessionTool(config);

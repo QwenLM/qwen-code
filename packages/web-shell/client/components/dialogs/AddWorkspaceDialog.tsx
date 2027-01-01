@@ -99,6 +99,7 @@ interface AddWorkspaceDialogProps {
   executionModeLocked?: boolean;
   browseDirectories?: boolean;
   initialPath?: string;
+  initialDisplayName?: string;
   pathHint?: string;
   pathPlaceholder?: string;
   onClose: () => void;
@@ -172,6 +173,7 @@ export function AddWorkspaceDialog({
   executionModeLocked,
   browseDirectories = false,
   initialPath = '',
+  initialDisplayName,
   pathHint,
   pathPlaceholder = '/absolute/path or ssh://user@host/project',
   onClose,
@@ -223,7 +225,7 @@ export function AddWorkspaceDialog({
     if (!showRemoteWorkerChoice) setExecutionTarget('local');
   }, [showRemoteWorkerChoice]);
 
-  const [displayName, setDisplayName] = useState('');
+  const [displayName, setDisplayName] = useState(initialDisplayName ?? '');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [persist, setPersist] = useState(true);

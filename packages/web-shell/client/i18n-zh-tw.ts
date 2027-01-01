@@ -348,6 +348,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.approval.retry': '重新讀取請求',
   'managed.approval.forbidden':
     '只有此會話的擁有者或所屬 Workspace 的操作者可以回答這項審批。',
+  'managed.tasks.delegationApproval':
+    '所有能檢視此會話的人都能看到傳回的結果。對目標工作區的存取權限在您核准之後才檢查。',
   'managed.approval.argumentsUnavailable': '此項審批的工具參數暫不可見。',
   'managed.approval.previewComplete': (v) =>
     `輸入預覽：${v?.bytes ?? 0} 位元組。`,
@@ -2664,6 +2666,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'webPreview.stopCapture': '停止擷取',
   'webPreview.stopCaptureHint': '撤銷審查橋接工作階段，恢復直接預覽',
   'terminal.title': '終端',
+  'terminal.tabs.new': '新增終端',
+  'terminal.tabs.rename': '重新命名終端',
+  'terminal.tabs.close': '終止並關閉',
+  'terminal.tabs.confirm':
+    '終止並關閉以下終端？執行中的命令可能中斷。如需保留，請改為收合面板。',
+  'terminal.tabs.duplicateTitle': '已存在同名終端。',
   'terminal.open': '開啟終端',
   'terminal.notice.exited': (v) => `程序已退出，退出碼 ${v?.exitCode ?? '?'}`,
   'terminal.notice.error': (v) => `錯誤：${v?.message ?? ''}`,
@@ -2945,6 +2953,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.expandAllWorkspaces': '展開所有工作區',
   'sidebar.workspaceOrderError': '無法載入或儲存工作區順序，請重新整理後重試。',
   'sidebar.workspaceReadOnly': '只讀',
+  'sidebar.workspaceDiff': '差異',
   'sidebar.workspaceTrustToOpen': '信任此工作區後才能開啟會話。',
   'sidebar.addWorkspace': '新增工作區',
   'sidebar.newWorkspace': '新建工作區',
@@ -3037,6 +3046,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceDirectories.removeFailed': '無法移除該目錄',
   'sidebar.removeWorkspace': '移除工作區',
   'sidebar.workspaceActions': '工作區操作',
+  'sidebar.workerWorkspaceActions': '遠端工作區操作',
   'sidebar.renameWorkspace': '重新命名…',
   'sidebar.renameWorkspaceTitle': '重新命名工作區',
   'sidebar.workspaceNamePrompt': '顯示名稱',
@@ -3135,6 +3145,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'update.restarting': '重啟中…',
   'update.readyTitle': (v) => `更新至 v${v?.version} 並重啟`,
   'update.manualTitle': (v) => `更新至 v${v?.version}（手動）`,
+  'update.adoptTitle': (v) => `更新至 v${v?.version}（需授權）`,
+  'update.retryTitle': (v) =>
+    v?.version ? `重試更新至 v${v.version}` : '重試更新',
+  'update.adoptButton': '授權並準備更新',
+  'update.adoptHint':
+    '更新後，Local Managed 將使用 Qwen 按版本快取的執行環境，不會修改原執行環境。',
   'update.manualHint': '當前安裝方式無法在 Web Shell 中更新。更新指引：',
   'update.failed': '未能完成更新，請檢查服務連線後重試。',
 
@@ -3781,11 +3797,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
   'prCommand.usage':
-    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
+    '用法：/pr [編號|url|~編號|unbind <編號|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': '本會話尚未綁定 PR。',
   'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url> | depends <delivery-url> <upstream-url|clear>]',
+    '無效的 PR 引用。用法：/pr [編號|url|~編號|unbind <編號|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
   'prCommand.ghUnavailable':
@@ -7769,6 +7785,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.tasks.approvalMode': '審批模式',
   'managed.tasks.childApproval': '子 Agent 審批',
   'managed.tasks.viewChild': '檢視子會話',
+  'managed.tasks.viewTarget': '檢視受委派會話',
+  'managed.tasks.targetWorkspace': '目標工作區',
   'managed.tasks.childSession': '子會話',
   'managed.tasks.backToParent': '返回父會話',
   'managed.tasks.recovery': '恢復任務取消確認',
@@ -8348,6 +8366,37 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH_TW,
   ...MONITOR_MESSAGES_ZH_TW,
   ...WORKTREE_LOCK_MESSAGES_ZH_TW,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          '伺服器已達工作階段或處理程序上限。請等候資源釋出後再查看。',
+        'worktreeRestore.untrusted':
+          '工作區不受信任。請核對原目錄並檢查信任設定。',
+        'worktreeRestore.runtime': '工作區尚未就緒。請先檢查工作區狀態再重試。',
+        'worktreeRestore.unavailable':
+          '目前無法復原快照。請重新整理工作階段清單，在原工作區確認快照是否可用。',
+        'worktreeRestore.busy':
+          '工作階段忙碌中。請等候目前的操作結束，再重新整理清單。',
+        'worktreeRestore.overloaded':
+          '伺服器負載過高。請稍後再查看工作階段狀態。',
+        'worktreeRestore.unsupported':
+          '此處不支援復原快照。請在原工作區查看工作階段。',
+        'worktreeRestore.workspace':
+          '工作區不符。請核對原工作區和工作階段目錄。',
+        'worktreeRestore.session':
+          '無法在使用中清單中確定唯一的工作階段。請重新整理清單並檢查已封存的工作階段。',
+        'worktreeRestore.superseded':
+          '此工作樹工作階段已被較新的工作階段取代。請重新整理工作階段清單並開啟取代工作階段。',
+        'worktreeRestore.checkout':
+          '工作樹不存在或無法存取。請檢查原目錄及其存取權限。',
+        'worktreeRestore.integrity':
+          '無法驗證工作樹。請先確認工作樹歸屬和中繼資料，再進行修改。',
+        'worktreeRestore.unknown':
+          '無法確認快照是否已復原。請檢查連線並重新整理工作階段清單，再決定是否重試。',
+        'worktreeRestore.openFailed':
+          '快照已復原，但無法開啟工作階段。請重新整理清單後再開啟。',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH_TW,
   ...LIVE_COMMAND_MESSAGES['zh-TW'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH_TW,

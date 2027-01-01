@@ -372,9 +372,6 @@ public final class RuntimeAdmissionFences {
      */
     static void requireHarnessAdmission(Connection connection, RuntimeScope scope,
             String harnessSessionId, RuntimeLifecycleAuthority authority, Set<HarnessFence> fence) throws SQLException {
-        boolean legacyHook = fence.contains(HarnessFence.LEGACY_HOOK);
-        boolean retirement = fence.contains(HarnessFence.RETIREMENT);
-        boolean cleanup = fence.contains(HarnessFence.CLEANUP);
         if (fence.contains(HarnessFence.RUNTIME_SESSION_OWNER)) {
             BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
         } else if (!"session".equals(scope.getIsolationClass())
@@ -385,6 +382,14 @@ public final class RuntimeAdmissionFences {
             }
             return;
         }
+        requireHarnessPhase(connection, scope.getTenantId(), harnessSessionId, authority, fence);
+    }
+
+    static void requireHarnessPhase(Connection connection, String tenantId, String harnessSessionId,
+            RuntimeLifecycleAuthority authority, Set<HarnessFence> fence) throws SQLException {
+        boolean legacyHook = fence.contains(HarnessFence.LEGACY_HOOK);
+        boolean retirement = fence.contains(HarnessFence.RETIREMENT);
+        boolean cleanup = fence.contains(HarnessFence.CLEANUP);
         String claimLock = "";
         if (authority != null) {
             // Claim updates queue on the Session, independently of tenant placement.
@@ -394,7 +399,7 @@ public final class RuntimeAdmissionFences {
                         "SELECT tenant_id, harness_session_id, phase, operation_id,"
                                 + " claim_generation, claim_lease_until FROM ma_session_head WHERE"
                                 + " tenant_id = ? AND harness_session_id = ?" + claimLock)) {
-            JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
+            JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
             JdbcRepositorySupport.setIdentity(statement, 2, harnessSessionId);
             try (ResultSet row = statement.executeQuery()) {
                 if (!row.next()) {

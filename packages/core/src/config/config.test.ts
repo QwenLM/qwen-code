@@ -465,7 +465,11 @@ vi.mock('../telemetry/loggers.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../skills/skill-manager.js', () => {
+vi.mock('../skills/skill-manager.js', async (importOriginal) => {
+  // `runAutoSkillCuratorForConfig` anchors the curator through the real
+  // resolver, so that export has to survive this module mock.
+  const { resolveProjectSkillsAnchorRoot } =
+    await importOriginal<typeof import('../skills/skill-manager.js')>();
   const SkillManagerMock = vi.fn();
   SkillManagerMock.prototype.startWatching = vi
     .fn()
@@ -487,7 +491,7 @@ vi.mock('../skills/skill-manager.js', () => {
   SkillManagerMock.prototype.matchAndActivateByPaths = vi
     .fn()
     .mockResolvedValue([]);
-  return { SkillManager: SkillManagerMock };
+  return { SkillManager: SkillManagerMock, resolveProjectSkillsAnchorRoot };
 });
 
 vi.mock('../subagents/subagent-manager.js', () => {

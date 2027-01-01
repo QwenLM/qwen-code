@@ -17,10 +17,15 @@ import {
   type HookExecutionResponse,
 } from '../confirmation-bus/types.js';
 import { MockTool } from '../test-utils/mock-tool.js';
+import { ToolNames } from '../tools/tool-names.js';
 import { getToolOutputRecovery } from '../tools/tool-output-recovery.js';
-import { isToolOutputTruncated } from '../tools/tool-output-size.js';
+import {
+  getToolOutputProvenance,
+  isToolOutputTruncated,
+} from '../tools/tool-output-size.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import type { ToolResult } from '../tools/tools.js';
+import type { ShellResultDisplay } from '../utils/shell-result.js';
 import {
   CoreToolScheduler,
   type CompletedToolCall,
@@ -39,9 +44,10 @@ async function run(
   hook: Record<string, unknown>,
   result: ToolResult = SECRET,
   threshold = DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+  invocation: { name?: string; args?: Record<string, unknown> } = {},
 ) {
   const tool = new MockTool({
-    name: 'redact-tool',
+    name: invocation.name ?? 'redact-tool',
     maxOutputChars: 100_000,
     execute: vi.fn().mockResolvedValue(result),
   });
@@ -111,7 +117,7 @@ async function run(
       {
         callId: 'call-1',
         name: tool.name,
-        args: {},
+        args: invocation.args ?? {},
         isClientInitiated: false,
         prompt_id: 'prompt',
       },
@@ -187,5 +193,58 @@ describe('CoreToolScheduler PostToolUse updatedToolOutput', () => {
     expect(
       (await run({}, { ...result, llmContent: 'x'.repeat(5000) }, 100)).output,
     ).toBe('x'.repeat(5000));
+  });
+});
+
+describe('CoreToolScheduler shell read provenance', () => {
+  const completedRead: ShellResultDisplay = {
+    type: 'shell_result',
+    version: 1,
+    text: 'ready',
+    output: 'ready',
+    directory: '/work',
+    exitCode: 0,
+    signal: null,
+    pid: 7,
+    error: null,
+    outcome: 'completed',
+    notices: [],
+    truncated: false,
+    outputFiles: [],
+  };
+  const READ: ToolResult = {
+    llmContent: 'ready',
+    returnDisplay: completedRead,
+  };
+
+  async function provenanceFor(
+    command: string,
+    hook: Record<string, unknown> = {},
+  ) {
+    const { part } = await run(
+      hook,
+      READ,
+      DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+      { name: ToolNames.SHELL, args: { command } },
+    );
+    return getToolOutputProvenance(part);
+  }
+
+  it('stamps the read-only command that actually ran', async () => {
+    // The guard consumes the key only alongside `truncated === false`, so both
+    // halves of the pair matter: a key on an unmeasured part activates nothing.
+    expect(await provenanceFor('cat fixture.txt')).toMatchObject({
+      truncated: false,
+      shellReadKey: expect.any(String),
+    });
+  });
+
+  it('stamps nothing for a write or for output a hook replaced', async () => {
+    const write = await provenanceFor('cat fixture.txt >> log');
+    expect(write?.shellReadKey).toBeUndefined();
+    const replaced = await provenanceFor('cat fixture.txt', {
+      updatedToolOutput: { llmContent: 'ready (rewritten)' },
+    });
+    expect(replaced?.shellReadKey).toBeUndefined();
   });
 });

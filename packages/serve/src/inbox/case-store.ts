@@ -287,6 +287,17 @@ export function createInboxCaseStore(deps: Dependencies) {
     check(row && deps.visible(row.case.workspaceId), 404);
     return row;
   }
+  function createVisibilityCache() {
+    const seen = new Map<string, boolean>();
+    return (workspaceId: string) => {
+      let allowed = seen.get(workspaceId);
+      if (allowed === undefined) {
+        allowed = deps.visible(workspaceId);
+        seen.set(workspaceId, allowed);
+      }
+      return allowed;
+    };
+  }
   function edit(caseId: string, expected: number, states: State[]) {
     const row = lookup(caseId);
     check(row.case.revision === expected && states.includes(row.case.state));
@@ -594,6 +605,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       };
     },
     *reconciling() {
+      const isVisible = createVisibilityCache();
       for (const { case: c, intents, feedback } of rows.values()) {
         const last = intents.at(-1);
         if (
@@ -608,12 +620,13 @@ export function createInboxCaseStore(deps: Dependencies) {
                 (f) =>
                   f.feedback === 'undo' && f.decisionId === last.decisionId,
               ))) &&
-          deps.visible(c.workspaceId)
+          isVisible(c.workspaceId)
         )
           yield structuredClone(c);
       }
     },
     *scheduling() {
+      const isVisible = createVisibilityCache();
       for (const row of rows.values()) {
         const c = row.case;
         const uncertain = unresolved(row);
@@ -627,7 +640,7 @@ export function createInboxCaseStore(deps: Dependencies) {
               'dispatching',
               'running',
             ].includes(c.state)) &&
-          deps.visible(c.workspaceId)
+          isVisible(c.workspaceId)
         )
           yield structuredClone(c);
       }
@@ -649,13 +662,14 @@ export function createInboxCaseStore(deps: Dependencies) {
       limit?: number;
       order?: 'insertion' | 'recent';
     } = {}) {
+      const isVisible = createVisibilityCache();
       const visible = [...rows.values()].filter(
         (r) =>
           (!state || r.case.state === state) &&
           (workspaceId === undefined || r.case.workspaceId === workspaceId) &&
           (!correlationKey || r.case.correlationKey === correlationKey) &&
           (decisionId === undefined || r.case.decision?.id === decisionId) &&
-          deps.visible(r.case.workspaceId),
+          isVisible(r.case.workspaceId),
       );
       if (order === 'recent') {
         visible.sort(
@@ -1284,6 +1298,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       livePrKeys?: ReadonlySet<string>,
     ) {
       if (resolved.size === 0) return [] as InboxCase[];
+      const isVisible = createVisibilityCache();
       let next: Map<string, Entry> | undefined;
       const settled: InboxCase[] = [];
       for (const original of rows.values()) {
@@ -1293,7 +1308,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         if (
           c.eventRefs.length === 0 ||
           !c.eventRefs.every((ref) => resolved.has(ref.id)) ||
-          !deps.visible(c.workspaceId)
+          !isVisible(c.workspaceId)
         )
           continue;
         const validated = transition(

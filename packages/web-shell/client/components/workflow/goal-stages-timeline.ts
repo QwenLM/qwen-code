@@ -68,7 +68,13 @@ function forEachCompletedTool(
     if (message.role !== 'tool_group') continue;
     for (const tool of message.tools) {
       if (tool.status === 'completed') {
-        visit(tool, tool.endTime ?? tool.startTime ?? message.timestamp);
+        visit(
+          tool,
+          tool.snapshotTime ??
+            tool.endTime ??
+            tool.startTime ??
+            message.timestamp,
+        );
       }
     }
   }
