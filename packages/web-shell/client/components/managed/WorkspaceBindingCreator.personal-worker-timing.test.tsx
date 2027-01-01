@@ -1015,4 +1015,89 @@ describe('WorkspaceBindingCreator personal worker timing and isolation guards', 
       )?.disabled,
     ).toBe(true);
   });
+
+  it('creates after a catalog refresh recreates the selected online node mid-probe', async () => {
+    const node = makeNode();
+    const probe = deferred<DirectoryListResult>();
+    const refresh = deferred<Response>();
+    let nodeCalls = 0;
+    const request = vi.fn(async (path: string) => {
+      if (path.includes('/nodes')) {
+        nodeCalls += 1;
+        return nodeCalls === 1
+          ? jsonResponse({ nodes: [node] })
+          : refresh.promise;
+      }
+      return jsonResponse({
+        workspaces: [makePersonalWorkspace({ nodeId: node.nodeId })],
+      });
+    });
+    const createPersonalWorkspace = vi.fn().mockResolvedValue({
+      workspaceId: 'pw_new',
+      nodeId: node.nodeId,
+      canonicalRoot: '/Users/alice/Work/app-repo',
+      virtualMountRoot: '/personal/pw_new',
+      aliasPath: '/personal/pw_new',
+      displayName: 'app-repo',
+      isolationClass: 'session',
+    });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      get: vi.fn().mockResolvedValue({
+        workspaceId: 'pw_new',
+        displayName: 'app-repo',
+        state: 'active',
+        canCreateSession: true,
+        defaultCwdRelative: '.',
+      }),
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [node] }),
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn().mockReturnValue(probe.promise),
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+
+    await renderWithCatalog(request);
+    await selectMacLocation();
+    await clickButton('Create workspace');
+    expect(
+      provider.workspaceBinding!.personalWorker!.probeDirectory,
+    ).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      await flush();
+    });
+    expect(nodeCalls).toBe(2);
+    await act(async () => {
+      refresh.resolve(jsonResponse({ nodes: [{ ...node }] }));
+      await flush();
+    });
+    await act(flush);
+    expect(
+      document.querySelector('[data-node-id="pwn_mac_1"]')?.textContent,
+    ).toContain('Online');
+
+    await act(async () => {
+      probe.resolve({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '/Users/alice/Work/app-repo',
+      });
+      await flush();
+    });
+    await act(flush);
+    expect(createPersonalWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nodeId: node.nodeId,
+        path: '/Users/alice/Work/app-repo',
+      }),
+      expect.any(Object),
+    );
+    expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_new');
+  });
 });

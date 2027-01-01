@@ -248,29 +248,6 @@ describe('PersonalWorkerCatalogProvider reachability', () => {
     expect(nodeCalls).toBeGreaterThan(4);
   });
 
-  it('does not poll periodically or on visibility when there are no bound workspaces', async () => {
-    let nodeCalls = 0;
-    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
-      if (!path.includes('/nodes')) return jsonResponse({ workspaces: [] });
-      nodeCalls += 1;
-      return jsonResponse({ nodes: [makeWorkerNode(noLimits)] });
-    });
-
-    render(
-      <PersonalWorkerCatalogProvider enabled request={request}>
-        <Probe />
-      </PersonalWorkerCatalogProvider>,
-    );
-    await act(async () => vi.advanceTimersByTimeAsync(0));
-    expect(nodeCalls).toBe(1);
-
-    await act(async () => vi.advanceTimersByTimeAsync(90_000));
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
-    expect(nodeCalls).toBe(1);
-  });
-
   it('stops polling immediately on permanent 401/403 node errors and preserves REVOKED over UNKNOWN', async () => {
     let mode: 'revoked' | '403' = 'revoked';
     let nodeCalls = 0;

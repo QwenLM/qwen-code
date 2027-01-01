@@ -2263,7 +2263,15 @@ export function WorkspaceBindingCreator({
             cleanPath,
             { clientId, signal: abort.signal },
           );
-          if (abort.signal.aborted || selectedWorkerRef.current !== node)
+          const currentWorker = selectedWorkerRef.current;
+          if (
+            abort.signal.aborted ||
+            !currentWorker ||
+            currentWorker.nodeId !== node.nodeId ||
+            !currentWorker.online ||
+            currentWorker.draining ||
+            currentWorker.status !== 'ACTIVE'
+          )
             return;
           const reason = directoryProbeReason(probed);
           if (reason) {
