@@ -622,9 +622,17 @@ function inspectText(input: string): boolean {
 
 const HEADER_URL_ATTRIBUTE = /^(?:href|src|action|formaction|poster|cite)$/i;
 const credentialInstruction = new RegExp(
-  `^(?:change|reset|rotate|update) (?:your|the) (?:${REPORT_CREDENTIAL_NAME_SOURCE})[.!?]?$`,
+  `^(?:change|reset|rotate|update) (?:your|the) (?:${REPORT_CREDENTIAL_NAME_SOURCE}|secret keys?)[.!?]?$`,
   'iu',
 );
+
+function tooltipLabel(label: string): string {
+  // Keep the metadata label so its cells still get the value-shape check.
+  const topic = label.replace(/ per [\w-]+$/i, '');
+  if (isMetadataLabel(topic)) return topic;
+  const subject = topic.replace(/^(?:(?:cost|price) per|\S+) /i, '');
+  return isMetadataLabel(subject) ? subject : label;
+}
 
 function headerCandidates(prepared: TextVariants): string[] {
   const visible = headerLabel(prepared.value);
@@ -678,11 +686,12 @@ function headerCandidates(prepared: TextVariants): string[] {
         continue;
       }
       const label = headerLabel(value);
-      const hint =
-        (visible &&
-          /^title$/i.test(name) &&
-          credentialInstruction.test(label)) ||
-        (/^alt$/i.test(name) && isTokenColumn(label));
+      if (visible && /^title$/i.test(name)) {
+        if (!credentialInstruction.test(label))
+          values.push(tooltipLabel(label));
+        continue;
+      }
+      const hint = /^alt$/i.test(name) && isTokenColumn(label);
       if (!hint || explicitCredential.test(label) || isMetadataLabel(label)) {
         values.push(label);
       }
