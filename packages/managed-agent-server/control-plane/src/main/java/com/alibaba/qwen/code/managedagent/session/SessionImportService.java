@@ -23,6 +23,7 @@ import com.alibaba.qwen.code.managedagent.repository.SessionImportStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -597,6 +598,7 @@ public class SessionImportService {
             @Nullable String requestedModelId, @Nullable String requestedApprovalMode) {
         ManagedWorkspaceRegistry.ResolvedBinding resolvedBinding = null;
         boolean workspaceBound = workspaceSelection != null;
+        boolean sshWorkspace = false;
         if (workspaceSelection != null) {
             var summary = workspaces.findReadable(tenantId, actorId, workspaceSelection.workspaceId());
             if (summary == null) {
@@ -606,6 +608,7 @@ public class SessionImportService {
                 throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
             }
             resolvedBinding = workspaces.resolveForCreation(tenantId, actorId, workspaceSelection);
+            sshWorkspace = store.verifyStorageOpenForAdmission(tenantId, resolvedBinding.binding().getStorageId());
         }
 
         String resolvedRevision;
@@ -668,6 +671,20 @@ public class SessionImportService {
                                 && (digest != null || !harness.supportsExternalShellApprovalSelection())))) {
             throw new ManagedAgentException(409, "workspace_execution_unavailable",
                     "Approval mode '" + effectiveApprovalMode + "' is not available for this external workspace.");
+        }
+        boolean privateRootEnabled = settings.getRuntimeBroker() != null
+                && settings.getRuntimeBroker().privateRootfs() != null;
+        if (resolvedBinding != null && privateRootEnabled && !externalWorkspace && !sshWorkspace) {
+            if (!settings.getHarness().isWorkspaceShellEnabled()
+                    || !"qwen-code".equals(agentId)
+                    || digest != null
+                    || !WorkspaceToolProfiles.SHELL.equals(toolProfile)
+                    || !".".equals(resolvedBinding.binding().getCwdRelative())
+                    || !Set.of("default", "auto-edit").contains(effectiveApprovalMode)) {
+                throw new ManagedAgentException(409, WorkspaceExecutionProfile.CONFINEMENT_DENIED,
+                        "This Workspace Session cannot use private-root foreground Shell.");
+            }
+            toolProfile = WorkspaceToolProfiles.CONFINED_SHELL;
         }
         String effectiveModelId = resolveModelId(tenantId, actorId, requestedModelId);
 
