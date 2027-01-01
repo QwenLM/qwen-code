@@ -97,7 +97,8 @@ it('keeps focus on the actions trigger without reopening details', async () => {
     );
   });
   await vi.waitFor(() => expect(menu()).toBeNull());
-  expect(document.activeElement).toBe(trigger);
+  // Radix restores focus in a follow-up task.
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   await wait(400);
   expect(details()).toBeNull();
 
