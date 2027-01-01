@@ -12,6 +12,8 @@ Hosted checks its own journal. `SessionDelegationService` checks the original cr
 
 `wait_sub_sessions` takes one opaque `taskId` and optional `timeoutMs` (0–60000, default 30000). Recheck Hosted permissions and the current parent's local journal on each poll. Unknown and forbidden tasks look alike. Return recorded status only; timeout adds `timedOut: true`. Never dispatch, cancel or consume a notification. Changes to server grants require a Hosted policy refresh for journal reads.
 
+Approval previews show the task ID and supplied timeout. A parent yields its Harness turn slot when polling starts so a child can run even with a single slot. Every exit restores the slot accounting. Snapshots and immediate answers keep the slot.
+
 ## Acceptance
 
 Test reload, timeout, settlement, refusal, replay and one checkout across Turns. Real Hosted recovery and MySQL 8.4 transaction tests remain integration gates.

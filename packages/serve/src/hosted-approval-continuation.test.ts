@@ -533,16 +533,19 @@ it.each(
     )
     .concat(
       ['allow', 'deny'].flatMap((decision) =>
-        ['skill', 'create_sub_session', 'list_sub_sessions'].map(
-          (publicTool) => ({
-            decision,
-            promptId: randomUUID(),
-            round: 1,
-            planMode: false,
-            profile: 'hosted-workspace-shell/1',
-            publicTool,
-          }),
-        ),
+        [
+          'skill',
+          'create_sub_session',
+          'list_sub_sessions',
+          'wait_sub_sessions',
+        ].map((publicTool) => ({
+          decision,
+          promptId: randomUUID(),
+          round: 1,
+          planMode: false,
+          profile: 'hosted-workspace-shell/1',
+          publicTool,
+        })),
       ),
     )
     .concat(
@@ -761,6 +764,8 @@ it.each(
                   publicChildren: true,
                   queueConsumption: () => {},
                   delegate: vi.fn(),
+                  worktreeDelegationEnabled: () =>
+                    publicTool === 'wait_sub_sessions',
                 },
               }
             : {}),
@@ -787,14 +792,19 @@ it.each(
                   }
                 : publicTool === 'list_sub_sessions'
                   ? {}
-                  : publicTool === 'run_shell_command'
-                    ? { command: 'printf once' }
-                    : publicTool === 'web_fetch'
-                      ? { url: 'https://example.com/docs', prompt: 'Summarize' }
-                      : {
-                          file_path: 'original.txt',
-                          content: 'one original batch',
-                        },
+                  : publicTool === 'wait_sub_sessions'
+                    ? { taskId: 'task_' + 'a'.repeat(64), timeoutMs: 0 }
+                    : publicTool === 'run_shell_command'
+                      ? { command: 'printf once' }
+                      : publicTool === 'web_fetch'
+                        ? {
+                            url: 'https://example.com/docs',
+                            prompt: 'Summarize',
+                          }
+                        : {
+                            file_path: 'original.txt',
+                            content: 'one original batch',
+                          },
         isClientInitiated: false,
         prompt_id: promptId,
       };
@@ -901,6 +911,12 @@ it.each(
           promptId,
         });
         expect(saved!.inputs[0].input).toEqual(call.args);
+        if (publicTool === 'wait_sub_sessions') {
+          expect(descriptor).toHaveProperty(
+            'inputRef',
+            saved!.plan.calls[0].inputRef,
+          );
+        }
         if (planMode)
           expect(await hostedPublicPlanActive(replacement, promptId)).toBe(
             decision !== 'allow',
@@ -960,6 +976,7 @@ it.each(
         }
         if (
           (publicTool === 'create_sub_session' ||
+            publicTool === 'wait_sub_sessions' ||
             publicTool === 'list_sub_sessions') &&
           decision === 'allow'
         ) {
@@ -995,6 +1012,8 @@ it.each(
                 publicChildren: true,
                 queueConsumption: () => {},
                 delegate,
+                worktreeDelegationEnabled: () =>
+                  publicTool === 'wait_sub_sessions',
               },
             },
           );
@@ -1013,6 +1032,12 @@ it.each(
             expect(delegate).not.toHaveBeenCalled();
             expect(prepare).not.toHaveBeenCalled();
             expect(execute).not.toHaveBeenCalled();
+          } else if (publicTool === 'wait_sub_sessions') {
+            expect(result[0].functionResponse?.response).toMatchObject({
+              executionStatus: 'error',
+              error: expect.stringContaining('unavailable'),
+            });
+            expect(delegate).not.toHaveBeenCalled();
           } else {
             expect(JSON.stringify(result)).toContain('target-session');
             expect(delegate).toHaveBeenCalledExactlyOnceWith(

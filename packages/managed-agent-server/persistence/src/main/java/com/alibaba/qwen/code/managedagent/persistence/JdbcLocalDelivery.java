@@ -65,17 +65,33 @@ public final class JdbcLocalDelivery {
                 && TransactionSynchronizationManager.isActualTransactionActive();
     }
 
-    void freeze(TurnRecord turn, ProjectedEvent terminal, long cursor) {
-        if (terminal == null || !"turn.completed".equals(terminal.type()) || !"COMPLETED".equals(terminal.terminalStatus())
-                || !"RUNNING".equals(turn.status()) || !turn.submissionAttempted() || !enabled()) {
+    // Match the session order of follow-up admission. The unlocked lookup only determines lock order.
+    String prepareFreeze(String tenant, String session, String turn) {
+        Link candidate = enabled() ? link(tenant, session, turn, false) : null;
+        if (candidate == null) {
+            return null;
+        }
+        String parent = candidate.parent();
+        if (parent.compareTo(session) < 0 && jdbc.queryForList(
+                "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ?" + JdbcLockClauses.share(jdbc),
+                Integer.class, tenant, parent).isEmpty()) {
+            return null;
+        }
+        return parent;
+    }
+
+    void freeze(TurnRecord turn, ProjectedEvent terminal, long cursor, String parent) {
+        if (parent == null || terminal == null || !"turn.completed".equals(terminal.type())
+                || !"COMPLETED".equals(terminal.terminalStatus()) || !"RUNNING".equals(turn.status())
+                || !turn.submissionAttempted() || !enabled()) {
             return;
         }
         String tenant = turn.tenantId();
         String session = turn.sessionId();
         String id = turn.turnId();
-        Link link = link(tenant, session, id);
-        if (link == null || !"watching".equals(link.state()) || link.result().has("delivery")
-                || !id.equals(latest(tenant, session))) {
+        Link link = link(tenant, session, id, true);
+        if (link == null || !parent.equals(link.parent()) || !"watching".equals(link.state())
+                || link.result().has("delivery") || !id.equals(latest(tenant, session))) {
             return;
         }
         Row tree = verified(tenant, session, id, link);
@@ -111,7 +127,7 @@ public final class JdbcLocalDelivery {
         List.of(parent, session).stream().sorted().forEach(key -> jdbc.queryForList(
                 "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE", tenant, key));
         String turn = latest(tenant, session);
-        Link link = turn == null ? null : link(tenant, session, turn);
+        Link link = turn == null ? null : link(tenant, session, turn, true);
         if (link == null || !parent.equals(link.parent()) || !"done".equals(link.state())) {
             return null;
         }
@@ -150,12 +166,12 @@ public final class JdbcLocalDelivery {
                 + " ORDER BY id DESC LIMIT 1 FOR UPDATE", String.class, tenant, session).stream().findFirst().orElse(null);
     }
 
-    private Link link(String tenant, String session, String turn) {
+    private Link link(String tenant, String session, String turn, boolean lock) {
         var links = jdbc.query("SELECT id, session_id, operation_id, operation_ref, actor_id, state, target_kind, result_json"
                         + " FROM ma_operation WHERE tenant_id = ? AND operation_kind = 'CHILD_SESSION_START'"
                         + " AND scope_kind = 'SESSION' AND failure_code IS NULL AND result_json IS NOT NULL"
                         + " AND ((target_kind = 'DELEGATED_SESSION' AND target_id = ?)"
-                        + " OR (target_kind = 'DELEGATED_TURN' AND target_id = ?)) FOR UPDATE",
+                        + " OR (target_kind = 'DELEGATED_TURN' AND target_id = ?))" + (lock ? " FOR UPDATE" : ""),
                 (row, index) -> {
                     String parent = row.getString("session_id");
                     String run = row.getString("operation_id");

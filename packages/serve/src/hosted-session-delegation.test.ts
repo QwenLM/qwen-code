@@ -104,6 +104,7 @@ function createTurn(
     depth?: number;
     offered?: boolean;
     local?: boolean;
+    childWait?: () => () => void;
     allowedToolNames?: string[];
     deny?: string[];
   } = {},
@@ -146,6 +147,7 @@ function createTurn(
       childAgents: {
         funnel: children,
         depth: options.depth ?? 0,
+        childWait: options.childWait,
         queueConsumption: (childRunId) => consumed.push(childRunId),
         ...(options.offered === false ? {} : { delegate: dispatch }),
         worktreeDelegationEnabled: () => options.local === true,
@@ -312,21 +314,53 @@ describe('local worktree follow-up', () => {
     expect(dispatch).toHaveBeenCalledTimes(2);
   });
 
-  it('stops observing on revocation without stopping the work', async () => {
-    await start();
-    const options = { local: true };
-    const turn = createTurn(options);
-    const read = vi.spyOn(session.authority, 'extensionRecordsInDomain');
-    const args = { taskId: children.taskIdOf(RUN), timeoutMs: 3000 };
-    const waiting = execute([call(args, 'check', 'wait_sub_sessions')], {
-      turn,
-    });
-    await vi.waitFor(() => expect(read).toHaveBeenCalledWith('child_run'));
-    options.local = false;
-    expect(await waiting).toContain('unavailable');
-    expect(record()!.stopRequested).toBe(false);
-    expect(dispatch).toHaveBeenCalledOnce();
-  });
+  it.each(['settlement', 'abort', 'timeout', 'revocation'])(
+    'yields the turn slot only while polling and restores it on %s',
+    async (outcome) => {
+      await start();
+      let entered!: () => void;
+      const polling = new Promise<void>((resolve) => (entered = resolve));
+      const endWait = vi.fn();
+      const childWait = vi.fn(() => {
+        entered();
+        return endWait;
+      });
+      const options = { local: true, childWait };
+      const controller = new AbortController();
+      const poll = (id: string, timeoutMs: number) =>
+        execute(
+          [
+            call(
+              { taskId: children.taskIdOf(RUN), timeoutMs },
+              id,
+              'wait_sub_sessions',
+            ),
+          ],
+          {
+            turn: createTurn(options),
+            signal: controller.signal,
+          },
+        );
+      expect(await poll('snapshot', 0)).toContain('timedOut');
+      expect(childWait).not.toHaveBeenCalled();
+      const waiting = poll('waiting', outcome === 'timeout' ? 100 : 30000);
+      if (outcome !== 'timeout') {
+        await polling;
+        expect(endWait).not.toHaveBeenCalled();
+        if (outcome === 'abort') controller.abort();
+        else if (outcome === 'revocation') options.local = false;
+        else await deliver('done');
+      }
+      const answer = await waiting;
+      if (outcome === 'settlement') expect(answer).toContain('settled');
+      if (outcome === 'timeout') expect(answer).toContain('timedOut');
+      if (outcome === 'revocation') expect(answer).toContain('unavailable');
+      expect(childWait).toHaveBeenCalledOnce();
+      expect(endWait).toHaveBeenCalledOnce();
+      expect(record()!.stopRequested).toBe(false);
+      expect(dispatch).toHaveBeenCalledOnce();
+    },
+  );
 
   it('refuses foreign tasks, invalid timeouts and unbound or self targets', async () => {
     const task = `task_${'a'.repeat(64)}`;
@@ -972,7 +1006,7 @@ describe('create_sub_session that waits for the first Turn', () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it('asks again for the same target after the owner that asked died', async () => {
+  async function startUnansweredDispatch() {
     let asked!: () => void;
     const first = new Promise<void>((resolve) => (asked = resolve));
     dispatch.mockImplementationOnce(() => {
@@ -981,7 +1015,12 @@ describe('create_sub_session that waits for the first Turn', () => {
     });
     void execute();
     await first;
+    expect(dispatch).toHaveBeenCalledOnce();
     expect(record()?.run.execution).toBe('dispatch_started');
+  }
+
+  it('asks again for the same target after the owner that asked died', async () => {
+    await startUnansweredDispatch();
     await deliverAfterAttach();
     await resume();
     expect(dispatch).toHaveBeenCalledTimes(2);
@@ -993,9 +1032,7 @@ describe('create_sub_session that waits for the first Turn', () => {
   });
 
   it('tells a recovered wait why its delegation was refused', async () => {
-    dispatch.mockImplementationOnce(() => new Promise(() => undefined));
-    void execute();
-    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledOnce());
+    await startUnansweredDispatch();
     dispatch.mockResolvedValue(REFUSED);
     await resume();
     const answers = (await session.sink.project())

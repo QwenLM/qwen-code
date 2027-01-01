@@ -815,6 +815,7 @@ export const HOSTED_INPUT_PREVIEW_TOOLS: readonly string[] = [
   'task_update',
   'workflow',
   HOSTED_DELEGATION_TOOL.name!,
+  HOSTED_DELEGATION_WAIT_TOOL.name,
   'request_shutdown',
   'exit_plan_mode',
   'team_plan_approval',
@@ -7267,6 +7268,7 @@ export class HostedWorkspaceToolTurn {
           request.call.name,
           request.input,
           (wait) => this.canListDelegations(wait),
+          this.childWait,
           signal,
         );
         confirmed = !('error' in result);
