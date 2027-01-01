@@ -49,7 +49,7 @@ function show(
 }
 
 /** One card for the first prompt, then a short reply. */
-function singleCard(document: GeneratedUiDocument) {
+export function singleCard(document: GeneratedUiDocument) {
   return (request: RecordedRequest): FakeOpenAIResponse => {
     if (lastIsToolResult(request)) return { content: 'The view is ready.' };
     if (showCalls(request) === 0) return show(request, document);

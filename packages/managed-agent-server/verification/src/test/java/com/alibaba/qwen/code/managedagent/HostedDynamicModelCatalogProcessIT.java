@@ -1,7 +1,11 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
+import com.alibaba.qwen.code.managedagent.model.ReasoningDeclaration;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,8 +52,8 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * End-to-end process verification for dynamic host model catalog publication,
- * actor authorization, unlisted model execution, context-attribution isolation,
- * and pre-send auto-compaction across 128K -> 32K switches (resident and after
+ * actor authorization, unlisted model execution, direct selection by the embedding
+ * host, context-attribution isolation, and pre-send auto-compaction across 128K -> 32K switches (resident and after
  * Hosted Harness reattachment).
  */
 class HostedDynamicModelCatalogProcessIT {
@@ -125,6 +129,9 @@ class HostedDynamicModelCatalogProcessIT {
                 Map.of("modelId", "model-b-32k", "label", "Model B (32K)",
                         "contextWindowSize", 32_768, "reasoningEfforts", List.of("low", "medium"),
                         "allowedActorIds", List.of(ACTOR)),
+                Map.of("modelId", "model-declared-32k", "label", "Declared Model (32K)",
+                        "contextWindowSize", 32_768, "reasoning", Map.of("profile", "openai-effort",
+                                "efforts", List.of("low", "high"), "defaultEffort", "low")),
                 Map.of("modelId", "model-restricted", "label", "Restricted Model",
                         "contextWindowSize", 65_536, "allowedActorIds", List.of("other-actor"))));
         assertThat(catV2.path("revision").asLong()).isEqualTo(2L);
@@ -133,12 +140,12 @@ class HostedDynamicModelCatalogProcessIT {
                 Map.of("agentId", "qwen-code"), null, 200);
         assertThat(options.path("modelSelectionSupported").asBoolean()).isTrue();
         assertThat(options.path("models")).extracting(node -> node.path("modelId").asText())
-                .containsExactly("model-a-128k", "model-b-32k");
+                .containsExactly("model-a-128k", "model-b-32k", "model-declared-32k");
 
         JsonNode sessionModels = request("POST", "/api/agent/web-shell/v1/session-models/query",
                 Map.of("sessionId", session1), null, 200);
         assertThat(sessionModels.path("models")).extracting(node -> node.path("modelId").asText())
-                .containsExactly("model-a-128k", "model-b-32k");
+                .containsExactly("model-a-128k", "model-b-32k", "model-declared-32k");
         assertThat(sessionModels.at("/models/1/contextWindowSize").asLong()).isEqualTo(32_768L);
 
         // Unauthorized model selection is explicitly rejected with 400 unsupported_model.
@@ -242,11 +249,13 @@ class HostedDynamicModelCatalogProcessIT {
         assertThat(residentBReq.path("model").asText()).isEqualTo("model-b-32k");
         assertThat(residentBReq.path("messages").toString()).contains("<state_snapshot>");
 
-        // Scenario 3b (After Hosted Harness reattachment): ~40K token history switched to 32K, then Harness restarted.
+        // Scenario 3b (After Hosted Harness reattachment): ~40K token history switched to 32K with thinking off,
+        // then Harness restarted.
         String reattachSession = buildFortyThousandTokenSession("reattach");
         request("POST", "/api/agent/web-shell/v1/session-models/change", Map.of(
                 "sessionId", reattachSession,
-                "modelId", "model-b-32k",
+                "modelId", "model-declared-32k",
+                "reasoningEffort", "none",
                 "expectedRevision", 1,
                 "idempotencyKey", "reattach-to-b"), null, 200);
 
@@ -258,14 +267,26 @@ class HostedDynamicModelCatalogProcessIT {
         awaitTurnCompleted(reattachSession, reattachBTurn);
         assertThat(compactionRequestCount()).as("32K model must pre-send auto-compact ~40K history after Harness reattachment")
                 .isGreaterThan(beforeReattachB);
-        assertThat(lastCompactionRequest().path("model").asText()).isEqualTo("model-b-32k");
+        assertThat(lastCompactionRequest().path("model").asText()).isEqualTo("model-declared-32k");
+        assertThat(lastCompactionRequest().path("reasoning_effort").asText()).isEqualTo("none");
         JsonNode reattachBReq = requestForMarker("MARKER_REATTACH_COMPACT_B");
-        assertThat(reattachBReq.path("model").asText()).isEqualTo("model-b-32k");
+        assertThat(reattachBReq.path("model").asText()).isEqualTo("model-declared-32k");
+        assertThat(reattachBReq.path("reasoning_effort").asText()).isEqualTo("none");
         assertThat(reattachBReq.path("messages").toString()).contains("<state_snapshot>");
         assertThat(getSessionSummary(reattachSession).at("/modelContext/contextWindowSize").asLong())
                 .isEqualTo(32_768L);
 
-        // Scenario 1b: Removing model-b-32k from the catalog blocks new Turns on reattachSession with 409 model_unavailable.
+        // Without an effort, a declared model thinks with its default tier.
+        request("POST", "/api/agent/web-shell/v1/session-models/change", Map.of(
+                "sessionId", reattachSession,
+                "modelId", "model-declared-32k",
+                "expectedRevision", 2,
+                "idempotencyKey", "reattach-default"), null, 200);
+        awaitTurnCompleted(reattachSession,
+                submitTurn(reattachSession, "reattach-default-run", "MARKER_DECLARED_DEFAULT"));
+        assertThat(requestForMarker("MARKER_DECLARED_DEFAULT").path("reasoning_effort").asText()).isEqualTo("low");
+
+        // Scenario 1b: Removing model-declared-32k from the catalog blocks new Turns on reattachSession with 409 model_unavailable.
         putCatalog(2L, List.of(Map.of(
                 "modelId", "model-a-128k",
                 "label", "Model A (128K)",
@@ -275,7 +296,85 @@ class HostedDynamicModelCatalogProcessIT {
                 "input", List.of(Map.of("type", "input_text", "text", "after-removal"))),
                 "reattach-revoked", 409);
         assertThat(unavailable.at("/error/code").asText()).isEqualTo("model_unavailable");
+
+        // Scenario 1c: the embedding host selects models that no catalog lists, on a change and at creation.
+        var agents = spring.getBean(ManagedAgentService.class);
+        var reasoning = new ReasoningDeclaration("openai-effort", List.of("low", "high"), "low", null);
+        agents.changeSessionModel(tenant, ACTOR, reattachSession, "reattach-direct-off",
+                new DirectModelSelection("model-b-32k", 32_768L, ReasoningDeclaration.OFF, reasoning), 3);
+        String offTurn = submitTurn(reattachSession, "reattach-direct-off-run", "MARKER_DIRECT_OFF");
+        awaitTurnCompleted(reattachSession, offTurn);
+        assertThat(requestForMarker("MARKER_DIRECT_OFF").path("model").asText()).isEqualTo("model-b-32k");
+        assertThat(requestForMarker("MARKER_DIRECT_OFF").path("reasoning_effort").asText()).isEqualTo("none");
+        agents.changeSessionModel(tenant, ACTOR, reattachSession, "reattach-direct-high",
+                new DirectModelSelection("model-b-32k", 32_768L, "high", reasoning), 4);
+        String highTurn = submitTurn(reattachSession, "reattach-direct-high-run", "MARKER_DIRECT_HIGH");
+        awaitTurnCompleted(reattachSession, highTurn);
+        assertThat(requestForMarker("MARKER_DIRECT_HIGH").path("reasoning_effort").asText()).isEqualTo("high");
+        String directSession = agents.createWorkspaceSession(tenant, ACTOR, "direct-create", "qwen-code", null,
+                null, null, List.of(), new WorkspaceSelection(WORKSPACE_ID, "child"), null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null,
+                new DirectModelSelection("model-c-unlisted", 65_536L, null, null)).sessionId();
+        String createdTurn = submitTurn(directSession, "direct-run", "MARKER_DIRECT_CREATE");
+        awaitTurnCompleted(directSession, createdTurn);
+        assertThat(requestForMarker("MARKER_DIRECT_CREATE").path("model").asText()).isEqualTo("model-c-unlisted");
+        assertThat(getSessionSummary(directSession).at("/modelContext/contextWindowSize").asLong()).isEqualTo(65_536L);
         assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(180)
+    void turnsThatTheHarnessStartsRunOnTheSelectedModel() throws Exception {
+        boot();
+        Map<String, Object> modelA = Map.of("modelId", "model-a-128k", "label", "Model A (128K)",
+                "contextWindowSize", 128_000);
+        putCatalog(null, List.of(modelA, Map.of("modelId", "model-declared-32k", "label", "Declared Model (32K)",
+                "contextWindowSize", 32_768, "reasoning", Map.of("profile", "openai-effort",
+                        "efforts", List.of("low", "high"), "defaultEffort", "low"))));
+        String session = request("POST", "/api/agent/web-shell/v1/sessions/create", Map.of(
+                "agentId", "qwen-code",
+                "workspace", Map.of("workspaceId", WORKSPACE_ID, "cwdRelative", "child"),
+                "modelId", "model-declared-32k",
+                "reasoningEffort", "none",
+                "idempotencyKey", "wake-create"), null, 202).path("sessionId").asText();
+        String automation = request("POST", "/v1/agent-automations", Map.of(
+                "session_id", session, "goal", "report", "cron", "0 0 29 2 *", "timezone", "UTC",
+                "prompt", "MARKER_WAKE"), "wake-automation", 202).path("id").asText();
+
+        assertThat(runAutomation(automation, "wake-1")).isEqualTo("completed");
+        assertThat(modelRequests).hasSize(1);
+        assertThat(requestForMarker("MARKER_WAKE").path("model").asText()).isEqualTo("model-declared-32k");
+        assertThat(requestForMarker("MARKER_WAKE").path("reasoning_effort").asText()).isEqualTo("none");
+        assertThat(getSessionSummary(session).at("/modelContext/modelId").asText()).isEqualTo("model-declared-32k");
+        assertThat(getSessionSummary(session).at("/modelContext/contextWindowSize").asLong()).isEqualTo(32_768L);
+
+        // Without the model the run fails and sends nothing, and the Session stays usable.
+        putCatalog(1L, List.of(modelA));
+        assertThat(runAutomation(automation, "wake-2")).isEqualTo("failed");
+        assertThat(modelRequests).hasSize(1);
+        spring.getBean(ManagedAgentService.class).changeSessionModel(tenant, ACTOR, session, "wake-direct",
+                new DirectModelSelection("model-c-unlisted", 65_536L, null, null), 1);
+        assertThat(runAutomation(automation, "wake-3")).isEqualTo("completed");
+        assertThat(requestForMarker("MARKER_WAKE").path("model").asText()).isEqualTo("model-c-unlisted");
+        awaitTurnCompleted(session, submitTurn(session, "after-wake", "MARKER_AFTER_WAKE"));
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    /** Runs the automation now and returns how the run ended. */
+    private String runAutomation(String automation, String key) throws Exception {
+        String run = request("POST", "/v1/agent-automations/" + automation + "/runs", null, key, 202)
+                .path("id").asText();
+        var state = new AtomicReference<String>();
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            for (JsonNode item : request("GET", "/v1/agent-automations/" + automation + "/runs", null, null, 200)
+                    .path("data")) {
+                if (item.path("id").asText().equals(run)) {
+                    state.set(item.path("state").asText());
+                }
+            }
+            assertThat(state.get()).isIn("completed", "failed");
+        });
+        return state.get();
     }
 
     private String buildFortyThousandTokenSession(String prefix) throws Exception {
@@ -397,6 +496,7 @@ class HostedDynamicModelCatalogProcessIT {
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.events.poll-interval=25ms",
+                "--qwen.managed-agent.automation.enabled=true",
                 "--qwen.managed-agent.runtime-broker.enabled=true",
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
@@ -617,7 +717,7 @@ class HostedDynamicModelCatalogProcessIT {
                 }, response));
         filter.setOrder(Ordered.HIGHEST_PRECEDENCE);
         filter.setAsyncSupported(true);
-        filter.addUrlPatterns("/v1/agents/*", "/api/agent/web-shell/v1/*");
+        filter.addUrlPatterns("/v1/agents/*", "/v1/agent-automations/*", "/api/agent/web-shell/v1/*");
         return filter;
     }
 }

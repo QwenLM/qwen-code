@@ -5,10 +5,9 @@
  */
 
 import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
-import {
-  parseManagedDeliveryEntry,
-  type ManagedDeliveryEntry,
-} from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
+import type { StagedDeliveries } from './hosted-staged-delivery-reader.js';
+import { workerLabels } from './hosted-worker-environment.js';
+import { parseManagedDeliveryEntry } from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
 import {
   parseManagedRuntimeProviderResult,
   type DeliverableFileChunkOperation,
@@ -360,6 +359,8 @@ export class HostedWorkspaceBroker {
   private capabilityResolution?: Promise<void>;
   provisionerKind?: string;
   mcpParkable = false;
+  /** The external Worker declared that it supervises background work. */
+  backgroundWork = false;
   private readonly identity: {
     harnessSessionId: string;
     runtimeSessionId: string;
@@ -469,11 +470,15 @@ export class HostedWorkspaceBroker {
   /** The binding the latest warm selected; each warm replaces it. */
   warmedRuntime?: { initialBindingId: string; initialGeneration: string };
 
+  workerEnvironment?: ReturnType<typeof workerLabels>;
+
   async warm(): Promise<void> {
     this.warmedRuntime = undefined;
+    this.workerEnvironment = undefined;
     const response = await this.harnessRequest('/runtimes:warm', {});
     if (response['runtime'] === undefined) return;
     this.readRuntime(response);
+    this.workerEnvironment = workerLabels(response['workerEnvironment']);
     this.warmedRuntime = {
       initialBindingId: this.runtime!.bindingId,
       initialGeneration: this.runtime!.generation,
@@ -516,33 +521,39 @@ export class HostedWorkspaceBroker {
       }));
   }
 
-  async readWorkspaceContext(): Promise<{
+  /** With a `turnSignal`, the read is repeated while the Broker is out. */
+  async readWorkspaceContext(turnSignal?: AbortSignal): Promise<{
     cwdRelative: string;
     contextRevision: string;
+    projectRelative?: string;
   } | null> {
-    const response = await this.harnessRequest('/runtimes:capabilities', {});
+    const response = await (turnSignal
+      ? this.repeatRequest(
+          '/runtimes:capabilities',
+          {},
+          turnSignal,
+          true,
+          isBrokerOutage,
+        )
+      : this.harnessRequest('/runtimes:capabilities', {}));
     this.readRuntime(response);
     if (response['workspaceContext'] == null) return null;
     const context = object(response['workspaceContext']);
     const cwd = context['cwdRelative'];
     const revision = context['contextRevision'];
+    const project = context['projectRelative'];
     if (
-      typeof cwd === 'string' &&
-      [...cwd].some((character) => character.codePointAt(0)! < 32)
-    )
-      throw new Error('Invalid saved Workspace context.');
-    if (
-      typeof cwd !== 'string' ||
-      !cwd ||
-      cwd.startsWith('/') ||
-      cwd.includes('\\') ||
-      cwd.includes('://') ||
-      cwd.split('/').some((part) => !part || part === '..') ||
+      !isRelativeDirectory(cwd) ||
+      (project !== undefined && !isRelativeDirectory(project)) ||
       typeof revision !== 'string' ||
       !/^[1-9][0-9]{0,18}$/.test(revision)
     )
       throw new Error('Invalid saved Workspace context.');
-    return { cwdRelative: cwd, contextRevision: revision };
+    return {
+      cwdRelative: cwd,
+      contextRevision: revision,
+      ...(project === undefined ? {} : { projectRelative: project }),
+    };
   }
 
   async mcpDefinitions(
@@ -617,6 +628,7 @@ export class HostedWorkspaceBroker {
       throw new Error('Runtime did not acquire the Session.');
     this.readRuntime(response);
     this.mcpParkable = response['mcpParkable'] === true;
+    this.backgroundWork = response['backgroundWork'] === true;
     this.leaseAcquired = true;
   }
 
@@ -660,6 +672,12 @@ export class HostedWorkspaceBroker {
         !/^[1-9][0-9]{0,18}$/u.test(workspaceGeneration)
       )
         throw new Error('Runtime Broker binding is invalid.');
+      if (
+        this.runtime?.bindingId !== binding['bindingId'] ||
+        this.runtime.generation !== generation ||
+        this.runtime.workspaceGeneration !== workspaceGeneration
+      )
+        this.workerEnvironment = undefined;
       this.runtime = {
         bindingId: binding['bindingId'],
         generation,
@@ -742,7 +760,7 @@ export class HostedWorkspaceBroker {
   async listStagedDeliveries(writer: {
     readonly writerId: string;
     readonly writerGeneration: number;
-  }): Promise<ManagedDeliveryEntry[]> {
+  }): Promise<StagedDeliveries> {
     const response = await this.request(
       `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/staged-deliveries/list`,
       {
@@ -753,10 +771,16 @@ export class HostedWorkspaceBroker {
       16 * 1024 * 1024,
     );
     const entries = response['entries'];
-    if (!Array.isArray(entries)) {
+    // An older Broker never gives a background run up.
+    const givenUp = response['givenUp'] ?? [];
+    if (
+      !Array.isArray(entries) ||
+      !Array.isArray(givenUp) ||
+      !givenUp.every((id) => typeof id === 'string')
+    ) {
       throw new Error('Runtime Broker staged deliveries response is invalid.');
     }
-    return entries.map(parseManagedDeliveryEntry);
+    return { entries: entries.map(parseManagedDeliveryEntry), givenUp };
   }
 
   async acknowledgeStagedDeliveries(
@@ -1755,27 +1779,33 @@ export class HostedWorkspaceBroker {
   }
 
   /**
-   * Repeats a request that the Broker deduplicates until it gets an answer,
-   * for up to `BROKER_CLAIM_WAIT_MS` over all attempts. An aborted
-   * `turnSignal` ends the repeats, never a request in flight.
+   * Repeats a request that the Broker deduplicates while `repeats` accepts its
+   * failure, by default until it gets an answer, for up to
+   * `BROKER_CLAIM_WAIT_MS` over all attempts. An aborted `turnSignal` ends the
+   * repeats, never a request in flight.
    */
   private async repeatRequest(
     path: string,
     body: Record<string, unknown>,
     turnSignal?: AbortSignal,
+    harnessScoped = false,
+    repeats: (cause: unknown) => boolean = isBrokerTransportFailure,
   ): Promise<Record<string, unknown>> {
     const end = Date.now() + BROKER_CLAIM_WAIT_MS;
     for (;;) {
       try {
-        return await this.claimRequest(
+        return await this.request(
           path,
           body,
-          end - Date.now(),
+          harnessScoped,
+          undefined,
           turnSignal,
+          undefined,
+          end - Date.now(),
         );
       } catch (cause) {
         if (
-          !isBrokerTransportFailure(cause) ||
+          !repeats(cause) ||
           turnSignal?.aborted ||
           Date.now() >= end - BROKER_REQUEST_TIMEOUT_MS
         )
@@ -1915,6 +1945,17 @@ export class HostedWorkspaceBroker {
       return parsed;
     }
   }
+}
+
+function isRelativeDirectory(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    !value.startsWith('/') &&
+    !value.includes('\\') &&
+    !value.includes('://') &&
+    !value.split('/').some((part) => !part || part === '..') &&
+    ![...value].some((character) => character.codePointAt(0)! < 32)
+  );
 }
 
 /** The settled result of an execution status, in Tool v2's shape. */

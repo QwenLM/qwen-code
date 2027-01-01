@@ -1516,6 +1516,28 @@ describe('App session callbacks', () => {
     );
   });
 
+  it('localizes an uncertain workflow start without announcing failure', async () => {
+    const onToast = vi.fn();
+    testState.notices = [
+      {
+        id: 'start-timeout',
+        operation: 'run_saved_workflow',
+        category: 'user_action',
+        severity: 'error',
+        code: 'daemon.run_saved_workflow.failed',
+        message: 'English fallback',
+        workflowStartError: 'startTimeout',
+        createdAt: Date.now(),
+      },
+    ];
+    renderApp({ language: 'zh-CN', onToast });
+    await flush();
+    expect(onToast).toHaveBeenCalledWith(
+      'error',
+      expect.stringMatching(/可能已启动.*刷新.*运行中.*历史/),
+    );
+  });
+
   it('provides the Workflow menu by default and honors explicit action lists', () => {
     const { rerender } = renderApp();
     expect(testState.latestChatEditorProps?.visibleToolbarActions).toEqual(
@@ -6499,11 +6521,22 @@ describe('App session callbacks', () => {
       .querySelector('[data-testid="terminal-panel"]')
       ?.getAttribute('data-terminal-id');
     expect(terminalId).toBeTruthy();
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
-        ?.click(),
+    const close = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Terminate and close: Terminal"]',
     );
+    expect(close).not.toBeNull();
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    act(() => close?.click());
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('Running commands may stop'),
+    );
+    expect(mockReleaseWebTerminal).not.toHaveBeenCalled();
+    expect(close?.isConnected).toBe(true);
+    act(() => close?.click());
+    confirm.mockRestore();
     expect(mockReleaseWebTerminal).toHaveBeenCalledWith(terminalId);
   });
 

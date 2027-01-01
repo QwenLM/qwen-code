@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitCloneSupervisor;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalGitSupervisor;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
@@ -24,8 +25,44 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
-public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory {
+public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory,
+        LocalGitCloneSupervisor.Factory {
     private static final String CGROUP_ROOT = "cgroup-root";
+    private static final String MAX_IDLE = "physical-worker-pool-max-idle";
+
+    private static Integer maxIdle(ManagedAgentSettings settings) {
+        String value = settings.getRuntimeBroker().getProviderOptions().get(MAX_IDLE);
+        if (value == null) {
+            return null;
+        }
+        if (value.matches("[0-9]+")) {
+            try {
+                return Integer.valueOf(value);
+            } catch (NumberFormatException ignored) {
+                // Report overflow like other invalid provider options.
+            }
+        }
+        throw new IllegalStateException("Local provider-options." + MAX_IDLE + " must be a nonnegative integer");
+    }
+
+    @Override
+    public LocalGitCloneSupervisor createCloneSupervisor(ManagedAgentSettings settings) throws IOException {
+        Path groups = requireGitIsolation(settings);
+        var broker = settings.getRuntimeBroker();
+        var options = broker.getProviderOptions();
+        String socket = options.get("git-clone-relay");
+        String identity = options.get("git-clone-relay-id");
+        String digest = options.get("git-clone-sha256");
+        String limit = options.get("git-clone-max-bytes");
+        String root = broker.getWorkspaceCreationRoot();
+        if (StringUtils.isAnyBlank(socket, identity, digest, limit, root)
+                || !socket.startsWith("/") || !root.startsWith("/") || !identity.matches("[0-9]+:[0-9]+")
+                || !digest.matches("[0-9a-f]{64}") || !limit.matches("[1-9][0-9]{0,17}")) {
+            throw new IOException("Invalid Clone deployment options.");
+        }
+        return new LinuxGitCloneSupervisor(groups, Path.of(broker.privateRootfs()),
+                Path.of(socket), identity, digest, Path.of(broker.getWorkspaceCreationRoot()), Long.parseLong(limit));
+    }
 
     @Override
     public LocalGitSupervisor createGitSupervisor(ManagedAgentSettings settings) throws IOException {
@@ -80,6 +117,9 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
         require(broker.getWorkerEntry(), "Runtime worker entry");
         if (!broker.getEnvironment().isEmpty()) {
             throw new IllegalStateException("Merged local Runtime provisioner does not accept extra environment");
+        }
+        if (broker.isPhysicalWorkerPoolEnabled()) {
+            maxIdle(settings);
         }
         int warmPoolSize = broker.getLocalWarmPoolSize();
         if (warmPoolSize < 0 || warmPoolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
@@ -147,7 +187,7 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
                         broker.getPreviousCredentialKeys().values().stream()).map(Base64.getDecoder()::decode).toList());
             }
             if (broker.isPhysicalWorkerPoolEnabled()) {
-                provider.withPhysicalWorkerPool(true);
+                provider.withPhysicalWorkerPool(true, maxIdle(settings));
             }
             if (!broker.isDurableLocalProcess() && broker.getLocalWarmPoolSize() > 0) {
                 provider.withWarmPoolSize(broker.getLocalWarmPoolSize());

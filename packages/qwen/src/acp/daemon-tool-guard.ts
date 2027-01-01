@@ -8,6 +8,7 @@ import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { AppPlugin } from '@qwen-code/cli';
 import { getCwd, getOriginalCwd } from '@qwen-code/core';
+import { requestDaemon } from './child-protocol.js';
 
 type GuardHook = Extract<
   ReturnType<NonNullable<AppPlugin['getHooks']>>[number],
@@ -68,15 +69,18 @@ export class DaemonToolGuardPlugin implements AppPlugin {
     let timer: NodeJS.Timeout | undefined;
     try {
       const toolName = DAEMON_TOOL_NAMES.get(input.tool_name ?? '');
-      if (!toolName || !this.connection) return deny(FAILED_REASON);
+      if (!toolName || !this.connection || !input.tool_use_id) {
+        return deny(FAILED_REASON);
+      }
       const reply = await Promise.race([
-        this.connection.extMethod(
+        requestDaemon(
+          this.connection,
           SERVE_CONTROL_EXT_METHODS.externalToolGuardPrepare,
           {
             sessionId: input.session_id,
             toolCallId: input.tool_use_id,
             toolName,
-            arguments: withShellCwd(input.tool_input),
+            arguments: withShellCwd(input.tool_input) ?? {},
             // Not input.cwd: that is the session's directory even when a
             // sub-agent runs in its own worktree.
             invocationCwd: getOriginalCwd(),
@@ -89,11 +93,10 @@ export class DaemonToolGuardPlugin implements AppPlugin {
           );
         }),
       ]);
-      if (reply['allowed'] === true) return undefined;
-      const reason = reply['reason'];
+      if (reply.allowed === true) return undefined;
       return deny(
-        reply['allowed'] === false && typeof reason === 'string'
-          ? reason
+        reply.allowed === false && typeof reply.reason === 'string'
+          ? reply.reason
           : FAILED_REASON,
       );
     } catch {

@@ -59,8 +59,10 @@ and background-task sections. Each row shows:
 - a location tag, only when the launch is not beside this session: the linked
   daemon's link name, or the directory name of another local workspace (truncated
   with ellipsis when long so it never pushes the status off the row);
-- its status, reusing the panel's existing status icon and `tasks.*` labels, with
-  `tasks.waitingForInput` taking precedence while `status === 'running'`.
+- its status, reusing the panel's existing status icon and labels, with the
+  neutral `sidebar.userInputNeeded` label while `status === 'running'` and
+  `waitingForInput` is true; explicit live wait flags refine the reason in the
+  progress line ([task activity](../fleet-progress.md)).
 
 Clicking a row opens the session in the right panel. A launch on a linked daemon
 goes through `useOpenRemoteSession`, which resolves the browser's own connection
@@ -125,8 +127,8 @@ would promise a navigation the view then blocks.
 - A remote row depends on the browser having a connection to the linked daemon.
   Without one, `useOpenRemoteSession` reports that the daemon is unreachable
   instead of opening a local session with the same id.
-- `lostContact` is not rendered, matching the composer chips; a launch whose
-  final status is unknown shows the last status the daemon reported.
+- A `lostContact` settlement renders as Status unknown rather than claiming an
+  end, matching the composer rows ([task activity](../fleet-progress.md)).
 
 ## Validation plan
 
@@ -135,9 +137,10 @@ Unit tests:
 - `EnvironmentPanel.test.tsx`: a settled launch stays listed and opens on click;
   no section without launches or without the item; location tags for a remote
   and a foreign-workspace launch and none for a local one (including when the
-  parent runs in a worktree via `subSessionWorkspaceCwd`); the waiting label
-  replaces the run status only while running; blank labels fall back to the
-  short session id; rows are disabled without an opener.
+  parent runs in a worktree via `subSessionWorkspaceCwd`); the neutral waiting
+  label applies only while running, with explicit live wait flags adding
+  reasons in the progress line; blank labels fall back to the short session
+  id; rows are disabled without an opener.
 - `AppSubSessions.test.tsx`: the panel keeps a settled launch that produces no
   composer chip; a click opens the session tab; a locked workspace leaves out
   foreign launches; a linked-daemon launch never opens a local tab; the header
@@ -168,10 +171,12 @@ repository's mock daemon in Chromium and covers five launches at once — local
 running, local completed, local waiting, foreign-workspace failed, linked-daemon
 running — plus the translated section title and the translated unreachable
 notice. It writes panel screenshots to
-`.qwen/e2e-tests/environment-sub-sessions/`.
+`.qwen/e2e-tests/environment-sub-sessions/`. Its narrow-viewport `@smoke` case
+also runs in the `webkit` project.
 
 Commands: `npm run build`, then `npm run typecheck` and `npm run test:ci` in
-`packages/web-shell`, and `npx playwright test web-shell.environment-sub-sessions.spec.ts --project=chromium`.
+`packages/web-shell`, and `npx playwright test web-shell.environment-sub-sessions.spec.ts --project=chromium`
+(`--project=webkit` runs its `@smoke` case).
 
 ## Acceptance criteria
 
@@ -182,7 +187,7 @@ Commands: `npm run build`, then `npm run typecheck` and `npm run test:ci` in
   reports it unreachable.
 - A launch in another workspace or on a linked daemon carries a location tag; a
   launch beside this session does not.
-- A launch waiting on a permission or question reads "Needs your answer".
+- A launch waiting on input keeps the neutral "User input needed" label; explicit live permission or question flags add the reason in the progress line beside the latest evidenced time (for example, "Waiting for approval · Latest turn started ..."; [task activity](../fleet-progress.md)).
 - With the sidebar locked to a workspace, launches into other workspaces are
   absent from the panel.
 - The header activity dot is lit while a listed launch runs.

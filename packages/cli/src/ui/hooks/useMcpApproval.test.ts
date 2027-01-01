@@ -135,6 +135,58 @@ describe('useMcpApproval', () => {
     expect(result.current.currentMcpApproval?.name).toBe('b');
   });
 
+  it('offers to retry a rejection that could not be saved', async () => {
+    const a: MCPServerConfig = { command: 'a', scope: 'project' };
+    const config = makeConfig({ a, b: { command: 'b', scope: 'project' } });
+    vi.spyOn(loadMcpApprovals(), 'setState').mockResolvedValueOnce(false);
+    const { result } = renderHook(() => useMcpApproval(config));
+
+    await act(async () =>
+      result.current.handleMcpApprovalSelect(McpApprovalChoice.REJECT),
+    );
+
+    expect(result.current.currentMcpApproval).toMatchObject({
+      name: 'a',
+      rejectionSaveError: expect.stringContaining('Could not save'),
+    });
+
+    await act(async () =>
+      result.current.handleMcpApprovalSelect(McpApprovalChoice.REJECT),
+    );
+
+    expect(stateOf('a', a)).toBe('rejected');
+    expect(result.current.currentMcpApproval?.name).toBe('b');
+  });
+
+  it('continues without the server when a rejection cannot be saved', async () => {
+    const server: MCPServerConfig = { command: 'a', scope: 'project' };
+    const config = makeConfig({ a: server });
+    const save = vi
+      .spyOn(loadMcpApprovals(), 'setState')
+      .mockResolvedValue(false);
+    const { result } = renderHook(() => useMcpApproval(config));
+
+    await act(async () =>
+      result.current.handleMcpApprovalSelect(McpApprovalChoice.REJECT),
+    );
+    expect(result.current.isMcpApprovalDialogOpen).toBe(true);
+
+    await act(async () =>
+      result.current.handleMcpApprovalSelect(
+        McpApprovalChoice.SKIP_FOR_SESSION,
+      ),
+    );
+
+    expect(result.current.isMcpApprovalDialogOpen).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(config.isMcpServerPendingApproval('a')).toBe(true);
+    expect(discoverSpy).not.toHaveBeenCalled();
+    expect(stateOf('a', server)).toBe('pending');
+
+    act(() => appEvents.emit(AppEvent.McpPendingApprovalChanged));
+    expect(result.current.isMcpApprovalDialogOpen).toBe(false);
+  });
+
   it('approve-all approves every queued server and closes the dialog', async () => {
     const a: MCPServerConfig = { command: 'a', scope: 'project' };
     const b: MCPServerConfig = { command: 'b', scope: 'project' };

@@ -23,6 +23,7 @@ import {
   ToolStatusIndicator,
 } from '../shared/ToolStatusIndicator.js';
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
+import { ShimmerText } from '../shared/ShimmerText.js';
 import { formatDuration } from '../../utils/formatters.js';
 import { theme } from '../../semantic-colors.js';
 
@@ -131,8 +132,11 @@ export const CompactToolGroupDisplay: React.FC<
           wrap="truncate-end"
           color={isActive ? theme.text.primary : theme.text.secondary}
         >
-          {buildToolSummary(toolCalls, isActive)}
-          {isActive && <Text key="ellipsis">…</Text>}
+          <ShimmerText
+            text={`${buildToolSummary(toolCalls, isActive)}${isActive ? '…' : ''}`}
+            active={overallStatus === ToolCallStatus.Executing}
+            color={isActive ? theme.text.primary : theme.text.secondary}
+          />
           {hint && (
             <Text color={theme.text.secondary}>
               {' · '}

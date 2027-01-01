@@ -197,7 +197,8 @@ public final class WorkspaceGitClone {
             checkRoot(root, identity);
             String expectedHead;
             try {
-                expectedHead = runner.run(root, reservation.url(), this::progress, () -> !"running".equals(current().state()));
+                expectedHead = runner.run(root, reservation.url(), this::progress, () -> !store.enabled()
+                        || !canCreate.test(claim.tenant(), claim.actor()) || !"running".equals(current().state()));
             } catch (RuntimeException failed) {
                 ledger.settle(current(), true);
                 return;
@@ -243,7 +244,7 @@ public final class WorkspaceGitClone {
         }
     }
 
-    private record Reservation(String tenant, String actor, String name, String url, String registrationId, String parentId) {
+    record Reservation(String tenant, String actor, String name, String url, String registrationId, String parentId) {
         String key() {
             return "git-clone:" + registrationId;
         }
@@ -266,7 +267,7 @@ public final class WorkspaceGitClone {
         }
     }
 
-    private static Reservation reservation(Entry job) {
+    static Reservation reservation(Entry job) {
         var data = intent(job);
         var value = new Reservation(job.tenant(), job.actor(), WorkspaceCreationStore.workspaceName(text(data, "name")),
                 safeUrl(text(data, "url")), text(data, "registrationId"), text(data, "parentId"));

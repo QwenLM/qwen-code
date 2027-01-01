@@ -5,6 +5,12 @@
  */
 
 import http from 'node:http';
+import {
+  RECEIPT_PATH,
+  STOP_PATH,
+  pinnedDrain,
+  fileReceipt,
+} from './drain-receipt.js';
 import type net from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
@@ -385,6 +391,7 @@ export async function createWorkerGateway(
         node,
         streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
       ),
+      workerService.getResources(node),
     ),
     fleet: node.status === 'ACTIVE' ? fleet.describe(node) : undefined,
   });
@@ -460,6 +467,7 @@ export async function createWorkerGateway(
 
   const authenticateLeaseRequest = (
     headers: http.IncomingHttpHeaders,
+    receiptOnly = false,
   ): {
     lease: RuntimeLeaseRecord;
     node: WorkerNodeRecord;
@@ -498,7 +506,10 @@ export async function createWorkerGateway(
         'Lease credentials are invalid.',
       );
     }
-    if (lease.leaseEpoch !== leaseEpoch || lease.state === 'STOPPED') {
+    if (
+      lease.leaseEpoch !== leaseEpoch ||
+      (lease.state === 'STOPPED') !== receiptOnly
+    ) {
       throw new GatewayError(
         403,
         'lease_fenced',
@@ -662,6 +673,7 @@ export async function createWorkerGateway(
         platform: asOptionalString(body['platform']),
         capabilities: asStringArray(body['capabilities']),
         allowedRoots: asStringArray(body['allowedRoots']),
+        resources: body['resources'],
       });
       const pollAbort = new AbortController();
       const onResClose = () => {
@@ -1093,6 +1105,11 @@ export async function createWorkerGateway(
       writeJson(res, 200, response);
       return;
     }
+    if (pathname === '/workspace-git') {
+      const response = await providerService.workspaceGit(body);
+      writeJson(res, 200, response);
+      return;
+    }
 
     throw new GatewayError(404, 'not_found', 'Provider endpoint not found.');
   };
@@ -1114,6 +1131,52 @@ export async function createWorkerGateway(
     req: http.IncomingMessage,
     res: http.ServerResponse,
   ): Promise<void> => {
+    if (
+      req.method === 'POST' &&
+      req.url === '/internal/managed-runtime/v3/attest'
+    ) {
+      const leaseId = singleHeader(req.headers, 'x-qwen-managed-lease-id');
+      if (leaseId && store.confirmedDrain(leaseId)) {
+        authenticateLeaseRequest(req.headers, true);
+        writeJson(
+          res,
+          403,
+          { error: { code: 'lease_fenced', message: 'Runtime has stopped.' } },
+          { 'x-qwen-drain-receipt': 'available' },
+        );
+        return;
+      }
+    }
+    if (req.url === RECEIPT_PATH && req.method === 'POST') {
+      authenticateLeaseRequest(req.headers, true);
+      const body = (
+        await readBoundedBody(req, CONTROL_BODY_LIMIT_BYTES)
+      ).toString('utf8');
+      const receipt = store.runInTransaction(() => {
+        const { lease } = authenticateLeaseRequest(req.headers, true);
+        const ws = store.findWorkspaceById(lease.tenantId, lease.workspaceId);
+        const proof = store.confirmedDrain(lease.leaseId);
+        if (
+          !lease.filesDrain ||
+          !pinnedDrain(req, lease, body) ||
+          !ws ||
+          ws.nodeId !== lease.nodeId ||
+          ws.actorId !== lease.actorId ||
+          ws.storageRef !== lease.storageRef ||
+          ws.registrationRevision !== lease.registrationRevision ||
+          !proof ||
+          !fileReceipt(proof)
+        )
+          throw new GatewayError(
+            403,
+            'lease_fenced',
+            'No matching drain receipt.',
+          );
+        return proof;
+      });
+      writeJson(res, 200, JSON.parse(receipt));
+      return;
+    }
     const { lease, node } = authenticateLeaseRequest(req.headers);
     const online = workerService.isNodeOnline(
       node,
@@ -1182,7 +1245,21 @@ export async function createWorkerGateway(
       status === 200 &&
       isStopDrainedConfirmed(reply.body)
     ) {
-      store.updateLeaseState(lease.leaseId, 'STOPPED', now());
+      const headers = filterOutgoingHeaders(reply.headers);
+      const recoverable =
+        lease.filesDrain &&
+        req.url === STOP_PATH &&
+        pinnedDrain(req, lease, bodyText) &&
+        fileReceipt(reply.body) &&
+        headers['cache-control'] === 'no-store' &&
+        !('content-encoding' in headers) &&
+        /^application\/json(?:;\s*charset=utf-8)?$/i.test(
+          headers['content-type'] ?? '',
+        );
+      if (
+        !store.stopIfCurrent(lease, now(), recoverable ? reply.body : undefined)
+      )
+        throw new GatewayError(403, 'lease_fenced', 'Original lease changed.');
     }
 
     let responseBody = reply.body ?? '';
@@ -1196,6 +1273,8 @@ export async function createWorkerGateway(
     }
 
     const outHeaders = filterOutgoingHeaders(reply.headers);
+    // Only the gateway can advertise a locally persisted receipt.
+    delete outHeaders['x-qwen-drain-receipt'];
     const encoded = Buffer.from(responseBody, 'utf8');
     outHeaders['content-length'] = String(encoded.byteLength);
     if (!outHeaders['cache-control']) {

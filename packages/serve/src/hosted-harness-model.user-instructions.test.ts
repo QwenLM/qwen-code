@@ -7,6 +7,7 @@
 import type { Content } from '@google/genai';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { TurnBudget } from '@qwen-code/qwen-code-core/core/turn-budget.js';
+import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { runHostedHarnessTextTurn } from './hosted-harness-model.js';
 
@@ -101,7 +102,7 @@ function config(events: Array<{ type: LlmEventType; value?: unknown }>) {
 describe('Hosted Harness model boundary (user instructions)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('injects the pinned user instructions before the Workspace text, before the first request', async () => {
+  it('injects the user, Workspace and host layers in this order, before the first request', async () => {
     const order: string[] = [];
     const hooks = config([
       { type: LlmEventType.Content, value: 'answer' },
@@ -127,11 +128,57 @@ describe('Hosted Harness model boundary (user instructions)', () => {
         ...input,
         userInstructions: 'Answer briefly.',
         workspaceContext: { read: () => 'project rules' },
+        hostInstructions: 'Page: Alpha.',
       }),
     ).resolves.toMatchObject({ text: 'answer' });
     expect(hooks.setUserMemory).toHaveBeenCalledWith(
-      '# User instructions\n\nAnswer briefly.\n\nproject rules',
+      '# User instructions\n\nAnswer briefly.\n\nproject rules\n\n# Additional instructions\n\nPage: Alpha.',
     );
     expect(order).toEqual(['inject', 'refresh', 'request']);
+  });
+
+  it('activates the rules of the saved tool batch before a resumed request', async () => {
+    const hooks = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    const call = {
+      functionCall: { id: 'c1', name: 'read_file', args: { file_path: 'a' } },
+    };
+    const result = {
+      functionResponse: { id: 'c1', name: 'read_file', response: {} },
+    };
+    let active = '';
+    const activate = vi.fn(async () => {
+      active = 'ACTIVE_RULES';
+    });
+    await runHostedHarnessTextTurn({
+      ...input,
+      history: [
+        { message: { role: 'user', parts: [{ text: input.prompt }] } },
+        { type: 'assistant', message: { role: 'model', parts: [call] } },
+      ] as unknown as ChatRecord[],
+      resumeFromToolResults: [result],
+      rules: {
+        baseline: 'BASELINE_RULES',
+        get active() {
+          return active;
+        },
+        activate,
+      },
+      toolTurn: {
+        declarations: async () => [],
+        consumeResults: vi.fn(),
+        execute: vi.fn(),
+      },
+    });
+    expect(activate).toHaveBeenCalledExactlyOnceWith(
+      [call],
+      [result],
+      expect.any(Function),
+    );
+    expect(hooks.setUserMemory.mock.calls[0]).toEqual([
+      'BASELINE_RULES\n\nACTIVE_RULES',
+    ]);
   });
 });

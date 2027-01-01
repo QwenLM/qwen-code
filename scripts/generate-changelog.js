@@ -27,7 +27,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJson } from './lib/release-helpers.js';
@@ -264,6 +264,20 @@ export function toReleaseModel(raw) {
   };
 }
 
+/**
+ * Replace a single release's body in-memory before rendering CHANGELOG.md so
+ * unprivileged draft jobs can render freshly generated AI release notes before
+ * the trusted publisher updates the GitHub Release.
+ */
+export function applyReleaseNotesOverride(rawReleases, tag, notesBody) {
+  if (!tag || !notesBody) {
+    return rawReleases;
+  }
+  return rawReleases.map((raw) =>
+    raw.tag === tag ? { ...raw, body: notesBody } : raw,
+  );
+}
+
 /** Keep only stable releases, newest first. */
 export function selectStableReleases(rawReleases) {
   return rawReleases
@@ -323,10 +337,12 @@ Usage:
   node scripts/generate-changelog.js [options]
 
 Options:
-  --repo=<owner/name>  Source repository (default: $GITHUB_REPOSITORY or package.json).
-  --output=<path>      Output file (default: ./CHANGELOG.md).
-  --dry-run            Print to stdout instead of writing the file.
-  -h, --help           Show this help.
+  --repo=<owner/name>          Source repository (default: $GITHUB_REPOSITORY or package.json).
+  --output=<path>              Output file (default: ./CHANGELOG.md).
+  --override-tag=<tag>         Release tag whose body should be overridden by --override-notes-file.
+  --override-notes-file=<path> Local Markdown file overriding the release body for --override-tag.
+  --dry-run                    Print to stdout instead of writing the file.
+  -h, --help                   Show this help.
 `;
 
 function main() {
@@ -335,17 +351,35 @@ function main() {
   const args = parseArgs(process.argv.slice(2), {
     '--repo': { key: 'repo', type: 'value' },
     '--output': { key: 'output', type: 'value' },
+    '--override-tag': { key: 'overrideTag', type: 'value' },
+    '--override-notes-file': { key: 'overrideNotesFile', type: 'value' },
     '--dry-run': { key: 'dry-run', type: 'flag' },
   });
   if (args.help) {
     process.stdout.write(HELP);
     return;
   }
+  if (Boolean(args.overrideTag) !== Boolean(args.overrideNotesFile)) {
+    console.error(
+      'ERROR: --override-tag and --override-notes-file must be supplied together.',
+    );
+    process.exit(1);
+  }
 
   const repo = args.repo || getDefaultRepo();
   const output = args.output || path.join(REPO_ROOT, 'CHANGELOG.md');
 
-  const rawReleases = parseJsonl(fetchReleasesJsonl(repo));
+  let rawReleases = parseJsonl(fetchReleasesJsonl(repo));
+  if (args.overrideTag && args.overrideNotesFile) {
+    const overrideBody = readFileSync(args.overrideNotesFile, 'utf-8').trim();
+    if (overrideBody) {
+      rawReleases = applyReleaseNotesOverride(
+        rawReleases,
+        args.overrideTag,
+        overrideBody,
+      );
+    }
+  }
   const releases = selectStableReleases(rawReleases);
   if (releases.length === 0) {
     // A populated repo returning zero stable releases means the fetch failed

@@ -116,9 +116,13 @@ export interface HostedLoopSessionOptions {
    * re-reviewed before it runs; a denial settles the input
    * `loop_admission_denied`. Omitted → a full delivery is refused rather than
    * run unreviewed (fail closed). Steady-state short reminders are not
-   * re-reviewed.
+   * re-reviewed. `turnId` names the turn that runs the content, whose model
+   * reviews it.
    */
-  readonly classifyFire?: HostedLoopClassifier;
+  readonly classifyFire?: (
+    input: HostedLoopClassifierInput,
+    turnId: string,
+  ) => Promise<HostedLoopClassifierVerdict>;
 }
 
 /** Transient loop.md read failures that owe a no-op re-arm tick, not a thrown
@@ -244,11 +248,14 @@ export class HostedLoopSession {
     // short reminder) was already reviewed when it first delivered full.
     if (tick.full) {
       const verdict = this.options.classifyFire
-        ? await this.options.classifyFire({
-            delaySeconds: 0,
-            prompt: tick.modelText,
-            reason: 'loop fire-time sentinel re-review',
-          })
+        ? await this.options.classifyFire(
+            {
+              delaySeconds: 0,
+              prompt: tick.modelText,
+              reason: 'loop fire-time sentinel re-review',
+            },
+            turnId,
+          )
         : {
             allowed: false,
             reason: 'No fire-time classifier for loop expansion.',
