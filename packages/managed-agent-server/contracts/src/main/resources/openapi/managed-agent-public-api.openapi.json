@@ -7,15 +7,8 @@
   },
   "servers": [{ "url": "/" }],
   "security": [
-    {
-      "trustedTenant": [],
-      "trustedActor": []
-    },
-    {
-      "trustedTenant": [],
-      "trustedActor": [],
-      "qwenSignature": []
-    }
+    { "trustedTenant": [], "trustedActor": [] },
+    { "trustedTenant": [], "trustedActor": [], "qwenSignature": [] }
   ],
   "tags": [
     { "name": "Public Sessions" },
@@ -45,10 +38,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["jsonrpc"]
-              }
+              "schema": { "type": "object", "required": ["jsonrpc"] }
             }
           }
         },
@@ -56,14 +46,10 @@
           "200": {
             "description": "ACP v1 initialization result.",
             "headers": {
-              "Acp-Connection-Id": {
-                "schema": { "type": "string" }
-              }
+              "Acp-Connection-Id": { "schema": { "type": "string" } }
             },
             "content": {
-              "application/json": {
-                "schema": { "type": "object" }
-              }
+              "application/json": { "schema": { "type": "object" } }
             }
           },
           "202": {
@@ -120,9 +106,7 @@
           "200": {
             "description": "ACP message stream.",
             "content": {
-              "text/event-stream": {
-                "schema": { "type": "string" }
-              }
+              "text/event-stream": { "schema": { "type": "string" } }
             }
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
@@ -446,9 +430,7 @@
           "200": {
             "description": "Queued JSON-RPC requests as SSE events.",
             "content": {
-              "text/event-stream": {
-                "schema": { "type": "string" }
-              }
+              "text/event-stream": { "schema": { "type": "string" } }
             }
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
@@ -5913,10 +5895,7 @@
             "name": "kind",
             "in": "query",
             "required": true,
-            "schema": {
-              "type": "string",
-              "enum": ["tools", "files", "skills"]
-            }
+            "schema": { "type": "string", "enum": ["tools", "files", "skills"] }
           },
           {
             "name": "cursor",
@@ -6106,24 +6085,12 @@
           "200": {
             "description": "Exact immutable bytes; streamed with bounded memory.",
             "headers": {
-              "ETag": {
-                "schema": { "type": "string" }
-              },
-              "Repr-Digest": {
-                "schema": { "type": "string" }
-              },
-              "Content-Length": {
-                "schema": { "type": "string" }
-              },
-              "Content-Disposition": {
-                "schema": { "type": "string" }
-              },
-              "Accept-Ranges": {
-                "schema": { "type": "string" }
-              },
-              "Cache-Control": {
-                "schema": { "type": "string" }
-              }
+              "ETag": { "schema": { "type": "string" } },
+              "Repr-Digest": { "schema": { "type": "string" } },
+              "Content-Length": { "schema": { "type": "string" } },
+              "Content-Disposition": { "schema": { "type": "string" } },
+              "Accept-Ranges": { "schema": { "type": "string" } },
+              "Cache-Control": { "schema": { "type": "string" } }
             },
             "content": {
               "application/octet-stream": {
@@ -6134,27 +6101,13 @@
           "206": {
             "description": "Exact immutable bytes; streamed with bounded memory.",
             "headers": {
-              "ETag": {
-                "schema": { "type": "string" }
-              },
-              "Repr-Digest": {
-                "schema": { "type": "string" }
-              },
-              "Content-Length": {
-                "schema": { "type": "string" }
-              },
-              "Content-Disposition": {
-                "schema": { "type": "string" }
-              },
-              "Accept-Ranges": {
-                "schema": { "type": "string" }
-              },
-              "Cache-Control": {
-                "schema": { "type": "string" }
-              },
-              "Content-Range": {
-                "schema": { "type": "string" }
-              }
+              "ETag": { "schema": { "type": "string" } },
+              "Repr-Digest": { "schema": { "type": "string" } },
+              "Content-Length": { "schema": { "type": "string" } },
+              "Content-Disposition": { "schema": { "type": "string" } },
+              "Accept-Ranges": { "schema": { "type": "string" } },
+              "Cache-Control": { "schema": { "type": "string" } },
+              "Content-Range": { "schema": { "type": "string" } }
             },
             "content": {
               "application/octet-stream": {
@@ -6184,11 +6137,7 @@
                 "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
               }
             },
-            "headers": {
-              "Content-Range": {
-                "schema": { "type": "string" }
-              }
-            }
+            "headers": { "Content-Range": { "schema": { "type": "string" } } }
           },
           "429": {
             "description": "Reader limit reached.",
@@ -6197,11 +6146,7 @@
                 "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
               }
             },
-            "headers": {
-              "Retry-After": {
-                "schema": { "type": "string" }
-              }
-            }
+            "headers": { "Retry-After": { "schema": { "type": "string" } } }
           },
           "503": {
             "$ref": "#/components/responses/ResourceTemporarilyUnavailable"
@@ -6528,24 +6473,14 @@
           "200": {
             "description": "Stored deliverable bytes.",
             "headers": {
-              "ETag": {
-                "schema": { "type": "string" }
-              },
-              "Repr-Digest": {
-                "schema": { "type": "string" }
-              },
-              "Content-Length": {
-                "schema": { "type": "string" }
-              },
-              "Content-Disposition": {
-                "schema": { "type": "string" }
-              },
+              "ETag": { "schema": { "type": "string" } },
+              "Repr-Digest": { "schema": { "type": "string" } },
+              "Content-Length": { "schema": { "type": "string" } },
+              "Content-Disposition": { "schema": { "type": "string" } },
               "X-Content-Type-Options": {
                 "schema": { "type": "string", "const": "nosniff" }
               },
-              "Accept-Ranges": {
-                "schema": { "type": "string" }
-              },
+              "Accept-Ranges": { "schema": { "type": "string" } },
               "Cache-Control": {
                 "schema": {
                   "type": "string",
@@ -6562,15 +6497,9 @@
           "206": {
             "description": "Partial deliverable byte range.",
             "headers": {
-              "ETag": {
-                "schema": { "type": "string" }
-              },
-              "Content-Range": {
-                "schema": { "type": "string" }
-              },
-              "Content-Disposition": {
-                "schema": { "type": "string" }
-              },
+              "ETag": { "schema": { "type": "string" } },
+              "Content-Range": { "schema": { "type": "string" } },
+              "Content-Disposition": { "schema": { "type": "string" } },
               "X-Content-Type-Options": {
                 "schema": { "type": "string", "const": "nosniff" }
               },
@@ -6594,11 +6523,7 @@
           "412": { "$ref": "#/components/responses/IfMatchMismatch" },
           "416": {
             "description": "Unsatisfiable byte range.",
-            "headers": {
-              "Content-Range": {
-                "schema": { "type": "string" }
-              }
-            },
+            "headers": { "Content-Range": { "schema": { "type": "string" } } },
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
@@ -6607,11 +6532,7 @@
           },
           "429": {
             "description": "Deliverable reader limit reached.",
-            "headers": {
-              "Retry-After": {
-                "schema": { "type": "string" }
-              }
-            },
+            "headers": { "Retry-After": { "schema": { "type": "string" } } },
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
@@ -7408,11 +7329,7 @@
             "required": true,
             "schema": { "type": "string", "format": "uuid" }
           },
-          {
-            "name": "cursor",
-            "in": "query",
-            "schema": { "type": "string" }
-          },
+          { "name": "cursor", "in": "query", "schema": { "type": "string" } },
           {
             "name": "limit",
             "in": "query",
@@ -8791,11 +8708,7 @@
             "in": "query",
             "schema": { "type": "string", "default": "." }
           },
-          {
-            "name": "base_ref",
-            "in": "query",
-            "schema": { "type": "string" }
-          }
+          { "name": "base_ref", "in": "query", "schema": { "type": "string" } }
         ],
         "responses": {
           "200": {
@@ -8979,7 +8892,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "createSessionImport",
-        "description": "Initiate JSONL Session import.",
+        "description": "Initiate a cloud-native Qwen JSONL Session import and obtain a direct-to-object-storage upload plan.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/IdempotencyKey" }],
         "requestBody": {
@@ -9009,7 +8922,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "refreshSessionImportUploadUrls",
-        "description": "Refresh presigned upload URLs.",
+        "description": "Refresh presigned PUT URLs for awaiting single_put or multipart uploads.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/ImportId" }],
         "requestBody": {
@@ -9038,7 +8951,7 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "startSessionImport",
-        "description": "Verify upload and start import.",
+        "description": "Finalize object-storage staging verification, create the importing Session, and queue asynchronous Hosted Harness import.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/ImportId" }],
         "requestBody": {
@@ -9067,15 +8980,17 @@
       "get": {
         "tags": ["Public Sessions"],
         "operationId": "getSessionImport",
-        "description": "Get Session import status.",
+        "description": "Query actor-scoped status, progress, diagnostics, and completed Session ID for a Session import.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/ImportId" }],
         "responses": {
           "200": { "$ref": "#/components/responses/ImportRes" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -9083,15 +8998,17 @@
       "post": {
         "tags": ["Public Sessions"],
         "operationId": "cancelSessionImport",
-        "description": "Cancel Session import.",
+        "description": "Idempotently cancel an awaiting or in-flight Session import and clean up staging artifacts.",
         "x-qwen-implementation-status": "implemented",
         "parameters": [{ "$ref": "#/components/parameters/ImportId" }],
         "responses": {
           "200": { "$ref": "#/components/responses/ImportRes" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -9099,7 +9016,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "createWebShellSessionImport",
-        "description": "Initiate JSONL Session import.",
+        "description": "Initiate a cloud-native Qwen JSONL Session import and obtain a direct-to-object-storage upload plan.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9128,7 +9045,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "refreshWebShellSessionImportUploadUrls",
-        "description": "Refresh presigned upload URLs.",
+        "description": "Refresh presigned PUT URLs for awaiting single_put or multipart uploads.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9156,7 +9073,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "startWebShellSessionImport",
-        "description": "Verify upload and start import.",
+        "description": "Finalize object-storage staging verification, create the importing Session, and queue asynchronous Hosted Harness import.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9184,7 +9101,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "getWebShellSessionImport",
-        "description": "Get Session import status.",
+        "description": "Query actor-scoped status, progress, diagnostics, and completed Session ID for a Session import.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9202,7 +9119,8 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     },
@@ -9210,7 +9128,7 @@
       "post": {
         "tags": ["WebShell"],
         "operationId": "cancelWebShellSessionImport",
-        "description": "Cancel Session import.",
+        "description": "Idempotently cancel an awaiting or in-flight Session import and clean up staging artifacts.",
         "x-qwen-implementation-status": "implemented",
         "requestBody": {
           "required": true,
@@ -9228,7 +9146,8 @@
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" }
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
     }
@@ -9603,11 +9522,7 @@
       },
       "PrivateFullStateSnapshots": {
         "description": "Private full-state snapshots; an immediate SQL snapshot precedes one-second polling.",
-        "content": {
-          "text/event-stream": {
-            "schema": { "type": "string" }
-          }
-        }
+        "content": { "text/event-stream": { "schema": { "type": "string" } } }
       },
       "PersistedWorkspaceExtensionResource2": {
         "description": "Persisted Workspace extension resource. Contains no settings values or executable recipes.",
@@ -9918,7 +9833,7 @@
         }
       },
       "Gone": {
-        "description": "Expired.",
+        "description": "Resource or upload window has expired.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
@@ -9926,7 +9841,7 @@
         }
       },
       "TooManyRequests": {
-        "description": "Limit exceeded.",
+        "description": "Per-tenant concurrency or rate limit exceeded.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/ErrorEnvelope" }
@@ -9934,7 +9849,7 @@
         }
       },
       "ImportRes": {
-        "description": "Session import state.",
+        "description": "Cloud-native JSONL Session import state.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/SessionImport" }
@@ -9942,7 +9857,7 @@
         }
       },
       "ImportPlanRes": {
-        "description": "Upload URL plan.",
+        "description": "Presigned upload URL plan for a Session import.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/SessionImportUploadPlan" }
@@ -9950,7 +9865,7 @@
         }
       },
       "WsImportRes": {
-        "description": "Session import state.",
+        "description": "Cloud-native JSONL Session import state.",
         "content": {
           "application/json": {
             "schema": { "$ref": "#/components/schemas/WebShellSessionImport" }
@@ -9958,7 +9873,7 @@
         }
       },
       "WsImportPlanRes": {
-        "description": "Upload URL plan.",
+        "description": "Presigned upload URL plan for a Session import.",
         "content": {
           "application/json": {
             "schema": {
@@ -10051,14 +9966,10 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "outcome": { "const": "decided" }
-              },
+              "properties": { "outcome": { "const": "decided" } },
               "required": ["outcome"]
             },
-            "then": {
-              "required": ["decision_receipt_id"]
-            }
+            "then": { "required": ["decision_receipt_id"] }
           }
         ]
       },
@@ -10216,9 +10127,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["can_read_content"],
-        "properties": {
-          "can_read_content": { "type": "boolean" }
-        }
+        "properties": { "can_read_content": { "type": "boolean" } }
       },
       "ArtifactResponse": {
         "type": "object",
@@ -10237,19 +10146,13 @@
       "AutomationDefinitionCreateRequest": {
         "allOf": [
           { "$ref": "#/components/schemas/AutomationDefinitionRequest" },
-          {
-            "required": ["session_id", "goal", "cron", "timezone", "prompt"]
-          },
+          { "required": ["session_id", "goal", "cron", "timezone", "prompt"] },
           {
             "if": {
-              "properties": {
-                "catch_up": { "const": "bounded" }
-              },
+              "properties": { "catch_up": { "const": "bounded" } },
               "required": ["catch_up"]
             },
-            "then": {
-              "required": ["catch_up_limit"]
-            }
+            "then": { "required": ["catch_up_limit"] }
           }
         ]
       },
@@ -10310,31 +10213,19 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "catch_up": { "const": "bounded" }
-              },
+              "properties": { "catch_up": { "const": "bounded" } },
               "required": ["catch_up"]
             },
             "then": {
-              "properties": {
-                "catch_up_limit": { "type": "integer" }
-              }
+              "properties": { "catch_up_limit": { "type": "integer" } }
             }
           },
           {
             "if": {
-              "properties": {
-                "catch_up": {
-                  "enum": ["none", "latest"]
-                }
-              },
+              "properties": { "catch_up": { "enum": ["none", "latest"] } },
               "required": ["catch_up"]
             },
-            "then": {
-              "properties": {
-                "catch_up_limit": { "type": "null" }
-              }
-            }
+            "then": { "properties": { "catch_up_limit": { "type": "null" } } }
           }
         ],
         "x-qwen-implementation-status": "partial"
@@ -10566,10 +10457,7 @@
         "required": ["session_id", "status", "replayed"],
         "properties": {
           "session_id": { "type": "string", "format": "uuid" },
-          "turn_id": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
+          "turn_id": { "type": ["string", "null"], "maxLength": 64 },
           "status": { "type": "string" },
           "replayed": { "type": "boolean" },
           "operation_id": {
@@ -10621,9 +10509,7 @@
       "ConfirmExternalReattachRequest": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "reason": { "type": "string", "maxLength": 256 }
-        }
+        "properties": { "reason": { "type": "string", "maxLength": 256 } }
       },
       "CreateDeliverableRequest": {
         "type": "object",
@@ -10651,26 +10537,11 @@
             "type": ["string", "null"],
             "enum": ["workspace", "managed", "external_url", "published", null]
           },
-          "description": {
-            "type": ["string", "null"],
-            "maxLength": 2000
-          },
-          "workspace_path": {
-            "type": ["string", "null"],
-            "maxLength": 500
-          },
-          "managed_id": {
-            "type": ["string", "null"],
-            "maxLength": 256
-          },
-          "url": {
-            "type": ["string", "null"],
-            "maxLength": 2048
-          },
-          "mime_type": {
-            "type": ["string", "null"],
-            "maxLength": 255
-          },
+          "description": { "type": ["string", "null"], "maxLength": 2000 },
+          "workspace_path": { "type": ["string", "null"], "maxLength": 500 },
+          "managed_id": { "type": ["string", "null"], "maxLength": 256 },
+          "url": { "type": ["string", "null"], "maxLength": 2048 },
+          "mime_type": { "type": ["string", "null"], "maxLength": 255 },
           "size_bytes": {
             "type": ["integer", "null"],
             "format": "int64",
@@ -10682,22 +10553,10 @@
               "type": ["string", "number", "boolean", "null"]
             }
           },
-          "turn_id": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
-          "tool_name": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "tool_call_id": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "hook_event_name": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          }
+          "turn_id": { "type": ["string", "null"], "maxLength": 64 },
+          "tool_name": { "type": ["string", "null"], "maxLength": 128 },
+          "tool_call_id": { "type": ["string", "null"], "maxLength": 128 },
+          "hook_event_name": { "type": ["string", "null"], "maxLength": 64 }
         }
       },
       "CreateSessionRequest": {
@@ -10888,10 +10747,7 @@
         "additionalProperties": false,
         "required": ["type", "name", "mime_type", "text"],
         "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["input_file"]
-          },
+          "type": { "type": "string", "enum": ["input_file"] },
           "name": { "type": "string", "minLength": 1, "maxLength": 255 },
           "mime_type": { "type": "string", "minLength": 1, "maxLength": 128 },
           "text": { "type": "string", "minLength": 1, "maxLength": 8388608 }
@@ -10903,10 +10759,7 @@
         "additionalProperties": false,
         "required": ["type", "mime_type", "data"],
         "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["input_image"]
-          },
+          "type": { "type": "string", "enum": ["input_image"] },
           "mime_type": {
             "type": "string",
             "enum": [
@@ -10952,10 +10805,7 @@
         "additionalProperties": false,
         "required": ["type", "text"],
         "properties": {
-          "type": {
-            "type": "string",
-            "enum": ["input_text", "text"]
-          },
+          "type": { "type": "string", "enum": ["input_text", "text"] },
           "text": { "type": "string", "minLength": 1, "maxLength": 1000000 }
         }
       },
@@ -10964,16 +10814,9 @@
         "additionalProperties": false,
         "required": ["operation", "path", "cwdRelative"],
         "properties": {
-          "operation": {
-            "type": "string",
-            "enum": ["read", "write", "edit"]
-          },
-          "path": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          },
-          "cwdRelative": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          }
+          "operation": { "type": "string", "enum": ["read", "write", "edit"] },
+          "path": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "cwdRelative": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
         }
       },
       "ManagedActivityFilesPage": {
@@ -11014,10 +10857,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "kind": { "type": "string", "const": "files" },
           "items": {
             "type": "array",
@@ -11108,9 +10948,7 @@
                 "requestedAt": { "type": "integer", "minimum": 0 },
                 "conflictingEvidence": { "type": "boolean" },
                 "taskState": { "type": "string" },
-                "taskRuntimeState": {
-                  "type": ["string", "null"]
-                },
+                "taskRuntimeState": { "type": ["string", "null"] },
                 "measurements": {
                   "$ref": "#/components/schemas/ManagedActivityMeasurement"
                 }
@@ -11118,9 +10956,7 @@
             }
           },
           "hasMore": { "type": "boolean" },
-          "nextCursor": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          }
+          "nextCursor": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
         }
       },
       "ManagedActivityInvocation": {
@@ -11160,16 +10996,12 @@
           "executionCallId": {
             "anyOf": [{ "type": "string" }, { "type": "null" }]
           },
-          "taskId": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          },
+          "taskId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "toolKind": {
             "type": "string",
             "enum": ["builtin", "mcp", "hosted", "unknown"]
           },
-          "serverId": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          },
+          "serverId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "admission": {
             "type": "string",
             "enum": ["allowed", "denied", "invalid", "unknown"]
@@ -11209,9 +11041,7 @@
           "requestedAt": { "type": "integer", "minimum": 0 },
           "conflictingEvidence": { "type": "boolean" },
           "taskState": { "type": "string" },
-          "taskRuntimeState": {
-            "type": ["string", "null"]
-          },
+          "taskRuntimeState": { "type": ["string", "null"] },
           "measurements": {
             "$ref": "#/components/schemas/ManagedActivityMeasurement"
           },
@@ -11486,10 +11316,7 @@
           },
           "name": { "type": "string" },
           "pin": { "type": "string" },
-          "origin": {
-            "type": "string",
-            "enum": ["user", "model", "unknown"]
-          },
+          "origin": { "type": "string", "enum": ["user", "model", "unknown"] },
           "delivery": {
             "type": "string",
             "enum": ["complete", "partial", "unknown"]
@@ -11534,10 +11361,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "kind": { "type": "string", "const": "skills" },
           "items": {
             "type": "array",
@@ -11630,9 +11454,7 @@
                 "requestedAt": { "type": "integer", "minimum": 0 },
                 "conflictingEvidence": { "type": "boolean" },
                 "taskState": { "type": "string" },
-                "taskRuntimeState": {
-                  "type": ["string", "null"]
-                },
+                "taskRuntimeState": { "type": ["string", "null"] },
                 "measurements": {
                   "$ref": "#/components/schemas/ManagedActivityMeasurement"
                 }
@@ -11640,9 +11462,7 @@
             }
           },
           "hasMore": { "type": "boolean" },
-          "nextCursor": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          }
+          "nextCursor": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
         }
       },
       "ManagedActivityStatistics": {
@@ -11813,10 +11633,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "kind": { "type": "string", "const": "tools" },
           "items": {
             "type": "array",
@@ -11825,9 +11642,7 @@
             }
           },
           "hasMore": { "type": "boolean" },
-          "nextCursor": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          }
+          "nextCursor": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
         }
       },
       "ManagedContextUsageSnapshot": {
@@ -12012,10 +11827,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "tools": {
             "type": "array",
             "maxItems": 64,
@@ -12088,10 +11900,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "rollup": {
             "$ref": "#/components/schemas/ManagedDiagnosticActivityRollup"
           },
@@ -12170,14 +11979,9 @@
         "properties": {
           "id": { "type": "string" },
           "taskId": { "type": "string" },
-          "sessionId": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          },
+          "sessionId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "name": { "type": "string" },
-          "type": {
-            "type": "string",
-            "enum": ["child_agent", "workflow"]
-          },
+          "type": { "type": "string", "enum": ["child_agent", "workflow"] },
           "depth": { "type": "integer", "minimum": 1 },
           "availability": {
             "type": "string",
@@ -12220,10 +12024,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "scope": { "type": "string", "const": "direct-invocations" },
           "items": {
             "type": "array",
@@ -12231,9 +12032,7 @@
               "$ref": "#/components/schemas/ManagedDiagnosticAgentInvocation"
             }
           },
-          "nextCursor": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }]
-          },
+          "nextCursor": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
           "hasMore": { "type": "boolean" }
         }
       },
@@ -12262,18 +12061,12 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "sourceSequence": {
             "anyOf": [{ "type": "string" }, { "type": "null" }]
           },
           "stale": { "type": "boolean" },
-          "staleReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "staleReasons": { "type": "array", "items": { "type": "string" } },
           "estimated": { "type": "boolean", "const": true },
           "context": {
             "anyOf": [
@@ -12435,10 +12228,7 @@
               "additionalProperties": false,
               "required": ["option", "reason"],
               "properties": {
-                "option": {
-                  "type": "string",
-                  "enum": ["trust"]
-                },
+                "option": { "type": "string", "enum": ["trust"] },
                 "reason": {
                   "type": "string",
                   "enum": [
@@ -12479,10 +12269,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "configCoverage": {
             "type": "string",
             "enum": ["complete", "partial"]
@@ -12528,27 +12315,15 @@
         "properties": {
           "name": { "type": "string" },
           "description": { "type": "string" },
-          "kind": {
-            "type": "string",
-            "enum": ["skill", "command"]
-          },
-          "origin": {
-            "type": "string",
-            "enum": ["base", "extension"]
-          },
+          "kind": { "type": "string", "enum": ["skill", "command"] },
+          "origin": { "type": "string", "enum": ["base", "extension"] },
           "extensionId": {
             "anyOf": [{ "type": "string" }, { "type": "null" }]
           },
           "modelInvocable": { "type": "boolean" },
           "userInvocable": { "type": "boolean" },
-          "allowedTools": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
-          "activeGrants": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "allowedTools": { "type": "array", "items": { "type": "string" } },
+          "activeGrants": { "type": "array", "items": { "type": "string" } },
           "refusedGrants": {
             "type": "array",
             "items": {
@@ -12594,10 +12369,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "sourceSequence": {
             "anyOf": [{ "type": "string" }, { "type": "null" }]
           },
@@ -12637,10 +12409,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "statistics": {
             "anyOf": [
               { "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot" },
@@ -12742,9 +12511,7 @@
         "required": ["turnId", "promptId", "phaseTimings", "traceId"],
         "properties": {
           "turnId": { "type": "string" },
-          "promptId": {
-            "type": ["string", "null"]
-          },
+          "promptId": { "type": ["string", "null"] },
           "phaseTimings": {
             "anyOf": [
               { "$ref": "#/components/schemas/ManagedTurnPhaseTimings" },
@@ -12784,9 +12551,7 @@
             }
           },
           "hasMore": { "type": "boolean" },
-          "nextCursor": {
-            "type": ["string", "null"]
-          }
+          "nextCursor": { "type": ["string", "null"] }
         }
       },
       "ManagedExtensionApplyLookup": {
@@ -12818,10 +12583,7 @@
               "failed"
             ]
           },
-          "mode": {
-            "type": "string",
-            "enum": ["apply", "recoverPrevious"]
-          },
+          "mode": { "type": "string", "enum": ["apply", "recoverPrevious"] },
           "revision": {
             "type": "integer",
             "minimum": 0,
@@ -12868,22 +12630,13 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "platform": {
-                "type": "string",
-                "enum": ["linux", "darwin"]
-              },
-              "arch": {
-                "type": "string",
-                "enum": ["x64", "arm64", "any"]
-              }
+              "platform": { "type": "string", "enum": ["linux", "darwin"] },
+              "arch": { "type": "string", "enum": ["x64", "arm64", "any"] }
             },
             "required": ["platform", "arch"]
           },
           "sourceDigest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-          "compilerVersion": {
-            "type": "integer",
-            "enum": [1]
-          },
+          "compilerVersion": { "type": "integer", "enum": [1] },
           "packageName": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
@@ -13078,10 +12831,7 @@
                     "additionalProperties": false,
                     "required": ["option", "reason"],
                     "properties": {
-                      "option": {
-                        "type": "string",
-                        "enum": ["trust"]
-                      },
+                      "option": { "type": "string", "enum": ["trust"] },
                       "reason": {
                         "type": "string",
                         "enum": [
@@ -13126,14 +12876,8 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "schemaVersion": {
-            "type": "integer",
-            "enum": [1]
-          },
-          "compilerVersion": {
-            "type": "integer",
-            "enum": [1]
-          },
+          "schemaVersion": { "type": "integer", "enum": [1] },
+          "compilerVersion": { "type": "integer", "enum": [1] },
           "name": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
@@ -13143,14 +12887,8 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "platform": {
-                "type": "string",
-                "enum": ["linux", "darwin"]
-              },
-              "arch": {
-                "type": "string",
-                "enum": ["x64", "arm64", "any"]
-              }
+              "platform": { "type": "string", "enum": ["linux", "darwin"] },
+              "arch": { "type": "string", "enum": ["x64", "arm64", "any"] }
             },
             "required": ["platform", "arch"]
           },
@@ -13208,14 +12946,8 @@
         "properties": {
           "operationId": { "type": "string" },
           "extensionId": { "type": "string" },
-          "kind": {
-            "type": "string",
-            "enum": ["publish", "settings"]
-          },
-          "state": {
-            "type": "string",
-            "enum": ["pending", "settled"]
-          },
+          "kind": { "type": "string", "enum": ["publish", "settings"] },
+          "state": { "type": "string", "enum": ["pending", "settled"] },
           "revision": {
             "type": "integer",
             "format": "int64",
@@ -13304,14 +13036,8 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "platform": {
-                "type": "string",
-                "enum": ["linux", "darwin"]
-              },
-              "arch": {
-                "type": "string",
-                "enum": ["x64", "arm64", "any"]
-              }
+              "platform": { "type": "string", "enum": ["linux", "darwin"] },
+              "arch": { "type": "string", "enum": ["x64", "arm64", "any"] }
             },
             "required": ["platform", "arch"]
           }
@@ -13323,10 +13049,7 @@
         "additionalProperties": false,
         "properties": {
           "operationId": { "type": "string", "maxLength": 128 },
-          "state": {
-            "type": "string",
-            "enum": ["pending", "settled"]
-          },
+          "state": { "type": "string", "enum": ["pending", "settled"] },
           "reference": {
             "$ref": "#/components/schemas/ManagedExtensionSourceReference"
           },
@@ -13364,10 +13087,7 @@
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,63}$"
           },
-          "kind": {
-            "type": "string",
-            "enum": ["skill", "extension"]
-          },
+          "kind": { "type": "string", "enum": ["skill", "extension"] },
           "resourceId": { "type": "string", "minLength": 1, "maxLength": 512 },
           "revision": {
             "type": "string",
@@ -13516,11 +13236,7 @@
             "contains": {
               "type": "object",
               "required": ["state"],
-              "properties": {
-                "state": {
-                  "enum": ["enabled", "disabled"]
-                }
-              }
+              "properties": { "state": { "enum": ["enabled", "disabled"] } }
             },
             "minContains": 0,
             "maxContains": 32,
@@ -13598,10 +13314,7 @@
           "routes"
         ],
         "properties": {
-          "v": {
-            "type": "integer",
-            "enum": [1]
-          },
+          "v": { "type": "integer", "enum": [1] },
           "generatedAt": { "type": "integer", "format": "int64", "minimum": 0 },
           "windowMs": { "type": "integer", "format": "int64", "minimum": 1 },
           "activeSessionWindowMs": {
@@ -13639,15 +13352,9 @@
         ],
         "properties": {
           "routeKey": { "type": "string", "minLength": 1 },
-          "authType": {
-            "type": "string",
-            "enum": ["managed"]
-          },
+          "authType": { "type": "string", "enum": ["managed"] },
           "modelId": { "type": "string", "minLength": 1 },
-          "source": {
-            "type": "string",
-            "enum": ["local"]
-          },
+          "source": { "type": "string", "enum": ["local"] },
           "status": { "$ref": "#/components/schemas/ManagedModelHealthStatus" },
           "outputTokensPerSec": { "type": "number", "minimum": 0 },
           "generationTokensPerSec": { "type": "number", "minimum": 0 },
@@ -13916,10 +13623,7 @@
           "samplesTruncated"
         ],
         "properties": {
-          "version": {
-            "type": "integer",
-            "enum": [1, 2]
-          },
+          "version": { "type": "integer", "enum": [1, 2] },
           "snapshotRevision": {
             "type": "integer",
             "minimum": 0,
@@ -13935,10 +13639,7 @@
             "additionalProperties": false,
             "required": ["gaps"],
             "properties": {
-              "gaps": {
-                "type": "array",
-                "items": { "type": "string" }
-              }
+              "gaps": { "type": "array", "items": { "type": "string" } }
             }
           },
           "totals": {
@@ -13968,9 +13669,7 @@
               "required": ["key", "name", "nameTruncated", "metrics"],
               "properties": {
                 "key": { "type": "string" },
-                "name": {
-                  "anyOf": [{ "type": "string" }, { "type": "null" }]
-                },
+                "name": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                 "nameTruncated": { "type": "boolean" },
                 "metrics": {
                   "$ref": "#/components/schemas/ManagedModelStatisticsBucket"
@@ -14163,14 +13862,8 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "platform": {
-                "type": "string",
-                "enum": ["linux", "darwin"]
-              },
-              "arch": {
-                "type": "string",
-                "enum": ["x64", "arm64", "any"]
-              }
+              "platform": { "type": "string", "enum": ["linux", "darwin"] },
+              "arch": { "type": "string", "enum": ["x64", "arm64", "any"] }
             },
             "required": ["platform", "arch"]
           },
@@ -14215,14 +13908,8 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "platform": {
-                "type": "string",
-                "enum": ["linux", "darwin"]
-              },
-              "arch": {
-                "type": "string",
-                "enum": ["x64", "arm64", "any"]
-              }
+              "platform": { "type": "string", "enum": ["linux", "darwin"] },
+              "arch": { "type": "string", "enum": ["x64", "arm64", "any"] }
             },
             "required": ["platform", "arch"]
           },
@@ -14252,14 +13939,8 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "platform": {
-                "type": "string",
-                "enum": ["linux", "darwin"]
-              },
-              "arch": {
-                "type": "string",
-                "enum": ["x64", "arm64", "any"]
-              }
+              "platform": { "type": "string", "enum": ["linux", "darwin"] },
+              "arch": { "type": "string", "enum": ["x64", "arm64", "any"] }
             },
             "required": ["platform", "arch"]
           }
@@ -14405,26 +14086,14 @@
               "requestsTotal": { "type": "integer", "format": "int64" },
               "requestsSuccess": { "type": "integer", "format": "int64" },
               "requestsError": { "type": "integer", "format": "int64" },
-              "avgTtftMs": {
-                "type": ["number", "null"]
-              },
-              "avgGenerationMs": {
-                "type": ["number", "null"]
-              },
-              "effectiveOutputTokensPerSec": {
-                "type": ["number", "null"]
-              },
-              "errorRate": {
-                "type": ["number", "null"]
-              },
-              "retryRate": {
-                "type": ["number", "null"]
-              },
+              "avgTtftMs": { "type": ["number", "null"] },
+              "avgGenerationMs": { "type": ["number", "null"] },
+              "effectiveOutputTokensPerSec": { "type": ["number", "null"] },
+              "errorRate": { "type": ["number", "null"] },
+              "retryRate": { "type": ["number", "null"] },
               "backoffRetries": { "type": "integer", "format": "int64" },
               "cacheHitUnknown": { "type": "boolean" },
-              "cacheHitRate": {
-                "type": ["number", "null"]
-              }
+              "cacheHitRate": { "type": ["number", "null"] }
             }
           },
           "failures": {
@@ -14455,16 +14124,12 @@
               "claimWaitSamples"
             ],
             "properties": {
-              "avgRuntimeProvisionMs": {
-                "type": ["number", "null"]
-              },
+              "avgRuntimeProvisionMs": { "type": ["number", "null"] },
               "runtimeProvisionSamples": {
                 "type": "integer",
                 "format": "int64"
               },
-              "avgClaimWaitMs": {
-                "type": ["number", "null"]
-              },
+              "avgClaimWaitMs": { "type": ["number", "null"] },
               "claimWaitSamples": { "type": "integer", "format": "int64" }
             }
           },
@@ -14509,21 +14174,11 @@
                 "requestsTotal": { "type": "integer", "format": "int64" },
                 "requestsSuccess": { "type": "integer", "format": "int64" },
                 "requestsError": { "type": "integer", "format": "int64" },
-                "avgTtftMs": {
-                  "type": ["number", "null"]
-                },
-                "avgGenerationMs": {
-                  "type": ["number", "null"]
-                },
-                "effectiveOutputTokensPerSec": {
-                  "type": ["number", "null"]
-                },
-                "errorRate": {
-                  "type": ["number", "null"]
-                },
-                "retryRate": {
-                  "type": ["number", "null"]
-                },
+                "avgTtftMs": { "type": ["number", "null"] },
+                "avgGenerationMs": { "type": ["number", "null"] },
+                "effectiveOutputTokensPerSec": { "type": ["number", "null"] },
+                "errorRate": { "type": ["number", "null"] },
+                "retryRate": { "type": ["number", "null"] },
                 "backoffRetries": { "type": "integer", "format": "int64" },
                 "failures": {
                   "type": "object",
@@ -14544,9 +14199,7 @@
                   }
                 },
                 "cacheHitUnknown": { "type": "boolean" },
-                "cacheHitRate": {
-                  "type": ["number", "null"]
-                }
+                "cacheHitRate": { "type": ["number", "null"] }
               }
             }
           },
@@ -14572,28 +14225,14 @@
                 "bucketHourMs": { "type": "integer", "format": "int64" },
                 "requestsTotal": { "type": "integer", "format": "int64" },
                 "requestsError": { "type": "integer", "format": "int64" },
-                "avgTtftMs": {
-                  "type": ["number", "null"]
-                },
-                "avgGenerationMs": {
-                  "type": ["number", "null"]
-                },
-                "effectiveOutputTokensPerSec": {
-                  "type": ["number", "null"]
-                },
-                "errorRate": {
-                  "type": ["number", "null"]
-                },
-                "retryRate": {
-                  "type": ["number", "null"]
-                },
+                "avgTtftMs": { "type": ["number", "null"] },
+                "avgGenerationMs": { "type": ["number", "null"] },
+                "effectiveOutputTokensPerSec": { "type": ["number", "null"] },
+                "errorRate": { "type": ["number", "null"] },
+                "retryRate": { "type": ["number", "null"] },
                 "backoffRetries": { "type": "integer", "format": "int64" },
-                "avgRuntimeProvisionMs": {
-                  "type": ["number", "null"]
-                },
-                "avgClaimWaitMs": {
-                  "type": ["number", "null"]
-                }
+                "avgRuntimeProvisionMs": { "type": ["number", "null"] },
+                "avgClaimWaitMs": { "type": ["number", "null"] }
               }
             }
           }
@@ -14667,9 +14306,7 @@
       "ManagedStatusSummaryRequest": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "workspaceId": { "type": "string" }
-        }
+        "properties": { "workspaceId": { "type": "string" } }
       },
       "ManagedStatusSummaryResponse": {
         "type": "object",
@@ -14698,9 +14335,7 @@
             "properties": {
               "status": { "type": "string" },
               "serverVersion": { "type": "string" },
-              "contractGeneration": {
-                "type": ["integer", "null"]
-              }
+              "contractGeneration": { "type": ["integer", "null"] }
             }
           },
           "quota": {
@@ -14719,10 +14354,7 @@
                 "required": ["used", "limit", "state"],
                 "properties": {
                   "used": { "type": "integer", "format": "int64" },
-                  "limit": {
-                    "type": ["integer", "null"],
-                    "format": "int64"
-                  },
+                  "limit": { "type": ["integer", "null"], "format": "int64" },
                   "state": { "type": "string" }
                 }
               },
@@ -14732,10 +14364,7 @@
                 "required": ["used", "limit", "state"],
                 "properties": {
                   "used": { "type": "integer", "format": "int64" },
-                  "limit": {
-                    "type": ["integer", "null"],
-                    "format": "int64"
-                  },
+                  "limit": { "type": ["integer", "null"], "format": "int64" },
                   "state": { "type": "string" }
                 }
               },
@@ -14745,10 +14374,7 @@
                 "required": ["used", "limit", "state"],
                 "properties": {
                   "used": { "type": "integer", "format": "int64" },
-                  "limit": {
-                    "type": ["integer", "null"],
-                    "format": "int64"
-                  },
+                  "limit": { "type": ["integer", "null"], "format": "int64" },
                   "state": { "type": "string" }
                 }
               },
@@ -14758,10 +14384,7 @@
                 "required": ["used", "limit", "state"],
                 "properties": {
                   "used": { "type": "integer", "format": "int64" },
-                  "limit": {
-                    "type": ["integer", "null"],
-                    "format": "int64"
-                  },
+                  "limit": { "type": ["integer", "null"], "format": "int64" },
                   "state": { "type": "string" }
                 }
               }
@@ -14892,15 +14515,11 @@
               "properties": {
                 "scheduleId": { "type": "string" },
                 "workspaceId": { "type": "string" },
-                "sessionId": {
-                  "type": ["string", "null"]
-                },
+                "sessionId": { "type": ["string", "null"] },
                 "state": { "type": "string" },
                 "enabled": { "type": "boolean" },
                 "blocked": { "type": "boolean" },
-                "lastOutcome": {
-                  "type": ["string", "null"]
-                },
+                "lastOutcome": { "type": ["string", "null"] },
                 "recentFailures": { "type": "integer" },
                 "updatedAt": { "type": "integer", "format": "int64" }
               }
@@ -14921,10 +14540,7 @@
                 "sessionId": { "type": "string" },
                 "workspaceId": { "type": "string" },
                 "connected": { "type": "boolean" },
-                "expiresAt": {
-                  "type": ["integer", "null"],
-                  "format": "int64"
-                }
+                "expiresAt": { "type": ["integer", "null"], "format": "int64" }
               }
             }
           }
@@ -14959,9 +14575,7 @@
           "unknownCachePromptTokens": { "type": "integer", "format": "int64" },
           "cacheKnownRequests": { "type": "integer", "format": "int64" },
           "cacheHitUnknown": { "type": "boolean" },
-          "cacheHitRate": {
-            "type": ["number", "null"]
-          }
+          "cacheHitRate": { "type": ["number", "null"] }
         }
       },
       "ManagedStatusUsageDailySeries": {
@@ -15044,9 +14658,7 @@
               },
               "cacheKnownRequests": { "type": "integer", "format": "int64" },
               "cacheHitUnknown": { "type": "boolean" },
-              "cacheHitRate": {
-                "type": ["number", "null"]
-              }
+              "cacheHitRate": { "type": ["number", "null"] }
             }
           },
           "models": {
@@ -15091,9 +14703,7 @@
                 },
                 "cacheKnownRequests": { "type": "integer", "format": "int64" },
                 "cacheHitUnknown": { "type": "boolean" },
-                "cacheHitRate": {
-                  "type": ["number", "null"]
-                },
+                "cacheHitRate": { "type": ["number", "null"] },
                 "tokenShare": { "type": "number" }
               }
             }
@@ -15137,9 +14747,7 @@
                 },
                 "cacheKnownRequests": { "type": "integer", "format": "int64" },
                 "cacheHitUnknown": { "type": "boolean" },
-                "cacheHitRate": {
-                  "type": ["number", "null"]
-                }
+                "cacheHitRate": { "type": ["number", "null"] }
               }
             }
           },
@@ -15184,9 +14792,7 @@
                 },
                 "cacheKnownRequests": { "type": "integer", "format": "int64" },
                 "cacheHitUnknown": { "type": "boolean" },
-                "cacheHitRate": {
-                  "type": ["number", "null"]
-                }
+                "cacheHitRate": { "type": ["number", "null"] }
               }
             }
           },
@@ -15227,9 +14833,7 @@
                 },
                 "cacheKnownRequests": { "type": "integer", "format": "int64" },
                 "cacheHitUnknown": { "type": "boolean" },
-                "cacheHitRate": {
-                  "type": ["number", "null"]
-                }
+                "cacheHitRate": { "type": ["number", "null"] }
               }
             }
           },
@@ -15281,10 +14885,7 @@
             "type": "string",
             "enum": ["available", "partial", "not_recorded"]
           },
-          "coverageReasons": {
-            "type": "array",
-            "items": { "type": "string" }
-          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
           "truncated": { "type": "boolean" },
           "spans": {
             "type": "array",
@@ -15375,9 +14976,7 @@
             "format": "int64",
             "minimum": 1
           },
-          "text": {
-            "type": ["string", "null"]
-          }
+          "text": { "type": ["string", "null"] }
         }
       },
       "ManagedWorkspaceInstructions": {
@@ -15395,9 +14994,7 @@
             "enum": ["API", "IMPORTED", null],
             "description": "API when set through the API, IMPORTED when read from the Workspace files."
           },
-          "text": {
-            "type": ["string", "null"]
-          },
+          "text": { "type": ["string", "null"] },
           "files": {
             "type": "array",
             "maxItems": 64,
@@ -15437,12 +15034,8 @@
           }
         },
         "oneOf": [
-          {
-            "required": ["text"]
-          },
-          {
-            "required": ["importFromWorkspace"]
-          }
+          { "required": ["text"] },
+          { "required": ["importFromWorkspace"] }
         ]
       },
       "MemoryStore": {
@@ -15511,9 +15104,7 @@
           },
           "kind": { "const": "permission" },
           "source": { "$ref": "#/components/schemas/ActionSource" },
-          "state": {
-            "enum": ["requested", "decided", "cancelled", "expired"]
-          },
+          "state": { "enum": ["requested", "decided", "cancelled", "expired"] },
           "input_revision": {
             "type": "integer",
             "format": "int64",
@@ -15555,14 +15146,10 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "state": { "const": "decided" }
-              },
+              "properties": { "state": { "const": "decided" } },
               "required": ["state"]
             },
-            "then": {
-              "required": ["decision_receipt_id"]
-            }
+            "then": { "required": ["decision_receipt_id"] }
           }
         ],
         "description": "At most one requested Hosted approval per Turn. allow and deny are stable option IDs. A requested native-tool Action may carry a bounded input preview when the producer supplies an input reference. Version 1 Actions and unavailable inputs omit it. Public timestamps are milliseconds, as recorded by the Harness. Decision receipts are opaque product IDs."
@@ -15604,10 +15191,7 @@
             "items": { "$ref": "#/components/schemas/PublicAction" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          }
+          "next_cursor": { "type": ["string", "null"], "maxLength": 512 }
         }
       },
       "PublicArtifact": {
@@ -15632,10 +15216,7 @@
           "session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
           "result_id": { "type": "string", "minLength": 1, "maxLength": 128 },
           "revision": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-          "stream_role": {
-            "type": "string",
-            "enum": ["stdout", "stderr"]
-          },
+          "stream_role": { "type": "string", "enum": ["stdout", "stderr"] },
           "byte_length": { "type": "integer", "format": "int64", "minimum": 0 },
           "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "media_type": { "type": "string" },
@@ -15662,9 +15243,7 @@
             "items": { "$ref": "#/components/schemas/ArtifactResponse" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"]
-          }
+          "next_cursor": { "type": ["string", "null"] }
         }
       },
       "PublicAutomation": {
@@ -15737,32 +15316,20 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "catch_up": { "const": "bounded" }
-              },
+              "properties": { "catch_up": { "const": "bounded" } },
               "required": ["catch_up"]
             },
             "then": {
               "required": ["catch_up_limit"],
-              "properties": {
-                "catch_up_limit": { "type": "integer" }
-              }
+              "properties": { "catch_up_limit": { "type": "integer" } }
             }
           },
           {
             "if": {
-              "properties": {
-                "catch_up": {
-                  "enum": ["none", "latest"]
-                }
-              },
+              "properties": { "catch_up": { "enum": ["none", "latest"] } },
               "required": ["catch_up"]
             },
-            "then": {
-              "properties": {
-                "catch_up_limit": { "type": "null" }
-              }
-            }
+            "then": { "properties": { "catch_up_limit": { "type": "null" } } }
           }
         ],
         "x-qwen-implementation-status": "partial"
@@ -15779,18 +15346,13 @@
             "items": { "$ref": "#/components/schemas/PublicAutomation" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          }
+          "next_cursor": { "type": ["string", "null"], "maxLength": 512 }
         },
         "x-qwen-implementation-status": "partial",
         "allOf": [
           {
             "if": {
-              "properties": {
-                "has_more": { "const": true }
-              },
+              "properties": { "has_more": { "const": true } },
               "required": ["has_more"]
             },
             "then": {
@@ -15885,18 +15447,13 @@
             "items": { "$ref": "#/components/schemas/PublicAutomationRun" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          }
+          "next_cursor": { "type": ["string", "null"], "maxLength": 512 }
         },
         "x-qwen-implementation-status": "partial",
         "allOf": [
           {
             "if": {
-              "properties": {
-                "has_more": { "const": true }
-              },
+              "properties": { "has_more": { "const": true } },
               "required": ["has_more"]
             },
             "then": {
@@ -16020,18 +15577,13 @@
             "items": { "$ref": "#/components/schemas/PublicChannelDelivery" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          }
+          "next_cursor": { "type": ["string", "null"], "maxLength": 512 }
         },
         "x-qwen-implementation-status": "partial",
         "allOf": [
           {
             "if": {
-              "properties": {
-                "has_more": { "const": true }
-              },
+              "properties": { "has_more": { "const": true } },
               "required": ["has_more"]
             },
             "then": {
@@ -16080,18 +15632,13 @@
             "items": { "$ref": "#/components/schemas/PublicChannel" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          }
+          "next_cursor": { "type": ["string", "null"], "maxLength": 512 }
         },
         "x-qwen-implementation-status": "partial",
         "allOf": [
           {
             "if": {
-              "properties": {
-                "has_more": { "const": true }
-              },
+              "properties": { "has_more": { "const": true } },
               "required": ["has_more"]
             },
             "then": {
@@ -16182,19 +15729,11 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "state": { "const": "admitted" }
-              },
+              "properties": { "state": { "const": "admitted" } },
               "required": ["state"]
             },
-            "then": {
-              "required": ["input_id"]
-            },
-            "else": {
-              "not": {
-                "required": ["input_id"]
-              }
-            }
+            "then": { "required": ["input_id"] },
+            "else": { "not": { "required": ["input_id"] } }
           }
         ]
       },
@@ -16241,9 +15780,7 @@
               "recovery_blocked"
             ]
           },
-          "admission_stage": {
-            "enum": ["java_durable", "harness_confirmed"]
-          },
+          "admission_stage": { "enum": ["java_durable", "harness_confirmed"] },
           "delivery_state": {
             "enum": ["pending", "leased", "confirmed", "blocked"]
           },
@@ -16264,9 +15801,7 @@
             "if": {
               "anyOf": [
                 {
-                  "properties": {
-                    "status": { "const": "completed" }
-                  },
+                  "properties": { "status": { "const": "completed" } },
                   "required": ["status"]
                 },
                 {
@@ -16276,16 +15811,12 @@
                   "required": ["admission_stage"]
                 },
                 {
-                  "properties": {
-                    "delivery_state": { "const": "confirmed" }
-                  },
+                  "properties": { "delivery_state": { "const": "confirmed" } },
                   "required": ["delivery_state"]
                 }
               ]
             },
-            "then": {
-              "required": ["receipt_id"]
-            }
+            "then": { "required": ["receipt_id"] }
           },
           {
             "if": {
@@ -16295,9 +15826,7 @@
               },
               "required": ["type", "status"]
             },
-            "then": {
-              "required": ["action_resolution"]
-            }
+            "then": { "required": ["action_resolution"] }
           },
           {
             "if": {
@@ -16316,58 +15845,34 @@
               },
               "required": ["type"]
             },
-            "then": {
-              "not": {
-                "required": ["action_resolution"]
-              }
-            }
+            "then": { "not": { "required": ["action_resolution"] } }
           },
           {
             "if": {
-              "properties": {
-                "type": { "const": "task_cancel" }
-              },
+              "properties": { "type": { "const": "task_cancel" } },
               "required": ["type"]
             },
-            "then": {
-              "required": ["task_id"]
-            },
-            "else": {
-              "not": {
-                "required": ["task_id"]
-              }
-            }
+            "then": { "required": ["task_id"] },
+            "else": { "not": { "required": ["task_id"] } }
           },
           {
             "if": {
-              "properties": {
-                "type": { "const": "task_cancel" }
-              },
+              "properties": { "type": { "const": "task_cancel" } },
               "required": ["type"]
             },
             "then": {
-              "properties": {
-                "status": {
-                  "not": { "const": "cancelled" }
-                }
-              },
+              "properties": { "status": { "not": { "const": "cancelled" } } },
               "allOf": [
                 {
                   "if": {
-                    "properties": {
-                      "status": { "const": "failed" }
-                    },
+                    "properties": { "status": { "const": "failed" } },
                     "required": ["status"]
                   },
-                  "then": {
-                    "required": ["failure_code"]
-                  }
+                  "then": { "required": ["failure_code"] }
                 },
                 {
                   "if": {
-                    "properties": {
-                      "status": { "const": "completed" }
-                    },
+                    "properties": { "status": { "const": "completed" } },
                     "required": ["status"]
                   },
                   "then": {
@@ -16380,9 +15885,7 @@
                 {
                   "if": {
                     "properties": {
-                      "status": {
-                        "enum": ["failed", "recovery_blocked"]
-                      }
+                      "status": { "enum": ["failed", "recovery_blocked"] }
                     },
                     "required": ["status"]
                   },
@@ -16468,14 +15971,8 @@
             "type": ["string", "null"],
             "enum": ["compressed", "noop", null]
           },
-          "failure_code": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "api_error_detail": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
+          "failure_code": { "type": ["string", "null"], "maxLength": 128 },
+          "api_error_detail": { "type": ["string", "null"], "maxLength": 128 },
           "replayed": { "type": "boolean" }
         },
         "x-qwen-implementation-status": "implemented"
@@ -16510,19 +16007,14 @@
             "format": "int64",
             "minimum": 1
           },
-          "failure_code": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
+          "failure_code": { "type": ["string", "null"], "maxLength": 128 },
           "replayed": { "type": "boolean" }
         },
         "x-qwen-implementation-status": "implemented",
         "allOf": [
           {
             "if": {
-              "properties": {
-                "status": { "const": "completed" }
-              },
+              "properties": { "status": { "const": "completed" } },
               "required": ["status"]
             },
             "then": {
@@ -16538,9 +16030,7 @@
           },
           {
             "if": {
-              "properties": {
-                "status": { "const": "failed" }
-              },
+              "properties": { "status": { "const": "failed" } },
               "required": ["status"]
             },
             "then": {
@@ -16595,48 +16085,24 @@
             "type": "string",
             "enum": ["workspace", "managed", "external_url", "published"]
           },
-          "source": {
-            "type": "string",
-            "enum": ["tool", "hook", "client"]
-          },
-          "status": {
-            "type": "string",
-            "enum": ["available", "removed"]
-          },
+          "source": { "type": "string", "enum": ["tool", "hook", "client"] },
+          "status": { "type": "string", "enum": ["available", "removed"] },
           "content_status": {
             "type": "string",
             "enum": ["none", "available", "oversized", "unavailable"]
           },
           "title": { "type": "string", "maxLength": 200 },
-          "description": {
-            "type": ["string", "null"],
-            "maxLength": 2000
-          },
-          "workspace_path": {
-            "type": ["string", "null"],
-            "maxLength": 500
-          },
-          "managed_id": {
-            "type": ["string", "null"],
-            "maxLength": 256
-          },
-          "url": {
-            "type": ["string", "null"],
-            "maxLength": 2048
-          },
-          "mime_type": {
-            "type": ["string", "null"],
-            "maxLength": 255
-          },
+          "description": { "type": ["string", "null"], "maxLength": 2000 },
+          "workspace_path": { "type": ["string", "null"], "maxLength": 500 },
+          "managed_id": { "type": ["string", "null"], "maxLength": 256 },
+          "url": { "type": ["string", "null"], "maxLength": 2048 },
+          "mime_type": { "type": ["string", "null"], "maxLength": 255 },
           "size_bytes": {
             "type": ["integer", "null"],
             "format": "int64",
             "minimum": 0
           },
-          "sha256": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
+          "sha256": { "type": ["string", "null"], "maxLength": 64 },
           "metadata": {
             "type": ["object", "null"],
             "additionalProperties": {
@@ -16644,22 +16110,10 @@
             }
           },
           "revision": { "type": "integer", "format": "int64", "minimum": 1 },
-          "turn_id": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
-          "tool_name": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "tool_call_id": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "hook_event_name": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
+          "turn_id": { "type": ["string", "null"], "maxLength": 64 },
+          "tool_name": { "type": ["string", "null"], "maxLength": 128 },
+          "tool_call_id": { "type": ["string", "null"], "maxLength": 128 },
+          "hook_event_name": { "type": ["string", "null"], "maxLength": 64 },
           "turn_attributions": {
             "type": "array",
             "items": {
@@ -16684,9 +16138,7 @@
             }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"]
-          }
+          "next_cursor": { "type": ["string", "null"] }
         }
       },
       "PublicDeliverableTurnAttribution": {
@@ -16701,22 +16153,10 @@
           },
           "revision": { "type": "integer", "format": "int64", "minimum": 1 },
           "occurred_at": { "type": "integer", "format": "int64" },
-          "source": {
-            "type": "string",
-            "enum": ["tool", "hook", "client"]
-          },
-          "tool_name": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "tool_call_id": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "hook_event_name": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          }
+          "source": { "type": "string", "enum": ["tool", "hook", "client"] },
+          "tool_name": { "type": ["string", "null"], "maxLength": 128 },
+          "tool_call_id": { "type": ["string", "null"], "maxLength": 128 },
+          "hook_event_name": { "type": ["string", "null"], "maxLength": 64 }
         }
       },
       "PublicEvent": {
@@ -16739,18 +16179,9 @@
           "sequence": { "type": "integer", "format": "int64", "minimum": 1 },
           "event_id": { "type": "string", "maxLength": 64 },
           "session_id": { "type": "string", "format": "uuid" },
-          "turn_id": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
-          "item_id": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
-          "content_part_id": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
+          "turn_id": { "type": ["string", "null"], "maxLength": 64 },
+          "item_id": { "type": ["string", "null"], "maxLength": 64 },
+          "content_part_id": { "type": ["string", "null"], "maxLength": 128 },
           "type": { "type": "string", "maxLength": 128 },
           "created_at": { "type": "integer", "format": "int64" },
           "data": { "type": "object", "additionalProperties": true },
@@ -16841,10 +16272,7 @@
           "id": { "type": "string", "maxLength": 64 },
           "object": { "const": "agent.item" },
           "session_id": { "type": "string", "format": "uuid" },
-          "turn_id": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
+          "turn_id": { "type": ["string", "null"], "maxLength": 64 },
           "type": {
             "type": "string",
             "enum": [
@@ -17167,9 +16595,7 @@
             "items": { "$ref": "#/components/schemas/PublicSession" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"]
-          }
+          "next_cursor": { "type": ["string", "null"] }
         }
       },
       "PublicTask": {
@@ -17269,9 +16695,7 @@
           {
             "if": {
               "properties": {
-                "state": {
-                  "enum": ["completed", "failed", "cancelled"]
-                }
+                "state": { "enum": ["completed", "failed", "cancelled"] }
               },
               "required": ["state"]
             },
@@ -17279,19 +16703,11 @@
               "required": ["settled_at"],
               "properties": {
                 "action_capabilities": {
-                  "not": {
-                    "contains": {
-                      "enum": ["cancel", "send_input"]
-                    }
-                  }
+                  "not": { "contains": { "enum": ["cancel", "send_input"] } }
                 }
               }
             },
-            "else": {
-              "not": {
-                "required": ["settled_at"]
-              }
-            }
+            "else": { "not": { "required": ["settled_at"] } }
           },
           {
             "if": {
@@ -17302,60 +16718,38 @@
               },
               "required": ["state"]
             },
-            "then": {
-              "required": ["started_at"]
-            }
+            "then": { "required": ["started_at"] }
           },
           {
             "if": {
-              "properties": {
-                "state": { "const": "pending" }
-              },
+              "properties": { "state": { "const": "pending" } },
               "required": ["state"]
             },
-            "then": {
-              "not": {
-                "required": ["started_at"]
-              }
-            }
+            "then": { "not": { "required": ["started_at"] } }
           },
           {
             "if": {
-              "properties": {
-                "state": { "const": "recovery_blocked" }
-              },
+              "properties": { "state": { "const": "recovery_blocked" } },
               "required": ["state"]
             },
             "then": {
               "properties": {
                 "action_capabilities": {
-                  "not": {
-                    "contains": { "const": "send_input" }
-                  }
+                  "not": { "contains": { "const": "send_input" } }
                 }
               }
             }
           },
           {
             "if": {
-              "properties": {
-                "kind": {
-                  "enum": ["child_agent", "workflow"]
-                }
-              },
+              "properties": { "kind": { "enum": ["child_agent", "workflow"] } },
               "required": ["kind"]
             },
-            "else": {
-              "not": {
-                "required": ["child_session_id"]
-              }
-            }
+            "else": { "not": { "required": ["child_session_id"] } }
           },
           {
             "if": {
-              "properties": {
-                "kind": { "const": "session_delegation" }
-              },
+              "properties": { "kind": { "const": "session_delegation" } },
               "required": ["kind"]
             },
             "then": {
@@ -17416,75 +16810,49 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "type": { "const": "state_changed" }
-              },
+              "properties": { "type": { "const": "state_changed" } },
               "required": ["type"]
             },
             "then": {
               "required": ["state"],
               "not": {
                 "anyOf": [
-                  {
-                    "required": ["text"]
-                  },
-                  {
-                    "required": ["truncated"]
-                  },
-                  {
-                    "required": ["artifact_id"]
-                  }
+                  { "required": ["text"] },
+                  { "required": ["truncated"] },
+                  { "required": ["artifact_id"] }
                 ]
               }
             }
           },
           {
             "if": {
-              "properties": {
-                "type": { "const": "output" }
-              },
+              "properties": { "type": { "const": "output" } },
               "required": ["type"]
             },
             "then": {
               "required": ["text"],
               "not": {
                 "anyOf": [
-                  {
-                    "required": ["state"]
-                  },
-                  {
-                    "required": ["runtime_state"]
-                  },
-                  {
-                    "required": ["artifact_id"]
-                  }
+                  { "required": ["state"] },
+                  { "required": ["runtime_state"] },
+                  { "required": ["artifact_id"] }
                 ]
               }
             }
           },
           {
             "if": {
-              "properties": {
-                "type": { "const": "artifact" }
-              },
+              "properties": { "type": { "const": "artifact" } },
               "required": ["type"]
             },
             "then": {
               "required": ["artifact_id"],
               "not": {
                 "anyOf": [
-                  {
-                    "required": ["state"]
-                  },
-                  {
-                    "required": ["runtime_state"]
-                  },
-                  {
-                    "required": ["text"]
-                  },
-                  {
-                    "required": ["truncated"]
-                  }
+                  { "required": ["state"] },
+                  { "required": ["runtime_state"] },
+                  { "required": ["text"] },
+                  { "required": ["truncated"] }
                 ]
               }
             }
@@ -17525,18 +16893,13 @@
             "items": { "$ref": "#/components/schemas/PublicTask" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          }
+          "next_cursor": { "type": ["string", "null"], "maxLength": 512 }
         },
         "x-qwen-implementation-status": "partial",
         "allOf": [
           {
             "if": {
-              "properties": {
-                "has_more": { "const": true }
-              },
+              "properties": { "has_more": { "const": true } },
               "required": ["has_more"]
             },
             "then": {
@@ -17591,9 +16954,7 @@
             "type": ["string", "null"],
             "enum": ["process_pty", "process_pipes", "tool_native", null]
           },
-          "upstream_truncated": {
-            "type": ["boolean", "null"]
-          },
+          "upstream_truncated": { "type": ["boolean", "null"] },
           "reason_code": {
             "type": ["string", "null"],
             "maxLength": 128,
@@ -17626,10 +16987,7 @@
           "id": { "type": "string", "maxLength": 64 },
           "object": { "const": "agent.turn" },
           "session_id": { "type": "string", "format": "uuid" },
-          "input_item_id": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
+          "input_item_id": { "type": ["string", "null"], "maxLength": 64 },
           "status": {
             "type": "string",
             "enum": [
@@ -17643,14 +17001,8 @@
             ]
           },
           "created_at": { "type": "integer", "format": "int64" },
-          "completed_at": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
-          "error_code": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
+          "completed_at": { "type": ["integer", "null"], "format": "int64" },
+          "error_code": { "type": ["string", "null"], "maxLength": 128 },
           "operation_id": {
             "type": "string",
             "minLength": 1,
@@ -17679,9 +17031,7 @@
             "items": { "$ref": "#/components/schemas/PublicTurn" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"]
-          }
+          "next_cursor": { "type": ["string", "null"] }
         }
       },
       "PublicWorkspace": {
@@ -17727,9 +17077,7 @@
             "items": { "$ref": "#/components/schemas/PublicWorkspace" }
           },
           "has_more": { "type": "boolean" },
-          "next_cursor": {
-            "type": ["string", "null"]
-          },
+          "next_cursor": { "type": ["string", "null"] },
           "capabilities": {
             "type": "object",
             "additionalProperties": false,
@@ -17791,9 +17139,7 @@
           "session_id": { "type": "string", "format": "uuid" },
           "kind": { "const": "question" },
           "source": { "$ref": "#/components/schemas/ActionSource" },
-          "state": {
-            "enum": ["requested", "decided", "cancelled", "expired"]
-          },
+          "state": { "enum": ["requested", "decided", "cancelled", "expired"] },
           "input_revision": {
             "type": "integer",
             "format": "int64",
@@ -17835,14 +17181,10 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "state": { "const": "decided" }
-              },
+              "properties": { "state": { "const": "decided" } },
               "required": ["state"]
             },
-            "then": {
-              "required": ["decision_receipt_id"]
-            }
+            "then": { "required": ["decision_receipt_id"] }
           }
         ]
       },
@@ -17864,14 +17206,7 @@
         "x-qwen-implementation-status": "implemented",
         "allOf": [
           {
-            "anyOf": [
-              {
-                "required": ["option_ids"]
-              },
-              {
-                "required": ["text"]
-              }
-            ]
+            "anyOf": [{ "required": ["option_ids"] }, { "required": ["text"] }]
           }
         ]
       },
@@ -18216,9 +17551,7 @@
             ]
           },
           "revision": { "type": "integer", "minimum": 1 },
-          "error_code": {
-            "type": ["string", "null"]
-          }
+          "error_code": { "type": ["string", "null"] }
         },
         "required": [
           "id",
@@ -18238,9 +17571,7 @@
         "properties": {
           "worktree": { "$ref": "#/components/schemas/SessionWorktree" },
           "can_cleanup": { "type": "boolean" },
-          "cleanup_blocker": {
-            "type": ["string", "null"]
-          }
+          "cleanup_blocker": { "type": ["string", "null"] }
         },
         "required": ["worktree", "can_cleanup"]
       },
@@ -18249,20 +17580,13 @@
         "additionalProperties": false,
         "properties": {
           "supported": { "type": "boolean" },
-          "reason": {
-            "type": ["string", "null"]
-          },
-          "base_commit": {
-            "type": ["string", "null"]
-          },
+          "reason": { "type": ["string", "null"] },
+          "base_commit": { "type": ["string", "null"] },
           "current_branch": {
             "type": ["string", "null"],
             "description": "Source checkout branch independent of base ref; HEAD when detached, null when unavailable."
           },
-          "branches": {
-            "type": "array",
-            "items": { "type": "string" }
-          }
+          "branches": { "type": "array", "items": { "type": "string" } }
         },
         "required": ["supported", "branches"]
       },
@@ -18300,15 +17624,9 @@
         "properties": {
           "query_id": { "type": "string", "format": "uuid" },
           "session_id": { "type": "string", "format": "uuid" },
-          "kind": {
-            "enum": ["btw", "recap"]
-          },
-          "trigger": {
-            "enum": ["manual", "automatic"]
-          },
-          "question": {
-            "type": ["string", "null"]
-          },
+          "kind": { "enum": ["btw", "recap"] },
+          "trigger": { "enum": ["manual", "automatic"] },
+          "question": { "type": ["string", "null"] },
           "status": {
             "enum": [
               "preparing",
@@ -18319,21 +17637,12 @@
               "interrupted"
             ]
           },
-          "outcome": {
-            "type": ["string", "null"]
-          },
+          "outcome": { "type": ["string", "null"] },
           "source": { "$ref": "#/components/schemas/SideQueryPrefix" },
           "result_revision": { "type": "integer", "minimum": 0 },
-          "text": {
-            "type": ["string", "null"]
-          },
-          "usage": {
-            "type": ["object", "null"],
-            "additionalProperties": true
-          },
-          "error_code": {
-            "type": ["string", "null"]
-          },
+          "text": { "type": ["string", "null"] },
+          "usage": { "type": ["object", "null"], "additionalProperties": true },
+          "error_code": { "type": ["string", "null"] },
           "created_at": { "type": "integer", "minimum": 0 },
           "updated_at": { "type": "integer", "minimum": 0 },
           "deadline_at": { "type": "integer", "minimum": 0 }
@@ -18355,19 +17664,13 @@
         ],
         "properties": {
           "actor_scope_key": { "type": "string" },
-          "content_version": {
-            "type": ["string", "null"]
-          },
+          "content_version": { "type": ["string", "null"] },
           "completed_user_turn_count": { "type": "integer", "minimum": -1 },
           "main_input_boundary": { "type": "integer", "minimum": -1 },
           "automatic_eligible": { "type": "boolean" },
           "generation_available": { "type": "boolean" },
-          "unavailable_reason": {
-            "type": ["string", "null"]
-          },
-          "latest_recap_content_version": {
-            "type": ["string", "null"]
-          },
+          "unavailable_reason": { "type": ["string", "null"] },
+          "latest_recap_content_version": { "type": ["string", "null"] },
           "latest_recap_user_turn_count": {
             "type": ["integer", "null"],
             "minimum": 0
@@ -18379,12 +17682,8 @@
         "additionalProperties": false,
         "required": ["kind"],
         "properties": {
-          "kind": {
-            "enum": ["btw", "recap"]
-          },
-          "trigger": {
-            "enum": ["manual", "automatic"]
-          },
+          "kind": { "enum": ["btw", "recap"] },
+          "trigger": { "enum": ["manual", "automatic"] },
           "question": { "type": "string", "maxLength": 4096 },
           "expected_content_version": { "type": "string" },
           "expected_main_input_boundary": { "type": "integer", "minimum": 0 }
@@ -18399,9 +17698,7 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/SideQuery" }
           },
-          "next_cursor": {
-            "type": ["string", "null"]
-          }
+          "next_cursor": { "type": ["string", "null"] }
         }
       },
       "SideQueryPrefix": {
@@ -18419,9 +17716,7 @@
         "properties": {
           "journal_revision": { "type": "integer", "minimum": 0 },
           "committed_sequence": { "type": "integer", "minimum": 0 },
-          "last_commit_digest": {
-            "type": ["string", "null"]
-          },
+          "last_commit_digest": { "type": ["string", "null"] },
           "completed_turn_sequence": { "type": "integer", "minimum": 0 },
           "content_version": { "type": "string" },
           "completed_user_turn_count": { "type": "integer", "minimum": 0 },
@@ -18488,10 +17783,7 @@
         "properties": {
           "text": { "type": "string", "maxLength": 8192 },
           "truncated": { "type": "boolean" },
-          "stream_id": {
-            "type": "string",
-            "enum": ["stdout", "stderr"]
-          },
+          "stream_id": { "type": "string", "enum": ["stdout", "stderr"] },
           "source_start": {
             "type": "integer",
             "format": "int64",
@@ -18833,10 +18125,7 @@
             "items": { "$ref": "#/components/schemas/WebShellAction" }
           },
           "hasMore": { "type": "boolean" },
-          "nextCursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          }
+          "nextCursor": { "type": ["string", "null"], "maxLength": 512 }
         }
       },
       "WebShellActionQueryRequest": {
@@ -18906,14 +18195,10 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "outcome": { "const": "decided" }
-              },
+              "properties": { "outcome": { "const": "decided" } },
               "required": ["outcome"]
             },
-            "then": {
-              "required": ["decisionReceiptId"]
-            }
+            "then": { "required": ["decisionReceiptId"] }
           }
         ]
       },
@@ -18965,10 +18250,7 @@
         "required": ["sessionId", "kind"],
         "properties": {
           "sessionId": { "type": "string", "format": "uuid" },
-          "kind": {
-            "type": "string",
-            "enum": ["tools", "files", "skills"]
-          },
+          "kind": { "type": "string", "enum": ["tools", "files", "skills"] },
           "cursor": { "type": "string", "maxLength": 512 },
           "limit": {
             "type": "integer",
@@ -18983,10 +18265,7 @@
         "required": ["sessionId", "status", "replayed"],
         "properties": {
           "sessionId": { "type": "string", "format": "uuid" },
-          "turnId": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
+          "turnId": { "type": ["string", "null"], "maxLength": 64 },
           "status": { "type": "string" },
           "replayed": { "type": "boolean" },
           "operationId": {
@@ -19077,9 +18356,7 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/ArtifactResponse" }
           },
-          "nextCursor": {
-            "type": ["string", "null"]
-          },
+          "nextCursor": { "type": ["string", "null"] },
           "hasMore": { "type": "boolean" }
         }
       },
@@ -19089,10 +18366,7 @@
         "required": ["sessionId"],
         "properties": {
           "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "cursor": {
-            "type": ["string", "null"],
-            "maxLength": 2048
-          },
+          "cursor": { "type": ["string", "null"], "maxLength": 2048 },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -19242,9 +18516,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["settled"],
-        "properties": {
-          "settled": { "type": "boolean" }
-        }
+        "properties": { "settled": { "type": "boolean" } }
       },
       "WebShellClientFilesRespondRequest": {
         "type": "object",
@@ -19278,9 +18550,7 @@
             "minimum": 0,
             "description": "The binding generation, echoed only when owned; 0 otherwise."
           },
-          "state": {
-            "enum": ["active", "closed"]
-          },
+          "state": { "enum": ["active", "closed"] },
           "expiresAt": {
             "type": "integer",
             "format": "int64",
@@ -19379,9 +18649,7 @@
               "recovery_blocked"
             ]
           },
-          "admissionStage": {
-            "enum": ["java_durable", "harness_confirmed"]
-          },
+          "admissionStage": { "enum": ["java_durable", "harness_confirmed"] },
           "deliveryState": {
             "enum": ["pending", "leased", "confirmed", "blocked"]
           },
@@ -19402,9 +18670,7 @@
             "if": {
               "anyOf": [
                 {
-                  "properties": {
-                    "status": { "const": "completed" }
-                  },
+                  "properties": { "status": { "const": "completed" } },
                   "required": ["status"]
                 },
                 {
@@ -19414,16 +18680,12 @@
                   "required": ["admissionStage"]
                 },
                 {
-                  "properties": {
-                    "deliveryState": { "const": "confirmed" }
-                  },
+                  "properties": { "deliveryState": { "const": "confirmed" } },
                   "required": ["deliveryState"]
                 }
               ]
             },
-            "then": {
-              "required": ["receiptId"]
-            }
+            "then": { "required": ["receiptId"] }
           },
           {
             "if": {
@@ -19433,9 +18695,7 @@
               },
               "required": ["type", "status"]
             },
-            "then": {
-              "required": ["actionResolution"]
-            }
+            "then": { "required": ["actionResolution"] }
           },
           {
             "if": {
@@ -19454,58 +18714,34 @@
               },
               "required": ["type"]
             },
-            "then": {
-              "not": {
-                "required": ["actionResolution"]
-              }
-            }
+            "then": { "not": { "required": ["actionResolution"] } }
           },
           {
             "if": {
-              "properties": {
-                "type": { "const": "task_cancel" }
-              },
+              "properties": { "type": { "const": "task_cancel" } },
               "required": ["type"]
             },
-            "then": {
-              "required": ["taskId"]
-            },
-            "else": {
-              "not": {
-                "required": ["taskId"]
-              }
-            }
+            "then": { "required": ["taskId"] },
+            "else": { "not": { "required": ["taskId"] } }
           },
           {
             "if": {
-              "properties": {
-                "type": { "const": "task_cancel" }
-              },
+              "properties": { "type": { "const": "task_cancel" } },
               "required": ["type"]
             },
             "then": {
-              "properties": {
-                "status": {
-                  "not": { "const": "cancelled" }
-                }
-              },
+              "properties": { "status": { "not": { "const": "cancelled" } } },
               "allOf": [
                 {
                   "if": {
-                    "properties": {
-                      "status": { "const": "failed" }
-                    },
+                    "properties": { "status": { "const": "failed" } },
                     "required": ["status"]
                   },
-                  "then": {
-                    "required": ["failureCode"]
-                  }
+                  "then": { "required": ["failureCode"] }
                 },
                 {
                   "if": {
-                    "properties": {
-                      "status": { "const": "completed" }
-                    },
+                    "properties": { "status": { "const": "completed" } },
                     "required": ["status"]
                   },
                   "then": {
@@ -19518,9 +18754,7 @@
                 {
                   "if": {
                     "properties": {
-                      "status": {
-                        "enum": ["failed", "recovery_blocked"]
-                      }
+                      "status": { "enum": ["failed", "recovery_blocked"] }
                     },
                     "required": ["status"]
                   },
@@ -19601,18 +18835,12 @@
               "event_dispatch"
             ]
           },
-          "route": {
-            "type": ["string", "null"]
-          },
+          "route": { "type": ["string", "null"] },
           "startedAt": { "type": "integer", "format": "int64" },
           "durationMs": { "type": "integer", "format": "int64", "minimum": 0 },
           "outcome": { "type": "string" },
-          "traceId": {
-            "type": ["string", "null"]
-          },
-          "turnId": {
-            "type": ["string", "null"]
-          },
+          "traceId": { "type": ["string", "null"] },
+          "turnId": { "type": ["string", "null"] },
           "phasesMs": {
             "type": "object",
             "additionalProperties": {
@@ -19638,16 +18866,9 @@
           "turnId": { "type": "string" },
           "status": { "type": "string" },
           "createdAt": { "type": "integer", "format": "int64" },
-          "completedAt": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
-          "traceId": {
-            "type": ["string", "null"]
-          },
-          "traceUrl": {
-            "type": ["string", "null"]
-          }
+          "completedAt": { "type": ["integer", "null"], "format": "int64" },
+          "traceId": { "type": ["string", "null"] },
+          "traceUrl": { "type": ["string", "null"] }
         }
       },
       "WebShellConfirmExternalReattachRequest": {
@@ -19721,14 +18942,8 @@
             "type": ["string", "null"],
             "enum": ["compressed", "noop", null]
           },
-          "failureCode": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "apiErrorDetail": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
+          "failureCode": { "type": ["string", "null"], "maxLength": 128 },
+          "apiErrorDetail": { "type": ["string", "null"], "maxLength": 128 },
           "replayed": { "type": "boolean" }
         },
         "x-qwen-implementation-status": "implemented"
@@ -19885,19 +19100,14 @@
             "format": "int64",
             "minimum": 1
           },
-          "failureCode": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
+          "failureCode": { "type": ["string", "null"], "maxLength": 128 },
           "replayed": { "type": "boolean" }
         },
         "x-qwen-implementation-status": "implemented",
         "allOf": [
           {
             "if": {
-              "properties": {
-                "status": { "const": "completed" }
-              },
+              "properties": { "status": { "const": "completed" } },
               "required": ["status"]
             },
             "then": {
@@ -19913,9 +19123,7 @@
           },
           {
             "if": {
-              "properties": {
-                "status": { "const": "failed" }
-              },
+              "properties": { "status": { "const": "failed" } },
               "required": ["status"]
             },
             "then": {
@@ -19939,9 +19147,7 @@
               "$ref": "#/components/schemas/PublicDeliverableArtifact"
             }
           },
-          "nextCursor": {
-            "type": ["string", "null"]
-          },
+          "nextCursor": { "type": ["string", "null"] },
           "hasMore": { "type": "boolean" }
         }
       },
@@ -19972,26 +19178,11 @@
             "type": ["string", "null"],
             "enum": ["workspace", "managed", "external_url", "published", null]
           },
-          "description": {
-            "type": ["string", "null"],
-            "maxLength": 2000
-          },
-          "workspacePath": {
-            "type": ["string", "null"],
-            "maxLength": 500
-          },
-          "managedId": {
-            "type": ["string", "null"],
-            "maxLength": 256
-          },
-          "url": {
-            "type": ["string", "null"],
-            "maxLength": 2048
-          },
-          "mimeType": {
-            "type": ["string", "null"],
-            "maxLength": 255
-          },
+          "description": { "type": ["string", "null"], "maxLength": 2000 },
+          "workspacePath": { "type": ["string", "null"], "maxLength": 500 },
+          "managedId": { "type": ["string", "null"], "maxLength": 256 },
+          "url": { "type": ["string", "null"], "maxLength": 2048 },
+          "mimeType": { "type": ["string", "null"], "maxLength": 255 },
           "sizeBytes": {
             "type": ["integer", "null"],
             "format": "int64",
@@ -20003,22 +19194,10 @@
               "type": ["string", "number", "boolean", "null"]
             }
           },
-          "turnId": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
-          "toolName": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "toolCallId": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "hookEventName": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          }
+          "turnId": { "type": ["string", "null"], "maxLength": 64 },
+          "toolName": { "type": ["string", "null"], "maxLength": 128 },
+          "toolCallId": { "type": ["string", "null"], "maxLength": 128 },
+          "hookEventName": { "type": ["string", "null"], "maxLength": 64 }
         }
       },
       "WebShellDeliverableDeleteRequest": {
@@ -20032,10 +19211,7 @@
             "minLength": 1,
             "maxLength": 64
           },
-          "turnId": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          }
+          "turnId": { "type": ["string", "null"], "maxLength": 64 }
         }
       },
       "WebShellDeliverableGetRequest": {
@@ -20053,27 +19229,15 @@
         "required": ["sessionId"],
         "properties": {
           "sessionId": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "turnId": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
+          "turnId": { "type": ["string", "null"], "maxLength": 64 },
           "turnIds": {
             "type": ["array", "null"],
             "maxItems": 100,
             "items": { "type": "string", "maxLength": 64 }
           },
-          "includeRemoved": {
-            "type": ["boolean", "null"]
-          },
-          "cursor": {
-            "type": ["string", "null"],
-            "maxLength": 2048
-          },
-          "limit": {
-            "type": ["integer", "null"],
-            "minimum": 1,
-            "maximum": 100
-          }
+          "includeRemoved": { "type": ["boolean", "null"] },
+          "cursor": { "type": ["string", "null"], "maxLength": 2048 },
+          "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 }
         }
       },
       "WebShellDiagnosticStatsRequest": {
@@ -20136,18 +19300,9 @@
           "sequence": { "type": "integer", "format": "int64", "minimum": 1 },
           "eventId": { "type": "string", "maxLength": 64 },
           "sessionId": { "type": "string", "format": "uuid" },
-          "turnId": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
-          "itemId": {
-            "type": ["string", "null"],
-            "maxLength": 64
-          },
-          "contentPartId": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
+          "turnId": { "type": ["string", "null"], "maxLength": 64 },
+          "itemId": { "type": ["string", "null"], "maxLength": 64 },
+          "contentPartId": { "type": ["string", "null"], "maxLength": 128 },
           "type": { "type": "string", "maxLength": 128 },
           "createdAt": { "type": "integer", "format": "int64" },
           "data": { "type": "object", "additionalProperties": true },
@@ -20162,9 +19317,7 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/WebShellItem" }
           },
-          "nextCursor": {
-            "type": ["string", "null"]
-          },
+          "nextCursor": { "type": ["string", "null"] },
           "hasMore": { "type": "boolean" },
           "snapshotThroughSequence": {
             "type": "integer",
@@ -20180,10 +19333,7 @@
         "required": ["sessionId"],
         "properties": {
           "sessionId": { "type": "string", "format": "uuid" },
-          "cursor": {
-            "type": ["string", "null"],
-            "maxLength": 4096
-          },
+          "cursor": { "type": ["string", "null"], "maxLength": 4096 },
           "limit": {
             "type": ["integer", "null"],
             "minimum": 1,
@@ -20210,10 +19360,7 @@
         "additionalProperties": false,
         "properties": {
           "workspaceId": { "type": "string", "minLength": 1, "maxLength": 512 },
-          "kind": {
-            "type": "string",
-            "enum": ["publish", "settings"]
-          },
+          "kind": { "type": "string", "enum": ["publish", "settings"] },
           "idempotencyKey": {
             "type": "string",
             "minLength": 1,
@@ -20310,9 +19457,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["workspaceId"],
-        "properties": {
-          "workspaceId": { "type": "string" }
-        }
+        "properties": { "workspaceId": { "type": "string" } }
       },
       "WebShellGitCommit": {
         "type": "object",
@@ -20334,10 +19479,7 @@
           "authorDate": { "type": "integer" },
           "subject": { "type": "string" },
           "refs": { "type": "string" },
-          "parents": {
-            "type": "array",
-            "items": { "type": "string" }
-          }
+          "parents": { "type": "array", "items": { "type": "string" } }
         }
       },
       "WebShellGitDiff": {
@@ -20410,10 +19552,7 @@
           "oldLines": { "type": "integer", "minimum": 0 },
           "newStart": { "type": "integer", "minimum": 0 },
           "newLines": { "type": "integer", "minimum": 0 },
-          "lines": {
-            "type": "array",
-            "items": { "type": "string" }
-          }
+          "lines": { "type": "array", "items": { "type": "string" } }
         }
       },
       "WebShellGitLog": {
@@ -20483,9 +19622,7 @@
           "sessionId": { "type": "string", "format": "uuid" },
           "turnId": { "type": "string" },
           "type": { "type": "string" },
-          "role": {
-            "type": ["string", "null"]
-          },
+          "role": { "type": ["string", "null"] },
           "status": { "type": "string" },
           "content": {
             "type": "array",
@@ -20511,10 +19648,7 @@
         "required": ["operationId", "type", "status"],
         "properties": {
           "operationId": { "type": "string", "maxLength": 64 },
-          "type": {
-            "type": "string",
-            "enum": ["close", "archive", "delete"]
-          },
+          "type": { "type": "string", "enum": ["close", "archive", "delete"] },
           "status": {
             "type": "string",
             "enum": [
@@ -20525,9 +19659,7 @@
               "recovery_blocked"
             ]
           },
-          "failureCode": {
-            "type": ["string", "null"]
-          }
+          "failureCode": { "type": ["string", "null"] }
         }
       },
       "WebShellLifecycleRequest": {
@@ -20552,10 +19684,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "cursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          },
+          "cursor": { "type": ["string", "null"], "maxLength": 512 },
           "limit": {
             "type": ["integer", "null"],
             "minimum": 1,
@@ -20800,9 +19929,7 @@
           "sessionId": { "type": "string", "format": "uuid" },
           "kind": { "const": "permission" },
           "source": { "$ref": "#/components/schemas/WebShellActionSource" },
-          "state": {
-            "enum": ["requested", "decided", "cancelled", "expired"]
-          },
+          "state": { "enum": ["requested", "decided", "cancelled", "expired"] },
           "inputRevision": {
             "type": "integer",
             "format": "int64",
@@ -20846,14 +19973,10 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "state": { "const": "decided" }
-              },
+              "properties": { "state": { "const": "decided" } },
               "required": ["state"]
             },
-            "then": {
-              "required": ["decisionReceiptId"]
-            }
+            "then": { "required": ["decisionReceiptId"] }
           }
         ],
         "description": "At most one requested Hosted approval per Turn. allow and deny are stable option IDs. A requested native-tool Action may carry a bounded input preview when the producer supplies an input reference. Version 1 Actions and unavailable inputs omit it. Public timestamps are milliseconds, as recorded by the Harness. Decision receipts are opaque product IDs."
@@ -20890,14 +20013,8 @@
           "rows"
         ],
         "properties": {
-          "kind": {
-            "type": "string",
-            "enum": ["preview"]
-          },
-          "version": {
-            "type": "integer",
-            "enum": [1]
-          },
+          "kind": { "type": "string", "enum": ["preview"] },
+          "version": { "type": "integer", "enum": [1] },
           "previewId": { "type": "string" },
           "remainingMs": { "type": "integer", "minimum": 1, "maximum": 60000 },
           "observedAt": { "type": "integer", "format": "int64" },
@@ -20935,14 +20052,8 @@
               "ci"
             ],
             "properties": {
-              "kind": {
-                "type": "string",
-                "enum": ["previewChecks"]
-              },
-              "version": {
-                "type": "integer",
-                "enum": [1]
-              },
+              "kind": { "type": "string", "enum": ["previewChecks"] },
+              "version": { "type": "integer", "enum": [1] },
               "previewId": { "type": "string" },
               "remainingMs": {
                 "type": "integer",
@@ -20968,18 +20079,9 @@
               "headSha"
             ],
             "properties": {
-              "kind": {
-                "type": "string",
-                "enum": ["previewUnavailable"]
-              },
-              "reason": {
-                "type": "string",
-                "enum": ["incomplete"]
-              },
-              "version": {
-                "type": "integer",
-                "enum": [1]
-              },
+              "kind": { "type": "string", "enum": ["previewUnavailable"] },
+              "reason": { "type": "string", "enum": ["incomplete"] },
+              "version": { "type": "integer", "enum": [1] },
               "previewId": { "type": "string" },
               "remainingMs": {
                 "type": "integer",
@@ -21005,10 +20107,7 @@
           "headSha"
         ],
         "properties": {
-          "version": {
-            "type": "integer",
-            "enum": [1]
-          },
+          "version": { "type": "integer", "enum": [1] },
           "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
           "cwdRelative": {
             "type": "string",
@@ -21026,10 +20125,7 @@
         "additionalProperties": false,
         "required": ["state", "value"],
         "properties": {
-          "state": {
-            "type": "string",
-            "enum": ["confirmed"]
-          },
+          "state": { "type": "string", "enum": ["confirmed"] },
           "value": {
             "type": "string",
             "enum": ["none", "pending", "passing", "failing"]
@@ -21041,10 +20137,7 @@
         "additionalProperties": false,
         "required": ["version", "workspaceId", "cwdRelative", "clientId"],
         "properties": {
-          "version": {
-            "type": "integer",
-            "enum": [1]
-          },
+          "version": { "type": "integer", "enum": [1] },
           "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
           "cwdRelative": {
             "type": "string",
@@ -21076,9 +20169,7 @@
           "number": { "type": "integer", "minimum": 1 },
           "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
           "title": { "type": "string" },
-          "author": {
-            "type": ["string", "null"]
-          },
+          "author": { "type": ["string", "null"] },
           "url": { "type": "string", "format": "uri" },
           "isDraft": { "type": "boolean" },
           "updatedAt": { "type": "integer", "format": "int64" },
@@ -21089,10 +20180,7 @@
                 "additionalProperties": false,
                 "required": ["state"],
                 "properties": {
-                  "state": {
-                    "type": "string",
-                    "enum": ["unconfirmed"]
-                  }
+                  "state": { "type": "string", "enum": ["unconfirmed"] }
                 }
               },
               { "$ref": "#/components/schemas/WebShellPrPreviewCi" }
@@ -21126,9 +20214,7 @@
           "sessionId": { "type": "string", "format": "uuid" },
           "kind": { "const": "question" },
           "source": { "$ref": "#/components/schemas/WebShellActionSource" },
-          "state": {
-            "enum": ["requested", "decided", "cancelled", "expired"]
-          },
+          "state": { "enum": ["requested", "decided", "cancelled", "expired"] },
           "inputRevision": {
             "type": "integer",
             "format": "int64",
@@ -21170,14 +20256,10 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "state": { "const": "decided" }
-              },
+              "properties": { "state": { "const": "decided" } },
               "required": ["state"]
             },
-            "then": {
-              "required": ["decisionReceiptId"]
-            }
+            "then": { "required": ["decisionReceiptId"] }
           }
         ]
       },
@@ -21198,16 +20280,7 @@
         },
         "x-qwen-implementation-status": "implemented",
         "allOf": [
-          {
-            "anyOf": [
-              {
-                "required": ["optionIds"]
-              },
-              {
-                "required": ["text"]
-              }
-            ]
-          }
+          { "anyOf": [{ "required": ["optionIds"] }, { "required": ["text"] }] }
         ]
       },
       "WebShellQuestionResponse": {
@@ -21329,16 +20402,8 @@
         "description": "Disabled registration returns supported=false and no nodes. This capability controls fresh registration only; existing operation queries remain available.",
         "allOf": [
           {
-            "if": {
-              "properties": {
-                "supported": { "const": false }
-              }
-            },
-            "then": {
-              "properties": {
-                "data": { "maxItems": 0 }
-              }
-            }
+            "if": { "properties": { "supported": { "const": false } } },
+            "then": { "properties": { "data": { "maxItems": 0 } } }
           }
         ]
       },
@@ -21365,14 +20430,8 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "platform": {
-                "type": "string",
-                "enum": ["linux", "darwin"]
-              },
-              "arch": {
-                "type": "string",
-                "enum": ["x64", "arm64", "any"]
-              }
+              "platform": { "type": "string", "enum": ["linux", "darwin"] },
+              "arch": { "type": "string", "enum": ["x64", "arm64", "any"] }
             },
             "required": ["platform", "arch"]
           },
@@ -21392,9 +20451,7 @@
       "WebShellRuntimeSkillQuery": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "sessionId": { "type": "string", "format": "uuid" }
-        },
+        "properties": { "sessionId": { "type": "string", "format": "uuid" } },
         "required": ["sessionId"]
       },
       "WebShellRuntimeSkillSnapshotRequest": {
@@ -21409,14 +20466,8 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "platform": {
-                "type": "string",
-                "enum": ["linux", "darwin"]
-              },
-              "arch": {
-                "type": "string",
-                "enum": ["x64", "arm64", "any"]
-              }
+              "platform": { "type": "string", "enum": ["linux", "darwin"] },
+              "arch": { "type": "string", "enum": ["x64", "arm64", "any"] }
             },
             "required": ["platform", "arch"]
           }
@@ -21443,9 +20494,7 @@
             "description": "Original create_session operation; creation retries resolve this identity before allocating another Session."
           },
           "sessionId": { "type": "string", "format": "uuid" },
-          "title": {
-            "type": ["string", "null"]
-          },
+          "title": { "type": ["string", "null"] },
           "agentId": { "type": "string" },
           "status": { "type": "string" },
           "createdAt": { "type": "integer", "format": "int64" },
@@ -21759,14 +20808,8 @@
             "enum": ["available", "not_recorded", "disabled"]
           },
           "scope": { "type": "string", "const": "process_memory" },
-          "capturedSince": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
-          "updatedAt": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
+          "capturedSince": { "type": ["integer", "null"], "format": "int64" },
+          "updatedAt": { "type": ["integer", "null"], "format": "int64" },
           "truncated": { "type": "boolean" },
           "groups": {
             "type": "array",
@@ -21862,7 +20905,7 @@
           },
           "sessionImportSupported": {
             "type": "boolean",
-            "description": "Cloud-native JSONL Session import enabled."
+            "description": "Optional deployment capability for cloud-native JSONL Session import; missing means false."
           }
         }
       },
@@ -21883,9 +20926,7 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/WebShellSession" }
           },
-          "nextCursor": {
-            "type": ["string", "null"]
-          },
+          "nextCursor": { "type": ["string", "null"] },
           "hasMore": { "type": "boolean" }
         }
       },
@@ -21896,30 +20937,14 @@
         "properties": {
           "number": { "type": "integer", "minimum": 1, "maximum": 999999999 },
           "url": { "type": "string" },
-          "createdAt": {
-            "type": ["string", "null"]
-          },
-          "state": {
-            "type": ["string", "null"]
-          },
-          "headRefName": {
-            "type": ["string", "null"]
-          },
-          "baseRefName": {
-            "type": ["string", "null"]
-          },
-          "isDraft": {
-            "type": ["boolean", "null"]
-          },
-          "mergeStateStatus": {
-            "type": ["string", "null"]
-          },
-          "source": {
-            "type": ["string", "null"]
-          },
-          "role": {
-            "type": ["string", "null"]
-          },
+          "createdAt": { "type": ["string", "null"] },
+          "state": { "type": ["string", "null"] },
+          "headRefName": { "type": ["string", "null"] },
+          "baseRefName": { "type": ["string", "null"] },
+          "isDraft": { "type": ["boolean", "null"] },
+          "mergeStateStatus": { "type": ["string", "null"] },
+          "source": { "type": ["string", "null"] },
+          "role": { "type": ["string", "null"] },
           "activity": {
             "type": ["object", "null"],
             "additionalProperties": true
@@ -21935,20 +20960,10 @@
           "ref": { "type": "string", "minLength": 1, "maxLength": 2048 },
           "number": { "type": "integer", "minimum": 1, "maximum": 999999999 },
           "url": { "type": "string", "minLength": 1, "maxLength": 2048 },
-          "state": {
-            "type": ["string", "null"]
-          },
-          "headRefName": {
-            "type": ["string", "null"],
-            "maxLength": 255
-          },
-          "baseRefName": {
-            "type": ["string", "null"],
-            "maxLength": 255
-          },
-          "isDraft": {
-            "type": ["boolean", "null"]
-          },
+          "state": { "type": ["string", "null"] },
+          "headRefName": { "type": ["string", "null"], "maxLength": 255 },
+          "baseRefName": { "type": ["string", "null"], "maxLength": 255 },
+          "isDraft": { "type": ["boolean", "null"] },
           "role": {
             "type": ["string", "null"],
             "enum": ["author", "review", "watch", null]
@@ -21999,10 +21014,7 @@
         "properties": {
           "sessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
           "number": { "type": "integer", "minimum": 1, "maximum": 999999999 },
-          "url": {
-            "type": ["string", "null"],
-            "maxLength": 2048
-          }
+          "url": { "type": ["string", "null"], "maxLength": 2048 }
         }
       },
       "WebShellSessionPrsResponse": {
@@ -22022,9 +21034,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["sessionId"],
-        "properties": {
-          "sessionId": { "type": "string", "format": "uuid" }
-        }
+        "properties": { "sessionId": { "type": "string", "format": "uuid" } }
       },
       "WebShellSessionSearchHit": {
         "type": "object",
@@ -22040,10 +21050,7 @@
         "additionalProperties": false,
         "required": ["field"],
         "properties": {
-          "field": {
-            "type": "string",
-            "enum": ["title", "content"]
-          },
+          "field": { "type": "string", "enum": ["title", "content"] },
           "snippet": {
             "type": ["string", "null"],
             "description": "Plain-text excerpt around the content match, or null for title matches."
@@ -22150,9 +21157,7 @@
           "gitOperations": {
             "$ref": "#/components/schemas/WebShellGitOperations"
           },
-          "errorCode": {
-            "type": ["string", "null"]
-          }
+          "errorCode": { "type": ["string", "null"] }
         },
         "required": [
           "id",
@@ -22193,9 +21198,7 @@
             "$ref": "#/components/schemas/WebShellSessionWorktree"
           },
           "canCleanup": { "type": "boolean" },
-          "cleanupBlocker": {
-            "type": ["string", "null"]
-          }
+          "cleanupBlocker": { "type": ["string", "null"] }
         },
         "required": ["worktree", "canCleanup"]
       },
@@ -22204,20 +21207,13 @@
         "additionalProperties": false,
         "properties": {
           "supported": { "type": "boolean" },
-          "reason": {
-            "type": ["string", "null"]
-          },
-          "baseCommit": {
-            "type": ["string", "null"]
-          },
+          "reason": { "type": ["string", "null"] },
+          "baseCommit": { "type": ["string", "null"] },
           "currentBranch": {
             "type": ["string", "null"],
             "description": "Source checkout branch independent of base ref; HEAD when detached, null when unavailable."
           },
-          "branches": {
-            "type": "array",
-            "items": { "type": "string" }
-          }
+          "branches": { "type": "array", "items": { "type": "string" } }
         },
         "required": ["supported", "branches"]
       },
@@ -22245,9 +21241,7 @@
       "WebShellSessionWorktreeQueryRequest": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "workspaceId": { "type": "string" }
-        },
+        "properties": { "workspaceId": { "type": "string" } },
         "required": ["workspaceId"]
       },
       "WebShellShellResult": {
@@ -22289,9 +21283,7 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
-          "error": {
-            "type": ["string", "null"]
-          },
+          "error": { "type": ["string", "null"] },
           "outcome": {
             "type": "string",
             "enum": ["completed", "failed", "cancelled", "timed_out"]
@@ -22332,15 +21324,9 @@
         "properties": {
           "queryId": { "type": "string", "format": "uuid" },
           "sessionId": { "type": "string", "format": "uuid" },
-          "kind": {
-            "enum": ["btw", "recap"]
-          },
-          "trigger": {
-            "enum": ["manual", "automatic"]
-          },
-          "question": {
-            "type": ["string", "null"]
-          },
+          "kind": { "enum": ["btw", "recap"] },
+          "trigger": { "enum": ["manual", "automatic"] },
+          "question": { "type": ["string", "null"] },
           "status": {
             "enum": [
               "preparing",
@@ -22351,21 +21337,12 @@
               "interrupted"
             ]
           },
-          "outcome": {
-            "type": ["string", "null"]
-          },
+          "outcome": { "type": ["string", "null"] },
           "source": { "$ref": "#/components/schemas/WebShellSideQueryPrefix" },
           "resultRevision": { "type": "integer", "minimum": 0 },
-          "text": {
-            "type": ["string", "null"]
-          },
-          "usage": {
-            "type": ["object", "null"],
-            "additionalProperties": true
-          },
-          "errorCode": {
-            "type": ["string", "null"]
-          },
+          "text": { "type": ["string", "null"] },
+          "usage": { "type": ["object", "null"], "additionalProperties": true },
+          "errorCode": { "type": ["string", "null"] },
           "createdAt": { "type": "integer", "minimum": 0 },
           "updatedAt": { "type": "integer", "minimum": 0 },
           "deadlineAt": { "type": "integer", "minimum": 0 }
@@ -22387,19 +21364,13 @@
         ],
         "properties": {
           "actorScopeKey": { "type": "string" },
-          "contentVersion": {
-            "type": ["string", "null"]
-          },
+          "contentVersion": { "type": ["string", "null"] },
           "completedUserTurnCount": { "type": "integer", "minimum": -1 },
           "mainInputBoundary": { "type": "integer", "minimum": -1 },
           "automaticEligible": { "type": "boolean" },
           "generationAvailable": { "type": "boolean" },
-          "unavailableReason": {
-            "type": ["string", "null"]
-          },
-          "latestRecapContentVersion": {
-            "type": ["string", "null"]
-          },
+          "unavailableReason": { "type": ["string", "null"] },
+          "latestRecapContentVersion": { "type": ["string", "null"] },
           "latestRecapUserTurnCount": {
             "type": ["integer", "null"],
             "minimum": 0
@@ -22412,12 +21383,8 @@
         "required": ["sessionId", "kind", "idempotencyKey"],
         "properties": {
           "sessionId": { "type": "string" },
-          "kind": {
-            "enum": ["btw", "recap"]
-          },
-          "trigger": {
-            "enum": ["manual", "automatic"]
-          },
+          "kind": { "enum": ["btw", "recap"] },
+          "trigger": { "enum": ["manual", "automatic"] },
           "question": { "type": "string", "maxLength": 4096 },
           "expectedContentVersion": { "type": "string" },
           "expectedMainInputBoundary": { "type": "integer", "minimum": 0 },
@@ -22456,9 +21423,7 @@
             "type": "array",
             "items": { "$ref": "#/components/schemas/WebShellSideQuery" }
           },
-          "nextCursor": {
-            "type": ["string", "null"]
-          }
+          "nextCursor": { "type": ["string", "null"] }
         }
       },
       "WebShellSideQueryPrefix": {
@@ -22476,9 +21441,7 @@
         "properties": {
           "journalRevision": { "type": "integer", "minimum": 0 },
           "committedSequence": { "type": "integer", "minimum": 0 },
-          "lastCommitDigest": {
-            "type": ["string", "null"]
-          },
+          "lastCommitDigest": { "type": ["string", "null"] },
           "completedTurnSequence": { "type": "integer", "minimum": 0 },
           "contentVersion": { "type": "string" },
           "completedUserTurnCount": { "type": "integer", "minimum": 0 },
@@ -22629,9 +21592,7 @@
           {
             "if": {
               "properties": {
-                "state": {
-                  "enum": ["completed", "failed", "cancelled"]
-                }
+                "state": { "enum": ["completed", "failed", "cancelled"] }
               },
               "required": ["state"]
             },
@@ -22639,19 +21600,11 @@
               "required": ["settledAt"],
               "properties": {
                 "actionCapabilities": {
-                  "not": {
-                    "contains": {
-                      "enum": ["cancel", "send_input"]
-                    }
-                  }
+                  "not": { "contains": { "enum": ["cancel", "send_input"] } }
                 }
               }
             },
-            "else": {
-              "not": {
-                "required": ["settledAt"]
-              }
-            }
+            "else": { "not": { "required": ["settledAt"] } }
           },
           {
             "if": {
@@ -22662,60 +21615,38 @@
               },
               "required": ["state"]
             },
-            "then": {
-              "required": ["startedAt"]
-            }
+            "then": { "required": ["startedAt"] }
           },
           {
             "if": {
-              "properties": {
-                "state": { "const": "pending" }
-              },
+              "properties": { "state": { "const": "pending" } },
               "required": ["state"]
             },
-            "then": {
-              "not": {
-                "required": ["startedAt"]
-              }
-            }
+            "then": { "not": { "required": ["startedAt"] } }
           },
           {
             "if": {
-              "properties": {
-                "state": { "const": "recovery_blocked" }
-              },
+              "properties": { "state": { "const": "recovery_blocked" } },
               "required": ["state"]
             },
             "then": {
               "properties": {
                 "actionCapabilities": {
-                  "not": {
-                    "contains": { "const": "send_input" }
-                  }
+                  "not": { "contains": { "const": "send_input" } }
                 }
               }
             }
           },
           {
             "if": {
-              "properties": {
-                "kind": {
-                  "enum": ["child_agent", "workflow"]
-                }
-              },
+              "properties": { "kind": { "enum": ["child_agent", "workflow"] } },
               "required": ["kind"]
             },
-            "else": {
-              "not": {
-                "required": ["childSessionId"]
-              }
-            }
+            "else": { "not": { "required": ["childSessionId"] } }
           },
           {
             "if": {
-              "properties": {
-                "kind": { "const": "session_delegation" }
-              },
+              "properties": { "kind": { "const": "session_delegation" } },
               "required": ["kind"]
             },
             "then": {
@@ -22795,75 +21726,49 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "type": { "const": "state_changed" }
-              },
+              "properties": { "type": { "const": "state_changed" } },
               "required": ["type"]
             },
             "then": {
               "required": ["state"],
               "not": {
                 "anyOf": [
-                  {
-                    "required": ["text"]
-                  },
-                  {
-                    "required": ["truncated"]
-                  },
-                  {
-                    "required": ["artifactId"]
-                  }
+                  { "required": ["text"] },
+                  { "required": ["truncated"] },
+                  { "required": ["artifactId"] }
                 ]
               }
             }
           },
           {
             "if": {
-              "properties": {
-                "type": { "const": "output" }
-              },
+              "properties": { "type": { "const": "output" } },
               "required": ["type"]
             },
             "then": {
               "required": ["text"],
               "not": {
                 "anyOf": [
-                  {
-                    "required": ["state"]
-                  },
-                  {
-                    "required": ["runtimeState"]
-                  },
-                  {
-                    "required": ["artifactId"]
-                  }
+                  { "required": ["state"] },
+                  { "required": ["runtimeState"] },
+                  { "required": ["artifactId"] }
                 ]
               }
             }
           },
           {
             "if": {
-              "properties": {
-                "type": { "const": "artifact" }
-              },
+              "properties": { "type": { "const": "artifact" } },
               "required": ["type"]
             },
             "then": {
               "required": ["artifactId"],
               "not": {
                 "anyOf": [
-                  {
-                    "required": ["state"]
-                  },
-                  {
-                    "required": ["runtimeState"]
-                  },
-                  {
-                    "required": ["text"]
-                  },
-                  {
-                    "required": ["truncated"]
-                  }
+                  { "required": ["state"] },
+                  { "required": ["runtimeState"] },
+                  { "required": ["text"] },
+                  { "required": ["truncated"] }
                 ]
               }
             }
@@ -22934,10 +21839,7 @@
             "items": { "$ref": "#/components/schemas/WebShellTask" }
           },
           "hasMore": { "type": "boolean" },
-          "nextCursor": {
-            "type": ["string", "null"],
-            "maxLength": 512
-          },
+          "nextCursor": { "type": ["string", "null"], "maxLength": 512 },
           "activeChildCount": {
             "type": "integer",
             "minimum": 0,
@@ -22948,9 +21850,7 @@
         "allOf": [
           {
             "if": {
-              "properties": {
-                "hasMore": { "const": true }
-              },
+              "properties": { "hasMore": { "const": true } },
               "required": ["hasMore"]
             },
             "then": {
@@ -23131,9 +22031,7 @@
             "minimum": 0,
             "description": "Actual message projection coverage of this read; resume SSE after this sequence."
           },
-          "olderCursor": {
-            "type": ["string", "null"]
-          },
+          "olderCursor": { "type": ["string", "null"] },
           "hasMore": { "type": "boolean" },
           "lastSequence": {
             "type": "integer",
@@ -23149,10 +22047,7 @@
         "required": ["sessionId"],
         "properties": {
           "sessionId": { "type": "string", "format": "uuid" },
-          "cursor": {
-            "type": ["string", "null"],
-            "maxLength": 4096
-          },
+          "cursor": { "type": ["string", "null"], "maxLength": 4096 },
           "limit": {
             "type": ["integer", "null"],
             "minimum": 1,
@@ -23172,13 +22067,8 @@
             "description": "recovery_blocked with hosted_harness_recovery_blocked means the Harness stopped without a safely settled Turn. The input remains active internally. Every recheck asks the Harness that holds the Session, or a new one if there is none, for new evidence. The Harness may then continue or settle the Turn. Policy changes and lifecycle close wait for settlement; explicit cancellation remains available."
           },
           "submittedAt": { "type": "integer", "format": "int64" },
-          "completedAt": {
-            "type": ["integer", "null"],
-            "format": "int64"
-          },
-          "errorCode": {
-            "type": ["string", "null"]
-          },
+          "completedAt": { "type": ["integer", "null"], "format": "int64" },
+          "errorCode": { "type": ["string", "null"] },
           "operationId": {
             "type": "string",
             "minLength": 1,
@@ -23277,9 +22167,7 @@
       "WebShellUserMessageQuery": {
         "type": "object",
         "required": ["sessionId"],
-        "properties": {
-          "sessionId": { "type": "string" }
-        }
+        "properties": { "sessionId": { "type": "string" } }
       },
       "WebShellUserShellRequest": {
         "type": "object",
@@ -23359,9 +22247,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["ok"],
-        "properties": {
-          "ok": { "type": "boolean", "const": true }
-        }
+        "properties": { "ok": { "type": "boolean", "const": true } }
       },
       "WebShellWorkspaceRemoveRequest": {
         "type": "object",
@@ -23374,9 +22260,7 @@
       "WebShellWorkspaceRemovedQueryRequest": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {
-          "localPath": { "type": "string", "minLength": 1 }
-        }
+        "properties": { "localPath": { "type": "string", "minLength": 1 } }
       },
       "WebShellWorkspaceRemovedQueryResult": {
         "type": "object",
@@ -23426,10 +22310,7 @@
         "required": ["workspaceId"],
         "properties": {
           "workspaceId": { "type": "string", "minLength": 1 },
-          "cursor": {
-            "type": ["string", "null"],
-            "maxLength": 2048
-          },
+          "cursor": { "type": ["string", "null"], "maxLength": 2048 },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -23486,9 +22367,7 @@
             "minLength": 1,
             "maxLength": 128
           },
-          "failureCode": {
-            "type": ["string", "null"]
-          },
+          "failureCode": { "type": ["string", "null"] },
           "replayed": { "type": "boolean" }
         },
         "x-qwen-implementation-status": "implemented",
@@ -23528,17 +22407,11 @@
         "x-qwen-implementation-status": "implemented",
         "not": {
           "allOf": [
-            {
-              "required": ["localPath"]
-            },
+            { "required": ["localPath"] },
             {
               "anyOf": [
-                {
-                  "required": ["sourceWorkspaceId"]
-                },
-                {
-                  "required": ["cwdRelative"]
-                }
+                { "required": ["sourceWorkspaceId"] },
+                { "required": ["cwdRelative"] }
               ]
             }
           ]
@@ -23556,10 +22429,7 @@
             "maxLength": 512,
             "description": "Canonical absolute path after remote directory validation."
           },
-          "platform": {
-            "type": "string",
-            "enum": ["linux", "darwin"]
-          }
+          "platform": { "type": "string", "enum": ["linux", "darwin"] }
         },
         "x-qwen-implementation-status": "implemented"
       },
@@ -23640,10 +22510,7 @@
         "properties": {
           "path": { "type": "string" },
           "name": { "type": "string" },
-          "kind": {
-            "type": "string",
-            "enum": ["file", "directory"]
-          }
+          "kind": { "type": "string", "enum": ["file", "directory"] }
         }
       },
       "WebShellWorkspaceFilePage": {
@@ -23703,20 +22570,14 @@
             "required": ["sessionId"],
             "not": {
               "anyOf": [
-                {
-                  "required": ["workspaceId"]
-                },
-                {
-                  "required": ["cwdRelative"]
-                }
+                { "required": ["workspaceId"] },
+                { "required": ["cwdRelative"] }
               ]
             }
           },
           {
             "required": ["workspaceId", "cwdRelative"],
-            "not": {
-              "required": ["sessionId"]
-            }
+            "not": { "required": ["sessionId"] }
           }
         ]
       },
@@ -23748,20 +22609,14 @@
             "required": ["sessionId"],
             "not": {
               "anyOf": [
-                {
-                  "required": ["workspaceId"]
-                },
-                {
-                  "required": ["cwdRelative"]
-                }
+                { "required": ["workspaceId"] },
+                { "required": ["cwdRelative"] }
               ]
             }
           },
           {
             "required": ["workspaceId", "cwdRelative"],
-            "not": {
-              "required": ["sessionId"]
-            }
+            "not": { "required": ["sessionId"] }
           }
         ]
       },
@@ -23801,20 +22656,14 @@
             "required": ["sessionId"],
             "not": {
               "anyOf": [
-                {
-                  "required": ["workspaceId"]
-                },
-                {
-                  "required": ["cwdRelative"]
-                }
+                { "required": ["workspaceId"] },
+                { "required": ["cwdRelative"] }
               ]
             }
           },
           {
             "required": ["workspaceId", "cwdRelative"],
-            "not": {
-              "required": ["sessionId"]
-            }
+            "not": { "required": ["sessionId"] }
           }
         ]
       },
@@ -23834,10 +22683,7 @@
           "scopeRevision": { "type": "string" },
           "path": { "type": "string" },
           "name": { "type": "string" },
-          "mimeType": {
-            "type": "string",
-            "enum": ["text/plain"]
-          },
+          "mimeType": { "type": "string", "enum": ["text/plain"] },
           "text": { "type": "string" },
           "byteLength": { "type": "integer", "minimum": 0, "maximum": 262144 },
           "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
@@ -23847,9 +22693,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["uploadId"],
-        "properties": {
-          "uploadId": { "type": "string", "format": "uuid" }
-        }
+        "properties": { "uploadId": { "type": "string", "format": "uuid" } }
       },
       "WebShellWorkspaceFileUploadResult": {
         "type": "object",
@@ -23913,14 +22757,8 @@
         "required": ["workspaceId"],
         "properties": {
           "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "token": {
-            "type": ["string", "null"],
-            "maxLength": 4096
-          },
-          "host": {
-            "type": ["string", "null"],
-            "maxLength": 255
-          },
+          "token": { "type": ["string", "null"], "maxLength": 4096 },
+          "host": { "type": ["string", "null"], "maxLength": 255 },
           "clear": { "type": "boolean", "default": false }
         }
       },
@@ -23940,9 +22778,7 @@
             "type": "string",
             "enum": ["workspace", "channel", "local_gh", "none"]
           },
-          "host": {
-            "type": ["string", "null"]
-          },
+          "host": { "type": ["string", "null"] },
           "localGhFallbackEnabled": { "type": "boolean" }
         }
       },
@@ -23960,10 +22796,7 @@
         "required": ["workspaceId", "number"],
         "properties": {
           "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "cwdRelative": {
-            "type": ["string", "null"],
-            "maxLength": 1024
-          },
+          "cwdRelative": { "type": ["string", "null"], "maxLength": 1024 },
           "number": { "type": "integer", "minimum": 1, "maximum": 999999999 }
         }
       },
@@ -24006,27 +22839,14 @@
             "description": "Displayed version. Required for revalidate; optional for manual refresh."
           },
           "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "cwdRelative": {
-            "type": ["string", "null"],
-            "maxLength": 1024
-          },
+          "cwdRelative": { "type": ["string", "null"], "maxLength": 1024 },
           "state": {
             "type": ["string", "null"],
             "enum": ["open", "closed", "merged", "all", null]
           },
-          "author": {
-            "type": ["string", "null"],
-            "maxLength": 128
-          },
-          "search": {
-            "type": ["string", "null"],
-            "maxLength": 256
-          },
-          "limit": {
-            "type": ["integer", "null"],
-            "minimum": 1,
-            "maximum": 100
-          }
+          "author": { "type": ["string", "null"], "maxLength": 128 },
+          "search": { "type": ["string", "null"], "maxLength": 256 },
+          "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 }
         }
       },
       "WebShellWorkspaceGitHubPrListResponse": {
@@ -24065,10 +22885,7 @@
         "required": ["workspaceId", "ref"],
         "properties": {
           "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
-          "cwdRelative": {
-            "type": ["string", "null"],
-            "maxLength": 1024
-          },
+          "cwdRelative": { "type": ["string", "null"], "maxLength": 1024 },
           "ref": { "type": "string", "minLength": 1, "maxLength": 2048 }
         }
       },
@@ -24103,10 +22920,7 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9._:-]{1,128}$"
               },
-              "operation": {
-                "type": "string",
-                "enum": ["changes"]
-              }
+              "operation": { "type": "string", "enum": ["changes"] }
             }
           },
           {
@@ -24118,10 +22932,7 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9._:-]{1,128}$"
               },
-              "operation": {
-                "type": "string",
-                "enum": ["patch"]
-              },
+              "operation": { "type": "string", "enum": ["patch"] },
               "snapshot": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
             }
           },
@@ -24130,10 +22941,7 @@
             "additionalProperties": false,
             "required": ["operation", "sessionId"],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["preview", "refs"]
-              },
+              "operation": { "type": "string", "enum": ["preview", "refs"] },
               "sessionId": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9._:-]{1,128}$"
@@ -24145,10 +22953,7 @@
             "additionalProperties": false,
             "required": ["operation", "workspaceId", "cwdRelative"],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["preview", "refs"]
-              },
+              "operation": { "type": "string", "enum": ["preview", "refs"] },
               "workspaceId": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9._:-]{1,128}$"
@@ -24170,19 +22975,13 @@
             "additionalProperties": false,
             "required": ["operation", "data"],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["changes"]
-              },
+              "operation": { "type": "string", "enum": ["changes"] },
               "data": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["v", "baseCommit", "head", "snapshot", "files"],
                 "properties": {
-                  "v": {
-                    "type": "integer",
-                    "enum": [1]
-                  },
+                  "v": { "type": "integer", "enum": [1] },
                   "baseCommit": {
                     "type": "string",
                     "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
@@ -24217,19 +23016,13 @@
             "additionalProperties": false,
             "required": ["operation", "data"],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["patch"]
-              },
+              "operation": { "type": "string", "enum": ["patch"] },
               "data": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["v", "patch"],
                 "properties": {
-                  "v": {
-                    "type": "integer",
-                    "enum": [1]
-                  },
+                  "v": { "type": "integer", "enum": [1] },
                   "patch": { "type": "string", "minLength": 1 }
                 }
               }
@@ -24240,10 +23033,7 @@
             "additionalProperties": false,
             "required": ["operation", "data"],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["preview"]
-              },
+              "operation": { "type": "string", "enum": ["preview"] },
               "data": {
                 "type": "object",
                 "additionalProperties": false,
@@ -24256,14 +23046,8 @@
                   "stagedPatch"
                 ],
                 "properties": {
-                  "v": {
-                    "type": "integer",
-                    "enum": [1]
-                  },
-                  "target": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{64}$"
-                  },
+                  "v": { "type": "integer", "enum": [1] },
+                  "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
                   "head": {
                     "type": "string",
                     "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
@@ -24307,10 +23091,7 @@
             "additionalProperties": false,
             "required": ["operation", "data"],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["refs"]
-              },
+              "operation": { "type": "string", "enum": ["refs"] },
               "data": {
                 "type": "object",
                 "additionalProperties": false,
@@ -24323,14 +23104,8 @@
                   "remotes"
                 ],
                 "properties": {
-                  "v": {
-                    "type": "integer",
-                    "enum": [1]
-                  },
-                  "target": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{64}$"
-                  },
+                  "v": { "type": "integer", "enum": [1] },
+                  "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
                   "head": {
                     "type": "string",
                     "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
@@ -24432,26 +23207,14 @@
               "sessionId"
             ],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["stage", "unstage"]
-              },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "operation": { "type": "string", "enum": ["stage", "unstage"] },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "previewId": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "previewId": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "files": {
                 "type": "array",
                 "items": {
@@ -24465,10 +23228,7 @@
                       "maxLength": 1024,
                       "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters."
                     },
-                    "version": {
-                      "type": "string",
-                      "pattern": "^[a-f0-9]{64}$"
-                    }
+                    "version": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
                   }
                 },
                 "maxItems": 256,
@@ -24494,26 +23254,14 @@
               "cwdRelative"
             ],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["stage", "unstage"]
-              },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "operation": { "type": "string", "enum": ["stage", "unstage"] },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "previewId": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "previewId": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "files": {
                 "type": "array",
                 "items": {
@@ -24527,10 +23275,7 @@
                       "maxLength": 1024,
                       "description": "Length is in Unicode code points (maxLength counts code points, not UTF-16 code units). The server fails closed with 400 invalid_request on non-canonical or reserved path segments, backslashes, drive prefixes, or control, bidi or U+FFFD characters."
                     },
-                    "version": {
-                      "type": "string",
-                      "pattern": "^[a-f0-9]{64}$"
-                    }
+                    "version": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
                   }
                 },
                 "maxItems": 256,
@@ -24562,26 +23307,14 @@
               "sessionId"
             ],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["commit"]
-              },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "operation": { "type": "string", "enum": ["commit"] },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "previewId": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "previewId": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "identity": {
                 "$ref": "#/components/schemas/WebShellWorkspaceGitIdentity"
               },
@@ -24612,26 +23345,14 @@
               "cwdRelative"
             ],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["commit"]
-              },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "operation": { "type": "string", "enum": ["commit"] },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "previewId": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "previewId": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "identity": {
                 "$ref": "#/components/schemas/WebShellWorkspaceGitIdentity"
               },
@@ -24670,22 +23391,13 @@
                 "type": "string",
                 "enum": ["createBranch", "switchBranch"]
               },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "refsVersion": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "refsVersion": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "name": {
                 "type": "string",
                 "pattern": "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$(?![\\s\\S])"
@@ -24714,22 +23426,13 @@
                 "type": "string",
                 "enum": ["createBranch", "switchBranch"]
               },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "refsVersion": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "refsVersion": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "name": {
                 "type": "string",
                 "pattern": "^(?!HEAD$)(?!.*\\.\\.)[A-Za-z0-9_](?!.*(?:/\\.|//|\\.lock(?:/|$)))(?!.*[/.]$)[A-Za-z0-9_./-]{0,199}$(?![\\s\\S])"
@@ -24759,26 +23462,14 @@
               "sessionId"
             ],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["removeRemote"]
-              },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "operation": { "type": "string", "enum": ["removeRemote"] },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "refsVersion": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "refsVersion": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "name": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
@@ -24803,26 +23494,14 @@
               "cwdRelative"
             ],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["removeRemote"]
-              },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "operation": { "type": "string", "enum": ["removeRemote"] },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "refsVersion": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "refsVersion": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "name": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
@@ -24857,22 +23536,13 @@
                 "type": "string",
                 "enum": ["addRemote", "setRemote"]
               },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "refsVersion": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "refsVersion": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "name": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
@@ -24906,22 +23576,13 @@
                 "type": "string",
                 "enum": ["addRemote", "setRemote"]
               },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
-              "target": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+              "target": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "expectedHead": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
               },
-              "refsVersion": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
+              "refsVersion": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
               "name": {
                 "type": "string",
                 "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
@@ -24967,10 +23628,7 @@
             "additionalProperties": false,
             "required": ["v", "head"],
             "properties": {
-              "v": {
-                "type": "integer",
-                "enum": [1]
-              },
+              "v": { "type": "integer", "enum": [1] },
               "head": {
                 "type": "string",
                 "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
@@ -24986,14 +23644,8 @@
             "additionalProperties": false,
             "required": ["operation", "requestId", "name", "url"],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["cloneStart"]
-              },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              },
+              "operation": { "type": "string", "enum": ["cloneStart"] },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" },
               "name": {
                 "type": "string",
                 "minLength": 1,
@@ -25012,14 +23664,8 @@
             "additionalProperties": false,
             "required": ["operation", "jobId"],
             "properties": {
-              "operation": {
-                "type": "string",
-                "enum": ["cloneStatus"]
-              },
-              "jobId": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{32}$"
-              }
+              "operation": { "type": "string", "enum": ["cloneStatus"] },
+              "jobId": { "type": "string", "pattern": "^[a-f0-9]{32}$" }
             }
           },
           {
@@ -25031,14 +23677,8 @@
                 "type": "string",
                 "enum": ["cloneCancel", "cloneRetry"]
               },
-              "jobId": {
-                "type": "string",
-                "pattern": "^[a-f0-9]{32}$"
-              },
-              "requestId": {
-                "type": "string",
-                "pattern": "^[!-~]{1,128}$"
-              }
+              "jobId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+              "requestId": { "type": "string", "pattern": "^[!-~]{1,128}$" }
             }
           }
         ]
@@ -25064,14 +23704,8 @@
                 "additionalProperties": false,
                 "required": ["v", "jobId", "state"],
                 "properties": {
-                  "v": {
-                    "type": "integer",
-                    "enum": [1]
-                  },
-                  "jobId": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{32}$"
-                  },
+                  "v": { "type": "integer", "enum": [1] },
+                  "jobId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
                   "state": {
                     "type": "string",
                     "enum": [
@@ -25107,18 +23741,9 @@
                 "additionalProperties": false,
                 "required": ["v", "jobId", "state", "workspaceId"],
                 "properties": {
-                  "v": {
-                    "type": "integer",
-                    "enum": [1]
-                  },
-                  "jobId": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{32}$"
-                  },
-                  "state": {
-                    "type": "string",
-                    "enum": ["succeeded"]
-                  },
+                  "v": { "type": "integer", "enum": [1] },
+                  "jobId": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+                  "state": { "type": "string", "enum": ["succeeded"] },
                   "percent": {
                     "type": "integer",
                     "minimum": 0,
@@ -25170,16 +23795,12 @@
               {
                 "type": "object",
                 "required": ["operation"],
-                "properties": {
-                  "operation": { "const": "status" }
-                }
+                "properties": { "operation": { "const": "status" } }
               },
               {
                 "type": "object",
                 "required": ["operation"],
-                "properties": {
-                  "operation": { "const": "diff" }
-                }
+                "properties": { "operation": { "const": "diff" } }
               },
               {
                 "type": "object",
@@ -25349,9 +23970,7 @@
             "items": { "$ref": "#/components/schemas/WebShellWorkspace" }
           },
           "hasMore": { "type": "boolean" },
-          "nextCursor": {
-            "type": ["string", "null"]
-          },
+          "nextCursor": { "type": ["string", "null"] },
           "capabilities": {
             "type": "object",
             "additionalProperties": false,
@@ -25438,10 +24057,7 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "cursor": {
-            "type": ["string", "null"],
-            "maxLength": 2048
-          },
+          "cursor": { "type": ["string", "null"], "maxLength": 2048 },
           "limit": {
             "type": ["integer", "null"],
             "minimum": 1,
@@ -25687,10 +24303,13 @@
           "expires_at": { "$ref": "#/components/schemas/ImportInt64" },
           "upload": { "$ref": "#/components/schemas/SessionImportUploadPlan" },
           "progress": { "$ref": "#/components/schemas/SessionImportProgress" },
-          "report": { "type": "object" },
+          "report": { "type": "object", "additionalProperties": true },
           "failure_code": { "type": "string" },
           "failure_message": { "type": "string" },
-          "diagnostics": { "type": "array", "items": { "type": "object" } }
+          "diagnostics": {
+            "type": "array",
+            "items": { "type": "object", "additionalProperties": true }
+          }
         }
       },
       "WebShellSessionImportCreateRequest": {
@@ -25827,10 +24446,13 @@
           "progress": {
             "$ref": "#/components/schemas/WebShellSessionImportProgress"
           },
-          "report": { "type": "object" },
+          "report": { "type": "object", "additionalProperties": true },
           "failureCode": { "type": "string" },
           "failureMessage": { "type": "string" },
-          "diagnostics": { "type": "array", "items": { "type": "object" } }
+          "diagnostics": {
+            "type": "array",
+            "items": { "type": "object", "additionalProperties": true }
+          }
         }
       }
     }

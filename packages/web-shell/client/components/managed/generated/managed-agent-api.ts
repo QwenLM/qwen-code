@@ -2371,7 +2371,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Initiate JSONL Session import. */
+        /** @description Initiate a cloud-native Qwen JSONL Session import and obtain a direct-to-object-storage upload plan. */
         post: operations["createWebShellSessionImport"];
         delete?: never;
         options?: never;
@@ -2388,7 +2388,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Refresh presigned upload URLs. */
+        /** @description Refresh presigned PUT URLs for awaiting single_put or multipart uploads. */
         post: operations["refreshWebShellSessionImportUploadUrls"];
         delete?: never;
         options?: never;
@@ -2405,7 +2405,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Verify upload and start import. */
+        /** @description Finalize object-storage staging verification, create the importing Session, and queue asynchronous Hosted Harness import. */
         post: operations["startWebShellSessionImport"];
         delete?: never;
         options?: never;
@@ -2422,7 +2422,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Get Session import status. */
+        /** @description Query actor-scoped status, progress, diagnostics, and completed Session ID for a Session import. */
         post: operations["getWebShellSessionImport"];
         delete?: never;
         options?: never;
@@ -2439,7 +2439,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Cancel Session import. */
+        /** @description Idempotently cancel an awaiting or in-flight Session import and clean up staging artifacts. */
         post: operations["cancelWebShellSessionImport"];
         delete?: never;
         options?: never;
@@ -5493,7 +5493,7 @@ export interface components {
             models?: components["schemas"]["WebShellModelOption"][];
             /** @description Optional deployment capability; missing means false. Requires a compatible Harness and durable Session Store. */
             skillsSupported?: boolean;
-            /** @description Cloud-native JSONL Session import enabled. */
+            /** @description Optional deployment capability for cloud-native JSONL Session import; missing means false. */
             sessionImportSupported?: boolean;
         };
         WebShellSessionOptionsRequest: {
@@ -6791,10 +6791,14 @@ export interface components {
             expiresAt?: components["schemas"]["ImportInt64"];
             upload?: components["schemas"]["WebShellSessionImportUploadPlan"];
             progress?: components["schemas"]["WebShellSessionImportProgress"];
-            report?: Record<string, never>;
+            report?: {
+                [key: string]: unknown;
+            };
             failureCode?: string;
             failureMessage?: string;
-            diagnostics?: Record<string, never>[];
+            diagnostics?: {
+                [key: string]: unknown;
+            }[];
         };
     };
     responses: {
@@ -7270,7 +7274,7 @@ export interface components {
                 "application/json": components["schemas"]["ManagedDiagnosticTurnTimingsPage"];
             };
         };
-        /** @description Expired. */
+        /** @description Resource or upload window has expired. */
         Gone: {
             headers: {
                 [name: string]: unknown;
@@ -7279,7 +7283,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
-        /** @description Limit exceeded. */
+        /** @description Per-tenant concurrency or rate limit exceeded. */
         TooManyRequests: {
             headers: {
                 [name: string]: unknown;
@@ -7288,7 +7292,7 @@ export interface components {
                 "application/json": components["schemas"]["ErrorEnvelope"];
             };
         };
-        /** @description Session import state. */
+        /** @description Cloud-native JSONL Session import state. */
         WsImportRes: {
             headers: {
                 [name: string]: unknown;
@@ -7297,7 +7301,7 @@ export interface components {
                 "application/json": components["schemas"]["WebShellSessionImport"];
             };
         };
-        /** @description Upload URL plan. */
+        /** @description Presigned upload URL plan for a Session import. */
         WsImportPlanRes: {
             headers: {
                 [name: string]: unknown;
@@ -11249,6 +11253,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
         };
     };
     cancelWebShellSessionImport: {
@@ -11270,6 +11275,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
         };
     };
 }
