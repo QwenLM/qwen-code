@@ -33,6 +33,7 @@ vi.mock('../services/shellExecutionService.js', () => ({
   ShellExecutionService: {
     execute: mockShellExecutionService,
     background: mockShellBackground,
+    flushOutput: vi.fn(() => Promise.resolve()),
     getOutputFilePath: vi.fn(() => undefined),
     getTelemetryExecutionId: vi.fn(() => undefined),
   },
@@ -1129,7 +1130,7 @@ describe('ShellTool', () => {
         expect.objectContaining({
           autoBackgroundOnTimeout: true,
           absoluteTimeout: 1000,
-          backgroundTimeout: 600000,
+          backgroundTimeout: 1800000,
         }),
       );
     });
@@ -1152,25 +1153,62 @@ describe('ShellTool', () => {
     });
 
     it.each([
-      { command: 'sleep 25', timeout: undefined, backgroundTimeout: 600000 },
-      { command: 'sleep "0.5m" && pwd', timeout: 40000, backgroundTimeout: 40000 },
-    ])('starts a leading long sleep in the background: $command', async ({
-      command, timeout, backgroundTimeout,
+      {
+        command: 'sleep 25',
+        timeout: undefined,
+        expectedReason: 'Blocked: standalone sleep 25.',
+      },
+      {
+        command: '# wait before checking\nsleep 30',
+        timeout: undefined,
+        expectedReason: 'Blocked: standalone sleep 30.',
+      },
+      {
+        command: 'sleep "0.5m" && pwd',
+        timeout: 40000,
+        expectedReason: 'Blocked: sleep 30 followed by: pwd.',
+      },
+    ])('rejects a leading long foreground sleep: $command', async ({
+      command,
+      timeout,
+      expectedReason,
     }) => {
       const result = await shellTool.build({ command, timeout }).execute(mockAbortSignal);
 
-      expect(mockShellExecutionService.mock.calls[0][4]).toMatchObject({
-        startInBackground: { reason: 'auto' },
-        preventCwdChanges: true,
-        absoluteTimeout: 0,
-        backgroundTimeout,
-        autoBackgroundOnTimeout: false,
-      });
-      expect(result.toolUseResult).toMatchObject({
-        kind: 'backgrounded',
-        backgroundReason: 'auto',
-      });
-      expect(result.llmContent).toContain('You will be notified when it completes.');
+      expect(mockShellExecutionService).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      expect(result.error?.type).toBe(ToolErrorType.INVALID_TOOL_PARAMS);
+      expect(result.error?.modelContent).toMatch(
+        /^<tool_use_error>Blocked: [\s\S]+<\/tool_use_error>$/,
+      );
+      expect(result.llmContent).toContain(expectedReason);
+      expect(result.llmContent).toContain(
+        'To wait for a condition, use Monitor with an until-loop (e.g. `until <check>; do sleep 2; done`).',
+      );
+      expect(result.llmContent).toContain(
+        'To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.',
+      );
+    });
+
+    it('omits Monitor guidance when Monitor is explicitly disabled', async () => {
+      const noMonitorConfig = Object.assign(
+        Object.create(Object.getPrototypeOf(mockConfig)),
+        mockConfig,
+        {
+          toolRegistry: {
+            getTool: () => ({ name: 'Read' }),
+            hasToolEnabled: () => false,
+          },
+        },
+      ) as Config;
+      const result = await new ShellTool(noMonitorConfig)
+        .build({ command: 'sleep 30' })
+        .execute(mockAbortSignal);
+
+      expect(mockShellExecutionService).not.toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      expect(result.llmContent).toContain('Blocked: standalone sleep 30.');
+      expect(result.llmContent).not.toContain('use Monitor');
     });
 
     it.each([
@@ -1205,19 +1243,23 @@ describe('ShellTool', () => {
     });
 
     it.each([
-      [undefined, 600000],
-      [0, 600000],
-      [900000, 900000],
-      [8000000, 7200000],
+      [false, undefined, 1800000],
+      [false, 0, 1800000],
+      [true, undefined, 600000],
+      [true, 0, 600000],
+      [false, 900000, 900000],
+      [false, 8000000, 7200000],
     ])(
-      'starts with a background limit of %s -> %i ms',
-      async (timeout, backgroundTimeout) => {
+      'starts with a background limit (singleShotPrint=%s) of %s -> %i ms',
+      async (singleShotPrint, timeout, backgroundTimeout) => {
+        Object.assign(mockConfig, { singleShotPrint });
         const invocation = shellTool.build({
           command: 'npm test',
           run_in_background: true,
           timeout,
         });
         await invocation.execute(mockAbortSignal);
+        Object.assign(mockConfig, { singleShotPrint: false });
 
         expect(mockShellExecutionService.mock.calls[0][4]).toMatchObject({
           autoBackgroundOnTimeout: false,
@@ -1228,6 +1270,185 @@ describe('ShellTool', () => {
         });
       },
     );
+
+    it.each([
+      {
+        interactive: true,
+        expectedNotice:
+          'You will be notified when it completes — do not poll that file or sleep while waiting.',
+        expectedRead:
+          "Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port.",
+      },
+      {
+        interactive: false,
+        expectedNotice: 'You will be notified when it completes.',
+        expectedRead: 'To check interim output, use Read on that file path.',
+      },
+    ])(
+      'formats explicit run_in_background receipt for interactive=$interactive',
+      async ({ interactive, expectedNotice, expectedRead }) => {
+        const { ShellExecutionService } = await import(
+          '../services/shellExecutionService.js'
+        );
+        vi.mocked(ShellExecutionService.getOutputFilePath).mockReturnValueOnce(
+          '/tmp/tasks/b1.output',
+        );
+        vi.mocked(mockConfig.isInteractive).mockReturnValue(interactive);
+        const result = await shellTool
+          .build({ command: 'npm test', run_in_background: true })
+          .execute(mockAbortSignal);
+        vi.mocked(mockConfig.isInteractive).mockReturnValue(true);
+
+        expect(result.llmContent).toContain(expectedNotice);
+        expect(result.llmContent).toContain(expectedRead);
+      },
+    );
+
+    it.each([
+      [false, 'cd subdir && pwd', true],
+      [true, "printf 'cd subdir'", false],
+      [true, 'if true; then cd subdir; fi', false],
+      [true, '(cd subdir && pwd)', true],
+      [true, 'FOO=bar cd subdir && pwd', true],
+      [true, "'cd' subdir && pwd", true],
+    ] as const)(
+      'describes shell lifetime and directory scope for a child (background=%s)',
+      async (isBackgrounded, command, changesDirectory) => {
+        Object.assign(mockConfig, {
+          taskRegistry: {
+            get: (id: string) =>
+              id === 'a-child'
+                ? { type: 'local_agent', isBackgrounded }
+                : undefined,
+          },
+        });
+        const result = await shellTool
+          .build({
+            command,
+            run_in_background: true,
+          })
+          .executeWithContext!({
+            signal: mockAbortSignal,
+            agentId: 'child',
+            config: mockConfig,
+          });
+        expect(
+          String(result.llmContent).includes(
+            'terminated when you give your final response',
+          ),
+        ).toBe(!isBackgrounded);
+        expect(
+          String(result.llmContent).includes(`Session cwd remains ${getCwd()}`),
+        ).toBe(changesDirectory);
+      },
+    );
+
+    it.each([
+      [true, '', '10m'],
+      [false, 'progress', '30m'],
+    ] as const)(
+      'reports both deadlines and explains empty output on promotion (headless=%s)',
+      async (singleShotPrint, output, limit) => {
+        Object.assign(mockConfig, { singleShotPrint });
+        const promise = shellTool
+          .build({ command: 'npm test', timeout: 2000 })
+          .execute(mockAbortSignal);
+        resolveShellExecution({
+          backgrounded: true,
+          backgroundReason: 'timeout',
+          output,
+        });
+        const { llmContent } = await promise;
+        Object.assign(mockConfig, { singleShotPrint: false });
+        expect(llmContent).toContain('within its 2s timeout');
+        expect(llmContent).toContain(`after ${limit} in the background`);
+        expect(llmContent).toContain('do not start a second copy');
+        expect(llmContent).toContain('TaskStop');
+        expect(String(llmContent).includes('buffers its output')).toBe(!output);
+      },
+    );
+
+    it('reads disk .output tail on foreground timeout auto-backgrounding and suppresses false empty-output warning', async () => {
+      const { ShellExecutionService } = await import(
+        '../services/shellExecutionService.js'
+      );
+      const outputFile = path.join(tempRootDir, 'timeout-bg.output');
+      fs.writeFileSync(
+        outputFile,
+        '[step 1/3] Server bound to port 54321\n[step 2/3] Compiling shaders...\n',
+        'utf8',
+      );
+      vi.mocked(ShellExecutionService.getOutputFilePath).mockReturnValueOnce(
+        outputFile,
+      );
+
+      const promise = shellTool
+        .build({ command: './slow-build.sh', timeout: 2000 })
+        .execute(mockAbortSignal);
+      await vi.waitFor(() =>
+        expect(mockShellExecutionService).toHaveBeenCalled(),
+      );
+      resolveShellExecution({
+        output: '',
+        backgrounded: true,
+        backgroundReason: 'timeout',
+      });
+      const result = await promise;
+
+      expect(result.llmContent).toContain(
+        '[step 1/3] Server bound to port 54321\n[step 2/3] Compiling shaders...\nCommand did not complete within its 2s timeout and was moved to the background',
+      );
+      expect(result.llmContent).not.toContain(
+        'No output had been read from it when it was moved.',
+      );
+      expect(result.toolUseResult).toMatchObject({
+        kind: 'backgrounded',
+        backgroundReason: 'timeout',
+        initialOutput:
+          '[step 1/3] Server bound to port 54321\n[step 2/3] Compiling shaders...',
+      });
+    });
+
+    it('truncates large disk .output tail at 2000 bytes on timeout auto-backgrounding with omission marker', async () => {
+      const { ShellExecutionService } = await import(
+        '../services/shellExecutionService.js'
+      );
+      const outputFile = path.join(tempRootDir, 'large-timeout-bg.output');
+      const lines =
+        Array.from(
+          { length: 80 },
+          (_, i) =>
+            `[build-line-${String(i).padStart(3, '0')}] compiling asset bundle chunk`,
+        ).join('\n') + '\n';
+      fs.writeFileSync(outputFile, lines, 'utf8');
+      vi.mocked(ShellExecutionService.getOutputFilePath).mockReturnValueOnce(
+        outputFile,
+      );
+
+      const promise = shellTool
+        .build({ command: './noisy-build.sh', timeout: 2000 })
+        .execute(mockAbortSignal);
+      await vi.waitFor(() =>
+        expect(mockShellExecutionService).toHaveBeenCalled(),
+      );
+      resolveShellExecution({
+        output: '',
+        backgrounded: true,
+        backgroundReason: 'timeout',
+      });
+      const result = await promise;
+
+      expect(result.llmContent).toContain(
+        `[… earlier output omitted; full output: ${outputFile}]\n`,
+      );
+      expect(result.llmContent).toContain(
+        '[build-line-079] compiling asset bundle chunk',
+      );
+      expect(result.llmContent).not.toContain('[build-line-000]');
+      expect(result.llmContent).not.toContain(
+        'No output had been read from it when it was moved.',
+      );
+    });
 
     it('should keep workflow-owned commands foreground and silent', async () => {
       vi.useFakeTimers();
@@ -1315,10 +1536,12 @@ describe('ShellTool', () => {
       const result = await promise;
 
       expect(result.llmContent).toContain(
-        'Command was manually moved to background by the user (ID:',
+        'Command was manually backgrounded by user with ID:',
       );
       expect(result.llmContent).not.toContain('PID: 12345');
-      expect(result.llmContent).toContain('Use /tasks to view.');
+      expect(result.llmContent).toContain('after 30m in the background');
+      expect(result.llmContent).not.toContain('Use /tasks');
+      expect(result.llmContent).not.toContain('interim output');
       expect(result.llmContent).not.toContain('timeout');
       expect(result.toolUseResult).toMatchObject({
         pid: 12345,
@@ -2299,15 +2522,44 @@ describe('ShellTool', () => {
       expect(schema.parametersJsonSchema).not.toHaveProperty(
         'properties.dir_path',
       );
-      expect(description).toContain('A successful foreground command');
-      expect(description).toContain('default 600000, max 7200000');
-      expect(description).toContain('Command output is displayed to you');
-      expect(description).toContain('Use Monitor with an `until` loop');
-      expect(description).toContain('# Git');
-      expect(description).toContain('when it is installed');
-      expect(description).toContain('people you intend to notify');
       expect(description).toContain(
-        'attribution lines supplied in a system reminder',
+        '`cd` carries to the next call only in the main session',
+      );
+      expect(description).toContain(
+        'after you have verified that a dedicated tool cannot accomplish your task',
+      );
+      expect(description).toContain('default 1800000, max 7200000');
+
+      Object.assign(mockConfig, { singleShotPrint: true });
+      expect(shellTool.getSchema('lean-model').description).toContain(
+        'default 600000, max 7200000',
+      );
+      Object.assign(mockConfig, { singleShotPrint: false });
+      expect(description).toContain('re-invokes you when it exits');
+      expect(description).toContain(
+        'at that limit it is stopped and you are re-invoked',
+      );
+      expect(description).toContain(
+        'You will be notified when it exits — do not poll its output file while waiting.',
+      );
+      vi.mocked(mockConfig.isInteractive).mockReturnValueOnce(false);
+      expect(shellTool.getSchema('lean-model').description).not.toContain(
+        'You will be notified when it exits — do not poll its output file while waiting.',
+      );
+      expect(description).toContain('Command output is displayed to you');
+      expect(description).toContain(
+        'Foreground `sleep` is blocked; use Monitor with an until-loop',
+      );
+      expect(description).toContain('# Git');
+      expect(description).toContain(
+        'Use the `gh` CLI for GitHub operations (PRs, issues, API)',
+      );
+      expect(description).toContain('real login you mean to notify');
+      expect(description).toContain(
+        'Do not commit files that likely contain secrets',
+      );
+      expect(description).toContain(
+        "attribution lines given in the conversation's system-reminder",
       );
       expect(description).not.toContain('BashInput');
       expect(description).not.toContain('# Instructions');
@@ -2316,6 +2568,16 @@ describe('ShellTool', () => {
       vi.stubEnv(ENV_ENABLE_BASH_PTY_TOOLS, '1');
       expect(shellTool.getSchema('lean-model').description).toContain(
         'Use `timeout` and `run_in_background` with non-PTY commands.',
+      );
+    });
+
+    it('uses the same Lean Bash description on macOS and Linux', () => {
+      vi.stubEnv(SIMPLE_SYSTEM_PROMPT_ENV, '1');
+      mockPlatform.mockReturnValue('linux');
+      const linuxDescription = shellTool.getSchema('lean-model').description;
+      mockPlatform.mockReturnValue('darwin');
+      expect(shellTool.getSchema('lean-model').description).toBe(
+        linuxDescription,
       );
     });
 

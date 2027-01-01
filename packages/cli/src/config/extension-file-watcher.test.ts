@@ -801,4 +801,28 @@ describe('ExtensionFileWatcher', () => {
 
     expect(endSuppression).toHaveBeenCalledOnce();
   });
+
+  it('watches workspace .qwen/extensions.json and marks refresh needed on edits', () => {
+    const workspaceDir = path.resolve('/workspace/repo');
+    const manifestPath = path.join(workspaceDir, '.qwen', 'extensions.json');
+    const refreshState = createRefreshState();
+    const watcher = new ExtensionFileWatcher(
+      {
+        getExtensions: () => [],
+        getActiveExtensions: () => [],
+        getTargetDir: () => workspaceDir,
+        getExtensionManager: () => ({
+          addMutationListener: vi.fn(() => vi.fn()),
+        }),
+      } as unknown as Config,
+      extensionsDir,
+      refreshState,
+    );
+
+    watcher.startWatching();
+
+    expect(mockWatchers[0].target).toContain(manifestPath);
+    fireAllEvent(0, 'change', manifestPath);
+    expect(refreshState.markExtensionsChanged).toHaveBeenCalledOnce();
+  });
 });

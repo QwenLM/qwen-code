@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,12 +21,66 @@ const ZOOM_GRID: f64 = 10.0;
 const DISABLE_SETTINGS_PERSISTENCE_ENV: &str = "QWEN_DESKTOP_DISABLE_SETTINGS_PERSISTENCE";
 static NEXT_WRITE_ID: AtomicU64 = AtomicU64::new(1);
 
+// A stored null carries an explicit reset to a port with stale localStorage.
+pub type UiPreferences = BTreeMap<String, Option<String>>;
+
+fn allowed_preference(key: &str, value: Option<&str>) -> bool {
+    let limit = match key {
+        "qwen-code-web-shell-font-scale"
+        | "qwen-code-web-shell-chat-width"
+        | "qwen-code-web-shell-chat-noise-mode"
+        | "qwen-code-web-shell-care-mode"
+        | "qwen-code-web-shell-theme"
+        | "qwen-code-web-shell-theme-migrated"
+        | "qwen-code-web-shell-sidebar-collapsed"
+        | "qwen-code-web-shell-sidebar-width"
+        | "qwen-code-web-shell-arrow-key-history"
+        | "qwen-code-web-shell-browser-notifications" => 64,
+        "qwen-code-web-shell-presets"
+        | "qwen-code-web-shell-read-aloud"
+        | "qwen-code-web-shell-markdown-selection-actions"
+        | "qwen-code-web-shell-collapsed-session-groups"
+        | "qwen.web-shell.sidebar.expanded-working-sections"
+        | "qwen-code-web-shell-environment-panel-open" => 64 * 1024,
+        "qwen-code-web-shell-right-panel-state" => 256 * 1024,
+        _ => return false,
+    };
+    value.map_or(true, |value| value.len() <= limit)
+}
+
+// A bad preference must not invalidate the saved workspace or window.
+fn read_preferences<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<UiPreferences, D::Error> {
+    let mut preferences = UiPreferences::new();
+    if let serde_json::Value::Object(entries) = serde_json::Value::deserialize(deserializer)? {
+        for (key, entry) in entries {
+            let value = match entry {
+                serde_json::Value::String(value) => Some(value),
+                serde_json::Value::Null => None,
+                _ => continue,
+            };
+            if allowed_preference(&key, value.as_deref()) {
+                preferences.insert(key, value);
+            }
+        }
+    }
+    Ok(preferences)
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DesktopSettings {
     pub workspace: Option<PathBuf>,
+    pub conversations_dir: Option<PathBuf>,
     pub window: Option<WindowState>,
     pub zoom: Option<f64>,
+    #[serde(
+        default,
+        deserialize_with = "read_preferences",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    ui_preferences: UiPreferences,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -40,6 +95,16 @@ pub struct WindowState {
 pub struct SettingsStore {
     path: PathBuf,
     settings: Mutex<DesktopSettings>,
+}
+
+#[cfg(test)]
+impl SettingsStore {
+    pub(crate) fn for_test() -> Self {
+        Self {
+            path: PathBuf::from("/tmp/qwen-desktop-test-settings.json"),
+            settings: Mutex::new(DesktopSettings::default()),
+        }
+    }
 }
 
 impl SettingsStore {
@@ -66,6 +131,18 @@ impl SettingsStore {
         self.update(|settings| settings.workspace = Some(workspace))
     }
 
+    pub fn conversations_dir(&self) -> Option<PathBuf> {
+        self.with_settings(|settings| settings.conversations_dir.clone())
+    }
+
+    pub fn set_conversations_dir(&self, dir: PathBuf) -> Result<(), String> {
+        self.update(|settings| settings.conversations_dir = Some(dir))
+    }
+
+    pub fn clear_conversations_dir(&self) -> Result<(), String> {
+        self.update(|settings| settings.conversations_dir = None)
+    }
+
     pub fn window(&self) -> Option<WindowState> {
         self.with_settings(|settings| settings.window.clone())
     }
@@ -80,6 +157,23 @@ impl SettingsStore {
     /// together with the window geometry.
     pub fn stage_zoom(&self, zoom: f64) {
         self.with_settings_mut(|settings| settings.zoom = Some(zoom));
+    }
+
+    pub fn ui_preferences(&self) -> UiPreferences {
+        self.with_settings(|settings| settings.ui_preferences.clone())
+    }
+
+    pub fn stage_ui_preference(&self, key: String, value: Option<String>) -> Result<bool, String> {
+        if !allowed_preference(&key, value.as_deref()) {
+            return Err("Unsupported desktop UI preference or value size.".to_string());
+        }
+        Ok(self.with_settings_mut(|settings| {
+            if settings.ui_preferences.get(&key) == Some(&value) {
+                return false;
+            }
+            settings.ui_preferences.insert(key, value);
+            true
+        }))
     }
 
     pub fn save_window(&self, window: &WebviewWindow) -> Result<(), String> {
@@ -264,17 +358,86 @@ mod tests {
     #[test]
     fn settings_remain_backward_compatible_when_fields_are_missing() {
         let settings: DesktopSettings = serde_json::from_str("{}").expect("settings");
+        assert!(settings.ui_preferences.is_empty());
         assert!(settings.workspace.is_none());
+        assert!(settings.conversations_dir.is_none());
         assert!(settings.window.is_none());
         assert!(settings.zoom.is_none());
+    }
+
+    #[test]
+    fn ui_preferences_survive_the_window_flush_and_explicit_reset() {
+        let root = std::env::temp_dir().join(format!("qwen-ui-prefs-{}", std::process::id()));
+        let store = super::SettingsStore {
+            path: root.join("desktop-state.json"),
+            ..super::SettingsStore::for_test()
+        };
+        let font = "qwen-code-web-shell-font-scale";
+        let width = "qwen-code-web-shell-chat-width";
+        for (key, value) in [(font, "large"), (width, "wide")] {
+            assert!(store
+                .stage_ui_preference(key.into(), Some(value.into()))
+                .unwrap());
+        }
+        store.stage_zoom(1.2);
+        store.update(|_| {}).unwrap();
+        let saved = parse_settings(&fs::read_to_string(&store.path).unwrap());
+        assert_eq!(saved.zoom, Some(1.2));
+        assert_eq!(saved.ui_preferences[font].as_deref(), Some("large"));
+        assert_eq!(saved.ui_preferences[width].as_deref(), Some("wide"));
+        assert!(store.stage_ui_preference(font.into(), None).unwrap());
+        store.update(|_| {}).unwrap();
+        let reset = parse_settings(&fs::read_to_string(&store.path).unwrap());
+        assert_eq!(reset.ui_preferences[font], None);
+        assert_eq!(reset.ui_preferences[width].as_deref(), Some("wide"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ui_preferences_reject_unrelated_or_oversized_entries_in_both_directions() {
+        let store = super::SettingsStore::for_test();
+        let untrusted = serde_json::json!({
+            "qwen-remote-connections": "[]",
+            "qwen-code-web-shell-font-scale": "x".repeat(65),
+            "qwen-code-web-shell-draft": "content",
+        });
+        for (key, value) in untrusted.as_object().unwrap() {
+            assert!(store
+                .stage_ui_preference(key.clone(), Some(value.as_str().unwrap().into()))
+                .is_err());
+        }
+        assert!(store.ui_preferences().is_empty());
+        let saved = parse_settings(
+            &serde_json::json!({ "ui_preferences": untrusted, "zoom": 1.1 }).to_string(),
+        );
+        assert_eq!(saved.zoom, Some(1.1));
+        assert!(saved.ui_preferences.is_empty());
     }
 
     #[test]
     fn corrupt_settings_fall_back_to_defaults() {
         let settings = parse_settings("{");
         assert!(settings.workspace.is_none());
+        assert!(settings.conversations_dir.is_none());
         assert!(settings.window.is_none());
         assert!(settings.zoom.is_none());
+    }
+
+    #[test]
+    fn conversations_dir_round_trips_and_clears() {
+        let settings: DesktopSettings =
+            serde_json::from_str(r#"{"conversations_dir":"/Users/dev/QwenConversations"}"#)
+                .expect("settings");
+        assert_eq!(
+            settings.conversations_dir,
+            Some(std::path::PathBuf::from("/Users/dev/QwenConversations"))
+        );
+        let mut cleared = settings;
+        cleared.conversations_dir = None;
+        let restored: DesktopSettings =
+            serde_json::from_str(&serde_json::to_string(&cleared).expect("serialize"))
+                .expect("deserialize");
+        assert!(restored.conversations_dir.is_none());
     }
 
     #[test]

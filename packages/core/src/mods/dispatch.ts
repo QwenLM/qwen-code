@@ -12,6 +12,7 @@ import {
   MOD_MODEL_EFFORTS,
   type ModSettingsSource,
 } from './types.js';
+import type { ModRoot } from './mod-root.js';
 import {
   validateToolInput,
   validToolResult,
@@ -35,6 +36,8 @@ export const MOD_METHODS = [
   'prompt.submit',
   'session.cwd',
   'session.id',
+  'session.identity',
+  'session.messages',
   'session.model',
   'session.root',
   'session.surface',
@@ -64,6 +67,8 @@ export const MOD_EVENTS = [
   'session.cwd',
   'session.end',
   'session.id',
+  'session.identity',
+  'session.messages',
   'session.model',
   'session.root',
   'session.start',
@@ -100,6 +105,7 @@ export const MOD_STORE_EVENTS: readonly ModEvent[] = [
 ];
 export const MOD_HOST_READ_EVENTS: readonly ModEvent[] = [
   'env.get',
+  'session.messages',
   'settings.read',
 ];
 export const MOD_HOST_EVENTS: readonly ModEvent[] = [
@@ -109,6 +115,36 @@ export const MOD_HOST_EVENTS: readonly ModEvent[] = [
   ...MOD_STORE_EVENTS,
   ...MOD_HOST_READ_EVENTS,
 ];
+/** What a host raises and answers beyond the events every host has. */
+export interface ModHostEvents {
+  sites: readonly ModRenderSite[];
+  prompts: boolean;
+  tools: boolean;
+  stores: boolean;
+  reads: boolean;
+}
+export const supportedModEvents = (host: ModHostEvents): ModEvent[] =>
+  MOD_EVENTS.filter(
+    (event) =>
+      !MOD_HOST_EVENTS.includes(event) ||
+      (event === 'prompt.submit'
+        ? host.prompts
+        : MOD_TOOL_EVENTS.includes(event)
+          ? host.tools
+          : MOD_STORE_EVENTS.includes(event)
+            ? host.stores
+            : MOD_HOST_READ_EVENTS.includes(event)
+              ? host.reads
+              : host.sites.length > 0),
+  );
+export function patternMatches(pattern: string, event: string): boolean {
+  if (pattern.startsWith('!')) return !patternMatches(pattern.slice(1), event);
+  return (
+    pattern === '*' ||
+    pattern === event ||
+    (pattern.endsWith('.*') && event.startsWith(pattern.slice(0, -1)))
+  );
+}
 // `$` methods that read rather than dispatch, so no hook hears them.
 export const MOD_READS = ['ui.resolve'] as const;
 export type ModEvent = (typeof MOD_EVENTS)[number];
@@ -478,6 +514,12 @@ export function validateInput(
         !isDeepStrictEqual(value['layers'], original['layers']))
     )
       throw new Error('Mod hook changed pinned event fields.');
+  } else if (event === 'session.messages') {
+    // Hooks may cut or widen the read: no field is pinned.
+    if (!validMessagesArgs(value))
+      throw new Error(
+        'Mod session.messages takes { agentId?, as?: "api", last?, after? }: last a whole number from 1 to 4096, after a row\'s uuid, and after with neither last nor as.',
+      );
   } else if (event === 'telemetry.log') {
     if (!validTelemetryLog(value))
       throw new Error(
@@ -501,6 +543,35 @@ export function validateInput(
   if (Buffer.byteLength(JSON.stringify(value)) > MOD_MAX_BYTES)
     throw new Error('Mod event is too large.');
 }
+
+function validMessagesArgs(value: ModInput): boolean {
+  const last = value['last'];
+  const after = value['after'];
+  return (
+    only(value, ['agentId', 'as', 'last', 'after']) &&
+    (value['agentId'] === undefined || text(value['agentId'])) &&
+    (value['as'] === undefined || value['as'] === 'api') &&
+    (last === undefined ||
+      (Number.isSafeInteger(last) &&
+        Number(last) >= 1 &&
+        Number(last) <= 4096)) &&
+    (after === undefined ||
+      (text(after) && last === undefined && value['as'] === undefined))
+  );
+}
+
+const IDENTITY_FIELDS = [
+  'organizationId',
+  'organizationType',
+  'email',
+  'accountId',
+  'accountCreatedAt',
+  'contextEmail',
+];
+
+// `{ deny }` here is an answer the caller reads, not a refusal.
+const deniedRead = (value: unknown) =>
+  record(value) && only(value, ['deny']) && text(value['deny']);
 
 // A name `process.env` can hold.
 const envName = (value: unknown) =>
@@ -786,6 +857,17 @@ const API_VALUES: Partial<Record<ModEvent, (value: unknown) => boolean>> = {
   'env.get': (value) => value === undefined || text(value),
   'session.cwd': text,
   'session.id': text,
+  'session.identity': (value) =>
+    deniedRead(value) ||
+    (record(value) &&
+      only(value, ['kind', 'isVerified', ...IDENTITY_FIELDS]) &&
+      text(value['kind']) &&
+      typeof value['isVerified'] === 'boolean' &&
+      IDENTITY_FIELDS.every(
+        (field) => value[field] === undefined || text(value[field]),
+      )),
+  'session.messages': (value) =>
+    deniedRead(value) || (Array.isArray(value) && value.every(record)),
   'session.model': text,
   'session.root': text,
   'session.surface': (value) => value === null || SURFACES.includes(value),
@@ -856,7 +938,7 @@ export interface ModModelScope {
 
 export interface ModInvocation {
   id: number;
-  epoch: number;
+  root: ModRoot;
   parent?: ModInvocation;
   modelScope?: ModModelScope;
   closed: boolean;

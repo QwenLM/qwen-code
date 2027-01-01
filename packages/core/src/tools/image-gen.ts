@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -119,7 +120,7 @@ class ImageGenInvocation extends BaseToolInvocation<
       });
 
       const workspacePath = path
-        .relative(this.config.getTargetDir(), this.outputPath)
+        .relative(this.config.storage.getProjectRoot(), this.outputPath)
         .split(path.sep)
         .join('/');
       const metadata: Record<string, string | number | boolean | null> = {
@@ -144,6 +145,7 @@ class ImageGenInvocation extends BaseToolInvocation<
       return {
         llmContent,
         returnDisplay: `Generated image saved to **${this.outputPath}**.`,
+        ...codeModeFields(() => ({ outputFile: this.outputPath })),
         resultFilePaths: [this.outputPath],
         artifacts: [
           {
@@ -170,6 +172,7 @@ export class ImageGenTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name = ToolNames.IMAGE_GEN;
+  override readonly codeModeResultSignature = 'outputFile?: string';
 
   constructor(
     private readonly config: Config,
@@ -200,7 +203,7 @@ export class ImageGenTool extends BaseDeclarativeTool<
       },
       true,
       false,
-      false,
+      true, // shouldDefer
       false,
       'image generation picture poster illustration',
     );

@@ -89,6 +89,8 @@ class HostedMySqlIsolationExtensionTest {
         var metadata = mock(DatabaseMetaData.class);
         var modeQuery = mock(PreparedStatement.class);
         var modes = mock(ResultSet.class);
+        var isolationQuery = mock(PreparedStatement.class);
+        var isolation = mock(ResultSet.class);
         var tables = mock(Statement.class);
         var cleanup = mock(Statement.class);
         var rows = mock(ResultSet.class);
@@ -100,6 +102,11 @@ class HostedMySqlIsolationExtensionTest {
         when(modeQuery.executeQuery()).thenReturn(modes);
         when(modes.next()).thenReturn(true, false);
         when(modes.getString(1)).thenReturn("STRICT_TRANS_TABLES");
+        when(connection.prepareStatement("SELECT @@SESSION.transaction_isolation"))
+                .thenReturn(isolationQuery);
+        when(isolationQuery.executeQuery()).thenReturn(isolation);
+        when(isolation.next()).thenReturn(true, false);
+        when(isolation.getString(1)).thenReturn("READ-COMMITTED");
         when(connection.createStatement()).thenReturn(tables, cleanup);
         when(tables.executeQuery(anyString())).thenReturn(rows);
         when(rows.next()).thenReturn(true, true, false);
@@ -138,9 +145,11 @@ class HostedMySqlIsolationExtensionTest {
             }
         });
 
-        var order = inOrder(modes, modeQuery, rows, tables, cleanup, connection);
+        var order = inOrder(modes, modeQuery, isolation, isolationQuery, rows, tables, cleanup, connection);
         order.verify(modes).close();
         order.verify(modeQuery).close();
+        order.verify(isolation).close();
+        order.verify(isolationQuery).close();
         order.verify(rows).close();
         order.verify(tables).close();
         order.verify(cleanup).execute("SET FOREIGN_KEY_CHECKS = 0");

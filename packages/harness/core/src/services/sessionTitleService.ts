@@ -20,7 +20,7 @@ import { SchemaValidator } from '../utils/schemaValidator.js';
 import { getBusinessInfoFromContext } from '../utils/sessionIdContext.js';
 import { endModelRequestScope } from '../model-request/request-scope.js';
 import { resolveBusinessIdentity } from '../core/agent-lifecycle-state.js';
-import { getClientMetadata } from '../config/brand.js';
+import { getClientMetadata } from '../config/clientIdentity.js';
 import { randomUUID } from 'node:crypto';
 import type { GetModelPolicyCallback } from '../core/model-policy.js';
 import type { Message } from '../protocol/transcript/message.js';

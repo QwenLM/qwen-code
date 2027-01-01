@@ -1,6 +1,6 @@
 ---
 name: codegraph
-description: Analyze indexed codebases via graph database (neug) and vector index (zvec). Covers call graphs, dependencies, dead code, hotspots, module coupling, architecture reports, semantic search, impact analysis, bug root cause from GitHub issues, class diagrams (UML), and PR review (risk scoring, conflict detection, auto-merge candidates, labeling). Also covers creating, inspecting, and repairing a CodeScope index. Use for: code structure, who calls what, why something changed, similar functions, module boundaries, bug tracing, class relationships, PR risk/conflicts, or any question benefiting from a code knowledge graph. Applies when a `.codegraph` index exists in the workspace, or when the user wants to create one.
+description: Build or repair CodeScope indexes. Use .codegraph for call graphs, semantic search, dependencies, hotspots, module coupling, class diagrams, dead code and PR impact.
 ---
 
 # CodeScope Q&A

@@ -1,6 +1,6 @@
 .toolbar {
   width: min(
-    calc(100% - 40px),
+    calc(100% - 2 * var(--chat-gutter, 20px)),
     var(
       --chat-responsive-content-width,
       var(--chat-content-width, var(--chat-regular-content-width, 1000px))

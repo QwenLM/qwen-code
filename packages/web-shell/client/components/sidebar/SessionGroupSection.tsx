@@ -25,6 +25,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import { SessionList } from './SessionList';
 import styles from './WebShellSidebar.module.css';
 
 const GROUP_MENU_PORTAL_STYLE: CSSProperties = {
@@ -38,6 +39,10 @@ export interface SessionGroupSectionProps {
   expanded: boolean;
   color?: DaemonSessionGroupColor;
   icon?: ReactNode;
+  /** Status shown before the count, e.g. how many sessions need the user. */
+  hint?: ReactNode;
+  /** Render only the list, as if the sessions had no group. */
+  hideHeader?: boolean;
   children?: ReactNode;
   itemCount?: number;
   renderChildren?: (visibleCount: number) => ReactNode;
@@ -50,6 +55,8 @@ export interface SessionGroupSectionProps {
   limitSessions?: boolean;
   isTouchActions?: boolean;
   onMenuOpenChange?: (open: boolean) => void;
+  visibleCount?: number;
+  onVisibleCountChange?: (visibleCount: number) => void;
 }
 
 export function SessionGroupSection({
@@ -58,6 +65,8 @@ export function SessionGroupSection({
   expanded,
   color,
   icon,
+  hint,
+  hideHeader,
   children,
   itemCount,
   renderChildren,
@@ -70,6 +79,8 @@ export function SessionGroupSection({
   limitSessions = true,
   isTouchActions = false,
   onMenuOpenChange,
+  visibleCount: controlledVisibleCount,
+  onVisibleCountChange,
 }: SessionGroupSectionProps) {
   const { t } = useI18n();
   const menuOpenRef = useRef(false);
@@ -84,14 +95,41 @@ export function SessionGroupSection({
     },
     [isTouchActions],
   );
-  const [visibleCount, setVisibleCount] = useState(
+  const [internalVisibleCount, setInternalVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,
   );
+  const visibleCount = controlledVisibleCount ?? internalVisibleCount;
+  const controlledVisibleCountRef = useRef(controlledVisibleCount);
+  controlledVisibleCountRef.current = controlledVisibleCount;
+  const onVisibleCountChangeRef = useRef(onVisibleCountChange);
+  onVisibleCountChangeRef.current = onVisibleCountChange;
+  const setVisibleCount = (updater: (count: number) => number) => {
+    const next = updater(visibleCount);
+    if (controlledVisibleCount === undefined) setInternalVisibleCount(next);
+    onVisibleCountChangeRef.current?.(next);
+  };
   const items = Children.toArray(children);
   const total = itemCount ?? items.length;
   useEffect(() => {
-    if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
-  }, [expanded]);
+    if (!expanded) {
+      if (controlledVisibleCount === undefined) {
+        setInternalVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      } else if (controlledVisibleCount !== SIDEBAR_SESSION_PREVIEW_LIMIT) {
+        onVisibleCountChangeRef.current?.(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      }
+    }
+  }, [controlledVisibleCount, expanded]);
+  useEffect(
+    () => () => {
+      if (
+        controlledVisibleCountRef.current !== undefined &&
+        controlledVisibleCountRef.current !== SIDEBAR_SESSION_PREVIEW_LIMIT
+      ) {
+        onVisibleCountChangeRef.current?.(SIDEBAR_SESSION_PREVIEW_LIMIT);
+      }
+    },
+    [],
+  );
   const previewLimited = limitSessions && total > visibleCount;
   const colorClass = color?.startsWith('#')
     ? styles.groupColorCustom
@@ -105,6 +143,34 @@ export function SessionGroupSection({
     : undefined;
   const renameText = renameLabel ?? t('sidebar.groupRename');
   const deleteText = deleteLabel ?? t('sidebar.groupDelete');
+  const list = expanded && (
+    <SessionList className={styles.sessionGroupList}>
+      {renderChildren
+        ? renderChildren(previewLimited ? visibleCount : total)
+        : previewLimited
+          ? items.slice(0, visibleCount)
+          : items}
+      {previewLimited && (
+        <button
+          type="button"
+          className={styles.showAllSessions}
+          onClick={() =>
+            setVisibleCount((count) => count + SIDEBAR_SESSION_EXPAND_STEP)
+          }
+        >
+          {t('sidebar.showMoreSessions', {
+            count: Math.min(SIDEBAR_SESSION_EXPAND_STEP, total - visibleCount),
+          })}
+        </button>
+      )}
+    </SessionList>
+  );
+  if (hideHeader) return list;
+  const title = (
+    <span className={styles.sessionGroupTitle} title={label}>
+      {label}
+    </span>
+  );
   return (
     <section className={styles.sessionGroupSection} aria-label={label}>
       <div className={styles.sessionGroupHeaderRow}>
@@ -125,7 +191,14 @@ export function SessionGroupSection({
               aria-hidden="true"
             />
           )}
-          <span className={styles.sessionGroupTitle}>{label}</span>
+          {hint ? (
+            <span className={styles.sessionGroupSummary}>
+              {title}
+              {hint}
+            </span>
+          ) : (
+            title
+          )}
           <span className={styles.sessionGroupCount}>· {count}</span>
           <span className={styles.sessionGroupChevron} aria-hidden="true">
             {expanded ? (
@@ -218,31 +291,7 @@ export function SessionGroupSection({
           </div>
         )}
       </div>
-      {expanded && (
-        <div className={styles.sessionGroupList}>
-          {renderChildren
-            ? renderChildren(previewLimited ? visibleCount : total)
-            : previewLimited
-              ? items.slice(0, visibleCount)
-              : items}
-          {previewLimited && (
-            <button
-              type="button"
-              className={styles.showAllSessions}
-              onClick={() =>
-                setVisibleCount((count) => count + SIDEBAR_SESSION_EXPAND_STEP)
-              }
-            >
-              {t('sidebar.showMoreSessions', {
-                count: Math.min(
-                  SIDEBAR_SESSION_EXPAND_STEP,
-                  total - visibleCount,
-                ),
-              })}
-            </button>
-          )}
-        </div>
-      )}
+      {list}
     </section>
   );
 }

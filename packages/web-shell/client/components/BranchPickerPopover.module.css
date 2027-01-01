@@ -29,7 +29,10 @@
   border: none;
   background: transparent;
   color: var(--foreground, #e0e0e0);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   outline: none;
   padding: 2px 0;
 }
@@ -61,7 +64,10 @@
   align-items: center;
   gap: 4px;
   padding: 4px 12px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--muted-foreground, #888);
   text-transform: uppercase;
@@ -90,7 +96,10 @@
   padding-block: 5px;
   padding-inline: 20px 12px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground, #e0e0e0);
   white-space: nowrap;
   overflow: hidden;
@@ -133,7 +142,10 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground, #888);
 }
 
@@ -145,7 +157,10 @@
 
 .itemUpstream {
   color: var(--muted-foreground, #666);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -163,7 +178,10 @@
   gap: 8px;
   padding: 6px 12px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground, #e0e0e0);
   border: none;
   background: none;
@@ -207,7 +225,10 @@
   border-radius: 4px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 3px 6px;
   outline: none;
 }
@@ -222,7 +243,10 @@
 
 .statusBar {
   padding: 8px 12px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground, #888);
   border-top: 1px solid var(--border, rgba(128, 128, 128, 0.2));
   white-space: nowrap;
@@ -260,7 +284,10 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px 12px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   border-top: 1px solid var(--border, rgba(128, 128, 128, 0.2));
   background: color-mix(in srgb, var(--destructive, #ef4444) 8%, transparent);
 }
@@ -287,7 +314,10 @@
   border-radius: 4px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 3px 8px;
   cursor: pointer;
 }
@@ -328,14 +358,20 @@
 .empty {
   padding: 16px 12px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground, #888);
 }
 
 .remoteGroupLabel {
   padding-block: 3px 1px;
   padding-inline: 28px 12px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--muted-foreground, #666);
   letter-spacing: 0.3px;
@@ -344,7 +380,10 @@
 .loading {
   padding: 24px 12px;
   text-align: center;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground, #888);
 }
 
@@ -358,7 +397,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground, #888);
 }
@@ -380,7 +422,10 @@
   white-space: normal;
   overflow-wrap: anywhere;
   padding: 2px 10px 6px 32px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.4;
   color: var(--muted-foreground, #888);
 }
@@ -422,7 +467,10 @@
 }
 
 .remotesTitle {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-weight: 600;
   color: var(--muted-foreground, #888);
   text-transform: uppercase;
@@ -435,7 +483,10 @@
   gap: 8px;
   padding-block: 5px;
   padding-inline: 20px 12px;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   color: var(--foreground, #e0e0e0);
 }
 
@@ -451,7 +502,10 @@
 
 .remoteBadge {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 0 4px;
   border: 1px solid var(--border, rgba(128, 128, 128, 0.3));
   border-radius: 3px;
@@ -471,7 +525,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground, #888);
 }
 
@@ -485,7 +542,10 @@
   color: var(--muted-foreground, #888);
   cursor: pointer;
   padding: 2px;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .remoteRemove:hover,
@@ -544,7 +604,10 @@
   border-radius: 4px;
   background: var(--background, transparent);
   color: var(--foreground, #e0e0e0);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 3px 8px;
   cursor: pointer;
 }
@@ -558,4 +621,55 @@
 .addRemoteButton:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.sheet {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Focus target for the open sheet: a non-editable container, so entering the
+   modal never claims activeElement on an input (which on iOS would take focus
+   without raising the keyboard). */
+.sheetBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  outline: none;
+}
+
+.sheetFooter {
+  flex-shrink: 0;
+  padding: 8px 12px 0;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-branch-picker-sheet]) .list {
+    scroll-padding-block: 56px 56px;
+  }
+
+  :global([data-web-shell-branch-picker-sheet]) .searchWrap {
+    padding: 8px 12px;
+  }
+
+  :global([data-web-shell-branch-picker-sheet]) .searchInput,
+  :global([data-web-shell-branch-picker-sheet]) .inlineInputField {
+    min-height: 44px;
+    font-size: max(
+      16px,
+      var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1)))
+    );
+  }
+
+  :global([data-web-shell-branch-picker-sheet]) .item,
+  :global([data-web-shell-branch-picker-sheet]) .actionItem,
+  :global([data-web-shell-branch-picker-sheet]) .backButton,
+  :global([data-web-shell-branch-picker-sheet]) .remoteRemove,
+  :global([data-web-shell-branch-picker-sheet]) .addRemoteButton,
+  :global([data-web-shell-branch-picker-sheet]) .sectionHeader,
+  :global([data-web-shell-branch-picker-sheet]) .pullBlockedButton {
+    min-height: 44px;
+  }
 }

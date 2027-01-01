@@ -39,6 +39,18 @@ const repo = path.dirname(path.dirname(script));
 const SETUP_TIMEOUT_MS = 60_000;
 const WORKER_TIMEOUT_MS = 540_000;
 const CI_TIMEOUT_MS = 2 * WORKER_TIMEOUT_MS + SETUP_TIMEOUT_MS;
+// A self-hosted runner operated from a qwen session inherits its stamps:
+// CLI_VERSION and QWEN_CODE_RELAUNCH_ARGS hijack the production wrapper's
+// --version fast path, and NODE_OPTIONS/BUN_OPTIONS inject preloads. Module
+// scope, so the --ci hop and the identity probes the driver runs before any
+// worker exists are covered too.
+const SESSION_STAMP_ENV = [
+  'NODE_OPTIONS',
+  'BUN_OPTIONS',
+  'CLI_VERSION',
+  'QWEN_CODE_RELAUNCH_ARGS',
+];
+for (const key of SESSION_STAMP_ENV) delete process.env[key];
 const sha = (file) =>
   createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const run = (bin, args, options = {}) => {
@@ -299,7 +311,6 @@ async function worker(root, node, bun, expectedHost) {
     const installFixture = (dir, manifest) => {
       const live = path.join(dir, 'installed');
       fs.mkdirSync(live, { recursive: true });
-      fs.mkdirSync(live + '.old');
       fs.mkdirSync(path.join(live, 'lib'));
       for (const entry of ['cli.js', 'cli-entry.js']) {
         fs.writeFileSync(
@@ -313,7 +324,29 @@ async function worker(root, node, bun, expectedHost) {
         JSON.stringify(manifest),
       );
       fs.writeFileSync(path.join(live, 'sentinel'), 'original live');
-      fs.writeFileSync(path.join(live + '.old', 'sentinel'), 'original backup');
+      const backup = live + '.old';
+      const runtime = manifest?.runtime === 'bun' ? 'bun' : 'node';
+      fs.mkdirSync(path.join(backup, 'lib'), { recursive: true });
+      for (const entry of ['cli.js', 'cli-entry.js']) {
+        fs.writeFileSync(
+          path.join(backup, 'lib', entry),
+          "console.log('1.0.0');",
+        );
+      }
+      fs.writeFileSync(
+        path.join(backup, 'manifest.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          version: '1.0.0',
+          target,
+          runtime,
+        }),
+      );
+      const interpreter = path.join(backup, runtime, 'bin', runtime);
+      fs.mkdirSync(path.dirname(interpreter), { recursive: true });
+      fs.writeFileSync(interpreter, '');
+      fs.chmodSync(interpreter, 0o755);
+      fs.writeFileSync(path.join(backup, 'sentinel'), 'original backup');
       return live;
     };
     const clean = (dir) => {
@@ -671,13 +704,6 @@ async function worker(root, node, bun, expectedHost) {
           phase = `${runtime}/${mode}/ambient/${actualVersion}`;
           const legStarted = performance.now();
           const controlEnv = { ...process.env };
-          for (const key of Object.keys(controlEnv))
-            if (
-              /^(NODE_OPTIONS|BUN_OPTIONS|CLI_VERSION|QWEN_CODE_RELAUNCH_ARGS)$/i.test(
-                key,
-              )
-            )
-              delete controlEnv[key];
           assert.equal(
             run(binaries[runtime], [launcher, '--version'], {
               env: controlEnv,
@@ -1147,8 +1173,6 @@ if (process.argv[2] === '--ci') {
       NODE_EXTRA_CA_CERTS: path.join(root, 'cert.pem'),
     };
     delete env.NODE_TLS_REJECT_UNAUTHORIZED;
-    for (const key of Object.keys(env))
-      if (/^(NODE_OPTIONS|BUN_OPTIONS)$/i.test(key)) delete env[key];
     for (const [host, bin] of [
       ['node', node],
       ['bun', bun],

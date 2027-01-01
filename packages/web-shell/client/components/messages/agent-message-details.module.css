@@ -17,6 +17,14 @@
   gap: 6px;
 }
 
+.thought {
+  margin-top: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
 .statusLabel {
   font-weight: 600;
 }
@@ -55,10 +63,6 @@
   flex-shrink: 0;
 }
 
-.stepIconRunning {
-  animation: agent-step-spin 1s linear infinite;
-}
-
 .stepIconDone {
   color: var(--success-color);
 }
@@ -70,18 +74,6 @@
 /* A step that never finished because its run ended. */
 .stepIconStopped {
   color: var(--muted-foreground);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .stepIconRunning {
-    animation: none;
-  }
-}
-
-@keyframes agent-step-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .stepText {

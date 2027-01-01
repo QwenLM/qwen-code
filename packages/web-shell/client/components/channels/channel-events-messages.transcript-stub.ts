@@ -4,6 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const CHANNEL_EVENTS_MESSAGES_EN = {};
-export const CHANNEL_EVENTS_MESSAGES_ZH = {};
-export const CHANNEL_EVENTS_MESSAGES_RU = {};
+type ChannelEventsMessage =
+  | string
+  | ((vars?: Record<string, string | number>) => string);
+
+export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
+  {};
+export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
+  {};
+export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
+  {};
+export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
+  {};

@@ -7,7 +7,7 @@
 // Files for 'qwen mcp approve' / 'qwen mcp reject' commands (issue #4615).
 import type { CommandModule } from 'yargs';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
-import { isGatedMcpScope } from '@qwen-code/qwen-code-core';
+import { isGatedMcpScope } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { loadSettings } from '../../config/settings.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
@@ -68,7 +68,11 @@ async function setProjectServerStatus(
     }
     // The decision binds to this exact config's hash: editing the server in
     // its source file later returns it to pending (issue #4615).
-    await approvals.setState(cwd, target, config, status);
+    const saved = await approvals.setState(cwd, target, config, status);
+    if (saved === false) {
+      process.exitCode = 1;
+      return;
+    }
     writeStdoutLine(
       `${verb} MCP server "${target}" (bound to its current config).`,
     );

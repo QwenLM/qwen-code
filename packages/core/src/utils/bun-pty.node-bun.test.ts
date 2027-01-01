@@ -423,7 +423,7 @@ if (!result.impl) {
 }
 const pty = result.impl.module.spawn(
   '/bin/sh',
-  ['-c', "awk 'BEGIN{for(i=0;i<" + LINES + ";i++)print \\"LINE \\" i}'; sleep 30"],
+  ['-c', "stty -opost || exit 1; awk 'BEGIN{for(i=0;i<" + LINES + ";i++)print \\"LINE \\" i}'; sleep 30"],
   { cols: 80, rows: 24, cwd: process.cwd(), env: process.env },
 );
 let output = '';
@@ -444,12 +444,13 @@ for (let i = 0; i < 300; i += 1) {
   pty.resume();
 }
 const expected =
-  Array.from({ length: LINES }, (_, i) => 'LINE ' + i).join('\\r\\n') + '\\r\\n';
+  Array.from({ length: LINES }, (_, i) => 'LINE ' + i).join('\\n') + '\\n';
+const lastLine = 'LINE ' + (LINES - 1) + '\\n';
 const streamDeadline = Date.now() + 20_000;
-while (!output.includes('LINE ' + (LINES - 1)) && Date.now() < streamDeadline) {
+while (!output.includes(lastLine) && Date.now() < streamDeadline) {
   await new Promise((resolve) => setTimeout(resolve, 25));
 }
-if (!output.includes('LINE ' + (LINES - 1))) {
+if (!output.includes(lastLine)) {
   console.error('timed out waiting for the complete toggled stream');
   pty.kill();
   await new Promise((resolve) => setTimeout(resolve, 200));
@@ -457,7 +458,7 @@ if (!output.includes('LINE ' + (LINES - 1))) {
 }
 pty.kill();
 await new Promise((resolve) => setTimeout(resolve, 200));
-const lines = output.split('\\r\\n').filter((l) => l.length > 0);
+const lines = output.split('\\n').filter((l) => l.length > 0);
 const byteExact = output === expected;
 const linesComplete = lines.length === LINES &&
   lines.every((l, i) => l === 'LINE ' + i);

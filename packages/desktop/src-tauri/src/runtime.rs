@@ -1,4 +1,5 @@
-use command_group::{CommandGroup, GroupChild};
+#[cfg(unix)]
+use command_group::{CommandGroup, GroupChild, Signal, UnixChildExt};
 use rand::RngCore;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -7,33 +8,137 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard, OnceLock,
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use url::Url;
 
 const LISTEN_PREFIX: &str = "qwen serve listening on ";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 const HEALTH_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GracefulStopOutcome {
+    NoChild,
+    Exited,
+    Unverified,
+}
+
+impl GracefulStopOutcome {
+    pub(crate) fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Unverified, _) | (_, Self::Unverified) => Self::Unverified,
+            (Self::Exited, _) | (_, Self::Exited) => Self::Exited,
+            (Self::NoChild, Self::NoChild) => Self::NoChild,
+        }
+    }
+
+    pub(crate) fn verified(self) -> bool {
+        !matches!(self, Self::Unverified)
+    }
+}
 const FAILURE_OUTPUT_LIMIT: usize = 16 * 1024;
 static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-#[derive(Clone, serde::Serialize)]
+struct SharedChildInner {
+    child: Mutex<Option<GroupChild>>,
+    outcome: OnceLock<GracefulStopOutcome>,
+    stop_unconfirmed: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SharedChild {
+    inner: Arc<SharedChildInner>,
+}
+
+impl SharedChild {
+    #[cfg(all(unix, test))]
+    fn new(child: GroupChild) -> Self {
+        Self::from_child(Some(child), Arc::default())
+    }
+
+    #[cfg(test)]
+    fn empty() -> Self {
+        Self::from_child(None, Arc::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seeded_for_test(outcome: GracefulStopOutcome) -> Self {
+        let handle = Self::empty();
+        handle.stop_with_operation(|_| outcome);
+        handle
+    }
+
+    fn from_child(child: Option<GroupChild>, stop_unconfirmed: Arc<AtomicBool>) -> Self {
+        Self {
+            inner: Arc::new(SharedChildInner {
+                child: Mutex::new(child),
+                outcome: OnceLock::new(),
+                stop_unconfirmed,
+            }),
+        }
+    }
+
+    fn lock_child(&self) -> MutexGuard<'_, Option<GroupChild>> {
+        match self.inner.child.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn stop_with(&self, graceful_timeout: Option<Duration>) -> GracefulStopOutcome {
+        self.stop_with_operation(move |taken| match taken {
+            Some(mut child) => {
+                let waited = match graceful_timeout {
+                    Some(timeout) => stop_runtime_child_gracefully(&mut child, timeout),
+                    None => stop_runtime_child(&mut child),
+                };
+                stop_outcome(true, waited)
+            }
+            None => stop_outcome(false, false),
+        })
+    }
+
+    fn stop_with_operation<F>(&self, operation: F) -> GracefulStopOutcome
+    where
+        F: FnOnce(Option<GroupChild>) -> GracefulStopOutcome,
+    {
+        *self.inner.outcome.get_or_init(|| {
+            let taken = self.lock_child().take();
+            let outcome = operation(taken);
+            // Startup cleanup can drop the last pending handle before the next
+            // stop sees it. Publish failure before releasing any waiting caller.
+            if !outcome.verified() {
+                crate::latch_stop_unconfirmed(&self.inner.stop_unconfirmed);
+            }
+            outcome
+        })
+    }
+}
+
+#[cfg(windows)]
+mod windows_job;
+#[cfg(windows)]
+use windows_job::{spawn_runtime_group, GroupChild};
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RuntimeStopped {
-    runtime_id: u64,
-    status: String,
+pub(crate) struct RuntimeStopped {
+    pub(crate) runtime_id: u64,
+    pub(crate) status: String,
 }
 
 pub struct DesktopRuntime {
     id: u64,
     pub base_url: Url,
     token: String,
-    child: Arc<Mutex<Option<GroupChild>>>,
+    child: SharedChild,
     stopping: Arc<AtomicBool>,
+    monitored: AtomicBool,
 }
 
 impl DesktopRuntime {
@@ -44,8 +149,9 @@ impl DesktopRuntime {
     pub fn start(
         app: &AppHandle,
         workspace: &Path,
+        conversations_dir: Option<&Path>,
         log_path: &Path,
-        on_spawned: impl FnOnce(Arc<Mutex<Option<GroupChild>>>, Arc<AtomicBool>),
+        on_spawned: impl FnOnce(SharedChild, Arc<AtomicBool>),
     ) -> Result<Self, String> {
         let id = NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed);
         let layout = RuntimeLayout::resolve(app)?;
@@ -54,36 +160,36 @@ impl DesktopRuntime {
         let mut command = Command::new(&layout.node);
         command
             .arg(&layout.entry)
-            .args(runtime_arguments(workspace))
+            .args(runtime_arguments(workspace, conversations_dir))
             .current_dir(workspace)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("QWEN_CODE_DESKTOP", "1")
             .env("QWEN_SERVER_TOKEN", &token);
-        // macOS GUI apps inherit launchd's minimal PATH, which hides user
-        // tooling (gh, docker, Homebrew, CLIs in ~/.local/bin) from the
-        // daemon's shell subprocesses; prepend the standard locations.
-        apply_daemon_path_env(&mut command);
+        apply_daemon_env(&mut command);
 
+        let log = Arc::new(Mutex::new(open_log(log_path)?));
         let mut child = spawn_runtime_group(&mut command)
             .map_err(|error| format!("Failed to start bundled Qwen Code runtime: {error}"))?;
-        let Some(stdout) = child.inner().stdout.take() else {
-            stop_runtime_child(&mut child);
-            return Err("Bundled runtime stdout was not captured.".to_string());
-        };
-        let Some(stderr) = child.inner().stderr.take() else {
-            stop_runtime_child(&mut child);
-            return Err("Bundled runtime stderr was not captured.".to_string());
+        let stdout = child.inner().stdout.take();
+        let stderr = child.inner().stderr.take();
+        let child = SharedChild::from_child(
+            Some(child),
+            Arc::clone(&app.state::<crate::ApplicationState>().stop_unconfirmed),
+        );
+        let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
+            stop_runtime_handle(&child);
+            return Err("Bundled runtime output was not captured.".to_string());
         };
         let failure_output = Arc::new(Mutex::new(String::new()));
-        let log = match open_log(log_path) {
-            Ok(log) => Arc::new(Mutex::new(log)),
-            Err(error) => {
-                stop_runtime_child(&mut child);
-                return Err(error);
-            }
-        };
+        if std::env::var_os("QWEN_CLI_ENTRY").is_some() {
+            append_log(
+                &log,
+                "desktop",
+                "Ignoring inherited QWEN_CLI_ENTRY to use the bundled CLI.",
+            );
+        }
         let (listen_sender, listen_receiver) = std::sync::mpsc::channel();
         capture_stdout(
             stdout,
@@ -96,9 +202,8 @@ impl DesktopRuntime {
         // Share the child before blocking on startup so a concurrent stop
         // (app exit, restart, or a newer start) can kill an in-flight daemon
         // instead of orphaning it in its own process group.
-        let child = Arc::new(Mutex::new(Some(child)));
         let stopping = Arc::new(AtomicBool::new(false));
-        on_spawned(Arc::clone(&child), Arc::clone(&stopping));
+        on_spawned(child.clone(), Arc::clone(&stopping));
 
         let base_url = match wait_for_listening(&child, listen_receiver, &token, &failure_output) {
             Ok(url) => url,
@@ -107,28 +212,80 @@ impl DesktopRuntime {
                 return Err(error);
             }
         };
-        monitor_runtime(app.clone(), id, Arc::clone(&child), Arc::clone(&stopping));
-
         Ok(Self {
             id,
             base_url,
             token,
             child,
             stopping,
+            monitored: AtomicBool::new(false),
         })
     }
 
-    pub fn stop(&self) {
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u64) -> Self {
+        Self {
+            id,
+            base_url: Url::parse("http://127.0.0.1:1/").expect("test runtime URL"),
+            token: "test-token".to_string(),
+            child: SharedChild::from_child(None, Arc::new(AtomicBool::new(false))),
+            stopping: Arc::new(AtomicBool::new(false)),
+            monitored: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_monitored(&self) -> bool {
+        self.monitored.load(Ordering::SeqCst)
+    }
+
+    pub fn monitor_with<F>(&self, emit: F)
+    where
+        F: Fn(RuntimeStopped) + Send + Sync + 'static,
+    {
+        self.monitored.store(true, Ordering::SeqCst);
+        monitor_runtime(
+            self.id,
+            self.child.clone(),
+            Arc::clone(&self.stopping),
+            emit,
+        );
+    }
+
+    pub fn stop(&self) -> GracefulStopOutcome {
         self.stopping.store(true, Ordering::SeqCst);
-        stop_runtime_handle(&self.child);
+        stop_runtime_handle(&self.child)
+    }
+
+    pub fn stop_gracefully(&self, graceful_timeout: Duration) -> GracefulStopOutcome {
+        self.stopping.store(true, Ordering::SeqCst);
+        graceful_stop_runtime_handle(&self.child, graceful_timeout)
     }
 
     pub fn base_url(&self) -> &Url {
         &self.base_url
     }
 
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     pub fn authenticated_web_url(&self) -> Url {
         let mut url = self.base_url.clone();
+        url.set_fragment(Some(&format!("token={}", self.token)));
+        url
+    }
+
+    pub fn authenticated_session_url(&self, session_id: &str, workspace_id: Option<&str>) -> Url {
+        let mut url = self.base_url.clone();
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments.clear();
+            segments.push("session");
+            segments.push(session_id);
+        }
+        if let Some(id) = workspace_id.filter(|value| !value.is_empty()) {
+            url.query_pairs_mut().append_pair("workspace", id);
+        }
         url.set_fragment(Some(&format!("token={}", self.token)));
         url
     }
@@ -140,19 +297,7 @@ impl Drop for DesktopRuntime {
     }
 }
 
-// Spawns the runtime child in its own process group. On Windows the bundled
-// Node.js binary is a console application, so creating it from the desktop
-// (a GUI application) without `CREATE_NO_WINDOW` allocates a visible terminal
-// window for it, and closing that window stops the runtime (#9043). The flag
-// must be set through the group builder: `group_spawn` replaces the command's
-// creation flags with the builder's own.
-#[cfg(windows)]
-fn spawn_runtime_group(command: &mut Command) -> std::io::Result<GroupChild> {
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    command.group().creation_flags(CREATE_NO_WINDOW).spawn()
-}
-
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn spawn_runtime_group(command: &mut Command) -> std::io::Result<GroupChild> {
     command.group_spawn()
 }
@@ -314,22 +459,138 @@ fn open_log(path: &Path) -> Result<File, String> {
         .map_err(|error| format!("Failed to open desktop runtime log: {error}"))
 }
 
-fn stop_runtime_child(child: &mut GroupChild) {
-    let _ = child.kill();
-    let _ = child.wait();
+#[cfg(windows)]
+fn stop_runtime_child(child: &mut GroupChild) -> bool {
+    child.terminate_and_wait(Duration::from_secs(2))
 }
 
-// Kills and reaps the child behind a shared startup/runtime handle. The
-// `Option::take` makes concurrent stops (pending stop vs `DesktopRuntime::stop`)
-// idempotent: whichever runs first owns the kill.
-pub(crate) fn stop_runtime_handle(child: &Mutex<Option<GroupChild>>) {
-    let taken = match child.lock() {
-        Ok(mut guard) => guard.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
-    };
-    if let Some(mut child) = taken {
-        stop_runtime_child(&mut child);
+#[cfg(unix)]
+fn kill_group_alive(pgid: i32) -> bool {
+    if pgid <= 0 {
+        return false;
     }
+    let result = unsafe { libc::kill(-pgid, 0) };
+    if result == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn proc_stat_group(stat: &[u8]) -> Option<(i32, bool)> {
+    // Linux comm can contain ')' and arbitrary bytes, including truncated UTF-8.
+    let end = stat.iter().rposition(|byte| *byte == b')')?;
+    let mut fields = std::str::from_utf8(&stat[end + 1..])
+        .ok()?
+        .split_ascii_whitespace();
+    let state = fields.next()?;
+    let pgid = fields.nth(1)?.parse().ok()?;
+    Some((pgid, !matches!(state, "Z" | "X" | "x")))
+}
+
+#[cfg(target_os = "linux")]
+fn process_group_alive(pgid: i32) -> bool {
+    if !kill_group_alive(pgid) {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return kill_group_alive(pgid);
+    };
+    let mut saw_zombie = false;
+    for entry in entries.flatten() {
+        let Ok(_pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
+            continue;
+        };
+        let Some((member_pgid, alive)) = proc_stat_group(&stat) else {
+            continue;
+        };
+        if member_pgid == pgid {
+            if alive {
+                return true;
+            }
+            saw_zombie = true;
+        }
+    }
+    // An incomplete /proc scan is not proof of exit. Only ignore a group
+    // that is still present when we actually observed its zombie members.
+    !saw_zombie && kill_group_alive(pgid)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_group_alive(pgid: i32) -> bool {
+    kill_group_alive(pgid)
+}
+
+#[cfg(unix)]
+fn wait_for_process_group_exit(child: &mut GroupChild, timeout: Duration) -> bool {
+    let pgid = child.id() as i32;
+    let deadline = Instant::now() + timeout;
+    loop {
+        // Reap the leader without blocking past the deadline, even if a
+        // signal failed or the process is stuck in uninterruptible I/O.
+        if matches!(child.try_wait(), Ok(Some(_))) && !process_group_alive(pgid) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        thread::sleep(STOP_POLL_INTERVAL.min(deadline - now));
+    }
+}
+
+#[cfg(unix)]
+fn stop_runtime_child(child: &mut GroupChild) -> bool {
+    let _ = child.kill();
+    wait_for_process_group_exit(child, Duration::from_secs(2))
+}
+
+#[cfg(all(unix, test))]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if result == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(unix)]
+fn stop_runtime_child_gracefully(child: &mut GroupChild, graceful_timeout: Duration) -> bool {
+    let _ = child.signal(Signal::SIGTERM);
+    wait_for_process_group_exit(child, graceful_timeout) || stop_runtime_child(child)
+}
+
+#[cfg(windows)]
+fn stop_runtime_child_gracefully(child: &mut GroupChild, _graceful_timeout: Duration) -> bool {
+    // Always terminate the whole job, even if the leader already exited.
+    stop_runtime_child(child)
+}
+
+fn stop_outcome(took_child: bool, wait_succeeded: bool) -> GracefulStopOutcome {
+    match (took_child, wait_succeeded) {
+        (false, _) => GracefulStopOutcome::NoChild,
+        (true, true) => GracefulStopOutcome::Exited,
+        (true, false) => GracefulStopOutcome::Unverified,
+    }
+}
+
+// Pending and running handles share one stop and its final observation.
+pub(crate) fn stop_runtime_handle(child: &SharedChild) -> GracefulStopOutcome {
+    child.stop_with(None)
+}
+
+// Report success only after observing the entire process group or job exit.
+pub(crate) fn graceful_stop_runtime_handle(
+    child: &SharedChild,
+    graceful_timeout: Duration,
+) -> GracefulStopOutcome {
+    child.stop_with(Some(graceful_timeout))
 }
 
 fn append_log(log: &Mutex<File>, stream: &str, line: &str) {
@@ -341,50 +602,42 @@ fn append_log(log: &Mutex<File>, stream: &str, line: &str) {
     let _ = log.flush();
 }
 
-fn monitor_runtime(
-    app: AppHandle,
-    id: u64,
-    child: Arc<Mutex<Option<GroupChild>>>,
-    stopping: Arc<AtomicBool>,
-) {
+fn monitor_exit_signal(stopping: bool, exit: Option<String>) -> Option<String> {
+    if stopping {
+        None
+    } else {
+        exit
+    }
+}
+
+fn monitor_runtime<F>(id: u64, child: SharedChild, stopping: Arc<AtomicBool>, emit: F)
+where
+    F: Fn(RuntimeStopped) + Send + Sync + 'static,
+{
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(250));
         if stopping.load(Ordering::SeqCst) {
             return;
         }
         let exit = {
-            let mut guard = match child.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let mut guard = child.lock_child();
             let Some(process) = guard.as_mut() else {
                 return;
             };
             match process.try_wait() {
-                Ok(Some(status)) => {
-                    if let Some(mut process) = guard.take() {
-                        let _ = process.kill();
-                    }
-                    Some(status.to_string())
-                }
+                Ok(Some(status)) => Some(status.to_string()),
                 Ok(None) => None,
-                Err(error) => {
-                    if let Some(mut process) = guard.take() {
-                        let _ = process.kill();
-                    }
-                    Some(format!("failed to inspect daemon: {error}"))
-                }
+                Err(error) => Some(format!("failed to inspect daemon: {error}")),
             }
         };
         if let Some(status) = exit {
-            if !stopping.load(Ordering::SeqCst) {
-                let _ = app.emit(
-                    "runtime-process-stopped",
-                    RuntimeStopped {
-                        runtime_id: id,
-                        status,
-                    },
-                );
+            let _ = stop_runtime_handle(&child);
+            if let Some(status) = monitor_exit_signal(stopping.load(Ordering::SeqCst), Some(status))
+            {
+                emit(RuntimeStopped {
+                    runtime_id: id,
+                    status,
+                });
             }
             return;
         }
@@ -410,11 +663,8 @@ enum StartupChildState {
     Stopped,
 }
 
-fn startup_child_state(child: &Mutex<Option<GroupChild>>) -> Result<StartupChildState, String> {
-    let mut guard = match child.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+fn startup_child_state(child: &SharedChild) -> Result<StartupChildState, String> {
+    let mut guard = child.lock_child();
     let Some(process) = guard.as_mut() else {
         return Ok(StartupChildState::Stopped);
     };
@@ -426,7 +676,7 @@ fn startup_child_state(child: &Mutex<Option<GroupChild>>) -> Result<StartupChild
 }
 
 fn wait_for_listening(
-    child: &Mutex<Option<GroupChild>>,
+    child: &SharedChild,
     listen_receiver: std::sync::mpsc::Receiver<Url>,
     token: &str,
     failure_output: &Mutex<String>,
@@ -467,8 +717,17 @@ fn wait_for_listening(
     }
 }
 
+fn build_health_wait_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(HEALTH_REQUEST_TIMEOUT))
+        .max_redirects(0)
+        .proxy(None)
+        .build()
+        .into()
+}
+
 fn wait_for_health(
-    child: &Mutex<Option<GroupChild>>,
+    child: &SharedChild,
     base_url: Url,
     token: &str,
     deadline: Instant,
@@ -482,10 +741,7 @@ fn wait_for_health(
     let health_url = base_url
         .join("health?deep=true")
         .map_err(|error| format!("Failed to construct runtime health URL: {error}"))?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(HEALTH_REQUEST_TIMEOUT))
-        .build()
-        .into();
+    let agent = build_health_wait_agent();
     while Instant::now() < deadline {
         match startup_child_state(child)? {
             StartupChildState::Running => {}
@@ -534,8 +790,8 @@ fn startup_error(message: &str, output: &Mutex<String>) -> String {
     }
 }
 
-fn runtime_arguments(workspace: &Path) -> Vec<OsString> {
-    [
+fn runtime_arguments(workspace: &Path, conversations_dir: Option<&Path>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
         OsString::from("serve"),
         OsString::from("--port"),
         OsString::from("0"),
@@ -544,10 +800,15 @@ fn runtime_arguments(workspace: &Path) -> Vec<OsString> {
         OsString::from("--require-auth"),
         OsString::from("--workspace"),
         workspace.as_os_str().to_owned(),
-        OsString::from("--no-open"),
     ]
     .into_iter()
-    .collect()
+    .collect();
+    if let Some(dir) = conversations_dir {
+        args.push(OsString::from("--conversations-dir"));
+        args.push(dir.as_os_str().to_owned());
+    }
+    args.push(OsString::from("--no-open"));
+    args
 }
 
 // macOS apps launched from Finder or Dock run in launchd's GUI domain and
@@ -593,7 +854,11 @@ fn merged_daemon_path(inherited: &str, prepend: &[String]) -> String {
     merged.join(":")
 }
 
-fn apply_daemon_path_env(command: &mut Command) {
+fn apply_daemon_env(command: &mut Command) {
+    // ACP children must use the same bundled entry as the daemon (process.argv[1]).
+    command.env_remove("QWEN_CLI_ENTRY");
+
+    // macOS GUI apps inherit launchd's minimal PATH, which hides user tooling.
     let prepend = daemon_path_prepend_entries();
     if prepend.is_empty() {
         return;
@@ -607,20 +872,23 @@ fn apply_daemon_path_env(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_failure_output, apply_daemon_path_env, daemon_path_prepend_entries,
-        merged_daemon_path, parse_listening_url, resolve_workspace, runtime_arguments,
-        DesktopRuntime, RuntimeStopped, FAILURE_OUTPUT_LIMIT,
+        append_failure_output, apply_daemon_env, build_health_wait_agent,
+        daemon_path_prepend_entries, merged_daemon_path, monitor_exit_signal, parse_listening_url,
+        resolve_workspace, runtime_arguments, stop_runtime_handle, DesktopRuntime,
+        GracefulStopOutcome, RuntimeStopped, SharedChild, FAILURE_OUTPUT_LIMIT,
     };
     #[cfg(unix)]
-    use super::{stop_runtime_handle, wait_for_listening};
+    use super::{
+        graceful_stop_runtime_handle, is_pid_alive, process_group_alive, spawn_runtime_group,
+        stop_outcome, wait_for_listening,
+    };
     #[cfg(windows)]
-    use super::{layout_from_root, spawn_runtime_group};
+    use super::{layout_from_root, spawn_runtime_group, stop_runtime_child_gracefully};
     use std::path::Path;
     #[cfg(windows)]
     use std::path::PathBuf;
-    #[cfg(unix)]
-    use std::sync::Arc;
     use std::sync::Mutex;
+    use std::time::Duration;
     use url::Url;
 
     #[test]
@@ -687,8 +955,9 @@ mod tests {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        let output = spawn_runtime_group(&mut command)
-            .expect("spawn hidden runtime child")
+        let child = spawn_runtime_group(&mut command).expect("spawn hidden runtime child");
+        let output = child
+            .process
             .wait_with_output()
             .expect("collect hidden runtime child output");
         assert!(
@@ -742,19 +1011,31 @@ mod tests {
             id: 1,
             base_url: Url::parse("http://127.0.0.1:49152/").expect("base URL"),
             token: "secret-token".to_string(),
-            child: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            child: super::SharedChild::empty(),
             stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            monitored: std::sync::atomic::AtomicBool::new(false),
         };
         assert_eq!(
             runtime.authenticated_web_url().as_str(),
             "http://127.0.0.1:49152/#token=secret-token"
         );
         assert_eq!(runtime.base_url().as_str(), "http://127.0.0.1:49152/");
+        assert_eq!(runtime.token(), "secret-token");
+        assert_eq!(
+            runtime
+                .authenticated_session_url("sess/1 2", Some("ws_alpha"))
+                .as_str(),
+            "http://127.0.0.1:49152/session/sess%2F1%202?workspace=ws_alpha#token=secret-token"
+        );
+        assert_eq!(
+            runtime.authenticated_session_url("sess-1", None).as_str(),
+            "http://127.0.0.1:49152/session/sess-1#token=secret-token"
+        );
     }
 
     #[test]
     fn runtime_arguments_enable_ephemeral_authenticated_web_shell() {
-        let args = runtime_arguments(Path::new("/tmp/workspace"));
+        let args = runtime_arguments(Path::new("/tmp/workspace"), None);
         let args: Vec<_> = args
             .iter()
             .map(|value| value.to_string_lossy().into_owned())
@@ -770,6 +1051,34 @@ mod tests {
                 "--require-auth",
                 "--workspace",
                 "/tmp/workspace",
+                "--no-open",
+            ]
+        );
+    }
+
+    #[test]
+    fn runtime_arguments_forward_the_selected_conversations_dir() {
+        let args = runtime_arguments(
+            Path::new("/tmp/workspace"),
+            Some(Path::new("/Users/dev/QwenConversations")),
+        );
+        let args: Vec<_> = args
+            .iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "serve",
+                "--port",
+                "0",
+                "--hostname",
+                "127.0.0.1",
+                "--require-auth",
+                "--workspace",
+                "/tmp/workspace",
+                "--conversations-dir",
+                "/Users/dev/QwenConversations",
                 "--no-open",
             ]
         );
@@ -838,9 +1147,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn daemon_ignores_inherited_cli_entry() {
+        let mut command = std::process::Command::new("node");
+        apply_daemon_env(&mut command);
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "QWEN_CLI_ENTRY" && value.is_none()));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
-    fn apply_daemon_path_env_prepends_macos_locations() {
+    fn apply_daemon_env_prepends_macos_locations() {
         // The inherited PATH is whatever this process has, so recompute the
         // expected value from the same inputs instead of asserting a fixed
         // prefix: missing entries are prepended (in order) and the inherited
@@ -857,7 +1175,7 @@ mod tests {
             &format!("{home}/.local/bin"),
         ];
         let mut command = std::process::Command::new("echo");
-        apply_daemon_path_env(&mut command);
+        apply_daemon_env(&mut command);
         let path = command
             .get_envs()
             .find(|(key, _)| *key == "PATH")
@@ -888,10 +1206,10 @@ mod tests {
 
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn apply_daemon_path_env_is_inert_off_macos() {
+    fn apply_daemon_env_preserves_path_off_macos() {
         let mut command = std::process::Command::new("echo");
-        apply_daemon_path_env(&mut command);
-        assert_eq!(command.get_envs().count(), 0);
+        apply_daemon_env(&mut command);
+        assert!(command.get_envs().all(|(key, _)| key != "PATH"));
     }
 
     #[test]
@@ -934,23 +1252,23 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pending_stop_reaps_a_child_taken_from_the_shared_handle() {
-        let handle = Arc::new(Mutex::new(Some(spawn_sleep("30"))));
+        let handle = SharedChild::new(spawn_sleep("30"));
         let started = std::time::Instant::now();
-        stop_runtime_handle(&handle);
+        assert_eq!(stop_runtime_handle(&handle), GracefulStopOutcome::Exited);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(10),
             "stop blocked, so the child was not killed"
         );
-        assert!(handle.lock().expect("handle").is_none());
+        assert!(handle.lock_child().is_none());
     }
 
     #[cfg(unix)]
     #[test]
     fn wait_for_listening_reports_a_stop_during_startup() {
-        let handle = Arc::new(Mutex::new(Some(spawn_sleep("30"))));
+        let handle = SharedChild::new(spawn_sleep("30"));
         let failure_output = Mutex::new(String::new());
         let (_listen_sender, listen_receiver) = std::sync::mpsc::channel::<Url>();
-        let stopper = Arc::clone(&handle);
+        let stopper = handle.clone();
         let stopper_thread = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(200));
             stop_runtime_handle(&stopper);
@@ -963,5 +1281,517 @@ mod tests {
             "unexpected startup error: {error}"
         );
         stopper_thread.join().expect("stopper thread joins");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_stop_reports_exited_after_sigterm() {
+        use command_group::CommandGroup;
+        let marker_dir = std::env::temp_dir().join(format!(
+            "qwen-desktop-sigterm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&marker_dir).expect("create marker dir");
+        let ready_file = marker_dir.join("ready");
+        let caught_file = marker_dir.join("caught");
+        let script = r#"trap 'echo caught > "$2"; exit 0' TERM; echo ready > "$1"; read -r unused"#;
+        let child = std::process::Command::new("sh")
+            .args(["-c", script, "leader"])
+            .arg(&ready_file)
+            .arg(&caught_file)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .group_spawn()
+            .expect("spawn trap shell");
+        let pid = child.id();
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !ready_file.exists() && std::time::Instant::now() < ready_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ready_file.exists(), "trap shell never became ready");
+        assert!(is_pid_alive(pid));
+
+        let handle = SharedChild::new(child);
+        let started = std::time::Instant::now();
+        let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_secs(3));
+        let caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&marker_dir);
+
+        assert_eq!(
+            outcome,
+            GracefulStopOutcome::Exited,
+            "expected observed exit after SIGTERM"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "SIGTERM exit should not wait out the full grace window"
+        );
+        assert!(
+            caught.contains("caught"),
+            "expected process to run its SIGTERM trap before exiting"
+        );
+        assert!(handle.lock_child().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_stop_escalates_to_kill_when_sigterm_is_ignored() {
+        use command_group::CommandGroup;
+        let marker_dir = std::env::temp_dir().join(format!(
+            "qwen-desktop-sigkill-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&marker_dir).expect("create marker dir");
+        let ready_file = marker_dir.join("ready");
+        let script = r#"trap '' TERM; echo ready > "$1"; read -r unused"#;
+        let child = std::process::Command::new("sh")
+            .args(["-c", script, "leader"])
+            .arg(&ready_file)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .group_spawn()
+            .expect("spawn term-ignoring shell");
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !ready_file.exists() && std::time::Instant::now() < ready_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            ready_file.exists(),
+            "term-ignoring shell never became ready"
+        );
+
+        let pgid = child.id() as i32;
+        let handle = SharedChild::new(child);
+        let started = std::time::Instant::now();
+        let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_millis(200));
+        let elapsed = started.elapsed();
+        let group_alive = process_group_alive(pgid);
+        let _ = std::fs::remove_dir_all(&marker_dir);
+
+        assert_eq!(
+            outcome,
+            GracefulStopOutcome::Exited,
+            "expected observed exit after SIGKILL escalation"
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_millis(180),
+            "expected graceful window before SIGKILL escalation, elapsed: {elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(2));
+        assert!(!group_alive, "process group survived SIGKILL escalation");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_stop_waits_for_group_members_after_leader_exits() {
+        use command_group::CommandGroup;
+        let marker_dir = std::env::temp_dir().join(format!(
+            "qwen-desktop-group-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&marker_dir).expect("create marker dir");
+        let ready_file = marker_dir.join("ready");
+        let caught_file = marker_dir.join("caught");
+        // Keep the worker in a shell builtin. Forking sleep after announcing
+        // readiness races delivery of SIGTERM to the shell and its new child.
+        // Save stdin on fd 3 because the background shell gets /dev/null.
+        let script = r#"
+            exec 3<&0
+            (trap 'echo caught > "$2"; exit 0' TERM; echo ready > "$1"; read -r unused <&3) &
+            exit 0
+        "#;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", script, "worker"])
+            .arg(&ready_file)
+            .arg(&caught_file)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .group_spawn()
+            .expect("spawn group");
+        let pgid = child.id() as i32;
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while std::time::Instant::now() < ready_deadline {
+            if ready_file.exists() && child.try_wait().expect("poll group leader").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            ready_file.exists(),
+            "worker never installed its SIGTERM trap"
+        );
+        assert!(child.try_wait().expect("poll group leader").is_some());
+        assert!(process_group_alive(pgid), "worker exited before stop");
+        let handle = SharedChild::new(child);
+        let outcome = graceful_stop_runtime_handle(&handle, std::time::Duration::from_secs(3));
+        let group_alive = process_group_alive(pgid);
+        let caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&marker_dir);
+
+        assert_eq!(outcome, GracefulStopOutcome::Exited);
+        assert!(
+            caught.contains("caught"),
+            "SIGTERM must reach group members after the leader exits"
+        );
+        assert!(
+            !group_alive,
+            "a process-group member outlived the reported stop"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_stop_of_empty_handle_reports_no_child() {
+        let handle = SharedChild::empty();
+        assert_eq!(
+            graceful_stop_runtime_handle(&handle, std::time::Duration::from_millis(1)),
+            GracefulStopOutcome::NoChild
+        );
+        assert_eq!(stop_runtime_handle(&handle), GracefulStopOutcome::NoChild);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_outcome_merge_prefers_unverified_and_exited() {
+        use super::GracefulStopOutcome::{Exited, NoChild, Unverified};
+        for left in [NoChild, Exited, Unverified] {
+            for right in [NoChild, Exited, Unverified] {
+                let expected = if left == Unverified || right == Unverified {
+                    Unverified
+                } else if left == Exited || right == Exited {
+                    Exited
+                } else {
+                    NoChild
+                };
+                assert_eq!(left.merge(right), expected, "{left:?} + {right:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn linux_proc_stat_handles_non_utf8_and_parentheses_in_worker_names() {
+        assert_eq!(
+            super::proc_stat_group(b"8 (foo) \xff) S 7 42 1"),
+            Some((42, true))
+        );
+        assert_eq!(
+            super::proc_stat_group(b"8 (worker) Z 7 42 1"),
+            Some((42, false))
+        );
+        assert_eq!(super::proc_stat_group(b"8 (partial) R"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn group_wait_times_out_without_blocking_on_a_live_child() {
+        let mut child = spawn_sleep("10");
+        let started = std::time::Instant::now();
+        let exited = super::wait_for_process_group_exit(&mut child, Duration::from_millis(50));
+        let elapsed = started.elapsed();
+        assert!(super::stop_runtime_child(&mut child));
+        assert!(!exited);
+        assert!(elapsed < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn failed_startup_cleanup_blocks_replacement_after_the_handle_is_dropped() {
+        let flag = std::sync::Arc::default();
+        let handle = SharedChild::from_child(None, std::sync::Arc::clone(&flag));
+        handle.stop_with_operation(|_| GracefulStopOutcome::Unverified);
+        drop(handle);
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn concurrent_stops_wait_for_in_flight_and_propagate_failure() {
+        let handle = SharedChild::empty();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let first_handle = handle.clone();
+        let first = std::thread::spawn(move || {
+            first_handle.stop_with_operation(|_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                GracefulStopOutcome::Unverified
+            })
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("first stop entered");
+        let (second_done_tx, second_done_rx) = std::sync::mpsc::channel();
+        let second_handle = handle.clone();
+        let second = std::thread::spawn(move || {
+            let outcome = second_handle.stop_with(Some(Duration::from_millis(10)));
+            let _ = second_done_tx.send(outcome);
+        });
+        assert!(
+            second_done_rx
+                .recv_timeout(Duration::from_millis(150))
+                .is_err(),
+            "second stop reported success while cleanup was still in flight"
+        );
+        release_tx.send(()).expect("release first stop");
+        assert_eq!(
+            first.join().expect("first joins"),
+            GracefulStopOutcome::Unverified
+        );
+        assert_eq!(
+            second_done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("second completes"),
+            GracefulStopOutcome::Unverified
+        );
+        second.join().expect("second joins");
+        assert_eq!(
+            stop_runtime_handle(&handle),
+            GracefulStopOutcome::Unverified,
+            "completed failed stop must keep propagating"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_outcome_keeps_unverified_wait_result() {
+        assert_eq!(stop_outcome(false, true), GracefulStopOutcome::NoChild);
+        assert_eq!(stop_outcome(true, true), GracefulStopOutcome::Exited);
+        assert_eq!(stop_outcome(true, false), GracefulStopOutcome::Unverified);
+    }
+
+    #[test]
+    fn monitor_exit_signal_suppresses_stops_we_initiated() {
+        assert_eq!(
+            monitor_exit_signal(false, Some("exit status: 1".to_string())),
+            Some("exit status: 1".to_string())
+        );
+        assert_eq!(
+            monitor_exit_signal(true, Some("exit status: 0".to_string())),
+            None
+        );
+        assert_eq!(monitor_exit_signal(false, None), None);
+        assert_eq!(monitor_exit_signal(true, None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn monitor_with_emits_when_a_committed_runtime_exits_naturally() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "sleep 0.3"]);
+        let child = spawn_runtime_group(&mut command).expect("spawn monitor child");
+        let runtime = DesktopRuntime {
+            id: 99,
+            base_url: url::Url::parse("http://127.0.0.1:1/").expect("runtime URL"),
+            token: "test-token".to_string(),
+            child: SharedChild::from_child(Some(child), Arc::new(AtomicBool::new(false))),
+            stopping: Arc::new(AtomicBool::new(false)),
+            monitored: AtomicBool::new(false),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        runtime.monitor_with(move |stopped| {
+            let _ = sender.send(stopped);
+        });
+        assert!(runtime.is_monitored());
+        let stopped = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("natural exit notification");
+        assert_eq!(stopped.runtime_id, 99);
+        assert!(!stopped.status.is_empty());
+    }
+
+    #[test]
+    fn health_wait_agent_does_not_follow_redirects() {
+        use std::io::{ErrorKind, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let steal_listener = TcpListener::bind("127.0.0.1:0").expect("bind steal listener");
+        steal_listener
+            .set_nonblocking(true)
+            .expect("nonblocking steal listener");
+        let steal_url = format!(
+            "http://127.0.0.1:{}/health",
+            steal_listener.local_addr().expect("steal addr").port()
+        );
+        let steal_hits = Arc::new(AtomicUsize::new(0));
+        let steal_stop = Arc::new(AtomicBool::new(false));
+        let steal_hits_thread = Arc::clone(&steal_hits);
+        let steal_stop_thread = Arc::clone(&steal_stop);
+        let steal_handle = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            while !steal_stop_thread.load(Ordering::SeqCst) && std::time::Instant::now() < deadline
+            {
+                match steal_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        steal_hits_thread.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}",
+                        );
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").expect("bind redirect listener");
+        let redirect_port = redirect_listener
+            .local_addr()
+            .expect("redirect addr")
+            .port();
+        let redirect_handle = std::thread::spawn(move || {
+            let (mut stream, _) = redirect_listener.accept().expect("accept health request");
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {steal_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").expect("bind proxy recorder");
+        proxy_listener
+            .set_nonblocking(true)
+            .expect("nonblocking proxy recorder");
+        let proxy_url = format!(
+            "http://127.0.0.1:{}",
+            proxy_listener.local_addr().expect("proxy addr").port()
+        );
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_stop = Arc::new(AtomicBool::new(false));
+        let proxy_hits_thread = Arc::clone(&proxy_hits);
+        let proxy_stop_thread = Arc::clone(&proxy_stop);
+        let proxy_handle = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            while !proxy_stop_thread.load(Ordering::SeqCst) && std::time::Instant::now() < deadline
+            {
+                match proxy_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        proxy_hits_thread.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let saved_proxy_env = [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ]
+        .map(|key| (key, std::env::var_os(key)));
+        for key in [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+        ] {
+            std::env::set_var(key, &proxy_url);
+        }
+        std::env::remove_var("NO_PROXY");
+        std::env::remove_var("no_proxy");
+
+        let health_url = format!("http://127.0.0.1:{redirect_port}/health?deep=true");
+        let response_result = build_health_wait_agent()
+            .get(&health_url)
+            .header("Authorization", "Bearer secret-token")
+            .call();
+        for (key, value) in saved_proxy_env {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        let response = response_result.expect("redirect response is returned without following it");
+        assert_eq!(response.status().as_u16(), 302);
+        redirect_handle.join().expect("redirect server finishes");
+        steal_stop.store(true, Ordering::SeqCst);
+        steal_handle.join().expect("steal server finishes");
+        proxy_stop.store(true, Ordering::SeqCst);
+        proxy_handle.join().expect("proxy recorder finishes");
+        assert_eq!(
+            steal_hits.load(Ordering::SeqCst),
+            0,
+            "health polling must not contact redirect targets"
+        );
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "health polling must bypass proxy environment variables"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_stop_waits_for_job_workers_after_leader_exits() {
+        let mut command = std::process::Command::new("cmd");
+        command
+            .args([
+                "/D",
+                "/C",
+                "start",
+                "/B",
+                "ping.exe",
+                "-n",
+                "30",
+                "127.0.0.1",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = spawn_runtime_group(&mut command).expect("spawn parent");
+        let leader_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut leader_exited = false;
+        while std::time::Instant::now() < leader_deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    leader_exited = true;
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(error) => panic!("failed to poll job leader: {error}"),
+            }
+        }
+        assert!(
+            leader_exited,
+            "the leader must exit while its background worker stays in the job"
+        );
+        assert!(child.active_processes().expect("query job") > 0);
+        assert!(
+            stop_runtime_child_gracefully(&mut child, Duration::from_secs(2)),
+            "stop must wait until the whole Windows job is empty"
+        );
+        assert_eq!(child.active_processes().expect("query stopped job"), 0);
     }
 }

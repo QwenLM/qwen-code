@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.channel;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelCredential;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimResponse;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimedDelivery;
@@ -28,6 +30,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -56,6 +59,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * H5b/H5c: the control plane's channel service against the real stores on
@@ -150,7 +156,66 @@ class ManagedChannelServiceTest {
         return new RegisterChannelRequest("email", "agent@example.com",
                 generation, ACTOR, WORKSPACE, ".", new ChannelPolicy("email",
                         "allowlist", List.of("alice@example.com"),
-                        "followup"));
+                        "followup"), null);
+    }
+
+    @Test
+    void registerStoresGitHubChannelCredentialForFallback() {
+        WorkspaceGitHubCredentialStore credentials =
+                mock(WorkspaceGitHubCredentialStore.class,
+                        org.mockito.Mockito.CALLS_REAL_METHODS);
+        service.configureGitHubCredentials(credentials);
+        String ghChannel = "gh-" + UUID.randomUUID();
+        service.register(TENANT, ghChannel, new RegisterChannelRequest(
+                "github", "octocat", 1, ACTOR, WORKSPACE, ".",
+                new ChannelPolicy("github", "allowlist",
+                        List.of("octocat"), "followup"),
+                new ChannelCredential("ghp_channel_token", "github.com")));
+        verify(credentials).validateChannelCredential("ghp_channel_token", "github.com");
+        verify(credentials).setChannelCredential(TENANT, WORKSPACE, ghChannel,
+                1L, "ghp_channel_token", "github.com");
+
+        service.disconnect(TENANT, ghChannel);
+        service.register(TENANT, ghChannel, new RegisterChannelRequest(
+                "github", "octocat", 2, ACTOR, WORKSPACE, ".",
+                new ChannelPolicy("github", "allowlist",
+                        List.of("octocat"), "followup"),
+                null));
+        verify(credentials).setChannelCredential(TENANT, WORKSPACE, ghChannel,
+                2L, null, null);
+    }
+
+    @Test
+    void registerIgnoresCredentialForNonGitHubPlatform() {
+        WorkspaceGitHubCredentialStore credentials =
+                mock(WorkspaceGitHubCredentialStore.class);
+        service.configureGitHubCredentials(credentials);
+        String other = "mail-" + UUID.randomUUID();
+        service.register(TENANT, other, new RegisterChannelRequest(
+                "email", "agent@example.com", 1, ACTOR, WORKSPACE, ".",
+                new ChannelPolicy("email", "allowlist",
+                        List.of("alice@example.com"), "followup"),
+                new ChannelCredential("not-a-github-token", "github.com")));
+        verifyNoInteractions(credentials);
+    }
+
+    @Test
+    void registerRequestBindsTheCredentialFromTheAdapterJsonBody()
+            throws Exception {
+        String body = "{\"platform\":\"github\",\"accountId\":\"octocat\","
+                + "\"accountGeneration\":1,\"actorId\":\"" + ACTOR + "\","
+                + "\"workspaceId\":\"" + WORKSPACE + "\",\"cwdRelative\":\".\","
+                + "\"policy\":{\"adapter\":\"github\","
+                + "\"senderPolicy\":\"allowlist\","
+                + "\"allowedSenders\":[\"octocat\"],"
+                + "\"dispatchMode\":\"followup\"},"
+                + "\"credential\":{\"token\":\"ghp_channel_token\","
+                + "\"host\":\"github.com\"}}";
+        RegisterChannelRequest request =
+                mapper.readValue(body, RegisterChannelRequest.class);
+        assertThat(request.credential()).isNotNull();
+        assertThat(request.credential().token()).isEqualTo("ghp_channel_token");
+        assertThat(request.credential().host()).isEqualTo("github.com");
     }
 
     private static InboundEventRequest event(long generation, String eventId,
@@ -260,7 +325,7 @@ class ManagedChannelServiceTest {
         service.register(TENANT, tabbed, new RegisterChannelRequest(
                 "emai\til", "agent@example.com", 1, ACTOR, WORKSPACE, ".",
                 new ChannelPolicy("emai\til", "allowlist",
-                        List.of("alice@example.com"), "followup")));
+                        List.of("alice@example.com"), "followup"), null));
         InboundAdmission admitted = service.submitInbound(TENANT, tabbed,
                 new InboundEventRequest(1, "1700:97", 1,
                         new RouteScope("chat_thread", null,
@@ -331,7 +396,7 @@ class ManagedChannelServiceTest {
         RegisterChannelRequest padded = new RegisterChannelRequest("email",
                 "agent@example.com", 1, ACTOR + " ", WORKSPACE, ".",
                 new ChannelPolicy("email", "allowlist",
-                        List.of("alice@example.com"), "followup"));
+                        List.of("alice@example.com"), "followup"), null);
         assertThatThrownBy(() -> service.register(TENANT, "padded-actor",
                 padded))
                 .isInstanceOf(ManagedAgentException.class)
@@ -455,6 +520,49 @@ class ManagedChannelServiceTest {
         assertThat(recordSegmentReceipts(admitted.sessionId(), deliveryId))
                 .containsExactly("<m0@example.com>", "<m1@example.com>",
                         "<m2@example.com>");
+    }
+
+    @Test
+    void everyLaterDeliveryStepLinksToTheClaimThatRecordedIt() {
+        SpanRecorder recorder = new SpanRecorder();
+        var deliveries = new JdbcChannelDeliveryRepository(jdbc);
+        deliveries.configureTracer(recorder.tracer);
+        var traced = new ManagedChannelService(instances,
+                new JdbcChannelRouteRepository(jdbc), deliveries,
+                segmentLedger, sessions, workspaces, harness, mapper,
+                Duration.ofMinutes(10), clock::get);
+        traced.configureTracer(recorder.tracer);
+        InboundAdmission admitted = traced.submitInbound(TENANT, channel,
+                event(1, "1700:trace", "private text"));
+        assertThat(recorder.spans("managed_agent.channel.ingress"))
+                .singleElement().satisfies(span -> {
+                    assertThat(SpanRecorder.attribute(span, "session.id"))
+                            .isEqualTo(admitted.sessionId());
+                    assertThat(span.getAttributes().asMap().values().toString())
+                            .doesNotContain("private text", "alice");
+                });
+        String deliveryId = admitted.inputId() + ":reply";
+        plannedDelivery(admitted.sessionId(), deliveryId, admitted.routeId(),
+                "The build is green.", 2);
+
+        traced.claimDeliveries(TENANT, channel, 16);
+        traced.receipt(TENANT, channel, deliveryId,
+                new ReceiptRequest("accepted", 0, "<m0@example.com>", null));
+        jdbc.update("UPDATE ma_delivery SET claimed_at = 1 WHERE delivery_id = ?",
+                deliveryId);
+        clock.set(System.currentTimeMillis());
+        traced.reconcile();
+
+        var steps = recorder.spans("managed_agent.channel.deliver").stream()
+                .filter(span -> deliveryId.equals(SpanRecorder.attribute(span,
+                        "managed_agent.delivery_id"))).toList();
+        assertThat(steps).extracting(span -> SpanRecorder.attribute(span,
+                "managed_agent.delivery_step"))
+                .containsExactly("claim", "receipt", "reconcile");
+        assertThat(SpanRecorder.links(steps.get(0))).isEmpty();
+        assertThat(steps.subList(1, 3)).allSatisfy(span ->
+                assertThat(SpanRecorder.links(span))
+                        .containsExactly(steps.get(0).getSpanId()));
     }
 
     @Test
@@ -1042,6 +1150,24 @@ class ManagedChannelServiceTest {
         assertThat(segmentLedger.list(TENANT, channel, resent.deliveryId()))
                 .extracting(SegmentLedger::ordinal)
                 .containsExactly(0, 1, 2);
+    }
+
+    @Test
+    void resendForwardsTheStableIdempotencyKeyAndConvergesOnTheSameChain() {
+        InboundAdmission admitted = service.submitInbound(TENANT, channel,
+                event(1, "1700:192", "please reply"));
+        String deliveryId = admitted.inputId() + ":reply";
+        plannedDelivery(admitted.sessionId(), deliveryId, admitted.routeId(),
+                "The build is green.", 1);
+        service.claimDeliveries(TENANT, channel, 16);
+        expire(deliveryId);
+        service.reconcile();
+
+        ResendResponse first = service.resend(TENANT, channel, deliveryId, "stable-key");
+        ResendResponse replay = service.resend(TENANT, channel, deliveryId, "stable-key");
+        ResendResponse other = service.resend(TENANT, channel, deliveryId, "other-key");
+        assertThat(replay.deliveryId()).isEqualTo(first.deliveryId());
+        assertThat(other.deliveryId()).isNotEqualTo(first.deliveryId());
     }
 
     @Test
@@ -1673,7 +1799,7 @@ class ManagedChannelServiceTest {
         RegisterChannelRequest moved = new RegisterChannelRequest("email",
                 "agent@example.com", 2, "other-actor", "other-workspace",
                 ".", new ChannelPolicy("email", "allowlist",
-                        List.of("alice@example.com"), "followup"));
+                        List.of("alice@example.com"), "followup"), null);
         assertThatThrownBy(() -> service.register(TENANT, channel, moved))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus())
@@ -2315,13 +2441,8 @@ class ManagedChannelServiceTest {
         @Override
         public Admission submit(String tenantId, String sessionId,
                 String promptId, List<Map<String, Object>> input,
-                String payloadDigest) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public SourceStream stream(String tenantId, String sessionId,
-                long lastEventId, String eventEpoch) {
+                String payloadDigest, String ingestTurnId,
+                java.util.function.BooleanSupplier dispatchLeased) {
             throw new UnsupportedOperationException();
         }
 
@@ -2448,7 +2569,11 @@ class ManagedChannelServiceTest {
                     answer.put("delivery", delivery(deliveryId, "cancelled"));
                 }
                 case "resend_delivery" -> {
-                    String resent = deliveryId + ":r1";
+                    Object resendKeyValue = body.get("resendKey");
+                    String resent = resendKeyValue == null
+                            ? deliveryId + ":r1"
+                            : deliveryId + ":r" + Integer.toHexString(
+                                    String.valueOf(resendKeyValue).hashCode());
                     List<Map<String, Object>> carried;
                     if (chainSegments.containsKey(resent)) {
                         // A replayed resend converges on the chain already

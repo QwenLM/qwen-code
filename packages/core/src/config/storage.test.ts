@@ -369,6 +369,10 @@ describe('Storage – runtime path methods use getRuntimeBaseDir', () => {
     expect(Storage.getGlobalTempDir()).toBe(path.join(customDir, 'tmp'));
   });
 
+  it('getProjectsDir uses custom runtime base dir', () => {
+    expect(Storage.getProjectsDir()).toBe(path.join(customDir, 'projects'));
+  });
+
   it('getGlobalDebugDir uses custom runtime base dir', () => {
     expect(Storage.getGlobalDebugDir()).toBe(path.join(customDir, 'debug'));
   });

@@ -16,6 +16,7 @@ export interface ExcelPreviewSheet {
   name: string;
   rows: (ExcelPreviewCell | null)[][];
   columns: number;
+  columnWidths?: (number | undefined)[];
   truncated: boolean;
   merges: { top: number; left: number; bottom: number; right: number }[];
 }

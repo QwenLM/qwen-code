@@ -13,12 +13,13 @@ import { randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as os from 'node:os';
 import {
-  deriveApprovalModeConfig,
+  createAgentRulesGetter,
   deriveConfig,
   deriveWorktreeConfig,
   installSessionWorkflowRevisionWriteThrough,
-  type Config,
-} from '../../config/config.js';
+} from '../../config/config-derive.js';
+import { deriveApprovalModeConfig } from '../../config/config-approval-mode.js';
+import type { Config } from '../../config/config.js';
 import {
   createWorkflowSandbox,
   debugLogger,
@@ -372,6 +373,8 @@ export class WorkflowExecutionError extends Error {
 export type { WorkflowAgentResult, WorkflowMeta, WorkflowOrchestratorEmitter };
 
 export interface WorkflowRunRequest {
+  maxAgents?: number;
+  defaultModel?: string;
   script: string;
   args: unknown;
   maxWallClockMs?: number;
@@ -977,7 +980,11 @@ async function runSingleDispatch(
       // deliver its answer via user message instead of the script's read.
       refuseSubagentTools === true
         ? { tools: [], disallowedTools: [] }
-        : { tools: ['*'], disallowedTools: WORKFLOW_SUBAGENT_DISALLOWED_TOOLS },
+        : {
+            tools: ['*'],
+            disallowedTools: WORKFLOW_SUBAGENT_DISALLOWED_TOOLS,
+            getConditionalRulesRegistry: createAgentRulesGetter(config),
+          },
       // P-stall: the stall-watchdog emitter observes reasoning-loop events
       // (round/tool/usage) to detect a hang and abort `attemptSignal`.
       emitter,
@@ -2196,16 +2203,23 @@ async function createSchemaConfigOverride(
   schema: Record<string, unknown>,
   validate: WorkflowSchemaValidate,
 ): Promise<Config> {
-  const override = deriveConfig(base);
+  const override = deriveConfig(base, {
+    getPlanExecutionMode: () => base.getPlanExecutionMode?.(),
+  });
   // Same session-global revision contract as the dir-scoped dispatch
   // wrappers — the schema wrapper is the outermost layer when both
   // apply, so its write-through must also reach the wrapped Config
   // (which may itself be a wrapper; the chain bottoms out at the
   // root Config).
   installSessionWorkflowRevisionWriteThrough(override, base);
+  // The subagent may rebuild again for its own skills or MCP servers.
+  // Keep that config as the receiver and bind this dispatch's schema each time.
+  override.createToolRegistry = async function (this: Config, ...args) {
+    const registry = await base.createToolRegistry.call(this, ...args);
+    registry.registerTool(new SyntheticOutputTool(schema, validate));
+    return registry;
+  };
   await rebuildToolRegistryOnOverride(override, base);
-  const registry = override.getToolRegistry();
-  registry.registerTool(new SyntheticOutputTool(schema, validate));
   return override;
 }
 
@@ -2230,7 +2244,10 @@ export class WorkflowOrchestrator {
     // as before.
     const runId = req.runId ?? generateRunId();
 
-    const maxAgents = resolveMaxAgentsPerRun();
+    const maxAgents = Math.min(
+      resolveMaxAgentsPerRun(),
+      req.maxAgents ?? Infinity,
+    );
     const signal = req.abortOnTimeout?.signal;
 
     // P2: the concurrency window throttles AGENT DISPATCHES, not orchestration
@@ -2269,6 +2286,17 @@ export class WorkflowOrchestrator {
     let dispatchTraceCount = 0;
     const emitter = req.emitter;
     const budget = req.budget;
+    const budgetError = (stage: string) => {
+      if (!budget || budget.total === null || budget.remaining() > 0) return;
+      const [runSpent, runCap] = runBudgetFigures(budget);
+      const runExceeded = runCap !== null && runSpent >= runCap;
+      const spent = runExceeded ? runSpent : budget.spent();
+      const total = runExceeded ? runCap : budget.total;
+      debugLogger.warn(
+        `[Workflow] budget gate refused dispatch at ${stage}: runId=${runId} spent=${spent} total=${total}`,
+      );
+      return new WorkflowBudgetExceededError(runId, total, spent);
+    };
     const dependencyContext = new AsyncLocalStorage<{ tails: string[] }>();
     const issueDispatchTrace = (
       prompt: string,
@@ -2506,15 +2534,8 @@ export class WorkflowOrchestrator {
       // `(concurrency_window-1) × per_dispatch_tokens`. The in-scheduler
       // re-check observes budget mutations from already-completed in-flight
       // dispatches, restoring the documented overshoot bound.
-      if (budget && budget.total !== null && budget.remaining() <= 0) {
-        debugLogger.warn(
-          `[Workflow] budget gate refused dispatch at entry: ` +
-            `runId=${runId} spent=${budget.spent()} total=${budget.total}`,
-        );
-        return rejectThroughPauseGate(
-          new WorkflowBudgetExceededError(runId, budget.total, budget.spent()),
-        );
-      }
+      const denied = budgetError('entry');
+      if (denied) return rejectThroughPauseGate(denied);
       // P5 R3 (wenshao #7): agent-count cap runs AFTER the budget gate.
       // See the reordering rationale at the top of countedDispatch.
       if (agentCount >= maxAgents) {
@@ -2578,17 +2599,8 @@ export class WorkflowOrchestrator {
             // flight dispatches. Without this, the entry gate above is
             // bypassed by `parallel()` (all N thunks fire-check-queue in one
             // microtask burst with spent=0).
-            if (budget && budget.total !== null && budget.remaining() <= 0) {
-              debugLogger.warn(
-                `[Workflow] budget gate refused dispatch at slot-acquire: ` +
-                  `runId=${runId} spent=${budget.spent()} total=${budget.total}`,
-              );
-              throw new WorkflowBudgetExceededError(
-                runId,
-                budget.total,
-                budget.spent(),
-              );
-            }
+            const slotError = budgetError('slot-acquire');
+            if (slotError) throw slotError;
             if (
               journal &&
               journalKey !== undefined &&
@@ -2615,9 +2627,14 @@ export class WorkflowOrchestrator {
             if (schemaError !== undefined) {
               throw new Error(schemaError);
             }
+            // Retry keys describe the script call, not this start's default.
             const result = await this.dispatch(
               prompt,
-              opts,
+              req.defaultModel &&
+                opts.model === undefined &&
+                opts.agentType === undefined
+                ? { ...opts, model: req.defaultModel }
+                : opts,
               dispatchId,
               (line) => {
                 if (executionClosed || signal?.aborted) return;

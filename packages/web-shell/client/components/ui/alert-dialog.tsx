@@ -56,15 +56,19 @@ type AlertDialogContentProps = React.ComponentProps<
   typeof AlertDialogPrimitive.Content
 > & {
   size?: 'default' | 'sm' | 'middle';
+  overlayProps?: React.ComponentProps<typeof AlertDialogPrimitive.Overlay>;
 };
 
 const AlertDialogContent = React.forwardRef<
   React.ComponentRef<typeof AlertDialogPrimitive.Content>,
   AlertDialogContentProps
->(function AlertDialogContent({ className, size = 'default', ...props }, ref) {
+>(function AlertDialogContent(
+  { className, size = 'default', overlayProps, ...props },
+  ref,
+) {
   return (
     <AlertDialogPortal>
-      <AlertDialogOverlay />
+      <AlertDialogOverlay {...overlayProps} />
       <AlertDialogPrimitive.Content
         ref={ref}
         data-slot="alert-dialog-content"
@@ -89,7 +93,7 @@ function AlertDialogHeader({
     <div
       data-slot="alert-dialog-header"
       className={cn(
-        'grid grid-rows-[auto_1fr] place-items-center gap-1.5 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-4 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-start sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr] sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:[&>[data-slot=alert-dialog-title]]:col-start-2',
+        'grid grid-rows-[auto_1fr] place-items-center gap-1.5 text-center has-data-[slot=alert-dialog-media]:grid-rows-[auto_auto_1fr] has-data-[slot=alert-dialog-media]:gap-x-4 sm:group-data-[size=default]/alert-dialog-content:place-items-start sm:group-data-[size=default]/alert-dialog-content:text-start sm:group-data-[size=default]/alert-dialog-content:has-data-[slot=alert-dialog-media]:grid-rows-[auto_1fr] sm:group-data-[size=default]/alert-dialog-content:[&>[data-slot=alert-dialog-media]~[data-slot=alert-dialog-title]]:col-start-2',
         className,
       )}
       {...props}

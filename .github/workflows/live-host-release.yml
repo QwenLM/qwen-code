@@ -40,7 +40,7 @@ permissions:
 
 concurrency:
   group: "${{ github.event_name == 'workflow_dispatch' && 'live-host-release' || format('live-host-release-pr-{0}', github.event.pull_request.number) }}"
-  cancel-in-progress: false
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 env:
   NODE_VERSION: '22.20.0'
@@ -56,6 +56,7 @@ jobs:
     outputs:
       tag: '${{ steps.version.outputs.tag }}'
       version: '${{ steps.version.outputs.version }}'
+      release_sha: '${{ steps.version.outputs.release_sha }}'
     steps:
       - name: 'Resolve version'
         id: 'version'
@@ -63,6 +64,7 @@ jobs:
         env:
           INPUT_VERSION: '${{ inputs.version }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
+          RELEASE_SHA: '${{ github.sha }}'
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" = 'pull_request' ]; then
@@ -93,16 +95,33 @@ jobs:
             echo '::error::Published Live Host releases must run from main.'
             exit 1
           fi
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid candidate SHA: $RELEASE_SHA"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=live-host-v$version" >> "$GITHUB_OUTPUT"
+          echo "release_sha=$RELEASE_SHA" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: 'Build Qwen Live Host'
+  # Read-only typecheck and test execution without Apple signing certificates.
+  test_live_host:
+    name: 'Test Qwen Live Host'
     needs: 'prepare'
     runs-on: 'macos-latest'
-    timeout-minutes: 60
+    timeout-minutes: 30
+    permissions:
+      contents: 'read'
     steps:
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.prepare.outputs.release_sha }}'
+          persist-credentials: false
+
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+        shell: 'bash'
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "$actual_sha" == "$RELEASE_SHA" ]] || { echo "::error::Checked out $actual_sha, expected $RELEASE_SHA"; exit 1; }
 
       - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
@@ -119,6 +138,44 @@ jobs:
       - name: 'Test Live Host'
         working-directory: 'packages/live-host'
         run: 'npm run typecheck && npm test'
+
+  build:
+    name: 'Build Qwen Live Host'
+    needs:
+      - 'prepare'
+      - 'test_live_host'
+    runs-on: 'macos-latest'
+    timeout-minutes: 60
+    permissions:
+      contents: 'read'
+    outputs:
+      artifact_sha256: '${{ steps.artifact_digest.outputs.sha256 }}'
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.prepare.outputs.release_sha }}'
+          persist-credentials: false
+
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+        shell: 'bash'
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "$actual_sha" == "$RELEASE_SHA" ]] || { echo "::error::Checked out $actual_sha, expected $RELEASE_SHA"; exit 1; }
+
+      - uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version: '${{ env.NODE_VERSION }}'
+
+      - name: 'Install dependencies'
+        working-directory: 'packages/live-host'
+        run: 'npm ci'
+
+      - name: 'Set Live Host version'
+        working-directory: 'packages/live-host'
+        run: 'npm run bump-version -- "${{ needs.prepare.outputs.version }}"'
 
       - name: 'Import macOS certificate'
         if: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false }}"
@@ -240,12 +297,16 @@ jobs:
         shell: 'bash'
         run: |
           set -euo pipefail
+          if [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo '::error::APPLE_TEAM_ID is required to verify the Qwen Live Host signing team.'
+            exit 1
+          fi
           app_count=0
           while IFS= read -r -d '' app; do
             app_count=$((app_count + 1))
             codesign --verify --deep --strict --verbose=2 "$app"
             signature="$(codesign -dv --verbose=4 "$app" 2>&1)"
-            if ! grep -q '^Authority=Developer ID Application:' <<<"$signature" || ! grep -qx 'TeamIdentifier=NF4574S59H' <<<"$signature"; then
+            if ! grep -q '^Authority=Developer ID Application:' <<<"$signature" || ! grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$signature"; then
               echo '::error::Qwen Live Host was not signed by the expected Developer ID team.'
               exit 1
             fi
@@ -260,6 +321,24 @@ jobs:
           done < <(find release -type f -name '*.dmg' -print0)
           if [ "$dmg_count" -eq 0 ]; then echo '::error::No Qwen Live Host disk image was found.'; exit 1; fi
 
+      - name: 'Record macOS artifact SHA-256 manifest'
+        id: 'artifact_digest'
+        working-directory: 'packages/live-host/release'
+        shell: 'bash'
+        run: |
+          set -euo pipefail
+          manifest_dir="$RUNNER_TEMP/live-host-macos-manifest"
+          rm -rf "$manifest_dir"
+          mkdir -p "$manifest_dir"
+          LC_ALL=C shasum -a 256 \
+            Qwen-Live-Host-arm64.dmg \
+            Qwen-Live-Host-arm64.zip \
+            Qwen-Live-Host-manifest.json \
+            Qwen-Live-Host-x64.dmg \
+            Qwen-Live-Host-x64.zip \
+            > "$manifest_dir/SHA256SUMS"
+          echo "sha256=$(shasum -a 256 "$manifest_dir/SHA256SUMS" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
       - uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
           name: 'qwen-live-host-macos'
@@ -269,6 +348,112 @@ jobs:
             packages/live-host/release/*.zip
           if-no-files-found: 'error'
           retention-days: 14
+          overwrite: true
+
+      - name: 'Upload macOS artifact manifest'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'qwen-live-host-macos-manifest'
+          path: '${{ runner.temp }}/live-host-macos-manifest/SHA256SUMS'
+          if-no-files-found: 'error'
+          retention-days: 1
+          overwrite: true
+
+  # Read-only npm tarball build for @qwen-code/qwen-live (zero NPM_TOKEN, zero id-token).
+  build_qwen_live:
+    name: 'Build @qwen-code/qwen-live package'
+    if: "${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false && github.repository == 'QwenLM/qwen-code' }}"
+    needs:
+      - 'prepare'
+      - 'test_live_host'
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 30
+    permissions:
+      contents: 'read'
+    outputs:
+      artifact_sha256: '${{ steps.artifact_digest.outputs.sha256 }}'
+      package_name: '${{ steps.pack.outputs.package_name }}'
+    steps:
+      - name: 'Checkout source for qwen-live npm package'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.prepare.outputs.release_sha }}'
+          persist-credentials: false
+
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+        shell: 'bash'
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "$actual_sha" == "$RELEASE_SHA" ]] || { echo "::error::Checked out $actual_sha, expected $RELEASE_SHA"; exit 1; }
+
+      - name: 'Set up Node.js'
+        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+
+      - name: 'Install dependencies'
+        run: 'corepack pnpm install --frozen-lockfile --ignore-scripts --prefer-offline --reporter=append-only'
+
+      - name: 'Build dependency chain (browser-use → core → acp-bridge → sdk-protocol → sdk → qwen-live)'
+        run: |-
+          npm run build --workspace @qwen-code/browser-use
+          npm run build --workspace @qwen-code/qwen-code-core
+          npm run build --workspace @qwen-code/acp-bridge
+          npm run build --workspace @qwen-code/sdk-protocol
+          npm run build --workspace @qwen-code/sdk
+          npm run build --workspace @qwen-code/qwen-live
+
+      - name: 'Pack @qwen-code/qwen-live'
+        id: 'pack'
+        working-directory: 'packages/qwen-live'
+        env:
+          RELEASE_VERSION: '${{ needs.prepare.outputs.version }}'
+        run: |
+          set -euo pipefail
+          PACKAGE_NAME="$(node -p "require('./package.json').name")"
+          npm version "$RELEASE_VERSION" --no-git-tag-version --allow-same-version
+          # Rewrite the file: dependency on @qwen-code/sdk to a versioned
+          # specifier — npm publish ships package.json verbatim, and
+          # "file:../sdk-typescript" is a monorepo-local link that does
+          # not exist for consumers. Use ^0.1.8 (the sdk's current
+          # published version range).
+          node -e "
+            const fs = require('fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            if (pkg.dependencies && pkg.dependencies['@qwen-code/sdk']) {
+              pkg.dependencies['@qwen-code/sdk'] = '^0.1.8';
+              fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+              console.log('Rewrote @qwen-code/sdk dependency to ^0.1.8');
+            }
+          "
+          stage_dir="$RUNNER_TEMP/qwen-live-npm"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+          packed="$(npm pack --ignore-scripts --pack-destination "$stage_dir" | tail -n 1)"
+          [[ -f "$stage_dir/$packed" && ! -L "$stage_dir/$packed" ]] || { echo "::error::Missing packed tarball: $packed"; exit 1; }
+          mv "$stage_dir/$packed" "$stage_dir/qwen-live.tgz"
+          echo "package_name=$PACKAGE_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: 'Record qwen-live SHA-256 manifest'
+        id: 'artifact_digest'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/qwen-live-npm"
+          LC_ALL=C sha256sum qwen-live.tgz > SHA256SUMS
+          echo "sha256=$(sha256sum SHA256SUMS | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: 'Upload qwen-live npm artifact'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'qwen-live-npm'
+          path: '${{ runner.temp }}/qwen-live-npm'
+          if-no-files-found: 'error'
+          retention-days: 1
+          overwrite: true
 
   publish:
     name: 'Publish Qwen Live Host release'
@@ -276,18 +461,75 @@ jobs:
     needs:
       - 'prepare'
       - 'build'
+      - 'build_qwen_live'
     runs-on: 'ubuntu-latest'
     timeout-minutes: 20
+    environment:
+      name: 'production-release'
+      url: '${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.tag }}'
     permissions:
       contents: 'write'
       id-token: 'write'
     env:
       GH_REPO: '${{ github.repository }}'
     steps:
-      - uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+      - name: 'Validate candidate SHA and artifact metadata'
+        env:
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
+          MACOS_ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+          QWEN_LIVE_ARTIFACT_SHA256: '${{ needs.build_qwen_live.outputs.artifact_sha256 }}'
+          PACKAGE_NAME: '${{ needs.build_qwen_live.outputs.package_name }}'
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid release_sha: $RELEASE_SHA"; exit 1; }
+          [[ "$MACOS_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid macOS artifact digest: $MACOS_ARTIFACT_SHA256"; exit 1; }
+          [[ "$QWEN_LIVE_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid qwen-live artifact digest: $QWEN_LIVE_ARTIFACT_SHA256"; exit 1; }
+          [[ "$PACKAGE_NAME" == '@qwen-code/qwen-live' ]] || { echo "::error::Unexpected package name: $PACKAGE_NAME"; exit 1; }
+
+      - name: 'Download macOS release assets'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
         with:
+          name: 'qwen-live-host-macos'
           path: 'release-assets'
-          merge-multiple: true
+
+      - name: 'Download macOS artifact manifest'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'qwen-live-host-macos-manifest'
+          path: '${{ runner.temp }}/live-host-macos-manifest'
+
+      - name: 'Download qwen-live npm artifact'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'qwen-live-npm'
+          path: '${{ runner.temp }}/qwen-live-npm'
+
+      - name: 'Verify artifact SHA-256 digests'
+        id: 'verify_artifact'
+        env:
+          MACOS_ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+          QWEN_LIVE_ARTIFACT_SHA256: '${{ needs.build_qwen_live.outputs.artifact_sha256 }}'
+        run: |
+          set -euo pipefail
+          actual_macos="$(cd release-assets && find . -maxdepth 2 -not -path . | sed 's|^\./||' | LC_ALL=C sort)"
+          expected_macos=$'Qwen-Live-Host-arm64.dmg\nQwen-Live-Host-arm64.zip\nQwen-Live-Host-manifest.json\nQwen-Live-Host-x64.dmg\nQwen-Live-Host-x64.zip'
+          [[ "$actual_macos" == "$expected_macos" ]] || { echo "::error::Unexpected files in qwen-live-host-macos: $actual_macos"; exit 1; }
+          while IFS= read -r f; do
+            [[ -f "release-assets/$f" && ! -L "release-assets/$f" ]] || { echo "::error::Invalid macOS asset: $f"; exit 1; }
+          done <<< "$expected_macos"
+          manifest_file="$RUNNER_TEMP/live-host-macos-manifest/SHA256SUMS"
+          [[ -f "$manifest_file" && ! -L "$manifest_file" ]] || { echo '::error::Missing macOS SHA256SUMS manifest.'; exit 1; }
+          printf '%s  %s\n' "$MACOS_ARTIFACT_SHA256" "$manifest_file" | sha256sum -c -
+          (cd release-assets && sha256sum -c "$manifest_file")
+
+          npm_dir="$RUNNER_TEMP/qwen-live-npm"
+          actual_npm="$(cd "$npm_dir" && find . -maxdepth 2 -not -path . | sed 's|^\./||' | LC_ALL=C sort)"
+          expected_npm=$'SHA256SUMS\nqwen-live.tgz'
+          [[ "$actual_npm" == "$expected_npm" ]] || { echo "::error::Unexpected files in qwen-live-npm: $actual_npm"; exit 1; }
+          for f in SHA256SUMS qwen-live.tgz; do
+            [[ -f "$npm_dir/$f" && ! -L "$npm_dir/$f" ]] || { echo "::error::Invalid qwen-live artifact: $f"; exit 1; }
+          done
+          (cd "$npm_dir" && printf '%s  SHA256SUMS\n' "$QWEN_LIVE_ARTIFACT_SHA256" | sha256sum -c - && sha256sum -c SHA256SUMS)
 
       - name: 'Generate checksums'
         working-directory: 'release-assets'
@@ -297,6 +539,7 @@ jobs:
         id: 'release'
         env:
           GH_TOKEN: '${{ github.token }}'
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
           RELEASE_TAG: '${{ needs.prepare.outputs.tag }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.version }}'
           RELEASE_DRAFT: '${{ inputs.draft }}'
@@ -304,7 +547,7 @@ jobs:
           RELEASE_CLOBBER: '${{ inputs.clobber }}'
         run: |
           set -euo pipefail
-          args=("$RELEASE_TAG" release-assets/* --target "$GITHUB_SHA" --title "Qwen Live Host v$RELEASE_VERSION" --generate-notes --latest=false)
+          args=("$RELEASE_TAG" release-assets/* --target "$RELEASE_SHA" --title "Qwen Live Host v$RELEASE_VERSION" --generate-notes --latest=false)
           if [ "$RELEASE_DRAFT" = 'true' ]; then args+=(--draft); fi
           if [ "$RELEASE_PRERELEASE" = 'true' ]; then args+=(--prerelease); fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -349,51 +592,21 @@ jobs:
             gh release create "$FEED_TAG" "${stable_assets[@]}" --title 'Qwen Live Host latest' --notes 'Stable Qwen Live Host installer feed.' --latest=false
           fi
 
-      - name: 'Checkout source for qwen-live npm publish'
-        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10'
-
       - name: 'Set up Node.js'
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
-          node-version-file: '.nvmrc'
+          node-version: '${{ env.NODE_VERSION }}'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: 'Install dependencies'
-        run: 'corepack pnpm install --frozen-lockfile --ignore-scripts --prefer-offline --reporter=append-only'
-
-      - name: 'Build dependency chain (browser-use → core → acp-bridge → sdk → qwen-live)'
-        run: |-
-          npm run build --workspace @qwen-code/browser-use
-          npm run build --workspace @qwen-code/qwen-code-core
-          npm run build --workspace @qwen-code/acp-bridge
-          npm run build --workspace @qwen-code/sdk
-          npm run build --workspace @qwen-code/qwen-live
-
       - name: 'Publish @qwen-code/qwen-live'
-        working-directory: 'packages/qwen-live'
         env:
           NODE_AUTH_TOKEN: '${{ secrets.NPM_TOKEN }}'
+          PACKAGE_NAME: '${{ needs.build_qwen_live.outputs.package_name }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.version }}'
           NPM_TAG: "${{ inputs.prerelease == true && 'preview' || 'latest' }}"
         run: |
           set -euo pipefail
-          PACKAGE_NAME="$(node -p "require('./package.json').name")"
-          # Align the package version with the Host release version.
-          npm version "$RELEASE_VERSION" --no-git-tag-version --allow-same-version
-          # Rewrite the file: dependency on @qwen-code/sdk to a versioned
-          # specifier — npm publish ships package.json verbatim, and
-          # "file:../sdk-typescript" is a monorepo-local link that does
-          # not exist for consumers. Use ^0.1.8 (the sdk's current
-          # published version range).
-          node -e "
-            const fs = require('fs');
-            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-            if (pkg.dependencies && pkg.dependencies['@qwen-code/sdk']) {
-              pkg.dependencies['@qwen-code/sdk'] = '^0.1.8';
-              fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
-              console.log('Rewrote @qwen-code/sdk dependency to ^0.1.8');
-            }
-          "
+          tarball="$RUNNER_TEMP/qwen-live-npm/qwen-live.tgz"
           if npm view "${PACKAGE_NAME}@${RELEASE_VERSION}" version >/dev/null 2>&1; then
             echo "::notice::${PACKAGE_NAME}@${RELEASE_VERSION} already published; skipping"
             exit 0
@@ -401,10 +614,10 @@ jobs:
           # Check if the package exists at all — provenance requires an
           # existing package, so the first publish omits it.
           if npm view "${PACKAGE_NAME}" version >/dev/null 2>&1; then
-            npm publish --access public --provenance --tag "$NPM_TAG"
+            npm publish "$tarball" --ignore-scripts --access public --provenance --tag "$NPM_TAG"
           else
             echo "::notice::First publish of ${PACKAGE_NAME}; omitting --provenance"
-            npm publish --access public --tag "$NPM_TAG"
+            npm publish "$tarball" --ignore-scripts --access public --tag "$NPM_TAG"
           fi
 
       - name: 'Publish release summary'
@@ -426,10 +639,11 @@ jobs:
       - 'prepare'
       - 'build'
       - 'publish'
+    permissions:
+      actions: 'read'
+      contents: 'read'
+      id-token: 'write'
     uses: './.github/workflows/sync-live-host-to-oss.yml'
     with:
       version: '${{ needs.prepare.outputs.version }}'
       source: 'artifact'
-    secrets:
-      ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-      ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'

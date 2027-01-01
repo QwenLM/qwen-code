@@ -41,6 +41,34 @@ const renderItem = ({ item }: { item: Item }) => <Text>{item.label}</Text>;
 const estimatedItemHeight = () => 1;
 
 describe('<VirtualizedList />', () => {
+  it('keeps a one-row upward scroll when new history is appended', async () => {
+    let currentList: VirtualizedListRef<Item> | null = null;
+    const Wrapper = ({ count }: { count: number }) => (
+      <VirtualizedList<Item>
+        ref={(value) => {
+          currentList = value;
+        }}
+        data={makeItems(count)}
+        renderItem={renderItem}
+        estimatedItemHeight={estimatedItemHeight}
+        keyExtractor={keyExtractor}
+        initialScrollIndex={SCROLL_TO_ITEM_END}
+        containerHeight={5}
+        width={40}
+        showScrollbar={false}
+      />
+    );
+    const { rerender } = render(<Wrapper count={20} />);
+    rerender(<Wrapper count={20} />);
+    await act(async () => {});
+    expect(currentList!.getScrollState().scrollTop).toBe(15);
+    await act(async () => currentList!.scrollBy(-1));
+    expect(currentList!.getScrollState().scrollTop).toBe(14);
+    rerender(<Wrapper count={21} />);
+    await act(async () => {});
+    expect(currentList!.getScrollState().scrollTop).toBe(14);
+  });
+
   it('renders nothing visible when data is empty', () => {
     const { lastFrame } = render(
       <VirtualizedList<Item>
@@ -1185,10 +1213,10 @@ describe('<VirtualizedList /> VP collapsed thought groups', () => {
       expect(offeredThought()).toBe(false);
 
       ref.current?.scrollTo(0);
-      await tick();
-      await tick();
-      expect(harness.lastFrame()).toContain('head thought line 0');
-      expect(offeredThought()).toBe(true);
+      await vi.waitFor(() => {
+        expect(harness.lastFrame()).toContain('head thought line 0');
+        expect(offeredThought()).toBe(true);
+      });
     } finally {
       modRow.mockRestore();
     }
@@ -1313,8 +1341,8 @@ describe('<VirtualizedList /> VP collapsed thought groups', () => {
     // Every cached zero must be healed in this one pass: each unhealed
     // continuation leaves scrollHeight 12 rows short of the fully
     // healed total.
-    // 137 = user(2) + expanded head(14) + 5×12 continuation rows + answer(61)
-    expect(ref.current!.getScrollState().scrollHeight).toBe(137);
+    // 138 = user(3) + expanded head(14) + 5×12 continuation rows + answer(61)
+    expect(ref.current!.getScrollState().scrollHeight).toBe(138);
   });
 
   it('anchors to the first item of a cached-zero run so re-expand stays visible', async () => {
@@ -1411,8 +1439,8 @@ describe('<VirtualizedList /> VP collapsed thought groups', () => {
     const lines = (harness.lastFrame() ?? '').split('\n');
     expect(lines.filter((l) => l.trim() !== '').length).toBeGreaterThan(0);
     expect(/thought line|answer/.test(harness.lastFrame() ?? '')).toBe(true);
-    // 159 = user(2) + expanded head(32) + 4×30 continuation rows + answer(5)
-    expect(ref.current!.getScrollState().scrollHeight).toBe(159);
+    // 160 = user(3) + expanded head(32) + 4×30 continuation rows + answer(5)
+    expect(ref.current!.getScrollState().scrollHeight).toBe(160);
   });
 
   it('walks a mid-run targetScrollIndex anchor back to the first item of the run', async () => {

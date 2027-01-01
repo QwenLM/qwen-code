@@ -40,6 +40,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { offersSwitchToDefault } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationPayload,
@@ -65,6 +66,7 @@ import {
 } from './dialogs-shared.js';
 import { renderDiffBody } from './diff-render.js';
 import {
+  CONFIRMATION_MAX_BODY_ROWS,
   headWindowPhysical,
   hiddenLinesLabel,
   hiddenTailLinesLabel,
@@ -89,19 +91,25 @@ import {
   PROJECT_HOOKS_DIALOG_TITLE,
   ProjectHooksApprovalChoice,
 } from '../components/hooks/ProjectHooksApprovalDialog.js';
-import { computeHeaderCap } from '../components/messages/AskUserQuestionDialog.js';
+import {
+  computeHeaderCap,
+  formatRecommendedOptionLabel,
+  formatStructuredAnswerDisplay,
+} from '../components/messages/AskUserQuestionDialog.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
 import { t } from '../../i18n/index.js';
+import { localizeAutoModeMessage } from '../../i18n/auto-mode.js';
 
 /** Structural mirror of live-session's `WaitingCallInfo` (no import cycle). */
 export interface PendingToolConfirmation {
   callId: string;
   name: string;
   confirmationDetails: ToolCallConfirmationDetails;
+  requestedBy?: string;
 }
 
 /** Max body rows before the tail window truncates (keeps dialogs bounded). */
-const MAX_BODY_ROWS = 20;
+const MAX_BODY_ROWS = CONFIRMATION_MAX_BODY_ROWS;
 
 /**
  * Cells the free-text answer row may draw. ink holds this exact field in a
@@ -304,16 +312,12 @@ export function buildConfirmationPrompt(
   details: SelectableConfirmationDetails,
   isTrustedFolder: boolean,
 ): ConfirmationPrompt {
-  const hideAlways = details.hideAlwaysAllow === true;
+  const hideAlways =
+    details.hideAlwaysAllow === true ||
+    (details.type === 'info' && details.permissionRules?.length === 0);
   const prompt = buildTypePrompt(details, isTrustedFolder && !hideAlways);
 
-  // An AUTO-mode call that fell back to manual confirmation because the
-  // classifier was unavailable offers to leave AUTO mode as part of approving.
-  const reason = details.autoModeFallback?.reason;
-  if (
-    reason === 'classifier_unavailable' ||
-    reason === 'consecutive_unavailable'
-  ) {
+  if (offersSwitchToDefault(details.autoModeFallback)) {
     const cancelIndex = prompt.options.findIndex(
       (option) => option.value === ToolConfirmationOutcome.Cancel,
     );
@@ -614,12 +618,21 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
     }
   });
 
+  const requestedBy = call.requestedBy && (
+    <box marginBottom={1}>
+      <text fg={C.dim}>
+        {t('Requested by {{agent}}', { agent: call.requestedBy })}
+      </text>
+    </box>
+  );
+
   if (details.type === 'ask_user_question') {
     // ink's ToolConfirmationMessage early-returns this dialog, so neither its
     // border nor the payload title is rendered — the question's own header is
     // the title row.
     return (
       <InlineConfirmation>
+        {requestedBy}
         <AskUserQuestionFlow
           details={details}
           onAnswered={(answers) => {
@@ -637,12 +650,20 @@ export function OpenTuiToolConfirmation(props: OpenTuiToolConfirmationProps) {
   const prompt = buildConfirmationPrompt(details, config.isTrustedFolder());
   return (
     <InlineConfirmation>
+      {requestedBy}
       <box
         flexDirection="column"
         marginLeft={1}
         paddingLeft={1}
         marginBottom={1}
       >
+        {details.autoModeFallback && (
+          <text fg={C.yellow}>
+            {sanitizeTerminalText(
+              `⚠ ${localizeAutoModeMessage(details.autoModeFallback)}`,
+            )}
+          </text>
+        )}
         <ConfirmationBody details={details} />
       </box>
       <box marginBottom={1}>
@@ -683,6 +704,9 @@ function AskUserQuestionFlow(props: {
   const [tab, setTab] = useState(0);
   const [selected, setSelected] = useState(0);
   const [picked, setPicked] = useState<Record<number, string>>({});
+  const [pickedIsCustom, setPickedIsCustom] = useState<Record<number, boolean>>(
+    {},
+  );
   const [checked, setChecked] = useState<Record<number, string[]>>({});
   const [typed, setTyped] = useState<Record<number, string>>({});
   const [typedChecked, setTypedChecked] = useState<Record<number, boolean>>({});
@@ -695,6 +719,7 @@ function AskUserQuestionFlow(props: {
   const selectedRef = useRef(0);
   const checkedRef = useRef<Record<number, string[]>>({});
   const pickedRef = useRef<Record<number, string>>({});
+  const pickedIsCustomRef = useRef<Record<number, boolean>>({});
   const typedCheckedRef = useRef<Record<number, boolean>>({});
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { width } = useTerminalDimensions();
@@ -724,6 +749,8 @@ function AskUserQuestionFlow(props: {
   // for the chip ✓ and the review list, where a ref-only read would report a
   // question unanswered until the first write lands.
   const pickedValue = (idx: number) => pickedRef.current[idx] ?? picked[idx];
+  const pickedCustomFor = (idx: number) =>
+    pickedIsCustomRef.current[idx] ?? pickedIsCustom[idx] ?? false;
   const typedCheckedFor = (idx: number) =>
     typedCheckedRef.current[idx] ?? typedChecked[idx] ?? false;
   const customValue = typedValue(tab);
@@ -731,7 +758,7 @@ function AskUserQuestionFlow(props: {
     question !== undefined &&
     !isMultiSelect &&
     pickedValue(tab) !== undefined &&
-    !question.options.some((option) => option.label === pickedValue(tab));
+    pickedCustomFor(tab);
 
   const answerFor = (idx: number): string | undefined => {
     const current = questions[idx];
@@ -740,6 +767,29 @@ function AskUserQuestionFlow(props: {
     const own = typedValue(idx).trim();
     if (typedCheckedFor(idx) && own) labels.push(own);
     return labels.length > 0 ? labels.join(', ') : undefined;
+  };
+
+  const answerDisplayFor = (idx: number): string | undefined => {
+    const current = questions[idx];
+    if (!current) return undefined;
+    if (current.multiSelect) {
+      const own = typedValue(idx).trim();
+      return formatStructuredAnswerDisplay(
+        {
+          selectedOptions: checkedLabels(idx),
+          customText: typedCheckedFor(idx) ? own : undefined,
+        },
+        current.options,
+      );
+    }
+    const value = pickedValue(idx);
+    if (value === undefined) return undefined;
+    return formatStructuredAnswerDisplay(
+      pickedCustomFor(idx)
+        ? { selectedOptions: [], customText: value }
+        : { selectedOptions: [value] },
+      current.options,
+    );
   };
 
   const moveToTab = (next: number) => {
@@ -786,11 +836,16 @@ function AskUserQuestionFlow(props: {
    * reject this one, and a caller that latches a field on success has to hear
    * about that rather than assume it.
    */
-  const selectAndAdvance = (value: string): boolean => {
+  const selectAndAdvance = (value: string, isCustom = false): boolean => {
     if (answerIsLocked()) return false;
     const idx = tabRef.current;
     pickedRef.current = { ...pickedRef.current, [idx]: value };
     setPicked((prev) => ({ ...prev, [idx]: value }));
+    pickedIsCustomRef.current = {
+      ...pickedIsCustomRef.current,
+      [idx]: isCustom,
+    };
+    setPickedIsCustom((prev) => ({ ...prev, [idx]: isCustom }));
     if (!hasMultipleQuestions) {
       onAnswered({ [idx]: value });
       return true;
@@ -858,7 +913,7 @@ function AskUserQuestionFlow(props: {
     if (answer === undefined) return;
     // Settle on the verdict, not before it: a submit the pause rejects has to
     // leave the row editable, or the answer the user retypes is swallowed too.
-    if (selectAndAdvance(answer)) custom.settle();
+    if (selectAndAdvance(answer, !isMulti)) custom.settle();
   };
 
   useEffect(
@@ -1072,12 +1127,14 @@ function AskUserQuestionFlow(props: {
             {t('Your answers:')}
           </text>
           {questions.map((q, idx) => {
-            const answer = answerFor(idx);
+            const answerDisplay = answerDisplayFor(idx);
             return (
               <box key={idx} flexDirection="row" marginLeft={2}>
                 <text fg={C.text}>{sanitizeTerminalText(q.header) + ': '}</text>
-                {answer ? (
-                  <text fg={C.accent}>{sanitizeTerminalText(answer)}</text>
+                {answerDisplay ? (
+                  <text fg={C.accent}>
+                    {sanitizeTerminalText(answerDisplay)}
+                  </text>
                 ) : (
                   <text fg={C.dim}>{t('(not answered)')}</text>
                 )}
@@ -1161,7 +1218,10 @@ function AskUserQuestionFlow(props: {
           const isSelected = selected === idx;
           const isChecked =
             isMultiSelect && (checked[tab] ?? []).includes(option.label);
-          const isAnswered = !isMultiSelect && picked[tab] === option.label;
+          const isAnswered =
+            !isMultiSelect &&
+            !pickedCustomFor(tab) &&
+            picked[tab] === option.label;
           const highlighted = isSelected || isAnswered || isChecked;
           return (
             <box
@@ -1179,7 +1239,7 @@ function AskUserQuestionFlow(props: {
               >
                 {(isSelected ? '❯ ' : '  ') +
                   (isMultiSelect ? (isChecked ? '[✓] ' : '[ ] ') : '') +
-                  `${idx + 1}. ${sanitizeTerminalText(option.label)}` +
+                  `${idx + 1}. ${sanitizeTerminalText(formatRecommendedOptionLabel(option.label, option.recommended))}` +
                   (isAnswered ? ' ✓' : '')}
               </text>
               {option.description ? (
@@ -1210,7 +1270,7 @@ function AskUserQuestionFlow(props: {
                     cell has nowhere to go, exactly as in ink's fixed-width
                     TextInput. */}
                 {customField.caretInside ? (
-                  <text bg={C.accent}>
+                  <text fg={C.hover} bg={C.accent}>
                     {sanitizeTerminalText(customField.at) || ' '}
                   </text>
                 ) : null}
@@ -1218,7 +1278,9 @@ function AskUserQuestionFlow(props: {
               </>
             ) : (
               <>
-                <text bg={C.accent}>{placeholder.slice(0, 1)}</text>
+                <text fg={C.hover} bg={C.accent}>
+                  {placeholder.slice(0, 1)}
+                </text>
                 <text fg={C.dim}>{placeholder.slice(1)}</text>
               </>
             )}
@@ -1373,6 +1435,7 @@ export function OpenTuiActionConfirmation(
             scrollOffset={select.scrollOffset}
             showNumbers={false}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
@@ -1405,14 +1468,26 @@ const MCP_APPROVAL_OPTIONS: Array<DialogListItem<McpApprovalChoice>> = [
   { key: 'reject', value: McpApprovalChoice.REJECT },
 ];
 
-function mcpApprovalLabel(choice: McpApprovalChoice): string {
+const MCP_APPROVAL_OPTIONS_AFTER_SAVE_FAILURE: Array<
+  DialogListItem<McpApprovalChoice>
+> = [
+  ...MCP_APPROVAL_OPTIONS,
+  { key: 'skip_for_session', value: McpApprovalChoice.SKIP_FOR_SESSION },
+];
+
+function mcpApprovalLabel(
+  choice: McpApprovalChoice,
+  canSkipForSession: boolean,
+): string {
   switch (choice) {
     case McpApprovalChoice.APPROVE:
       return t('Approve this server');
     case McpApprovalChoice.APPROVE_ALL:
       return t('Approve all pending servers in this workspace');
+    case McpApprovalChoice.SKIP_FOR_SESSION:
+      return t('Keep this server off for this session (esc)');
     default:
-      return t('Reject (esc)');
+      return canSkipForSession ? t('Retry rejection') : t('Reject (esc)');
   }
 }
 
@@ -1426,14 +1501,22 @@ function mcpApprovalLabel(choice: McpApprovalChoice): string {
 export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
   const { server, pendingServers, remaining, onSelect } = props;
   const { width } = useTerminalDimensions();
+  const canSkipForSession = Boolean(server.rejectionSaveError);
+  const items = canSkipForSession
+    ? MCP_APPROVAL_OPTIONS_AFTER_SAVE_FAILURE
+    : MCP_APPROVAL_OPTIONS;
   const select = useDialogSelect<DialogListItem<McpApprovalChoice>>({
-    items: MCP_APPROVAL_OPTIONS,
+    items,
     onSelect: (value) => onSelect(value),
   });
 
   useKeyboard((key) => {
     if (toOriginalKey(key).name === 'escape') {
-      onSelect(McpApprovalChoice.REJECT);
+      onSelect(
+        canSkipForSession
+          ? McpApprovalChoice.SKIP_FOR_SESSION
+          : McpApprovalChoice.REJECT,
+      );
     }
   });
 
@@ -1477,15 +1560,19 @@ export function OpenTuiMcpApprovalDialog(props: OpenTuiMcpApprovalProps) {
               </box>
             ) : null}
           </box>
+          {server.rejectionSaveError ? (
+            <text fg={C.red}>{server.rejectionSaveError}</text>
+          ) : null}
           <DialogSelect
-            items={MCP_APPROVAL_OPTIONS}
+            items={items}
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>
-                {mcpApprovalLabel(item.value)}
+                {mcpApprovalLabel(item.value, canSkipForSession)}
               </text>
             )}
           />
@@ -1564,6 +1651,7 @@ export function OpenTuiProjectHooksApprovalDialog(
             activeIndex={select.activeIndex}
             scrollOffset={select.scrollOffset}
             onHover={select.highlightIndex}
+            onWheel={select.wheelScroll}
             onSelectIndex={select.selectIndex}
             renderLabel={(item, { isSelected }) => (
               <text fg={isSelected ? C.accent : C.text}>

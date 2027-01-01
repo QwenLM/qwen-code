@@ -46,23 +46,22 @@ export function detectExistingVersion(binDir: string): string | undefined {
 export function detectMusl(): boolean {
   if (process.platform !== 'linux') return false;
   try {
-    // Check for musl dynamic linker
-    if (
-      existsSync('/lib/ld-musl-x86_64.so.1') ||
-      existsSync('/lib/ld-musl-aarch64.so.1')
-    ) {
-      return true;
-    }
-    // Fallback: check ldd --version output (musl identifies itself)
+    // A glibc host can also have musl development tools and loaders installed.
+    // Prefer an identified system libc over the mere presence of a loader.
     const output = execSync('ldd --version 2>&1 || true', {
       encoding: 'utf-8',
       timeout: 3000,
       windowsHide: true,
     });
-    return /musl/i.test(output);
+    if (/musl/i.test(output)) return true;
+    if (/glibc|gnu libc|gnu c library/i.test(output)) return false;
   } catch {
-    return false;
+    // Minimal systems may not provide ldd; fall back to known loader paths.
   }
+  return (
+    existsSync('/lib/ld-musl-x86_64.so.1') ||
+    existsSync('/lib/ld-musl-aarch64.so.1')
+  );
 }
 
 export function detectDiskSpace(targetDir: string): number | undefined {

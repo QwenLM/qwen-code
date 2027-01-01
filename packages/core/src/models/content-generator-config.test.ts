@@ -194,6 +194,27 @@ describe('buildAgentContentGeneratorConfig', () => {
       );
       expect(result.thinkingMandatory).toBeUndefined();
     });
+
+    it.each([
+      [undefined, { authType: 'openai' }, true],
+      ['custom-model', { authType: 'openai' }, undefined],
+      [undefined, { authType: 'anthropic' }, undefined],
+      [
+        undefined,
+        { authType: 'openai', baseUrl: 'https://other.example.com' },
+        undefined,
+      ],
+    ])(
+      'keeps a required "off" only on the same route (%s, %j)',
+      (model, overrides, expected) => {
+        const result = buildOver(model, overrides, {
+          ...parentConfig,
+          reasoning: false,
+          thinkingOffRequired: true,
+        });
+        expect(result.thinkingOffRequired).toBe(expected);
+      },
+    );
   });
 
   describe('cross-provider, no registry match', () => {
@@ -540,6 +561,29 @@ describe('buildAgentContentGeneratorConfig', () => {
         expect(result.apiKey).toBe(parentConfig.apiKey);
         expect(result.customHeaders).toBeUndefined();
         expect(result.extra_body).toBeUndefined();
+      });
+
+      it('does not inherit a Responses proxy key on an explicit OpenAI route', () => {
+        vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', gateway);
+        vi.stubEnv('PARENT_KEY_ENV', undefined);
+        expect(
+          buildAtPrefix(
+            responses,
+            undefined,
+            responses,
+            DEFAULT_OPENAI_BASE_URL,
+            'PARENT_KEY_ENV',
+          ).apiKey,
+        ).toBeUndefined();
+        expect(
+          buildAtPrefix(
+            responses,
+            undefined,
+            responses,
+            gateway,
+            'PARENT_KEY_ENV',
+          ).apiKey,
+        ).toBe(parentConfig.apiKey);
       });
 
       it('does not share the primary default key when the Responses wire adds a distinct path', () => {

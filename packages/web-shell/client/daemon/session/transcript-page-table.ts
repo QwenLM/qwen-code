@@ -55,6 +55,8 @@ export interface HistoricalTranscriptRange {
   id: string;
   anchorOrdinal: number;
   anchorTurnId: string;
+  /** Forward cursor into the window after the original turn was evicted. */
+  gapCursor?: string;
   pageIds: readonly string[];
   older: TranscriptBoundary;
   newer: TranscriptBoundary;
@@ -713,26 +715,35 @@ export class HistoricalTranscriptPageTable {
         (admittedRequest.kind === 'gap' &&
           admittedRequest.beforeAnchor === true)) &&
       recovery?.fromAnchor === true;
-    const newerRequest =
-      (direction === 'older' || (recovery && !recovery.fromAnchor)) &&
-      filteredPage.lastRecordId
-        ? {
-            kind: 'gap' as const,
-            ...(admittedRequest.kind === 'gap' && admittedRequest.beforeAnchor
-              ? { beforeAnchor: true as const }
-              : {}),
-            anchorRecordId:
-              admittedRequest.kind === 'gap'
-                ? admittedRequest.anchorRecordId
-                : 'anchorTurnId' in range
-                  ? range.anchorTurnId
-                  : range.beforeRecordId,
-            afterRecordId: filteredPage.lastRecordId,
-            snapshot: 'beforeRecordId' in range ? range.snapshot : snapshot,
-          }
-        : sequentialTerminal
-          ? undefined
-          : forwardRequest(response);
+    // Backward pages can end in records that produce no visible block.
+    // Resume after those records too, or the same suffix is fetched again
+    // and its backward cursor can leak into forward pagination.
+    const backward =
+      direction === 'older' || (recovery && !recovery.fromAnchor);
+    let afterRecordId = backward ? filteredPage.lastRecordId : undefined;
+    if (backward) {
+      for (const id of materialized.encounteredRecordIds) {
+        if (!knownRecordIds.has(id)) afterRecordId = id;
+      }
+    }
+    const newerRequest = afterRecordId
+      ? {
+          kind: 'gap' as const,
+          ...(admittedRequest.kind === 'gap' && admittedRequest.beforeAnchor
+            ? { beforeAnchor: true as const }
+            : {}),
+          anchorRecordId:
+            admittedRequest.kind === 'gap'
+              ? admittedRequest.anchorRecordId
+              : 'anchorTurnId' in range
+                ? range.anchorTurnId
+                : range.beforeRecordId,
+          afterRecordId,
+          snapshot: 'beforeRecordId' in range ? range.snapshot : snapshot,
+        }
+      : sequentialTerminal || backward
+        ? undefined
+        : forwardRequest(response);
     const pageWithRequest = this.withNewerRequest(filteredPage, newerRequest);
     if (pageWithRequest.blocks.length === 0) {
       if (recovery && !recovery.fromAnchor && !reachedLive && !cachedRangeId) {
@@ -890,9 +901,9 @@ export class HistoricalTranscriptPageTable {
    * per document before failing per page: retained MCP App HTML is the one
    * payload whose loss renderers absorb via `fallbackText`, and a single
    * 4 MiB App document is estimated at twice its size (UTF-16 code units
-   * times two), so two of them would otherwise push a whole page — up to
-   * `WEB_SHELL_HISTORY_PAGE_SIZE` records — into a permanent, non-retryable
-   * `unavailable`. Only a page with nothing left to degrade fails closed.
+   * times two), so two of them would otherwise make the whole navigation
+   * page permanently `unavailable`. Only a page with nothing left to degrade
+   * fails closed.
    */
   private fitPageWithinBudget(
     page: HistoricalTranscriptPage,
@@ -1158,6 +1169,13 @@ export class HistoricalTranscriptPageTable {
       );
       if (!removable) throw new HistoricalTranscriptWindowFullError();
       const removedFirst = removable === active.pageIds[0];
+      // Gap recovery walks backwards. After paging past the initial turn
+      // it can no longer reach the window from that turn. Keep the cursor
+      // that reopens the next page, including when that page has no prompt.
+      const resume =
+        removedFirst && 'anchorTurnId' in active
+          ? pages.get(removable)?.newerRequest
+          : undefined;
       pages.delete(removable);
       const pageIds = active.pageIds.filter((pageId) => pageId !== removable);
       const firstPage = pageIds[0] ? pages.get(pageIds[0]) : undefined;
@@ -1179,6 +1197,9 @@ export class HistoricalTranscriptPageTable {
         range.id === active.id
           ? Object.freeze({
               ...range,
+              ...(resume?.kind === 'cursor'
+                ? { gapCursor: resume.cursor }
+                : {}),
               pageIds: Object.freeze(pageIds),
               ...(removedFirst && firstPage?.firstRecordId
                 ? {
@@ -1225,7 +1246,7 @@ export class HistoricalTranscriptPageTable {
         128 +
         range.id.length * 2 +
         ('anchorTurnId' in range
-          ? range.anchorTurnId.length
+          ? range.anchorTurnId.length + (range.gapCursor?.length ?? 0)
           : range.beforeRecordId.length + range.snapshot.length) *
           2 +
         range.pageIds.length * 24;

@@ -114,8 +114,8 @@ class HostedWorkspaceToolTurnIT {
         assertThat(System.getProperty("mysql.url")).as("FG6a requires -Dmysql.url").startsWith("jdbc:mysql:");
         assertThat(System.getProperty("mysql.user")).as("FG6a requires -Dmysql.user").isNotBlank();
         String selected = System.getProperty("qwen.fg6a.case");
-        List<String> cases = List.of("acquire", "prepare", "prepare-twice", "start", "status", "cancel",
-                "release", "release-before-forward");
+        List<String> cases = List.of("acquire", "prepare", "prepare-twice", "prepare-refused", "start", "status",
+                "cancel", "release", "release-before-forward");
         if (selected != null) {
             assertThat(cases).contains(selected);
             cases = List.of(selected);
@@ -150,7 +150,7 @@ class HostedWorkspaceToolTurnIT {
         assertThat(System.getProperty("mysql.url")).as("FG6d requires -Dmysql.url").startsWith("jdbc:mysql:");
         assertThat(System.getProperty("mysql.user")).as("FG6d requires -Dmysql.user").isNotBlank();
         assertThat(System.getProperty("os.name").toLowerCase()).doesNotContain("windows");
-        List<String> cases = List.of("prepared", "running", "status-unavailable", "cancel-reply");
+        List<String> cases = List.of("prepared", "running", "status-unavailable", "status-refused", "cancel-reply");
         String selected = System.getProperty("qwen.fg6d.case");
         if (selected != null) {
             assertThat(cases).contains(selected);
@@ -166,6 +166,12 @@ class HostedWorkspaceToolTurnIT {
         assertThat(System.getProperty("mysql.user")).as("FG6e requires -Dmysql.user").isNotBlank();
         assertThat(System.getProperty("os.name").toLowerCase()).doesNotContain("windows");
         runDriver(List.of("sse-gap"), "sse-gap");
+    }
+
+    @Test
+    @Timeout(180)
+    void publicWorkspaceTurnAdmissionResumesDisconnectedObserversOnMySql() throws Exception {
+        new HostedPublicWorkspaceSseGapGateSupport(temporary).run();
     }
 
     @Test
@@ -684,7 +690,7 @@ class HostedWorkspaceToolTurnIT {
             JsonNode report, boolean storeFaults) throws Exception {
         String fault = session.get("fault").toString();
         boolean started = storeFaults ? fault.startsWith("result-") || fault.equals("turn-reply")
-                : !List.of("acquire", "prepare-twice", "cancel").contains(fault);
+                : !List.of("acquire", "prepare-refused", "cancel").contains(fault);
         assertThat(Files.readString(Path.of(session.get("directory").toString()).resolve("proof.txt")))
                 .as(fault + " physical effect").isEqualTo(started ? "xx" : "x");
         List<Map<String, Object>> executions = jdbc.queryForList("SELECT execution_call_id, idempotency_key,"
@@ -696,7 +702,7 @@ class HostedWorkspaceToolTurnIT {
             assertThat(execution.get("idempotency_key")).isEqualTo(report.path("idempotencyKey").asText());
             assertThat(execution.get("runtime_session_id")).isEqualTo(report.path("promptId").asText());
             assertThat(((Number) execution.get("dispatch_generation")).longValue()).isEqualTo(started ? 1 : 0);
-            assertThat(execution.get("execution_state")).isEqualTo(fault.equals("prepare-twice") ? "PREPARED" : "SETTLED");
+            assertThat(execution.get("execution_state")).isEqualTo(fault.equals("prepare-refused") ? "PREPARED" : "SETTLED");
             if (started) {
                 assertThat(execution.get("execution_status")).isEqualTo("success");
             }
@@ -711,17 +717,17 @@ class HostedWorkspaceToolTurnIT {
                 + " WHERE tenant_id = ? AND harness_session_id = ? AND runtime_session_id = ?",
                 tenant, session.get("sessionId"), report.path("promptId").asText());
         boolean released = storeFaults ? fault.endsWith("-reply")
-                : List.of("prepare", "start", "release", "release-before-forward").contains(fault);
+                : !List.of("acquire", "prepare-refused").contains(fault);
         // #13800: a turn that recovery-blocks no longer parks its mount
         // forever — its handback clears membership once nothing is
         // unproven (every execution SETTLED, no control in flight) and the
         // Runtime Session stays READY for the fleet. The one family whose
-        // work genuinely never settles here — the PREPARED prepare-twice
+        // work genuinely never settles here — the PREPARED prepare-refused
         // execution — retains its original membership until its outcome
         // is known. A settled turn's owed release is paid by the detach's
         // terminal drain (#16484), so release-before-forward ends RELEASED
         // like release; only the never-settled turns above stay READY.
-        boolean retained = !storeFaults && fault.equals("prepare-twice");
+        boolean retained = !storeFaults && fault.equals("prepare-refused");
         assertThat(member.get("execution_storage_id")).as(fault + " execution membership")
                 .isEqualTo(retained ? physical : null);
         assertThat(member.get("is_rewind_pending")).isEqualTo(false);
@@ -768,16 +774,16 @@ class HostedWorkspaceToolTurnIT {
         String fault = session.get("fault").toString();
         boolean applied = fault.endsWith("-reply");
         JsonNode target = report.path("target");
+        JsonNode receipt = report.path("receipt");
         assertThat(report.path("fault").asText()).isEqualTo(fault);
         assertThat(target.path("workspaceId").asText()).isEqualTo(session.get("workspaceId"));
         assertThat(target.path("resources").isArray()).isTrue();
         List<Map<String, Object>> committed = jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION_JOURNAL_TX.columns() + " FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? AND operation = ? AND command_id = ?",
                 tenant, sessionId, target.path("operation").asText(), target.path("commandId").asText());
         assertThat(committed).as(fault + " target commit").hasSize(applied ? 1 : 0);
-        assertThat(report.path("receipt").isMissingNode()).isEqualTo(!applied);
+        assertThat(receipt.isMissingNode()).isEqualTo(!applied);
         if (applied) {
             Map<String, Object> transaction = committed.getFirst();
-            JsonNode receipt = report.path("receipt");
             assertThat(transaction.get("transaction_id")).isEqualTo(target.path("transactionId").asText());
             assertThat(transaction.get("content_digest")).isEqualTo(target.path("contentDigest").asText());
             assertThat(transaction.get("record_digest")).isEqualTo(target.path("recordDigest").asText());
@@ -827,16 +833,22 @@ class HostedWorkspaceToolTurnIT {
                 + " WHERE f.owner_kind = 'JOURNAL' AND f.tenant_id = ? AND f.session_id = ?"
                 + " AND (r.resource_id IS NULL OR t.transaction_id IS NULL)",
                 Integer.class, tenant, sessionId)).as(fault + " dangling resource references").isZero();
-        assertThat(report.path("restoreTransactions").isArray()).isTrue();
-        int restored = 0;
-        for (JsonNode transaction : report.path("restoreTransactions")) {
-            if (transaction.path("transactionId").equals(target.path("transactionId"))) {
-                restored++;
-                assertThat(transaction.path("recordBytesBase64")).isEqualTo(target.path("recordBytesBase64"));
-                assertThat(transaction.path("recordDigest")).isEqualTo(target.path("recordDigest"));
+        assertThat(report.path("restorePages").isArray()).isTrue();
+        boolean restored = false;
+        for (JsonNode page : report.path("restorePages")) {
+            int matches = 0;
+            for (JsonNode transaction : page) {
+                if (transaction.path("transactionId").equals(target.path("transactionId"))) {
+                    matches++;
+                    assertThat(transaction.path("journalRevision")).isEqualTo(receipt.path("journalRevision"));
+                    assertThat(transaction.path("recordBytesBase64")).isEqualTo(target.path("recordBytesBase64"));
+                    assertThat(transaction.path("recordDigest")).isEqualTo(target.path("recordDigest"));
+                }
             }
+            assertThat(matches).as(fault + " duplicate target in one restore page").isLessThanOrEqualTo(1);
+            restored |= matches > 0;
         }
-        assertThat(restored).as(fault + " target restored exactly once").isEqualTo(applied ? 1 : 0);
+        assertThat(restored).as(fault + " committed target present on restore").isEqualTo(applied);
 
         ObjectMapper mapper = new ObjectMapper();
         List<Map<String, Object>> journal = jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION_JOURNAL_TX.columns() + " FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ? ORDER BY journal_revision", tenant, sessionId);

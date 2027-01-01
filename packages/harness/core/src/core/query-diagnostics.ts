@@ -16,8 +16,6 @@ import {
   emitLoopFinished,
   emitToolRequested,
   emitToolExecutionFinished,
-  emitModelRequestStarted,
-  emitModelRequestAttemptFailed,
 } from '../utils/diagnosticInterceptors.js';
 
 export function makeLoopId(promptId: string, requestIndex: number): string {
@@ -213,80 +211,4 @@ export function logToolResults(params: {
       imageCount: image_count,
     });
   }
-}
-
-export function logModelRequestStarted(params: {
-  sessionId: string;
-  promptId: string;
-  loopId: string | undefined;
-  requestIndex: number | undefined;
-  requestId: string;
-  model: string;
-  requestMessageCount: number;
-  toolSchemaCount: number;
-}): void {
-  emitModelRequestStarted({
-    sessionId: params.sessionId,
-    turnId: params.promptId,
-    loopId: params.loopId,
-    requestId: params.requestId,
-    requestIndex: params.requestIndex,
-    model: params.model,
-    requestMessageCount: params.requestMessageCount,
-    toolSchemaCount: params.toolSchemaCount,
-  });
-}
-
-export function logModelRequestAttemptFailed(params: {
-  sessionId: string;
-  promptId: string;
-  loopId: string | undefined;
-  requestIndex: number | undefined;
-  requestId: string;
-  serverRequestId: string | undefined;
-  attempt: number;
-  maxAttempts: number;
-  status: number | undefined;
-  error: unknown;
-  retryable: boolean;
-  willRetry: boolean;
-  retryFetchErrors: boolean;
-  attemptHadPayload: boolean;
-  attemptHadReplayUnsafePayload: boolean;
-  streamEventCount: number;
-  pendingEventCount: number;
-  streamReadCompleted: boolean;
-  isEmptyResponseBody: boolean;
-  emptyAssistantCompletion?: {
-    reason: string;
-    contentBlockCount: number;
-    reasoningBlockCount: number;
-    textCharacterCount: number;
-    replayCount: number;
-  };
-  aborted: boolean;
-}): void {
-  emitModelRequestAttemptFailed({
-    sessionId: params.sessionId,
-    turnId: params.promptId,
-    loopId: params.loopId,
-    requestId: params.requestId,
-    requestIndex: params.requestIndex,
-    serverRequestId: params.serverRequestId,
-    attempt: params.attempt,
-    maxAttempts: params.maxAttempts,
-    status: params.status,
-    error: params.error,
-    retryable: params.retryable,
-    willRetry: params.willRetry,
-    retryFetchErrors: params.retryFetchErrors,
-    attemptHadPayload: params.attemptHadPayload,
-    attemptHadReplayUnsafePayload: params.attemptHadReplayUnsafePayload,
-    streamEventCount: params.streamEventCount,
-    pendingEventCount: params.pendingEventCount,
-    streamReadCompleted: params.streamReadCompleted,
-    isEmptyResponseBody: params.isEmptyResponseBody,
-    emptyAssistantCompletion: params.emptyAssistantCompletion,
-    aborted: params.aborted,
-  });
 }

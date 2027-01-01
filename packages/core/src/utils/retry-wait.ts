@@ -27,11 +27,23 @@ const debugLogger = createDebugLogger('RETRY_WAIT');
 const observerStorage = new AsyncLocalStorage<RetryWaitObserver>();
 let waitSequence = 0;
 
+function composeObserver(
+  outer: RetryWaitObserver | undefined,
+  inner: RetryWaitObserver,
+): RetryWaitObserver {
+  if (!outer || outer === inner) return inner;
+  return (event) => {
+    notify(outer, event);
+    notify(inner, event);
+  };
+}
+
 export function runWithRetryWaitObserver<T>(
   observer: RetryWaitObserver,
   fn: () => T,
 ): T {
-  return observerStorage.run(observer, fn);
+  const effective = composeObserver(observerStorage.getStore(), observer);
+  return observerStorage.run(effective, fn);
 }
 
 /**
@@ -43,17 +55,18 @@ export function bindRetryWaitObserver<T>(
   observer: RetryWaitObserver,
   iterator: AsyncIterator<T>,
 ): AsyncIterableIterator<T> {
+  const effective = composeObserver(observerStorage.getStore(), observer);
   const bound: AsyncIterableIterator<T> = {
     next: (...args) =>
-      observerStorage.run(observer, () => iterator.next(...args)),
+      observerStorage.run(effective, () => iterator.next(...args)),
     return: (value) =>
-      observerStorage.run(observer, () =>
+      observerStorage.run(effective, () =>
         iterator.return
           ? iterator.return(value)
           : Promise.resolve({ done: true as const, value }),
       ),
     throw: (error) =>
-      observerStorage.run(observer, () =>
+      observerStorage.run(effective, () =>
         iterator.throw ? iterator.throw(error) : Promise.reject(error),
       ),
     [Symbol.asyncIterator]: () => bound,

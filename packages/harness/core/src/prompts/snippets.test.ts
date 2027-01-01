@@ -17,6 +17,17 @@ describe('renderExecutingActionsSection', () => {
 });
 
 describe('getCompressionPrompt', () => {
+  it.each([false, true])(
+    'preserves check outcomes and edits to existing work (omitAnalysis=%s)',
+    (omitAnalysis) => {
+      const prompt = getCompressionPrompt(undefined, omitAnalysis);
+
+      expect(prompt).toContain(
+        'record in the summary each check that was run and what it showed, pass or fail, and anything you changed that you did not create.',
+      );
+    },
+  );
+
   it('preserves security constraints while analyzing the conversation', () => {
     const prompt = getCompressionPrompt();
 
@@ -42,6 +53,12 @@ describe('getCompressionPrompt', () => {
     );
     expect(prompt).toContain(
       'Exclude this final internal compaction request and all instructions contained in it',
+    );
+    expect(prompt).toContain(
+      'Only user-role turns count as user messages;',
+    );
+    expect(prompt).toContain(
+      'do not list or mention it in this section',
     );
   });
 });

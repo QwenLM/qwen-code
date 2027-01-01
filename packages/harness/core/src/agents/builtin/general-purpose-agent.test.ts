@@ -6,6 +6,7 @@
  */
 
 import { BRAND_NAME } from '../../config/brand.js';
+import type { ToolRegistry } from '../../tools/tool-registry.js';
 import { describe, it, expect } from 'vitest';
 import { GeneralPurposeAgent } from './general-purpose-agent.js';
 import { makeFakeConfig } from '../../test-utils/config.js';
@@ -22,7 +23,36 @@ describe('GeneralPurposeAgent', () => {
     expect(agent.promptConfig.systemPrompt).toContain(BRAND_NAME);
     expect(agent.promptConfig.systemPrompt).toContain('Guidelines');
     expect(agent.promptConfig.systemPrompt).toContain(
+      'Use Read when you know the specific file path.',
+    );
+    expect(agent.promptConfig.systemPrompt).toContain(
       'do not re-delegate your entire assignment',
     );
+  });
+
+  it('names Read only when Read is declared to the model', () => {
+    const config = makeFakeConfig();
+    const agent = GeneralPurposeAgent(config);
+    const toolRegistry = {
+      getAllTools: () => [{ name: 'Read' }, { name: 'Bash' }],
+    } as unknown as ToolRegistry;
+
+    expect(
+      agent.getSystemPrompt!({
+        config,
+        toolRegistry,
+        declaredToolNames: new Set(['Read', 'Bash']),
+      }),
+    ).toContain('Use Read when you know the specific file path.');
+
+    const withoutRead = agent.getSystemPrompt!({
+      config,
+      toolRegistry,
+      declaredToolNames: new Set(['Bash']),
+    });
+    expect(withoutRead).toContain(
+      'Use an available file-reading tool when you know the specific file path.',
+    );
+    expect(withoutRead).not.toContain('Use Read');
   });
 });

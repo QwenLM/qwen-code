@@ -7,12 +7,14 @@
 
 import { StdioClientTransport  } from '@modelcontextprotocol/client/stdio';
 import type { Transport  } from '@modelcontextprotocol/client';
+import { ContainedStdioClientTransport } from './containedStdioTransport.js';
 import {
   CLI_IDENTIFICATION_ENV_VAR,
   CLI_IDENTIFICATION_ENV_VAR_VALUE,
 } from '../../services/shellExecutionService.js';
 import { sanitizeEnvironment } from '../../services/environmentSanitization.js';
 import { expandMcpEnvVars } from '../mcpEnvExpansion.js';
+import { getMcpProcessEnvironment } from '../mcpServerConfig.js';
 import { runLogger } from '../../utils/runLogger.js';
 import {
   applyStdioShellPrefix,
@@ -55,7 +57,8 @@ async function buildStdioTransport(  request: McpConnectRequest,
       );
     }
     const pluginEnv = getPluginEnvironment(config.plugin);
-    const expansionEnv = { ...process.env, ...pluginEnv };
+    const baseEnv = getMcpProcessEnvironment(config);
+    const expansionEnv = { ...baseEnv, ...pluginEnv };
 
     // Sanitize the base process environment so system-wide secrets do not leak
     // into a server the user merely configured.
@@ -84,13 +87,13 @@ async function buildStdioTransport(  request: McpConnectRequest,
     // (`${QODER_NODE_RUNTIME}`), which must reach the executable path too.
     const command = expandMcpEnvVars(config.command!, expansionEnv);
     const originalArgs = config.args ?? [];
-    const prefix = resolveShellPrefix();
+    const prefix = resolveShellPrefix(baseEnv);
     const launchConfig = prefix
       ? applyStdioShellPrefix(command, originalArgs, prefix)
       : { command, args: originalArgs };
 
     const transport = withRequestContextMetaTransport(
-      new StdioClientTransport({
+      new ContainedStdioClientTransport({
         command: launchConfig.command,
         args: launchConfig.args,
         env: finalEnv,

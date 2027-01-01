@@ -154,6 +154,19 @@ describe('plan-mode shell policy', () => {
     ).rejects.toThrow('aborted');
   });
 
+  it('invalidates approval when only the selected Plan execution policy changes', async () => {
+    let executionMode = ApprovalMode.AUTO;
+    const config = createConfig();
+    config.getPlanExecutionMode = () => executionMode;
+    const decision = await evaluate("python -c 'print(1)'", { config });
+    executionMode = ApprovalMode.DEFAULT;
+    await expect(
+      validateContext(config, decision, "python -c 'print(1)'", {
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toBe(STALE_MESSAGE);
+  });
+
   it('invalidates mode revisions and exact request or invocation changes', async () => {
     let mode = ApprovalMode.PLAN;
     let revision = 3;

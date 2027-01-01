@@ -55,10 +55,14 @@ public final class ManagedUserQuestions {
             ArrayNode options = item.putArray("options");
             for (int option = 0; option < choices.size(); option++) {
                 JsonNode choice = choices.get(option);
-                closed(choice, Set.of("label", "description"), Set.of());
-                options.addObject().put("id", id + "o" + (option + 1))
+                closed(choice, Set.of("label", "description"), Set.of("recommended"));
+                require(!choice.has("recommended") || choice.get("recommended").isBoolean());
+                ObjectNode entry = options.addObject().put("id", id + "o" + (option + 1))
                         .put("label", text(choice.get("label"), 256, true))
                         .put("description", text(choice.get("description"), 1024, true));
+                if (choice.path("recommended").asBoolean()) {
+                    entry.put("recommended", true);
+                }
             }
         }
         require(ManagedEventEnvelopes.canonicalJson(input).getBytes(StandardCharsets.UTF_8).length <= MAX_INPUT_BYTES);
@@ -80,8 +84,10 @@ public final class ManagedUserQuestions {
             require(options.isArray() && options.size() >= 2 && options.size() <= 4);
             for (int option = 0; option < options.size(); option++) {
                 JsonNode choice = options.get(option);
-                closed(choice, Set.of("id", "label", "description"), Set.of());
+                closed(choice, Set.of("id", "label", "description"), Set.of("recommended"));
                 require((id + "o" + (option + 1)).equals(text(choice.get("id"), 128, true)));
+                require(!choice.has("recommended")
+                        || (choice.get("recommended").isBoolean() && choice.get("recommended").booleanValue()));
                 text(choice.get("label"), 256, true);
                 text(choice.get("description"), 1024, true);
             }

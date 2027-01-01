@@ -31,15 +31,16 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.quote;
@@ -53,9 +54,15 @@ import static org.awaitility.Awaitility.await;
 @EnabledOnOs(OS.LINUX)
 class HostedHookMessageDisplayReloadIT {
     private static final String PROFILE = "hosted-workspace-files/1";
+    private static final String MCP_PROFILE = "hosted-workspace-mcp/1";
+    private static final String MCP_DIGEST = "b".repeat(64);
     private static final String TOKEN = "hook-message-fixture-token";
     private static final String CAPABILITY = "sha256:" + "a".repeat(64);
     private static final String SECRET = "FG13F_SECRET";
+    private static final String QUESTION = """
+            {"questions":[{"question":"Which color?","header":"Color",
+            "options":[{"label":"Red","description":"The first"},
+            {"label":"Blue","description":"The second"}]}]}""";
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(3)).build();
@@ -63,6 +70,8 @@ class HostedHookMessageDisplayReloadIT {
     private final List<JsonNode> modelRequests = new CopyOnWriteArrayList<>();
     private final AtomicReference<Throwable> modelFailure =
             new AtomicReference<>();
+    private final AtomicInteger cutReplyRequests = new AtomicInteger();
+    private final CountDownLatch holdReply = new CountDownLatch(1);
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
     private Path cli;
@@ -72,7 +81,6 @@ class HostedHookMessageDisplayReloadIT {
     private String node;
     private String hookDigest;
     private int port;
-    private int harnessPort;
     private int brokerPort;
     private int boots;
     private HttpServer model;
@@ -80,6 +88,7 @@ class HostedHookMessageDisplayReloadIT {
     private ServletWebServerApplicationContext spring;
     private JdbcTemplate jdbc;
     private Process harness;
+    private Process draining;
 
     @BeforeEach
     void boot() throws Exception {
@@ -115,27 +124,38 @@ class HostedHookMessageDisplayReloadIT {
         }
         hookDigest = DigestUtils.sha256Hex("hook:"
                 + Files.readString(program));
-        Map<String, Object> hook = new java.util.LinkedHashMap<>();
-        hook.put("hookId", "display");
-        hook.put("eventName", "MessageDisplay");
-        hook.put("sequential", false);
-        hook.put("failClosed", false);
-        hook.put("async", false);
-        hook.put("config", Map.of("type", "command", "command",
-                quote(node) + " " + quote(program.toString()) + " hook "
-                        + quote(evidence.toString()) + " " + quote("0") + " "
-                        + quote("hook-suppress"), "timeout", 60000));
-        hook.put("onceKey", null);
         json.writeValue(temporary.resolve("hooks.json").toFile(),
-                Map.of("version", 1, "catalogs", List.of(Map.of("tenantId",
-                        tenant, "workspaceId", "workspace", "catalogId",
-                        "fg13f-hooks", "catalogRevision", 1,
-                        "definitionDigest", catalogDigest(), "hooks",
-                        List.of(hook)))));
+                Map.of("version", 1, "catalogs", List.of(
+                        catalog("fg13f-hooks", program, "hook-suppress",
+                                "MessageDisplay"),
+                        catalog("fg13f-stop-hooks", program, "hook-solo",
+                                "Stop"),
+                        catalog("fg13f-hold-hooks", program, "hook-release",
+                                "Stop"),
+                        catalog("question-hooks", program, "hook-solo",
+                                "PreToolUse", "PermissionRequest",
+                                "PostToolUse"))));
+        Path mcp = temporary.resolve("mcp-process.mjs");
+        try (var resource = getClass().getResourceAsStream(
+                "/hosted-mcp-fault-process.mjs")) {
+            assertThat(resource).isNotNull();
+            Files.copy(resource, mcp);
+        }
+        json.writeValue(temporary.resolve("mcp.json").toFile(),
+                Map.of("version", 1, "servers", List.of(Map.of("tenantId",
+                        tenant, "workspaceId", "workspace", "serverId",
+                        "fixture", "serverRevision", 1, "definitionDigest",
+                        MCP_DIGEST, "transport", "stdio", "command", node,
+                        "args", List.of(mcp.toString(), "mcp",
+                                temporary.resolve("mcp.jsonl").toString(),
+                                "1")))));
         Path worker = temporary.resolve("worker.mjs");
         Files.writeString(worker, "process.env.QWEN_MANAGED_HOOK_CONFIG="
                 + json.writeValueAsString(
                         temporary.resolve("hooks.json").toString())
+                + "; process.env.QWEN_MANAGED_MCP_CONFIG="
+                + json.writeValueAsString(
+                        temporary.resolve("mcp.json").toString())
                 + "; process.env.QWEN_MANAGED_HOOK_CGROUP_ROOT="
                 + json.writeValueAsString(hookRoot.toString())
                 + "; process.argv[1]="
@@ -161,16 +181,19 @@ class HostedHookMessageDisplayReloadIT {
                                 + System.getProperty("mysql.password", ""),
                         "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
                         "--qwen.managed-agent.definition-tool-profiles="
-                                + PROFILE,
+                                + PROFILE + "," + MCP_PROFILE,
                         "--qwen.managed-agent.session-store.enabled=true",
                         "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
                                 + port,
+                        "--qwen.managed-agent.session-store.binding-key="
+                                + HostedGateTestSupport.PULL_BINDING_KEY,
                         "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                         "--qwen.managed-agent.session-store.writer-lease-duration=3s",
+                        "--qwen.managed-agent.dispatch.lease-duration=9s",
+                        "--qwen.managed-agent.dispatch.lease-renew-interval=3s",
                         "--qwen.managed-agent.harness.enabled=true",
+                        "--qwen.managed-agent.wake-dispatch.enabled=true",
                         "--qwen.managed-agent.harness.workspace-files-enabled=true",
-                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:"
-                                + harnessPort,
                         "--qwen.managed-agent.harness.token=" + TOKEN,
                         "--qwen.managed-agent.harness.capability-digest="
                                 + CAPABILITY,
@@ -207,7 +230,7 @@ class HostedHookMessageDisplayReloadIT {
                 + " workspace_id, actor_id, role) VALUES (?, 'workspace', ?,"
                 + " 'OPERATOR')", tenant,
                 "actor".getBytes(StandardCharsets.UTF_8));
-        startHarness();
+        startHarness("harness-1");
     }
 
     @Test
@@ -239,17 +262,217 @@ class HostedHookMessageDisplayReloadIT {
         assertThat(modelFailure.get()).isNull();
     }
 
+    // Drain: SIGTERM hands an idle Hook Session to the next Harness instead of
+    // holding the process until the 45 s drain limit.
+    @Test
+    @Timeout(300)
+    void sigtermHandsAnIdleHookSessionToTheNextHarnessOnMySql()
+            throws Exception {
+        String agent = api("POST", "/v1/agents", definition(), "definition",
+                202).path("id").asText();
+        String session = createSession(agent, "drain");
+        String first = submit(session, "FG13F_TURN1");
+        waitFor(() -> assertThat(turnStatus(session, first))
+                .isEqualTo("COMPLETED"));
+        assertThat(events("hook.call")).hasSize(1);
+        assertThat(placement(session)).isEqualTo("ACTIVE");
+
+        draining = harness;
+        startHarness("harness-2");
+        draining.destroy();
+        assertThat(draining.waitFor(20, TimeUnit.SECONDS))
+                .as("the drained Harness exits before its drain limit")
+                .isTrue();
+        assertThat(placement(session)).isEqualTo("RELEASED");
+
+        String second = submit(session, "FG13F_TURN2");
+        waitFor(() -> assertThat(turnStatus(session, second))
+                .isEqualTo("COMPLETED"));
+        assertThat(events("hook.call")).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    // Drain: a running Turn ends its current step on the old Harness and goes on
+    // in the next one.
+    @Test
+    @Timeout(300)
+    void sigtermHandsARunningTurnToTheNextHarnessAfterItsStepOnMySql()
+            throws Exception {
+        String agent = api("POST", "/v1/agents", definition(), "definition",
+                202).path("id").asText();
+        String session = createSession(agent, "step");
+        String turn = submit(session, "FG13F_STEP");
+        waitFor(() -> assertThat(modelRequests).hasSize(1));
+
+        draining = harness;
+        startHarness("harness-2");
+        draining.destroy();
+        Path firstLog = temporary.resolve("harness-1.log");
+        waitFor(() -> assertThat(firstLog).content().contains("SIGTERM"));
+        holdReply.countDown();
+        assertThat(draining.waitFor(20, TimeUnit.SECONDS))
+                .as("the drained Harness exits before its drain limit")
+                .isTrue();
+        assertThat(firstLog).content().contains("handed over Turn");
+
+        waitFor(() -> assertThat(turnStatus(session, turn))
+                .isEqualTo("COMPLETED"));
+        assertThat(modelRequests).hasSize(2);
+        assertThat(workspace.resolve("step.txt")).hasContent("step");
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    // A crash while a Stop Hook runs blocks the Turn (Step 2 must not ask the
+    // model again once a Stop Hook has started), and only the user's cancel can
+    // free the Session. The result must reach the ledger as well.
+    @Test
+    @Timeout(300)
+    void cancelFreesAHookSessionOfALostHarnessOnMySql() throws Exception {
+        String agent = api("POST", "/v1/agents",
+                definition("fg13f-hold-hooks"), "definition", 202)
+                .path("id").asText();
+        String session = createSession(agent, "cancel");
+        String first = submit(session, "FG13F_STOP_HOLD");
+        waitFor(() -> assertThat(events("hook.call")).hasSize(1));
+
+        replaceHarness();
+        waitFor(() -> assertThat(jdbc.queryForObject(
+                "SELECT error_code FROM ma_turn WHERE tenant_id = ?"
+                        + " AND turn_id = ?", String.class, tenant, first))
+                .isEqualTo("hosted_harness_recovery_blocked"));
+        assertThat(modelRequests).hasSize(1);
+        api("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.cancel", "turn_id", first),
+                "cancel", 202);
+        waitFor(() -> assertThat(turnStatus(session, first))
+                .isEqualTo("CANCELLED"));
+
+        Files.writeString(Path.of(evidence + ".release"), "release");
+        String second = submit(session, "FG13F_TURN2");
+        waitFor(() -> assertThat(turnStatus(session, second))
+                .isEqualTo("COMPLETED"));
+        assertThat(modelRequests).hasSize(2);
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    // Step 2: a crash while the model streams a reply in a Hooks Session lets
+    // the next Harness ask for that reply again, retract the old partial text,
+    // and run the Stop Hook once for the complete replacement reply.
+    @Test
+    @Timeout(300)
+    void cutoffReplyInAHookSessionIsRequestedAgainOnMySql() throws Exception {
+        String agent = api("POST", "/v1/agents",
+                definition("fg13f-stop-hooks"), "definition", 202)
+                .path("id").asText();
+        String session = createSession(agent, "cutoff");
+        String first = submit(session, "FG13F_CUT_REPLY");
+        waitFor(() -> assertThat(publicRows(session))
+                .anyMatch(row -> row.contains("FG13F_PARTIAL_OLD")));
+
+        replaceHarness();
+        waitFor(() -> assertThat(turnStatus(session, first))
+                .isEqualTo("COMPLETED"));
+        assertThat(modelRequests).hasSize(2);
+        assertThat(publicRows(session))
+                .as("old partial text is retracted")
+                .noneMatch(row -> row.contains("FG13F_PARTIAL_OLD"));
+        assertThat(publicRows(session))
+                .as("replacement reply reaches the ledger")
+                .anyMatch(row -> row.contains("FG13F_RECOVERED"));
+        assertThat(events("hook.call")).hasSize(1);
+        assertThat(events("hook.call").getFirst()
+                .at("/input/last_assistant_message").asText())
+                .isEqualTo("FG13F_RECOVERED");
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    // The Harness dies while a Session with Hooks and MCP waits for an answer.
+    // The next one takes the question over, and no Hook runs a second time.
+    @Test
+    @Timeout(300)
+    void questionWithHooksAndMcpOutlivesItsHarnessOnMySql() throws Exception {
+        Map<String, Object> definition = new java.util.HashMap<>(definition());
+        definition.put("tools", List.of(Map.of("type", "hosted_profile",
+                "profile", MCP_PROFILE)));
+        definition.put("mcp_servers", List.of(Map.of("server_id", "fixture",
+                "server_revision", 1, "definition_digest", MCP_DIGEST)));
+        definition.put("hook_catalog", Map.of("catalog_id", "question-hooks",
+                "catalog_revision", 1, "definition_digest", catalogDigest()));
+        String agent = api("POST", "/v1/agents", definition, "definition",
+                202).path("id").asText();
+        String session = createSession(agent, "question");
+        String turn = submit(session, "FG13F_ASK");
+        String actions = "/v1/agents/sessions/" + session + "/actions";
+        waitFor(() -> assertThat(api("GET", actions, null, null, 200)
+                .path("data")).hasSize(1));
+
+        replaceHarness();
+        JsonNode action = api("GET", actions, null, null, 200).path("data")
+                .path(0);
+        assertThat(action.path("kind").asText()).isEqualTo("question");
+        api("POST", actions + "/" + action.path("id").asText() + "/responses",
+                Map.of("kind", "question", "input_revision",
+                        action.path("input_revision"), "policy_revision",
+                        action.path("policy_revision"), "answers",
+                        List.of(Map.of("question_id", "q1", "option_ids",
+                                List.of("q1o2")))), "answer", 202);
+        waitFor(() -> assertThat(turnStatus(session, turn))
+                .isEqualTo("COMPLETED"));
+        assertThat(modelRequests).hasSize(2);
+        assertThat(modelRequests.getLast().toString()).contains("Blue");
+        assertThat(events("hook.call"))
+                .extracting(event -> event.path("eventName").asText())
+                .containsExactly("PreToolUse", "PermissionRequest",
+                        "PostToolUse");
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    private Map<String, Object> catalog(String id, Path program, String mode,
+            String... events) {
+        return Map.of("tenantId", tenant, "workspaceId", "workspace",
+                "catalogId", id, "catalogRevision", 1, "definitionDigest",
+                catalogDigest(), "hooks", java.util.Arrays.stream(events)
+                        .map(event -> {
+                            Map<String, Object> hook =
+                                    new java.util.LinkedHashMap<>();
+                            hook.put("hookId", id + "-" + event);
+                            hook.put("eventName", event);
+                            hook.put("sequential", false);
+                            hook.put("failClosed", false);
+                            hook.put("async", false);
+                            hook.put("config", Map.of("type", "command",
+                                    "command", quote(node) + " "
+                                            + quote(program.toString())
+                                            + " hook "
+                                            + quote(evidence.toString()) + " "
+                                            + quote("0") + " " + quote(mode),
+                                    "timeout", 60000));
+                            hook.put("onceKey", null);
+                            return hook;
+                        }).toList());
+    }
+
+    private String placement(String session) {
+        return jdbc.queryForObject("SELECT harness_placement_state FROM"
+                + " ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session);
+    }
+
     private String catalogDigest() {
         return DigestUtils.sha256Hex(hookDigest + 1);
     }
 
     private Map<String, Object> definition() {
+        return definition("fg13f-hooks");
+    }
+
+    private Map<String, Object> definition(String catalogId) {
         return Map.of("model", Map.of(), "instructions",
                 "Reply to the prompt.",
                 "tools", List.of(Map.of("type", "hosted_profile", "profile",
                         PROFILE)),
                 "permission_policy", Map.of("approval_mode", "yolo"),
-                "hook_catalog", Map.of("catalog_id", "fg13f-hooks",
+                "hook_catalog", Map.of("catalog_id", catalogId,
                         "catalog_revision", 1, "definition_digest",
                         catalogDigest()));
     }
@@ -269,9 +492,7 @@ class HostedHookMessageDisplayReloadIT {
     }
 
     private String turnStatus(String session, String turn) {
-        return jdbc.queryForObject("SELECT status FROM ma_turn WHERE"
-                + " tenant_id = ? AND session_id = ? AND turn_id = ?",
-                String.class, tenant, session, turn);
+        return HostedGateTestSupport.turnStatus(jdbc, tenant, session, turn);
     }
 
     private List<String> publicRows(String session) {
@@ -299,21 +520,60 @@ class HostedHookMessageDisplayReloadIT {
                 }
             }
             assertThat(prompt).isNotBlank();
+            if ("FG13F_CUT_REPLY".equals(prompt)
+                    && cutReplyRequests.incrementAndGet() == 1) {
+                var partial = json.createObjectNode().put("id", "hook-cutoff")
+                        .put("object", "chat.completion.chunk").put("created", 0)
+                        .put("model", "hook-message-fixture");
+                var partialChoice = partial.putArray("choices").addObject()
+                        .put("index", 0);
+                partialChoice.putObject("delta").put("role", "assistant")
+                        .put("content", "FG13F_PARTIAL_OLD");
+                partialChoice.putNull("finish_reason");
+                byte[] chunkBytes = ("data: " + json.writeValueAsString(partial)
+                        + "\n\n").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type",
+                        "text/event-stream");
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write(chunkBytes);
+                exchange.getResponseBody().flush();
+                holdReply.await();
+                return;
+            }
             if ("FG13F_TURN2".equals(prompt)) {
                 assertThat(request.toString())
                         .as("reloaded history").doesNotContain(SECRET);
+            }
+            boolean asks = "FG13F_ASK".equals(prompt);
+            boolean callsTool = (asks || "FG13F_STEP".equals(prompt))
+                    && !request.toString().contains("\"tool\"");
+            if (callsTool && !asks) {
+                holdReply.await();
             }
             var chunk = json.createObjectNode().put("id", "hook-message")
                     .put("object", "chat.completion.chunk").put("created", 0)
                     .put("model", "hook-message-fixture");
             var choice = chunk.putArray("choices").addObject().put("index", 0);
             var delta = choice.putObject("delta").put("role", "assistant");
-            delta.put("content", "FG13F_TURN2".equals(prompt)
-                    ? "FG13F_DONE" : SECRET);
+            if (callsTool) {
+                delta.putArray("tool_calls").addObject().put("index", 0)
+                        .put("id", "step-call").put("type", "function")
+                        .putObject("function").put("name", asks
+                                ? "ask_user_question" : "write_file")
+                        .put("arguments", asks ? QUESTION
+                                : "{\"file_path\":\"step.txt\","
+                                        + "\"content\":\"step\"}");
+            } else {
+                String content = "FG13F_TURN2".equals(prompt) ? "FG13F_DONE"
+                        : "FG13F_CUT_REPLY".equals(prompt) ? "FG13F_RECOVERED"
+                        : "FG13F_STOP_HOLD".equals(prompt) ? "FG13F_STOP_REPLY"
+                        : SECRET;
+                delta.put("content", content);
+            }
             choice.putNull("finish_reason");
             String first = "data: " + json.writeValueAsString(chunk) + "\n\n";
             choice.putObject("delta");
-            choice.put("finish_reason", "stop");
+            choice.put("finish_reason", callsTool ? "tool_calls" : "stop");
             byte[] response = (first + "data: "
                     + json.writeValueAsString(chunk)
                     + "\n\ndata: [DONE]\n\n").getBytes(
@@ -334,11 +594,11 @@ class HostedHookMessageDisplayReloadIT {
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         assertThat(harness.exitValue()).isEqualTo(137);
-        startHarness();
+        startHarness("harness-1");
         assertThat(harness.pid()).isNotEqualTo(original);
     }
 
-    private void startHarness() throws Exception {
+    private void startHarness(String instance) throws Exception {
         Path home = Files.createDirectory(temporary.resolve("home-" + ++boots));
         Path config = Files.createDirectory(home.resolve(".qwen"));
         String modelUrl = "http://127.0.0.1:"
@@ -350,58 +610,44 @@ class HostedHookMessageDisplayReloadIT {
                         "modelProviders", Map.of("openai", List.of(Map.of(
                                 "id", "hook-message-fixture", "envKey",
                                 "OPENAI_API_KEY", "baseUrl", modelUrl)))));
+        Path healthFile = home.resolve("runtime")
+                .resolve("hosted-harness-health.json");
+        Path harnessLog = temporary.resolve("harness-" + boots + ".log");
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(),
                 "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--hostname", "127.0.0.1", "--port",
-                Integer.toString(harnessPort), "--require-auth", "--no-web",
+                "--require-auth", "--no-web",
                 "--workspace", temporary.resolve("decoy").toString(),
                 "--managed-runtime-broker-url", "http://127.0.0.1:"
                         + brokerPort, "--managed-runtime-broker-token", TOKEN)
                 .directory(temporary.resolve("decoy").toFile())
                 .redirectErrorStream(true)
-                .redirectOutput(temporary.resolve("harness-" + boots + ".log")
-                        .toFile());
+                .redirectOutput(harnessLog.toFile());
         var env = builder.environment();
         env.clear();
         env.put("PATH", System.getenv("PATH"));
         env.putAll(Map.of("HOME", home.toString(), "QWEN_HOME",
                 config.toString(), "QWEN_RUNTIME_DIR",
-                home.resolve("runtime").toString(), "OPENAI_API_KEY",
+                home.resolve("runtime").toString(),
+                "QWEN_HOSTED_HARNESS_HEALTH_FILE", healthFile.toString(),
+                "OPENAI_API_KEY",
                 "fixture-only", "OPENAI_BASE_URL", modelUrl,
                 "QWEN_SERVER_TOKEN", TOKEN,
                 "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", CAPABILITY,
                 "QWEN_CODE_MODELS_DEV_REFRESH", "off"));
+        env.put("QWEN_HOSTED_HARNESS_INSTANCE_ID", instance);
+        env.put("QWEN_MANAGED_HARNESS_WORK_URL", "http://127.0.0.1:" + port);
         for (String key : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH",
                 "QWEN_CODE_SYSTEM_DEFAULTS_PATH",
                 "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
             env.put(key, home.resolve(key + ".json").toString());
         }
         harness = builder.start();
-        waitFor(() -> {
-            assertThat(harness.isAlive()).as("Harness log: %s",
-                    temporary.resolve("harness-" + boots + ".log")).isTrue();
-            HttpResponse<String> capabilities = http.send(
-                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:"
-                            + harnessPort + "/capabilities"))
-                            .timeout(Duration.ofSeconds(2))
-                            .header("Authorization", "Bearer " + TOKEN)
-                            .build(), HttpResponse.BodyHandlers.ofString());
-            assertThat(capabilities.statusCode()).isEqualTo(200);
-        });
+        HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
+        HostedGateTestSupport.awaitHarnessContract(spring);
     }
 
     private List<JsonNode> events(String kind) throws Exception {
-        if (!Files.exists(evidence)) {
-            return List.of();
-        }
-        List<JsonNode> result = new ArrayList<>();
-        for (String line : Files.readAllLines(evidence)) {
-            JsonNode event = json.readTree(line);
-            if (kind.equals(event.path("event").asText())) {
-                result.add(event);
-            }
-        }
-        return result;
+        return HostedGateTestSupport.evidenceEvents(evidence, kind);
     }
 
     private JsonNode api(String method, String path, Object body, String key,
@@ -441,11 +687,15 @@ class HostedHookMessageDisplayReloadIT {
     @AfterEach
     void stop() {
         saveEvidence();
+        holdReply.countDown();
         if (model != null) {
             model.stop(0);
         }
         if (modelExecutor != null) {
             modelExecutor.close();
+        }
+        if (draining != null) {
+            draining.destroyForcibly();
         }
         if (harness != null) {
             harness.destroyForcibly();
@@ -518,7 +768,6 @@ class HostedHookMessageDisplayReloadIT {
     // HostedGateTestSupport#bootWithFreshPorts).
     private void probePorts() {
         port = reservePort();
-        harnessPort = reservePort();
         brokerPort = port;
     }
 }

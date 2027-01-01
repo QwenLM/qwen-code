@@ -180,7 +180,9 @@ export async function prepareManagedSideQuery(
   const maxOutputTokens = recap
     ? 300
     : (model.samplingParams?.max_tokens ?? defaultOutputCeiling(model.model));
-  const window = model.contextWindowSize ?? tokenLimit(model.model);
+  const window =
+    model.contextWindowSize ??
+    tokenLimit(model.model, 'input', { baseUrl: model.baseUrl });
   const assemble = (): Content[] => [
     ...main.flat(),
     ...privateHistory.flat(),

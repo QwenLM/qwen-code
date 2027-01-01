@@ -14,6 +14,7 @@ import { executeBashPtyCommand } from '../../tools/bash-pty.js';
 import { ExecutionLifecycleService as lifecycle } from '../executionLifecycleService.js';
 import { getCommandQueueSnapshot } from '../messageQueueManager.js';
 import type { Config } from '../../config/config.js';
+import { makeFakeConfig } from '../../test-utils/config.js';
 import { ENV_PID, ENV_CONFIG_DIR } from '../../config/brand.js';
 import {
   _resetSnapshotsDirForTest,
@@ -95,22 +96,18 @@ vi.mock('@lydell/node-pty', () => ({
   spawn: ptyMocks.spawn,
 }));
 
-vi.mock('../../utils/Shell.js', () => ({
+vi.mock('../../utils/Shell.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/Shell.js')>()),
   findSuitableShell: shellMocks.findSuitableShell,
 }));
 
 function createConfig(sessionId: string, pluginBinPaths: string[] = []): Config {
-  return {
-    getShellExecutionConfig: () => ({}),
-    getTargetDir: () => process.cwd(),
-    getSessionId: () => sessionId,
-    getPluginBinPaths: () => pluginBinPaths,
-    sanitizationConfig: {
-      allowedEnvironmentVariables: [],
-      blockedEnvironmentVariables: [],
-      enableEnvironmentVariableRedaction: false,
-    },
-  } as unknown as Config;
+  const config = makeFakeConfig({
+    sessionId,
+    targetDir: process.cwd(),
+  });
+  vi.spyOn(config, 'getPluginBinPaths').mockReturnValue(pluginBinPaths);
+  return config;
 }
 
 describe('PtySessionService', () => {

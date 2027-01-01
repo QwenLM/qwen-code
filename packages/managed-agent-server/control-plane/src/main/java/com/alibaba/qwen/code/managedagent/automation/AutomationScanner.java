@@ -2,11 +2,13 @@ package com.alibaba.qwen.code.managedagent.automation;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.HarnessConflictCodes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceRow;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.OccurrenceView;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.ScheduleRow;
+import com.alibaba.qwen.code.managedagent.repository.AutomationShards;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,9 +27,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Supplier;
 
 /**
@@ -40,9 +45,9 @@ import java.util.function.Supplier;
  * one idempotent Harness operation whose claim row was durable first. Rows
  * are worked on a bounded pool, so one slow gated fire does not stall the
  * other definitions' rows within a tick; each row claims itself at task
- * start and leases from the claim time (#15418). The tick still joins its
- * rows before returning, so one slow row delays the next tick for every
- * definition the node works (#15667). A
+ * start and leases from the claim time (#15418). Direct ticks join their
+ * rows for the synchronous contract; scheduled scans submit through a
+ * bounded queue and return while row work continues. A
  * claim whose answer was lost is re-driven by later ticks with bounded
  * backoff and, past the bound, recorded unknown — never guessed; a scanner
  * whose lease another claim has taken cannot move the ledger. See
@@ -80,15 +85,25 @@ public class AutomationScanner {
     private final Supplier<Long> clock;
     private final String owner;
     private final Executor executor;
+    private final Executor delivery;
+    private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     @Autowired
     public AutomationScanner(AutomationLedgerStore store,
             HarnessConnector harness, ManagedAgentSettings properties,
             @Qualifier("automationScannerExecutor")
-                    ThreadPoolTaskExecutor pool) {
+                    ThreadPoolTaskExecutor pool,
+            @Qualifier("automationDeliveryExecutor")
+                    ThreadPoolTaskExecutor deliveries) {
         this(store, harness, properties.getAutomation(),
                 System::currentTimeMillis, "automation-" + UUID.randomUUID(),
-                pool.getThreadPoolExecutor());
+                pool.getThreadPoolExecutor(), deliveries.getThreadPoolExecutor());
     }
 
     AutomationScanner(AutomationLedgerStore store, HarnessConnector harness,
@@ -100,6 +115,13 @@ public class AutomationScanner {
     AutomationScanner(AutomationLedgerStore store, HarnessConnector harness,
             ManagedAgentSettings.Automation settings,
             Supplier<Long> clock, String owner, Executor executor) {
+        this(store, harness, settings, clock, owner, executor, Runnable::run);
+    }
+
+    AutomationScanner(AutomationLedgerStore store, HarnessConnector harness,
+            ManagedAgentSettings.Automation settings, Supplier<Long> clock,
+            String owner, Executor executor, Executor delivery) {
+        this.delivery = delivery;
         this.store = store;
         this.harness = harness;
         this.settings = settings;
@@ -115,10 +137,125 @@ public class AutomationScanner {
             return;
         }
         try {
-            tick(clock.get());
+            long now = clock.get();
+            if (!settings.isShardingEnabled()) {
+                submit(now, AutomationShards.ALL);
+                return;
+            }
+            AutomationShards shards = store.schedulerShards(owner);
+            if (!shards.isEmpty()) {
+                submit(now, shards);
+            }
+            // A failing discovery must not keep healthy peers off these shards.
+            store.renewScheduler(owner, settings.getLease().toMillis());
         } catch (RuntimeException error) {
             LOG.warn("automation scan failed failure={}", error.getMessage(),
                     error);
+        }
+    }
+
+    private boolean initializeFirst;
+    // The due key is globally ordered. Resetting it on membership churn
+    // would replay a rejected first page forever; wrap within the new set.
+    private AutomationLedgerStore.DueCursor afterDue;
+
+    private void submit(long now, AutomationShards shards) {
+        long capacity = (long) settings.getScannerThreads() + settings.getScannerQueueCapacity();
+        var backlog = store.deliveryBacklog(now, capacity, shards);
+        long remaining = Math.max(0, 2 * capacity - backlog.readyPressure());
+        var counts = backlog.byTenant();
+        Set<String> saturated = new HashSet<>();
+        counts.forEach((tenant, count) -> {
+            if (count >= 2 * capacity) {
+                saturated.add(tenant);
+            }
+        });
+        initializeFirst = !initializeFirst;
+        long oldestAge = backlog.pending() == 0 ? 0 : Math.max(0, now - backlog.oldestCreatedAt());
+        LOG.debug("automation backlog pending={} oldestAgeMs={} remaining={}",
+                backlog.pending(), oldestAge, remaining);
+        Set<String> submitted = new HashSet<>();
+        var retries = store.findFiringSchedules(now, SCAN_LIMIT, shards);
+        for (ScheduleRow row : retries) {
+            submitted.add(row.tenantId() + '\0' + row.scheduleId());
+        }
+        int limit = (int) Math.min(SCAN_LIMIT, remaining);
+        List<ScheduleRow> rows = limit == 0 ? List.of() : store.findArmed(now, limit,
+                submitted, saturated, initializeFirst, afterDue, shards);
+        long recoveryBudget = rows.isEmpty() ? SCAN_LIMIT : (capacity + 1) / 2;
+        for (ScheduleRow row : retries) {
+            int accepted = submitRow(row, now, false);
+            if (accepted < 0 || (accepted > 0 && --recoveryBudget == 0)) {
+                break;
+            }
+        }
+        for (int page = 1; !rows.isEmpty(); page++) {
+            for (ScheduleRow row : rows) {
+                submitted.add(row.tenantId() + '\0' + row.scheduleId());
+                if (saturated.contains(row.tenantId())) {
+                    continue;
+                }
+                int accepted = submitRow(row, now, true);
+                // A rejected multi-slot handoff leaves its due time unchanged.
+                if (accepted >= 0 && row.nextFireAt() != null) {
+                    afterDue = new AutomationLedgerStore.DueCursor(row.nextFireAt(),
+                            row.scheduleId(), row.tenantId());
+                }
+                if (accepted > 0 && counts.merge(row.tenantId(), 1L, Long::sum) >= 2 * capacity) {
+                    saturated.add(row.tenantId());
+                }
+                if (accepted < 0 || (accepted > 0 && --remaining == 0)) {
+                    return;
+                }
+            }
+            if (rows.size() < limit) {
+                afterDue = null;
+                return;
+            }
+            if (page >= settings.getScannerPagesPerScan()) {
+                return;
+            }
+            limit = (int) Math.min(SCAN_LIMIT, remaining);
+            rows = store.findArmed(now, limit, submitted, saturated, initializeFirst, afterDue, shards);
+        }
+    }
+
+    /** 1 = queued, 0 = already in flight, -1 = queue rejected. */
+    private int submitRow(ScheduleRow row, long now, boolean prepare) {
+        String key = row.tenantId() + '\0' + row.scheduleId();
+        if (!inFlight.add(key)) {
+            return 0;
+        }
+        try {
+            Executor pool = prepare ? executor : delivery;
+            pool.execute(() -> runRow(row, now, key, prepare, prepare));
+            return 1;
+        } catch (RejectedExecutionException error) {
+            inFlight.remove(key);
+            LOG.warn("automation row backpressured tenant={} schedule={} reason=queue_full",
+                    row.tenantId(), row.scheduleId());
+            return -1;
+        }
+    }
+
+    private void runRow(ScheduleRow row, long now, String key, boolean prepare,
+            boolean deriveSlots) {
+        boolean handedOff = false;
+        try {
+            if (claimed(row, now, deriveSlots, prepare) == NEEDS_DELIVERY) {
+                delivery.execute(() -> runRow(row, now, key, false, true));
+                handedOff = true;
+            }
+        } catch (RejectedExecutionException error) {
+            LOG.warn("automation delivery backpressured tenant={} schedule={}",
+                    row.tenantId(), row.scheduleId());
+        } catch (RuntimeException error) {
+            LOG.warn("automation row failed tenant={} schedule={} failure={}",
+                    row.tenantId(), row.scheduleId(), error.getMessage(), error);
+        } finally {
+            if (!handedOff) {
+                inFlight.remove(key);
+            }
         }
     }
 
@@ -131,10 +268,10 @@ public class AutomationScanner {
         // takes from the claim time — happens inside its own task, so a
         // queued task never holds an expiring lease, and two tasks racing
         // one row meet the same atomic claim guard two nodes do. The tick
-        // joins before returning, so fixedDelay still never overlaps ticks.
+        // joins before returning. Scheduled scans use submit() instead.
         Map<FutureTask<Integer>, ScheduleRow> pending = new LinkedHashMap<>();
         Set<String> submitted = new HashSet<>();
-        for (ScheduleRow row : store.findArmed(now, SCAN_LIMIT)) {
+        for (ScheduleRow row : store.findArmed(SCAN_LIMIT)) {
             pending.put(new FutureTask<>(() -> claimed(row, now, true)), row);
             // The same NUL separator the store's composite keys use: no
             // tenant or schedule id character set has to keep this safe.
@@ -149,14 +286,32 @@ public class AutomationScanner {
                 pending.put(new FutureTask<>(() -> claimed(row, now, false)), row);
             }
         }
+        int accepted = 0;
+        RejectedExecutionException rejection = null;
         for (FutureTask<Integer> task : pending.keySet()) {
-            executor.execute(task);
+            try {
+                executor.execute(task);
+                accepted++;
+            } catch (RejectedExecutionException rejected) {
+                rejection = rejected;
+                break;
+            }
         }
         int fired = 0;
         Throwable failure = null;
         int additionalFailures = 0;
         List<String> failureSample = new ArrayList<>();
         for (Map.Entry<FutureTask<Integer>, ScheduleRow> task : pending.entrySet()) {
+            // A synchronous caller can finish the overflow after joining the pool.
+            if (accepted-- <= 0) {
+                if (executor instanceof ExecutorService pool && pool.isShutdown()) {
+                    if (failure == null) {
+                        failure = rejection;
+                    }
+                    break;
+                }
+                task.getKey().run();
+            }
             try {
                 fired += task.getKey().get();
             } catch (InterruptedException error) {
@@ -211,14 +366,20 @@ public class AutomationScanner {
         return fired;
     }
 
+    private static final int NEEDS_DELIVERY = -1;
+
     private int claimed(ScheduleRow row, long now, boolean deriveSlots) {
+        return claimed(row, now, deriveSlots, false);
+    }
+
+    private int claimed(ScheduleRow row, long now, boolean deriveSlots, boolean prepare) {
         // The lease runs from the claim itself, not from the tick's start:
         // a long tick — up to the pool's depth times the fire's hold —
         // must never hand out an already-expired lease another node can
         // take the moment it is written.
-        long claimNow = clock.get();
+        long claimedAt = clock.get();
         long fence = store.claim(row.tenantId(), row.scheduleId(), owner,
-                claimNow + settings.getLease().toMillis(), claimNow);
+                settings.getLease().toMillis(), claimedAt);
         if (fence < 0) {
             return 0;
         }
@@ -228,10 +389,14 @@ public class AutomationScanner {
             // no slots.
             ScheduleRow fresh = store.findSchedule(row.tenantId(),
                     row.scheduleId()).orElse(row);
-            int fired = redrive(fresh, fence, now);
+            if (prepare && !store.findFiring(fresh.tenantId(), fresh.scheduleId(), now).isEmpty()) {
+                return NEEDS_DELIVERY;
+            }
+            int fired = prepare ? 0 : redrive(fresh, fence, now);
             if (deriveSlots && fresh.enabled() && fresh.blockedReason() == null
+                    && (fresh.nextFireAt() == null || fresh.nextFireAt() <= now)
                     && AutomationLedgerStore.STATE_LIVE.equals(fresh.state())) {
-                fired += work(fresh, fence, now);
+                fired += work(fresh, fence, now, prepare);
             }
             return fired;
         } catch (RuntimeException error) {
@@ -252,17 +417,21 @@ public class AutomationScanner {
         for (OccurrenceRow firing : store.findFiring(row.tenantId(),
                 row.scheduleId(), now)) {
             try {
-                if (fire(row, firing, owner, fence, now)) {
+                LOG.debug("automation delivery attempt ageMs={} attempts={}",
+                        Math.max(0, clock.get() - firing.createdAt()), firing.attempts());
+                if (fireSpan(row, firing.occurrenceKey(), firing.trigger()).root()
+                        .link(firing.traceContext())
+                        .call(span -> fire(row, firing, owner, fence, clock.get()))) {
                     fired++;
                 }
             } catch (RuntimeException error) {
-                defer(row, firing, owner, fence, error, now);
+                defer(row, firing, owner, fence, error, clock.get());
             }
         }
         return fired;
     }
 
-    private int work(ScheduleRow row, long fence, long now) {
+    private int work(ScheduleRow row, long fence, long now, boolean prepare) {
         ZoneId zone = CronSlots.resolve(row.timezone()).orElse(null);
         CronSlots.Matcher matcher;
         try {
@@ -271,7 +440,7 @@ public class AutomationScanner {
             matcher = null;
         }
         if (zone == null || matcher == null) {
-            store.block(row.tenantId(), row.scheduleId(), owner, fence,
+            store.block(row.tenantId(), row.scheduleId(), owner, fence, row.definitionRevision(),
                     zone == null ? "timezone " + row.timezone()
                             + " does not resolve on this host"
                             : "cron " + row.cron() + " does not compile",
@@ -285,6 +454,10 @@ public class AutomationScanner {
         }
         CronSlots.Slots window = CronSlots.between(matcher, zone, from, now,
                 settings.getMaxSlotsPerTick());
+        // Later admissions can depend on the preceding Harness answer.
+        if (prepare && window.slots().size() > 1) {
+            return NEEDS_DELIVERY;
+        }
         if (window.truncated()) {
             LOG.warn("automation window cut at its oldest end tenant={}"
                     + " schedule={} kept={}", row.tenantId(), row.scheduleId(),
@@ -296,8 +469,22 @@ public class AutomationScanner {
             boolean timely = now - slot <= settings.getLateTolerance()
                     .toMillis();
             if (timely || catchUp.contains(slot)) {
-                if (decide(row, fence, slot, timely ? TRIGGER_SCHEDULED
-                        : TRIGGER_CATCH_UP, now)) {
+                String trigger = timely ? TRIGGER_SCHEDULED : TRIGGER_CATCH_UP;
+                if (prepare) {
+                    if (admissionRefusal(row) != null) {
+                        return NEEDS_DELIVERY;
+                    }
+                    String key = CronSlots.occurrenceKey(slot);
+                    var decision = fireSpan(row, key, trigger).root().call(span ->
+                            record(row, fence, key, slot, trigger,
+                                    AutomationLedgerStore.OUTCOME_FIRING, null, now));
+                    if (decision.isEmpty()) {
+                        return 0;
+                    }
+                    if (AutomationLedgerStore.OUTCOME_FIRING.equals(decision.get().outcome())) {
+                        fired = NEEDS_DELIVERY;
+                    }
+                } else if (decide(row, fence, slot, trigger, now)) {
                     fired++;
                 }
             } else if (record(row, fence, CronSlots.occurrenceKey(slot), slot,
@@ -309,10 +496,14 @@ public class AutomationScanner {
         // Every minute up to now is covered: the next tick starts here, and
         // a later revision never re-arms a covered slot.
         long covered = Math.floorDiv(now, 60_000L) * 60_000L;
-        if (covered > from) {
-            store.advanceWatermark(row.tenantId(), row.scheduleId(), owner,
-                    fence, covered, now);
+        var next = CronSlots.nextSlotAfter(matcher, zone, covered);
+        if (next.isEmpty()) {
+            store.block(row.tenantId(), row.scheduleId(), owner, fence, row.definitionRevision(),
+                    "cron has no matching date in a Gregorian calendar cycle", now);
+            return fired;
         }
+        store.advanceWatermark(row.tenantId(), row.scheduleId(), owner, fence,
+                row.definitionRevision(), covered, next.getAsLong(), now);
         return fired;
     }
 
@@ -400,18 +591,34 @@ public class AutomationScanner {
                     AutomationLedgerStore.OUTCOME_SKIPPED, refusal, now);
             return false;
         }
-        Optional<OccurrenceRow> occurrence = record(row, fence, key, slot,
-                trigger, AutomationLedgerStore.OUTCOME_FIRING, null, now);
-        if (occurrence.isEmpty() || !AutomationLedgerStore.OUTCOME_FIRING
-                .equals(occurrence.get().outcome())) {
-            return false;
-        }
-        try {
-            return fire(row, occurrence.get(), owner, fence, now);
-        } catch (RuntimeException error) {
-            defer(row, occurrence.get(), owner, fence, error, now);
-            return false;
-        }
+        // Recorded inside the span, so a re-drive links to this first fire.
+        return fireSpan(row, key, trigger).root().call(span -> {
+            Optional<OccurrenceRow> occurrence = record(row, fence, key, slot,
+                    trigger, AutomationLedgerStore.OUTCOME_FIRING, null, now);
+            if (occurrence.isEmpty() || !AutomationLedgerStore.OUTCOME_FIRING
+                    .equals(occurrence.get().outcome())) {
+                return false;
+            }
+            try {
+                return fire(row, occurrence.get(), owner, fence, clock.get());
+            } catch (RuntimeException error) {
+                span.recordSafeError(error);
+                defer(row, occurrence.get(), owner, fence, error, clock.get());
+                return false;
+            }
+        });
+    }
+
+    ManagedTracer.SpanBuilder fireSpan(ScheduleRow row, String occurrenceKey,
+            String trigger) {
+        // A manual key holds the caller's Idempotency-Key: name the run instead.
+        return tracer.spanBuilder("managed_agent.automation.fire")
+                .attribute("managed_agent.tenant_id", row.tenantId())
+                .attribute("session.id", row.sessionId())
+                .attribute("managed_agent.schedule_id", row.scheduleId())
+                .attribute("managed_agent.run_id", AutomationLedgerStore
+                        .automationRunId(row.scheduleId(), occurrenceKey))
+                .attribute("managed_agent.trigger", trigger);
     }
 
     /**
@@ -579,6 +786,8 @@ public class AutomationScanner {
                 if (moved.isPresent()
                         && AutomationLedgerStore.STATE_LIVE.equals(
                                 moved.get().state())
+                        && (TRIGGER_MANUAL.equals(occurrence.trigger())
+                                || (occurrence.slot() != null && occurrence.slot() > moved.get().armedAt()))
                         && moved.get().definitionRevision()
                                 != occurrence.definitionRevision()
                         && store.repinOccurrence(row.tenantId(),

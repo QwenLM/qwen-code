@@ -33,8 +33,8 @@ import {
 } from 'react';
 // Must evaluate before '@opentui/core': the asset-root side effect has to be
 // in place before @opentui/core's module evaluation resolves the native
-// library path (see opentui-assets.ts).
-import './opentui-assets.js';
+// library path.
+import './opentui-assets-init.js';
 import {
   createCliRenderer,
   type CliRenderer,
@@ -49,15 +49,16 @@ import {
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 import { modBandInput } from '../utils/mod-band-tree.js';
 import type { PartListUnion } from '@google/genai';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { registerSession } from '@qwen-code/qwen-code-core/services/session-registry.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   createDebugLogger,
-  initShellAstParser,
   isDebugLogFileEnabled,
-  registerSession,
-  SessionEndReason,
-  ToolConfirmationOutcome,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
+import { initParser as initShellAstParser } from '@qwen-code/qwen-code-core/utils/shellAstParser.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   VimModeProvider,
@@ -102,6 +103,7 @@ import { createVimBuffer } from './vim-buffer.js';
 import { useAwaySummary } from '../hooks/useAwaySummary.js';
 import type { UpdateObject } from '../utils/updateCheck.js';
 import { OpenTuiApp } from './opentui-app-shell.js';
+import { useAgentApprovals } from './agent-approvals.js';
 import { useFollowupSuggestionGeneration } from './followup-generation.js';
 import { useTerminalFocus } from './focus-tracking.js';
 import type { OpenTuiDialogRequest } from './commands-registry.js';
@@ -115,7 +117,10 @@ import {
 } from './live-turn.js';
 import type { LiveHistoryItem } from './live-session-model.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
-import { ensureConfigInitialized } from './live-session.js';
+import {
+  ensureConfigInitialized,
+  type WaitingCallInfo,
+} from './live-session.js';
 import { consumeLastRenderError } from './opentui-error-boundary.js';
 import { createExitGuard, exitGuardHint } from './exit-guard.js';
 import { exitSession } from './exit-lifecycle.js';
@@ -193,7 +198,7 @@ function OpenTuiEntryApp({
     submit,
     interrupt,
     resetTranscript: resetLiveTranscript,
-    settleWaitingCall,
+    settleWaitingCall: settleLiveCall,
   } = live;
   const liveItemsRef = useRef(live.items);
   liveItemsRef.current = live.items;
@@ -205,8 +210,7 @@ function OpenTuiEntryApp({
     },
     [applyEvent],
   );
-  // The session the transcript belongs to, taken each time it is replaced:
-  // a session switch replaces it after the core adopted the new session.
+  // The transcript changes sessions after the core adopts the new session.
   const [transcriptSessionId, setTranscriptSessionId] = useState(() =>
     config.getSessionId(),
   );
@@ -216,6 +220,30 @@ function OpenTuiEntryApp({
       setTranscriptSessionId(config.getSessionId());
     },
     [config, resetLiveTranscript],
+  );
+  const [foregroundShellFocused, setForegroundShellFocused] = useState(false);
+  const { agentCalls, settleAgentCall } = useAgentApprovals({
+    config,
+    sessionId: transcriptSessionId,
+    composer: composerHandle,
+    foregroundShellFocused,
+    notify: useCallback(
+      (text) => void applyEvent({ type: 'info', text }),
+      [applyEvent],
+    ),
+  });
+  const agentToolCall = agentCalls[0];
+  const liveToolCall = live.waitingCalls[0];
+  const visibleAgentToolCallRef = useRef<WaitingCallInfo | null>(null);
+  const onAgentToolCallVisible = useCallback((call: WaitingCallInfo | null) => {
+    visibleAgentToolCallRef.current = call;
+  }, []);
+  const settleWaitingCall = useCallback(
+    (callId: string) => {
+      settleLiveCall(callId);
+      settleAgentCall(callId);
+    },
+    [settleLiveCall, settleAgentCall],
   );
   // The Mods' band above the prompt. OpenTUI has no session survey.
   useEffect(() => {
@@ -321,15 +349,42 @@ function OpenTuiEntryApp({
 
   // --- startup warnings + resume replay --------------------------------------
   useEffect(() => {
+    let active = true;
+    const emitted = new Set(startupWarnings);
     if (startupHistory.length) {
       resetTranscript(projectHistoryToStreamEvents(startupHistory, { config }));
     }
     for (const warning of startupWarnings) {
-      applyEvent({ type: 'warning', text: warning });
+      applyEvent({
+        type: 'warning',
+        text: warning,
+        presentation: 'startup-warning',
+      });
     }
-    return getInteractiveModSession(config)?.subscribe((text) => {
+    void ensureConfigInitialized(config).then(
+      () => {
+        if (!active) return;
+        const warnings =
+          typeof config.getWarnings === 'function' ? config.getWarnings() : [];
+        for (const warning of warnings) {
+          if (emitted.has(warning)) continue;
+          emitted.add(warning);
+          applyEvent({
+            type: 'warning',
+            text: warning,
+            presentation: 'startup-warning',
+          });
+        }
+      },
+      () => undefined,
+    );
+    const unsubscribe = getInteractiveModSession(config)?.subscribe((text) => {
       applyEvent({ type: 'info', text });
     });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -368,10 +423,10 @@ function OpenTuiEntryApp({
   useEffect(() => {
     streamingRef.current = live.streaming;
   }, [live.streaming]);
-  const waitingCallsRef = useRef(live.waitingCalls);
-  useEffect(() => {
-    waitingCallsRef.current = live.waitingCalls;
-  }, [live.waitingCalls]);
+  const liveToolCallRef = useRef(liveToolCall);
+  useLayoutEffect(() => {
+    liveToolCallRef.current = liveToolCall;
+  }, [liveToolCall]);
   // ink AppContainer's ctrl+O / alt+T toggle: one app-wide flag that forces
   // every committed thought open. It lives here rather than in the transcript
   // so the keystroke still lands while a dialog or a confirmation owns the
@@ -391,7 +446,7 @@ function OpenTuiEntryApp({
     if (slashGateway.isCommitInProgress()) return;
     if (key.name === 'd' && composerHandle.current?.getText()) return;
     const guardKey = key.name === 'd' ? 'ctrl-d' : 'ctrl-c';
-    const parked = waitingCallsRef.current[0];
+    const parked = visibleAgentToolCallRef.current ?? liveToolCallRef.current;
     // Ink pre-arms C before cleanup; D only arms at an idle/confirmation boundary.
     if (key.name === 'c' || parked || !streamingRef.current) {
       if (exitGuard.press(guardKey) === 'exit') {
@@ -431,6 +486,8 @@ function OpenTuiEntryApp({
     (
       items: readonly LiveHistoryItem[],
       shell?: { owner: ForegroundShellOwner | null; focused: boolean },
+      awaitingCallId?: string,
+      onRunCommand?: (command: string) => void,
     ) => (
       <box id="screen-reader-history" flexDirection="column">
         {/* The transcript box carries two columns of margin on each side, so
@@ -448,14 +505,21 @@ function OpenTuiEntryApp({
             settings.merged.ui?.showToolCallDetails !== false
           }
           mouseTracking={settings.merged.ui?.mouseTracking !== false}
-          awaitingCallId={live.waitingCalls[0]?.callId}
+          awaitingCallId={awaitingCallId}
           activeShellCallId={shell?.owner?.callId}
           focusedShellCallId={shell?.focused ? shell.owner?.callId : undefined}
+          workingDirectory={config.getTargetDir()}
+          onRunCommand={onRunCommand}
+          bannerContextFiles={
+            !config.getScreenReader() && !settings.merged.ui?.hideBanner
+              ? (config.getContextFilePaths?.() ?? [])
+              : undefined
+          }
         />
       </box>
     ),
     [
-      live.waitingCalls,
+      config,
       width,
       height,
       thoughtsExpanded,
@@ -465,9 +529,12 @@ function OpenTuiEntryApp({
     ],
   );
   const renderMain = useCallback(
-    (shell?: { owner: ForegroundShellOwner | null; focused: boolean }) =>
-      renderTranscript(live.items, shell),
-    [renderTranscript, live.items],
+    (
+      shell?: { owner: ForegroundShellOwner | null; focused: boolean },
+      awaitingCallId = liveToolCall?.callId,
+      onRunCommand?: (command: string) => void,
+    ) => renderTranscript(live.items, shell, awaitingCallId, onRunCommand),
+    [renderTranscript, live.items, liveToolCall],
   );
 
   const handleRenderError = useCallback(
@@ -544,6 +611,8 @@ function OpenTuiEntryApp({
           );
         }
       }
+      // The summary can unmount watchers before the delayed exitSession runs.
+      prepareFileWatchersForProcessExit();
       setQuittingItems(items);
       config.getLlmClient()?.requestShutdown();
     },
@@ -558,7 +627,11 @@ function OpenTuiEntryApp({
   }, [config, quittingItems]);
 
   if (quittingItems !== null) {
-    return renderTranscript(quittingItems);
+    return renderTranscript(
+      quittingItems,
+      undefined,
+      visibleAgentToolCallRef.current?.callId ?? liveToolCall?.callId,
+    );
   }
 
   return (
@@ -600,8 +673,11 @@ function OpenTuiEntryApp({
       messageQueue={live.messageQueue}
       onPopQueue={live.popQueue}
       foregroundShellControl={live}
+      onForegroundShellFocusChange={setForegroundShellFocused}
       waitingToolCalls={live.waitingCalls}
-      onToolCallSettled={live.settleWaitingCall}
+      agentToolCall={agentToolCall}
+      onAgentToolCallVisible={onAgentToolCallVisible}
+      onToolCallSettled={settleWaitingCall}
       onRenderError={handleRenderError}
       composerHandle={composerHandle}
       vim={{
@@ -832,10 +908,12 @@ export async function startOpenTuiUI(
 
     // Announce this session only after the teardown cleanup above is armed
     // (ink startInteractiveUI ordering).
+    const storageProjectRoot = config.storage?.getProjectRoot?.();
     config.trackSessionRegistration(
       registerSession({
         sessionId: config.getSessionId(),
         cwd: config.getTargetDir(),
+        ...(storageProjectRoot ? { projectRoot: storageProjectRoot } : {}),
         qwenVersion: version,
         kind: 'tui',
       }),

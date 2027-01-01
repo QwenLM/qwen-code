@@ -75,7 +75,6 @@ it('derives every known pool-routed checkout job in qwen-triage', () => {
 });
 
 const jobs = [
-  ['desktop-release', 'prepare'],
   ...triagePoolCheckoutJobs,
   ...[
     'test',
@@ -95,18 +94,23 @@ const jobs = [
     name,
   ]),
   ['qwen-pr-safety-precheck', 'precheck', true],
+  // The approval gate posts the required status with CI_BOT_PAT and
+  // statuses: write, and its checkout now runs on the reused ecs-qwen
+  // workspace; it needs the heal+reset pair above its checkout like the other
+  // credential-bearing pool lanes.
+  ['approval-gate', 'gate', true],
   ...[
     'test',
     'flyway-migrations',
+    'build-cli-bundle',
     'mysql-integration',
-    'daemon-e2e',
     'hosted-harness-mysql',
     'hosted-failover-e2e',
   ].map((name) => ['sdk-java', name]),
-  ...['issue-autofix', 'build-cli', 'review-address'].map((name) => [
-    'qwen-autofix',
-    name,
-  ]),
+  ['sdk-java-flyway-open-prs', 'recheck'],
+  ['sdk-java-contract-open-prs', 'recheck'],
+  ...['build-cli', 'review-address'].map((name) => ['qwen-autofix', name]),
+  ...['assess', 'develop'].map((name) => ['qwen-autofix-issue', name]),
   ...['classify', 'act'].map((name) => ['qwen-ci-flaky-rerun', name]),
   // The managed lanes joined the persistent fleet with the trusted-PR
   // routing split (#17279). The fleet reuses workspaces between jobs, so
@@ -123,6 +127,8 @@ const jobs = [
   // still broke its checkout (runs 43621213523 and 43621721648 lost the
   // parity job with no .github/actions/self-hosted-node on disk).
   ...['parity', 'noflicker'].map((name) => ['tui-parity', name, true]),
+  ['harness-ci', 'build-and-test', true],
+  ['pnpm-worktree-smoke', 'install', true],
 ];
 
 it.each(jobs)(
@@ -142,8 +148,8 @@ it.each(jobs)(
     // directly above the reset as well — deleting it keeps the reset green and
     // lets run 43621213542's failure return, because root-owned files fail
     // `git clean` before the reset can help. Opt-in per row: qwen-triage heals
-    // after its reset, and desktop-release and the flaky-rerun rows carry no
-    // heal step at all, so a global assertion would red them.
+    // after its reset, and the flaky-rerun rows carry no heal step at all, so
+    // a global assertion would red them.
     if (healAbove) {
       expect(
         steps[index - 1].name,

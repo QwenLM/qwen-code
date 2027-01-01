@@ -31,11 +31,11 @@ The same build time also lands in the span's derived timing: `sampling_ms` and t
 - the Gemini generator, before `models.generateContentStream`;
 - the OpenAI Responses pipeline, before `fetch`.
 
-A generator that never reports dispatch keeps the old start, the beginning of `generateContentStream`. The mark sits above the HTTP layer: the SDK's own work and opening the connection still count. On the first request of a session these took about 26 ms in the probes, and under 4 ms afterwards.
+A generator that never reports dispatch keeps the old start, the beginning of `generateContentStream`. Providers whose SDK retries wrap outbound HTTP fetch (OpenAI-compatible, DashScope, Anthropic) also report dispatch on each HTTP attempt via `wrapFetchForRequestDispatch`; Qwen subscription calls `markRequestDispatched()` inside its send helper right before each actual `baseFetch` attempt (after OAuth token acquisition and any 401 refresh), and OpenAI Responses reports once immediately before its single `fetch`. SDK work or connection setup after the final mark still counts. On the first request of a session these took about 26 ms in the probes, and under 4 ms afterwards.
 
-### D2 — The first dispatch wins
+### D2 — Latest outbound attempt before the stream opens wins
 
-Only the first report within one `generateContentStream` call counts. A request the provider sends again inside that call, for example an SDK retry or a pipeline retry, therefore stays in TTFT, as [Output speed over the full request](output-speed-full-request.md) describes. Each attempt of `retryWithBackoff` is its own `generateContentStream` call and is timed from its own dispatch. Non-streaming calls and stream iteration or cleanup clear inherited dispatch observers. A nested request, including a retry when reading the nested stream, cannot start the enclosing request's clock.
+A later dispatch report before `generateContentStream` resolves refreshes the dispatch anchor, so SDK-internal 429/5xx retry backoff is excluded from TTFT while preserving nested-call isolation and the derived timing invariants. Only reports while waiting for the stream to open count; once the stream is open, further dispatch reports do not move the anchor. Each attempt of `retryWithBackoff` is its own `generateContentStream` call and is timed from its own dispatch. Non-streaming calls, nested streaming requests and stream iteration or cleanup clear inherited dispatch observers through `observeRequestDispatch(undefined, ...)` and isolate stream context with `withStreamContext` / `bindAsyncGeneratorToContext`, so a nested request — including a retry arriving after the outer mark — cannot start or shift the enclosing request's clock.
 
 ### D3 — Times derived from TTFT
 
@@ -60,8 +60,8 @@ Only the first report within one `generateContentStream` call counts. A request 
 
 ## Validation
 
-- **Core:** a stream that reports dispatch after 200 ms of building, then sends visible chunks at 1000 and 1500 ms and ends at 1600 ms, logs `ttft_ms` 800, `generation_ms` 500 and `duration_ms` 1600, and forwards `requestBuildMs` 200. A second dispatch at 250 ms does not change it. `sampling_ms` and `RESPONSE_PROCESSING` leave the build time out. The OpenAI-compatible pipeline reports dispatch after building the request and before the SDK call; the Anthropic, Gemini and Responses paths report it before the SDK call or fetch. Existing tests cover the fallback for streams without a dispatch report.
-- **Regression coverage:** a nested non-streaming dispatch during request setup leaves the outer TTFT at 200 ms. The transcript timing sample above places the marker at 1000 ms and shows TTFT of 800 ms with 600 ms after the first visible chunk.
+- **Core:** a stream that reports dispatch after 200 ms of building, retries at 600 ms after SDK backoff, then sends visible chunks at 1000 and 1500 ms and ends at 1600 ms, logs `ttft_ms` 400, `generation_ms` 500 and `duration_ms` 1600, and forwards `requestBuildMs` 600 with TTFC 0.4. `sampling_ms` and `RESPONSE_PROCESSING` leave the build time out. The OpenAI-compatible pipeline reports dispatch after building the request and before the SDK call; the Anthropic, Gemini and Responses paths report it before the SDK call or fetch, and the SDK-retried clients wrap each outbound fetch. Existing tests cover the fallback for streams without a dispatch report.
+- **Regression coverage:** a nested non-streaming dispatch during request setup, and one that dispatches after the outer mark, both leave the outer TTFT anchored at its own 200 ms dispatch. The transcript timing sample above places the marker at 1000 ms and shows TTFT of 800 ms with 600 ms after the first visible chunk.
 - **Live check:** the same headless task through the pass-through proxy on deepseek-v4.1-flash, qwen3.6-plus and glm-5.1 (Token Plan), run on a build of main from the day before and on this change. Only the OpenAI-compatible path was run live. TTFT minus the proxy's time to the first visible event:
 
   | Request                    | Before     | After    |

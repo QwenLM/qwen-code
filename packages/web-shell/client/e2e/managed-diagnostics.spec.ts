@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 import {
   diagnosticContext,
@@ -59,6 +59,10 @@ for (const width of [1280, 390]) {
             hasMore: false,
           },
         });
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       if (path.endsWith('/events/stream'))
         return route.fulfill({ contentType: 'text/event-stream', body: '' });
       const snapshots = {
@@ -85,15 +89,18 @@ for (const width of [1280, 390]) {
     });
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/e2e/fixtures/managed-usability.html?session=s1');
-    const trigger = page.getByRole('button', { name: 'Session diagnostics' });
-    await expect(trigger).toBeVisible();
+    const actionsTrigger = page.locator(
+      'button[data-managed-header-actions-trigger]',
+    );
+    await expect(actionsTrigger).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
     // The composer's usage chip reads session-stats in the background on
     // mount; the dialog itself must not read any snapshot until it opens.
     expect(
       diagnosticRequests.filter((name) => name !== 'session-stats'),
     ).toEqual([]);
-    await trigger.click();
+    await actionsTrigger.click();
+    await page.getByRole('menuitem', { name: 'Session diagnostics' }).click();
     const dialog = page.getByRole('dialog');
     if (width === 390) {
       await dialog.evaluate((element) => {
@@ -158,7 +165,7 @@ for (const width of [1280, 390]) {
     });
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
-    await expect(trigger).toBeFocused();
+    await expect(actionsTrigger).toBeFocused();
     // The usage chip's background reads and the Statistics tab read all land
     // on session-stats, so pin the lazy snapshots separately: each is read
     // exactly once, in tab order, while stats is read by both the chip and
@@ -177,7 +184,7 @@ for (const width of [1280, 390]) {
     expect(errors).toEqual([]);
   });
 
-  test(`Managed activity and lazy child diagnostics at ${width}px @smoke`, async ({
+  test(`Managed activity and lazy child diagnostics at ${width}px`, async ({
     page,
   }, testInfo) => {
     type Schemas = components['schemas'];
@@ -204,7 +211,13 @@ for (const width of [1280, 390]) {
       createdAt: 1,
       updatedAt: 1,
       lastSequence: 20,
-      capabilities: { diagnostics: true, workspaceTurns: false },
+      capabilities: {
+        actions: false,
+        tasks: false,
+        artifacts: false,
+        diagnostics: true,
+        workspaceTurns: false,
+      },
     };
     const skill: Schemas['ManagedActivitySkill'] = {
       resourceKind: 'skill',
@@ -330,6 +343,10 @@ for (const width of [1280, 390]) {
           },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       if (path.endsWith('/session-activity-stats/query')) {
         expect(body.sessionId).toBe('s1');
         return route.fulfill({ json: statistics });
@@ -401,7 +418,8 @@ for (const width of [1280, 390]) {
     });
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/e2e/fixtures/managed-usability.html?session=s1');
-    await page.getByRole('button', { name: 'Session diagnostics' }).click();
+    await page.locator('button[data-managed-header-actions-trigger]').click();
+    await page.getByRole('menuitem', { name: 'Session diagnostics' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('tab', { name: 'Statistics', exact: true }).click();
     await dialog.getByRole('button', { name: 'Tools', exact: true }).click();

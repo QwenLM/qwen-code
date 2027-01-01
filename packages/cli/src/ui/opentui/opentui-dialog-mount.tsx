@@ -39,7 +39,7 @@ import type {
 import type { LoadedSettings, SettingScope } from '../../config/settings.js';
 import type { ExtensionRefreshState } from '../../config/extension-refresh-state.js';
 import { reloadPluginsRuntime } from '../../config/extension-runtime-reload.js';
-import type { StatusLineState } from '../hooks/useStatusLine.js';
+import type { StatusLinePresetConfig } from '../statusLinePresets.js';
 import { useSubscriptionSignedIn } from '../hooks/use-subscription-command-visibility.js';
 import { refreshSubscriptionCatalog } from '../../utils/refresh-subscription-catalog.js';
 import type { SlashCommand } from '../commands/types.js';
@@ -86,6 +86,7 @@ import {
   applyExtensionUpdate,
   applyExtensionUpdateCheck,
 } from './dialog-data.js';
+import { OpenTuiArtifactsDialog } from './ArtifactsDialog.js';
 import { OpenTuiThemeDialog } from './dialogs-theme.js';
 import { OpenTuiSettingsDialog } from './dialogs-settings.js';
 import { OpenTuiModelDialog } from './dialogs-model.js';
@@ -128,6 +129,14 @@ import {
 import { OpentuiRewindSelector, type RestoreOption } from './session-rewind.js';
 import type { RewindTurn } from './session-rewind-model.js';
 import { OpenTuiHooksDialog } from './dialogs-hooks.js';
+import type { HooksListingRow } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
+import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  collectManagedHooks,
+  computeHookKey,
+  findManagedHookForRuntimeRow,
+} from '../../config/hook-management.js';
+import { toggleHookFromDialog } from '../components/hooks/hook-toggle.js';
 
 export interface OpenTuiDialogMountProps {
   request: OpenTuiDialogRequest;
@@ -146,7 +155,9 @@ export interface OpenTuiDialogMountProps {
   onRestartRequest?: () => void;
   /** Notifies the shell that the approval mode changed (spinner/prompt sync). */
   onApprovalModeChanged?: (mode: ApprovalMode) => void;
-  statusLineState?: StatusLineState;
+  onStatusLinePreviewChange?: (
+    config: StatusLinePresetConfig | undefined,
+  ) => void;
   rewindTurns?: readonly RewindTurn[];
   onRewind?: (turn: RewindTurn, option: RestoreOption) => Promise<void>;
   /** Row budget of the popup region, handed to every dialog leg — the legs
@@ -359,6 +370,44 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
     setHelpTabState(next);
   };
   const [helpScroll, setHelpScroll] = useState(0);
+  const [hooksNotice, setHooksNotice] = useState<string | null>(null);
+  const [hooksVersion, setHooksVersion] = useState(0);
+  const hooksToggleGenerationRef = useRef(0);
+  const toggleHookInDialog = async (
+    row: HooksListingRow,
+    resolvedIdentity?: { key: string; name?: string; configDisabled?: boolean },
+  ) => {
+    const generation = ++hooksToggleGenerationRef.current;
+    let key = resolvedIdentity?.key;
+    let effectiveName = resolvedIdentity?.name;
+    let configDisabled = resolvedIdentity?.configDisabled;
+    if (key === undefined) {
+      const managedHooks =
+        typeof settings.forScope === 'function' &&
+        typeof settings.getSystemHooks === 'function' &&
+        typeof settings.getUserHooks === 'function'
+          ? collectManagedHooks(settings).hooks
+          : [];
+      const matched = findManagedHookForRuntimeRow(managedHooks, row);
+      key =
+        matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher);
+      effectiveName = matched !== undefined ? matched.name : row.name;
+      configDisabled =
+        matched?.disabledByConfig === true ||
+        ('enabled' in row.config &&
+          (row.config as { enabled?: unknown }).enabled === false);
+    }
+    const notice = await toggleHookFromDialog(config, settings, {
+      key,
+      ...(effectiveName !== undefined ? { name: effectiveName } : {}),
+      source: row.source,
+      session: row.source === HooksConfigSource.Session,
+      ...(configDisabled ? { configDisabled: true } : {}),
+    });
+    setHooksVersion((version) => version + 1);
+    if (generation !== hooksToggleGenerationRef.current) return;
+    setHooksNotice(notice);
+  };
   const dialogWidth = dialogAreaWidth(dimensions.width);
   const helpBodyRows = computeHelpBodyRows(props.availableTerminalHeight);
   const helpWindowRows = helpCommandWindowRows(helpBodyRows);
@@ -415,6 +464,17 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           scroll={helpScroll}
           bodyRows={helpBodyRows}
           width={dialogWidth}
+          onTabChange={(nextTab) => {
+            setHelpTab(nextTab);
+            setHelpScroll(0);
+          }}
+          onWheel={(direction) =>
+            setHelpScroll((prev) =>
+              direction === 'up'
+                ? Math.max(0, prev - 1)
+                : Math.min(helpMaxScroll, prev + 1),
+            )
+          }
         />
       );
     }
@@ -463,7 +523,7 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
         <OpenTuiStatusLineDialog
           settings={settings}
           config={config}
-          state={props.statusLineState}
+          onPreviewChange={props.onStatusLinePreviewChange}
           addItem={host.addItem}
           onClose={onClose}
           availableTerminalHeight={props.availableTerminalHeight}
@@ -659,15 +719,18 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           config={config}
           settings={settings}
           availableTerminalHeight={props.availableTerminalHeight}
+          refreshToken={hooksVersion}
+          onToggleHook={toggleHookInDialog}
           notice={
-            config?.getHookSystem()
+            hooksNotice ??
+            (config?.getHookSystem()
               ? [
                   t('Reopen this menu to reload hook definitions.'),
                   t(
                     'Hook controls and HTTP security settings require a restart.',
                   ),
                 ].join('\n')
-              : undefined
+              : undefined)
           }
           onClose={onClose}
         />
@@ -700,6 +763,15 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
             await props.onRewind?.(turn, option);
           }}
           onCancel={onClose}
+        />
+      );
+
+    case 'artifacts':
+      return (
+        <OpenTuiArtifactsDialog
+          config={config}
+          onClose={onClose}
+          height={props.availableTerminalHeight}
         />
       );
 
@@ -807,21 +879,6 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
               return;
             }
             modelCloseLatchRef.current = true;
-            // ink ModelDialog.closeWithoutSelection: escaping the primary
-            // picker reports the model that survived. The auxiliary pickers
-            // stay silent there too.
-            if (
-              request.mode === 'primary' &&
-              !modelSelectionCommittedRef.current
-            ) {
-              reportModel(
-                t('Kept model as {{model}}', {
-                  model:
-                    config.getActiveRuntimeModelSnapshot?.()?.modelId ||
-                    config.getModel(),
-                }),
-              );
-            }
             onClose();
           }}
           onSelect={(selectionKey) => {

@@ -6,6 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import stripAnsi from 'strip-ansi';
+import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
   extensionConsentString,
   requestConsentOrFail,
@@ -17,7 +18,7 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import prompts from 'prompts';
 
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((str: string, params?: Record<string, string>) => {
     if (params) {
       return Object.entries(params).reduce(
@@ -111,6 +112,15 @@ describe('extensionConsentString', () => {
         name: 'portable-plugin',
         version: '1.0.0',
         mcpServers: { local: { command: 'node', args: ['server.js'] } },
+        hooks: {
+          PreToolUse: [
+            {
+              hooks: [
+                { type: HookType.Command, command: 'node', args: ['check.js'] },
+              ],
+            },
+          ],
+        },
       },
       [],
       [
@@ -130,6 +140,7 @@ describe('extensionConsentString', () => {
     expect(result).toContain('Extensions may introduce unexpected behavior');
     expect(result).toContain('local');
     expect(result).toContain('direct');
+    expect(result).toContain('PreToolUse ["node","check.js"]');
   });
 
   it('should include MCP servers when present', () => {

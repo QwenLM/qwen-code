@@ -23,6 +23,11 @@ export const MAX_MAIN_SCREEN_HISTORY_ITEMS = 200;
 export const MAIN_SCREEN_HISTORY_WINDOW_STEP = 50;
 export const MAX_MAIN_SCREEN_HISTORY_ITEM_HEIGHT = 80;
 export const MAX_MAIN_SCREEN_MODEL_MESSAGE_LINES = 200;
+// Main-screen detailed transcript (`ctrl+o`) initially mounts only the latest
+// items (aligned with CC's 30-item cap); `ctrl+e` toggles up to
+// `MAX_MAIN_SCREEN_HISTORY_ITEMS`.
+export const MAX_DETAILED_TRANSCRIPT_INITIAL_ITEMS = 30;
+export const TRANSCRIPT_SHOW_ALL_SHORTCUT = 'Ctrl+E';
 
 
 

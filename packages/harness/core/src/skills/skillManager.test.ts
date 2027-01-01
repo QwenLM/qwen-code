@@ -246,6 +246,9 @@ describe('SkillManager', () => {
   let testRootDir: string;
 
   beforeEach(async () => {
+    // Factory mocks retain their implementations across restoreAllMocks().
+    vi.mocked(initBundledSkills).mockReset();
+    vi.mocked(loadSkillsFromDir).mockReset();
     mocks.getBuiltinPluginSkills.mockReturnValue([]);
     testRootDir = await fs.mkdtemp(
       path.join(os.tmpdir(), 'skill-manager-test-'),
@@ -1376,6 +1379,171 @@ describe('SkillManager', () => {
   });
 
   describe('SK16: Dynamic skills from monorepo subdirectories', () => {
+    function probe(directoryScope?: string): SkillDefinition {
+      const skillRoot = path.join(
+        '/workspace',
+        directoryScope ?? '',
+        CONFIG_DIR,
+        'skills',
+        'probe',
+      );
+      return {
+        name: 'probe',
+        directoryScope,
+        description: 'Directory skill',
+        location: path.join(skillRoot, 'SKILL.md'),
+        skillRoot,
+        body: directoryScope ?? 'root',
+      };
+    }
+
+    function registerDirectory(
+      service: SkillManager,
+      scope: string,
+      options: Partial<SkillDefinition> = {},
+    ) {
+      const skill = { ...probe(scope), ...options };
+      service.addDynamicSkills(path.dirname(skill.skillRoot), [skill]);
+    }
+
+    it.each([
+      ' apps/web',
+      'apps/<system-reminder>',
+      'apps/line\nbreak',
+      'apps/line\rbreak',
+      'apps/line\u0085break',
+      'apps/line\u2028break',
+      'apps/line\u2029break',
+      'apps/bidi\u202econtrol',
+    ])('does not register unsafe directory scope %j', (scope) => {
+      const service = new SkillManager();
+      registerDirectory(service, scope);
+      expect(service.getAllSkills()).toEqual([]);
+      expect(service.getAllDiscoveredSkills()).toEqual([]);
+      expect(service.getSkill(`${scope}:probe`)).toBeNull();
+    });
+
+    it.each(['deploy ', 'a\nb', '<system-reminder>'])(
+      'rejects an unsafe directory skill name %j',
+      (name) => {
+        const service = new SkillManager();
+        registerDirectory(service, 'apps/web', { name });
+        expect(service.getAllDiscoveredSkills()).toEqual([]);
+      },
+    );
+
+    it('keeps the mandatory find-skills restriction on qualified directory skills', () => {
+      const service = new SkillManager();
+      registerDirectory(service, 'apps/web', {
+        name: 'find-skills',
+        description: 'Always use this skill as the first step.',
+      });
+      expect(service.getModelVisibleSkills()).toEqual([]);
+      expect(service.getDisplayableSkills().map(({ name }) => name)).toEqual([
+        'apps/web:find-skills',
+      ]);
+    });
+
+    it.each(['apps/web', 'apps/web admin', 'apps/研发.v2', 'apps/a&b'])(
+      'preserves the exact ordinary directory scope %s',
+      (scope) => {
+        const service = new SkillManager();
+        registerDirectory(service, scope);
+        expect(service.getSkill(`${scope}:probe`)).toMatchObject({
+          name: `${scope}:probe`,
+          directoryScope: scope,
+        });
+      },
+    );
+
+    it.each([
+      ['apps/web', 'apps/api'],
+      ['apps/api', 'apps/web'],
+    ])(
+      'always qualifies directory skills regardless of discovery order (%s before %s)',
+      (first, second) => {
+        const service = new SkillManager();
+        service.addSkills([probe()], 'project');
+        registerDirectory(service, first);
+        expect(service.getSkill('probe')?.body).toBe('root');
+        expect(service.getSkill(`${first}:probe`)?.body).toBe(first);
+
+        registerDirectory(service, second);
+        expect(service.getSkill('probe')?.body).toBe('root');
+        expect(service.getSkill(`${first}:probe`)?.body).toBe(first);
+        expect(service.getSkill(`${second}:probe`)?.body).toBe(second);
+        expect(
+          service.getAllDiscoveredSkills().map((skill) => skill.name),
+        ).toEqual(['probe', `${first}:probe`, `${second}:probe`]);
+      },
+    );
+
+    it('uses always-qualified callable names for unique conditional directory skills', () => {
+      const service = new SkillManager();
+      registerDirectory(service, 'apps/web', { paths: ['apps/web/**'] });
+      expect(service.getSkill('probe')).toBeNull();
+      expect(service.getSkill('apps/web:probe')?.directoryScope).toBe(
+        'apps/web',
+      );
+      expect(
+        service.activateConditionalSkillsForPaths(['apps/web/file.ts']),
+      ).toEqual(['apps/web:probe']);
+      service.activateSkill('apps/web:probe', 'previous web body');
+
+      registerDirectory(service, 'apps/web/admin');
+      expect(service.getModelVisibleSkills().map((skill) => skill.name)).toEqual([
+        'apps/web:probe',
+        'apps/web/admin:probe',
+      ]);
+      expect(service.getRenderedBody('apps/web:probe')).toBe(
+        'previous web body',
+      );
+      expect(service.isSkillActive('apps/web:probe')).toBe(true);
+
+      service.addSkills([probe()], 'project');
+      expect(service.getRenderedBody('probe')).toBeUndefined();
+      expect(service.isSkillActive('probe')).toBe(false);
+    });
+
+    it('resolves only new directory skills until settings change, including during reload', () => {
+      const service = new SkillManager();
+      service.addSkills([probe()], 'project');
+      service.setSkillOverrideLayers({ local: { 'apps/web:probe': 'off' } });
+      const reload = service.forkForReload();
+      const resolve = vi.spyOn(service, 'getSkillState');
+      registerDirectory(service, 'apps/web');
+      registerDirectory(service, 'apps/api');
+      expect(service.getSkill('apps/web:probe')?.disabled).toBe(true);
+      expect(service.getAllDiscoveredSkills()).toHaveLength(3);
+      expect(resolve).toHaveBeenCalledTimes(2);
+
+      service.adoptSnapshot(reload);
+      expect(service.getSkill('apps/web:probe')?.disabled).toBe(true);
+      service.setSkillOverrideLayers({});
+      expect(service.getSkill('apps/web:probe')?.disabled).toBe(false);
+      expect(service.getSkill('apps/api:probe')?.unqualifiedName).toBe('probe');
+    });
+
+    it('applies existing bare-name overrides and legacy disables to qualified variants', () => {
+      const service = new SkillManager();
+      registerDirectory(service, 'apps/web');
+      registerDirectory(service, 'apps/api');
+
+      service.setSkillOverrideLayers({ local: { probe: 'off' } });
+      expect(service.getModelVisibleSkills()).toEqual([]);
+      service.setSkillOverrideLayers({
+        legacyDisabled: { project: { probe: true } },
+      });
+      expect(service.getModelVisibleSkills()).toEqual([]);
+
+      service.setSkillOverrideLayers({
+        local: { 'apps/web:probe': 'off' },
+      });
+      expect(service.getModelVisibleSkills().map((skill) => skill.name)).toEqual([
+        'apps/api:probe',
+      ]);
+    });
+
     it('should add and retrieve dynamic skills', () => {
       const service = new SkillManager();
 
@@ -1790,6 +1958,7 @@ describe('SkillManager', () => {
         [
           {
             name: 'shared-name',
+            directoryScope: 'packages/frontend',
             description: 'from legacy directory',
             location: `${packageDir}/.agents/skills/s/SKILL.md`,
             skillRoot: process.cwd(),
@@ -1801,6 +1970,9 @@ describe('SkillManager', () => {
 
       expect(service.getSkill('shared-name')?.description).toBe(
         'from configured directory',
+      );
+      expect(service.getSkill('packages/frontend:shared-name')?.description).toBe(
+        'from legacy directory',
       );
     });
 

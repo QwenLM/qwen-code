@@ -17,7 +17,7 @@ import {
 } from '../stream-guards.js';
 import { observeRequestDispatch } from '../loggingContentGenerator/request-dispatch.js';
 import { GoogleGenAI } from '@google/genai';
-import type { GenerateContentConfig, Part } from '@google/genai';
+import type { Content, GenerateContentConfig, Part } from '@google/genai';
 import type { Config } from '../../config/config.js';
 import type { AuthType, ContentGeneratorConfig } from '../contentGenerator.js';
 import {
@@ -832,6 +832,134 @@ describe('LlmContentGenerator', () => {
     });
   });
 
+  it('promotes media from a bare functionResponse Part array on Gemini 2.5 and preserves Gemini 3 nesting', async () => {
+    const part = {
+      functionResponse: {
+        id: 'call-1',
+        name: 'Read',
+        response: { output: 'content' },
+        parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
+      },
+    } satisfies Part;
+    const original = structuredClone(part);
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      { model: 'gemini-2.5-flash', contents: [part] },
+      'prompt-id',
+    );
+    // Bare Parts are wrapped into Content turns: `@google/genai` rejects a
+    // top-level functionResponse Part and would never dispatch this request.
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'Read',
+              response: {
+                output:
+                  'content\nAttached video/mp4 in following user message.',
+              },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { text: 'Attached media from tool output:' },
+          { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
+        ],
+      },
+    ]);
+
+    const { gen: gemini3Gen, models: gemini3Models } = build({}, {
+      model: 'gemini-3-flash',
+    } as ContentGeneratorConfig);
+    gemini3Models.generateContent.mockResolvedValue({});
+    await gemini3Gen.generateContent(
+      { model: 'gemini-3-flash', contents: [part] },
+      'prompt-id',
+    );
+    // The file-level mock shares one generateContent fn across SDK instances,
+    // so this is the second recorded call (after the Gemini 2.5 one above).
+    // The expectation is a fresh literal, not the caller's `part` object, so
+    // this cannot pass by aliasing the input.
+    expect(
+      gemini3Models.generateContent.mock.calls.at(-1)![0].contents,
+    ).toEqual([
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'Read',
+              response: { output: 'content' },
+              parts: [
+                { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+    // Promotion must stay wire-only: writing the note (or the mutation) onto
+    // the caller's shared history object would corrupt it silently.
+    expect(part).toEqual(original);
+  });
+
+  it('keeps trailing bare parts after a promoted functionResponse media turn', async () => {
+    const fnPart = {
+      functionResponse: {
+        id: 'call-1',
+        name: 'Read',
+        response: { output: 'content' },
+        parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
+      },
+    } satisfies Part;
+    const followUpText: Part = { text: 'here is the video' };
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      { model: 'gemini-2.5-flash', contents: [fnPart, followUpText] },
+      'prompt-id',
+    );
+    // The functionResponse promotes its video into a labelled follow-up user
+    // turn; the caller's trailing bare part becomes its own wrapped turn.
+    expect(models.generateContent.mock.calls.at(-1)![0].contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'Read',
+              response: {
+                output:
+                  'content\nAttached video/mp4 in following user message.',
+              },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { text: 'Attached media from tool output:' },
+          { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
+        ],
+      },
+      { role: 'user', parts: [followUpText] },
+    ]);
+  });
+
   const inline = (
     mimeType: string,
     data: string,
@@ -841,6 +969,184 @@ describe('LlmContentGenerator', () => {
       ? { mimeType, data, displayName }
       : { mimeType, data },
   });
+  it('keeps a function-free bare Part array as the single turn the SDK sends', async () => {
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        contents: [
+          { text: 'describe this clip' },
+          inline('image/png', 'imgdata'),
+        ],
+      },
+      'prompt-id',
+    );
+    // `tContents` coalesces a function-free Part[] into one user turn; wrapping
+    // each element separately would detach the instruction from its media.
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          { text: 'describe this clip' },
+          { inlineData: { mimeType: 'image/png', data: 'imgdata' } },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps plain strings inside a bare Part array in the same turn', async () => {
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    const body: Part = { text: 'body' };
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        contents: ['Summarize this', body],
+      },
+      'prompt-id',
+    );
+    // No Content in the list, so `tContents` folds the string and the Part
+    // into ONE user turn (measured on the wire: 1 request, 1 turn, 2 parts —
+    // the same shape the pre-PR base sent). Two turns here would split the
+    // instruction from what it refers to.
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      {
+        role: 'user',
+        parts: [{ text: 'Summarize this' }, { text: 'body' }],
+      },
+    ]);
+  });
+
+  it('keeps a bare instruction with its media when earlier history holds a Content (R4-1)', async () => {
+    const history: Content = { role: 'model', parts: [{ text: 'ok' }] };
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        // A mixed Content/Part list exists only for JS callers — the SDK's
+        // `ContentListUnion` cannot express it in TypeScript.
+        contents: [
+          history as unknown as Part,
+          { text: 'describe this clip' },
+          inline('image/png', 'imgdata'),
+        ],
+      },
+      'prompt-id',
+    );
+    // Contents bound the turns; the bare run between them folds into ONE user
+    // turn, so the instruction stays with the media it describes instead of
+    // being split by unrelated history (R4-1).
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      { role: 'model', parts: [{ text: 'ok' }] },
+      {
+        role: 'user',
+        parts: [
+          { text: 'describe this clip' },
+          { inlineData: { mimeType: 'image/png', data: 'imgdata' } },
+        ],
+      },
+    ]);
+  });
+
+  it('leaves a role-less Content entry as a turn instead of nesting its parts (R3-1)', async () => {
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    // `_isContent` in @google/genai keys on `parts` being an array; `role` is
+    // optional there. Treating this as a bare Part would fold it into `parts:
+    // [{ parts: [...] }]`, a shape the SDK then sends as a nested part. The
+    // cast is the route a JS caller (or an untyped payload) takes, since the
+    // TypeScript `Content` type does require `role`.
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        contents: [{ parts: [{ text: 'a' }] }] as unknown as Part[],
+      },
+      'prompt-id',
+    );
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      { parts: [{ text: 'a' }] },
+    ]);
+  });
+
+  it('lifts a string beside a Content-bearing list into its own user turn (R3-2)', async () => {
+    const fnPart = {
+      functionResponse: {
+        id: 'call-1',
+        name: 'Read',
+        response: { output: 'content' },
+        parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
+      },
+    } satisfies Part;
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        contents: [fnPart, 'summarize the clip'],
+      },
+      'prompt-id',
+    );
+    // The functionResponse promotes its video, which makes the list
+    // Content-bearing; the plain string then has to become a turn of its own
+    // (a string beside Contents is what `tContents` rejects).
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'Read',
+              response: {
+                output:
+                  'content\nAttached video/mp4 in following user message.',
+              },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [
+          { text: 'Attached media from tool output:' },
+          { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
+        ],
+      },
+      { role: 'user', parts: [{ text: 'summarize the clip' }] },
+    ]);
+  });
+
+  it('wraps a bare functionCall Part as a model turn (R2-3)', async () => {
+    const call: Part = {
+      functionCall: { id: 'call-1', name: 'Read', args: {} },
+    };
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      { model: 'gemini-2.5-flash', contents: [call] },
+      'prompt-id',
+    );
+    // A functionCall is the model asking for a tool, so its wrapper has to be
+    // a model turn; a user turn would replay the call as the caller's words.
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      { role: 'model', parts: [call] },
+    ]);
+  });
+
   const filePart = (
     mimeType: string,
     fileUri: string,

@@ -44,6 +44,8 @@ export class TaskOutput {
   readonly stdoutToFile: boolean;
   #stdoutBuffer = '';
   #stderrBuffer = '';
+  #hasStdout = false;
+  #hasStderr = false;
   #disk: DiskTaskOutput | null = null;
   #recentLines = new CircularBuffer<string>(1000);
   #totalLines = 0;
@@ -56,7 +58,9 @@ export class TaskOutput {
   #maxMemory: number;
   #onProgress: ProgressCallback | null;
   #onStdout: ((chunk: string) => void) | null;
+  #onStderr: ((chunk: string) => void) | null;
   #persistToDisk: boolean;
+  #sessionId: string | undefined;
   /** Set by getStdout() — true when the file was fully read. */
   #outputFileRedundant = false;
   /** Set by getStdout() — total file size in bytes. */
@@ -77,16 +81,20 @@ export class TaskOutput {
     maxMemory: number = DEFAULT_MAX_MEMORY,
     onStdout: ((chunk: string) => void) | null = null,
     persistToDisk = false,
+    onStderr: ((chunk: string) => void) | null = null,
+    sessionId?: string,
   ) {
     this.taskId = taskId;
-    this.path = getTaskOutputPath(taskId);
+    this.#sessionId = sessionId;
+    this.path = getTaskOutputPath(taskId, sessionId);
     this.stdoutToFile = stdoutToFile;
     this.#maxMemory = maxMemory;
     this.#onProgress = onProgress;
     this.#onStdout = onStdout;
+    this.#onStderr = onStderr;
     this.#persistToDisk = persistToDisk;
     if (persistToDisk) {
-      this.#disk = new DiskTaskOutput(taskId);
+      this.#disk = new DiskTaskOutput(taskId, sessionId);
     }
 
     // Register for polling when stdout goes to a file and progress is needed.
@@ -235,12 +243,15 @@ export class TaskOutput {
 
   /** Write stdout data (pipe mode only). */
   writeStdout(data: string): void {
+    this.#hasStdout ||= data.length > 0;
     this.#onStdout?.(data);
     this.#writeBuffered(data, false);
   }
 
   /** Write stderr data (always piped). */
   writeStderr(data: string): void {
+    this.#hasStderr ||= data.length > 0;
+    this.#onStderr?.(data);
     this.#writeBuffered(data, true);
   }
 
@@ -326,7 +337,7 @@ export class TaskOutput {
   }
 
   #spillToDisk(stderrChunk: string | null, stdoutChunk: string | null): void {
-    this.#disk = new DiskTaskOutput(this.taskId);
+    this.#disk = new DiskTaskOutput(this.taskId, this.#sessionId);
 
     // Flush existing buffers
     if (this.#stdoutBuffer) {
@@ -412,6 +423,14 @@ export class TaskOutput {
     return this.#totalLines;
   }
 
+  get hasStdout(): boolean {
+    return this.#hasStdout;
+  }
+
+  get hasStderr(): boolean {
+    return this.#hasStderr;
+  }
+
   get totalBytes(): number {
     return this.#totalBytes;
   }
@@ -435,6 +454,15 @@ export class TaskOutput {
     }
   }
 
+  async appendExitMarker(outcome: number | 'killed'): Promise<void> {
+    await this.flush();
+    this.#disk ??= new DiskTaskOutput(this.taskId, this.#sessionId);
+    this.#disk.append(
+      outcome === 'killed' ? '\n[killed]\n' : `\n[exited with code ${outcome}]\n`,
+    );
+    await this.#disk.flush();
+  }
+
   async flush(): Promise<void> {
     await this.#disk?.flush();
   }
@@ -456,6 +484,7 @@ export class TaskOutput {
     this.#recentLines.clear();
     this.#onProgress = null;
     this.#onStdout = null;
+    this.#onStderr = null;
     this.#disk?.cancel();
     TaskOutput.stopPolling(this.taskId);
     TaskOutput.#registry.delete(this.taskId);

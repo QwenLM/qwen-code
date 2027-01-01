@@ -62,6 +62,13 @@ export interface ProcessImportsOptions {
   onFileImported?: (
     notification: ImportedFileNotification,
   ) => void | Promise<void>;
+  /**
+   * Fires for every import path an importer resolves to, before reading it and
+   * whether or not it exists. Callers that cache a load use this to watch paths
+   * whose absence is part of the cached result, so creating the file later can
+   * invalidate the snapshot.
+   */
+  onImportAttempt?: (filePath: string) => void;
 }
 
 async function notifyFileImported(
@@ -332,6 +339,7 @@ export async function processImports(
         if (childSeenAt !== undefined && childSeenAt <= depth + 1) continue;
 
         try {
+          options?.onImportAttempt?.(fullPath);
           await fs.access(fullPath);
           const importedContent = await fs.readFile(fullPath, 'utf-8');
 
@@ -425,6 +433,7 @@ export async function processImports(
       continue;
     }
     try {
+      options?.onImportAttempt?.(fullPath);
       await fs.access(fullPath);
       const fileContent = await fs.readFile(fullPath, 'utf-8');
       // Mark this file as processed for this import chain

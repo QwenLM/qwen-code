@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { WebShellLanguage } from '../../i18n';
+import { followupRecapMessages } from '../../followup-recap-messages';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import type { useManagedSideQueries } from './use-managed-side-queries';
 
@@ -12,17 +13,17 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
-function mount(language: WebShellLanguage) {
+function mount(language: WebShellLanguage, open = 'btw', available = true) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
   const sideQueries = {
-    open: 'btw',
+    open,
     identity: {},
     queries: [],
     pending: [],
     automatic: false,
-    available: () => true,
+    available: () => available,
     close: () => {},
     create: async () => true,
     setAutomatic: () => {},
@@ -45,6 +46,18 @@ afterEach(() => {
 });
 
 describe('ManagedSideQueryPanel', () => {
+  it.each([true, false])(
+    'keeps only the real recap control (available: %s)',
+    (available) => {
+      const dialog = mount('zh-CN', 'recap', available);
+      expect(dialog?.textContent).toContain('Managed 会话不提供自动后续建议');
+      const controls =
+        dialog?.querySelectorAll<HTMLButtonElement>('[role="checkbox"]');
+      expect(controls).toHaveLength(1);
+      expect(controls?.[0].disabled).toBe(!available);
+    },
+  );
+
   // The table is positional, so a moved index renders a whole other language
   // to every user of that locale without a type error.
   it.each([
@@ -61,6 +74,9 @@ describe('ManagedSideQueryPanel', () => {
       expect(
         dialog?.querySelector('textarea')?.getAttribute('aria-label'),
       ).toBe(question);
+      expect(dialog?.textContent).not.toContain(
+        followupRecapMessages[language].managed,
+      );
     },
   );
 });

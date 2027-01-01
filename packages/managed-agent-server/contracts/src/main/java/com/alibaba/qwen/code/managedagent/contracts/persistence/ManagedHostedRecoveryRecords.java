@@ -16,11 +16,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /** The private Hosted continuation formats and their reference closure. */
 public final class ManagedHostedRecoveryRecords {
     public static final Set<String> KINDS = Set.of("hosted-approval-continuation",
             "hosted-model-request", "hosted-turn-cleanup");
+    private static final Pattern DURABLE_NATIVE_OWNER =
+            Pattern.compile("(?:mcp|extensions-components)-[a-f0-9]{64}");
+    private static final Pattern ACTIVATION_HOOK_OWNER =
+            Pattern.compile("hooks-activation-[a-f0-9]{64}");
 
     public interface HistoricalResources extends Function<String, StoredResource> {
         public void checkpointHistory(JsonNode ref);
@@ -158,7 +163,7 @@ public final class ManagedHostedRecoveryRecords {
                 return;
             }
             if (KINDS.contains(stored.kind()) || List.of("managed-action-options", "managed-checkpoint", ManagedCheckpointHistory.KIND, "managed-definition",
-                    "managed-hook-plan", "managed-hook-message-chunks", "managed-message-chunks").contains(stored.kind())
+                    "managed-hook-plan", "managed-hook-message-chunks", "managed-hook-input-chunks", "managed-message-chunks").contains(stored.kind())
                     || ManagedExtensionRecords.DOMAINS.stream().anyMatch(domain -> ("managed-" + domain).equals(stored.kind()))) {
                 JsonNode body = ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
                 require(body != null && stored.schemaVersion() == 1, "Invalid Hosted recovery resource.");
@@ -190,20 +195,34 @@ public final class ManagedHostedRecoveryRecords {
         return stored;
     }
 
-    private static boolean shellPublicationLane(JsonNode ref, Function<String, StoredResource> resources) {
+    private enum ShellContinuationLane {
+        CONFINED_FOREGROUND,
+        PUBLIC_FOREGROUND,
+        PUBLIC_CAPTURE
+    }
+
+    private static ShellContinuationLane shellContinuationLane(JsonNode ref, Function<String, StoredResource> resources) {
         ManagedExtensionRecords.durableRef(ref, "Hosted Shell definition");
         require("managed-definition".equals(ref.path("kind").asText()) && ref.path("schemaVersion").asInt() == 1,
                 "Invalid Hosted Shell definition reference.");
         StoredResource stored = resolveResource(ref, resources);
         JsonNode definition = ManagedExtensionRecordStore.parse(new String(stored.bytes(), StandardCharsets.UTF_8));
-        require(definition != null && WorkspaceToolProfiles.isPublicShell(definition.path("toolProfile").asText()),
+        require(definition != null, "Invalid Hosted Shell definition.");
+        String profile = definition.path("toolProfile").asText();
+        if (WorkspaceToolProfiles.CONFINED_SHELL.equals(profile)) {
+            JsonNode foregroundOnly = definition.path("foregroundOnly");
+            require(foregroundOnly.isBoolean() && foregroundOnly.booleanValue() && !definition.has("captureBytes"),
+                    "Invalid confined Shell definition.");
+            return ShellContinuationLane.CONFINED_FOREGROUND;
+        }
+        require(WorkspaceToolProfiles.isPublicShell(profile),
                 "Native Shell continuation requires a public Shell profile.");
         if (definition.has("captureBytes")) {
             ManagedExtensionRecords.count(definition.get("captureBytes"), 1, ToolPublicationContract.MAX_CAPTURE_BYTES,
                     "Shell publication captureBytes");
-            return true;
+            return ShellContinuationLane.PUBLIC_CAPTURE;
         }
-        return false;
+        return ShellContinuationLane.PUBLIC_FOREGROUND;
     }
 
     private static String runtimeSessionId(String promptId) {
@@ -348,6 +367,7 @@ public final class ManagedHostedRecoveryRecords {
             JsonNode runtime = body.get("runtime");
             boolean memoryOnly = runtime != null && runtime.isNull();
             boolean durableOwner = false;
+            boolean activationHookPlanExit = false;
             String owner = null;
             if (memoryOnly) {
                 require(!body.has("commandStep") && !body.has("publicChildModel") && !hooksPlan,
@@ -367,17 +387,21 @@ public final class ManagedHostedRecoveryRecords {
                 if (body.has("commandStep")) {
                     require(!hooksPlan, "Command continuation cannot carry native Hook results.");
                 } else {
+                    boolean singlePlanExit = calls.size() == 1
+                            && "exit_plan_mode".equals(calls.get(0).path("call").path("name").asText());
                     boolean turnOwner = !hooksPlan && runtimeSessionId(body.get("promptId").asText()).equals(owner);
                     // The Harness verifies the exact reattached owner before replay.
-                    durableOwner = !turnOwner && !providerPinned && owner.matches("(?:mcp|extensions-components)-[a-f0-9]{64}");
-                    require(turnOwner || durableOwner, "Native Runtime owner conflicts.");
+                    durableOwner = !turnOwner && !providerPinned && DURABLE_NATIVE_OWNER.matcher(owner).matches();
+                    activationHookPlanExit = !turnOwner && !durableOwner && !providerPinned && singlePlanExit
+                            && ACTIVATION_HOOK_OWNER.matcher(owner).matches();
+                    require(turnOwner || durableOwner || activationHookPlanExit, "Native Runtime owner conflicts.");
                 }
                 ManagedExtensionRecords.id(runtime.get("bindingId"), "bindingId");
                 generation(runtime.get("generation"));
                 generation(runtime.get("workspaceGeneration"));
             }
             ManagedExtensionRecords.count(body.get("approvalOrdinal"), 0, calls.size() - 1, "approvalOrdinal");
-            Boolean publicationLane = null;
+            ShellContinuationLane shellLane = null;
             for (JsonNode call : calls) {
                 if (memoryOnly) {
                     require(Set.of("context_search", "context_remember", "context_get", "context_forget")
@@ -394,7 +418,7 @@ public final class ManagedHostedRecoveryRecords {
                     callFields.add("hookResults");
                     validateHookResults(call.get("hookResults"));
                 }
-                if (durableOwner) {
+                if (durableOwner || activationHookPlanExit) {
                     JsonNode reference = call.path("prepareReference");
                     String callId = ManagedExtensionRecords.id(call.get("runtimeCallId"), "runtimeCallId");
                     require(owner.equals(reference.path("sessionId").asText())
@@ -405,14 +429,15 @@ public final class ManagedHostedRecoveryRecords {
                             "Native Runtime correlation conflicts.");
                 }
                 boolean shell = "run_shell_command".equals(call.path("call").path("name").asText());
-                require(shell == call.has("publicationId"), "Invalid public Shell publication identity.");
-                if (shell) {
-                    if (publicationLane == null) {
-                        publicationLane = shellPublicationLane(body.get("definitionRef"), resources);
-                    }
+                if (shell && shellLane == null) {
+                    shellLane = shellContinuationLane(body.get("definitionRef"), resources);
+                }
+                boolean hasPublicationIdentity = shell && shellLane != ShellContinuationLane.CONFINED_FOREGROUND;
+                require(hasPublicationIdentity == call.has("publicationId"), "Invalid public Shell publication identity.");
+                if (hasPublicationIdentity) {
                     callFields.add("publicationId");
                     JsonNode publication = call.get("publicationId");
-                    require(publicationLane
+                    require(shellLane == ShellContinuationLane.PUBLIC_CAPTURE
                             ? publication.isTextual() && publication.asText().matches("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
                             : publication.isNull(), "Invalid public Shell publication identity.");
                 }

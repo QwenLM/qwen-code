@@ -6,7 +6,6 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { McpClientContext } from '../mcpClientContext.js';
 import type { McpElicitationHandler } from '../elicitation.js';
 import type { MCPServerConfig } from '../mcpServerConfig.js';
@@ -18,7 +17,7 @@ import { mcpServerKeyId } from '../server-key.js';
 import { McpAuthorizationRequiredError } from '../authorization.js';
 import { McpOAuthMissingIssuerError } from '../authError.js';
 import { UnauthorizedError } from '../../utils/errors.js';
-import { UnauthorizedError as SdkUnauthorizedError } from '@modelcontextprotocol/client';
+import { type Client, UnauthorizedError as SdkUnauthorizedError } from '@modelcontextprotocol/client';
 import type { McpClientEvent } from './types.js';
 
 const mocks = vi.hoisted(() => ({
@@ -375,6 +374,26 @@ describe('McpClient connect lifecycle', () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it('disconnect cancels the handshake even when its caller supplied a signal', async () => {
+    const { client } = createClient();
+    const caller = new AbortController();
+    const fake = createFakeClient();
+    let release!: () => void;
+    mocks.connectToMcpServer.mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve(fake.client);
+    }));
+    const attempt = client.connect(connector, { signal: caller.signal });
+    const signal: AbortSignal = mocks.connectToMcpServer.mock.calls[0][0].signal;
+    try {
+      await client.disconnect();
+      expect(signal.aborted).toBe(true);
+      expect(caller.signal.aborted).toBe(false);
+    } finally {
+      release();
+      await expect(attempt).rejects.toThrow();
+    }
   });
 
   it('disconnect closes the client and marks an intentional disconnect', async () => {

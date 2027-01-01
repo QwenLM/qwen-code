@@ -157,7 +157,6 @@ const NON_MODEL_OUTPUT_SOURCES = new Set([
   'background_notification',
   'background_notification_response',
   'slash_command',
-  'todo_stop_guard',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -24,6 +24,8 @@ export type ParsedPrCommandInput =
   | { kind: 'list' }
   | { kind: 'number'; number: number }
   | { kind: 'url'; number: number; url: string }
+  | { kind: 'unbind-number'; number: number }
+  | { kind: 'unbind-url'; number: number; url: string }
   | { kind: 'invalid' };
 
 export type DirectPrTranslator = (
@@ -66,11 +68,13 @@ export function isBuiltinPrCommand(
  * through to the existing daemon prompt path.
  */
 export function canRunDirectPrCommand(params: {
+  rawArgs?: string;
   sessionContextKind?: string;
   workspaceCwd?: string;
   commands?: ReadonlyArray<Pick<DaemonCommandInfo, 'name' | 'source'>>;
 }): boolean {
-  if (!params.workspaceCwd) return false;
+  if (!params.workspaceCwd || /^\s*depends(?:\s|$)/.test(params.rawArgs ?? ''))
+    return false;
   if (
     params.sessionContextKind !== undefined &&
     params.sessionContextKind !== 'workspace'
@@ -131,44 +135,111 @@ export function canonicalPrUrl(
 }
 
 /**
- * Mirrors core `canonicalSessionPrUrl` for same-PR equality checks.
+ * Same-PR equality key, by the rule of core `canonicalSessionPrUrl`: host
+ * and path case, trailing slashes, the query and the fragment never change
+ * which PR a URL names. A URL the parser refuses is keyed by the same rule,
+ * and surrounding whitespace is ignored as the parser ignores it. Core's
+ * fallback keeps such a URL's query, fragment and whitespace.
  */
 export function canonicalSessionPrUrl(url: string): string {
+  if (typeof url !== 'string') return '';
   try {
     const parsed = new URL(url);
     return `${parsed.origin}${parsed.pathname}`
       .toLowerCase()
       .replace(/\/+$/, '');
   } catch {
-    return url.trim();
+    return url
+      .trim()
+      .toLowerCase()
+      .replace(/[?#].*$/, '')
+      .replace(/\/+$/, '');
   }
+}
+
+/**
+ * Dependency binding identity: matches core `canonicalDependencyBindingUrl`
+ * across host case, http vs https, and `/files`/`.diff`/`.patch` spellings.
+ */
+export function canonicalDependencyBindingUrl(url: string): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+    return undefined;
+  const match =
+    /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/|\.(?:diff|patch)$|$)/i.exec(
+      parsed.pathname,
+    );
+  if (!match) return undefined;
+  return `https://${parsed.host}/${match[1]}/${match[2]}/pull/${match[3]}`.toLowerCase();
+}
+
+export function canonicalSessionPrBindingUrl(url: string): string {
+  const key = canonicalDependencyBindingUrl(url) ?? canonicalSessionPrUrl(url);
+  return key.replace(/^(https?:\/\/)www\.github\.com(?=\/|$)/, '$1github.com');
+}
+
+function parseSinglePrRef(
+  raw: string,
+):
+  | { kind: 'number'; number: number }
+  | { kind: 'url'; number: number; url: string }
+  | null {
+  if (/\s/.test(raw)) return null;
+  if (BARE_PR_NUMBER_PATTERN.test(raw)) {
+    return { kind: 'number', number: Number(raw) };
+  }
+
+  const hashMatch = HASH_PR_NUMBER_PATTERN.exec(raw);
+  if (hashMatch?.[1]) {
+    const number = Number(hashMatch[1]);
+    if (Number.isSafeInteger(number) && number > 0) {
+      return { kind: 'number', number };
+    }
+    return null;
+  }
+
+  if (/^https?:\/\//i.test(raw)) {
+    const canonical = canonicalPrUrl(raw);
+    if (canonical) {
+      return { kind: 'url', number: canonical.number, url: canonical.url };
+    }
+  }
+
+  return null;
+}
+
+function extractUnbindArg(trimmed: string): string | undefined {
+  if (trimmed.startsWith('~')) {
+    return trimmed.slice(1).trim();
+  }
+  const verbMatch = /^(?:unbind|remove)(?:\s+(.*))?$/is.exec(trimmed);
+  if (verbMatch) {
+    return (verbMatch[1] ?? '').trim();
+  }
+  return undefined;
 }
 
 export function parsePrCommandInput(rawArgs: string): ParsedPrCommandInput {
   const trimmed = rawArgs.trim();
   if (!trimmed) return { kind: 'list' };
 
-  if (BARE_PR_NUMBER_PATTERN.test(trimmed)) {
-    return { kind: 'number', number: Number(trimmed) };
+  const unbindArg = extractUnbindArg(trimmed);
+  if (unbindArg !== undefined) {
+    if (!unbindArg || unbindArg.startsWith('~')) return { kind: 'invalid' };
+    const ref = parseSinglePrRef(unbindArg);
+    if (!ref) return { kind: 'invalid' };
+    return ref.kind === 'url'
+      ? { kind: 'unbind-url', number: ref.number, url: ref.url }
+      : { kind: 'unbind-number', number: ref.number };
   }
 
-  const hashMatch = HASH_PR_NUMBER_PATTERN.exec(trimmed);
-  if (hashMatch?.[1]) {
-    const number = Number(hashMatch[1]);
-    if (Number.isSafeInteger(number) && number > 0) {
-      return { kind: 'number', number };
-    }
-    return { kind: 'invalid' };
-  }
-
-  if (/^https?:\/\//i.test(trimmed)) {
-    const canonical = canonicalPrUrl(trimmed);
-    if (canonical) {
-      return { kind: 'url', number: canonical.number, url: canonical.url };
-    }
-  }
-
-  return { kind: 'invalid' };
+  return parseSinglePrRef(trimmed) ?? { kind: 'invalid' };
 }
 
 function formatPrListMessage(
@@ -180,9 +251,13 @@ function formatPrListMessage(
     return `${t('prCommand.noneBound')}\n${usage}`;
   }
   const list = prs
-    .map((entry) =>
-      entry.state ? `#${entry.number} (${entry.state})` : `#${entry.number}`,
-    )
+    .map((entry) => {
+      const label = entry.state
+        ? `#${entry.number} (${entry.state})`
+        : `#${entry.number}`;
+      const upstream = entry.dependsOnPrs?.[0];
+      return upstream ? `${label} ${entry.url} → ${upstream.url}` : label;
+    })
     .join(', ');
   return `${t('prCommand.boundList', { list })}\n${usage}`;
 }
@@ -223,18 +298,112 @@ export async function executeDirectPrCommand(
     return { message: t('prCommand.invalidRef') };
   }
 
+  const features = capabilities?.features ?? [];
+  const supportsWorkspaceQualified = features.includes(
+    'workspace_qualified_rest_core',
+  );
+
+  if (parsed.kind === 'unbind-number' || parsed.kind === 'unbind-url') {
+    if (!features.includes('session_pr_unbind')) {
+      return { message: t('prCommand.unbindUnsupported') };
+    }
+    const targetCanonical =
+      parsed.kind === 'unbind-url'
+        ? canonicalSessionPrBindingUrl(parsed.url)
+        : undefined;
+    const matchesTarget = (entry: DaemonSessionPrInfo): boolean =>
+      entry.number === parsed.number &&
+      (targetCanonical === undefined ||
+        canonicalSessionPrBindingUrl(entry.url) === targetCanonical);
+    const unbindPr =
+      parsed.kind === 'unbind-url'
+        ? { number: parsed.number, url: parsed.url }
+        : { number: parsed.number };
+    const runUnbind = (request: { number: number; url?: string }) =>
+      supportsWorkspaceQualified
+        ? client
+            .workspaceByCwd(workspaceCwd)
+            .updateSessionMetadata(sessionId, { unbindPr: request }, clientId)
+        : client.updateSessionMetadata(
+            sessionId,
+            { unbindPr: request },
+            clientId,
+          );
+    try {
+      // Do not gate on `GET /session/:id/status`: live bridge `prs` can lag
+      // out-of-band sidecar bindings (`gh pr create`, child CLI `/pr`). Let
+      // the metadata PATCH perform the authoritative sidecar removal and
+      // report the removed PR via `unboundPr`.
+      let updated = await runUnbind(unbindPr);
+      if (
+        parsed.kind === 'unbind-url' &&
+        Array.isArray(updated.prs) &&
+        targetCanonical !== undefined
+      ) {
+        const equivalent = updated.prs.find(
+          (entry) =>
+            entry.number === parsed.number &&
+            canonicalSessionPrBindingUrl(entry.url) === targetCanonical &&
+            entry.url !== parsed.url,
+        );
+        if (equivalent) {
+          updated = await runUnbind({
+            number: parsed.number,
+            url: equivalent.url,
+          });
+        }
+      }
+      if (!Array.isArray(updated.prs) || updated.prs.some(matchesTarget)) {
+        return {
+          message: t('prCommand.unbindFailed', { number: parsed.number }),
+        };
+      }
+      if (updated.unboundPr) {
+        return {
+          message: t('prCommand.unbound', {
+            number: updated.unboundPr.number,
+            url: updated.unboundPr.url,
+          }),
+          boundPrs: updated.prs,
+        };
+      }
+      const boundSameNumber =
+        parsed.kind === 'unbind-url'
+          ? updated.prs.find((entry) => entry.number === parsed.number)
+          : undefined;
+      if (boundSameNumber) {
+        return {
+          message: t('prCommand.urlMismatch', {
+            number: parsed.number,
+            url: boundSameNumber.url,
+          }),
+        };
+      }
+      return { message: t('prCommand.notBound', { number: parsed.number }) };
+    } catch (err) {
+      const detail =
+        err instanceof Error && err.message.trim() ? err.message.trim() : '';
+      return {
+        message: detail
+          ? t('prCommand.unbindFailedWithMessage', {
+              number: parsed.number,
+              message: detail,
+            })
+          : t('prCommand.unbindFailed', { number: parsed.number }),
+      };
+    }
+  }
+
   const status = await client
     .sessionStatus(sessionId, clientId)
     .catch(() => undefined);
-  if (status?.prsUnreadable) {
-    return {
-      message: `${t('prCommand.readFailed')}\n${t('prCommand.usage')}`,
-    };
-  }
+  // Explicit `/pr <number | url>` proceeds even when `status?.prsUnreadable`
+  // is set, matching CLI `/pr` and `BindSessionPrDialog` so a corrupt sidecar
+  // can be recovered instead of deadlocking. Real non-ENOENT I/O errors still
+  // fail inside `upsertSessionPr` on the metadata PATCH route.
   const beforePrs = status?.prs;
   const effectiveWorktreePath = worktreePath ?? status?.worktree?.path;
 
-  const features = capabilities?.features ?? [];
   const supportsResolve = features.includes('workspace_github_pr_resolve');
   const supportsPrList = features.includes('workspace_github_prs');
 
@@ -321,30 +490,69 @@ export async function executeDirectPrCommand(
     };
   }
 
+  let knownPrs = beforePrs;
+  const bindingCanonical = canonicalSessionPrBindingUrl(binding.url);
+  const hasSameBinding = (
+    prs: readonly DaemonSessionPrInfo[] | undefined,
+  ): boolean =>
+    prs?.some(
+      (existing) =>
+        existing.number === binding.number &&
+        canonicalSessionPrBindingUrl(existing.url) === bindingCanonical,
+    ) === true;
+  if (
+    !hasSameBinding(knownPrs) &&
+    typeof client.listWorkspaceSessionsPage === 'function'
+  ) {
+    try {
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const result = await client.listWorkspaceSessionsPage(workspaceCwd, {
+          pageSize: 100,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+        const found = result?.sessions?.find(
+          (session) => session?.sessionId === sessionId,
+        );
+        if (found) {
+          if (Array.isArray(found.prs) && found.prs.length > 0) {
+            knownPrs = [...(knownPrs ?? []), ...found.prs];
+          }
+          break;
+        }
+        const nextCursor = result?.nextCursor;
+        if (!nextCursor || seenCursors.has(nextCursor)) break;
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      }
+    } catch {
+      // Live status was unavailable; proceed with the resolved binding.
+    }
+  }
   try {
     // Address the captured sessionId explicitly instead of reading the active
     // session ref, so switching sessions while `gh` runs cannot mutate another
     // session. Use the workspace-qualified route when supported and fall back
     // to the owner-resolved route on older daemons.
-    const supportsWorkspaceQualified = features.includes(
-      'workspace_qualified_rest_core',
+    const existingSame = knownPrs?.find(
+      (existing) =>
+        existing.number === binding.number &&
+        canonicalSessionPrBindingUrl(existing.url) === bindingCanonical,
     );
+    const requestBinding = existingSame
+      ? { ...binding, url: existingSame.url }
+      : binding;
     const updated = supportsWorkspaceQualified
       ? await client
           .workspaceByCwd(workspaceCwd)
-          .updateSessionMetadata(sessionId, { pr: binding }, clientId)
+          .updateSessionMetadata(sessionId, { pr: requestBinding }, clientId)
       : await client.updateSessionMetadata(
           sessionId,
-          { pr: binding },
+          { pr: requestBinding },
           clientId,
         );
-    const targetCanonical = canonicalSessionPrUrl(binding.url);
-    const wasAlreadyBound =
-      beforePrs?.some(
-        (existing) =>
-          existing.number === binding.number &&
-          canonicalSessionPrUrl(existing.url) === targetCanonical,
-      ) === true;
+    const wasAlreadyBound = existingSame !== undefined;
     return {
       message: wasAlreadyBound
         ? t('prCommand.alreadyBound', {

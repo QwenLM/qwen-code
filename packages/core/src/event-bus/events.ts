@@ -29,10 +29,14 @@ export interface LoopBusEventMap {
   'loop.cancelled': { reason: 'abort' };
   'loop.finished': { result: AgentLoopResult };
   'llm.request': { round: number; send: AgentLoopRound };
-  'llm.tool_call': { call: ToolCallRequestInfo };
+  'llm.tool_call': {
+    round: number;
+    attempt: number;
+    call: ToolCallRequestInfo;
+  };
   'llm.settled': LlmSettledData;
   'tool.request': { round: number; calls: ToolCallRequestInfo[] };
-  'tool.cancel': { reason: string };
+  'tool.cancel': { round?: number; attempt?: number; reason: string };
   'tool.settled': ToolSettledData;
   /** Dedicated failure channel for a listener's thrown value; serialize it before crossing processes. */
   'handler.failed': {

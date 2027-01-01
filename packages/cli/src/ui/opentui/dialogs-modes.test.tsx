@@ -8,11 +8,8 @@
 
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  BUILT_IN_OUTPUT_STYLES,
-  type Config,
-  type OutputStyleDefinition,
-} from '@qwen-code/qwen-code-core';
+import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { getCachedStringWidth } from '../utils/textUtils.js';
@@ -1634,6 +1631,7 @@ describe('OpenTuiEffortDialog', () => {
     reasoningEffort: string | undefined,
     availableTerminalHeight?: number,
     subscription = false,
+    defaultEffort: 'high' | 'max' = capability.defaultEffort,
   ) {
     const setValue = vi.fn();
     const notify = vi.fn();
@@ -1648,7 +1646,7 @@ describe('OpenTuiEffortDialog', () => {
       getReasoningEffort: () => applied,
       setReasoningEffort,
       getResolvedModelConfig: () => ({
-        capabilities: { reasoning: capability },
+        capabilities: { reasoning: { ...capability, defaultEffort } },
         ...(subscription
           ? {
               thinkingStrength: [
@@ -1678,6 +1676,28 @@ describe('OpenTuiEffortDialog', () => {
     return { setValue, setReasoningEffort, notify };
   }
 
+  it('ignores Enter and lets Escape close an empty effort list', () => {
+    const setValue = vi.fn();
+    const onClose = vi.fn();
+    const config = {
+      getModel: () => 'qwen3.6-plus',
+      getAuthType: () => 'openai',
+    } as unknown as Config;
+    render(
+      <OpenTuiEffortDialog
+        config={config}
+        settings={{ setValue } as unknown as LoadedSettings}
+        onClose={onClose}
+        notify={vi.fn()}
+      />,
+    );
+    press('return');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    press('escape');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('lists only the tiers the resolved model exposes, with ink labels', () => {
     renderEffortDialog(undefined);
 
@@ -1685,7 +1705,7 @@ describe('OpenTuiEffortDialog', () => {
     expect(queryRow('medium — ')).toBeNull();
     expect(queryRow('xhigh — ')).toBeNull();
     expect(rowText('high — ')).toBe(
-      '›1.high — Default — strong reasoning for hard tasks.',
+      '›1.high — Default — Strong reasoning for hard tasks.',
     );
     // No tier is configured, so the picker says so rather than implying that
     // the highlighted row is live.
@@ -1694,6 +1714,14 @@ describe('OpenTuiEffortDialog', () => {
         'No effort configured — using the model/provider default.',
       ),
     ).not.toBeNull();
+  });
+
+  it('focuses the model default without applying it until Enter', () => {
+    const harness = renderEffortDialog(undefined, undefined, false, 'max');
+    expect(isSelected('max — ')).toBe(true);
+    expect(harness.setValue).not.toHaveBeenCalled();
+    press('return');
+    expect(harness.setReasoningEffort).toHaveBeenCalledWith('max');
   });
 
   it('displays account budgets without applying them as request configuration', () => {
@@ -1705,14 +1733,11 @@ describe('OpenTuiEffortDialog', () => {
   });
 
   it('reports a configured tier the resolved model does not expose', () => {
-    // A global `model.reasoningEffort` carried over from another model reaches
-    // the picker; the `-1 -> 0` clamp must not pass it off as the selection.
     renderEffortDialog('xhigh');
 
     expect(
       screen.getByText(/xhigh is not available for this model/),
     ).not.toBeNull();
-    // ink clamps to the first row and lets that dim line carry the truth.
     expect(isSelected('high — ')).toBe(true);
   });
 
@@ -1720,6 +1745,8 @@ describe('OpenTuiEffortDialog', () => {
     const harness = renderEffortDialog('max');
 
     expect(isSelected('max — ')).toBe(true);
+    expect(rowText('high — ')).toContain('high — Default —');
+    expect(rowText('max — ')).not.toContain('Default —');
     press('down');
     expect(isSelected('high — ')).toBe(true);
     press('return');
@@ -1769,6 +1796,52 @@ describe('OpenTuiEffortDialog', () => {
     press('return');
     expect(harness.setReasoningEffort).toHaveBeenCalledWith('high');
   });
+
+  it('reports thinking remains off when policy disables reasoning', () => {
+    const route = 'openai/deepseek-v4-pro#policy';
+    const notify = vi.fn();
+    const setValue = vi.fn();
+    const setReasoningEffort = vi.fn();
+    const config = {
+      getModel: () => 'deepseek-v4-pro',
+      getAuthType: () => 'openai',
+      getModelPreferenceKey: () => route,
+      getReasoningEffort: () => undefined,
+      setReasoningEffort,
+      getResolvedModelConfig: () => ({
+        capabilities: { reasoning: { ...capability } },
+      }),
+    } as unknown as Config;
+    const settings = {
+      isTrusted: true,
+      user: { settings: {} },
+      workspace: { settings: {} },
+      merged: {},
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: false } } },
+          },
+        },
+      },
+      setValue,
+    } as unknown as LoadedSettings;
+    render(
+      <OpenTuiEffortDialog
+        config={config}
+        settings={settings}
+        onClose={vi.fn()}
+        notify={notify}
+      />,
+    );
+
+    press('return');
+
+    expect(setReasoningEffort).toHaveBeenCalledWith('high');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0]?.[0]).toContain('Thinking is still off');
+  });
 });
 
 describe('OpenTuiSettingsDialog region budget', () => {
@@ -1796,12 +1869,11 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={19}
+        availableTerminalHeight={15}
       />,
     );
 
-    // Region 19 minus the dialog's chrome (frame 4, tab bar and spacer 2,
-    // search box and spacer 4, scroll arrows 2, description 2, footer hint 2)
+    // Region 15 minus the dialog's 10 chrome rows and 2 scroll-arrow rows
     // leaves the list three rows: the first three settings paint, the fourth
     // does not, and the row under the cursor is on screen.
     expect(screen.getByText(items[0]!.label)).not.toBeNull();
@@ -1811,12 +1883,13 @@ describe('OpenTuiSettingsDialog region budget', () => {
   });
 
   it('re-clamps the window when the region shrinks under the highlight', () => {
-    // Walking the highlight to the last painted row at region 25, then
-    // shrinking the region to 19, left the window at [0,3) while the
-    // highlight sat on row eight — invisible, yet Enter still committed it.
-    // The window re-follows the highlight, the way useDialogSelect's
-    // scroll-follow effect does.
+    // After shrinking the region, the window must follow the highlight just
+    // as useDialogSelect does. Enter on Preferred Editor opens its subdialog.
     const items = buildSettingsListItems();
+    const editorIndex = items.findIndex(
+      (item) => item.key === 'general.preferredEditor',
+    );
+    expect(editorIndex).toBeGreaterThanOrEqual(3);
     const settings = {
       isTrusted: true,
       merged: {},
@@ -1831,8 +1904,8 @@ describe('OpenTuiSettingsDialog region budget', () => {
         availableTerminalHeight={25}
       />,
     );
-    for (let i = 0; i < 7; i++) press('down');
-    const highlighted = items[7]!;
+    for (let i = 0; i < editorIndex; i++) press('down');
+    const highlighted = items[editorIndex]!;
     expect(screen.getByText(highlighted.label)).not.toBeNull();
 
     rerender(
@@ -1867,7 +1940,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={onSelect}
-        availableTerminalHeight={13}
+        availableTerminalHeight={9}
       />,
     );
     expect(screen.queryByText(items[0]!.label)).toBeNull();
@@ -1908,14 +1981,14 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
     press('tab'); // → back to the settings list
-    press('down'); // tools.codeModeOnly — a boolean
+    press('down'); // tools.mode
     press('return');
 
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
   });
 
@@ -1953,14 +2026,14 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
     press('tab'); // → back to the settings list
-    press('down'); // tools.codeModeOnly — a boolean
+    press('down'); // tools.mode
     press('return');
 
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
   });
 
@@ -2003,12 +2076,12 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={19}
+        availableTerminalHeight={15}
       />,
     );
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
 
     expect(
@@ -2037,13 +2110,13 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={19}
+        availableTerminalHeight={15}
       />,
     );
-    // 19 - 16 chrome rows: three list rows paint before the toggle.
+    // 15 - 12 (10 chrome + 2 arrow) rows: three list rows paint before the toggle.
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
 
     expect(
@@ -2057,12 +2130,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
   });
 
   it('paints no scroll arrows when the region leaves the list no rows', () => {
-    // Region thirteen pays the chrome exactly, so the list window is zero
-    // rows. The re-follow rule has no anchor in a zero-row window —
-    // getSelectionScrollOffset(0, N, 0) returns 1 — and an offset walked off
-    // the top row leaves both arrows painted around an empty list: two rows
-    // asserting scrollback the dialog is not showing, in a region the budget
-    // just decided cannot pay for one row.
+    // Region 9 leaves the list zero rows after the 10-row chrome budget.
     const settings = {
       isTrusted: true,
       merged: {},
@@ -2073,7 +2141,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={13}
+        availableTerminalHeight={9}
       />,
     );
 
@@ -2096,7 +2164,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={13}
+        availableTerminalHeight={9}
       />,
     );
 
@@ -2110,11 +2178,8 @@ describe('OpenTuiSettingsDialog region budget', () => {
   });
 
   it('keeps the restart key live when the restart prompt takes the last list row', () => {
-    // Region fifteen paints one list row until a restart-required toggle
-    // charges the prompt's row, leaving the window zero. The prompt is not
-    // row-budgeted, so it stays on screen naming the `r` key — a guard that
-    // swallows that key leaves the instruction live and the key dead, and
-    // the change the user just saved silently stuck.
+    // Region 11 paints one list row until a restart-required toggle
+    // charges the prompt's row, leaving the window zero.
     const setValue = vi.fn();
     const onRestartRequest = vi.fn();
     const settings = {
@@ -2128,16 +2193,16 @@ describe('OpenTuiSettingsDialog region budget', () => {
         settings={settings}
         onSelect={vi.fn()}
         onRestartRequest={onRestartRequest}
-        availableTerminalHeight={15}
+        availableTerminalHeight={11}
       />,
     );
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
     expect(
       screen.getByText(/To see changes, Qwen Code must be restarted/),
@@ -2155,7 +2220,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     // would be invisible, and the description painted under the list is the
     // tell that it must not happen.
     const items = buildSettingsListItems();
-    expect(items[1]!.key).toBe('tools.codeModeOnly');
+    expect(items[1]!.key).toBe('tools.mode');
     expect(items[1]!.description).toBeTruthy();
     // The description line paints clipped to the frame's content width (ink's
     // wrap="truncate-end" parity), so the tell matches on a prefix.
@@ -2173,10 +2238,10 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={15}
+        availableTerminalHeight={11}
       />,
     );
-    press('down'); // tools.codeModeOnly
+    press('down'); // tools.mode
     press('return'); // the restart prompt takes the last row — window is zero
     expect(descriptionPaints(1)).toBe(true);
 
@@ -2206,7 +2271,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={13}
+        availableTerminalHeight={9}
       />,
     );
 
@@ -2229,24 +2294,24 @@ describe('OpenTuiSettingsDialog region budget', () => {
     const settings = {
       isTrusted: true,
       merged: {},
-      forScope: () => ({ settings: { tools: { codeModeOnly: false } } }),
+      forScope: () => ({ settings: { tools: { mode: 'direct' } } }),
       setValue,
     } as unknown as LoadedSettings;
     render(
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={15}
+        availableTerminalHeight={11}
       />,
     );
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
     // The restart prompt takes the last list row — the window is now zero.
     expect(
@@ -2266,12 +2331,8 @@ describe('OpenTuiSettingsDialog region budget', () => {
   });
 
   it('cancels an in-flight edit when the region collapses under it', () => {
-    // The edit commit path sits above the zero-row guard and never consults
-    // the window: an edit opened while the region still painted rows kept
-    // committing on Escape after the budget collapsed — a write over a frame
-    // that no longer shows the row, its value, or the modified marker. The
-    // collapse drops the edit instead. The collapse boundary is region 14:
-    // below the fourteen chrome rows the list gets nothing.
+    // The collapse boundary is region 10: below the 10 chrome rows the list
+    // gets nothing.
     const setValue = vi.fn();
     const onSelect = vi.fn();
     const settings = {
@@ -2284,7 +2345,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={onSelect}
-        availableTerminalHeight={19}
+        availableTerminalHeight={15}
       />,
     );
 
@@ -2297,7 +2358,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={onSelect}
-        availableTerminalHeight={14}
+        availableTerminalHeight={10}
       />,
     );
     press('escape');
@@ -2331,7 +2392,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
       <OpenTuiSettingsDialog
         settings={settings}
         onSelect={vi.fn()}
-        availableTerminalHeight={13}
+        availableTerminalHeight={9}
       />,
     );
 
@@ -2364,17 +2425,17 @@ describe('OpenTuiSettingsDialog region budget', () => {
         availableTerminalHeight={availableTerminalHeight}
       />
     );
-    const { rerender } = render(view(16));
+    const { rerender } = render(view(12));
 
-    // Region 16 pays the list two rows; walk the highlight to the last row.
+    // Region 12 pays the list two rows; walk the highlight to the last row.
     for (let i = 0; i < items.length - 1; i++) press('down');
     expect(screen.getByText(items[items.length - 1]!.label)).toBeTruthy();
     expect(screen.queryByText(items[items.length - 3]!.label)).toBeNull();
 
-    rerender(view(30));
+    rerender(view(20));
 
-    // Region 30 pays eight rows: the last eight paint, the ninth back does
-    // not.
+    // Region 20 pays eight rows (20 - 10 chrome - 2 arrows): the last eight
+    // paint, the ninth back does not.
     expect(screen.getByText(items[items.length - 1]!.label)).toBeTruthy();
     expect(screen.getByText(items[items.length - 8]!.label)).toBeTruthy();
     expect(screen.queryByText(items[items.length - 9]!.label)).toBeNull();

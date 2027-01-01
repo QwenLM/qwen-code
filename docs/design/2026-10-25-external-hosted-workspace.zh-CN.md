@@ -85,14 +85,16 @@ A 的验证包括 operator/tenant/闭合请求测试、精确回执重放与不�
 
 `state` 就是阶段一 observe 的成员，只取四个值——`RUNNING`、`STARTING`、`UNKNOWN`、`GONE`——本 profile 应答在 `protocolVersion: 1` 上，不允许出现第二套状态词汇；其他任何取值都按阶段一的做法阻断采用。`storage` 只承载存储侧证据，自身不携带状态：它只在 `RUNNING` 时出现，而缺少它的 `RUNNING` 等于没有证据，不能授权写入。本文别处对本 profile 使用的 `READY` 是 Broker 本地判定（定义见下），绝不是线上取值。
 
-| `state`    | 阶段一含义                                                   | 本 profile 需要的证据                                                                                              | 允许的动作                                                                |
-| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| `RUNNING`  | worker 的 HTTP(S) origin 有应答；采用仍需 Broker 独立 attest | 存在 `storage` 证据：注册的存储树已在 `storage.mountRoot` 落地、marker 与注册记录一致、publication 就绪 probe 通过 | 只有在 `continuity: "confirms"` 时才能写入；也是唯一允许报 `READY` 的状态 |
-| `STARTING` | 已分配但尚未对外服务                                         | 没有 `storage` 证据；provision 已接受，存储树或 publication 面尚未就绪                                             | 不写入、不替换；重试 `storage:observe`                                    |
-| `UNKNOWN`  | 不确定：超时、应答歧义或不可解析                             | 什么都无法确立                                                                                                     | 保留归属、不写入、不替换；重试                                            |
-| `GONE`     | 不存在；阻断采用且绝不触发替换                               | worker 与其 sandbox 已消失                                                                                         | 绝不采用、绝不替换；存储归属与其护栏继续存在（§8）                        |
+| `state`    | 阶段一含义                                                   | 本 profile 需要的证据                                                                                              | 允许的动作                                                                                                                                                   |
+| ---------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `RUNNING`  | worker 的 HTTP(S) origin 有应答；采用仍需 Broker 独立 attest | 存在 `storage` 证据：注册的存储树已在 `storage.mountRoot` 落地、marker 与注册记录一致、publication 就绪 probe 通过 | 只有在 `continuity: "confirms"` 时才能写入；也是唯一允许报 `READY` 的状态                                                                                    |
+| `STARTING` | 已分配但尚未对外服务                                         | 没有 `storage` 证据；provision 已接受，存储树或 publication 面尚未就绪                                             | 不写入、不替换；重试 `storage:observe`                                                                                                                       |
+| `UNKNOWN`  | 不确定：超时、应答歧义或不可解析                             | 什么都无法确立                                                                                                     | 保留归属、不写入、不替换；重试                                                                                                                               |
+| `GONE`     | 不存在；阻断采用且绝不触发替换                               | worker 与其 sandbox 已消失                                                                                         | 绝不采用；只替换持久存储上的共享（workspace 隔离）Workspace，且仅当本回答的顶层带有有效的 `termination` 记录（见下方附注、§8）；否则存储归属与其护栏继续存在 |
 
 `READY` 是 Broker 本地判定：`state == "RUNNING"` 且 `continuity: "confirms"`，且 publication 就绪。它只用于允许写入和对外宣告 Hosted 工具档案，不能替代独立 attest，也不会由其他状态报出。`continuity: "denies"` 在任何状态下（包括 `RUNNING`）都禁止写入，也绝不构成替换授权。
+
+`GONE` 一行后来有一个例外：附带[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)时，provider 确认原 Worker 不会再有任何写入。Broker 随后释放存储，并可以在上面启动新的 Worker。
 
 ## 5. guard/store/resolver 的归属扩展
 
@@ -144,7 +146,7 @@ worker 是闭合 boot 路径里的可信代码：这些校验用来拒绝缺失�
   - `drained` —— 通过 worker 自身 per‑channel receipts 做只读面行为校验；Broker 才能关闭 storage 并退役 binding；
   - `undrained(channel seq)` —— close 必须保持推迟，本次仅许可只读；
   - `unknown` —— 禁止关闭，也禁止替换；sandbox TTL 可以回收 CPU，但 storage 归属护栏保持不变。
-- sandbox 过期/GONE **不是** drain 证明；worker 崩溃**不是** drain 证明；本 profile 继续沿用阶段一规则，`release` 仍是无操作（真正的 kill 授权只属于 storage 的 owner‑fenced stop 路径）。
+- sandbox 过期/GONE **不是** drain 证明；worker 崩溃**不是** drain 证明；provider 的[终止记录](2026-12-27-managed-external-worker-termination.zh-CN.md)可以在没有 drain 的情况下释放存储；本 profile 继续沿用阶段一规则，`release` 仍是无操作（真正的 kill 授权只属于 storage 的 owner‑fenced stop 路径）。
 
 远程监督进程会把每个任务生命周期的 receipt 写到 worker 的私有 publication 目录中（所有敏感都不写入任何 release 载荷），因此 adapter 重启也能靠**重读 receipts**来重新断言 drain 状态，而不是靠信任崩溃事实。
 
@@ -250,11 +252,19 @@ A 建立元数据/授权；step 3a 提供已登记的放置；B0 提供原 worke
 
 选项保持闭合：不支持 shell、`monitor`、capture、hooks/extensions、MCP、child agents/workspaces/snapshots、plan mode、rewind 或输入附件。Session skills 是本里程碑唯一放开的通道：创建时 caller 目录进入不可变回执，Session 钉住的目录以资源引用发布，带目录的 Turn 声明 `skill` 工具——它只注入钉住的内容，不向 Workspace 写任何东西。本地 mounts/import、SSH 与 verified/operator/trusted-local-reboot recovery 开关必须保持关闭。这不是完整 Hosted 工具档案。见[配置](../../packages/managed-agent-server/server/src/main/java/com/alibaba/qwen/code/managedagent/config/ManagedAgentProperties.java)、[准入](../../packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/repository/ManagedWorkspaceRegistry.java)与[闭合 Harness 选项](../../packages/cli/src/serve/hosted-workspace-profiles.ts)。
 
+### 运行已准备的 AgentDefinition
+
+宿主可以将准备回执中的原生 Agent ID 和版本传给 `createWorkspaceSession`，在已注册的外部 Workspace 上创建会话。控制面在当前租户内解析版本，检查调用者的 Workspace 权限，并使用该版本声明的工具档。在 `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` 中配置工具档，在 `QWEN_MANAGED_AGENT_DEFINITION_MODELS` 中配置定义指定的模型。注册的 Workspace 必须支持该工具档。内置 Agent 使用部署选择的外部工具档。
+
+Session 保存定义 ID、版本、摘要和初始审批模式。Hosted Harness 首次执行时按该版本读取模型和指令资源，重新加载时核对固定的版本和摘要。发布新版后，已有 Session 继续使用原版本。控制面复用定义编译器。Harness 打开 Session 时，按外部工具档检查 Hook 目录等执行选项。
+
+验收 [#18416](https://github.com/QwenLM/qwen-code/issues/18416) 时，先比较公开 Session 与准备回执，再发布新版，从真实模型请求中核对原模型 ID 和原版本独有的指令。还需覆盖内置 Agent、无权使用的 Workspace、其他租户的定义和不可用的工具档。
+
 ### 关闭与归属
 
 生命周期协议 `1` 可以合法持久化 `storeSynthesized=true`、空 `effects`：在此无 hooks 档案下，store 根据空闲 journal 和经过验证的已提交 `definitionRef` 构造 receipt。这**不是** Harness wire-settle 回包，也**不是**原生 drain 证明。关闭链另行 detach Harness、确认没有 live journal writer，再经 B0 停写原 binding/generation/handle，之后才释放物理归属。
 
-SQL 物理 holder 跨工具完成与 Runtime member/mount 释放继续保留，不是每次工具调用的锁。member execution claim 可以释放/重取，但不能因此释放该 holder。只有原 generation 的 stopped-release 校验及持久化 drain receipt 才允许清除其 runtime holder 字段。存储元数据与授权继续保留。退役无需终止 worker 进程，provider `release` 仍为空操作。见[生命周期编排](../../packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/SessionLifecycleCoordinator.java)、[journal receipt](../../packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/repository/WorkspaceLifecycleStore.java)与[SQL 归属](../../packages/managed-agent-server/persistence/src/main/java/com/alibaba/qwen/code/runtimebroker/persistence/JdbcExternalWorkspaceOwnership.java)。
+SQL 物理 holder 跨工具完成与 Runtime member/mount 释放继续保留，不是每次工具调用的锁。member execution claim 可以释放/重取，但不能因此释放该 holder。只有原 generation 的 stopped-release 校验及持久化 drain receipt——或持久存储上共享 Workspace 的有效提供方终止记录（见[终止设计](2026-12-27-managed-external-worker-termination.zh-CN.md)）——才允许清除其 runtime holder 字段。存储元数据与授权继续保留。退役无需终止 worker 进程，provider `release` 仍为空操作。见[生命周期编排](../../packages/managed-agent-server/control-plane/src/main/java/com/alibaba/qwen/code/managedagent/session/SessionLifecycleCoordinator.java)、[journal receipt](../../packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/repository/WorkspaceLifecycleStore.java)与[SQL 归属](../../packages/managed-agent-server/persistence/src/main/java/com/alibaba/qwen/code/runtimebroker/persistence/JdbcExternalWorkspaceOwnership.java)。
 
 ### 已观察验收与来源
 
@@ -292,12 +302,12 @@ remote191 上指定的公开 files/close E2E（`ExternalPublicFilesE2E`，随第
 
 这是 §7 默认了但没写明的形状，也正是「这份 grant 永远不下发到该 worker」的原因。
 
-外部 worker 自己保留 capture store——它就是私有目录上一个完整的 `LocalShellResultCapture`——并通过 `publication:begin`、`publication:read`、`publication:renew`、`publication:stop-drained` 暴露它。它对控制面**没有任何凭据**。所以 producer 这个角色由 Broker 承担：
+外部 worker 自己保留 capture store——它就是私有目录上一个完整的 `LocalShellResultCapture`——并通过 `publication:begin`、`publication:read`、`publication:renew`、`publication:ack`、`publication:discard`、`publication:stop-drained` 暴露它。它对控制面**没有任何凭据**。所以 producer 这个角色由 Broker 承担：
 
 1. **dispatch 之前**，`publication:begin` 打开 worker channel 并返回 channel id。这个 channel 的生命周期由 grant 自己的 horizon 界定；binding 已经 reserve 过，所以 `captureId` 是定下来的，由 worker 采纳，而不是 worker 自己造一个。这个 horizon 取自校验 dispatch grant 的**同一次加锁读**，绝不再做一次无锁读。
 2. Shell 在 worker 上运行，worker 在本地结算自己的 capture 与最终 manifest。
-3. **拿到结果之后、执行结算之前**，Broker 读取 worker 的块，以 producer 身份写进原 publication：一块对应一个控制面 segment，逐 stream seal，然后重建 manifest 及其 pages，再 `finish`。
-4. 只有做完这些，才去 ack worker 的序列，**包括每个 stream 那个空的 EOF 序列**。
+3. **拿到结果之后、执行结算之前**，Broker 并行预取 `stdout` 与 `stderr` 的第 0 块（每块上限 256 KiB，且非空流的末数据块直接携带 `eof: true`），再以 producer 身份串行写进原 publication：每个非空块对应一个控制面 segment，逐 stream seal，然后重建 manifest 及其 pages，再 `finish`。
+4. 只有做完这些，才通过单次 `publication:ack` 同时确认两个 stream 已交付的最终序列。
 5. 只有全部 ack 完成的 channel，`stop-drained` 才会回答 `drained`。
 
 第 3 步必须先于结算，因为 producer 通道要求 binding 存活、未在 drain，且执行未结算；结算之后再重试就永远发不出这些字节了。任何一步失败都会让 channel 停在未 ack 状态，于是 close 继续拒绝，而不是把字节从未到达的存储释放掉。Harness 侧的结果 session、receipt 链和 `ToolPublicationDataStore` 都没有改——证明这次重建忠实的，是控制面自己的 `validateFinished`：它逐字段把 manifest identity 与已 reserve 的 binding 比对。
@@ -305,7 +315,7 @@ remote191 上指定的公开 files/close E2E（`ExternalPublicFilesE2E`，随第
 本通道依赖的三个契约细节，都很容易搞错：
 
 - **`captureId` 是已 reserve 的 binding 的 token**，不是 worker 自选的 UUID。控制面逐字比对每一份 finished manifest，而它必须满足 `[a-z0-9_-]{1,128}`。manifest 的 `invocationDigest` 同理，是 binding 自己那个**带 `sha256:` 前缀**的 wire digest；把前缀剥掉会让每一份 finished capture 都被拒。
-- **EOF 是独立的空序列。**`acknowledgedSequence` 可以等于正在读的序列（最后一个就是这么 ack 的），但不能超过它；所以如果 EOF 与某个数据块共用一个序列，它就永远无法被 ack，每次 drain 都会报 `undrained`。
+- **EOF 合并到末数据块，且由 `publication:ack` 一次确认双流。**非空流的最后一个数据块直接携带 `eof: true`（`segmentCount = sequence + 1`）；空流在序列 `0` 返回空块与 `eof: true`（`segmentCount = 0`）。`finish` 完成后，Broker 通过单次 `publication:ack` 同时确认 `stdout` 与 `stderr` 的最终已交付序列，消除了多余的空 EOF 读取与末块重读。热路径的 `begin`/`read`/`renew`/`ack` 依赖 worker 对 bearer token、lease ID/epoch、storage revision 与 runtime incarnation 请求头的严格校验，不再在每次调用前重复发 `attest`；就绪探针与 `stop-drained` 退役仍保持先做独立 attest。
 - **channel 的 horizon 可续期，被 capture 的输入不可变。**grant 的 horizon 是 `min(writer lease, activation)`，由 Harness 持续续期，而前台 Shell 可以跑到 600s——远长于一个 lease。所以每次 dispatch 续期都会重新校验 grant，并把它当前的 horizon 通过 `publication:renew` 推给 worker，这个 horizon 只会前移不会后退。如果 channel 被冻结在开启时的 horizon，命令跑到一半就会关闭，drain 永远无法完成；续期被拒不等于丢 claim，因为 drain 会重新读这个 channel，真的关了就如实拒绝。`publication:begin` 的幂等只按被 capture 的输入判定，所以恢复后的 dispatch 可以带上它自己当前的 horizon。
 
 这里有两条不同的界，其中 binding 预留的那条更紧。publication 为整个执行预留了 `captureBytes`，控制面 store 会拒绝超出它的第一段——这才是本通道真正拥有的预算。segment 与 page 数量是叠加在它之上的结构上限：每页 1024 段、每个 stream 64 页。超出任何一条界的 capture 都会拒绝 drain，而不是悄悄截断，随后 close 也继续拒绝。
@@ -329,7 +339,7 @@ worker 的 status 同时也是本通道长命令唯一的结果来路：它自�
 
 ### 方案 A 的代价
 
-保留已发布的 boot 契约，意味着切片 C 沿用已发布的绑定证明，**没有**加上 §6 的 `storageRef`/`mountNonce` marker 防御来抵挡「旧 boot 文档重放到重新 materialize 过的目录树」。现在仍能兜住这种情况的护栏与 files 里程碑一致：从持久化登记记录读出的完整 `ExternalStorageIdentity` 三元组（provider id、physical key、registration revision）、精确的 handle 版本、每次 publication 交换前 Broker 的独立 attest，以及 SQL 物理持有者。补上 marker 缺口是后续工作，本切片不声称已完成。
+保留已发布的 boot 契约，意味着切片 C 沿用已发布的绑定证明，**没有**加上 §6 的 `storageRef`/`mountNonce` marker 防御来抵挡「旧 boot 文档重放到重新 materialize 过的目录树」。现在仍能兜住这种情况的护栏与 files 里程碑一致：从持久化登记记录读出的完整 `ExternalStorageIdentity` 三元组（provider id、physical key、registration revision）、精确的 handle 版本、绑定/就绪/退役阶段 Broker 的独立 attest 与每次 publication 交换上的固定 lease/revision/incarnation 校验，以及 SQL 物理持有者。补上 marker 缺口是后续工作，本切片不声称已完成。
 
 ### 未做的部分
 
@@ -339,8 +349,9 @@ worker 的 status 同时也是本通道长命令唯一的结果来路：它自�
 
 - dispatch 通道的时序，以及 cancel 与 reconciliation 两道 fence。
 - 关闭/恢复这几条跑在真实 JDBC 仓储上，H2 与一次性 **MySQL 8.4** 数据库各跑一遍：Shell 在飞时关闭、`LOST` worker 不构成充分证明、丢失恢复的 abandon、worker 换代、重启恢复。
-- capture 协议的 worker 那一半**对真实 worker 进程、走真 HTTP**，并通过真实带 attest 的 transport 驱动：`begin` 按 execution 幂等、每个块都被读取并确认直到它自己那个空 EOF、空 stderr 同样由 EOF 界定、多块 capture 不丢不乱序、`renew` 只把 horizon 往前推、EOF 未确认时 drained stop 拒绝、`pending` 绝不被当成空块、外来 lease 或过期 incarnation 根本到不了 capture。
+- capture 协议的 worker 那一半**对真实 worker 进程、走真 HTTP**，并通过真实带 attest 的 transport 驱动：`begin` 按 execution 幂等、每个块都被读取并确认直到它自己那个空 EOF、空 stderr 同样由 EOF 界定、多块 capture 不丢不乱序（含跨块边界的多字节字符）、`renew` 只把 horizon 往前推并让通道活过原 lease、经传输层封闭体校验的 drained stop 在 EOF 未确认时拒绝、`pending` 绝不被当成空块也不推进游标、外来 lease 或过期 incarnation 根本到不了 capture。
+- producer 端到端**基于 H2 上的真实控制面 publication 存储**，完整预留链先提交：worker capture 变成已完成、可回读的 publication，重建的 manifest 由 store 自己的 `validateFinished` 证明忠实；多块 capture 逐段发布；续期后的 grant 延长同一 channel；失败退出码作为结果自身的 outcome 发布；不完整 capture 在搬运任何块之前被拒；超出预留字节的 capture 拒绝而不是发布短流；worker 消失或外来 lease 绝不会完成 publication。
 
 每道 fence、每条 wire 规则都用对应用例做过变异验证。整个模块的 Checkstyle 门禁通过。
 
-仍未运行：SpotBugs、TypeScript 消费方测试、MySQL 上的真实并发归属，以及完整的 `mysql-integration` 与 Hosted/fault profile（这些由 CI 负责）。worker 替身实现的是已发布 worker 的通道规则，但它**不是**那个已发布的 worker：两半还没有在同一棵进程树里对跑过。producer 往控制面存储写入的那一段也仍未端到端验证——它需要完整的预留链，所以协议用例是直接驱动 Broker 的复制游标，而不是经由 `ToolPublicationDataStore`。真实 provider 验收、UI 验证、人工评审与部署门禁全部待定。本节记录的是实现边界与上述证据，不是完整验收。
+仍未运行：SpotBugs、TypeScript 消费方测试、MySQL 上的真实并发归属，以及完整的 `mysql-integration` 与 Hosted/fault profile（这些由 CI 负责）。worker 替身实现的是已发布 worker 的通道规则，但它**不是**那个已发布的 worker：两半还没有在同一棵进程树里对跑过。真实 provider 验收、UI 验证、人工评审与部署门禁全部待定。本节记录的是实现边界与上述证据，不是完整验收。

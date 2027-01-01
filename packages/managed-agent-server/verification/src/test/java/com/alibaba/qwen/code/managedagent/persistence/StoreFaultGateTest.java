@@ -18,6 +18,14 @@ class StoreFaultGateTest {
             + "\"domain.committed\",\"payload\":{\"domain\":\"hook_registration\","
             + "\"recordRef\":{\"resourceId\":\"r2\"}}}}")
             .getBytes(StandardCharsets.UTF_8);
+    private static final byte[] TEAM_STATE_EVENT = ("{\"managedSession\":{\"kind\":"
+            + "\"domain.committed\",\"payload\":{\"domain\":\"team_state\","
+            + "\"recordRef\":{\"resourceId\":\"t1\"}}}}")
+            .getBytes(StandardCharsets.UTF_8);
+    private static final byte[] TEAM_TASK_EVENT = ("{\"managedSession\":{\"kind\":"
+            + "\"domain.committed\",\"payload\":{\"domain\":\"team_task\","
+            + "\"recordRef\":{\"resourceId\":\"t2\"}}}}")
+            .getBytes(StandardCharsets.UTF_8);
 
     @AfterEach
     void clear() {
@@ -125,6 +133,53 @@ class StoreFaultGateTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Store ack lost");
         assertThat(StoreFaultGate.INSTANCE.attempts()).isEqualTo(1);
+    }
+
+    @Test
+    void teamPhasesMatchOnlyTheirOwnRecordDomain() {
+        StoreFaultGate.INSTANCE.arm(StoreFaultGate.Phase.TEAM_STATE, null);
+        assertThatThrownBy(() -> StoreFaultGate.INSTANCE.inspect(
+                TEAM_STATE_EVENT, teamRecord("teamId", "team-1")))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(StoreFaultGate.INSTANCE.attempts()).isEqualTo(1);
+
+        StoreFaultGate.INSTANCE.arm(StoreFaultGate.Phase.TEAM_TASK, null);
+        StoreFaultGate.INSTANCE.inspect(
+                TEAM_STATE_EVENT, teamRecord("teamId", "team-1"));
+        assertThat(StoreFaultGate.INSTANCE.attempts()).isZero();
+        assertThatThrownBy(() -> StoreFaultGate.INSTANCE.inspect(
+                TEAM_TASK_EVENT, teamRecord("taskId", "task-1")))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(StoreFaultGate.INSTANCE.attempts()).isEqualTo(1);
+    }
+
+    @Test
+    void teamTargetIdFiltersOnTheDomainRecordId() {
+        StoreFaultGate.INSTANCE.arm(StoreFaultGate.Phase.TEAM_STATE, "team-7");
+        StoreFaultGate.INSTANCE.inspect(
+                TEAM_STATE_EVENT, teamRecord("teamId", "team-1"));
+        assertThat(StoreFaultGate.INSTANCE.attempts()).isZero();
+        assertThatThrownBy(() -> StoreFaultGate.INSTANCE.inspect(
+                TEAM_STATE_EVENT, teamRecord("teamId", "team-7")))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(StoreFaultGate.INSTANCE.attempts()).isEqualTo(1);
+
+        StoreFaultGate.INSTANCE.arm(StoreFaultGate.Phase.TEAM_TASK, "task-7");
+        StoreFaultGate.INSTANCE.inspect(
+                TEAM_TASK_EVENT, teamRecord("taskId", "task-1"));
+        assertThat(StoreFaultGate.INSTANCE.attempts()).isZero();
+        assertThatThrownBy(() -> StoreFaultGate.INSTANCE.inspect(
+                TEAM_TASK_EVENT, teamRecord("taskId", "task-7")))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(StoreFaultGate.INSTANCE.attempts()).isEqualTo(1);
+    }
+
+    private static Function<String, StoredResource> teamRecord(
+            String idField, String id) {
+        byte[] bytes = ("{\"" + idField + "\":\"" + id + "\"}")
+                .getBytes(StandardCharsets.UTF_8);
+        return ref -> new StoredResource(ref, "managed-team-record", 1,
+                bytes.length, "sha256:x", bytes);
     }
 
     private static Function<String, StoredResource> registration(

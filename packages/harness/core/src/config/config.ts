@@ -5,6 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type { PrepareModelSelection } from '../provider/model/modelSelector.js';
+import type { ContextMemoryEntry } from '../context-usage/types.js';
+import { ContextUsageService } from '../context-usage/service.js';
 import type {
   ModelApplyResult,
   ModelSelectionTicket,
@@ -80,8 +82,8 @@ import {
   SettingsService,
   type LoadedSettings,
 } from '@qwen-code/resource';
+import { getClientMetadata } from './clientIdentity.js';
 import {
-  getClientMetadata,
   ENV_MCP_INIT_BUDGET_MS,
   ENV_PLAN_MODE_INTERVIEW_PHASE,
   ENV_PLAN_PHASE4_VARIANT,
@@ -164,6 +166,7 @@ import {
 } from '../tools/bash-pty.js';
 import { isBashPtyToolsEnabled } from '../tools/bash-pty-feature-gate.js';
 import { WriteFileTool } from '../tools/write-file.js';
+import { DeleteFileTool } from '../tools/delete-file.js';
 import { WebFetchTool } from '../tools/web-fetch.js';
 import {
   deriveLocalContextFilenames,
@@ -438,6 +441,7 @@ import {
 } from '../agents/teams/agent-team-runtime.js';
 import { WorkflowTool } from '../workflows/index.js';
 import { runLogger } from '../utils/runLogger.js';
+import { sessionLogger } from '../utils/sessionLogger.js';
 import { SkillManager } from '../skills/skillManager.js';
 import {
   usesSkillOverrides,
@@ -463,7 +467,10 @@ import { isAgentMemoryPath } from '../agents/agentMemory.js';
 import { toAgentDefinitionLike } from '../agents/agent-setup.js';
 import type { AgentDefinitionLike } from '../prompts/types.js';
 import { InjectionService } from './injectionService.js';
-import { setTaskOutputDir } from '../utils/task/diskOutput.js';
+import {
+  clearTaskOutputDir,
+  setTaskOutputDir,
+} from '../utils/task/diskOutput.js';
 import type { AgentLoopContext } from './agent-loop-context.js';
 import type { TaskRegistry } from '../tasks/task-registry.js';
 import { TranscriptStore } from '../services/transcript/store.js';
@@ -527,6 +534,9 @@ export interface SessionRuntimeBinding {
   synchronizeWorktreeRuntimeState?(
     state: TranscriptWorktreeSession | null,
   ): void;
+  recordSilentBackgroundTaskStatus?(
+    attachment: import('../attachments/models/task-attachments.js').BackgroundTaskStatusAttachment,
+  ): void | Promise<void>;
   activeConversation?: ActiveConversation;
 }
 
@@ -666,7 +676,10 @@ import type { SessionMcpManager } from '../mcp/sessionMcpManager/index.js';
 import type { SessionMcpStartupSnapshot } from '../mcp/sessionMcpManager/index.js';
 import { McpManager } from '../mcp/mcpManager.js';
 import { createDefaultMcpConnectorMap } from '../mcp/connector/defaultConnectorMap.js';
-import { registerLazyMcpMetaTools } from '../tools/mcp-lazy/index.js';
+import {
+  MCP_CALL_TOOL_NAME,
+  registerLazyMcpMetaTools,
+} from '../tools/mcp-lazy/index.js';
 import { McpElicitationHost } from '../mcp/elicitation.js';
 import { normalizeProxyUrlIfSupported } from '../utils/proxy.js';
 import type { EnvironmentSanitizationConfig } from '../services/environmentSanitization.js';
@@ -864,9 +877,11 @@ export interface ConfigParameters {
     selection: Pick<
       ModelProviderManager,
       'listModels' | 'setSelectionPreparation' | 'setModelAccessCheck'
-    >,
+    > & { readonly modelScene?: string },
     accessMode?: CustomProviderAccessMode,
   ) => readonly ModelProvider[];
+  /** 会话级模型目录分组（例如 `'quest'`）；缺省沿用进程级 `QODER_SCENE` 默认分组。 */
+  modelScene?: string;
   pluginManagerFactory?: PluginManagerFactory;
   managedResourcesProvider?: ManagedResourcesProvider;
   /** 优先借用传入的注册表；未传入时构造支持三种通用协议的注册表。 */
@@ -881,8 +896,11 @@ export interface ConfigParameters {
   question?: string;
 
   coreTools?: string[];
+  /** Derived from the explicit startup tool list only. */
+  deleteToolEnabled?: boolean;
   mainAgentTools?: string[];
   excludeTools?: string[];
+  extraExcludes?: readonly string[];
   mcpServerCommand?: string;
   mcpServers?: Record<string, MCPServerConfig>;
   /** Whether settings.json / .mcp.json may contribute MCP servers. */
@@ -972,6 +990,7 @@ export interface ConfigParameters {
   /** Emits results as available; otherwise finalizes in submission order. */
   parallelToolStreaming?: boolean;
   canConsumeAsyncRewake?: boolean;
+  singleShotPrint?: boolean;
   enableExtensionReloading?: boolean;
   /** Pre-loaded plugins (from PluginLoader or built-in plugin system). */
   plugins?: LoadedPlugin[];
@@ -985,6 +1004,7 @@ export interface ConfigParameters {
   summarizeToolOutput?: Record<string, SummarizeToolOutputSettings>;
   folderTrust?: boolean;
   loadMemoryFromIncludeDirectories?: boolean;
+  loadRulesFromIncludeDirectories?: boolean;
   importFormat?: 'tree' | 'flat';
   discoveryMaxDirs?: number;
   compressionConfig?: Partial<CompressionConfig>;
@@ -1311,6 +1331,15 @@ class SessionResourceViews {
   }
 }
 
+/**
+ * Strip control characters and surrounding whitespace before using the reply
+ * language in a model reminder. Treat empty values as unset.
+ */
+function normalizeLanguage(language: string | undefined): string | undefined {
+  // eslint-disable-next-line no-control-regex
+  return language?.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim() || undefined;
+}
+
 export class Config implements AgentLoopContext {
   private builtinPluginsEnabled = false;
   private builtinPluginsDisposed = false;
@@ -1409,8 +1438,10 @@ export class Config implements AgentLoopContext {
   private worktreeSettings: WorktreeSettings | undefined;
 
   private readonly coreTools: string[] | undefined;
+  private readonly deleteToolEnabled: boolean;
   private readonly mainAgentTools: string[] | undefined;
-  private readonly excludeTools: string[] | undefined;
+  private excludeTools: string[] | undefined;
+  private readonly extraExcludes: readonly string[];
   private readonly mcpServerCommand: string | undefined;
   private readonly mcpEnabled: boolean;
   private readonly mcpSettingsSourcesEnabled: boolean;
@@ -1418,9 +1449,11 @@ export class Config implements AgentLoopContext {
   private mcpLazyLoad: boolean;
   private readonly managedResourcesProvider?: ManagedResourcesProvider;
   private managedSkills: readonly ManagedSkillResource[] = [];
+  private managedSkillIdentityGeneration: string | undefined;
   private managedMcpServers: readonly ManagedMcpResource[] = [];
   private managedMcpIdentityGeneration: string | undefined;
   private diskMcpServers: Record<string, MCPServerConfig> | undefined;
+  private explicitMcpServers: Record<string, MCPServerConfig> = {};
   private dynamicMcpServers: Record<string, MCPServerConfig> = {};
   private userMemory: string | HierarchicalMemory;
   private memoryMdFileCount: number;
@@ -1506,6 +1539,7 @@ export class Config implements AgentLoopContext {
   private readonly enableExtensionReloading: boolean;
   /** Loaded plugins from the plugin system (replacing extensions). */
   private _plugins: LoadedPlugin[];
+  private additionalMcpPlugins: LoadedPlugin[] = [];
   /** Errors from the local disk/plugin loading pass. */
   private _pluginErrors: PluginError[] = [];
   /** Late errors from the managed plugin download/update sync. */
@@ -1544,11 +1578,13 @@ export class Config implements AgentLoopContext {
   private readonly parallelToolStreaming: boolean;
   private readonly canConsumeAsyncRewake: boolean = false;
   private readonly loadMemoryFromIncludeDirectories: boolean = false;
+  private readonly loadRulesFromIncludeDirectories: boolean;
   private readonly importFormat: 'tree' | 'flat';
   private readonly discoveryMaxDirs: number;
   private readonly compressionConfig: CompressionConfig;
   /** Public for testing only */
   readonly interactive: boolean;
+  readonly singleShotPrint: boolean;
   private hideInteractiveTools = false;
   private trustedFolder: boolean | undefined;
   private readonly useRipgrep: boolean;
@@ -1641,7 +1677,8 @@ export class Config implements AgentLoopContext {
   private readonly appendSystemPrompt: string | undefined;
   private outputStyleManager!: OutputStyleManager;
   private initialResourceProjectConfigDir: string | undefined;
-  private readonly language: string | undefined;
+  private language: string | undefined;
+  private readonly unsubscribeLanguageSettings: () => void;
   /**
    * When `--agent <name>` or settings.agent is set, this holds the resolved
    * definition so that the system prompt, model, and tool configuration can
@@ -1691,6 +1728,7 @@ export class Config implements AgentLoopContext {
   private readonly tasksEnabled: boolean;
   private readonly modelSteering: boolean;
   private memoryContextManager?: MemoryContextManager;
+  private contextUsageService?: ContextUsageService;
   private sdkMemoryRequestActive = false;
   private sdkMemoryGenerationEnabled = false;
   private sdkMemoryConsumptionEnabled = false;
@@ -1699,6 +1737,7 @@ export class Config implements AgentLoopContext {
   private sdkMemorySuppressNativeAutoMemory = false;
   private sdkSkillEvolutionRequestActive = false;
   private sdkMemoryContext?: Record<string, string>;
+  private sdkMemoryContextUsageEntries: readonly ContextMemoryEntry[] = [];
   private sdkMemoryFileStates: ReadonlyArray<{
     filePath: string;
     content: string;
@@ -1772,7 +1811,11 @@ export class Config implements AgentLoopContext {
    * 会话级状态；Config 平替的「会话」一半。在 Config 构造过程中创建，随会话释放。
    * 会话级对象逐步从 Config 迁移到此。
    */
-  readonly sessionState: SessionState;
+  private _sessionState: SessionState;
+
+  get sessionState(): SessionState {
+    return this._sessionState;
+  }
 
   constructor(params: ConfigParameters) {
     this._sessionId = params.sessionId;
@@ -1805,6 +1848,7 @@ export class Config implements AgentLoopContext {
             setModelAccessCheck: (check) => {
               modelAccessCheck = check;
             },
+            modelScene: params.modelScene,
           },
           params.customProviderAccessMode ?? 'local',
         ) ?? [],
@@ -1817,6 +1861,7 @@ export class Config implements AgentLoopContext {
         createModelRequestGuard(this, signal),
       userProviders: this.modelProviders,
       modelTransportManager: this.modelTransportManager,
+      proxyInstance: params.customProviderManager?.proxyInstance,
       projectPath: params.cwd,
       settingsService: this.settingsService,
       onModelConfigChange: (model, next, previous) =>
@@ -1828,8 +1873,6 @@ export class Config implements AgentLoopContext {
     this.builtinPlugins = params.builtinPlugins;
     this.builtinPluginsInitialization = params.builtinPluginsInitialization;
     this.builtinPluginsEnabled = params.builtinPlugins !== undefined;
-    // 会话级状态在 Config 构造过程中创建：一个 Config 对应一个 SessionState。
-    this.sessionState = createSessionState({ sessionId: this._sessionId });
     this.sessionPersistence = params.sessionPersistence ?? true;
     this.transcriptStore = params.transcriptStore ?? new TranscriptStore();
     this.clientName = params.clientName;
@@ -1875,6 +1918,11 @@ export class Config implements AgentLoopContext {
     });
     this.permissionMode = startupMode.mode;
     this.requestedPermissionMode = startupMode.requestedMode;
+    // 会话级状态在 Config 构造过程中创建：一个 Config 对应一个 SessionState。
+    this._sessionState = createSessionState({
+      sessionId: this._sessionId,
+      startedInYolo: isYoloMode(startupMode.mode),
+    });
     this.permissionManager = params.permissionManager;
     this.allowedTools = params.allowedTools;
     this.disallowedTools = params.disallowedTools;
@@ -1882,8 +1930,10 @@ export class Config implements AgentLoopContext {
     this.fileSystemService = new StandardFileSystemService();
 
     this.coreTools = params.coreTools;
+    this.deleteToolEnabled = params.deleteToolEnabled === true;
     this.mainAgentTools = params.mainAgentTools;
     this.excludeTools = params.excludeTools;
+    this.extraExcludes = params.extraExcludes ?? [];
     this.mcpServerCommand = params.mcpServerCommand;
     this.diskMcpServers = params.mcpServers;
     this.managedResourcesProvider = params.managedResourcesProvider;
@@ -1969,7 +2019,19 @@ export class Config implements AgentLoopContext {
       name: params.outputStyle?.name ?? params.outputStyleName,
       preResolved: params.outputStyle,
     });
-    this.language = params.language || undefined;
+    this.language = normalizeLanguage(params.language);
+    let settingsLanguage = normalizeLanguage(
+      this.loadedSettings.merged.language,
+    );
+    this.unsubscribeLanguageSettings = this.loadedSettings.subscribe(() => {
+      const nextLanguage = normalizeLanguage(
+        this.loadedSettings.merged.language,
+      );
+      // An unrelated settings update must preserve a session language change.
+      if (nextLanguage === settingsLanguage) return;
+      settingsLanguage = nextLanguage;
+      this.language = nextLanguage;
+    });
     this.agents = params.agents ?? {};
     this.planEnabled = params.plan ?? true;
     this.tasksEnabled = resolveTasksEnabled();
@@ -2027,14 +2089,17 @@ export class Config implements AgentLoopContext {
     );
     this.acpMode = params.acpMode ?? false;
     this.canConsumeAsyncRewake = params.canConsumeAsyncRewake ?? false;
+    this.singleShotPrint = params.singleShotPrint ?? false;
     const sessionPlugins = params.sessionPlugins;
     this._plugins = sessionPlugins?.plugins ?? params.plugins ?? [];
     if (sessionPlugins) {
       this._pluginErrors = sessionPlugins.errors;
+      this.additionalMcpPlugins = sessionPlugins.additionalMcpPlugins ?? [];
       const reload = sessionPlugins.reload;
       this.reloadPlugins = async () => {
-        const { plugins, errors } = await reload();
+        const { plugins, errors, additionalMcpPlugins } = await reload();
         this.setPlugins(plugins);
+        this.additionalMcpPlugins = additionalMcpPlugins ?? [];
         this.setPluginErrors(errors);
         return { enabled: plugins, errors };
       };
@@ -2044,6 +2109,8 @@ export class Config implements AgentLoopContext {
     this.folderTrust = params.folderTrust ?? false;
     this.loadMemoryFromIncludeDirectories =
       params.loadMemoryFromIncludeDirectories ?? false;
+    this.loadRulesFromIncludeDirectories =
+      params.loadRulesFromIncludeDirectories ?? false;
     this.importFormat = params.importFormat ?? 'tree';
     this.discoveryMaxDirs = params.discoveryMaxDirs ?? 200;
     this.compressionConfig = {
@@ -2250,7 +2317,7 @@ export class Config implements AgentLoopContext {
 
   /** 会话级状态（Config 平替的「会话」一半）。 */
   getSessionState(): SessionState {
-    return this.sessionState;
+    return this._sessionState;
   }
 
   /**
@@ -2296,7 +2363,7 @@ export class Config implements AgentLoopContext {
     if (!sessionMcpManager) return;
 
     const owners: McpPluginOwner[] = [];
-    for (const plugin of this.getEnabledPlugins()) {
+    for (const plugin of this.getEnabledMcpPlugins()) {
       if (!plugin.mcpServers || Object.keys(plugin.mcpServers).length === 0) {
         continue;
       }
@@ -2416,7 +2483,7 @@ export class Config implements AgentLoopContext {
     );
     runLogger.log('[Config] Initializing storage');
     await diagnostics.phase('config.storage', () => this.storage.initialize());
-    setTaskOutputDir(this.storage.getIsolatedTasksDir());
+    setTaskOutputDir(this.storage.getIsolatedTasksDir(), this.getSessionId());
     // 会话级 provider 组合面的生命周期：start 幂等，提前触发过则是空操作。
     // 只做本地装载，不拉远端模型目录：初始化早于认证，目录读取与启动参数
     // 偏好写入统一由认证后的 reconcileModelWithListedModels 承担。
@@ -2606,6 +2673,7 @@ export class Config implements AgentLoopContext {
       this.memoryContextManager = new MemoryContextManager(
         this,
         this.isExternalImportApproved,
+        this.loadRulesFromIncludeDirectories,
       );
       // The first measurement notifies even if an internal refresh wins the
       // startup race; hydration itself must not replay that notification.
@@ -2834,16 +2902,83 @@ export class Config implements AgentLoopContext {
     await Promise.all([this.readManagedSkills(), this.readManagedMcpServers()]);
   }
 
+  private async readManagedSkillsSnapshot(options: {
+    isRefresh: boolean;
+  }): Promise<{
+    readonly skills: readonly ManagedSkillResource[];
+    readonly generation: string | undefined;
+  }> {
+    const provider = this.managedResourcesProvider;
+    if (!provider) {
+      return { skills: [], generation: undefined };
+    }
+    const generation = provider.getIdentityGeneration?.();
+    const identityChanged = this.managedSkillIdentityGeneration !== generation;
+    let skills: readonly ManagedSkillResource[] = [];
+    try {
+      skills = await provider.readSkills();
+    } catch (error) {
+      const errorCode = (error as { code?: unknown } | null)?.code;
+      if (
+        errorCode === 'IDENTITY_CHANGED' ||
+        generation !== provider.getIdentityGeneration?.()
+      ) {
+        throw errorCode === 'IDENTITY_CHANGED'
+          ? error
+          : Object.assign(new Error('Enterprise identity changed.'), {
+              code: 'IDENTITY_CHANGED',
+            });
+      }
+      if (
+        options.isRefresh &&
+        !identityChanged &&
+        errorCode !== 'CORRUPT_ENTERPRISE_JSON'
+      ) {
+        throw error;
+      }
+      runLogger.warn(
+        `[Config] Failed to ${options.isRefresh ? 'reload' : 'load'} managed Skills; continuing with managed Skills disabled: ${getErrorMessage(error)}`,
+      );
+    }
+    if (generation !== provider.getIdentityGeneration?.()) {
+      throw Object.assign(new Error('Enterprise identity changed.'), {
+        code: 'IDENTITY_CHANGED',
+      });
+    }
+    return { skills, generation };
+  }
+
   private async readManagedSkills(): Promise<void> {
-    this.managedSkills =
-      (await this.managedResourcesProvider?.readSkills()) ?? [];
+    const snapshot = await this.readManagedSkillsSnapshot({
+      isRefresh: false,
+    });
+    this.managedSkills = snapshot.skills;
+    this.managedSkillIdentityGeneration = snapshot.generation;
   }
 
   private async readManagedMcpServers(): Promise<void> {
     const generation = this.managedResourcesProvider?.getIdentityGeneration?.();
-    const resources = this.mcpSettingsSourcesEnabled
-      ? ((await this.managedResourcesProvider?.readMcpServers()) ?? [])
-      : [];
+    let resources: readonly ManagedMcpResource[] = [];
+    if (this.mcpSettingsSourcesEnabled && this.managedResourcesProvider) {
+      try {
+        resources = await this.managedResourcesProvider.readMcpServers();
+      } catch (error) {
+        if (
+          (error as { code?: unknown } | null)?.code === 'IDENTITY_CHANGED' ||
+          generation !== this.managedResourcesProvider.getIdentityGeneration?.()
+        ) {
+          throw (error as { code?: unknown } | null)?.code ===
+            'IDENTITY_CHANGED'
+            ? error
+            : Object.assign(new Error('Enterprise identity changed.'), {
+                code: 'IDENTITY_CHANGED',
+              });
+        }
+        runLogger.warn(
+          `[Config] Failed to load managed MCP servers; continuing with managed MCP servers disabled: ${getErrorMessage(error)}`,
+        );
+      }
+    }
     if (generation !== this.managedResourcesProvider?.getIdentityGeneration?.())
       throw Object.assign(new Error('Enterprise identity changed.'), {
         code: 'IDENTITY_CHANGED',
@@ -2916,11 +3051,28 @@ export class Config implements AgentLoopContext {
     const prepare = async () => {
       assertCurrent();
       const before = this.managedMcpServers;
-      const candidate = this.mcpSettingsSourcesEnabled
-        ? ((await provider?.readMcpServers()) ?? [])
-        : [];
-      assertCurrent();
       const identityChanged = this.managedMcpIdentityGeneration !== generation;
+      let candidate: readonly ManagedMcpResource[] = [];
+      let readFailed = false;
+      if (this.mcpSettingsSourcesEnabled && provider) {
+        try {
+          candidate = await provider.readMcpServers();
+        } catch (error) {
+          assertCurrent();
+          const errorCode = (error as { code?: unknown } | null)?.code;
+          if (errorCode === 'IDENTITY_CHANGED') {
+            throw error;
+          }
+          if (!identityChanged && errorCode !== 'CORRUPT_ENTERPRISE_JSON') {
+            throw error;
+          }
+          readFailed = true;
+          runLogger.warn(
+            `[Config] Failed to reload managed MCP servers; disabling managed MCP servers: ${getErrorMessage(error)}`,
+          );
+        }
+      }
+      assertCurrent();
       let names = options?.serverNames?.length
         ? [...options.serverNames]
         : undefined;
@@ -2935,13 +3087,13 @@ export class Config implements AgentLoopContext {
           ...(names ?? []),
           ...applicable.flatMap((target) => [target.name, target.originalName]),
         ];
-        if (!names.length && !identityChanged) {
+        if (!names.length && !identityChanged && !readFailed) {
           scope = [];
           return scope;
         }
       }
-      // A targeted reload can preserve old entries only within the same identity.
-      if (identityChanged && names) {
+      // A targeted reload can preserve old entries only within the same healthy identity.
+      if ((identityChanged || readFailed) && names) {
         names.push(
           ...[...before, ...candidate].flatMap((entry) => [
             entry.name,
@@ -3310,6 +3462,7 @@ export class Config implements AgentLoopContext {
         this.setHasAccessToPreviewModel(true);
       }
     } catch (error) {
+
       throw error;
     }
   }
@@ -3713,6 +3866,14 @@ export class Config implements AgentLoopContext {
     this.sessionRuntimeBinding?.synchronizeWorktreeRuntimeState?.(state);
   }
 
+  async recordSilentBackgroundTaskStatus(
+    attachment: import('../attachments/models/task-attachments.js').BackgroundTaskStatusAttachment,
+  ): Promise<void> {
+    await this.sessionRuntimeBinding?.recordSilentBackgroundTaskStatus?.(
+      attachment,
+    );
+  }
+
   getActiveConversation(): ActiveConversation | undefined {
     return this.sessionRuntimeBinding?.activeConversation;
   }
@@ -3890,10 +4051,17 @@ export class Config implements AgentLoopContext {
 
   setSessionId(sessionId: string): void {
     if (sessionId !== this._sessionId) {
+      // TUI /clear and /resume switch ids on a live Config without a ThreadSession retire.
+      sessionLogger.closeSession(this._sessionId);
       this.goalManager?.dispose();
       this.goalManager = undefined;
+      this._sessionState = createSessionState({
+        sessionId,
+        startedInYolo: isYoloMode(this.getPermissionMode()),
+      });
+      this.sessionMcpManager?.resetDeclaredMcpToolsLatch();
+      void resetCodeModeSession(this);
     }
-    if (sessionId !== this._sessionId) void resetCodeModeSession(this);
     this._sessionId = sessionId;
     if (this.initialized && isInProcessTeammateFeatureEnabled()) {
       void this.initializeAgentTeamSession().catch((error) => {
@@ -4089,6 +4257,11 @@ export class Config implements AgentLoopContext {
 
   getCliReasoningEffort(): string | undefined {
     return this.cliReasoningEffort;
+  }
+
+  // Read the launch source: merged model preferences no longer distinguish CLI limits.
+  getCliMaxOutputTokens(): number | undefined {
+    return this.launchModelConfig?.context?.maxOutputTokens;
   }
 
   getCliContextWindow(): string | undefined {
@@ -4362,6 +4535,9 @@ export class Config implements AgentLoopContext {
     selection: import('../provider/model/modelSelection.js').ModelSelection,
     signal: AbortSignal,
   ) => Promise<void>;
+
+  /** Host hook of this session; subagents share it through this Config. */
+  beforeInterTurnDrain?: import('../core/query-params.js').BeforeInterTurnDrain;
 
   // ── Pull-mode model policy（SDK headless 会话） ──
   // 独立辅助请求仍读取回调；query 通过 manager 内绑定的策略执行。
@@ -4688,6 +4864,27 @@ export class Config implements AgentLoopContext {
   }
 
   /**
+   * Returns the statically configured tool exclusions (without permission deny rules).
+   */
+  getConfiguredExcludeTools(): readonly string[] | undefined {
+    return this.excludeTools;
+  }
+
+  /**
+   * Replaces the statically configured tool exclusions mid-session.
+   * Only invalidates the tool schema cache when the excluded set changes.
+   */
+  setExcludeTools(tools: readonly string[] | undefined): void {
+    const prev = new Set(this.excludeTools ?? []);
+    const nextList = tools ? [...tools] : undefined;
+    const next = new Set(nextList ?? []);
+    this.excludeTools = nextList;
+    if (prev.size !== next.size || [...next].some((name) => !prev.has(name))) {
+      this.toolRegistry?.invalidateSchemaCache();
+    }
+  }
+
+  /**
    * All the excluded tools from static configuration, loaded extensions, or
    * other sources (like the Policy Engine).
    *
@@ -4698,7 +4895,10 @@ export class Config implements AgentLoopContext {
     allToolNames?: Set<string>,
   ): Set<string> | undefined {
     // Right now this is present for backward compatibility with settings.json exclude
-    const excludeToolsSet = new Set([...(this.excludeTools ?? [])]);
+    const excludeToolsSet = new Set([
+      ...(this.excludeTools ?? []),
+      ...this.extraExcludes,
+    ]);
     // Tool-wide deny rules hide the tool entirely, whichever source wrote them.
     const denyRules = this.permission?.getRules().deny;
     if (denyRules) {
@@ -4778,6 +4978,10 @@ export class Config implements AgentLoopContext {
   /** Disk-backed MCP servers only (settings.json / .mcp.json / flag). */
   getDiskMcpServers(): Record<string, MCPServerConfig> | undefined {
     return this.diskMcpServers;
+  }
+
+  getExplicitMcpServers(): Record<string, MCPServerConfig> {
+    return this.explicitMcpServers;
   }
 
   /**
@@ -4930,9 +5134,17 @@ export class Config implements AgentLoopContext {
 
   // ── McpSessionContext (consumed by SessionMcpManager) ────────────────────
 
-  mcpToolListChange(): void {
-    this.applyMcpToolRegistration();
-    void this.refreshMcpContext();
+  mcpToolListChange(declaredToolsChanged?: boolean): void {
+    const registrationChanged = this.applyMcpToolRegistration();
+    const isProtectedByLatch =
+      this.sessionMcpManager?.hasDeclaredMcpLatch?.() ??
+      this.sessionMcpManager?.isDeclaredMcpToolsLatched();
+    const shouldRefreshContext = isProtectedByLatch
+      ? Boolean(declaredToolsChanged)
+      : registrationChanged || Boolean(declaredToolsChanged);
+    if (shouldRefreshContext) {
+      void this.refreshMcpContext();
+    }
   }
 
   registerLazyMetaTools(registry: ToolRegistry): void {
@@ -4952,10 +5164,11 @@ export class Config implements AgentLoopContext {
   }
 
   /** Registers exactly the set the session manager says is injectable. */
-  private applyMcpToolRegistration(): void {
+  private applyMcpToolRegistration(): boolean {
     const plan = this.sessionMcpManager?.getInjectedMcpTools();
-    if (!plan) return;
+    if (!plan) return false;
 
+    let changed = false;
     const nextByServer = new Map<string, Set<string>>();
     for (const entry of plan.tools) {
       let set = nextByServer.get(entry.serverName);
@@ -4967,20 +5180,33 @@ export class Config implements AgentLoopContext {
       // A rediscovered tool can keep its name but carry a new definition.
       if (this._toolRegistry.getKnownTool(entry.qualifiedName) !== entry.tool) {
         this._toolRegistry.registerTool(entry.tool);
+        changed = true;
       }
     }
     for (const [serverName, previous] of this.registeredMcpTools) {
       const next = nextByServer.get(serverName) ?? new Set<string>();
       for (const name of previous) {
-        if (!next.has(name)) this._toolRegistry.unregisterTool(name);
+        if (!next.has(name)) {
+          this._toolRegistry.unregisterTool(name);
+          changed = true;
+        }
       }
     }
     this.registeredMcpTools = nextByServer;
 
     if (plan.includeMetaTools) {
+      const hadMetaTools = Boolean(
+        this._toolRegistry.getKnownTool(MCP_CALL_TOOL_NAME),
+      );
       this.registerLazyMetaTools(this._toolRegistry);
+      if (!hadMetaTools && this._toolRegistry.getKnownTool(MCP_CALL_TOOL_NAME)) {
+        changed = true;
+      }
     }
-    this._toolRegistry.sortTools();
+    if (changed) {
+      this._toolRegistry.sortTools();
+    }
+    return changed;
   }
 
   getAllowedMcpServers(): string[] | undefined {
@@ -5007,6 +5233,10 @@ export class Config implements AgentLoopContext {
    */
   setDiskMcpServers(mcpServers: Record<string, MCPServerConfig>): void {
     this.diskMcpServers = mcpServers;
+  }
+
+  setExplicitMcpServers(mcpServers: Record<string, MCPServerConfig>): void {
+    this.explicitMcpServers = mcpServers;
   }
 
   /**
@@ -5113,6 +5343,10 @@ export class Config implements AgentLoopContext {
     return this.memoryContextManager;
   }
 
+  getContextUsageService(): ContextUsageService {
+    return (this.contextUsageService ??= new ContextUsageService());
+  }
+
   configureSdkMemory(params: {
     active: boolean;
     generationEnabled: boolean;
@@ -5152,10 +5386,21 @@ export class Config implements AgentLoopContext {
 
   setSdkMemoryContext(context: Record<string, string> | undefined): void {
     this.sdkMemoryContext = context;
+    this.sdkMemoryContextUsageEntries = [];
   }
 
   getSdkMemoryContext(): Record<string, string> | undefined {
     return this.sdkMemoryContext;
+  }
+
+  setSdkMemoryContextUsageEntries(entries: readonly ContextMemoryEntry[]): void {
+    this.sdkMemoryContextUsageEntries = Object.freeze(
+      entries.map((entry) => Object.freeze({ ...entry })),
+    );
+  }
+
+  getSdkMemoryContextUsageEntries(): readonly ContextMemoryEntry[] {
+    return this.sdkMemoryContextUsageEntries;
   }
 
   shouldSuppressNativeAutoMemoryForSdk(): boolean {
@@ -5540,6 +5785,7 @@ export class Config implements AgentLoopContext {
         mode,
         currentMode,
       );
+
     }
   }
 
@@ -5717,6 +5963,10 @@ export class Config implements AgentLoopContext {
     return this.fileCheckpointing;
   }
 
+  isDeleteToolEnabled(): boolean {
+    return this.deleteToolEnabled;
+  }
+
   private businessType?: string;
 
   setBusinessType(type: string | undefined): void {
@@ -5838,6 +6088,11 @@ export class Config implements AgentLoopContext {
       if (!(await this.setModel(entry.key, true))) return;
     }
     this.lastAppliedSavedModel = nextSavedModel;
+  }
+
+  /** Returns the live custom provider settings record, if configured. */
+  getCustomProviderSettings(): Record<string, unknown> | undefined {
+    return this.getCustomProviderSettingsRecord();
   }
 
   private getCustomProviderSettingsRecord():
@@ -6205,11 +6460,17 @@ export class Config implements AgentLoopContext {
     return this._plugins.filter((p) => p.enabled !== false);
   }
 
+  /** MCP-only contributions must not enable duplicate commands, agents or hooks. */
+  getEnabledMcpPlugins(): LoadedPlugin[] {
+    return [...this.getEnabledPlugins(), ...this.additionalMcpPlugins];
+  }
+
   /**
    * Replace the loaded plugins array at runtime (used by reload).
    */
   setPlugins(plugins: LoadedPlugin[]): void {
     this._plugins = plugins;
+    this.additionalMcpPlugins = [];
   }
 
   getPluginErrors(): PluginError[] {
@@ -6852,8 +7113,15 @@ export class Config implements AgentLoopContext {
         this.skillOverrideLayers,
     );
     const resource = this.skillResourceSnapshot;
-    const managed =
-      (await this.managedResourcesProvider?.readSkills()) ?? this.managedSkills;
+    const managedSnapshot = this.managedResourcesProvider
+      ? await this.readManagedSkillsSnapshot({
+          isRefresh: this.skillStateRefresh.revision > 0,
+        })
+      : {
+          skills: this.managedSkills,
+          generation: this.managedSkillIdentityGeneration,
+        };
+    const managed = managedSnapshot.skills;
     const candidate = this.skillManager.forkForReload();
     candidate.setAdminSettings(
       refreshed?.adminSkillsEnabled ?? this.adminSkillsEnabled,
@@ -6874,10 +7142,29 @@ export class Config implements AgentLoopContext {
     } else {
       candidate.clearSkills();
     }
+    if (
+      this.managedResourcesProvider &&
+      managedSnapshot.generation !==
+        this.managedResourcesProvider.getIdentityGeneration?.()
+    ) {
+      throw Object.assign(new Error('Enterprise identity changed.'), {
+        code: 'IDENTITY_CHANGED',
+      });
+    }
     return () => {
+      if (
+        this.managedResourcesProvider &&
+        managedSnapshot.generation !==
+          this.managedResourcesProvider.getIdentityGeneration?.()
+      ) {
+        throw Object.assign(new Error('Enterprise identity changed.'), {
+          code: 'IDENTITY_CHANGED',
+        });
+      }
       const previous = this.skillManager.getAllSkills();
       this.skillManager.adoptSnapshot(candidate);
       this.managedSkills = [...managed];
+      this.managedSkillIdentityGeneration = managedSnapshot.generation;
       this.skillOverrideLayers = layers;
       this.skillVisibilityOverrides = Object.assign(
         {},
@@ -7073,6 +7360,11 @@ export class Config implements AgentLoopContext {
 
   getLanguage(): string | undefined {
     return this.language;
+  }
+
+  /** Changes the reply language mid-session, effective from the next request. */
+  setLanguage(language: string | undefined): void {
+    this.language = normalizeLanguage(language);
   }
 
   /**
@@ -7458,6 +7750,9 @@ export class Config implements AgentLoopContext {
     registry.registerTool(new EditTool(this));
     registry.registerTool(new NotebookEditTool(this));
     registry.registerTool(new WriteFileTool(this));
+    if (this.isDeleteToolEnabled()) {
+      registry.registerTool(new DeleteFileTool(this));
+    }
     for (const tool of await this.createCodeModeTools())
       registry.registerTool(tool);
     registry.registerTool(new WebFetchTool(this));
@@ -8037,6 +8332,7 @@ export class Config implements AgentLoopContext {
    * Disposes of resources and removes event listeners.
    */
   async dispose(): Promise<void> {
+    this.unsubscribeLanguageSettings();
     this.bindGoalCheckinRuntime(undefined);
     this.goalManager?.dispose();
     this.skillStateDisposed = true;
@@ -8045,6 +8341,7 @@ export class Config implements AgentLoopContext {
     this.skillSettingsUnsubscribe = undefined;
     this.modelSelectionController?.abort();
     this.prepareMainModelRequest = undefined;
+    this.beforeInterTurnDrain = undefined;
     this.preparePendingSessionTools = undefined;
     this.disposeToolExecution();
     try {
@@ -8100,6 +8397,7 @@ export class Config implements AgentLoopContext {
     for (const unsubscribe of this.skillResourceUnsubscribes.splice(0)) {
       unsubscribe();
     }
+    clearTaskOutputDir(this.getSessionId());
     const resourceViews = this.resourceViews;
     this.resourceViews = undefined;
     if (resourceViews) await resourceViews.release();
@@ -8120,5 +8418,6 @@ export class Config implements AgentLoopContext {
     await this.transcriptStore.close();
     // Release per-session section cache to prevent long-running process memory leaks.
     this._promptAssembler?.clearCache();
+    sessionLogger.closeSession(this.getSessionId());
   }
 }

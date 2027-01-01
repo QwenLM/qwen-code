@@ -35,13 +35,17 @@ import {
   type SessionContentGenerator,
 } from './messages/AssistantMessage';
 import { AssistantMessageRow } from './messages/AssistantMessageRow';
+import { displayAssistantContent } from './messages/autofix-pr-answer-json';
 import { SystemMessage } from './messages/SystemMessage';
 import { ToolGroup } from './messages/ToolGroup';
 import type { TurnOutputOpenRequest } from './artifacts/TurnOutputs';
 import { isSummaryRunId } from './summaryRunId';
 import { PlanMessage } from './messages/PlanMessage';
 import { BtwMessage } from './messages/BtwMessage';
-import { UserShellMessage } from './messages/UserShellMessage';
+import {
+  UserShellMessage,
+  type UserShellMessageActions,
+} from './messages/UserShellMessage';
 import { InsightProgress } from './InsightProgress';
 import { InsightReady } from './InsightReady';
 import type {
@@ -49,12 +53,20 @@ import type {
   DaemonAssistantMessage,
 } from '../adapters/messageTypes';
 import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
+import { useMessageBookmarkAction } from './MessageBookmarkButton';
 import { HookStatistics } from './messages/HookStatistics';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
+import {
+  formatMessageWithReplyQuotesForPlainCopy,
+  type ReplyQuote,
+} from '../utils/reply-quote';
 
 interface MessageItemProps {
   hookTurn?: HookStatisticsTurn;
   message: Message;
+  overflowKey?: object;
+  /** Owning transcript key that qualifies read-aloud playback identity. */
+  sessionKey?: string;
   pendingApproval?: PermissionRequest | null;
   /** Run /context detail, exactly like typing it (context-usage panels). */
   onShowContextDetail?: () => void;
@@ -70,6 +82,7 @@ interface MessageItemProps {
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
   onToolResultOpen?: (itemId: string) => void;
   onInsightReportOpen?: (path: string) => void;
+  userShellActions?: UserShellMessageActions;
   workspaceCwd?: string;
   showRetryHint?: boolean;
   onRetryClick?: () => void;
@@ -106,14 +119,20 @@ interface MessageItemProps {
     rating: WebShellAssistantFeedbackRating | null,
   ) => void;
   isLocateFlashing?: boolean;
+  expandOnSearch?: boolean;
   assistantTurnFooterInfo?: WebShellAssistantTurnFooterRenderInfo;
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
   generateContent?: SessionContentGenerator;
+  stripAutofixAnswerJson?: boolean;
+  onQuoteReply?: (quote: ReplyQuote) => void;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
 export const MessageItem = memo(function MessageItem({
   message,
+  overflowKey,
+  sessionKey,
   pendingApproval,
   onShowContextDetail,
   onOpenMemoryFile,
@@ -123,6 +142,7 @@ export const MessageItem = memo(function MessageItem({
   onTurnOutputOpen,
   onToolResultOpen,
   onInsightReportOpen,
+  userShellActions,
   workspaceCwd,
   showRetryHint = false,
   onRetryClick,
@@ -144,10 +164,14 @@ export const MessageItem = memo(function MessageItem({
   assistantFeedbackRating,
   onAssistantFeedbackRate,
   isLocateFlashing = false,
+  expandOnSearch,
   assistantTurnFooterInfo,
   turnSources,
   onSourceOpen,
   generateContent,
+  stripAutofixAnswerJson = false,
+  onQuoteReply,
+  onLocateReplyQuote,
 }: MessageItemProps) {
   const { t } = useI18n();
   // The inline editor is owned here because the toggle (in the timestamp row)
@@ -210,23 +234,33 @@ export const MessageItem = memo(function MessageItem({
   const questionAnswer = questionTool
     ? getQuestionAnswerResult(questionTool)
     : null;
+  const answerTimestamp = questionAnswer
+    ? (questionTool?.answerTimestamp ?? questionTool?.endTime)
+    : undefined;
   const isUserStyled =
     !!questionAnswer ||
     message.role === 'user' ||
     (message.role === 'system' &&
       message.source === 'mid_turn_message_injected');
   const openTurnCalls = useOpenTurnCalls();
+  const bookmarkAction = useMessageBookmarkAction(
+    message,
+    !sendFailed && !editingUserMessage,
+  );
   const body = ((): ReactElement | null => {
     switch (message.role) {
       case 'user':
         return (
           <UserMessage
             content={message.content}
+            overflowKey={overflowKey ?? message}
+            measureBeforePaint={!!overflowKey}
             source={message.source}
             images={message.images}
             files={message.files}
             inputAnnotations={message.inputAnnotations}
             isLocateFlashing={isLocateFlashing}
+            expandOnSearch={expandOnSearch}
             sendFailed={sendFailed}
             sendFailedStatus={sendFailedStatus}
             onRetrySend={onRetrySend}
@@ -239,14 +273,22 @@ export const MessageItem = memo(function MessageItem({
             author={message.author}
             sentFrom={message.sentFrom}
             sentTo={message.agentMessage?.sentTo}
+            onLocateReplyQuote={onLocateReplyQuote}
           />
         );
-      case 'assistant':
+      case 'assistant': {
+        const assistantContent = displayAssistantContent(message, {
+          stripAutofix: stripAutofixAnswerJson,
+          isResponding: true,
+        });
         return (
           <AssistantMessageRow
             messageId={message.id}
+            sessionKey={sessionKey}
+            sourceRecordIds={message.sourceRecordIds}
+            segmentId={message.segmentId}
             hookTurn={hookTurn}
-            content={message.content}
+            content={assistantContent}
             author={message.author}
             agentMessage={message.agentMessage}
             isStreaming={message.isStreaming}
@@ -262,8 +304,10 @@ export const MessageItem = memo(function MessageItem({
             customFooterInfo={assistantTurnFooterInfo}
             turnSources={turnSources}
             onSourceOpen={onSourceOpen}
+            onQuoteReply={onQuoteReply}
           />
         );
+      }
       case 'thinking':
         return (
           <ThinkingMessage
@@ -298,6 +342,7 @@ export const MessageItem = memo(function MessageItem({
         return (
           <ToolGroup
             tools={message.tools}
+            sourceRecordIds={message.sourceRecordIds}
             onTurnOutputOpen={onTurnOutputOpen}
             onToolResultOpen={onToolResultOpen}
             thoughts={message.thoughts}
@@ -328,6 +373,7 @@ export const MessageItem = memo(function MessageItem({
             onShowContextDetail={onShowContextDetail}
             onOpenMemoryFile={onOpenMemoryFile}
             onLocateBackgroundSource={onLocateBackgroundSource}
+            onLocateReplyQuote={onLocateReplyQuote}
             onImagePreview={onImagePreview}
             onAttachmentPreview={onAttachmentPreview}
             showRetryHint={showRetryHint && message.retryable === true}
@@ -336,7 +382,22 @@ export const MessageItem = memo(function MessageItem({
         );
       case 'user_shell':
         return (
-          <UserShellMessage command={message.command} output={message.output} />
+          <UserShellMessage
+            command={message.command}
+            output={message.output}
+            status={message.status}
+            exitCode={message.exitCode}
+            signal={message.signal}
+            aborted={message.aborted}
+            timedOut={message.timedOut}
+            truncated={message.truncated}
+            durationMs={message.durationMs}
+            cwd={message.cwd}
+            originatorClientId={message.originatorClientId}
+            executionId={message.executionId}
+            error={message.error}
+            actions={userShellActions}
+          />
         );
       case 'btw':
         return (
@@ -409,7 +470,7 @@ export const MessageItem = memo(function MessageItem({
     <div data-user-selectable="true" style={{ display: 'contents' }}>
       {safeBody}
       {hookTurn && message.role !== 'assistant' && (
-        <div className="flex items-center pb-6">
+        <div className="flex items-center pb-6 empty:hidden">
           <HookStatistics turn={hookTurn} />
         </div>
       )}
@@ -444,7 +505,7 @@ export const MessageItem = memo(function MessageItem({
       : undefined;
   return (
     <MessageTimestamp
-      timestamp={message.timestamp}
+      timestamp={answerTimestamp ?? message.timestamp}
       hideTimestamp={
         message.role === 'system' &&
         (message.source === 'background_task_completed' ||
@@ -453,7 +514,9 @@ export const MessageItem = memo(function MessageItem({
       chatMode={isUserStyled}
       toolGroupSpacing={message.role === 'tool_group' && compactMode}
       copyText={
-        isUserStyled && 'content' in message ? message.content : undefined
+        isUserStyled && 'content' in message
+          ? formatMessageWithReplyQuotesForPlainCopy(message.content)
+          : undefined
       }
       copyTitle={t('common.copy')}
       onEdit={
@@ -471,6 +534,7 @@ export const MessageItem = memo(function MessageItem({
           : undefined
       }
       turnCallsTitle={t('turnCalls.open')}
+      trailingAction={bookmarkAction}
     >
       {selectableSafeBody}
     </MessageTimestamp>
@@ -508,6 +572,7 @@ function areMessageItemPropsEqual(
   prev: MessageItemProps,
   next: MessageItemProps,
 ): boolean {
+  if (prev.overflowKey !== next.overflowKey) return false;
   if (prev.pendingApproval?.id !== next.pendingApproval?.id) return false;
   if (prev.onShowContextDetail !== next.onShowContextDetail) return false;
   if (prev.onOpenMemoryFile !== next.onOpenMemoryFile) return false;
@@ -517,6 +582,7 @@ function areMessageItemPropsEqual(
   if (prev.onAttachmentPreview !== next.onAttachmentPreview) return false;
   if (prev.onTurnOutputOpen !== next.onTurnOutputOpen) return false;
   if (prev.onToolResultOpen !== next.onToolResultOpen) return false;
+  if (prev.userShellActions !== next.userShellActions) return false;
   if (prev.workspaceCwd !== next.workspaceCwd) return false;
   if (prev.showRetryHint !== next.showRetryHint) return false;
   if (prev.onRetryClick !== next.onRetryClick) return false;
@@ -550,7 +616,11 @@ function areMessageItemPropsEqual(
   if (prev.onAssistantFeedbackRate !== next.onAssistantFeedbackRate)
     return false;
   if (prev.isLocateFlashing !== next.isLocateFlashing) return false;
+  if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
+  if (prev.stripAutofixAnswerJson !== next.stripAutofixAnswerJson) return false;
+  if (prev.onQuoteReply !== next.onQuoteReply) return false;
+  if (prev.onLocateReplyQuote !== next.onLocateReplyQuote) return false;
   if (
     prev.turnSources !== next.turnSources ||
     prev.onSourceOpen !== next.onSourceOpen
@@ -645,8 +715,10 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
     case 'assistant':
       return (
         next.role === 'assistant' &&
+        stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         prev.content === next.content &&
         prev.isStreaming === next.isStreaming &&
+        prev.parentToolCallId === next.parentToolCallId &&
         agentMessagesEqual(prev.agentMessage, next.agentMessage)
       );
     case 'thinking':
@@ -671,7 +743,17 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
         next.role === 'user_shell' &&
         prev.command === next.command &&
         prev.output === next.output &&
-        prev.cwd === next.cwd
+        prev.cwd === next.cwd &&
+        prev.status === next.status &&
+        prev.exitCode === next.exitCode &&
+        prev.signal === next.signal &&
+        prev.aborted === next.aborted &&
+        prev.timedOut === next.timedOut &&
+        prev.truncated === next.truncated &&
+        prev.durationMs === next.durationMs &&
+        prev.originatorClientId === next.originatorClientId &&
+        prev.executionId === next.executionId &&
+        prev.error === next.error
       );
     case 'btw':
       return (
@@ -737,6 +819,10 @@ function areToolCallsEqual(
     prev.kind === next.kind &&
     prev.startTime === next.startTime &&
     prev.endTime === next.endTime &&
+    prev.durationMs === next.durationMs &&
+    prev.subToolTimestamp === next.subToolTimestamp &&
+    prev.executionMode === next.executionMode &&
+    prev.answerTimestamp === next.answerTimestamp &&
     prev.subContent === next.subContent &&
     stableJson(prev.args) === stableJson(next.args) &&
     stableJson(prev.rawOutput) === stableJson(next.rawOutput) &&

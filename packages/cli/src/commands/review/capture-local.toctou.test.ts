@@ -30,7 +30,7 @@ const stderrLines: string[] = [];
 const handlerErrors: string[] = [];
 /** Runs on every stderr line — a seam to act mid-run, after a given line. */
 let onStderr: ((line: string) => void) | undefined;
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn((line: string) => {
     stderrLines.push(line);

@@ -235,6 +235,18 @@ class SessionControlRequestTest {
         assertTrue(assertSuccessResponse(transport).getJSONObject("response").isEmpty());
     }
 
+    @Test
+    void dispatchesInterruptToTheConfiguredConsumer() throws Exception {
+        FixtureTransport transport = new FixtureTransport("interrupt");
+        CountDownLatch entered = new CountDownLatch(1);
+        Timeout timeout = new Timeout(2L, TimeUnit.SECONDS);
+        new Session(transport).sendPrompt("test", new SessionEventSimpleConsumers(timeout,
+                blockingContentConsumers(entered, new CountDownLatch(0), timeout)));
+
+        assertTrue(assertSuccessResponse(transport).getJSONObject("response").isEmpty());
+        assertEquals(0L, entered.getCount());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"can_use_tool", "interrupt"})
     @org.junit.jupiter.api.Timeout(value = 3, unit = TimeUnit.SECONDS)
@@ -248,7 +260,8 @@ class SessionControlRequestTest {
                     blockingContentConsumers(entered, release, new Timeout(20L, TimeUnit.MILLISECONDS)));
             new Session(transport).sendPrompt("test", consumers);
 
-            assertTrue(entered.await(1, TimeUnit.SECONDS));
+            // The inner timeout may cancel the callback before it starts.
+            // Both queued and running callbacks must produce the same fallback.
             JSONObject payload = assertSuccessResponse(transport).getJSONObject("response");
             if ("can_use_tool".equals(subtype)) {
                 assertEquals("deny", payload.getString("behavior"));

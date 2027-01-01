@@ -14,7 +14,7 @@ import { LSTool } from '../tools/ls.js';
 import { isModifiableDeclarativeTool } from '../tools/modifiable-tool.js';
 import { NotebookEditTool } from '../tools/notebook-edit.js';
 import { ReadFileTool } from '../tools/read-file.js';
-import { ShellTool } from '../tools/shell.js';
+import { ShellTool, ShellToolInvocation } from '../tools/shell.js';
 import { TaskStopTool } from '../tools/task-stop.js';
 import {
   ToolConfirmationOutcome,
@@ -207,6 +207,7 @@ export class LocalExecutionEnvironment implements ExecutionEnvironment {
     id: string,
     signal: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
+    originalShellCommand?: string | null,
   ): Promise<ToolResult> {
     signal.throwIfAborted();
     const pending = this.pending(id);
@@ -242,10 +243,21 @@ export class LocalExecutionEnvironment implements ExecutionEnvironment {
           updateOutput,
         );
       }
-      return await pending.invocation.execute(controller.signal, updateOutput, {
+      const options = {
         ...this.config.getShellExecutionConfig(),
         streamBufferedOutput: true,
-      });
+      };
+      const args = [controller.signal, updateOutput, options] as const;
+      return await (pending.invocation instanceof ShellToolInvocation
+        ? pending.invocation.execute(
+            ...args,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { originalCommand: originalShellCommand },
+          )
+        : pending.invocation.execute(...args));
     } finally {
       signal.removeEventListener('abort', abort);
       this.controllers.delete(controller);

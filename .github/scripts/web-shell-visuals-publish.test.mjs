@@ -43,41 +43,29 @@ const workflow = readFileSync(
   'utf8',
 );
 
-test('workflow hosts visuals on OSS without writing Git refs', () => {
-  assert.match(workflow, /scripts\/upload-aliyun-oss-assets\.js/);
-  // Head SHA, run id AND run attempt: GitHub's camo proxy caches comment
-  // images by URL, so a re-run for the same head must not write back over
-  // the object the previous comment already published — and the run id is
-  // stable across re-run attempts, so the attempt must be in the key too.
+test('workflow hosts visuals via verify-pr-assets.mjs without OSS or local git push', () => {
+  assert.match(workflow, /scripts\/verify-pr-assets\.mjs/);
   assert.match(
     workflow,
     /pr-assets\/web-shell-visuals\/\$\{PR\}\/\$\{RUN_HEAD_SHA\}\/\$\{RUN_ID\}\/\$\{RUN_ATTEMPT\}/,
   );
-  assert.match(workflow, /ALIYUN_OSS_PUBLIC_BASE_URL/);
   assert.match(
     workflow,
     /RUN_ATTEMPT: '\$\{\{ github\.event\.workflow_run\.run_attempt \}\}'/,
   );
-  assert.match(workflow, /PATH="\$trusted_bin" "\$node_bin"/);
-  // ossutil must run from a fresh job-private dir, never $RUNNER_TEMP: a
-  // trusted_bin=$RUNNER_TEMP mutant would re-resolve the binary through the
-  // shared dir on every call and survive the PATH assertion above.
-  assert.match(workflow, /trusted_bin="\$\(mktemp -d\)"/);
+  assert.match(workflow, /--allow-gif/);
   assert.match(
     workflow,
-    /install -m 0755 "\$\{RUNNER_TEMP\}\/ossutil" "\$trusted_bin\/ossutil"/,
+    new RegExp(`--max-files ${MAX_SCREENSHOTS + MAX_GIFS}`),
   );
-  assert.doesNotMatch(workflow, /PATH="\$RUNNER_TEMP:\$PATH"/);
+  assert.match(workflow, new RegExp(`--max-bytes ${MAX_BYTES}`));
+  assert.doesNotMatch(workflow, /ossutil/);
+  assert.doesNotMatch(workflow, /ALIYUN_OSS/);
   assert.doesNotMatch(workflow, /git push/);
   assert.doesNotMatch(workflow, /checkout -q --orphan/);
 });
 
 test('workflow checks out only trusted base-repo scripts', () => {
-  // The job carries OSS credentials. Its checkout must pin the trusted ref
-  // (on workflow_run events github.sha is the default-branch head, never
-  // the PR head) and take only the publisher files — dropping /package.json
-  // makes the uploader's `.js` stop parsing as ESM on Node versions that
-  // don't infer module syntax, and this job pins no Node.
   const checkout =
     workflow.split("'Checkout the publish scripts'")[1]?.split('- name:')[0] ??
     '';
@@ -88,8 +76,7 @@ test('workflow checks out only trusted base-repo scripts', () => {
   for (const entry of [
     '/package.json',
     '.github/scripts/web-shell-visuals-publish.mjs',
-    'scripts/upload-aliyun-oss-assets.js',
-    'scripts/release-script-utils.js',
+    'scripts/verify-pr-assets.mjs',
   ]) {
     assert.ok(
       checkout.includes(`\n            ${entry}\n`),
@@ -98,77 +85,25 @@ test('workflow checks out only trusted base-repo scripts', () => {
   }
 });
 
-test('workflow derives the public URL from the resolved bucket', () => {
-  // Overriding only one of the bucket/base-URL vars must not post comment
-  // links that 404 against (or show stale objects from) the other bucket:
-  // the default base URL is derived from whichever bucket wins.
+test('workflow uses the shared external GitHub assets repository coordinates', () => {
   const publish =
     workflow.split("'Publish visuals to the PR'")[1]?.split('run: |-')[0] ?? '';
   assert.ok(publish, 'publish step env not found');
   assert.match(
     publish,
-    /ALIYUN_OSS_BUCKET: "\$\{\{ vars\.ALIYUN_OSS_PR_ASSETS_BUCKET \|\| vars\.ALIYUN_OSS_BUCKET \|\| 'qwen-code-assets' \}\}"/,
+    /QWEN_VERIFY_ASSETS_REPO: "\$\{\{ vars\.QWEN_VERIFY_ASSETS_REPO \|\| 'qwen-code-review-bot\/qwen-code' \}\}"/,
   );
   assert.match(
     publish,
-    /ALIYUN_OSS_PUBLIC_BASE_URL: "\$\{\{ vars\.ALIYUN_OSS_PR_ASSETS_PUBLIC_BASE_URL \|\| \(vars\.ALIYUN_OSS_PR_ASSETS_BUCKET == '' && vars\.ALIYUN_OSS_PUBLIC_BASE_URL\) \|\| format\('https:\/\/\{0\}\.oss-cn-hangzhou\.aliyuncs\.com', vars\.ALIYUN_OSS_PR_ASSETS_BUCKET \|\| vars\.ALIYUN_OSS_BUCKET \|\| 'qwen-code-assets'\) \}\}"/,
-  );
-  // A stalled upload is bounded per attempt so one black-hole socket cannot
-  // burn the whole 10-minute job cap and strand the preview comment.
-  assert.match(publish, /OSS_UPLOAD_ATTEMPT_TIMEOUT_MS: '120000'/);
-});
-
-test('workflow keeps the ossutil download retry budget inside the job cap', () => {
-  // A CDN retry loop whose worst case exceeds the 10-minute job cap turns
-  // the intended "degrade to the no-image path" into "job killed mid-install".
-  const install =
-    workflow.split("'Install ossutil'")[1]?.split('- name:')[0] ?? '';
-  const m = install.match(
-    /curl -fsSL --retry (\d+) --retry-delay (\d+) --retry-all-errors \\\n\s+--connect-timeout (\d+) --max-time (\d+)/,
-  );
-  assert.ok(m, 'curl retry flags not found in the install step');
-  const worstSeconds =
-    (Number(m[1]) + 1) * Number(m[4]) + Number(m[1]) * Number(m[2]);
-  assert.ok(
-    worstSeconds < 10 * 60,
-    `worst-case download budget ${worstSeconds}s exceeds the 10-minute job cap`,
+    /QWEN_VERIFY_ASSETS_BRANCH: "\$\{\{ vars\.QWEN_VERIFY_ASSETS_BRANCH \|\| 'pr-assets' \}\}"/,
   );
 });
 
-test('workflow pins the ossutil credential lifecycle (sha256 install, config, always() cleanup)', () => {
-  // The sha256-verified install and the credential config it feeds are
-  // best-effort here (a setup failure must not block the no-image path)...
-  const install =
-    workflow.split("'Install ossutil'")[1]?.split('- name:')[0] ?? '';
-  assert.match(install, /continue-on-error: true/);
-  assert.match(install, /sha256sum -c/);
-  const configure =
-    workflow
-      .split("'Configure Aliyun OSS credentials'")[1]
-      ?.split('- name:')[0] ?? '';
-  assert.match(configure, /continue-on-error: true/);
-  assert.match(configure, /-c "\$RUNNER_TEMP\/\.ossutilconfig"/);
-  // ...but the cleanup must run even on failure, or the OSS key pair
-  // lingers in $RUNNER_TEMP after the job.
-  const cleanup = workflow.split("'Cleanup Aliyun OSS credentials'")[1] ?? '';
-  assert.match(cleanup, /if: '\$\{\{ always\(\) \}\}'/);
-  assert.match(cleanup, /rm -f "\$RUNNER_TEMP\/\.ossutilconfig"/);
-});
-
-// --- Behavioural coverage for the OSS hosting block -----------------------
-// The shape regexes above pin the hosting contract as text; this harness
-// EXECUTES the extracted hosting block against a stub uploader that mirrors
-// scripts/upload-aliyun-oss-assets.js's flag contract (readOptionValue
-// rejects a valueless --bucket/--config/--prefix; at least one asset is
-// required) and records where the objects land — the same stub-uploader
-// pattern as the verify path in scripts/tests/qwen-triage-workflow.test.js.
-// A --prefix that drifts away from RAW_BASE (every preview URL 404s) or a
-// dropped --config (the real uploader dies before any comment posts) fails
-// here, where the shape regexes stay green.
+// --- Behavioural coverage for the GitHub assets hosting block -------------
 
 function hostingBlockSource() {
   const raw = workflow
-    .split('# --- Host on Aliyun OSS')[1]
+    .split('# --- Host on external GitHub assets repository')[1]
     ?.split('\n')
     .slice(1) // drop the marker line's trailing dashes — not a comment.
     .join('\n')
@@ -238,47 +173,40 @@ function runHostingBlockIn(
   mkdirSync(stage, { recursive: true });
   mkdirSync(join(work, 'scripts'), { recursive: true });
   writeFileSync(join(work, 'package.json'), '{"type":"module"}\n');
-  // The block installs its job-private ossutil copy from here; the stub
-  // uploader never executes it, but the install must succeed.
-  writeFileSync(join(runnerTemp, 'ossutil'), 'fake ossutil\n');
   writeFileSync(join(stage, 'home-light.png'), 'png-bytes');
   writeFileSync(join(stage, 'model-switch.gif'), 'gif-bytes');
-  // Stub uploader: enforces the real flag contract, then copies the objects
-  // under $OSS_STUB_ROOT/<bucket>/<prefix> and records the flags it saw.
+  // Stub uploader: mirrors scripts/verify-pr-assets.mjs CLI contract, copies
+  // staged images under $ASSETS_STUB_ROOT/<prefix>, records flags, and prints
+  // the hosted base URL on stdout.
   writeFileSync(
-    join(work, 'scripts', 'upload-aliyun-oss-assets.js'),
+    join(work, 'scripts', 'verify-pr-assets.mjs'),
     [
       "import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';",
       "import { basename, join } from 'node:path';",
-      "if (process.env.OSS_STUB_FAIL === '1') process.exit(1);",
-      "const opts = { bucket: '', config: '', prefix: '' };",
+      "if (process.env.ASSETS_STUB_FAIL === '1') process.exit(1);",
+      "const opts = { reviewedRepo: '', prefix: '', allowGif: false, maxFiles: '', maxBytes: '' };",
       'const assets = [];',
       'const argv = process.argv.slice(2);',
       'for (let i = 0; i < argv.length; i += 1) {',
       '  const arg = argv[i];',
-      "  if (arg === '--bucket' || arg === '--config' || arg === '--prefix') {",
-      '    opts[arg.slice(2)] = argv[i + 1] ?? "";',
-      '    i += 1;',
-      '  } else {',
-      '    assets.push(arg);',
-      '  }',
+      "  if (arg === '--reviewed-repo') { opts.reviewedRepo = argv[++i] ?? ''; }",
+      "  else if (arg === '--prefix') { opts.prefix = argv[++i] ?? ''; }",
+      "  else if (arg === '--allow-gif') { opts.allowGif = true; }",
+      "  else if (arg === '--max-files') { opts.maxFiles = argv[++i] ?? ''; }",
+      "  else if (arg === '--max-bytes') { opts.maxBytes = argv[++i] ?? ''; }",
+      '  else { assets.push(arg); }',
       '}',
-      'for (const [name, value] of Object.entries(opts)) {',
-      '  if (!value || value.startsWith("-")) {',
-      '    console.error(`upload-assets stub: --${name} requires a value`);',
-      '    process.exit(1);',
-      '  }',
-      '}',
-      'if (assets.length === 0) {',
-      '  console.error("upload-assets stub: at least one ASSET path is required");',
+      'if (!opts.reviewedRepo || !opts.prefix || assets.length === 0) {',
+      '  console.error("verify-pr-assets stub: missing required flags or files");',
       '  process.exit(1);',
       '}',
-      'const target = join(process.env.OSS_STUB_ROOT, opts.bucket, opts.prefix);',
+      'const target = join(process.env.ASSETS_STUB_ROOT, opts.prefix);',
       'mkdirSync(target, { recursive: true });',
       'for (const file of assets) {',
       '  copyFileSync(file, join(target, basename(file)));',
       '}',
-      'writeFileSync(process.env.OSS_STUB_RECORD, JSON.stringify(opts));',
+      'writeFileSync(process.env.ASSETS_STUB_RECORD, JSON.stringify(opts));',
+      'console.log(`${process.env.ASSETS_STUB_BASE_URL.replace(/\\/+$/, "")}/${opts.prefix}`);',
     ].join('\n'),
   );
   const pr = '4242';
@@ -291,8 +219,7 @@ function runHostingBlockIn(
     `RUN_ID=${runId}`,
     `RUN_ATTEMPT=${runAttempt}`,
     `STAGE=${JSON.stringify(stage)}`,
-    'ALIYUN_OSS_BUCKET=assets-bucket',
-    `ALIYUN_OSS_PUBLIC_BASE_URL=${JSON.stringify(publicBaseUrl)}`,
+    'GITHUB_REPOSITORY=QwenLM/qwen-code',
     `RUNNER_TEMP=${JSON.stringify(runnerTemp)}`,
     hostingBlockSource(),
     'printf \'RAW_BASE=%s\\n\' "$RAW_BASE"',
@@ -304,9 +231,10 @@ function runHostingBlockIn(
     cwd: work,
     env: {
       ...process.env,
-      OSS_STUB_ROOT: stubRoot,
-      OSS_STUB_RECORD: recordPath,
-      OSS_STUB_FAIL: uploadFails ? '1' : '0',
+      ASSETS_STUB_ROOT: stubRoot,
+      ASSETS_STUB_RECORD: recordPath,
+      ASSETS_STUB_FAIL: uploadFails ? '1' : '0',
+      ASSETS_STUB_BASE_URL: publicBaseUrl,
     },
   });
   // Capture the outcomes the caller asserts on before the fixture dir is
@@ -329,7 +257,6 @@ function runHostingBlockIn(
     headSha,
     runId,
     runAttempt,
-    runnerTemp,
   };
 }
 
@@ -343,7 +270,6 @@ test('hosting block uploads staged images to the exact prefix RAW_BASE promises'
     headSha,
     runId,
     runAttempt,
-    runnerTemp,
   } = runHostingBlock(true);
   assert.equal(res.status, 0, res.stderr);
   assert.equal(hostingStatus, 'success');
@@ -351,15 +277,17 @@ test('hosting block uploads staged images to the exact prefix RAW_BASE promises'
   // configure step writes, and the prefix the comment URLs are built from.
   const prefix = `pr-assets/web-shell-visuals/${pr}/${headSha}/${runId}/${runAttempt}`;
   assert.deepEqual(record, {
-    bucket: 'assets-bucket',
-    config: `${runnerTemp}/.ossutilconfig`,
+    reviewedRepo: 'QwenLM/qwen-code',
     prefix,
+    allowGif: true,
+    maxFiles: '26',
+    maxBytes: '3145728',
   });
   // Upload-prefix ↔ URL agreement: the objects land exactly where RAW_BASE
   // (the comment's image base URL) points.
   assert.deepEqual(hostedFiles, [
-    `assets-bucket/${prefix}/home-light.png`,
-    `assets-bucket/${prefix}/model-switch.gif`,
+    `${prefix}/home-light.png`,
+    `${prefix}/model-switch.gif`,
   ]);
   assert.match(
     res.stdout,
@@ -444,21 +372,6 @@ test('hosting block records failure and continues without publishing a URL', () 
   assert.equal(hostingStatus, 'failure');
 });
 
-test('hosting block strips a trailing slash from the public base URL', () => {
-  const { res, pr, headSha, runId, runAttempt } = runHostingBlock(true, {
-    publicBaseUrl: 'https://assets.example.test/',
-  });
-  assert.equal(res.status, 0, res.stderr);
-  assert.match(
-    res.stdout,
-    new RegExp(
-      `^RAW_BASE=https://assets\\.example\\.test/pr-assets/web-shell-visuals/${pr}/${headSha}/${runId}/${runAttempt}$`,
-      'm',
-    ),
-  );
-  assert.doesNotMatch(res.stdout, /assets\.example\.test\/\/pr-assets/);
-});
-
 const publishWorkflow = () =>
   readFileSync(
     new URL('../workflows/web-shell-visuals-publish.yml', import.meta.url),
@@ -531,10 +444,9 @@ const runPublishStep = ({
     );
     mkdirSync(join(workspace, 'scripts'), { recursive: true });
     writeFileSync(
-      join(workspace, 'scripts', 'upload-aliyun-oss-assets.js'),
-      "process.exit(process.env.UPLOAD_SUCCEEDS === '1' ? 0 : 1);\n",
+      join(workspace, 'scripts', 'verify-pr-assets.mjs'),
+      "if (process.env.UPLOAD_SUCCEEDS !== '1') process.exit(1);\nconst prefixIdx = process.argv.indexOf('--prefix');\nconst prefix = prefixIdx >= 0 ? process.argv[prefixIdx + 1] : '';\nconsole.log(`https://assets.example.test/${prefix}`);\n",
     );
-    writeExecutable(join(runnerTemp, 'ossutil'), '#!/bin/sh\nexit 0\n');
     writeExecutable(join(bin, 'gh'), ghStub);
     writeExecutable(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
 
@@ -556,9 +468,8 @@ const runPublishStep = ({
         RUN_HEAD_SHA: '1234567890abcdef',
         RUN_HEAD_REPO: 'fork/qwen-code',
         RUN_HEAD_BRANCH: 'fix/visuals',
-        ALIYUN_OSS_BUCKET: 'assets-bucket',
-        ALIYUN_OSS_PUBLIC_BASE_URL: 'https://assets.example.test',
-        OSS_UPLOAD_ATTEMPT_TIMEOUT_MS: '120000',
+        QWEN_VERIFY_ASSETS_REPO: 'qwen-code-review-bot/qwen-code',
+        QWEN_VERIFY_ASSETS_BRANCH: 'pr-assets',
       },
     });
     const bodyPath = join(runnerTemp, 'visuals-comment.md');

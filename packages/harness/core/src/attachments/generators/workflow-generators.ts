@@ -6,9 +6,10 @@
  */
 
 import { WorkflowKeywordRequestAttachment } from '../models/workflow-attachments.js';
-import type {
-  Attachment,
-  AttachmentExternalContext,
+import {
+  isToolDeclaredForAttachment,
+  type Attachment,
+  type AttachmentExternalContext,
 } from '../types.js';
 import { WORKFLOW_TOOL_NAME } from '../../tools/tool-names.js';
 
@@ -38,7 +39,7 @@ export function getWorkflowKeywordReminderAttachments(
   if (input === null || !containsStandaloneUltracode(input)) {
     return [];
   }
-  if (!externalContext?.toolRegistry?.hasToolEnabled(WORKFLOW_TOOL_NAME)) {
+  if (!isToolDeclaredForAttachment(externalContext, WORKFLOW_TOOL_NAME)) {
     return [];
   }
   return [

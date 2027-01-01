@@ -1,9 +1,10 @@
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
-import type { WebShellComposerTag } from '../customization';
 import type {
+  ComposerReferenceDraft,
   InlineTagPlacement,
-  PendingComposerDraftReferences,
-} from './useComposerCore';
+} from '../utils/composerTag';
+import type { ReplyQuote } from '../utils/reply-quote';
+import type { PendingComposerDraftReferences } from './composer-draft-storage';
 import {
   mergeDraftAttachments,
   subtractDraftAttachments,
@@ -11,11 +12,9 @@ import {
   type ComposerDraftAttachmentStore,
 } from './composer-draft-attachments';
 
-export interface ComposerDraftContent {
-  text: string;
-  inlineTags: InlineTagPlacement[];
-  tags: WebShellComposerTag[];
+export interface ComposerDraftContent extends ComposerReferenceDraft {
   inputAnnotations: DaemonInputAnnotation[];
+  replyQuotes?: ReplyQuote[];
   pendingCustomReferences?: PendingComposerDraftReferences;
 }
 
@@ -64,6 +63,10 @@ export class ComposerDraftSession {
 
   get restoring() {
     return this.loading && !this.discardStored;
+  }
+
+  get isShared() {
+    return this.ingestionCounts.size > 1;
   }
 
   constructor(

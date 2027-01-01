@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import type { Message } from '../../adapters/types';
 import { useI18n } from '../../i18n';
 import type {
@@ -22,6 +29,10 @@ import type {
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import { managedRequestId } from './managed-session-storage';
+import {
+  canResumeResponse,
+  sendManagedResponse,
+} from './managed-response-guard';
 import { createManagedMessageProjector } from './managed-session-messages';
 import { encodeManagedInput } from './managed-input';
 import {
@@ -38,6 +49,12 @@ import {
   useManagedTurnCancel,
   type ManagedTurnCancelObserver,
 } from './use-managed-turn-cancel';
+import {
+  appendOptimisticManagedMessage,
+  createOptimisticManagedMessage,
+  hasReconciledManagedOptimisticMessage,
+  type OptimisticManagedMessage,
+} from './optimistic-managed-messages';
 
 interface ManagedChatControllerOptions {
   readonly provider: ManagedAgentProvider;
@@ -382,9 +399,36 @@ export function useManagedChatController({
     detail.events,
   );
   const truncatedLabel = t('managed.truncated');
-  const messages = useMemo(
+  const [optimisticMessage, setOptimisticMessage] = useState<
+    OptimisticManagedMessage | undefined
+  >(undefined);
+  useEffect(() => {
+    setOptimisticMessage((current) =>
+      current && current.sessionId !== sessionId ? undefined : current,
+    );
+  }, [sessionId]);
+  useEffect(() => {
+    if (
+      optimisticMessage &&
+      optimisticMessage.sessionId === sessionId &&
+      hasReconciledManagedOptimisticMessage(optimisticMessage, detail.events)
+    ) {
+      setOptimisticMessage(undefined);
+    }
+  }, [optimisticMessage, sessionId, detail.events]);
+  const projectedMessages = useMemo(
     () => owner.projectMessages(detail.events, truncatedLabel),
     [owner, detail.events, truncatedLabel],
+  );
+  const messages = useMemo(
+    () =>
+      appendOptimisticManagedMessage(
+        projectedMessages,
+        optimisticMessage,
+        sessionId,
+        detail.events,
+      ),
+    [projectedMessages, optimisticMessage, sessionId, detail.events],
   );
   const factsRef = useRef(new WeakMap<BindingOwner, BindingFacts>());
   factsRef.current.set(owner, {
@@ -451,21 +495,14 @@ export function useManagedChatController({
           settle({ admission: 'unknown' });
           return;
         }
-        let submission: Promise<void>;
-        try {
-          submission = reader.respond(action, response, {
-            clientId: source.clientId,
-            idempotencyKey,
-            signal,
-            onAccepted,
-            onSettlement,
-          });
-        } catch (error) {
-          settle(admissionFromError(error));
-          return;
-        }
-        void submission.then(
-          () => settle({ admission: 'unknown' }),
+        void sendManagedResponse(source.provider, action, response, {
+          clientId: source.clientId,
+          idempotencyKey,
+          signal,
+          onAccepted,
+          onSettlement,
+        }).then(
+          (sent) => settle({ admission: sent ? 'unknown' : 'rejected' }),
           (error) => settle(admissionFromError(error)),
         );
       }),
@@ -552,6 +589,8 @@ export function useManagedChatController({
         return undefined;
       },
       loadOlder: () => facts(owner).detail.loadOlder(),
+      canResumeResponse: (action, operationId) =>
+        canResumeResponse(owner.provider, owner.clientId, action, operationId),
       get pendingActions() {
         return facts(owner).pendingActions;
       },
@@ -581,6 +620,17 @@ export function useManagedChatController({
         if (!isCurrent(owner)) {
           return { admission: 'rejected' };
         }
+        const idempotencyKey = managedRequestId();
+        const optimisticId = `optimistic-managed:${idempotencyKey}`;
+        setOptimisticMessage(
+          createOptimisticManagedMessage({
+            id: optimisticId,
+            sessionId: boundSessionId,
+            afterEventId: facts(owner).detail.events.at(-1)?.id ?? 0,
+            text: input.text,
+            input: encoded,
+          }),
+        );
         try {
           const admission = await owner.provider.submitPrompt(
             boundSessionId,
@@ -595,7 +645,7 @@ export function useManagedChatController({
             },
             {
               clientId: owner.clientId,
-              idempotencyKey: managedRequestId(),
+              idempotencyKey,
               signal: owner.abort.signal,
             },
           );
@@ -605,8 +655,16 @@ export function useManagedChatController({
             !admission.turnId ||
             !admission.operationId
           ) {
+            setOptimisticMessage((entry) =>
+              entry?.id === optimisticId ? undefined : entry,
+            );
             return { admission: 'unknown' };
           }
+          setOptimisticMessage((entry) =>
+            entry?.id === optimisticId
+              ? { ...entry, turnId: admission.turnId }
+              : entry,
+          );
           // Advisory refresh: the session poll loop owns recovery, and a
           // failed or aborted read must not escape as an unhandled rejection.
           void facts(owner)
@@ -618,6 +676,9 @@ export function useManagedChatController({
             operationId: admission.operationId,
           };
         } catch (error) {
+          setOptimisticMessage((entry) =>
+            entry?.id === optimisticId ? undefined : entry,
+          );
           return admissionFromError(error);
         }
       },
@@ -876,6 +937,8 @@ export function useManagedChatControllerFromState({
         return undefined;
       },
       loadOlder: () => facts(owner).detail.loadOlder(),
+      canResumeResponse: (action, operationId) =>
+        canResumeResponse(owner.provider, owner.clientId, action, operationId),
       get pendingActions() {
         return facts(owner).selectedActions;
       },

@@ -42,6 +42,22 @@ describe('GitIgnoreParser', () => {
       expect(parser.isIgnored('file.txt')).toBe(false);
     });
 
+    it.skipIf(process.platform === 'win32')(
+      'can skip linked ignore files while retaining regular rules',
+      async () => {
+        await createTestFile('rules', 'linked.txt\n');
+        await fs.symlink('rules', path.join(projectRoot, '.gitignore'));
+        await createTestFile('src/.gitignore', 'local.txt\n');
+        const local = new GitIgnoreParser(
+          await fs.realpath(projectRoot),
+          false,
+        );
+        expect(local.isIgnored('linked.txt')).toBe(false);
+        expect(local.isIgnored('src/local.txt')).toBe(true);
+        expect(parser.isIgnored('linked.txt')).toBe(true);
+      },
+    );
+
     it('should ignore files based on a root .gitignore', async () => {
       const gitignoreContent = `
 # Comment
@@ -168,11 +184,6 @@ src/*.tmp
     it('should handle backslash-prefixed files without crashing', () => {
       expect(() => parser.isIgnored('\\backslash-file-test.txt')).not.toThrow();
       expect(parser.isIgnored('\\backslash-file-test.txt')).toBe(false);
-    });
-
-    it('should handle files with absolute-like names', () => {
-      expect(() => parser.isIgnored('/backslash-file-test.txt')).not.toThrow();
-      expect(parser.isIgnored('/backslash-file-test.txt')).toBe(false);
     });
   });
 

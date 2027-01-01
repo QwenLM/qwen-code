@@ -181,7 +181,7 @@ describe('createAndAttachSessionForPrompt', () => {
     });
     expect(actions.setModel).not.toHaveBeenCalled();
     expect(actions.setReasoningEffort).toHaveBeenCalledWith('high', {
-      persistIfUnset: false,
+      persistModelPreference: false,
     });
   });
 
@@ -255,11 +255,12 @@ describe('createAndAttachSessionForPrompt', () => {
       sessionActions: actions,
       modelId: 'qwen3.8-max',
       reasoningEffort: 'medium',
+      persistWelcomeReasoning: true,
     });
 
     expect(order).toEqual(['create', 'attach', 'model', 'reasoning']);
     expect(actions.setReasoningEffort).toHaveBeenCalledWith('medium', {
-      persistIfUnset: true,
+      persistModelPreference: true,
     });
   });
 
@@ -835,9 +836,80 @@ describe('createAndAttachSessionForPrompt', () => {
           startupConfig: { modelServiceId: modelId, reasoningEffort: 'none' },
         }),
       );
+      expect(
+        vi.mocked(actions.createSession).mock.calls[0]?.[0],
+      ).not.toHaveProperty('persistReasoningPreference');
       expect(result.detachedSession).toBe(client);
       expect(client.setConfigOption).not.toHaveBeenCalled();
       expect(actions.setReasoningEffort).not.toHaveBeenCalled();
+    });
+
+    it('requests persistReasoningPreference on workspace startupConfig for Welcome effort selection but not explicit draft startupConfig', async () => {
+      const actions = createActions();
+      await prepareSession({
+        sessionActions: actions,
+        modelId: 'qwen3.8-max(USE_OPENAI)',
+        reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
+        supportsSessionStartupConfig: true,
+      });
+      expect(actions.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startupConfig: {
+            modelServiceId: 'qwen3.8-max(USE_OPENAI)',
+            reasoningEffort: 'high',
+          },
+          persistReasoningPreference: true,
+        }),
+      );
+
+      const policyEffortActions = createActions();
+      await prepareSession({
+        sessionActions: policyEffortActions,
+        modelId: 'qwen3.8-max(USE_OPENAI)',
+        reasoningEffort: 'high',
+        supportsSessionStartupConfig: true,
+      });
+      expect(
+        vi.mocked(policyEffortActions.createSession).mock.calls[0]?.[0],
+      ).toMatchObject({
+        startupConfig: {
+          modelServiceId: 'qwen3.8-max(USE_OPENAI)',
+          reasoningEffort: 'high',
+        },
+      });
+      expect(
+        vi.mocked(policyEffortActions.createSession).mock.calls[0]?.[0],
+      ).not.toHaveProperty('persistReasoningPreference');
+
+      const policyStartupActions = createActions();
+      await prepareSession({
+        sessionActions: policyStartupActions,
+        startupConfig: { modelServiceId: 'qwen3.8-max(USE_OPENAI)' },
+        reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
+        supportsSessionStartupConfig: true,
+      });
+      expect(policyStartupActions.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startupConfig: {
+            modelServiceId: 'qwen3.8-max(USE_OPENAI)',
+            reasoningEffort: 'high',
+          },
+          persistReasoningPreference: true,
+        }),
+      );
+
+      const draftActions = createActions();
+      await prepareSession({
+        sessionActions: draftActions,
+        startupConfig: { modelServiceId: 'qwen3.8-max(qwen-subscription)' },
+        reasoningEffort: 'high',
+        supportsSessionStartupConfig: true,
+      });
+      expect(
+        vi.mocked(draftActions.createSession).mock.calls[0]?.[0],
+      ).not.toHaveProperty('persistReasoningPreference');
     });
 
     it('applies Plan and reasoning through the created client', async () => {
@@ -853,6 +925,7 @@ describe('createAndAttachSessionForPrompt', () => {
         modeId: 'yolo',
         planMode: true,
         reasoningEffort: 'medium',
+        persistWelcomeReasoning: true,
         getCurrentSessionId: () => 'session-2',
       });
 
@@ -864,7 +937,7 @@ describe('createAndAttachSessionForPrompt', () => {
       expect(client.setConfigOption).toHaveBeenCalledWith(
         'reasoning_effort',
         'medium',
-        { persistIfUnset: true },
+        { persistModelPreference: true },
       );
       expect(setApprovalMode).not.toHaveBeenCalled();
       expect(actions.setReasoningEffort).not.toHaveBeenCalled();
@@ -889,6 +962,126 @@ describe('createAndAttachSessionForPrompt', () => {
       expect(actions.releaseSession).not.toHaveBeenCalled();
       expect(actions.clearSession).not.toHaveBeenCalled();
       expect(client.setConfigOption).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('startup config merge and planMode at create', () => {
+    it('sends workspace model-only as top-level modelServiceId and skips post-create setModel when applied', async () => {
+      const actions = createActions({
+        createSession: vi.fn(async () => ({
+          ...sessionResult,
+          modelApplied: true,
+        })),
+      });
+
+      await prepareSession({
+        sessionActions: actions,
+        modelId: 'qwen4-max',
+        modeId: 'yolo',
+        supportsSessionStartupConfig: true,
+      });
+
+      expect(actions.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          modelServiceId: 'qwen4-max',
+          approvalMode: 'yolo',
+        }),
+      );
+      expect(actions.createSession).toHaveBeenCalledWith(
+        expect.not.objectContaining({ startupConfig: expect.anything() }),
+      );
+      expect(actions.setModel).not.toHaveBeenCalled();
+    });
+
+    it('warns and keeps the session when workspace modelServiceId reports modelApplied: false', async () => {
+      const warn = vi.fn();
+      const actions = createActions({
+        createSession: vi.fn(async () => ({
+          ...sessionResult,
+          modelApplied: false,
+        })),
+      });
+
+      await prepareSession({
+        sessionActions: actions,
+        modelId: 'stale-model',
+        supportsSessionStartupConfig: true,
+        warn,
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('failed to apply stale-model at spawn'),
+      );
+      expect(actions.setModel).not.toHaveBeenCalled();
+      expect(actions.releaseSession).not.toHaveBeenCalled();
+    });
+
+    it('falls back to post-create setModel when workspace create omits modelApplied', async () => {
+      const actions = createActions({
+        createSession: vi.fn(async () => ({ ...sessionResult })),
+      });
+
+      await prepareSession({
+        sessionActions: actions,
+        modelId: 'qwen4-max',
+        supportsSessionStartupConfig: true,
+      });
+
+      expect(actions.setModel).toHaveBeenCalledWith('qwen4-max');
+    });
+
+    it('merges workspace model + reasoningEffort + planMode into createSession with zero post-create setters', async () => {
+      const setApprovalMode = vi.fn(async () => ({ mode: 'plan' }));
+      const actions = createActions({
+        createSession: vi.fn(async () => ({
+          ...sessionResult,
+          planModeApplied: true,
+        })),
+        setApprovalMode,
+      });
+
+      await prepareSession({
+        sessionActions: actions,
+        modelId: 'qwen3.8-max',
+        reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
+        modeId: 'yolo',
+        planMode: true,
+        supportsSessionStartupConfig: true,
+      });
+
+      expect(actions.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startupConfig: {
+            modelServiceId: 'qwen3.8-max',
+            reasoningEffort: 'high',
+          },
+          approvalMode: 'yolo',
+          planMode: true,
+        }),
+      );
+      expect(actions.setModel).not.toHaveBeenCalled();
+      expect(setApprovalMode).not.toHaveBeenCalled();
+      expect(actions.setReasoningEffort).not.toHaveBeenCalled();
+    });
+
+    it('falls back to post-create setApprovalMode when daemon omits planModeApplied', async () => {
+      const setApprovalMode = vi.fn(async () => ({ mode: 'plan' }));
+      const actions = createActions({
+        createSession: vi.fn(async () => ({ ...sessionResult })),
+        setApprovalMode,
+      });
+
+      await prepareSession({
+        sessionActions: actions,
+        modeId: 'yolo',
+        planMode: true,
+      });
+
+      expect(actions.createSession).toHaveBeenCalledWith(
+        expect.objectContaining({ approvalMode: 'yolo', planMode: true }),
+      );
+      expect(setApprovalMode).toHaveBeenCalledWith('yolo', { planMode: true });
     });
   });
 });

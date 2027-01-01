@@ -15,7 +15,7 @@
 ## 目标
 
 - 宿主可以注入 daemon 列表里没有的模型。
-- 这些行在输入框选择器中显示为禁用，包括 reasoning 子菜单里的同一份列表。
+- 这些行在输入框的模型列表中显示为禁用。
 - Hover、键盘焦点和轻触打开提示。提示可以是字符串，也可以是宿主挂到 DOM 上的内容（含按钮）。
 - Solid 和原生 DOM 宿主挂到一个 `HTMLElement` 上，不必构造 React 元素。
 - daemon 已有的可用模型保持可选。注入的相同 id 会被跳过。
@@ -64,7 +64,7 @@ export type WebShellUnavailableModelTooltipMount = (
 
 ## 提示层
 
-复用 hover-intent Popover，不使用 Tooltip，也不新增 HoverCard。约 300ms 后打开，离开后短延迟关闭，指针进入内容层保持打开，键盘焦点或轻触同样打开。提示层是固定宽度的卡片：Web Shell 渲染模型名为标题、纯文本 tooltip 为说明。禁用行在 hover/焦点时保持高亮。Web Shell 拥有定位、开闭、portal 和滚动边界。宿主只填标题下方的区域。
+复用 hover-intent Popover，不使用 Tooltip，也不新增 HoverCard。约 300ms 后打开，离开后短延迟关闭，指针进入内容层保持打开，键盘焦点或轻触同样打开。提示卡片可滚动，宽度最多为 240 px。Web Shell 在标题行显示模型名和「已禁用」标记，下方用纯文本 tooltip 显示说明。禁用行在 hover/焦点时保持高亮。Web Shell 拥有定位、开闭、portal 和滚动边界。宿主只填标题下方的区域。
 
 提示层带标记，父选择器忽略其外部指针事件，用户点击「去授权」时不会关掉模型列表。提示层内的点击不选中该模型。
 

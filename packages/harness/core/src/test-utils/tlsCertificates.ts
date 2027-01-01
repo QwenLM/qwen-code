@@ -22,14 +22,15 @@ export interface TestCertificate {
 }
 
 /** Generate a short-lived certificate chain for real TLS verification tests. */
-export async function createTlsCertificates() {
+export async function createTlsCertificates(options?: {
+  leafSubjectAltName?: string;
+}) {
   const directory = await mkdtemp(path.join(tmpdir(), 'qwen-tls-test-'));
 
   async function issue(
     name: string,
     issuer?: string,
-    extensions =
-      'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign',
+    extensions = 'basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign',
   ): Promise<TestCertificate> {
     await exec(
       'openssl',
@@ -87,7 +88,7 @@ export async function createTlsCertificates() {
     const leaf = await issue(
       'leaf',
       'intermediate',
-      'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost',
+      `basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=${options?.leafSubjectAltName ?? 'DNS:localhost'}`,
     );
     const otherRoot = await issue('otherRoot');
     return {

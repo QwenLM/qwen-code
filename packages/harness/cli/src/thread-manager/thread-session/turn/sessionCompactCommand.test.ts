@@ -13,8 +13,8 @@
  * 副本，两处必须手工同步，所以这里的断言刻意与那边逐条对应；帧字段级的 golden 断言
  * 在 `turn/compactWireFrames.test.ts`）：
  *
- * 1. **帧序**：status('compacting') → status(null) → 新历史投影（compact_boundary
- *    带 `trigger=manual`、摘要 / tool_result / assistant 帧）→ `Compacted` 本地命令
+ * 1. **帧序**：status('compacting') → status(null) → 新增记录投影（compact_boundary
+ *    带 `trigger=manual`、摘要等，不重发保留历史）→ `Compacted` 本地命令
  *    回显 → `num_turns: 0` 的合成 result。压缩轮自己的终态就是这个 result，宿主按它
  *    给 turnIndex 记账；形状混进真实模型轮（num_turns >= 1）会让轮次终态缺失或不唯一。
  * 2. **入参透传**：force:true、`/compact <args>` 的自定义指令、SDK custom_context。
@@ -34,6 +34,7 @@ import {
   createToolResultMessage,
   createUserMessage,
   FatalCancellationError,
+  getPostCompactMessages,
   uiTelemetryService,
   type Message,
   type SDKMessage,
@@ -60,42 +61,45 @@ function makeCompactor(overrides?: {
   const calls: SessionManualCompactOptions[] = [];
   const compressNow =
     overrides?.compressNow ??
-    (async () => ({
-      newHistory: [
-        {
-          type: 'system',
-          subtype: 'compact_boundary',
-          uuid: 'boundary-uuid',
-          timestamp: new Date().toISOString(),
-          content: 'Conversation compacted',
-          level: 'info',
-          isCompactSummary: true,
-          compactMetadata: {
-            trigger: 'manual',
-            preTokens: 12345,
-            postTokens: 2000,
-            durationMs: 321,
-          } as Extract<Message, { type: 'system' }>['compactMetadata'] & {
-            durationMs: number;
-          },
-        } satisfies Extract<Message, { type: 'system' }>,
-        {
-          type: 'user',
-          uuid: 'summary-uuid',
-          timestamp: new Date().toISOString(),
-          message: {
-            role: 'user',
-            content: [{ type: 'text', text: 'Summary:\nTest summary' }],
-          },
-          isCompactSummary: true,
-        } satisfies Extract<Message, { type: 'user' }>,
-      ],
-      info: {
-        originalTokenCount: 12345,
-        newTokenCount: 2000,
-        compressionStatus: CompressionStatus.COMPRESSED,
-      },
-    }));
+    (async () => {
+      const result = {
+        newHistory: [
+          {
+            type: 'system',
+            subtype: 'compact_boundary',
+            uuid: 'boundary-uuid',
+            timestamp: new Date().toISOString(),
+            content: 'Conversation compacted',
+            level: 'info',
+            isCompactSummary: true,
+            compactMetadata: {
+              trigger: 'manual',
+              preTokens: 12345,
+              postTokens: 2000,
+              durationMs: 321,
+            } as Extract<Message, { type: 'system' }>['compactMetadata'] & {
+              durationMs: number;
+            },
+          } satisfies Extract<Message, { type: 'system' }>,
+          {
+            type: 'user',
+            uuid: 'summary-uuid',
+            timestamp: new Date().toISOString(),
+            message: {
+              role: 'user',
+              content: [{ type: 'text', text: 'Summary:\nTest summary' }],
+            },
+            isCompactSummary: true,
+          } satisfies Extract<Message, { type: 'user' }>,
+        ],
+        info: {
+          originalTokenCount: 12345,
+          newTokenCount: 2000,
+          compressionStatus: CompressionStatus.COMPRESSED,
+        },
+      };
+      return { ...result, messagesToEmit: result.newHistory };
+    });
   return {
     calls,
     compactor: {
@@ -189,7 +193,7 @@ describe('runSessionCompactCommand：帧序与 worker 逐条对应', () => {
     );
   });
 
-  it('marks only retained Assistant delivery while preserving tool-result and User identity', async () => {
+  it('projects only new compaction messages while retaining tool calls and results in history', async () => {
     const result = await makeCompactor().compactor.compressNow();
     const kept = createAssistantMessage({
       messageId: 'kept',
@@ -200,12 +204,22 @@ describe('runSessionCompactCommand：帧序与 worker 逐条对应', () => {
       ],
     });
     const toolResult = createToolResultMessage(
-      [{ type: 'tool_result', tool_use_id: 'read-call', content: 'Read output', is_error: false }],
+      [
+        {
+          type: 'tool_result',
+          tool_use_id: 'read-call',
+          content: 'Read output',
+          is_error: false,
+        },
+      ],
       kept.uuid,
     );
     const user = createUserMessage('Next task');
-    const boundary = result.newHistory?.find((message) => message.type === 'system');
-    if (!boundary?.compactMetadata || !result.newHistory) throw new Error('Expected compact history');
+    const boundary = result.newHistory?.find(
+      (message) => message.type === 'system',
+    );
+    if (!boundary?.compactMetadata || !result.newHistory)
+      throw new Error('Expected compact history');
     boundary.compactMetadata.preservedSegment = {
       headUuid: kept.uuid,
       anchorUuid: result.newHistory.at(-1)!.uuid,
@@ -213,19 +227,36 @@ describe('runSessionCompactCommand：帧序与 worker 逐条对应', () => {
       messageUuids: [kept.uuid, toolResult.uuid, user.uuid],
     };
     result.newHistory = [...result.newHistory, kept, toolResult, user];
+    result.messagesToEmit = getPostCompactMessages(
+      [kept, toolResult, user],
+      result.newHistory,
+    );
     const before = structuredClone(result.newHistory);
-    const frames = await collect(undefined, { compressNow: async () => result });
+    const frames = await collect(undefined, {
+      compressNow: async () => result,
+    });
     const assistants = frames.filter((frame) => frame.type === 'assistant');
-    expect(assistants.map((frame) => frame.isVisibleInTranscriptOnly)).toEqual([true, true]);
-    expect(assistants.flatMap((frame) => frame.message.content)).toEqual([
-      { type: 'text', text: 'Previous answer', citations: null },
-      { type: 'tool_use', id: 'read-call', name: 'Read', input: {} },
-    ]);
-    expect(frames.find((frame) => frame.type === 'user' && frame.uuid === toolResult.uuid))
-      .toMatchObject({ message: { content: toolResult.message.content } });
-    const replayUser = frames.find((frame) => frame.type === 'user' && frame.uuid === user.uuid);
-    expect(replayUser).toMatchObject({ message: { content: [{ type: 'text', text: 'Next task' }] } });
-    expect(replayUser).not.toHaveProperty('isVisibleInTranscriptOnly');
+    expect(assistants).toEqual([]);
+    expect(
+      frames.find(
+        (frame) => frame.type === 'user' && frame.uuid === toolResult.uuid,
+      ),
+    ).toBeUndefined();
+    const replayUser = frames.find(
+      (frame) => frame.type === 'user' && frame.uuid === user.uuid,
+    );
+    expect(replayUser).toBeUndefined();
+    expect(
+      frames.filter(
+        (frame) =>
+          frame.type === 'system' && frame.subtype === 'compact_boundary',
+      ),
+    ).toHaveLength(1);
+    expect(
+      frames.find(
+        (frame) => frame.type === 'user' && frame.uuid === 'summary-uuid',
+      ),
+    ).toBeDefined();
     expect(result.newHistory).toEqual(before);
   });
 
@@ -254,6 +285,7 @@ describe('runSessionCompactCommand：帧序与 worker 逐条对应', () => {
     const { compactor } = makeCompactor({
       compressNow: async () => ({
         newHistory: null,
+        messagesToEmit: [],
         info: {
           originalTokenCount: 0,
           newTokenCount: 0,
@@ -279,6 +311,7 @@ describe('runSessionCompactCommand：帧序与 worker 逐条对应', () => {
     const { compactor } = makeCompactor({
       compressNow: async () => ({
         newHistory: null,
+        messagesToEmit: [],
         info: {
           originalTokenCount: 100,
           newTokenCount: 100,

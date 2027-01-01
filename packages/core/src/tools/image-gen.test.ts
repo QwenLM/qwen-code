@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   access,
@@ -17,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Part } from '@google/genai';
 import type { Config } from '../config/config.js';
+import { Storage } from '../config/storage.js';
 import { ImageGenTool } from './image-gen.js';
 import { ToolErrorType } from './tool-error.js';
 import { AuthType } from '../core/contentGenerator.js';
@@ -33,6 +35,7 @@ function createConfig(
   | 'getImageGenerationConfig'
   | 'getSessionId'
   | 'getTargetDir'
+  | 'storage'
 > {
   return {
     getEffectiveInputModalities: () => (imageCapable ? { image: true } : {}),
@@ -43,6 +46,7 @@ function createConfig(
     }),
     getSessionId: () => 'session-1',
     getTargetDir: () => workspace,
+    storage: new Storage(workspace),
   };
 }
 
@@ -56,10 +60,19 @@ afterEach(async () => {
 });
 
 describe('ImageGenTool', () => {
+  it('opts into deferred discovery rather than changing native declarations', () => {
+    expect(
+      new ImageGenTool(createConfig('.', false) as Config).shouldDefer,
+    ).toBe(true);
+  });
+
   it('executes a subscription route without an API key environment variable', async () => {
     const workspace = await mkdtemp(path.join(os.tmpdir(), 'image-gen-'));
     workspaces.push(workspace);
     const config = createConfig(workspace, false);
+    const worktree = path.join(workspace, '.qwen', 'worktrees', 'branch');
+    await mkdir(worktree, { recursive: true });
+    config.getTargetDir = () => worktree;
     config.getImageGenerationConfig = () => ({
       model: 'qwen-image-3.0',
       baseUrl: 'https://api.qwen.ai/api/v1',
@@ -73,6 +86,12 @@ describe('ImageGenTool', () => {
       generate,
     ).buildAndExecute({ prompt: 'A cat' }, new AbortController().signal);
     expect(result.resultFilePaths).toHaveLength(1);
+    expect(result.artifacts?.[0]?.workspacePath).toBe(
+      path
+        .relative(workspace, result.resultFilePaths![0])
+        .split(path.sep)
+        .join('/'),
+    );
     expect(generate).toHaveBeenCalledWith(
       expect.objectContaining({
         model: 'qwen-image-3.0',
@@ -152,10 +171,15 @@ describe('ImageGenTool', () => {
       }),
     );
 
-    const result = await tool.buildAndExecute(
-      { prompt: 'A poster' },
-      new AbortController().signal,
+    const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      tool.buildAndExecute(
+        { prompt: 'A poster' },
+        new AbortController().signal,
+      ),
     );
+    expect(result.codeModeData).toEqual({
+      fields: { outputFile: result.resultFilePaths?.[0] },
+    });
 
     expect(JSON.stringify(result.llmContent)).not.toContain('inlineData');
     expect(result.resultFilePaths).toHaveLength(1);

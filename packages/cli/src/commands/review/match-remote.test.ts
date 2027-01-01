@@ -19,7 +19,7 @@ import { join } from 'node:path';
 
 const stdoutSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
 const stderrSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: stdoutSpy,
   writeStderrLineSafe: stderrSpy,
 }));

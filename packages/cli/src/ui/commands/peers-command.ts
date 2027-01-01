@@ -14,17 +14,21 @@
  * to send would be the wrong trade.
  */
 
-import {
-  canonicalizeMsgId,
-  describeHoldCause,
-  describePeerInboxFailure,
-  flattenPeerLabel,
-  getLastPeerInboxFailure,
-  type HeldMessage,
-  listPeerControllers,
-  type PeerControllerRecord,
-  removePeerController,
+import type {
+  HeldMessage,
+  PeerControllerRecord,
 } from '@qwen-code/qwen-code-core';
+import { describeHoldCause } from '@qwen-code/qwen-code-core/ipc/inbound-gate.js';
+import {
+  listPeerControllers,
+  removePeerController,
+} from '@qwen-code/qwen-code-core/ipc/peer-controllers.js';
+import { flattenPeerLabel } from '@qwen-code/qwen-code-core/ipc/peer-envelope.js';
+import { canonicalizeMsgId } from '@qwen-code/qwen-code-core/ipc/peer-frames.js';
+import {
+  describePeerInboxFailure,
+  getLastPeerInboxFailure,
+} from '@qwen-code/qwen-code-core/ipc/uds-inbox.js';
 import type { SlashCommand, SlashCommandActionReturn } from './types.js';
 import {
   crossSessionMessagingOffScope,

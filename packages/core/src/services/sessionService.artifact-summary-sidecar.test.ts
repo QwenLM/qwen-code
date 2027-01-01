@@ -15,6 +15,7 @@ import fs, {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as jsonl from '../utils/jsonl-utils.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { SessionService } from './sessionService.js';
 import {
@@ -667,15 +668,7 @@ describe('SessionService - artifact summary sidecar', () => {
     // found no conversation record at all — nothing downstream carries an
     // artifactSnapshot for it, so the seed must not write a count, and the
     // auxiliary read must not even run (review round-5 R5-1).
-    const readSpy = vi.spyOn(
-      service as unknown as {
-        readAllRecords: (
-          filePath: string,
-          onIncompleteRead?: () => void,
-        ) => Promise<ChatRecord[]>;
-      },
-      'readAllRecords',
-    );
+    const readSpy = vi.spyOn(jsonl, 'read');
     const a = persistedArtifact('https://example.com/projection-a');
     const b = persistedArtifact('https://example.com/projection-b');
     writeTranscript([{ ...artifactEventRecord([a, b]), parentUuid: null }]);
@@ -1447,7 +1440,7 @@ describe('SessionService - artifact summary sidecar', () => {
   });
 
   it('does not heal a correct sidecar from a conversation-less transcript with an unvalidatable record', async () => {
-    // readAllRecords returns raw, unvalidated records: a record with an
+    // The restore transcript read returns raw, unvalidated records: a record with an
     // unknown type is dropped only later by the validator, so the raw
     // array is not all-system even though the transcript has no
     // conversation. The load funnel must still route it through the
@@ -1789,19 +1782,9 @@ describe('SessionService - artifact summary sidecar', () => {
     // from its delivery (the metadata-only selector includes the
     // null-parented event, so it is delivered and seeded). The pin targets
     // the load-funnel entry points a full-parse fallback would call —
-    // loadSession is reachable from the projection path (readAllRecords
-    // alone is not, since the selective read lives in the transcript
-    // reader), so a regression that re-routes the seed through the load
-    // funnel turns this red (review round-8 deferred finding).
-    const readSpy = vi.spyOn(
-      service as unknown as {
-        readAllRecords: (
-          filePath: string,
-          onIncompleteRead?: () => void,
-        ) => Promise<ChatRecord[]>;
-      },
-      'readAllRecords',
-    );
+    // The spy on loadSession also catches a fallback that enters the load
+    // funnel but returns before parsing (review round-8 deferred finding).
+    const readSpy = vi.spyOn(jsonl, 'read');
     const loadSpy = vi.spyOn(service, 'loadSession');
     const a = persistedArtifact('https://example.com/spy-a');
 

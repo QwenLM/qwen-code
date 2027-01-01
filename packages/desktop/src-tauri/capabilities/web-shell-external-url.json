@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "web-shell-external-url",
-  "description": "Allows the daemon-served Web Shell to open browser-safe external URLs and to change the window zoom.",
+  "description": "Allows the daemon-served Web Shell to open browser-safe external URLs, change the window zoom, manage the desktop Conversations folder, and register live web preview origins with the navigation policy.",
   "local": false,
   "remote": { "urls": ["http://127.0.0.1:*"] },
   "windows": ["main"],
@@ -15,6 +15,10 @@
         { "url": "mailto:*" }
       ]
     },
-    "allow-change-zoom"
+    "allow-change-zoom",
+    "allow-choose-conversations-dir",
+    "allow-conversations-dir-state",
+    "allow-reset-conversations-dir",
+    "allow-set-web-preview-origin"
   ]
 }

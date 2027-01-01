@@ -22,6 +22,7 @@ export interface CreateCustomResponseOptions {
   readonly firstPayloadTimeoutMs?: number;
   readonly bodyIdleTimeoutMs?: number;
   readonly resetTimeoutOnStreamActivity?: boolean;
+  readonly enterIdleOnStreamActivity?: boolean;
 }
 
 /** 出站管线填充的 HTTP 响应，提供有界读取、JSON 解码及 SSE 消费。 */
@@ -34,6 +35,7 @@ export class CustomResponse {
   protected _firstPayloadTimeoutMs?: number;
   protected _bodyIdleTimeoutMs?: number;
   protected _resetTimeoutOnStreamActivity = false;
+  protected _enterIdleOnStreamActivity = false;
 
   constructor(options?: CreateCustomResponseOptions) {
     if (!options) return;
@@ -46,6 +48,8 @@ export class CustomResponse {
     this._bodyIdleTimeoutMs = options.bodyIdleTimeoutMs;
     this._resetTimeoutOnStreamActivity =
       options.resetTimeoutOnStreamActivity ?? false;
+    this._enterIdleOnStreamActivity =
+      options.enterIdleOnStreamActivity ?? false;
   }
 
   get raw(): Response | undefined {
@@ -120,6 +124,14 @@ export class CustomResponse {
     this._resetTimeoutOnStreamActivity = value;
   }
 
+  get enterIdleOnStreamActivity(): boolean {
+    return this._enterIdleOnStreamActivity;
+  }
+
+  set enterIdleOnStreamActivity(value: boolean) {
+    this._enterIdleOnStreamActivity = value;
+  }
+
   get status(): number {
     return this._raw!.status;
   }
@@ -154,6 +166,7 @@ export class CustomResponse {
       firstPayloadTimeoutMs: this._firstPayloadTimeoutMs,
       bodyIdleTimeoutMs: this._bodyIdleTimeoutMs,
       resetTimeoutOnStreamActivity: this._resetTimeoutOnStreamActivity,
+      enterIdleOnStreamActivity: this._enterIdleOnStreamActivity,
     });
   }
 }

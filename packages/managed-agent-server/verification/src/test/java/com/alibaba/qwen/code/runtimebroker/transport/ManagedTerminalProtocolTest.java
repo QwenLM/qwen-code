@@ -121,7 +121,7 @@ class ManagedTerminalProtocolTest {
     void consumesTheSharedWorkerEnvelopeFixture() throws Exception {
         Map<String, Object> fixture = JsonCodec.parseObject(Files.readAllBytes(
                 VerificationFixtures.moduleRoot().resolve(
-                        "../cli/src/serve/contracts/managed-terminal-control-v1.fixtures.json")),
+                        "../serve/src/contracts/managed-terminal-control-v1.fixtures.json")),
                 "shared terminal control fixture");
         assertEquals(ManagedTerminalProtocol.PATH, fixture.get("path"));
         RuntimeSession sharedSession = new RuntimeSession("harness",

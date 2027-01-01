@@ -44,10 +44,19 @@ public interface ChildResultRelayStore {
         }
     }
 
-    public List<PendingChild> findPendingChildren(String workerId, int limit);
+    record BootstrapAdmission(TurnLine turn, String promptId, String workspaceId, long workspaceGeneration, boolean soleTurn) {}
 
-    public List<PendingChild> findPendingChildren(String workerId, long now,
-            int limit);
+    record DispatchRuntime(String bindingId, long generation) {}
+
+    void recordDispatchRuntime(String tenant, String child, String promptId, String workspaceId,
+            long workspaceGeneration, DispatchRuntime runtime);
+
+    DispatchRuntime dispatchRuntime(String tenant, String child, String promptId);
+
+    BootstrapAdmission bootstrapAdmission(String tenantId, String parentSessionId, String childRunId,
+            String creationKey, String childSessionId);
+
+    public List<PendingChild> findPendingChildren(String workerId, int limit);
 
     public String deliveryState(String tenantId, String parentSessionId,
             String childRunId);
@@ -119,22 +128,25 @@ public interface ChildResultRelayStore {
             String turnId);
 
     public RelayRow claim(String tenantId, String parentSessionId, String childRunId, String creationKey,
-            String owner, long leaseUntil, long now);
+            String owner, long leaseMillis, long now);
+
+    /** Keeps a running step's claim alive; false once the row was taken over or settled. */
+    public boolean renew(RelayRow row, String owner, long leaseMillis);
 
     public RelayRow find(String tenantId, String parentSessionId, String childRunId);
 
     public String findLineageChild(String tenantId, String parentSessionId,
             String childRunId);
 
-    public void advance(RelayRow row, String owner, String state, String childSessionId, long nextRetryAt,
-            String lastError, long leaseUntil, long now);
+    public void advance(RelayRow row, String owner, String state, String childSessionId, long retryDelayMillis,
+            String lastError, long leaseMillis, long now);
 
     public void retainCloseDebt(RelayRow row, String owner, String classification, String childSessionId,
-            long nextRetryAt, String lastError, long leaseUntil, long now);
+            long retryDelayMillis, String lastError, long leaseMillis, long now);
 
-    public void scheduleRetry(RelayRow row, String owner, long nextRetryAt, long leaseUntil, long now);
+    public void scheduleRetry(RelayRow row, String owner, long retryDelayMillis, long leaseMillis, long now);
 
-    public void defer(RelayRow row, String owner, long nextRetryAt, String lastError, long leaseUntil, long now);
+    public void defer(RelayRow row, String owner, long retryDelayMillis, String lastError, long leaseMillis, long now);
 
     public void classify(RelayRow row, String owner, String state, String lastError, long now);
 }

@@ -24,23 +24,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { compareVersions, documentVersion } from './contract-version-utils.js';
-import { escapeWorkflowCommand } from './release-script-utils.js';
-
-// The same binding check-flyway-migrations.js applies: a `::error::`
-// command's data is runner-DECODED when the downloadable log is rendered,
-// so nothing outside a path's real alphabet may reach it — every other
-// byte becomes %XX first, with the shared helper's escape on top, so no
-// decode pass can turn the text back into control bytes. A path reaching
-// this script through its command line could otherwise smuggle a forged
-// second `::error::` line into the log.
-const boundWorkflowPath = (text) =>
-  escapeWorkflowCommand(
-    String(text).replace(
-      /[^A-Za-z0-9._/-]/g,
-      (char) =>
-        `%${char.codePointAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
-    ),
-  );
+import { boundWorkflowPath } from './release-script-utils.js';
 
 const [baseFile, headFile, extra] = process.argv.slice(2);
 if (!baseFile || !headFile || extra) {

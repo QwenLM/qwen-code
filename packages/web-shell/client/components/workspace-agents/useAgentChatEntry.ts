@@ -15,6 +15,7 @@ import { createThreadsHttpApi } from './threads-api';
 import { programLabel } from './agents-view-logic';
 import {
   createSessionAgentsHttpApi,
+  sessionAgentErrorMessage,
   type SessionAgentsApi,
 } from './session-agents-api';
 import type { WorkspaceAgentSummaryView } from './ThreadsPage';
@@ -30,16 +31,19 @@ type Submit = ComponentProps<typeof ChatEditor>['onSubmit'];
 /** The mention picker reuses one roster read for this long. */
 const ROSTER_TTL_MS = 5_000;
 
+/** Client mirror of core's `MENTION_PATTERN` (the web bundle cannot import core). */
+const MENTION_PATTERN =
+  /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
+
 /**
  * The @tokens of a message, lowercased. Same rules as core's parseMentions: no
  * ASCII word character before `@`, so "请@迁移助手" counts and "a@b.dev" does
  * not; a token followed by `/` is a path, not a mention.
  */
 export function mentionTokens(text: string): string[] {
-  const pattern = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
-  return [...text.matchAll(pattern)]
+  return [...text.matchAll(MENTION_PATTERN)]
     .filter((match) => text[(match.index ?? 0) + match[0].length] !== '/')
-    .map((match) => match[1].toLowerCase());
+    .flatMap((match) => (match[1] ? [match[1].toLowerCase()] : []));
 }
 
 /**
@@ -73,6 +77,79 @@ export function resolveMentionedAgents(
     if (agent && !resolved.includes(agent)) resolved.push(agent);
   }
   return resolved;
+}
+
+const CODEX_NAME_LENGTH = 'codex'.length;
+const RECIPIENT_SEPARATOR_ONLY = /^[\s\p{P}\p{S}]*$/u;
+const QUOTED_OR_GROUPED = /["'`\p{Ps}\p{Pe}\p{Pi}\p{Pf}]/u;
+
+function isLeadingRecipientSeparator(text: string): boolean {
+  return RECIPIENT_SEPARATOR_ONLY.test(text) && !QUOTED_OR_GROUPED.test(text);
+}
+
+function codexRequestParts(text: string, codexOffset?: number) {
+  let selected: number | undefined;
+  const otherRecipients: string[] = [];
+  let recipientEnd = 0;
+  for (const match of text.matchAll(MENTION_PATTERN)) {
+    const [token, name] = match;
+    const start = match.index;
+    const end = start + token.length;
+    if (!name || text[end] === '/') continue;
+    const codex =
+      name.toLowerCase().startsWith('codex') &&
+      !/^[\p{Script=Latin}\p{Nd}_-]/u.test(name.slice(CODEX_NAME_LENGTH));
+    if (
+      codex &&
+      selected === undefined &&
+      (codexOffset === undefined || start === codexOffset)
+    ) {
+      selected = start;
+    }
+    // Only the leading list names recipients. Keep "@bob" in request text
+    // such as "@codex review @bob", quoted examples and package paths.
+    if (
+      recipientEnd >= 0 &&
+      isLeadingRecipientSeparator(text.slice(recipientEnd, start))
+    ) {
+      recipientEnd = codex ? start + 1 + CODEX_NAME_LENGTH : end;
+      if (!codex) otherRecipients.push(name.toLowerCase());
+    } else {
+      recipientEnd = -1;
+      if (selected !== undefined) break;
+    }
+  }
+  return {
+    selected,
+    otherRecipients,
+    hasBody:
+      selected !== undefined &&
+      Boolean(
+        text.slice(0, selected).trim() ||
+          text.slice(selected + 1 + CODEX_NAME_LENGTH).trim(),
+      ),
+  };
+}
+
+/** Whether the text addresses Codex and carries a non-empty request. */
+export function codexOtherRecipientTokens(
+  text: string,
+  codexOffset?: number,
+): string[] {
+  return codexRequestParts(text, codexOffset).otherRecipients;
+}
+
+export function hasCodexRequestBody(
+  text: string,
+  codexOffset?: number,
+  isOtherRecipient: (token: string) => boolean = () => true,
+): boolean {
+  const parts = codexRequestParts(text, codexOffset);
+  return (
+    parts.selected !== undefined &&
+    parts.hasBody &&
+    !parts.otherRecipients.some(isOtherRecipient)
+  );
 }
 
 /** A 32px "people" mask: squads get an icon in the picker, agents none. */
@@ -164,6 +241,30 @@ export function recordedAgentMentionTexts(
   return texts;
 }
 
+/**
+ * Cached mention-text key for a raw transcript-store subscription. Mentions
+ * live on user blocks, so a streamed assistant delta (which clones only that
+ * assistant block) reuses the previous key instead of re-parsing every meta.
+ */
+export function createRecordedMentionTextsKeySelector(): (
+  blocks: readonly DaemonTranscriptBlock[],
+) => string {
+  let cachedUsers: readonly DaemonTranscriptBlock[] = [];
+  let cachedKey = '[]';
+  return (blocks) => {
+    const users = blocks.filter((block) => block.kind === 'user');
+    if (
+      users.length === cachedUsers.length &&
+      users.every((block, index) => block === cachedUsers[index])
+    ) {
+      return cachedKey;
+    }
+    cachedUsers = users;
+    cachedKey = JSON.stringify(recordedAgentMentionTexts(users));
+    return cachedKey;
+  };
+}
+
 function countMentionText(texts: readonly string[], text: string): number {
   const wanted = text.trim();
   return texts.reduce(
@@ -197,10 +298,12 @@ export function useAgentChatEntry({
   sessionApiFor,
   ensureSession,
   onSubmit,
+  onMentionAccepted,
   onError,
   onCreateAgent,
   sessionId,
   recordedMentionTexts = NO_MENTION_TEXTS,
+  localCodexAvailable = false,
   t,
 }: {
   enabled: boolean;
@@ -224,6 +327,7 @@ export function useAgentChatEntry({
     AgentMentionSession | string | { paused: true } | undefined
   >;
   onSubmit: Submit;
+  onMentionAccepted?: (sessionId: string) => void;
   onError: (message: string) => void;
   /** Offered as the picker's last item: open the New agent page. */
   onCreateAgent?: () => void;
@@ -234,6 +338,8 @@ export function useAgentChatEntry({
    * a pending @-mention is dropped once its record shows up here.
    */
   recordedMentionTexts?: readonly string[];
+  /** Whether the daemon advertises the local Codex session routes. */
+  localCodexAvailable?: boolean;
   /**
    * The caller's translator. App calls this hook above its I18nProvider, where
    * useI18n() would hand back the default that echoes keys.
@@ -347,6 +453,54 @@ export function useAgentChatEntry({
     listAgents().catch(() => {});
     void listSquads();
   }, [listAgents, listSquads]);
+  const codexProvider = useMemo<WebShellAtProvider[]>(() => {
+    if (
+      !localCodexAvailable ||
+      !sessionApi?.codexAvailable ||
+      !sessionId ||
+      !cwd
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: 'builtin-codex',
+        label: 'Codex',
+        claimsTypedQuery: (query) => query.toLowerCase() === 'codex',
+        search: async ({ query }) => {
+          if (!'codex'.includes(query.toLowerCase())) return [];
+          const available = await sessionApi
+            .codexAvailable?.(sessionId)
+            .catch(() => undefined);
+          if (!available) return [];
+          const scope = t('collab.codex.scope');
+          return [
+            {
+              id: 'builtin:codex',
+              label: '@codex',
+              description: available.available
+                ? scope
+                : t('collab.codex.unavailable'),
+              ...(!available.available
+                ? {
+                    onSelect: () =>
+                      onErrorRef.current(t('collab.codex.unavailable')),
+                  }
+                : {}),
+              insertText: '@codex ',
+              composerTag: {
+                id: 'builtin:codex',
+                label: '@codex',
+                value: scope,
+                metadata: { sessionId, cwd },
+                serialized: '@codex',
+              },
+            },
+          ];
+        },
+      },
+    ];
+  }, [localCodexAvailable, sessionApi, sessionId, cwd, t]);
   const providers = useMemo<WebShellAtProvider[]>(
     () =>
       api
@@ -426,13 +580,52 @@ export function useAgentChatEntry({
   // text in the same session reuses its clientMessageId, so the daemon
   // replays the record instead of writing and running it twice.
   const unsettledMention = useRef<
-    { sessionId: string; text: string; clientMessageId: string } | undefined
+    | {
+        sessionId: string;
+        text: string;
+        clientMessageId: string;
+        codex: boolean;
+        codexOffset?: number;
+      }
+    | undefined
   >(undefined);
   const submit = useCallback<Submit>(
     (text, images, files, commit, metadata) => {
       const tokens = mentionTokens(text);
-      if (!api || !sessionApi || !cwd || tokens.length === 0)
+      const chip = metadata?.codexTags?.find(
+        (tag) => tag.id === 'builtin:codex',
+      );
+      if (!chip && (!api || !sessionApi || !cwd || tokens.length === 0))
         return onSubmit(text, images, files, commit, metadata);
+      const codexOffset = chip
+        ? metadata?.inputAnnotations?.find(
+            (annotation) => annotation.reference?.id === chip.id,
+          )?.start
+        : undefined;
+      const selected = chip?.metadata as
+        | { sessionId?: string; cwd?: string }
+        | undefined;
+      if (
+        !sessionApi ||
+        !cwd ||
+        (chip &&
+          (!localCodexAvailable ||
+            !sessionApi.mentionCodex ||
+            !sessionId ||
+            selected?.sessionId !== sessionId ||
+            selected.cwd !== cwd ||
+            metadata?.codexTags?.length !== 1 ||
+            metadata.draftReplyQuotes?.length ||
+            metadata.inputAnnotations?.some(
+              ({ reference }) => reference.id !== chip.id,
+            ) ||
+            metadata.assetReference ||
+            metadata.shellMode ||
+            !hasCodexRequestBody(text, codexOffset, () => false)))
+      ) {
+        onErrorRef.current(t('collab.codex.invalid'));
+        return false;
+      }
       if (busy.current) return false;
       busy.current = true;
       setPending(true);
@@ -440,15 +633,56 @@ export function useAgentChatEntry({
       void (async () => {
         let releaseDetachedSession: (() => void) | undefined;
         try {
-          // No roster (collaboration off here, or the daemon unreachable)
-          // means no agent can be addressed: send it as an ordinary message.
-          const [agents, squads] = await Promise.all([
-            listAgents().catch((): WorkspaceAgentSummaryView[] => []),
-            listSquads(),
-          ]);
+          const otherRecipients = chip
+            ? codexOtherRecipientTokens(text, codexOffset)
+            : [];
+          let agents: WorkspaceAgentSummaryView[] = [];
+          let squads: SessionSquadView[] = [];
+          let rosterFailed = false;
+          if (!chip) {
+            // No roster (collaboration off here, or the daemon unreachable)
+            // means no agent can be addressed: send it as an ordinary message.
+            [agents, squads] = await Promise.all([
+              listAgents().catch((): WorkspaceAgentSummaryView[] => []),
+              listSquads(),
+            ]);
+          } else if (otherRecipients.length > 0 && api) {
+            // Resolve Codex co-recipients against a fresh roster: a cached
+            // snapshot can predate a new agent, and a failed read must not
+            // look like an empty roster that silently drops the other name.
+            try {
+              const [agentResult, squadResult] = await Promise.all([
+                api.listAgents(),
+                api.listSquads
+                  ? api.listSquads()
+                  : Promise.resolve({ squads: [] as SessionSquadView[] }),
+              ]);
+              agents = agentResult.agents;
+              squads = squadResult.squads;
+            } catch {
+              rosterFailed = true;
+            }
+          }
           if (activeApi.current !== api || submission.current !== submissionId)
             return;
+          if (rosterFailed) {
+            throw new Error(t('collab.mention.rosterUnavailable'));
+          }
           if (
+            chip &&
+            !hasCodexRequestBody(
+              text,
+              codexOffset,
+              (token) =>
+                resolveMentionedAgents([token], agents).length > 0 ||
+                resolveMentionedSquads([token], squads).length > 0,
+            )
+          ) {
+            onErrorRef.current(t('collab.codex.invalid'));
+            return;
+          }
+          if (
+            !chip &&
             resolveMentionedAgents(tokens, agents).length === 0 &&
             resolveMentionedSquads(tokens, squads).length === 0
           ) {
@@ -527,21 +761,40 @@ export function useAgentChatEntry({
             ).length;
           const retry = unsettledMention.current;
           const clientMessageId =
-            retry?.sessionId === targetSessionId && retry.text === text
+            retry?.sessionId === targetSessionId &&
+            retry.text === text &&
+            retry.codex === Boolean(chip) &&
+            retry.codexOffset === codexOffset
               ? retry.clientMessageId
               : newClientMessageId();
           unsettledMention.current = {
+            codex: Boolean(chip),
+            codexOffset,
             sessionId: targetSessionId,
             text,
             clientMessageId,
           };
           // The daemon records the @-mention and streams it back as a user
           // message, live and on replay alike, so there is no local echo...
-          const result = await routes.mention(targetSessionId, {
-            text,
-            clientMessageId,
-          });
+          if (
+            chip &&
+            (otherWorkspace ||
+              targetSessionId !== sessionId ||
+              metadata?.isCurrentDraft?.() === false)
+          )
+            throw new Error(t('collab.codex.invalid'));
+          const result = chip
+            ? await sessionApi.mentionCodex!(targetSessionId, {
+                text,
+                clientMessageId,
+                ...(codexOffset !== undefined ? { codexOffset } : {}),
+              })
+            : await routes.mention(targetSessionId, {
+                text,
+                clientMessageId,
+              });
           unsettledMention.current = undefined;
+          onMentionAccepted?.(targetSessionId);
           commit?.();
           // ...unless a main-model turn is running: the record waits for it
           // to settle, and the message is shown as pending until it lands.
@@ -562,7 +815,7 @@ export function useAgentChatEntry({
           if (result?.squadError) onErrorRef.current(result.squadError);
         } catch (error) {
           onErrorRef.current(
-            error instanceof Error ? error.message : String(error),
+            sessionAgentErrorMessage(error, t('collab.codex.unavailable')),
           );
         } finally {
           // After the mention settles (or fails): releasing earlier would
@@ -579,18 +832,25 @@ export function useAgentChatEntry({
     [
       api,
       sessionApi,
+      localCodexAvailable,
+      sessionId,
       cwd,
       baseUrl,
       token,
       client,
       onSubmit,
+      onMentionAccepted,
       listAgents,
       listSquads,
       t,
     ],
   );
+  const allProviders = useMemo(
+    () => (codexProvider.length ? [...codexProvider, ...providers] : providers),
+    [codexProvider, providers],
+  );
   return {
-    providers,
+    providers: allProviders,
     submit,
     pending,
     pendingMentions: visiblePendingMentions,

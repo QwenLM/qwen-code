@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 
 import java.time.Duration;
@@ -51,6 +53,9 @@ public interface TurnExecutionStore {
     /** The database time in epoch milliseconds, the clock every Turn lease and retry is stamped on. */
     public long databaseNow();
 
+    /** Reads a Turn and checks its dispatch lease against database time in one statement. */
+    public Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId);
+
     public List<DispatchTarget> findDispatchable(int limit);
 
     /**
@@ -68,6 +73,13 @@ public interface TurnExecutionStore {
 
     public void releaseTurnLease(String tenantId, String sessionId, String turnId,
             String owner);
+
+    /**
+     * Releases the lease of a Turn that its Harness left between two steps. Its
+     * published output is complete, so the next Harness must not retract it.
+     */
+    public void handOverTurn(String tenantId, String sessionId, String turnId,
+            String owner, String harnessBootId);
 
     /**
      * #14387: durably marks an active Turn whose recovery was refused —
@@ -139,8 +151,18 @@ public interface TurnExecutionStore {
             String harnessOwner, Duration leaseDuration);
 
     /**
-     * Where the dispatcher would open an event stream for a Session whose work poller is reached only through its
-     * poll, hands the running or cancelling Turn's live lease to {@code harnessOwner} at the recorded event epoch.
+     * Records the admission whose 202 the dispatcher never recorded, from a push by the Session writer the Turn
+     * was submitted to, and hands that writer the lease. Returns false, writing nothing, unless the Turn is an
+     * accepted, submitted Turn without a recorded epoch or a recovery block, its Session is bound to
+     * {@code writerId}, and no dispatcher holds a live lease.
+     */
+    public boolean adoptIngestAdmission(String tenantId, String sessionId,
+            String turnId, String promptId, String writerId, String eventEpoch,
+            long lastEventId, Duration leaseDuration);
+
+    /**
+     * Hands a running or cancelling Turn's live dispatch lease to the pull holder {@code harnessOwner} at the
+     * recorded event epoch so it can push the Turn's events.
      */
     public boolean recordStreamHandOff(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch, String harnessOwner,
@@ -160,10 +182,12 @@ public interface TurnExecutionStore {
     /**
      * Clears non-terminal text from a continuation epoch that did not reach
      * a public terminal event, so the replacement stream is the only copy.
+     * Text with a source id before {@code fromSourceId} belongs to replies the
+     * Session saved. The replacement does not send those again, so it stays.
      */
     public void retractContinuationOutput(String tenantId, String sessionId,
             String turnId, String owner, String harnessBootId,
-            String eventEpoch);
+            String eventEpoch, long fromSourceId);
 
     /**
      * Retracts the published text of the in-flight message a restarted model
@@ -181,9 +205,25 @@ public interface TurnExecutionStore {
             long fromSourceId, long retractionSourceId, String sourceBootId,
             String sourceEventEpoch, Long throughSourceId);
 
+    public default void retractHarnessTurnOutput(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch,
+            long fromSourceId, long retractionSourceId, String sourceBootId,
+            String sourceEventEpoch, Long throughSourceId, String messageId) {
+        retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch,
+                fromSourceId, retractionSourceId, sourceBootId, sourceEventEpoch, throughSourceId);
+    }
+
     public void recordHarnessEvents(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch,
             List<HarnessEvent> events);
+
+    /**
+     * Whether the Turn of this prompt ended on a terminal event from the
+     * Harness journal, which proves the Harness finished it. A Turn that
+     * Java failed or cancelled itself answers false.
+     */
+    public boolean isHarnessSettledPrompt(String tenantId, String sessionId,
+            String promptId);
 
     public void cancelBeforeAdmission(String tenantId, String sessionId,
             String turnId, String owner);
@@ -193,4 +233,12 @@ public interface TurnExecutionStore {
 
     public boolean failRecoveryBlockedTurn(String tenantId, String sessionId,
             String turnId, String owner, String message);
+
+    /**
+     * Merges sanitized Turn phase timings into {@code ma_turn.phase_timings_json} without
+     * altering Turn status, optimistic version, digests, or journal state.
+     */
+    default void mergeTurnPhaseTimings(String tenantId, String sessionId,
+            String turnId, TurnPhaseTimings timings) {
+    }
 }

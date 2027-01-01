@@ -85,6 +85,8 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 const { ScheduledTasksDialog } = await import('./ScheduledTasksDialog');
+const { default: styles } = await import('./ScheduledTasksDialog.module.css');
+const historyToggle = `.${styles.runsToggle}[aria-expanded]`;
 const { I18nProvider } = await import('../../i18n');
 const { WebShellPortalRootContext } = await import('../../portalRoot');
 const { AutofixPrContext } = await import('../autofixPr/AutofixPrContext');
@@ -129,6 +131,7 @@ async function mount(
     currentSessionSchedulingAvailable?: boolean;
     gateAvailable?: boolean;
     deliveryAvailable?: boolean;
+    multiDeliveryAvailable?: boolean;
     observedContactsAvailable?: boolean;
     primaryWorkspaceCwd?: string;
     autofixPrWatchesAvailable?: boolean;
@@ -191,6 +194,7 @@ async function mount(
               }
               gateAvailable={nextOpts.gateAvailable}
               deliveryAvailable={nextOpts.deliveryAvailable}
+              multiDeliveryAvailable={nextOpts.multiDeliveryAvailable}
               observedContactsAvailable={nextOpts.observedContactsAvailable}
               primaryWorkspaceCwd={nextOpts.primaryWorkspaceCwd}
               autofixPrWatchesAvailable={nextOpts.autofixPrWatchesAvailable}
@@ -225,6 +229,18 @@ async function flush() {
     await Promise.resolve();
     await Promise.resolve();
   });
+}
+
+function taskAction(label: string, index = 0) {
+  const trigger = document.querySelectorAll('[aria-label="More task actions"]')[
+    index
+  ];
+  act(() => {
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  return document.querySelector(`[role="menuitem"][aria-label="${label}"]`);
 }
 
 function click(el: Element | null | undefined) {
@@ -382,7 +398,7 @@ describe('ScheduledTasksDialog editing', () => {
 
   it('prefills the gate on edit and clears it with null', async () => {
     await mount([baseTask({ gate: './probe.sh' })], { gateAvailable: true });
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     const gateField = document.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Gate command (optional)"]',
     );
@@ -408,10 +424,8 @@ describe('ScheduledTasksDialog editing', () => {
         gateAvailable: true,
       },
     );
-    for (const button of Array.from(
-      document.querySelectorAll('[aria-label="Edit"]'),
-    )) {
-      click(button);
+    for (const index of [0, 1]) {
+      click(taskAction('Edit', index));
       click(findButton('Save'));
       await flush();
     }
@@ -425,7 +439,7 @@ describe('ScheduledTasksDialog editing', () => {
     await mount([baseTask({ recurring: false, gate: null })], {
       gateAvailable: true,
     });
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     expect(
       document.querySelector('[aria-label="Gate command (optional)"]'),
     ).toBeNull();
@@ -442,7 +456,7 @@ describe('ScheduledTasksDialog editing', () => {
     await mount([baseTask({ recurring: false, gate: './probe.sh' })], {
       gateAvailable: true,
     });
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     const gateField = document.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Gate command (optional)"]',
     );
@@ -485,7 +499,7 @@ describe('ScheduledTasksDialog editing', () => {
     const { rerender } = await mount([baseTask({ gate: './probe.sh' })], {
       gateAvailable: true,
     });
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     input(
       document.querySelector<HTMLTextAreaElement>(
         'textarea[aria-label="Gate command (optional)"]',
@@ -517,7 +531,7 @@ describe('ScheduledTasksDialog editing', () => {
   it('keeps a multi-line gate intact through an edit', async () => {
     const gate = 'for f in a b\ndo check "$f"\ndone';
     await mount([baseTask({ gate })], { gateAvailable: true });
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     const gateField = document.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Gate command (optional)"]',
     );
@@ -558,7 +572,7 @@ describe('ScheduledTasksDialog editing', () => {
     expect(text).toContain(
       `last run failed: exited with code 1 · quiet ×41 · last delivered ${new Date(delivered).toLocaleString()} · 2 failures`,
     );
-    click(document.querySelector('button[aria-expanded]'));
+    click(document.querySelector(historyToggle));
     const items = Array.from(document.querySelectorAll('li')).map(
       (item) => item.textContent ?? '',
     );
@@ -748,18 +762,16 @@ describe('ScheduledTasksDialog editing', () => {
   it('uses flat icons for task actions and session mode status', async () => {
     await mount([baseTask({ sessionMode: 'per_run' })]);
 
-    for (const label of ['Run now', 'Edit', 'Delete']) {
+    for (const label of ['Run now', 'More task actions']) {
       const action = document.querySelector(`[aria-label="${label}"]`);
       expect(action?.querySelector('svg')).not.toBeNull();
       expect(action?.textContent?.trim()).toBe('');
     }
-    expect(
-      document
-        .querySelector(
-          '[title="Each run gets a clean context and its own conversation."]',
-        )
-        ?.querySelector('svg'),
-    ).not.toBeNull();
+    const sessionMode = document.querySelector(
+      '[title="Each run gets a clean context and its own conversation."]',
+    );
+    expect(sessionMode).not.toBeNull();
+    expect(sessionMode?.querySelector('svg')).not.toBeNull();
   });
   it('keeps the prompt placeholder outside the editable textbox', async () => {
     await mount([]);
@@ -940,7 +952,7 @@ describe('ScheduledTasksDialog editing', () => {
     await mount([baseTask({})]);
 
     // Open the edit form for the (only) task.
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
 
     // The cron reverses onto the structured pickers (weekdays @ 12:30) and the
     // name/prompt are prefilled — not left blank as they would be for create.
@@ -1008,7 +1020,7 @@ describe('ScheduledTasksDialog editing', () => {
       ],
     });
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
 
     const model = Array.from(document.querySelectorAll('select')).find(
@@ -1039,7 +1051,7 @@ describe('ScheduledTasksDialog editing', () => {
     const promptText = '@mcp:amap-maps3 /agent-reproduce-align @ext:clickhouse';
     await mount([baseTask({ prompt: promptText })]);
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
 
     const tags = Array.from(
       document.querySelectorAll<HTMLElement>('[data-prompt-tag-serialized]'),
@@ -1073,7 +1085,7 @@ describe('ScheduledTasksDialog editing', () => {
       baseTask({ prompt: '@ext:clickhouse /review @mcp:repo-tools' }),
     ]);
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     const removeButtons = document.querySelectorAll('[data-prompt-tag-remove]');
     expect(removeButtons).toHaveLength(3);
     expect(removeButtons[0]?.getAttribute('aria-label')).toBe(
@@ -1100,7 +1112,7 @@ describe('ScheduledTasksDialog editing', () => {
       baseTask({ prompt: '@ext:clickhouse /review @mcp:repo-tools' }),
     ]);
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     const removeButtons = document.querySelectorAll('[data-prompt-tag-remove]');
     expect(removeButtons).toHaveLength(3);
 
@@ -1123,7 +1135,7 @@ describe('ScheduledTasksDialog editing', () => {
     const promptText = '@ext:clickhouse /review @mcp:repo-tools';
     await mount([baseTask({ prompt: promptText })]);
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     const prompt = document.querySelector<HTMLElement>('[role="textbox"]');
     if (!prompt) throw new Error('prompt editor not found');
     const range = document.createRange();
@@ -1151,7 +1163,7 @@ describe('ScheduledTasksDialog editing', () => {
       baseTask({ prompt: 'check /var/log and then /agent-reproduce-align' }),
     ]);
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
 
     const tags = Array.from(
       document.querySelectorAll<HTMLElement>('[data-prompt-tag-serialized]'),
@@ -1168,7 +1180,7 @@ describe('ScheduledTasksDialog editing', () => {
     const promptText = `check /${'\\a'.repeat(30)}/ after`;
     await mount([baseTask({ prompt: promptText })]);
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
 
     expect(document.querySelector('[role="textbox"]')?.textContent).toContain(
       promptText,
@@ -1470,7 +1482,7 @@ describe('ScheduledTasksDialog editing', () => {
   it('an unrepresentable cron lands in the custom field, losslessly', async () => {
     await mount([baseTask({ cron: '0 9 * * 1,3,5' })]); // day-of-week list
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     const frequency = findFrequencySelect();
     expect(frequency?.value).toBe('custom');
 
@@ -1499,9 +1511,7 @@ describe('ScheduledTasksDialog run history', () => {
 
     // Collapsed by default — no list items rendered.
     expect(document.querySelectorAll('li').length).toBe(0);
-    const toggle = document.querySelector<HTMLButtonElement>(
-      'button[aria-expanded]',
-    );
+    const toggle = document.querySelector<HTMLButtonElement>(historyToggle);
     expect(toggle?.textContent).toBe('Run history (2)');
 
     click(toggle);
@@ -1529,7 +1539,7 @@ describe('ScheduledTasksDialog run history', () => {
     ]);
 
     const histories = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
+      document.querySelectorAll<HTMLButtonElement>(historyToggle),
     );
     expect(histories.map((button) => button.textContent)).toEqual([
       'Run history (1)',
@@ -1575,11 +1585,16 @@ describe('ScheduledTasksDialog run history', () => {
 
   it('shows no run-history toggle for a task that has never fired', async () => {
     await mount([baseTask({ runs: [] })]);
-    expect(document.querySelector('button[aria-expanded]')).toBeNull();
+    expect(document.querySelector(historyToggle)).toBeNull();
   });
 });
 
 describe('ScheduledTasksDialog run now', () => {
+  beforeEach(() => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    return () => confirm.mockRestore();
+  });
+
   it('lets the daemon run a per-run task without enqueueing its controller session', async () => {
     const onRunPrompt = vi.fn();
     await mount(
@@ -1641,7 +1656,7 @@ describe('ScheduledTasksDialog run now', () => {
     await flush();
     expect(onRunPrompt).toHaveBeenCalledTimes(1);
     // The literal the daemon-side copy is pinned to in
-    // packages/cli/src/runtime/scheduled-task-run.test.ts: the two copies
+    // packages/serve/src/support/runtime/scheduled-task-run.test.ts: the two copies
     // must not drift apart.
     expect(onRunPrompt).toHaveBeenCalledWith(
       'Manual run of a gated scheduled task. The scheduler runs its gate command before each scheduled fire; for this manual run, run that command yourself first, exactly as written, as a shell command:\n' +
@@ -2163,7 +2178,7 @@ describe('ScheduledTasksDialog run now', () => {
       actions.listScheduledTasks.mockResolvedValue([sibling]);
       actions.deleteScheduledTask.mockResolvedValue(undefined);
       actions.runScheduledTask.mockResolvedValue(sibling);
-      click(document.querySelector('[aria-label="Delete"]'));
+      click(taskAction('Delete'));
       await flush();
       expect(actions.deleteScheduledTask).toHaveBeenCalledWith(
         't1',
@@ -2300,11 +2315,11 @@ describe('ScheduledTasksDialog view-history (bound session)', () => {
       ],
       { onOpenSession },
     );
-    // A bound task shows a "View conversation" control (with a run count) that
-    // opens its session transcript — not the inline expand toggle.
     const btn = findButton('View conversation (1)');
     expect(btn).toBeDefined();
-    expect(document.querySelector('button[aria-expanded]')).toBeNull();
+    expect(findButton('Run history (1)')?.getAttribute('aria-expanded')).toBe(
+      'false',
+    );
     click(btn);
     expect(onOpenSession).toHaveBeenCalledWith('sess-42');
   });
@@ -2328,7 +2343,7 @@ describe('ScheduledTasksDialog view-history (bound session)', () => {
       baseTask({ sessionId: 'sess-42', runs: [{ at: 1_700_000_100_000 }] }),
     ]);
     expect(findButton('View conversation (1)')).toBeUndefined();
-    expect(document.querySelector('button[aria-expanded]')).not.toBeNull();
+    expect(document.querySelector(historyToggle)).not.toBeNull();
   });
 });
 
@@ -2438,7 +2453,7 @@ describe('ScheduledTasksDialog multi-workspace', () => {
       click(
         mode === 'create'
           ? findButton('New scheduled task')
-          : document.querySelector('[aria-label="Edit"]'),
+          : taskAction('Edit'),
       );
       expect(findWorkspaceSelect()).toBeUndefined();
       const field = document.querySelector(
@@ -3048,7 +3063,7 @@ describe('ScheduledTasksDialog multi-workspace', () => {
     );
 
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    click(document.querySelector('[aria-label="Delete"]'));
+    click(taskAction('Delete'));
     await flush();
     expect(actions.deleteScheduledTask).toHaveBeenCalledWith(
       's1',
@@ -3063,7 +3078,7 @@ describe('ScheduledTasksDialog multi-workspace', () => {
       primary: [],
       'id-other': [baseTask({ id: 's1', name: 'Second task' })],
     });
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     const wsSelect = findWorkspaceSelect();
     // The picker is shown (so the user sees the workspace) but disabled — a
     // PATCH can't move a task between per-workspace files.
@@ -3085,7 +3100,7 @@ describe('ScheduledTasksDialog multi-workspace', () => {
     });
     actions.loadProviders.mockResolvedValue({ providers: [] });
 
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
 
     expect(actions.listSessionGroups).toHaveBeenCalledWith('/repo/other');
@@ -3125,7 +3140,7 @@ describe('ScheduledTasksDialog multi-workspace', () => {
       });
       actions.loadProviders.mockResolvedValue({ providers: [] });
       actions.createSessionGroup.mockResolvedValue({ id: 'created-group' });
-      click(document.querySelector('[aria-label="Edit"]'));
+      click(taskAction('Edit'));
       await flush();
       expect(actions.listSessionGroups).toHaveBeenCalledWith('/repo/other');
       expect(actions.loadProviders).toHaveBeenCalledWith('/repo/other');
@@ -3175,7 +3190,7 @@ describe('ScheduledTasksDialog multi-workspace', () => {
     const providers = deferred();
     actions.listSessionGroups.mockReturnValue(groups.promise);
     actions.loadProviders.mockReturnValue(providers.promise);
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
 
     await rerender(
@@ -3471,6 +3486,10 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     kind: 'channel',
     target: { channelName: 'team-bot', type: 'chat', id: 'group-1' },
   };
+  const webhookDelivery: DaemonChannelDelivery = {
+    kind: 'channel',
+    target: { channelName: 'ops-bot', type: 'chat', id: 'default' },
+  };
   const contacts = {
     users: [
       {
@@ -3608,6 +3627,134 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     });
   }
 
+  it('creates a per-run task without delivery on a multi-delivery daemon', async () => {
+    await mount([], { ...options, multiDeliveryAvailable: true });
+    await openCreate();
+    expect(findSessionModeSelect()?.value).toBe('per_run');
+    click(findButton('Create'));
+    await flush();
+    const [request] = actions.createScheduledTask.mock.calls[0]!;
+    expect(request).not.toHaveProperty('delivery');
+    expect(request).not.toHaveProperty('deliveries');
+  });
+
+  it('loads contacts once and keeps destinations independent across selected Channels', async () => {
+    const opsContact = {
+      ...contacts.groups[0]!,
+      channelName: 'ops-bot',
+      id: 'ops-group',
+    };
+    actions.listChannelObservedContacts.mockResolvedValue({
+      ...contacts,
+      groups: [...contacts.groups, opsContact],
+    });
+    await mount([], { ...options, multiDeliveryAvailable: true });
+    await openCreate();
+    select(findSessionModeSelect()!, 'dedicated');
+    select(channelSelect(), 'team-bot');
+    await flush();
+    select(channelSelect(), 'ops-bot');
+    await flush();
+    expect(actions.listChannelObservedContacts).toHaveBeenCalledTimes(1);
+
+    const [team, ops] = document.querySelectorAll('fieldset');
+    const teamSuggestions = team?.querySelector<HTMLSelectElement>(
+      'select[id$="-suggestion"]',
+    );
+    const opsSuggestions = ops?.querySelector<HTMLSelectElement>(
+      'select[id$="-suggestion"]',
+    );
+    expect(teamSuggestions?.id).not.toBe(opsSuggestions?.id);
+    expect(teamSuggestions?.textContent).toContain('group-1');
+    expect(teamSuggestions?.textContent).not.toContain('ops-group');
+    expect(opsSuggestions?.textContent).toContain('ops-group');
+    expect(opsSuggestions?.textContent).not.toContain('group-1');
+    select(teamSuggestions!, JSON.stringify(delivery.target));
+    click(findButton('Create'));
+    await flush();
+    expect(actions.createScheduledTask).not.toHaveBeenCalled();
+
+    const opsDelivery = {
+      kind: 'channel',
+      target: { channelName: 'ops-bot', type: 'chat', id: 'ops-group' },
+    };
+    select(opsSuggestions!, JSON.stringify(opsDelivery.target));
+    click(findButton('Create'));
+    await flush();
+    const [request] = actions.createScheduledTask.mock.calls[0]!;
+    expect(request).toHaveProperty('deliveries', [delivery, opsDelivery]);
+    expect(request).not.toHaveProperty('delivery');
+  });
+
+  it('keeps saved targets on unrelated edits and sends a plural update when a target is removed', async () => {
+    useConfiguredWebhook();
+    const sessionId = '10000000-0000-4000-8000-000000000001';
+    await mount(
+      [
+        baseTask({
+          sessionId,
+          delivery,
+          deliveries: [delivery, webhookDelivery],
+        }),
+      ],
+      { ...options, multiDeliveryAvailable: true },
+    );
+    expect(
+      container?.querySelector('[data-testid="scheduled-task-delivery"]')
+        ?.textContent,
+    ).toContain('team-bot · group-1; ops-bot · default');
+    click(taskAction('Edit'));
+    await flush();
+    expect(channelSelect().disabled).toBe(true);
+    click(findButton('Save'));
+    await flush();
+    const [, unrelatedPatch] = actions.updateScheduledTask.mock.calls[0]!;
+    expect(unrelatedPatch).not.toHaveProperty('delivery');
+    expect(unrelatedPatch).not.toHaveProperty('deliveries');
+
+    click(taskAction('Edit'));
+    await flush();
+    click(findButton('Remove ops-bot'));
+    expect(channelSelect().disabled).toBe(false);
+    expect(channelSelect().textContent).toContain('ops-bot');
+    expect(channelSelect().textContent).not.toContain('team-bot');
+    click(findButton('Save'));
+    await flush();
+    const [, deliveryPatch, , expectedSessionId] =
+      actions.updateScheduledTask.mock.calls[1]!;
+    expect(deliveryPatch).toHaveProperty('deliveries', [delivery]);
+    expect(deliveryPatch).not.toHaveProperty('delivery');
+    expect(expectedSessionId).toBe(sessionId);
+  });
+
+  it('blocks saving a multi-target draft when the daemon loses plural delivery support', async () => {
+    useConfiguredWebhook();
+    const { rerender } = await mount([], {
+      ...options,
+      multiDeliveryAvailable: true,
+    });
+    await openCreate();
+    select(findSessionModeSelect()!, 'dedicated');
+    select(channelSelect(), 'team-bot');
+    select(channelSelect(), 'ops-bot');
+    await flush();
+    await rerender({ ...options, multiDeliveryAvailable: false });
+    expect(channelSelect().disabled).toBe(true);
+    click(findButton('Create'));
+    await flush();
+    expect(actions.createScheduledTask).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'This daemon does not support Channel delivery changes.',
+    );
+    click(findButton('Discard delivery changes'));
+    expect(channelSelect().disabled).toBe(false);
+    click(findButton('Create'));
+    await flush();
+    const [request] = actions.createScheduledTask.mock.calls[0]!;
+    expect(request).not.toHaveProperty('delivery');
+    expect(request).not.toHaveProperty('deliveries');
+  });
+
   it.each(['dingtalk-webhook', 'feishu-webhook', 'wecom-webhook'])(
     'creates a task with the %s configured destination without contacts or a manual ID',
     async (type) => {
@@ -3648,7 +3795,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
         },
       };
       await mount([baseTask({ delivery: saved })], options);
-      click(document.querySelector('[aria-label="Edit"]'));
+      click(taskAction('Edit'));
       await flush();
       expect(targetInput().value).toBe(' unsupported-id ');
       expect(document.body.textContent).toContain(
@@ -3753,7 +3900,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
         reload: vi.fn(),
       });
       await mount([baseTask({ delivery })], options);
-      click(document.querySelector('[aria-label="Edit"]'));
+      click(taskAction('Edit'));
       await flush();
       expect(document.body.textContent).not.toContain(
         'No Channels are configured',
@@ -3984,7 +4131,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     expect(deliveryRow).not.toBeNull();
     expect(deliveryRow?.textContent).toContain('team-bot');
     expect(deliveryRow?.textContent).toContain('old-group');
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     expect(channelSelect().value).toBe('team-bot');
     expect(targetInput().value).toBe(' old-group ');
@@ -3998,7 +4145,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
       'delivery',
     );
     expect(stored).toMatchObject({ name: 'New name', delivery: saved });
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     expect(targetInput().value).toBe(' old-group ');
     expect(
@@ -4008,7 +4155,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
 
   it('updates a saved target and explicitly clears delivery with null', async () => {
     await mount([baseTask({ delivery })], options);
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     input(targetInput(), 'group-2');
     click(findButton('Save'));
@@ -4024,7 +4171,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
       undefined,
       null,
     );
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     select(channelSelect(), '');
     click(findButton('Save'));
@@ -4047,7 +4194,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
       deliveryAvailable: false,
     });
     expect(container?.textContent).toContain('group-1');
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     expect(actions.listChannelObservedContacts).not.toHaveBeenCalled();
     expect(targetInput().value).toBe(' group-1 ');
@@ -4080,7 +4227,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
 
   it('blocks a selected per-run conflict after delivery capability disappears', async () => {
     const { rerender } = await mount([baseTask({ delivery })], options);
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     select(findSessionModeSelect()!, 'per_run');
     await rerender({ ...options, deliveryAvailable: false });
@@ -4110,7 +4257,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     'blocks a %s to delivery when its capability disappears',
     async (operation) => {
       const { rerender } = await mount([baseTask({ delivery })], options);
-      click(document.querySelector('[aria-label="Edit"]'));
+      click(taskAction('Edit'));
       await flush();
       if (operation === 'clear') select(channelSelect(), '');
       else input(targetInput(), 'group-2');
@@ -4156,7 +4303,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
 
   it('keeps the chosen per-run mode and destination until the user explicitly clears delivery', async () => {
     await mount([baseTask({ delivery })], options);
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     expect(
       findSessionModeSelect()?.querySelector<HTMLOptionElement>(
@@ -4270,7 +4417,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
       new Error('Contacts unavailable'),
     );
     await mount([baseTask({ delivery })], options);
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     expect(targetInput().value).toBe('group-1');
     expect(document.body.textContent).toContain('Could not load Channels.');
@@ -4357,7 +4504,10 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     input(targetInput(), 'user-1');
     select(channelSelect(), 'ops-bot');
     await flush();
-    expect(typeSelect.value).toBe('chat');
+    expect(
+      document.querySelector<HTMLSelectElement>('#scheduled-task-delivery-type')
+        ?.value,
+    ).toBe('chat');
     expect(targetInput().value).toBe('');
     expect(suggestionSelect().textContent).toContain('ops-group');
     expect(suggestionSelect().textContent).not.toContain('group-1');
@@ -4389,7 +4539,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
       .mockReturnValueOnce(oldContacts.promise)
       .mockResolvedValue(currentContacts);
     const { rerender } = await mount([baseTask({ delivery })], options);
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     const originalInput = targetInput();
     await rerender({ ...options, observedContactsAvailable: false });
@@ -4418,7 +4568,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
         select(findSessionModeSelect()!, 'dedicated');
         select(channelSelect(), 'team-bot');
       } else {
-        click(document.querySelector('[aria-label="Edit"]'));
+        click(taskAction('Edit'));
         await flush();
       }
       input(targetInput(), rawId);
@@ -4463,7 +4613,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
       target: { ...delivery.target, id: ' group-1 ' },
     };
     await mount([baseTask({ delivery: saved })], options);
-    click(document.querySelector('[aria-label="Edit"]'));
+    click(taskAction('Edit'));
     await flush();
     expect(channelSelect().value).toBe('team-bot');
     expect(targetInput().value).toBe(' group-1 ');

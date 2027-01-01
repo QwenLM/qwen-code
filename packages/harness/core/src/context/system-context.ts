@@ -16,10 +16,8 @@
  *   - Cleared on `/clear` via `clearSystemContext()`.
  */
 
-import { internalGitArgs } from '../utils/gitCommandPolicy.js';
-import { execFileNoThrow } from '../utils/execFileNoThrow.js';
+import { getAutomaticGitStatus, runGitForContext } from '../utils/gitStatus.js';
 import {
-  createGitCommandEnv,
   GitMetadataProbeTimeoutError,
   readGitHead,
   resolveGitRepositoryLayout,
@@ -37,101 +35,15 @@ class GitSystemContextTimeoutError extends Error {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Git helpers
-// ---------------------------------------------------------------------------
+async function getDefaultBranch(read: (args: string[]) => Promise<string>) {
+  const ref = await read(['symbolic-ref', 'refs/remotes/origin/HEAD', '--short']);
+  if (ref) return ref.replace(/^origin\//, '');
 
-async function execGit(
-  args: string[],
-  cwd: string,
-  signal: AbortSignal,
-): Promise<{ ok: boolean; value: string; timedOut?: boolean }> {
-  signal.throwIfAborted();
-  const result = await execFileNoThrow(
-    'git',
-    [...internalGitArgs(), '-C', cwd, ...args],
-    {
-      timeout: 5000,
-      signal,
-      env: createGitCommandEnv(),
-      windowsProcessTreeCleanup: { source: 'system-context' },
-    },
-  );
-  signal.throwIfAborted();
-  return {
-    ok: result.code === 0,
-    value: result.code === 0 ? result.stdout.trim() : '',
-    ...(result.timedOut ? { timedOut: true } : {}),
-  };
-}
-
-/**
- * Best-effort preflight, not an isolation boundary: configuration can change
- * between this query and status. Query all effective scopes/includes, rather
- * than parsing only .git/config. Never log filter values (they can hold secrets).
- */
-async function getAutomaticStatus(cwd: string, signal: AbortSignal) {
-  let skipped: string | undefined;
-  try {
-    const filters = await execGit(
-      ['config', '--includes', '--null', '--name-only', '--list'],
-      cwd,
-      signal,
-    );
-    // --list succeeds even with no keys. Unlike --get-regexp, an exit code of
-    // 1 cannot be confused with "no matches" after a spawn/read failure.
-    if (
-      !filters.ok ||
-      filters.timedOut ||
-      (filters.value && !filters.value.endsWith('\0'))
-    ) {
-      skipped = 'not collected: Git filter configuration could not be verified';
-    } else if (
-      filters.value
-        .split('\0')
-        .some((key) => /^filter\.[\s\S]*\.(clean|process)$/i.test(key))
-    ) {
-      skipped = 'not collected: Git content filters are configured';
-    }
-  } catch {
-    signal.throwIfAborted();
-    skipped = 'not collected: Git filter configuration could not be verified';
-  }
-  if (skipped) return { ok: true, value: '', skipped, timedOut: false };
-  return {
-    ...(await execGit(
-      ['--no-optional-locks', 'status', '--short'],
-      cwd,
-      signal,
-    )),
-    skipped,
-  };
-}
-
-async function getDefaultBranch(
-  cwd: string,
-  signal: AbortSignal,
-): Promise<string> {
-  // Try symbolic-ref first (remote HEAD)
-  const ref = await execGit(
-    ['symbolic-ref', 'refs/remotes/origin/HEAD', '--short'],
-    cwd,
-    signal,
-  );
-  if (ref.ok && ref.value) {
-    // "origin/main" → "main"
-    return ref.value.replace(/^origin\//, '');
-  }
-  // Fallback: check common names in parallel
   const [main, master] = await Promise.all([
-    execGit(['rev-parse', '--verify', 'refs/heads/main'], cwd, signal),
-    execGit(['rev-parse', '--verify', 'refs/heads/master'], cwd, signal),
+    read(['rev-parse', '--verify', 'refs/heads/main']),
+    read(['rev-parse', '--verify', 'refs/heads/master']),
   ]);
-  return main.ok && main.value
-    ? 'main'
-    : master.ok && master.value
-      ? 'master'
-      : 'main';
+  return !main && master ? 'master' : 'main';
 }
 
 /**
@@ -158,33 +70,31 @@ async function getGitStatusForCwd(
   }
 
   try {
+    const read = async (args: string[]) => {
+      const result = await runGitForContext(cwd, args, 'system-context', signal);
+      return result.code === 0 ? result.stdout.trim() : '';
+    };
     const [head, mainBranch, status, log, userName] = await Promise.all([
       readGitHead(layout, {
         signal,
         timeoutMs: GIT_SYSTEM_CONTEXT_TIMEOUT_MS,
         throwOnTimeout: true,
       }),
-      getDefaultBranch(cwd, signal),
-      getAutomaticStatus(cwd, signal),
-      execGit(
-        ['--no-optional-locks', 'log', '--oneline', '-n', '5'],
-        cwd,
-        signal,
-      ),
-      execGit(['config', 'user.name'], cwd, signal),
+      getDefaultBranch(read),
+      getAutomaticGitStatus(cwd, ['--short'], 'system-context', signal),
+      read(['--no-optional-locks', 'log', '--oneline', '-n', '5']),
+      read(['config', 'user.name']),
     ]);
 
     // An empty successful status is clean. Any failure is unknown and must not
     // be presented to the model as a clean working tree.
-    if (!status.ok) {
+    if (status.code !== 0) {
       if (status.timedOut) throw new GitSystemContextTimeoutError();
       return null;
     }
 
     const branch = head?.branch ?? 'HEAD';
-    const statusValue = status.value;
-    const logValue = log.ok ? log.value : '';
-    const userNameValue = userName.ok ? userName.value : '';
+    const statusValue = status.stdout.trim();
 
     const truncated = statusValue.length > MAX_STATUS_CHARS;
     const truncatedStatus = truncated
@@ -200,9 +110,9 @@ async function getGitStatusForCwd(
       'This is the git status at the start of the conversation. Note that this status is a snapshot in time, and will not update during the conversation.',
       `Current branch: ${branch}`,
       `Main branch (you will usually use this for PRs): ${mainBranch}`,
-      ...(userNameValue ? [`Git user: ${userNameValue}`] : []),
+      ...(userName ? [`Git user: ${userName}`] : []),
       `Status:\n${status.skipped ? `(${status.skipped}; working-tree cleanliness is unknown)` : truncatedStatus || '(clean)'}`,
-      `Recent commits:\n${logValue}`,
+      `Recent commits:\n${log}`,
     ].join('\n\n');
   } catch (err) {
     if (signal.aborted) {

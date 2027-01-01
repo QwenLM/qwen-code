@@ -5,6 +5,8 @@ import java.util.List;
 
 /** Persistence boundary for logical Runtime Sessions. */
 public interface RuntimeSessionRepository {
+    public RuntimeMountOperation.Store mountOperations();
+
     public RuntimeSessionRecord findOrCreate(RuntimeSessionRecord candidate);
 
     public RuntimeSessionRecord findById(RuntimeScope scope, String runtimeSessionId);

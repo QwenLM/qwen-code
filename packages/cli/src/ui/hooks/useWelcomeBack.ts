@@ -5,14 +5,13 @@
  */
 
 import { useState, useEffect, useCallback } from 'react';
+import type { ProjectSummaryInfo, Config } from '@qwen-code/qwen-code-core';
 import {
   clearWelcomeBackState,
   getProjectSummaryInfo,
   getWelcomeBackState,
   saveWelcomeBackRestartChoice,
-  type ProjectSummaryInfo,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/projectSummary.js';
 import { type Settings } from '../../config/settingsSchema.js';
 
 export interface WelcomeBackState {

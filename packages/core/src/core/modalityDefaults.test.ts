@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { invalidateModelCatalog } from '../models/model-catalog.js';
 import {
   defaultModalities,
+  isQwen4NativeEffortModel,
   isQwenFamilyWireModel,
   isTieredEffortWireModel,
 } from './modalityDefaults.js';
@@ -221,6 +222,10 @@ describe('defaultModalities', () => {
       ONLY_IMAGE_VIDEO('MiniMax-M3');
     });
 
+    it('returns image + video for MiniMax-M4', () => {
+      ONLY_IMAGE_VIDEO('MiniMax-M4');
+    });
+
     it('returns text-only for MiniMax-M2.5', () => {
       TEXT_ONLY('MiniMax-M2.5');
     });
@@ -300,6 +305,15 @@ describe('defaultModalities', () => {
         'mistralai/Mistral-Small-3.1-24B-Instruct-2503',
       ],
       ['mistral-small3.2 (Ollama)', IMAGE, 'mistral-small3.2:24b'],
+      ['gemma-3-27b-it', IMAGE, 'google/gemma-3-27b-it'],
+      ['gemma3 (Ollama)', IMAGE, 'gemma3:27b'],
+      ['gemma-3-12b-it', IMAGE, 'google/gemma-3-12b-it'],
+      ['gemma-4-E4B-it', IMAGE, 'google/gemma-4-E4B-it'],
+      ['gemma4 (Ollama)', IMAGE, 'gemma4:31b'],
+      ['gemma4:e4b (Ollama)', IMAGE, 'gemma4:e4b'],
+      ['gemma4:e2b (Ollama)', IMAGE, 'gemma4:e2b'],
+      ['gemma4:e4b quantized (Ollama)', IMAGE, 'gemma4:e4b-it-q4_K_M'],
+      ['gemma4:e4b behind an auth prefix', IMAGE, 'ollama:gemma4:e4b'],
     ]);
 
     casesFor('returns text-only for', [
@@ -310,6 +324,15 @@ describe('defaultModalities', () => {
         TEXT_ONLY,
         'mistralai/Mistral-Small-24B-Instruct-2501',
       ],
+      ['Gemma 3 1B (text model)', TEXT_ONLY, 'google/gemma-3-1b-it'],
+      ['Gemma 3 270M (text model)', TEXT_ONLY, 'google/gemma-3-270m-it'],
+      ['gemma3:1b (Ollama)', TEXT_ONLY, 'gemma3:1b'],
+      ['gemma3:1b QAT (Ollama)', TEXT_ONLY, 'gemma3:1b-it-qat'],
+      ['gemma3:1b behind an auth prefix', TEXT_ONLY, 'ollama:gemma3:1b'],
+      ['gemma-3:1b', TEXT_ONLY, 'gemma-3:1b'],
+      ['gemma3:270m (Ollama)', TEXT_ONLY, 'gemma3:270m'],
+      ['gemma3:270m QAT (Ollama)', TEXT_ONLY, 'gemma3:270m-it-qat'],
+      ['Gemma 2', TEXT_ONLY, 'google/gemma-2-9b-it'],
     ]);
   });
 
@@ -355,12 +378,15 @@ describe('isQwenFamilyWireModel', () => {
 });
 
 describe('isTieredEffortWireModel', () => {
-  it('matches the qwen3.8-max family including snapshots and aliases', () => {
+  it('matches the qwen3.8-max and qwen3.8-flash families including snapshots and aliases', () => {
     expect(isTieredEffortWireModel('qwen3.8-max')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-preview')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-2026-01-15')).toBe(true);
     expect(isTieredEffortWireModel('qwen3.8-max-latest')).toBe(true);
     expect(isTieredEffortWireModel('Qwen3.8-Max')).toBe(true);
+    expect(isTieredEffortWireModel('qwen3.8-flash')).toBe(true);
+    expect(isTieredEffortWireModel('qwen3.8-flash-latest')).toBe(true);
+    expect(isTieredEffortWireModel('Qwen3.8-Flash')).toBe(true);
   });
 
   it('matches the invite-series and qwen4 prefixes case-insensitively', () => {
@@ -392,6 +418,13 @@ describe('isTieredEffortWireModel', () => {
       }),
     ).toBe(false);
     expect(
+      isTieredEffortWireModel('qwen3.8-flash', {
+        thinking: true,
+        toggleOnly: true,
+        disableField: 'enable_thinking',
+      }),
+    ).toBe(false);
+    expect(
       isTieredEffortWireModel('qwen4-plus', {
         thinking: true,
         efforts: ['low', 'high'],
@@ -399,5 +432,22 @@ describe('isTieredEffortWireModel', () => {
         disableField: 'reasoning_effort',
       }),
     ).toBe(true);
+  });
+});
+
+describe('isQwen4NativeEffortModel', () => {
+  it('matches qwen4-max and qwen4-35b variants case-insensitively', () => {
+    expect(isQwen4NativeEffortModel('qwen4-max')).toBe(true);
+    expect(isQwen4NativeEffortModel('Qwen4-Max-2026-10-01')).toBe(true);
+    expect(isQwen4NativeEffortModel('qwen4-35b-a3b')).toBe(true);
+    expect(isQwen4NativeEffortModel('Qwen4-35B-A3B-Q4_K_M')).toBe(true);
+  });
+
+  it('rejects other qwen4 routes, legacy tiered models, and non-qwen ids', () => {
+    expect(isQwen4NativeEffortModel('qwen4')).toBe(false);
+    expect(isQwen4NativeEffortModel('qwen4-plus')).toBe(false);
+    expect(isQwen4NativeEffortModel('qwen3.8-max')).toBe(false);
+    expect(isQwen4NativeEffortModel('company-qwen4-35b-a3b')).toBe(false);
+    expect(isQwen4NativeEffortModel(undefined)).toBe(false);
   });
 });

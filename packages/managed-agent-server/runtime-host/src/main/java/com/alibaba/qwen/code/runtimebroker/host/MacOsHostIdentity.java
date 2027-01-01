@@ -9,20 +9,23 @@ import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 
 public final class MacOsHostIdentity {
     private static final int MAX_BYTES = 64 * 1024;
     private static final Pattern PLATFORM_UUID = Pattern.compile("\"IOPlatformUUID\"\\s*=\\s*\"([^\"]+)\"");
-    private static String machineId;
+    private static final AtomicReference<String> MACHINE_ID = new AtomicReference<>();
 
     private MacOsHostIdentity() {}
 
-    public static synchronized String machineId() throws IOException {
-        if (machineId == null) {
-            machineId = parseMachineId(read("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"));
+    public static String machineId() throws IOException {
+        String cached = MACHINE_ID.get();
+        if (cached != null) {
+            return cached;
         }
-        return machineId;
+        String parsed = parseMachineId(read("/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"));
+        return MACHINE_ID.compareAndSet(null, parsed) ? parsed : MACHINE_ID.get();
     }
 
     public static String bootId() throws IOException {

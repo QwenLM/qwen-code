@@ -39,8 +39,9 @@ Configuration contains only `apiUrl`, `tenantId`, `actorId`, and `signingKeyFile
 The upstream must be a loopback HTTP origin. Read the signing key as exact UTF-8
 bytes and require an independent browser bearer token. Reuse the current signing
 proxy, static assets, and Host/Origin/authentication middleware. Expose only the
-Managed proxy, artifact content, boot data, authentication probe, and static UI;
-all ordinary daemon routes, ACP, and WebSocket entry points remain unavailable.
+Managed proxy, artifact content, boot data, authentication probe, static UI,
+and the read-only `GET /v1/agents/sessions/{sessionId}/hook-catalog` operation.
+All ordinary daemon routes, ACP, and WebSocket entry points remain unavailable.
 Do not initialize a daemon Runtime or broaden the existing local runner.
 
 The gateway uses the existing Managed-only `ManagedAgentWebShell` UI, without

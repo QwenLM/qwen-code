@@ -53,6 +53,7 @@ import type { BusinessInfo } from '../qoder/business-info.js';
 import type { LlmGenerationConfig } from '../config/generation-config.js';
 import type { AttachmentToolUseContext } from '../attachments/types.js';
 import type { SystemPrompt } from '../prompts/types.js';
+import type { ProjectInstructionBytes } from '../utils/projectInstructionBudget.js';
 
 export type {
   ForkedAgentCompletion,
@@ -88,6 +89,8 @@ export interface ForkedAgentParams {
    * Passed as `preProjectedMessages` to query(), bypassing normalizeMessagesForAPI().
    */
   forkContextMessages?: readonly ModelStreamMessage[];
+  /** Project-instruction budget remaining in the inherited prefix. */
+  projectInstructionRemainingBytes?: ProjectInstructionBytes;
   /** Context baselines in that exact prefix, used for deduplication without replay. */
   contextAttachmentMessages?: readonly Message[];
   /** Label for logging / analytics (e.g. 'compact', 'partial-compact'). */
@@ -377,6 +380,8 @@ async function prepareAgentLoopFork(
         compactSelection: params.compactSelection,
         querySource: params.querySource,
         preProjectedMessages: forkContextMessages,
+        preProjectedProjectInstructionRemainingBytes:
+          params.projectInstructionRemainingBytes,
         messages:
           forkContextMessages && params.contextAttachmentMessages
             ? [...params.contextAttachmentMessages]

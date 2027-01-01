@@ -100,19 +100,21 @@ vi.mock('@opentui/react', async () => {
 vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
 vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
 
-import {
-  ToolConfirmationOutcome,
-  type Config,
-  type ToolCallConfirmationDetails,
-  type ToolConfirmationPayload,
-  type ToolExecuteConfirmationDetails,
-  type ToolPlanConfirmationDetails,
+import type {
+  Config,
+  ToolCallConfirmationDetails,
+  ToolConfirmationPayload,
+  ToolExecuteConfirmationDetails,
+  ToolPlanConfirmationDetails,
 } from '@qwen-code/qwen-code-core';
+import { formatAutoModeMessage } from '@qwen-code/qwen-code-core/permissions/auto-mode-messages.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   buildConfirmationPrompt,
   OpenTuiProjectHooksApprovalDialog,
   OpenTuiToolConfirmation,
 } from './dialogs-confirm.js';
+import { getCurrentLanguage, setLanguageAsync } from '../../i18n/index.js';
 import {
   layoutProjectHooksLines,
   PROJECT_HOOKS_DIALOG_DESCRIPTION,
@@ -140,7 +142,11 @@ const execDetails = (
 });
 
 const askDetails = (
-  options?: Array<{ label: string; description: string }>,
+  options?: Array<{
+    label: string;
+    description: string;
+    recommended?: boolean;
+  }>,
   onConfirm: (
     outcome: ToolConfirmationOutcome,
     payload?: ToolConfirmationPayload,
@@ -289,6 +295,27 @@ describe('buildConfirmationPrompt', () => {
     ]);
   });
 
+  it.each(['classifier_unavailable', 'consecutive_unavailable'] as const)(
+    'keeps Plan active for %s',
+    (reason) => {
+      const prompt = buildConfirmationPrompt(
+        {
+          ...execDetails(true),
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+        },
+        true,
+      );
+      expect(prompt.options.map((option) => option.value)).toEqual([
+        ToolConfirmationOutcome.ProceedOnce,
+        ToolConfirmationOutcome.Cancel,
+      ]);
+    },
+  );
+
   it('does not offer the AUTO-mode switch for an unrelated fallback reason', () => {
     const values = buildConfirmationPrompt(
       {
@@ -316,6 +343,36 @@ describe('OpenTuiToolConfirmation', () => {
     mocks.state.dimensions = { width: 110, height: 40 };
   });
 
+  it('localizes the AUTO warning and keeps the diagnostic', async ({
+    onTestFinished,
+  }) => {
+    const previous = getCurrentLanguage();
+    onTestFinished(() => setLanguageAsync(previous));
+    await setLanguageAsync('zh');
+    const reason = 'classifier_unavailable';
+    const { container } = render(
+      <OpenTuiToolConfirmation
+        call={{
+          callId: 'call-1',
+          name: 'run_shell_command',
+          confirmationDetails: {
+            ...execDetails(),
+            autoModeFallback: {
+              reason,
+              detail: 'timeout',
+              message: formatAutoModeMessage(reason, 'timeout'),
+            },
+          },
+        }}
+        config={trustedConfig}
+        onSettled={vi.fn()}
+      />,
+    );
+    expect(container.textContent).toContain(
+      '⚠ 自动模式无法判断此操作是否安全 (timeout)',
+    );
+  });
+
   it('settles Cancel on Esc exactly once, whatever arrives afterwards', () => {
     const onConfirm = vi.fn(async () => {});
     const onSettled = vi.fn();
@@ -339,6 +396,22 @@ describe('OpenTuiToolConfirmation', () => {
       undefined,
     );
     expect(onSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the agent that made the call', () => {
+    const { container } = render(
+      <OpenTuiToolConfirmation
+        call={{
+          callId: 'call-1',
+          name: 'run_shell_command',
+          confirmationDetails: { ...execDetails(), onConfirm: vi.fn() },
+          requestedBy: 'helper',
+        }}
+        config={trustedConfig}
+        onSettled={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain('Requested by helper');
   });
 
   it('commits the highlighted outcome on Enter', () => {
@@ -495,6 +568,105 @@ describe('OpenTuiToolConfirmation', () => {
         'screen-reader-unselected-submit-tab',
       );
       expect(submit?.textContent?.trim()).toBe('Submit');
+    });
+
+    it('renders one localized marker on the option row and keeps the raw answer', async () => {
+      await setLanguageAsync('zh');
+      try {
+        const answers: ToolConfirmationPayload[] = [];
+        const details = askDetails(
+          [
+            {
+              label: 'PostgreSQL (Recommended)',
+              description: 'relational',
+              recommended: true,
+            },
+            { label: 'SQLite', description: 'embedded' },
+          ],
+          async (_outcome, payload) => {
+            if (payload) answers.push(payload);
+          },
+        );
+        const container = mount(details);
+        const text = container.textContent ?? '';
+        expect(text).toContain('PostgreSQL（推荐）');
+        expect(text).not.toContain('(Recommended)');
+
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {});
+        expect(answers).toEqual([
+          { answers: { 0: 'PostgreSQL (Recommended)' } },
+        ]);
+      } finally {
+        await setLanguageAsync('en');
+      }
+    });
+
+    it('decorates comma-bearing recommended options and leaves coinciding custom text undecorated in the review tab', async () => {
+      await setLanguageAsync('zh');
+      vi.useFakeTimers();
+      try {
+        const answers: ToolConfirmationPayload[] = [];
+        const details: ToolCallConfirmationDetails = {
+          type: 'ask_user_question',
+          title: 'Please answer the following questions:',
+          questions: [
+            {
+              header: 'API',
+              question: 'Pick protocol',
+              multiSelect: true,
+              options: [
+                {
+                  label: 'API, v2',
+                  description: 'v2 API',
+                  recommended: true,
+                },
+                { label: 'gRPC', description: 'gRPC' },
+              ],
+            },
+            {
+              header: 'Policy',
+              question: 'Pick policy',
+              multiSelect: false,
+              options: [
+                { label: 'A', description: 'default', recommended: true },
+                { label: 'B', description: 'alt' },
+              ],
+            },
+          ],
+          onConfirm: async (_outcome, payload) => {
+            if (payload) answers.push(payload);
+          },
+        };
+        const container = mount(details);
+        // Q1 multi-select: select "API, v2" + "gRPC"
+        press({ name: 'space', sequence: ' ' });
+        press({ name: 'down', sequence: '' });
+        press({ name: 'space', sequence: ' ' });
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {
+          vi.advanceTimersByTime(200);
+        });
+        // Q2 single-select: move to custom row and type "A" (exact match to recommended option 1)
+        press({ name: 'down', sequence: '' });
+        press({ name: 'down', sequence: '' });
+        typeChars('A');
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {
+          vi.advanceTimersByTime(200);
+        });
+        const reviewText = container.textContent ?? '';
+        expect(reviewText).toContain('API: API, v2（推荐）, gRPC');
+        expect(reviewText).toContain('Policy: A');
+        expect(reviewText).not.toContain('Policy: A（推荐）');
+
+        press({ name: 'return', sequence: '\r' });
+        await act(async () => {});
+        expect(answers).toEqual([{ answers: { 0: 'API, v2, gRPC', 1: 'A' } }]);
+      } finally {
+        vi.useRealTimers();
+        await setLanguageAsync('en');
+      }
     });
 
     function typeChars(text: string) {

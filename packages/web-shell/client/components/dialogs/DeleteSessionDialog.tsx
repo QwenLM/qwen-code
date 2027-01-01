@@ -107,8 +107,8 @@ export function DeleteSessionDialog({
   // The current session is deletable (issue #12619), but deleting the session
   // the client is attached to tears its runtime down, so it is only offered
   // once nothing is running. Background work blocks any row, attached or not:
-  // the delete route has no idle guard, so confirming would kill work the
-  // sidebar row advertises and already refuses to delete.
+  // this dialog omits `requireIdle`, so confirming would kill work the sidebar
+  // row advertises and already refuses to delete.
   const blocksDelete = useCallback(
     (session: DaemonSessionSummary) =>
       sessionBlocksDelete(session, session.sessionId === currentSessionId),
@@ -224,10 +224,12 @@ export function DeleteSessionDialog({
       setDeleting(true);
       deleteSessions(idsToDelete)
         .then((res) => {
-          const succeeded = res.removed.length + res.notFound.length;
+          const deletedIds = [...res.removed, ...res.notFound];
+          const succeeded = deletedIds.length;
           const failed = res.errors.length;
 
           if (failed > 0 && succeeded > 0) {
+            onDeleted(deletedIds, { attachedSessionId });
             onError(
               new Error(
                 t('delete.partialFail', {

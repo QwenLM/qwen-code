@@ -5,16 +5,44 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { RequestError } from '@agentclientprotocol/sdk';
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   requestPermissionWithAbort,
   resolvePermissionOutcome,
   toPermissionOptions,
 } from './permissionUtils.js';
 
 describe('permissionUtils', () => {
+  it.each(['allow_session_workspace', 'allow_session_directory'])(
+    'requires %s to be offered and confirms the tool only once',
+    (optionId) => {
+      const response = { outcome: { outcome: 'selected' as const, optionId } };
+      const details = {
+        type: 'info' as const,
+        title: 'Read',
+        prompt: 'Read?',
+        onConfirm: vi.fn(),
+      };
+      expect(() => resolvePermissionOutcome(response, [], details)).toThrow(
+        'unoffered option',
+      );
+      expect(
+        resolvePermissionOutcome(
+          response,
+          [{ optionId, kind: 'allow_always', name: 'Session' }],
+          details,
+        ),
+      ).toEqual({
+        outcome: ToolConfirmationOutcome.ProceedOnce,
+        grantSessionAccess: true,
+      });
+    },
+  );
+
   describe('toPermissionOptions', () => {
     it('uses permissionRules for exec always-allow labels when available', () => {
       const options = toPermissionOptions({
@@ -67,6 +95,40 @@ describe('permissionUtils', () => {
         optionId: ToolConfirmationOutcome.Cancel,
         name: 'No, keep planning (esc)',
       });
+    });
+
+    it('requires a daemon approval id for an offered plan sub-session', () => {
+      const details = {
+        type: 'plan' as const,
+        title: 'Approve?',
+        plan: 'Approved',
+        canExecuteInSubSession: true,
+        onConfirm: vi.fn(),
+      };
+      const options = toPermissionOptions(details);
+      const outcome = {
+        outcome: 'selected' as const,
+        optionId: 'execute_in_sub_session',
+      };
+      expect(options[1]).toMatchObject({
+        optionId: outcome.optionId,
+        kind: 'allow_once',
+      });
+      expect(() =>
+        resolvePermissionOutcome({ outcome }, options, details),
+      ).toThrow('Missing sub-session');
+      const response = { outcome, _meta: { planApprovalId: 'req' } };
+      expect(resolvePermissionOutcome(response, options, details)).toEqual({
+        outcome: ToolConfirmationOutcome.RestorePrevious,
+        planApprovalId: 'req',
+      });
+      const ordinary = toPermissionOptions({
+        ...details,
+        canExecuteInSubSession: false,
+      });
+      expect(() =>
+        resolvePermissionOutcome(response, ordinary, details),
+      ).toThrow('unoffered option');
     });
 
     it('defaults prePlanMode to "default" when not provided in plan options', () => {
@@ -147,6 +209,57 @@ describe('permissionUtils', () => {
         optionId: ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault,
         name: 'Switch to Default Mode and allow once (recommended)',
         kind: 'allow_once',
+      });
+    });
+
+    it.each(['classifier_unavailable', 'consecutive_unavailable'] as const)(
+      'keeps Plan active for %s',
+      (reason) => {
+        const options = toPermissionOptions({
+          type: 'exec',
+          title: 'Run',
+          command: 'ls',
+          rootCommand: 'ls',
+          autoModeFallback: {
+            reason,
+            message: 'Classifier unavailable.',
+            inPlan: true,
+          },
+          onConfirm: vi.fn(),
+        });
+        expect(options.map((option) => option.optionId)).toEqual([
+          ToolConfirmationOutcome.ProceedOnce,
+          ToolConfirmationOutcome.Cancel,
+        ]);
+      },
+    );
+
+    it('forwards Plan context without changing the ACP fallback reason', () => {
+      const message =
+        "Auto Mode couldn't classify this action (timeout). Review it manually.";
+      const content = buildPermissionRequestContent({
+        type: 'info',
+        title: 'Search',
+        prompt: 'docs',
+        autoModeFallback: {
+          reason: 'classifier_unavailable',
+          inPlan: true,
+          message,
+          detail: 'timeout',
+        },
+        onConfirm: vi.fn(),
+      });
+      expect(content[0]).toMatchObject({
+        content: {
+          text: message,
+          _meta: {
+            autoModeFallback: {
+              reason: 'classifier_unavailable',
+              inPlan: true,
+              detail: 'timeout',
+            },
+          },
+        },
       });
     });
 
@@ -337,7 +450,36 @@ describe('permissionUtils', () => {
     });
   });
 
-  it('places classifier fallback guidance before other content', () => {
+  it('tags only the AUTO guidance and keeps plain text for older clients', () => {
+    const message =
+      'Auto mode reached its session denial limit (reason). Review it manually.';
+    const content = buildPermissionRequestContent({
+      type: 'exec',
+      title: 'Run',
+      command: 'test',
+      rootCommand: 'test',
+      warnings: [message],
+      autoModeFallback: { reason: 'total_denial', message, detail: 'reason' },
+      onConfirm: async () => undefined,
+    });
+    expect(content).toEqual([
+      {
+        type: 'content',
+        content: {
+          type: 'text',
+          text: message,
+          _meta: {
+            autoModeFallback: { reason: 'total_denial', detail: 'reason' },
+          },
+        },
+      },
+      { type: 'content', content: { type: 'text', text: message } },
+    ]);
+  });
+
+  it('keeps legacy classifier guidance untagged before other content', () => {
+    const message =
+      'Auto mode reached its session denial limit (timeout). Review it manually.';
     const content = buildPermissionRequestContent({
       type: 'edit',
       title: 'Confirm edit',
@@ -347,10 +489,7 @@ describe('permissionUtils', () => {
       originalContent: 'a',
       newContent: 'b',
       warnings: ['Existing warning'],
-      autoModeFallback: {
-        reason: 'classifier_unavailable',
-        message: 'Classifier unavailable. Default Mode is recommended.',
-      },
+      autoModeFallback: { reason: 'total_denial', message },
       onConfirm: async () => undefined,
     });
 
@@ -359,22 +498,39 @@ describe('permissionUtils', () => {
       'content',
       'diff',
     ]);
-    expect(content[0]).toMatchObject({
-      content: {
-        text: 'Classifier unavailable. Default Mode is recommended.',
-      },
+    expect(content[0]).toEqual({
+      type: 'content',
+      content: { type: 'text', text: message },
     });
   });
 
+  it('only offers reusable hook decisions for pinned inputs unless a rule forces a prompt', () => {
+    const details = {
+      type: 'info' as const,
+      title: 'Skill',
+      prompt: 'Review hooks',
+      permissionRules: [],
+      onConfirm: async () => undefined,
+    };
+    const hasAlways = (canTrustSkillHooks: boolean, forced = false) =>
+      toPermissionOptions({ ...details, canTrustSkillHooks }, forced).some(
+        (option) => option.kind === 'allow_always',
+      );
+    expect(hasAlways(true)).toBe(true);
+    expect(hasAlways(false)).toBe(false);
+    expect(hasAlways(true, true)).toBe(false);
+  });
+
   it('accepts only an option that was actually offered', () => {
-    const options = toPermissionOptions({
-      type: 'exec',
+    const details = {
+      type: 'exec' as const,
       title: 'Confirm shell',
       command: 'python script.py',
       rootCommand: 'python',
       hideAlwaysAllow: true,
       onConfirm: async () => undefined,
-    });
+    };
+    const options = toPermissionOptions(details);
     expect(
       resolvePermissionOutcome(
         {
@@ -384,8 +540,9 @@ describe('permissionUtils', () => {
           },
         },
         options,
+        details,
       ),
-    ).toBe(ToolConfirmationOutcome.ProceedOnce);
+    ).toMatchObject({ outcome: ToolConfirmationOutcome.ProceedOnce });
     expect(() =>
       resolvePermissionOutcome(
         {
@@ -395,6 +552,7 @@ describe('permissionUtils', () => {
           },
         },
         options,
+        details,
       ),
     ).toThrow('unoffered option');
   });
@@ -418,5 +576,33 @@ describe('permissionUtils', () => {
     controller.abort();
     await expect(request).rejects.toThrow('aborted');
     resolveRequest?.({} as never);
+  });
+
+  describe('permissionFailureHint', () => {
+    const reason = 'Workspace is already registered as "Saved Name".';
+    const data = { errorKind: 'desktop_project_request', hint: reason };
+
+    it('reads back the reason the log-safe channel kept in data.hint', () => {
+      expect(
+        permissionFailureHint(new RequestError(-32602, 'Invalid params', data)),
+      ).toBe(`: ${reason}`);
+    });
+
+    it('does not repeat a reason an unguarded channel left in the message', () => {
+      expect(
+        permissionFailureHint(RequestError.invalidParams(data, reason)),
+      ).toBe('');
+    });
+
+    it('adds nothing when the rejection carries no safe hint', () => {
+      expect(permissionFailureHint(new Error('ACP host disconnected'))).toBe(
+        '',
+      );
+      expect(permissionFailureHint({ data: { hint: '' } })).toBe('');
+      expect(permissionFailureHint({ data: { hint: 42 } })).toBe('');
+      expect(permissionFailureHint({})).toBe('');
+      expect(permissionFailureHint('disconnected')).toBe('');
+      expect(permissionFailureHint(null)).toBe('');
+    });
   });
 });

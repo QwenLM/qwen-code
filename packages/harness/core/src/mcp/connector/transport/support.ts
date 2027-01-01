@@ -13,20 +13,30 @@
 // without importing the client — which would be a cycle, since the client
 // dispatches to the connectors.
 
-import type { FetchLike } from '@modelcontextprotocol/client';
+import { OAuthErrorCode, type FetchLike } from '@modelcontextprotocol/client';
 import { ENV_PLUGIN_ROOT, ENV_PLUGIN_DATA } from '../../../config/brand.js';
 import {
   resolveMcpRequestTimeoutMs,
   resolveMcpToolHardTimeoutMs,
 } from '../../tools/mcp-timeouts.js';
-import { proxiedFetch, withFetchTimeouts } from '../../../utils/fetch.js';
+import {
+  proxiedFetch,
+  readLimitedResponseBody,
+  withFetchTimeouts,
+} from '../../../utils/fetch.js';
+import {
+  canIndicateInvalidCredentials,
+  isInvalidCredentialsCode,
+  tokenEndpointError,
+} from '../../../utils/oauth-flow.js';
 import { runLogger } from '../../../utils/runLogger.js';
 import { expandMcpEnvVars } from '../../mcpEnvExpansion.js';
 import type { EnvironmentSanitizationConfig } from '../../../services/environmentSanitization.js';
 import { getPluginDataDir } from '../../../plugins/pluginDirectories.js';
-import type {
-  McpPluginOwner,
-  MCPServerConfig,
+import {
+  getMcpProcessEnvironment,
+  type McpPluginOwner,
+  type MCPServerConfig,
 } from '../../mcpServerConfig.js';
 
 /** Default MCP request timeout. Lives here so the fetch wrapper can use it. */
@@ -45,7 +55,7 @@ export function createTransportRequestInit(
   _sanitizationConfig?: EnvironmentSanitizationConfig,
 ): RequestInit {
   const pluginEnv = getPluginEnvironment(mcpServerConfig.plugin);
-  const expansionEnv = { ...process.env, ...pluginEnv };
+  const expansionEnv = { ...getMcpProcessEnvironment(mcpServerConfig), ...pluginEnv };
 
   const expandedHeaders: Record<string, string> = {};
   if (mcpServerConfig.headers) {
@@ -166,13 +176,64 @@ export function withMcpFetchTimeouts(
   });
 }
 
-export function createMcpTransportFetch(mcpServerConfig: MCPServerConfig): FetchLike {
-  const base: FetchLike = (url, init) =>
-    modelAwareFetchWithTimeout(
+// The SDK can log an undici response as "[object Response]". Read a copy
+// once for both the sanitized diagnostic and the credential check.
+async function logSdkRefreshFailure(response: Response): Promise<string> {
+  let reason = 'unknown';
+  try {
+    const limit = 64 * 1024;
+    if (Number(response.headers.get('content-length')) <= limit) {
+      const body = await readLimitedResponseBody(response.clone(), limit);
+      const { code } = tokenEndpointError(body.toString());
+      reason =
+        Object.values(OAuthErrorCode).find((value) => value === code) ?? reason;
+    }
+  } catch {
+    // Even when the body is unreadable, the HTTP status is useful.
+  }
+  runLogger.warn(
+    `[mcp] SDK OAuth refresh failed status=${response.status} error=${reason}`,
+  );
+  return reason;
+}
+
+export function createMcpTransportFetch(
+  mcpServerConfig: MCPServerConfig,
+  getAuthError?: (request: RequestInit) => Promise<Error | undefined>,
+): FetchLike {
+  const base: FetchLike = async (url, init) => {
+    const response = await modelAwareFetchWithTimeout(
       url,
       init,
       getMcpFetchTimeoutMs(mcpServerConfig, init),
     );
+    if (response.ok || !init) return response;
+    if (
+      init.body instanceof URLSearchParams &&
+      init.body.get('grant_type') === 'refresh_token'
+    ) {
+      // Diagnostics must not hold up the SDK for rate limits or server errors.
+      if (!getAuthError || !canIndicateInvalidCredentials(response.status)) {
+        void logSdkRefreshFailure(response);
+        return response;
+      }
+      if (!isInvalidCredentialsCode(await logSdkRefreshFailure(response))) {
+        return response;
+      }
+    } else if (
+      response.status !== 401 ||
+      init.method?.toUpperCase() !== 'POST'
+    ) {
+      // A failed optional Streamable HTTP event GET says nothing about RPC POSTs.
+      return response;
+    }
+    const error = await getAuthError?.(init);
+    if (error) {
+      void response.body?.cancel().catch(() => {});
+      throw error;
+    }
+    return response;
+  };
   return mcpFetchDecorators.reduce((fetch, decorate) => {
     try {
       return decorate(fetch);

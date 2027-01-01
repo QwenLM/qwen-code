@@ -89,7 +89,8 @@ describe('telemetry/config helpers', () => {
         }),
       ).toBe('http://upper-https:1');
       // Each adjacent pair of the remaining terms is pinned on its own: this
-      // chain mirrors the session's (`packages/cli/src/config/config.ts`), so
+      // chain mirrors the session's
+      // (`packages/serve/src/support/config/config.ts`), so
       // dropping or swapping a middle term has to red here instead of only
       // changing which hosts reach the sanctioned egress.
       expect(
@@ -411,6 +412,40 @@ describe('telemetry/config helpers', () => {
           env: { QWEN_TELEMETRY_OTLP_PROTOCOL: 'unknown' },
         }),
       ).rejects.toThrow(/Invalid telemetry OTLP protocol/i);
+    });
+
+    it('falls back to OTEL_EXPORTER_OTLP_PROTOCOL and normalizes http variants', async () => {
+      for (const raw of ['http/protobuf', 'http/json', 'http']) {
+        const resolved = await resolveTelemetrySettings({
+          env: { OTEL_EXPORTER_OTLP_PROTOCOL: raw },
+          settings: {},
+        });
+        expect(resolved.otlpProtocol).toBe('http');
+      }
+      const grpc = await resolveTelemetrySettings({
+        env: { OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc' },
+        settings: {},
+      });
+      expect(grpc.otlpProtocol).toBe('grpc');
+    });
+
+    it('ignores blank or unrecognized OTEL_EXPORTER_OTLP_PROTOCOL without throwing', async () => {
+      for (const raw of ['', '   ', 'tcp', 'http/thrift']) {
+        const resolved = await resolveTelemetrySettings({
+          env: { OTEL_EXPORTER_OTLP_PROTOCOL: raw },
+          settings: {},
+        });
+        expect(resolved.enabled).toBeUndefined();
+        expect(resolved.otlpProtocol).toBeUndefined();
+      }
+      const overridden = await resolveTelemetrySettings({
+        env: {
+          QWEN_TELEMETRY_OTLP_PROTOCOL: 'grpc',
+          OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
+        },
+        settings: {},
+      });
+      expect(overridden.otlpProtocol).toBe('grpc');
     });
 
     it('throws on unknown target values', async () => {

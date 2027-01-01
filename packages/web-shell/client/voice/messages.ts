@@ -35,6 +35,8 @@ export const VOICE_MESSAGES_EN: Record<string, VoiceMessage> = {
     'Microphone needs a secure context — open the Web Shell via localhost/127.0.0.1 or https.',
   'voice.error.sampleRate': (v) =>
     `Browser audio rate ${v?.actual} Hz is not the required ${v?.required} Hz.`,
+  'voice.error.captureInterrupted':
+    'Recording interrupted. Check your microphone and retry.',
   'voice.error.startTimeout': 'Voice capture timed out while starting.',
   'voice.error.bufferLimit':
     'Voice capture buffer limit reached while starting.',
@@ -59,6 +61,65 @@ export const VOICE_MESSAGES_EN: Record<string, VoiceMessage> = {
   'voice.closeReason.runtimeChanged': 'workspace runtime reconfigured',
   'voice.closeReason.voiceError': 'voice transcription failed',
   'voice.closeReason.unknown': 'unknown reason',
+};
+export const VOICE_MESSAGES_JA: Record<string, VoiceMessage> = {
+  'voice.error.noVoiceDetected':
+    '音声が検出されませんでした。話し始めてください',
+  'voice.noSpeech': '音声が検出されませんでした。',
+  'voice.stopDictation': '音声入力を停止',
+  'voice.transcribing': '文字起こし中…',
+  'voice.starting': '開始しています…',
+  'voice.errorRetry': (v) =>
+    `音声エラー — クリックして再試行${v?.message ? `: ${v.message}` : ''}`,
+  'voice.noSpeechRetry': '音声が検出されませんでした — クリックして再試行',
+  'voice.startDictation': '音声入力を開始',
+  'voice.error': '音声エラー',
+  'voice.dismissFeedback': '音声メッセージを閉じる',
+  'voice.error.noModel':
+    'このワークスペースには音声モデルが設定されていません。',
+  'voice.error.transcription':
+    '音声の文字起こしに失敗しました。もう一度お試しください。',
+  'voice.error.tooManySessions':
+    '進行中の音声セッションが多すぎます。しばらくしてからもう一度お試しください。',
+  'voice.error.microphoneBlocked':
+    'マイクがブロックされています。アドレスバーのカメラ/鍵アイコンをクリックしてこのサイトのマイクを許可し、システム設定 → プライバシー → マイクでブラウザを有効にしてから、再試行してください。',
+  'voice.error.noMicrophone':
+    'マイクが見つかりません。接続してから再試行してください。',
+  'voice.error.microphoneInUse':
+    'マイクは他のアプリが使用中です。そのアプリを終了して再試行してください。',
+  'voice.error.unsupportedBrowser':
+    'このブラウザはマイクの取得に対応していません。',
+  'voice.error.insecureContext':
+    'マイクにはセキュアコンテキストが必要です。localhost/127.0.0.1 または https で Web Shell を開いてください。',
+  'voice.error.sampleRate': (v) =>
+    `ブラウザ音声レート ${v?.actual} Hz は必須の値ではありません: ${v?.required} Hz。`,
+  'voice.error.captureInterrupted':
+    '録音が中断されました。マイクを確認してから再試行してください。',
+  'voice.error.startTimeout': '起動中に音声キャプチャがタイムアウトしました。',
+  'voice.error.bufferLimit':
+    '起動中に音声キャプチャのバッファ上限に達しました。',
+  'voice.error.noResponse':
+    'サーバーから応答がありません。音声モデルが実行中か確認してください。',
+  'voice.error.capacityUnavailable':
+    '音声機能の容量が一時的に利用できません。しばらくしてから再試行してください。',
+  'voice.error.connectionClosed': (v) =>
+    `音声接続が切断されました (code=${v?.code}、理由=${v?.reason}).`,
+  'voice.error.transcriptionTimeout': '文字起こしがタイムアウトしました。',
+  'voice.error.finalize': '音声文字起こしの確定に失敗しました。',
+  'voice.error.sessionTimeLimit': '音声セッションが時間制限を超えました。',
+  'voice.error.recordingTooLong':
+    '録音が長すぎて文字起こしできません (最大約5分)。',
+  'voice.error.queueLimit': 'キュー内の音声データがメモリ上限を超えました。',
+  'voice.closeReason.none': '理由の記載なし',
+  'voice.closeReason.busy': '音声サービスが混み合っています',
+  'voice.closeReason.connectionLimit': '接続数の上限に達しました',
+  'voice.closeReason.serverShutdown': 'サーバーがシャットダウン中',
+  'voice.closeReason.workspaceRemoved': 'ワークスペースを削除しました',
+  'voice.closeReason.trustChanged': 'ワークスペースの信頼設定を変更しました',
+  'voice.closeReason.runtimeChanged':
+    'ワークスペースのランタイムを再構成しました',
+  'voice.closeReason.voiceError': '音声の文字起こしに失敗しました',
+  'voice.closeReason.unknown': '不明な理由',
 };
 
 export const VOICE_MESSAGES_ZH: Record<string, VoiceMessage> = {
@@ -85,6 +146,7 @@ export const VOICE_MESSAGES_ZH: Record<string, VoiceMessage> = {
     '麦克风需要安全上下文，请通过 localhost、127.0.0.1 或 HTTPS 打开 Web Shell。',
   'voice.error.sampleRate': (v) =>
     `浏览器音频采样率为 ${v?.actual} Hz，不符合要求的 ${v?.required} Hz。`,
+  'voice.error.captureInterrupted': '录音已中断，请检查麦克风后重试。',
   'voice.error.startTimeout': '语音采集启动超时，请重试。',
   'voice.error.bufferLimit': '启动期间的语音缓冲区已达上限，请重试。',
   'voice.error.noResponse': '服务器无响应，请检查语音模型是否正在运行。',
@@ -135,6 +197,8 @@ export const VOICE_MESSAGES_RU: Record<string, VoiceMessage> = {
     'Микрофону нужен защищённый контекст — откройте Web Shell через localhost/127.0.0.1 или https.',
   'voice.error.sampleRate': (v) =>
     `Частота аудио браузера ${v?.actual} Гц, требуется ${v?.required} Гц.`,
+  'voice.error.captureInterrupted':
+    'Запись прервана. Проверьте микрофон и повторите попытку.',
   'voice.error.startTimeout':
     'Захват голоса превысил время ожидания при запуске.',
   'voice.error.bufferLimit':
@@ -190,6 +254,8 @@ export const VOICE_MESSAGES_AR: Record<string, VoiceMessage> = {
     'يتطلب الميكروفون سياقاً آمناً — افتح Web Shell عبر localhost/127.0.0.1 أو https.',
   'voice.error.sampleRate': (v) =>
     `معدل صوت المتصفح ${v?.actual} Hz لا يطابق المطلوب ${v?.required} Hz.`,
+  'voice.error.captureInterrupted':
+    'انقطع التسجيل. تحقّق من الميكروفون ثم أعد المحاولة.',
   'voice.error.startTimeout': 'انتهت مهلة التقاط الصوت أثناء البدء.',
   'voice.error.bufferLimit': 'بلغ مخزن التقاط الصوت حده أثناء البدء.',
   'voice.error.noResponse':

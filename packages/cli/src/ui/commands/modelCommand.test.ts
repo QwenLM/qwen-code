@@ -10,11 +10,8 @@ import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { SettingScope } from '../../config/settings.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import {
-  AuthType,
-  type ContentGeneratorConfig,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { ContentGeneratorConfig, Config } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
@@ -61,7 +58,7 @@ describe('modelCommand', () => {
   it('should have the correct name and description', () => {
     expect(modelCommand.name).toBe('model');
     expect(modelCommand.description).toBe(
-      'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
+      'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
     );
   });
 
@@ -276,21 +273,6 @@ describe('modelCommand', () => {
     });
   });
 
-  it('should handle undefined auth type', async () => {
-    const mockConfig = createMockConfig({
-      model: 'test-model',
-      authType: undefined,
-    });
-    mockContext.services.config = mockConfig as Config;
-
-    const result = await modelCommand.action!(mockContext, '');
-
-    expect(result).toEqual({
-      type: 'dialog',
-      dialog: 'model',
-    });
-  });
-
   it.each([null, { model: '' }])(
     'switches an explicitly qualified provider without active auth (%j)',
     async (generationConfig) => {
@@ -434,6 +416,12 @@ describe('modelCommand', () => {
       modelId: 'qwen-max',
       authType: AuthType.QWEN_OAUTH,
     });
+
+    const recordModelChange = vi.fn().mockResolvedValue(undefined);
+    mockContext.session.recordModelChange = recordModelChange;
+    await modelCommand.action!(mockContext, 'qwen-max');
+    expect(recordModelChange).toHaveBeenCalledOnce();
+    expect(recordSessionModel).toHaveBeenCalledOnce();
   });
 
   it('switches the standalone session model without persisting defaults', async () => {

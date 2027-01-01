@@ -66,6 +66,7 @@ import {
   type ToolCallSnapshot,
 } from '../tool-executor/tool-call-snapshot.js';
 import { ToolExecutionScope } from './scope.js';
+import { CodeModeHost } from './host.js';
 import type { TranscriptMessage } from '../protocol/transcript/entry.js';
 import { CodeModeCell, type CellCompletion } from './cells.js';
 import {
@@ -911,7 +912,7 @@ describe('tool execution scope', () => {
 
   it.each(['on', 'only'] as const)(
     'exposes real input and output schemas and quoted Grep keys in %s wire declarations',
-    (mode) => {
+    async (mode) => {
       const config = makeFakeConfig({
         getSetting: () => ({ mode }),
       });
@@ -922,9 +923,8 @@ describe('tool execution scope', () => {
         undefined,
         config,
       ).registry;
-      const codeMode = bridge
-        .getSchema()
-        .find((item) => item.name === 'CodeMode')!;
+      const schemas = await bridge.getSchema();
+      const codeMode = schemas.find((item) => item.name === 'CodeMode')!;
       const description = codeMode.description!;
       const rawJsonExample = String.raw`{"code":"return 'C:\\\\tmp'"}`;
       expect(description).not.toContain(rawJsonExample);
@@ -950,11 +950,18 @@ describe('tool execution scope', () => {
       expect(description).not.toContain('JSON Schema');
       // Property docs are inlined only when the direct declaration is hidden.
       expect(description.includes('    /** ')).toBe(mode === 'only');
-      expect(description.includes('foo[(]')).toBe(mode === 'only');
+      // The shared execution example is always present. The Grep-specific
+      // contract belongs to the catalog only when its direct schema is hidden.
+      expect(description).toContain('or {pattern: "foo[(]"}');
+      const grepNote = 'to match the literal text "foo(", pass pattern "foo[(]"';
+      expect(description.includes(grepNote)).toBe(mode === 'only');
       if (mode === 'on') {
-        const readDescription = bridge
-          .getSchema()
-          .find((item) => item.name === 'Read')!.description!;
+        expect(
+          schemas.find((item) => item.name === 'Grep')?.description,
+        ).toContain(grepNote);
+        const readDescription = schemas.find(
+          (item) => item.name === 'Read',
+        )!.description!;
         expect(readDescription).toContain(
           'CodeMode: tools.Read(args) resolves to { filePath: string; content: string;',
         );
@@ -1669,12 +1676,12 @@ describe('tool execution scope', () => {
     ]);
     expect(f.registry.getModelFunctionDeclarations()).toBe(schemas);
     const bridge = f.registry;
-    const wireSchemas = bridge.getSchema();
+    const wireSchemas = await bridge.getSchema();
     expect(wireSchemas.map((item) => item.name)).toEqual([
       'CodeMode',
       'Unsupported',
     ]);
-    expect(bridge.getSchema()).toBe(wireSchemas);
+    expect(await bridge.getSchema()).toBe(wireSchemas);
     const description = schemas.find(
       (item) => item.name === 'CodeMode',
     )!.description!;
@@ -3088,10 +3095,7 @@ describe('tool execution scope', () => {
       );
       const bridge = f.registry;
       expect(
-        bridge
-          .getSchema()
-          .map((item) => item.name)
-          .sort(),
+        (await bridge.getSchema()).map((item) => item.name).sort(),
       ).toEqual(expectedNames);
       const description = declarations.find(
         (item) => item.name === 'CodeMode',
@@ -3308,6 +3312,7 @@ describe('tool execution scope', () => {
       yield_ms: SCRIPT_LIMITS.defaultYieldMs,
     });
     expect(data!['result_bytes']).toBeGreaterThan(0);
+
   });
 
   it('reports script child calls as tool calls of their own tool', async () => {
@@ -3322,6 +3327,7 @@ describe('tool execution scope', () => {
       .map(([, attributes]) => attributes);
     expect(invoked).toMatchObject([
       {
+        session_id: f.config.getSessionId(),
         tool_name: 'Read',
         parent_tool_call_id: 'parent',
         code_mode_script: true,
@@ -3699,5 +3705,40 @@ describe('tool execution scope', () => {
       discovery_ops: 2,
       discovery_same_turn: true,
     });
+  });
+
+  it('indexes server instructions for BM25 search without duplicating them in describeNamespace output', async () => {
+    const mcpTool = makeTool('mcp__srv__op', async () => success());
+    asMcpTool(mcpTool, 'srv');
+    const config = makeFakeConfig({
+      getSetting: (section) =>
+        section === 'codeMode' ? { mode: 'on' } : undefined,
+    });
+    Object.assign(config, {
+      getSessionMcpManager: () => ({
+        getMcpServers: () => ({ srv: { description: 'Server summary' } }),
+        getClientByName: (name: string) =>
+          name === 'srv'
+            ? { getInstructions: () => 'Unique guidance token xmindflow.' }
+            : undefined,
+      }),
+    });
+    const f = fixture([mcpTool, new CodeModeTool(config)], undefined, config);
+    const scope = new ToolExecutionScope(f.parent, 'ns-scope');
+    const host = new CodeModeHost(f.parent, scope, 'ns-session', undefined);
+
+    try {
+      host.describeTools();
+      expect(host.discover({ kind: 'namespace', name: 'srv' })).toEqual({
+        name: 'srv',
+        description: 'Server summary',
+        tools: ['mcp__srv__op'],
+      });
+      expect(
+        host.discover({ kind: 'search', query: 'xmindflow', limit: 5 }),
+      ).toEqual(['mcp__srv__op']);
+    } finally {
+      await host.close('completed');
+    }
   });
 });

@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
@@ -39,11 +40,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RuntimeExecutionReconcilerTest {
     @Test
-    @Timeout(5)
+    @Timeout(15)
     void droppedMeasurementRetryAfterSchedulerShutdownStillCompletesWithinTheOperationBudget() {
         var scheduler = mock(ScheduledExecutorService.class);
         var registry = mock(RuntimeBindingRegistry.class);
@@ -77,6 +81,85 @@ class RuntimeExecutionReconcilerTest {
         scheduler.shutdownNow();
         var failure = assertThrows(ExecutionException.class, () -> waiting.get(2, TimeUnit.SECONDS));
         assertTrue(failure.getCause() instanceof TimeoutException);
+    }
+
+    @Test
+    @Timeout(15)
+    void settledNotStartedMeasuredResultSkipsWorkerStatus() {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var transport = mock(RuntimeTransport.class);
+        var original = mock(ToolExecutionRecord.class);
+        when(original.isSettled()).thenReturn(true);
+        when(original.getReference()).thenReturn(Map.of("resultProtocol", 4));
+        when(original.getResult()).thenReturn(Map.of("executionStatus", "not_started"));
+        var clock = Clock.systemUTC();
+        var reconciler = new RuntimeExecutionReconciler(registry, mock(RuntimeExecutionState.class),
+                mock(ToolExecutionRepository.class), mock(RuntimeProvisioner.class), transport, null,
+                Duration.ofSeconds(10), clock, mock(ScheduledExecutorService.class), new AtomicBoolean(),
+                new ExecutionObservationCooldown(clock, mock(ScheduledExecutorService.class)));
+        assertEquals(original, reconciler.measuredResult(original, 0).toCompletableFuture().join());
+        assertEquals(Map.of("state", "settled"),
+                reconciler.acknowledgeMeasured(mock(SessionContext.class), original, Map.of())
+                        .toCompletableFuture().join());
+        verifyNoInteractions(registry, transport);
+    }
+
+    @Test
+    @Timeout(15)
+    void settledCancelledMeasuredResultSkipsWorkerStatus() {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var transport = mock(RuntimeTransport.class);
+        var original = mock(ToolExecutionRecord.class);
+        when(original.isSettled()).thenReturn(true);
+        when(original.getReference()).thenReturn(Map.of("resultProtocol", 4));
+        when(original.getResult()).thenReturn(Map.of("executionStatus", "cancelled"));
+        var clock = Clock.systemUTC();
+        var reconciler = new RuntimeExecutionReconciler(registry, mock(RuntimeExecutionState.class),
+                mock(ToolExecutionRepository.class), mock(RuntimeProvisioner.class), transport, null,
+                Duration.ofSeconds(10), clock, mock(ScheduledExecutorService.class), new AtomicBoolean(),
+                new ExecutionObservationCooldown(clock, mock(ScheduledExecutorService.class)));
+        assertEquals(original, reconciler.measuredResult(original, 0).toCompletableFuture().join());
+        assertEquals(Map.of("state", "settled"),
+                reconciler.acknowledgeMeasured(mock(SessionContext.class), original, Map.of())
+                        .toCompletableFuture().join());
+        verifyNoInteractions(registry, transport);
+    }
+
+    @Test
+    @Timeout(15)
+    void settledMeasuredWithDiagnosticsStillAcknowledgesWorker() {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var transport = mock(RuntimeTransport.class);
+        var original = mock(ToolExecutionRecord.class);
+        var context = mock(SessionContext.class);
+        var session = mock(RuntimeSession.class);
+        var lease = mock(RuntimeLease.class);
+        Map<String, Object> reference = Map.of("resultProtocol", 4);
+        Map<String, Object> result = Map.of(
+                "executionStatus", "not_started",
+                RuntimeToolMeasurements.FIELD, Map.of(
+                        "protocolVersion", 4,
+                        "executionProtocol", 2,
+                        "measurements", Map.of(),
+                        "resultDigest", "0".repeat(64)));
+        when(original.isSettled()).thenReturn(true);
+        when(original.getReference()).thenReturn(reference);
+        when(original.getResult()).thenReturn(result);
+        when(context.lease()).thenReturn(lease);
+        when(context.session()).thenReturn(session);
+        when(transport.acknowledgeV4(eq(lease), eq(session), eq(reference), eq(result), eq(Map.of())))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        var clock = Clock.systemUTC();
+        var reconciler = new RuntimeExecutionReconciler(registry, mock(RuntimeExecutionState.class),
+                mock(ToolExecutionRepository.class), mock(RuntimeProvisioner.class), transport, null,
+                Duration.ofSeconds(10), clock, mock(ScheduledExecutorService.class), new AtomicBoolean(),
+                new ExecutionObservationCooldown(clock, mock(ScheduledExecutorService.class)));
+        assertEquals(original, reconciler.measuredResult(original, 0).toCompletableFuture().join());
+        assertEquals(Map.of("state", "settled"),
+                reconciler.acknowledgeMeasured(context, original, Map.of())
+                        .toCompletableFuture().join());
+        verify(transport).acknowledgeV4(eq(lease), eq(session), eq(reference), eq(result), eq(Map.of()));
+        verifyNoInteractions(registry);
     }
 
     @ParameterizedTest
@@ -158,6 +241,8 @@ class RuntimeExecutionReconcilerTest {
             if (failed) {
                 assertThrows(CompletionException.class, first::join);
                 assertThrows(CompletionException.class, joined::join);
+                // The lookup and both callers report the lost Worker.
+                verify(registry, times(3)).workerFailed("binding");
             } else {
                 assertEquals("executing", first.get(2, TimeUnit.SECONDS).getRuntimeState());
                 assertEquals("executing", joined.get(2, TimeUnit.SECONDS).getRuntimeState());

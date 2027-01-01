@@ -5,6 +5,8 @@
  */
 
 import type { Part } from '@google/genai';
+import type { CompletedToolCall } from './coreToolScheduler.js';
+import { toolResponseTextLength } from '../tools/tool-response-finalizer.js';
 import {
   getToolOutputRecovery,
   setToolOutputRecovery,
@@ -109,4 +111,39 @@ export function appendTextToFunctionResponse(part: Part, text: string): Part {
   const recovery = getToolOutputRecovery(part);
   if (recovery) setToolOutputRecovery(updated, recovery);
   return updated;
+}
+
+/**
+ * Appends each call's hook context to its functionResponse. The text is
+ * joined with a blank line and carries no marker, so every consumer of
+ * responseParts — including display and transcript projections — sees it as
+ * part of the tool output, as with PostToolUse/PostToolBatch context.
+ */
+export function appendHookContexts(
+  completedCalls: CompletedToolCall[],
+  contexts: ReadonlyMap<string, string>,
+): CompletedToolCall[] {
+  if (contexts.size === 0) return completedCalls;
+  return completedCalls.map((call) => {
+    const callId = call.request.callId;
+    const responseParts = appendToolHookContextToParts(
+      call.response.responseParts,
+      callId,
+      contexts.get(callId),
+    );
+    if (responseParts === call.response.responseParts) return call;
+    return {
+      ...call,
+      response: {
+        ...call.response,
+        responseParts,
+        contentLength:
+          call.response.contentLength !== undefined
+            ? call.response.contentLength +
+              toolResponseTextLength(responseParts) -
+              toolResponseTextLength(call.response.responseParts)
+            : undefined,
+      },
+    } as CompletedToolCall;
+  });
 }

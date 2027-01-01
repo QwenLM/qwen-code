@@ -98,7 +98,7 @@
 
 ## 开放问题
 
-- 继承自主设计（`review_decision`、Aone parity、手动推送账本）；此处均不决定。默认开启与 `cancelled`/`stale` CI 谓词已于 2026-11-14 定案：默认关闭，保留 core 的谓词。
+- 继承自主设计（`review_decision`、Aone parity、手动推送账本）；此处均不决定。默认开启与 `cancelled`/`stale` CI 谓词原于 2026-11-14 定案（默认关闭，保留旧 core 谓词）；CI 谓词已于 **2026-12-08 取代**：core 的 `aggregateChecks` 与 `parseGhPrView` 现排除 `CANCELLED`/`STALE` 并按检查项收敛重跑（详见主设计决策 5）。
 
 ## 已决实现选择
 

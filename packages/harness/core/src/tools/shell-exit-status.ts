@@ -5,13 +5,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ShellType } from '../utils/shell/shellProvider.js';
 import {
   findGitSubcommand,
   getEffectiveCommandDetail,
   normalizeCommand,
   stripShellWrapper,
+  withBashSyntaxTree,
 } from '../utils/shell-utils.js';
 import { stripSafeWrappers } from './shell-permissions/shellPermissions.js';
+
+export function isPosixBackgroundShell(
+  taskKind: string | undefined,
+  shellType: ShellType | undefined,
+): boolean {
+  return taskKind === 'bash' && shellType !== 'powershell';
+}
 
 /**
  * The mutually exclusive result fields a shell-family payload carries: a failure
@@ -113,6 +122,45 @@ export function interpretShellExitStatus(
 
   const message = EXPECTED_EXIT_ONE.get(getInterpreterKey(command));
   return message ? { returnCodeInterpretation: message } : { isError: true };
+}
+
+/** A short-circuited AND list can return 1 without ever running its final command. */
+export function interpretBackgroundBashExitOne(
+  command: string,
+  signal: number | null,
+): string | undefined {
+  if (signal !== null || command.length > 10_000) return undefined;
+  return (
+    withBashSyntaxTree(command, (root) => {
+      let node = root;
+      while (
+        ['program', 'list', 'pipeline', 'redirected_statement'].includes(
+          node.type,
+        )
+      ) {
+        const last = node.namedChildren.findLast(
+          (child) =>
+            child &&
+            child.type !== 'comment' &&
+            !child.type.endsWith('_redirect'),
+        );
+        if (
+          !last ||
+          (node.type === 'list' && last.previousSibling?.type === '&&')
+        )
+          return undefined;
+        node = last;
+      }
+      const [name, ...args] = node.text.trim().split(/\s+/);
+      if (name !== 'git') return EXPECTED_EXIT_ONE.get(name);
+      for (let index = 0; index < args.length; index++) {
+        const arg = args[index];
+        if (!arg.startsWith('-')) return EXPECTED_EXIT_ONE.get(`git ${arg}`);
+        if (arg === '-C' || arg === '-c') index++;
+      }
+      return undefined;
+    }) ?? undefined
+  );
 }
 
 /** Shell-specific parsers supply a verified command identity, never source text. */

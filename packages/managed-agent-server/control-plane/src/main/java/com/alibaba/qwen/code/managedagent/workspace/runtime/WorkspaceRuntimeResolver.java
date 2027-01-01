@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -41,13 +42,14 @@ public final class WorkspaceRuntimeResolver {
     private final Map<Storage, Mount> mounts = new LinkedHashMap<>();
     private final String boundSessionIsolationClass;
     private final boolean local;
+    private final boolean privateRootEnabled;
     private final boolean measuredTools;
     private final boolean webTerminal;
+    private final boolean externalWorkspaceEnabled;
+    private final boolean externalWebTerminal;
     private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
-    // Optional: when wired, the capability hint also requires the Session's
-    // recorded binding to already carry the terminal digest, so it never
-    // advertises a terminal the relay's admission would refuse.
+    // The capability hints use the Session's recorded binding, not its next resolved placement.
     private volatile RuntimeBindingRepository bindingRepository;
 
     public void setBindingRepository(
@@ -74,6 +76,8 @@ public final class WorkspaceRuntimeResolver {
         this.externalExecutionConfigured = properties.isExternalWorkspaceExecutionConfigured();
         this.measuredTools = properties.getRuntimeBroker().isToolMeasurements();
         this.webTerminal = properties.getRuntimeBroker().isWebTerminal();
+        this.externalWorkspaceEnabled = properties.getRuntimeBroker().isExternalWorkspaceEnabled();
+        this.externalWebTerminal = properties.getRuntimeBroker().isExternalWebTerminal();
         if (managedExtensions.isEnabled() && !properties.getExtensions().isEnabled()) {
             throw new IllegalStateException("Managed extension execution requires extensions to be enabled");
         }
@@ -85,7 +89,9 @@ public final class WorkspaceRuntimeResolver {
         var broker = properties.getRuntimeBroker();
         this.local = RuntimeProviderKinds.LOCAL_PROCESS.equals(broker.getProvisioner());
         this.boundSessionIsolationClass = broker.getBoundSessionIsolationClass();
-        if (WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(
+        this.privateRootEnabled = broker.privateRootfs() != null;
+        if (WorkspaceExecutionProfile.isConfined(properties.getHarness().getCapabilityDigest())
+                || WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(
                         properties.getHarness().getCapabilityDigest())
                 || WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
                         properties.getHarness().getCapabilityDigest())
@@ -126,6 +132,10 @@ public final class WorkspaceRuntimeResolver {
         }
     }
 
+    boolean privateRootEnabled() {
+        return privateRootEnabled;
+    }
+
     public Resolved resolve(String sessionId) {
         return resolve(sessionId, null);
     }
@@ -141,7 +151,17 @@ public final class WorkspaceRuntimeResolver {
     private Resolved resolve(String sessionId, RuntimeLifecycleAuthority lifecycle, boolean hook) {
         SessionRecord session = sessions.findSessionById(sessionId)
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
+        boolean confined = WorkspaceToolProfiles.CONFINED_SHELL.equals(session.toolProfile());
+        if (confined && (!privateRootEnabled || !local)) {
+            throw WorkspaceExecutionProfile.confinementUnavailable();
+        }
         if (authority.isExternal(session.workspace())) {
+            if (confined) {
+                throw WorkspaceExecutionProfile.confinementDenied();
+            }
+            if (!externalWorkspaceEnabled) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
             boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
             if (executable && !externalExecutionConfigured || hook && !executable
                     || externalRegistrations == null || !Set.of("session", "workspace").contains(boundSessionIsolationClass)) {
@@ -158,8 +178,8 @@ public final class WorkspaceRuntimeResolver {
                     Long.toString(saved.getWorkspaceGeneration()), registered.mountRoot(),
                     executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                             : externalDigest(session.toolProfile()),
-                    boundSessionIsolationClass)
-                    .withLifecycleAuthority(lifecycle));
+                    externalIsolationClass(registered))
+                    .withLifecycleAuthority(lifecycle), registered.allowsGrep());
         }
         if (lifecycle == null && hook && "CLOSING".equals(session.status())) {
             authority.authorizeLegacyClose(session);
@@ -170,6 +190,9 @@ public final class WorkspaceRuntimeResolver {
         }
         ContextBinding binding = session.workspace();
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
+            if (confined) {
+                throw WorkspaceExecutionProfile.confinementDenied();
+            }
             if (hook && !managedExtensions.isEnabled()) {
                 throw WorkspaceExecutionStore.unavailable();
             }
@@ -183,7 +206,14 @@ public final class WorkspaceRuntimeResolver {
             throw WorkspaceExecutionStore.unavailable();
         }
         verifyMountIntact(mount);
-        String digest = extensionDigest(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac") ? "darwin" : System.getProperty("os.name", "").toLowerCase(Locale.ROOT));
+        if (privateRootEnabled && (!confined || hook || !".".equals(binding.getCwdRelative())
+                || !"session".equals(boundSessionIsolationClass) || !"qwen-code".equals(session.agentId())
+                || session.agentDefinitionDigest() != null || session.publicChildAgentsVersion() != 0)) {
+            throw WorkspaceExecutionProfile.confinementDenied();
+        }
+        String digest = confined ? WorkspaceExecutionProfile.PRIVATE_ROOT_CAPABILITY_DIGEST
+                : extensionDigest(System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac")
+                        ? "darwin" : System.getProperty("os.name", "").toLowerCase(Locale.ROOT));
         if (webTerminal && WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST.equals(digest)) {
             digest = WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST;
         }
@@ -198,12 +228,24 @@ public final class WorkspaceRuntimeResolver {
      * path, so ssh and extension placements can never attach; the capability
      * hint must not advertise a terminal they would always refuse.
      */
-    public boolean terminalCapable(SessionRecord session) {
-        if (!webTerminal || !measuredTools || managedExtensions.isEnabled()) {
-            return false;
-        }
+    public boolean isExternalBinding(ContextBinding binding) {
+        return authority.isExternal(binding);
+    }
+
+    public boolean localTerminalEnabled() {
+        return webTerminal && measuredTools && !managedExtensions.isEnabled();
+    }
+
+    public boolean hasConfiguredMount(ContextBinding binding) {
+        return mounts.containsKey(new Storage(binding.getTenantId(), binding.getStorageId()));
+    }
+
+    public boolean localTerminalCapable(SessionRecord session) {
         ContextBinding binding = session.workspace();
         if (binding == null) {
+            return false;
+        }
+        if (!localTerminalEnabled()) {
             return false;
         }
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
@@ -221,10 +263,101 @@ public final class WorkspaceRuntimeResolver {
         // The relay admits only a binding already recorded at the terminal
         // digest; the hint must not be wider than that admission. Without a
         // wired repository (isolated unit contexts) the placement check stands.
-        var repository = this.bindingRepository;
+        var repository = bindingRepository;
         if (repository == null) {
             return true;
         }
+        return terminalDigestReady(latestReadyBinding(repository, session));
+    }
+
+    /** The newest READY binding must be undrained and at the terminal digest. */
+    public static boolean terminalDigestReady(RuntimeBindingRecord binding) {
+        return binding != null && !binding.isDrainRequested()
+                && binding.getRequest() != null && binding.getRequest().getScope() != null
+                && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
+                        binding.getRequest().getScope().getCapabilityDigest());
+    }
+
+    /** Both external terminal capability hints from one binding lookup. */
+    public record ExternalTerminalHints(boolean terminal, boolean userShell) {
+    }
+
+    /**
+     * Resolves the terminal and user-shell hints for an external placement from
+     * one registration read and one latest-binding lookup, so a session-list
+     * row does not query the same binding twice when both switches are on.
+     */
+    public ExternalTerminalHints externalTerminalHints(SessionRecord session) {
+        ContextBinding binding = session.workspace();
+        if (binding == null) {
+            return new ExternalTerminalHints(false, false);
+        }
+        boolean terminalEnabled = externalWebTerminal && externalWorkspaceEnabled
+                && (WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                        || WorkspaceToolProfiles.isExternalShell(session.toolProfile()));
+        var repository = bindingRepository;
+        if (repository == null) {
+            boolean registered = externalRegistrations != null
+                    && externalRegistrations.find(session.tenantId(), binding.getStorageId()).isPresent();
+            return new ExternalTerminalHints(terminalEnabled && registered, false);
+        }
+        var latest = latestExternalBinding(repository, session);
+        if (latest == null) {
+            return new ExternalTerminalHints(false, false);
+        }
+        boolean shellDigest = WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                latest.getRequest().getScope().getCapabilityDigest());
+        boolean terminal = terminalEnabled && shellDigest
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(
+                        latest.getRequest().getProvisionerKind());
+        boolean userShell = shellDigest && latest.getLease() != null;
+        return new ExternalTerminalHints(terminal, userShell);
+    }
+
+    /**
+     * Resolves the newest READY external binding for a Session. Session-isolated
+     * bindings scan by harness Session; shared Workspace-isolated bindings have
+     * no isolation key and are located by the exact request the Session
+     * resolves to, mirroring the relay's admission lookup.
+     */
+    private RuntimeBindingRecord latestExternalBinding(
+            RuntimeBindingRepository repository, SessionRecord session) {
+        ContextBinding binding = session.workspace();
+        if (binding == null) {
+            return null;
+        }
+        try {
+            var registered = externalRegistrations == null ? null
+                    : externalRegistrations.find(session.tenantId(), binding.getStorageId())
+                            .orElse(null);
+            if (registered != null
+                    && binding.getWorkspaceId().equals(registered.tenantWorkspaceId())
+                    && "workspace".equals(externalIsolationClass(registered))) {
+                boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
+                RuntimeScope scope = new RuntimeScope(session.tenantId(),
+                        binding.getWorkspaceId(),
+                        Long.toString(binding.getWorkspaceGeneration()),
+                        registered.mountRoot(),
+                        executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                : externalDigest(session.toolProfile()),
+                        "workspace");
+                RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                        scope, null, RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                        scope.getWorkspaceId());
+                RuntimeBindingRecord latest = repository.findLatestForRequest(request);
+                return latest != null
+                        && latest.getState() == RuntimeBindingRecord.State.READY
+                        && !latest.isDrainRequested()
+                        && request.equals(latest.getRequest()) ? latest : null;
+            }
+        } catch (RuntimeException error) {
+            return null;
+        }
+        return latestReadyBinding(repository, session);
+    }
+
+    private static RuntimeBindingRecord latestReadyBinding(
+            RuntimeBindingRepository repository, SessionRecord session) {
         try {
             // Page to exhaustion exactly like the relay's admission
             // (RuntimeBindingRegistry.findLatestBindingByHarnessSession): the
@@ -255,10 +388,9 @@ public final class WorkspaceRuntimeResolver {
             return latest != null
                     && !latest.isDrainRequested()
                     && latest.getRequest() != null
-                    && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
-                            latest.getRequest().getScope().getCapabilityDigest());
+                    && latest.getRequest().getScope() != null ? latest : null;
         } catch (RuntimeException error) {
-            return false;
+            return null;
         }
     }
 
@@ -388,6 +520,76 @@ public final class WorkspaceRuntimeResolver {
         verifyMountIntact(mount);
     }
 
+    boolean matchesExternalPackageWorkspace(SessionRecord session, RuntimeScope scope) {
+        var binding = session.workspace();
+        return WorkspaceToolProfiles.SHELL.equals(session.toolProfile()) && session.agentDefinitionDigest() != null
+                && binding != null && session.tenantId().equals(scope.getTenantId())
+                && binding.getWorkspaceId().equals(scope.getWorkspaceId())
+                && Long.toString(binding.getWorkspaceGeneration()).equals(scope.getWorkspaceGeneration())
+                && authority.isExternalPackageWorkspace(binding);
+    }
+
+    /** Resolves and authorizes a shared external Workspace scope without an owning Session. */
+    public RuntimeScope resolveExternalWorkspace(
+            String tenantId, String workspaceId, long workspaceGeneration, String actorId) {
+        if (externalRegistrations == null
+                || !Set.of("session", "workspace").contains(boundSessionIsolationClass)
+                || tenantId == null || workspaceId == null || actorId == null || workspaceGeneration <= 0) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        authority.authorizeExternalWorkspace(tenantId, workspaceId, workspaceGeneration, actorId);
+        var registered = externalRegistrations.find(tenantId, workspaceId)
+                .orElseThrow(WorkspaceExecutionStore::unavailable);
+        if (registered.ephemeral()
+                || !workspaceId.equals(registered.tenantWorkspaceId())
+                || !"workspace".equals(externalIsolationClass(registered))) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        String capabilityDigest = externalExecutionConfigured
+                ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
+        RuntimeScope scope = new RuntimeScope(tenantId, workspaceId,
+                Long.toString(workspaceGeneration), registered.mountRoot(),
+                capabilityDigest, "workspace");
+        requireExternalWorkspaceCurrent(scope, workspaceId, registered);
+        return scope;
+    }
+
+    /** Shared external Workspaces have no owning Session, so verify only the registration and scope continuity. */
+    public void requireExternalWorkspaceCurrent(
+            RuntimeScope scope, String storageId) {
+        if (externalRegistrations == null) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        var registered = externalRegistrations.find(
+                        scope.getTenantId(), storageId)
+                .orElseThrow(WorkspaceExecutionStore::unavailable);
+        requireExternalWorkspaceCurrent(scope, storageId, registered);
+    }
+
+    private void requireExternalWorkspaceCurrent(RuntimeScope scope, String storageId,
+            ExternalStorageRegistry.RegisteredExternalStorage registered) {
+        boolean executable = externalExecutionConfigured && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                .equals(scope.getCapabilityDigest());
+        if (!scope.getWorkspaceId().equals(storageId)
+                || !executable && !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                || !"workspace".equals(scope.getIsolationClass())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        if (registered.ephemeral() && (!executable || !scope.getTenantId().equals(registered.ephemeralTenantId()))
+                || !storageId.equals(registered.tenantWorkspaceId())
+                || !"workspace".equals(externalIsolationClass(registered))
+                || !scope.getCanonicalCwd().equals(registered.mountRoot())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
+
+    private String externalIsolationClass(
+            ExternalStorageRegistry.RegisteredExternalStorage registered) {
+        return registered.isolationClass() == null
+                ? boundSessionIsolationClass : registered.isolationClass();
+    }
+
     private Mount mount(ContextBinding binding) {
         if (!local) {
             throw WorkspaceExecutionStore.unavailable();
@@ -396,7 +598,18 @@ public final class WorkspaceRuntimeResolver {
         if (configured != null) {
             return configured;
         }
-        Path root = authority.createdStorageRoot(binding.getTenantId(), binding.getStorageId());
+        return createdMount(authority.createdStorageRoot(binding.getTenantId(), binding.getStorageId()));
+    }
+
+    public boolean listMountAvailable(ContextBinding binding, Map<String, Path> roots) {
+        try {
+            return local && (hasConfiguredMount(binding) || createdMount(roots.get(binding.getStorageId())) != null);
+        } catch (RuntimeBrokerException unavailable) {
+            return false;
+        }
+    }
+
+    private static Mount createdMount(Path root) {
         if (root == null) {
             return null;
         }
@@ -520,7 +733,10 @@ public final class WorkspaceRuntimeResolver {
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
     }
 
-    public record Resolved(ContextBinding binding, RuntimeScope scope) {
+    public record Resolved(ContextBinding binding, RuntimeScope scope, boolean grepSupported) {
+        public Resolved(ContextBinding binding, RuntimeScope scope) {
+            this(binding, scope, false);
+        }
     }
 
     private record Storage(String tenantId, String storageId) {

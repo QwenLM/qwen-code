@@ -111,7 +111,11 @@ describe('tool lifecycle isolation', () => {
       await current.flush();
       for (const owner of ['tool-session-a', 'tool-session-b']) {
         const contents = await readFile(
-          join(config.storage.getProjectDir(), 'chats', `${owner}.jsonl`),
+          join(
+            config.storage.getProjectDir(),
+            'chats',
+            `${owner}.telemetry.json`,
+          ),
           'utf8',
         );
         const rows = contents

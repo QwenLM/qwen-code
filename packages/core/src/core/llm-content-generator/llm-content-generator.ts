@@ -45,7 +45,6 @@ import {
 } from '../outbound-dynamic-headers.js';
 import { isResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
 import { retryContext } from '../../utils/retryContext.js';
-import { getRetryDelayMs } from '../../utils/retryPolicy.js';
 import {
   buildRuntimeFetchOptions,
   preloadRuntimeFetchModule,
@@ -64,11 +63,6 @@ import { markRequestDispatched } from '../loggingContentGenerator/request-dispat
 
 const debugLogger = createDebugLogger('GEMINI');
 
-const RETRYABLE_HTTP_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504]);
-const DEFAULT_SDK_RETRY_ATTEMPTS = 5;
-const DEFAULT_SDK_RETRY_BASE_DELAY_MS = 1_000;
-const DEFAULT_SDK_RETRY_MAX_DELAY_MS = 60_000;
-const DEFAULT_SDK_RETRY_JITTER_RATIO = 0.3;
 const DEFAULT_GEMINI_TIMEOUT_MS = 600_000;
 const DEFAULT_EMBED_TIMEOUT_MS = 300_000;
 
@@ -236,28 +230,6 @@ function withoutDoneSentinel(
   };
 }
 
-function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    const abortErr = new Error('Aborted');
-    abortErr.name = 'AbortError';
-    return Promise.reject(abortErr);
-  }
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      const abortErr = new Error('Aborted');
-      abortErr.name = 'AbortError';
-      reject(abortErr);
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
 function installIsolatedTransport(
   client: GoogleGenAI,
   options: {
@@ -389,141 +361,95 @@ function installIsolatedTransport(
     );
     const singleAttempt = Boolean(retryContext.getStore()?.singleAttempt);
     const fetchFn: typeof fetch = runtimeOptions.fetch ?? fetch;
-    let lastAttemptStartMs = Date.now();
-    let lastConnectController: AbortController | undefined;
+    let connectController: AbortController | undefined;
 
-    const executeSingleAttempt = async (): Promise<Response> => {
-      const requestInit: RequestInit & { dispatcher?: unknown } = {
-        ...preparedInit,
-        ...(singleAttempt ? { redirect: 'error' as const } : {}),
-        ...(runtimeOptions.fetchOptions?.dispatcher
-          ? { dispatcher: runtimeOptions.fetchOptions.dispatcher }
-          : {}),
-      };
-
-      if (!connectTimeoutActive) {
-        try {
-          return await fetchFn(url, requestInit);
-        } catch (error) {
-          throw redactProxyError(error);
-        }
-      }
-
-      lastAttemptStartMs = Date.now();
-      const connectController = new AbortController();
-      lastConnectController = connectController;
-      // Combine via AbortSignal.any (Node >= 20.3; repo requires Node >= 22)
-      // instead of registering a listener on `parentSignal`, avoiding listener
-      // accumulation / MaxListenersExceededWarning across repeated retries and
-      // turns while still propagating mid-stream user aborts.
-      requestInit.signal = parentSignal
-        ? AbortSignal.any([parentSignal, connectController.signal])
-        : connectController.signal;
-
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let timedOut = false;
-      let fetchPromise: Promise<Response> | undefined;
-      let timeoutPromise: Promise<never> | undefined;
-      try {
-        fetchPromise = fetchFn(url, requestInit);
-        timeoutPromise = new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            if (parentSignal?.aborted) {
-              const abortErr = new Error('Aborted');
-              abortErr.name = 'AbortError';
-              reject(abortErr);
-            } else {
-              timedOut = true;
-              const err = new GeminiConnectTimeoutError(connectTimeoutMs);
-              reject(err);
-              connectController.abort(err);
-            }
-          }, connectTimeoutMs);
-          timer.unref?.();
-        });
-        return await Promise.race([fetchPromise, timeoutPromise]);
-      } catch (error) {
-        void fetchPromise?.then(
-          (lateResponse) => {
-            void lateResponse.body?.cancel().catch(() => {});
-          },
-          () => {},
-        );
-        void timeoutPromise?.catch(() => {});
-        if (timedOut && !parentSignal?.aborted) {
-          throw new GeminiConnectTimeoutError(connectTimeoutMs);
-        }
-        throw redactProxyError(error);
-      } finally {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
-      }
+    const requestInit: RequestInit & { dispatcher?: unknown } = {
+      ...preparedInit,
+      ...(singleAttempt ? { redirect: 'error' as const } : {}),
+      ...(runtimeOptions.fetchOptions?.dispatcher
+        ? { dispatcher: runtimeOptions.fetchOptions.dispatcher }
+        : {}),
     };
 
-    const retryOptions = apiClient.clientOptions?.httpOptions?.retryOptions;
-    let response: Response;
-    // Matches `@google/genai`'s `ApiClient.apiCall`: SDK-level retries are
-    // strictly opt-in via `httpOptions.retryOptions` (omitting it performs a
-    // single fetch so outer `retryWithBackoff` owns retries without multiplying
-    // attempts); passing `{}` defaults `attempts` to `DEFAULT_SDK_RETRY_ATTEMPTS`.
-    if (!singleAttempt && retryOptions) {
-      const maxAttempts = Math.max(
-        1,
-        retryOptions.attempts ?? DEFAULT_SDK_RETRY_ATTEMPTS,
-      );
-      let attempt = 1;
-      while (true) {
-        response = await executeSingleAttempt();
-        if (
-          response.ok ||
-          !RETRYABLE_HTTP_STATUS_CODES.has(response.status) ||
-          attempt >= maxAttempts
-        ) {
-          break;
-        }
-        const delayMs = getRetryDelayMs({
-          attempt,
-          initialDelayMs: DEFAULT_SDK_RETRY_BASE_DELAY_MS,
-          maxDelayMs: DEFAULT_SDK_RETRY_MAX_DELAY_MS,
-          error: response,
-          retryAfterMode:
-            response.status === 429 || response.status === 503
-              ? 'minimum'
-              : 'ignore',
-          retryAfterMaxDelayMs: DEFAULT_SDK_RETRY_MAX_DELAY_MS,
-          jitterRatio: DEFAULT_SDK_RETRY_JITTER_RATIO,
-        });
-        try {
-          await response.body?.cancel();
-        } catch {
-          // Ignore body cancel errors before retry.
-        }
-        await sleepWithSignal(delayMs, parentSignal);
-        attempt += 1;
+    if (!connectTimeoutActive) {
+      try {
+        const response = await fetchFn(url, requestInit);
+        destinations.set(response, url);
+        return response;
+      } catch (error) {
+        throw redactProxyError(error);
       }
-    } else {
-      response = await executeSingleAttempt();
     }
-    destinations.set(response, url);
-    if (connectTimeoutActive && parentSignal) {
-      const onHeaders =
-        sdkSignalToHeaderCallback.get(parentSignal) ??
-        options.nonStreamingHeaderCallbacks?.get(parentSignal);
-      if (onHeaders) {
-        const remainingMs = Math.max(
-          0,
-          connectTimeoutMs - (Date.now() - lastAttemptStartMs),
-        );
-        const controller = lastConnectController;
-        onHeaders(remainingMs, (reason) => {
-          if (controller && !controller.signal.aborted) {
-            controller.abort(reason);
+
+    const lastAttemptStartMs = Date.now();
+    connectController = new AbortController();
+    // Combine via AbortSignal.any (Node >= 20.3; repo requires Node >= 22)
+    // instead of registering a listener on `parentSignal`, avoiding listener
+    // accumulation / MaxListenersExceededWarning across repeated retries and
+    // turns while still propagating mid-stream user aborts.
+    requestInit.signal = parentSignal
+      ? AbortSignal.any([parentSignal, connectController.signal])
+      : connectController.signal;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    let fetchPromise: Promise<Response> | undefined;
+    let timeoutPromise: Promise<never> | undefined;
+    try {
+      fetchPromise = fetchFn(url, requestInit);
+      timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          if (parentSignal?.aborted) {
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          } else {
+            timedOut = true;
+            const err = new GeminiConnectTimeoutError(connectTimeoutMs);
+            reject(err);
+            connectController?.abort(err);
           }
-        });
+        }, connectTimeoutMs);
+        timer.unref?.();
+      });
+      const response = await Promise.race([fetchPromise, timeoutPromise]);
+      destinations.set(response, url);
+      if (parentSignal) {
+        const onHeaders =
+          sdkSignalToHeaderCallback.get(parentSignal) ??
+          options.nonStreamingHeaderCallbacks?.get(parentSignal);
+        if (onHeaders) {
+          const remainingMs = Math.max(
+            0,
+            connectTimeoutMs - (Date.now() - lastAttemptStartMs),
+          );
+          const controller = connectController;
+          onHeaders(remainingMs, (reason) => {
+            if (controller && !controller.signal.aborted) {
+              controller.abort(reason);
+            }
+          });
+        }
       }
+      return response;
+    } catch (error) {
+      void fetchPromise?.then(
+        (lateResponse) => {
+          void lateResponse.body?.cancel().catch(() => {});
+        },
+        () => {},
+      );
+      void timeoutPromise?.catch(() => {});
+      if (timedOut && !parentSignal?.aborted) {
+        throw new GeminiConnectTimeoutError(connectTimeoutMs);
+      }
+      throw redactProxyError(error);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      connectController = undefined;
     }
-    return response;
   };
   if (typeof apiClient.processStreamResponse === 'function') {
     const processStreamResponse =
@@ -1134,9 +1060,64 @@ export class LlmContentGenerator implements ContentGenerator {
       supportsGeminiFunctionResponseAudioVideo(model);
 
     if (Array.isArray(contents)) {
-      return contents.flatMap((content) =>
+      const normalized = contents.flatMap((content) =>
         this.stripContentFieldsList(content, allowNestedAudioVideo),
-      ) as GenerateContentParameters['contents'];
+      );
+      // `@google/genai`'s tContents picks the list kind from its FIRST entry
+      // and throws "Mixing Content and Parts is not supported" on any later
+      // entry of the other kind. What makes a list legal is therefore the
+      // presence of a Content, not of a bare entry: Parts and strings alone are
+      // PartUnion[], which the SDK folds into ONE user turn, and lifting a
+      // string beside a bare Part is precisely what created the mix that used
+      // to reach the SDK (R1-1). So lift every bare entry only once a Content
+      // is on the list, and never otherwise.
+      // Mirrors the SDK's own `_isContent` (parts present and an array): role
+      // is optional there, so an entry shaped `{ parts: [...] }` is a Content
+      // to `tContents` and must not be folded in as a nested part here (R3-1).
+      const isContentEntry = (
+        entry: Content | Part | string,
+      ): entry is Content =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        'parts' in entry &&
+        Array.isArray(entry.parts);
+      if (!normalized.some(isContentEntry)) {
+        // No turn of our own to preserve: hand the SDK the same single user
+        // turn it folds this bare run into, so the shape callers (and tests at
+        // the mocked boundary) see is the shape that reaches the wire. An empty
+        // list stays empty — tContents rejects it and callers assert on that.
+        if (normalized.length === 0) {
+          return normalized as GenerateContentParameters['contents'];
+        }
+        return [
+          {
+            role: 'user',
+            parts: normalized.map((entry) =>
+              typeof entry === 'string' ? { text: entry } : entry,
+            ),
+          } as Content,
+        ] as GenerateContentParameters['contents'];
+      }
+      // Contents are the turn boundaries; a maximal run of bare entries between
+      // them is ONE user turn — the same folding the Content-free branch above
+      // performs. Wrapping each entry separately would put an instruction and
+      // the media it describes in different turns whenever unrelated history
+      // happens to carry a Content (R4-1).
+      const turns: Content[] = [];
+      let bare: Part[] = [];
+      for (const entry of normalized) {
+        if (isContentEntry(entry)) {
+          if (bare.length > 0) {
+            turns.push({ role: 'user', parts: bare });
+            bare = [];
+          }
+          turns.push(entry);
+          continue;
+        }
+        bare.push(typeof entry === 'string' ? { text: entry } : entry);
+      }
+      if (bare.length > 0) turns.push({ role: 'user', parts: bare });
+      return turns as GenerateContentParameters['contents'];
     }
 
     const normalized = this.stripContentFieldsList(
@@ -1156,9 +1137,25 @@ export class LlmContentGenerator implements ContentGenerator {
       return [content];
     }
 
-    // Handle Part directly (for arrays of parts)
     if (!('role' in content) && !('parts' in content)) {
-      return [this.stripPartFields(content as Part, allowNestedAudioVideo)];
+      const part = content as Part;
+      // Only function-bearing parts are unrepresentable to `@google/genai`:
+      // it rejects a top-level functionResponse/functionCall Part and refuses
+      // to mix Parts with Contents. Re-wrap just those, and keep
+      // functionResponse a user turn (it is the tool-answer shape) while a
+      // functionCall stays a model turn.
+      if (part.functionResponse || part.functionCall) {
+        return this.stripContentFieldsList(
+          {
+            role: part.functionCall ? 'model' : 'user',
+            parts: [part],
+          },
+          allowNestedAudioVideo,
+        );
+      }
+      // A function-free bare Part is legal on the wire; the SDK folds such a
+      // run into one turn of the surrounding role.
+      return [this.stripPartFields(part, allowNestedAudioVideo)];
     }
 
     // Handle Content object

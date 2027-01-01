@@ -20,7 +20,7 @@ import {
   MINIMUM_MAX_HEIGHT,
 } from '../components/shared/MaxSizedBox.js';
 import type { LoadedSettings } from '../../config/settings.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   getLowlightInstance,
   isLowlightCoolingDown,
@@ -166,11 +166,18 @@ function ensureLowlightLoading(): Lowlight | null {
   return null;
 }
 
+const MAX_LINE_HIGHLIGHT_CACHE_ENTRIES = 1000;
+const lineHighlightCacheByLowlight = new WeakMap<
+  Lowlight,
+  WeakMap<Theme, Map<string, React.ReactNode>>
+>();
+
 function highlightAndRenderLine(
   line: string,
   language: string | null,
   theme: Theme,
   lowlight: Lowlight | null,
+  useGlobalCache = true,
 ): React.ReactNode {
   // Until lowlight resolves (or after a permanent failure), fall back to a
   // plain-text rendering of the line. The next React render of the
@@ -187,6 +194,19 @@ function highlightAndRenderLine(
     return line;
   }
 
+  const cacheable = useGlobalCache && line.length <= 512;
+  let themeCaches: WeakMap<Theme, Map<string, React.ReactNode>> | undefined;
+  let lineCache: Map<string, React.ReactNode> | undefined;
+  const cacheKey = cacheable ? `${language ?? ''}\0${line}` : '';
+  if (cacheable) {
+    themeCaches = lineHighlightCacheByLowlight.get(lowlight);
+    lineCache = themeCaches?.get(theme);
+    const cached = lineCache?.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+
   try {
     const getHighlightedLine = () =>
       !language || !lowlight.registered(language)
@@ -194,8 +214,22 @@ function highlightAndRenderLine(
         : lowlight.highlight(language, line);
 
     const renderedNode = renderHastNode(getHighlightedLine(), theme, undefined);
-
-    return renderedNode !== null ? renderedNode : line;
+    const result = renderedNode !== null ? renderedNode : line;
+    if (cacheable) {
+      if (!themeCaches) {
+        themeCaches = new WeakMap();
+        lineHighlightCacheByLowlight.set(lowlight, themeCaches);
+      }
+      if (!lineCache) {
+        lineCache = new Map();
+        themeCaches.set(theme, lineCache);
+      } else if (lineCache.size >= MAX_LINE_HIGHLIGHT_CACHE_ENTRIES) {
+        const oldestKey = lineCache.keys().next().value;
+        if (oldestKey !== undefined) lineCache.delete(oldestKey);
+      }
+      lineCache.set(cacheKey, result);
+    }
+    return result;
   } catch (_error) {
     return line;
   }
@@ -236,6 +270,16 @@ export interface ColorizeCodeOptions {
   settings?: LoadedSettings;
   tabWidth?: number;
   startLineNumber?: number;
+  highlightCache?: CodeHighlightCache;
+}
+
+export interface CodeHighlightCache {
+  context?: {
+    theme: Theme;
+    language: string | null;
+    lowlight: Lowlight | null;
+  };
+  lines: Map<string, React.ReactNode>;
 }
 
 export function colorizeCode(
@@ -245,7 +289,13 @@ export function colorizeCode(
   maxWidth?: number,
   options: ColorizeCodeOptions = {},
 ): React.ReactNode {
-  const { theme, settings, tabWidth = 4, startLineNumber = 1 } = options;
+  const {
+    theme,
+    settings,
+    tabWidth = 4,
+    startLineNumber = 1,
+    highlightCache,
+  } = options;
   const firstLineNumber = Math.max(1, Math.trunc(startLineNumber));
   const codeToHighlight = code
     .replace(/\n$/, '')
@@ -277,6 +327,51 @@ export function colorizeCode(
       }
     }
 
+    const previousHighlights =
+      highlightCache?.context?.theme === activeTheme &&
+      highlightCache.context.language === language &&
+      highlightCache.context.lowlight === lowlight
+        ? highlightCache.lines
+        : undefined;
+    const nextHighlights = highlightCache
+      ? new Map<string, React.ReactNode>()
+      : undefined;
+    const renderedLines = lines.map((line, index) => {
+      const contentToRender = previousHighlights?.has(line)
+        ? previousHighlights.get(line)
+        : highlightAndRenderLine(
+            line,
+            language,
+            activeTheme,
+            lowlight,
+            !highlightCache,
+          );
+      // Retry fallback text on a later render if highlighting failed transiently.
+      if (typeof contentToRender !== 'string') {
+        nextHighlights?.set(line, contentToRender);
+      }
+
+      return (
+        <Box key={index}>
+          {showLineNumbers && (
+            <Text color={activeTheme.colors.Gray} selectable={false}>
+              {`${String(index + firstLineNumber + hiddenLinesCount).padStart(
+                padWidth,
+                ' ',
+              )} `}
+            </Text>
+          )}
+          <Text color={activeTheme.defaultColor} wrap="wrap">
+            {contentToRender}
+          </Text>
+        </Box>
+      );
+    });
+    if (highlightCache && nextHighlights) {
+      highlightCache.context = { theme: activeTheme, language, lowlight };
+      highlightCache.lines = nextHighlights;
+    }
+
     return (
       <MaxSizedBox
         maxHeight={availableHeight}
@@ -284,29 +379,7 @@ export function colorizeCode(
         additionalHiddenLinesCount={hiddenLinesCount}
         overflowDirection="top"
       >
-        {lines.map((line, index) => {
-          const contentToRender = highlightAndRenderLine(
-            line,
-            language,
-            activeTheme,
-            lowlight,
-          );
-
-          return (
-            <Box key={index}>
-              {showLineNumbers && (
-                <Text color={activeTheme.colors.Gray} selectable={false}>
-                  {`${String(
-                    index + firstLineNumber + hiddenLinesCount,
-                  ).padStart(padWidth, ' ')} `}
-                </Text>
-              )}
-              <Text color={activeTheme.defaultColor} wrap="wrap">
-                {contentToRender}
-              </Text>
-            </Box>
-          );
-        })}
+        {renderedLines}
       </MaxSizedBox>
     );
   } catch (error) {

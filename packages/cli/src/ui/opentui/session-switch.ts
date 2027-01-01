@@ -151,7 +151,6 @@ export async function handleResumeSession(
       config.getLlmClient()?.commitTelemetrySwap?.();
       return;
     }
-    const customTitle = sessionService.getSessionTitle(sessionId);
 
     const recoveryPlan = buildSessionRecoveryPlan({
       sessionId,
@@ -198,7 +197,8 @@ export async function handleResumeSession(
     // 2. UI swap. The commit point is the UI-side session re-key: from here
     //    on a failure must not roll core back OR undo the telemetry replay.
     host.startNewSession(sessionId);
-    host.setSessionName(customTitle ?? null);
+    // Read after initialize(): a SessionStart hook may have renamed it.
+    host.setSessionName(sessionService.getSessionTitle(sessionId) ?? null);
     host.clearPendingState();
     host.clearItems();
     host.loadHistory(uiHistoryItems);
@@ -212,6 +212,13 @@ export async function handleResumeSession(
       );
     }
     uiSwapped = true;
+    // Past the commit point: a failed switch rolls back before here,
+    // so the session it returns to keeps its watch tasks.
+    // A resume onto the session already current is not a transition: its
+    // watch is still its own, so there is nothing to drop.
+    if (oldSessionId !== sessionId) {
+      config.dropSessionWatchTasks(oldSessionId);
+    }
     flushRunUsageOnSessionSwap(config, oldSessionId);
     config.getLlmClient()?.commitTelemetrySwap?.();
     await getInteractiveModSession(config)?.syncSession('resume');
@@ -409,6 +416,14 @@ export async function handleBranchSession(
       projectHistoryToStreamEvents(uiHistoryItems, { config }),
     );
     uiSwapped = true;
+    // Past the commit point: a failed switch rolls back before here,
+    // so the session it returns to keeps its watch tasks.
+    // Mirrors `Config.startNewSession`'s `isSessionTransition`: a branch
+    // always mints a fresh id, so this holds, and the guard keeps the four
+    // switch sites reading alike.
+    if (oldSessionId !== newSessionId) {
+      config.dropSessionWatchTasks(oldSessionId);
+    }
     // The UI re-key commits the swap: from here on a failure keeps the
     // replay — it belongs to the session the user is on.
     flushRunUsageOnSessionSwap(config, oldSessionId);
@@ -417,8 +432,11 @@ export async function handleBranchSession(
 
     await getInteractiveModSession(config)?.syncSession('resume');
 
-    // 9. Apply the persisted title to the session-name surface.
-    host.setSessionName(effectiveTitle);
+    // 9. Apply the persisted title to the session-name surface. A
+    //    SessionStart hook may have replaced the branch title.
+    host.setSessionName(
+      sessionService.getSessionTitle(newSessionId) ?? effectiveTitle,
+    );
 
     // 10. Announce (two info items, Claude-style).
     const titleInfo = name ? ` "${name}"` : '';

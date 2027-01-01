@@ -90,6 +90,7 @@ describe('$.prompt.submit in a headless run', () => {
       experimental: { mods: true },
       general: { enableAutoUpdate: false, chatRecording: true },
       memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+      privacy: { usageStatisticsEnabled: false },
       security: {
         folderTrust: { enabled: false },
         auth: { selectedType: 'openai' },
@@ -121,6 +122,7 @@ describe('$.prompt.submit in a headless run', () => {
     );
     const env = {
       PATH: process.env['PATH'],
+      TMPDIR: process.env['TMPDIR'],
       HOME: home,
       USERPROFILE: home,
       QWEN_HOME: qwenHome,
@@ -130,6 +132,7 @@ describe('$.prompt.submit in a headless run', () => {
       QWEN_SANDBOX: 'false',
       QWEN_CODE_DISABLE_CRON: '1',
       QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
+      QWEN_USAGE_STATISTICS_ENABLED: 'false',
     };
     const cli = (args: string[]) =>
       run(process.execPath, [bundle, ...args], {

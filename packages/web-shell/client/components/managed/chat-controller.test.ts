@@ -321,6 +321,51 @@ describe('managed chat-controller mappings', () => {
       },
     ]);
 
+    const recommendedReq = toManagedQuestionPermissionRequest(
+      questionAction({
+        questions: [
+          {
+            id: 'q1',
+            prompt: 'Target environment?',
+            required: true,
+            multiple: false,
+            allowText: true,
+            options: [
+              {
+                id: 'q1o1',
+                label: 'Dev',
+                description: 'Development cluster',
+                recommended: true,
+              },
+              {
+                id: 'q1o2',
+                label: 'Prod',
+                description: 'Production cluster',
+                recommended: false,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(recommendedReq.rawInput?.questions).toEqual([
+      expect.objectContaining({
+        options: [
+          {
+            id: 'q1o1',
+            label: 'Dev',
+            description: 'Development cluster',
+            recommended: true,
+          },
+          {
+            id: 'q1o2',
+            label: 'Prod',
+            description: 'Production cluster',
+          },
+        ],
+      }),
+    ]);
+
     const optionalStrictReq = toManagedQuestionPermissionRequest(
       questionAction({
         questions: [

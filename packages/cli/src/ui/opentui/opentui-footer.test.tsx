@@ -79,7 +79,7 @@ vi.mock('./status-line-text.js', () => ({
   statusLineStyledText: mocks.styleText,
 }));
 
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
   SPINNER_FRAMES,
@@ -93,9 +93,9 @@ import {
 } from './opentui-footer.js';
 import {
   buildStatusLinePresetLines,
+  buildStatusLinePresetData,
   DEFAULT_STATUS_LINE_PRESET_CONFIG,
 } from '../statusLinePresets.js';
-import { getPreviewData } from '../status-line-model.js';
 import { StreamingState } from '../types.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { C } from './theme.js';
@@ -137,9 +137,20 @@ function Footer(
   const statusLine = props.statusLine ?? {
     lines: buildStatusLinePresetLines(
       DEFAULT_STATUS_LINE_PRESET_CONFIG,
-      getPreviewData(props.config, {
-        sessionStats,
-        branchName: mocks.state.gitBranch,
+      buildStatusLinePresetData({
+        sessionId: sessionStats.sessionId,
+        version: props.config.getCliVersion(),
+        modelDisplayName: props.config.getModelDisplayName(),
+        reasoning: props.config.getContentGeneratorConfig()?.reasoning,
+        currentDir: props.config.getTargetDir(),
+        branch: mocks.state.gitBranch,
+        contextWindowSize:
+          props.config.getContentGeneratorConfig()?.contextWindowSize ?? 0,
+        currentUsage: sessionStats.lastPromptTokenCount,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        totalLinesAdded: sessionStats.metrics.files.totalLinesAdded,
+        totalLinesRemoved: sessionStats.metrics.files.totalLinesRemoved,
         streamingState: props.streaming
           ? StreamingState.Responding
           : StreamingState.Idle,
@@ -382,7 +393,7 @@ describe('OpenTuiFooter', () => {
     );
   });
 
-  it('wraps the status row onto a second line instead of truncating it', () => {
+  it('keeps a single status row on one truncated line instead of wrapping', () => {
     mocks.state.dimensions = { width: 50, height: 40 };
     const { container } = render(
       <Footer
@@ -399,14 +410,12 @@ describe('OpenTuiFooter', () => {
     const rows = [...container.querySelectorAll('span')].map(
       (row) => row.textContent ?? '',
     );
-    expect(rows).toEqual([
-      '➜ qwen-code · my-session · git:(main) · ',
-      'qwen3-coder-plus',
-    ]);
-    expect(container.textContent).not.toContain('…');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain('➜ qwen-code');
+    expect(rows[0]).toContain('…');
   });
 
-  it('caps the status row at two lines like ink’s overflow-hidden box', () => {
+  it('truncates an over-wide single status row to one line without growing footer height', () => {
     mocks.state.dimensions = { width: 40, height: 40 };
     mocks.state.gitBranch = 'a-very-long-branch-name-that-cannot-fit';
     const { container } = render(
@@ -415,9 +424,7 @@ describe('OpenTuiFooter', () => {
     const rows = [...container.querySelectorAll('span')].map(
       (row) => row.textContent ?? '',
     );
-    // The wrap yields three lines here; ink hides the third rather than letting
-    // the footer grow, so the model segment is genuinely lost at this width.
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(1);
     expect(container.textContent).not.toContain('qwen3-coder-plus');
   });
 
@@ -428,7 +435,7 @@ describe('OpenTuiFooter', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('qwen-code');
     expect(text).toContain('qwen3-coder-plus');
-    expect(text).toContain('git:(main)');
+    expect(text).toContain('main');
   });
 
   it("carries the reasoning effort on the model segment, as ink's preset does", () => {
@@ -500,16 +507,25 @@ describe('OpenTuiFooter', () => {
     expect(container.textContent).toContain('YOLO mode');
   });
 
-  it('paints the status row with the accent colour ink’s Footer uses', () => {
-    const { container } = render(
-      <Footer config={fakeConfig()} streaming={false} />,
-    );
-    expect(container.textContent).toContain('qwen3-coder-plus');
-    expect(mocks.styleText).toHaveBeenCalledWith(
-      expect.stringContaining('qwen3-coder-plus'),
-      { color: C.accent, dim: false },
-    );
-  });
+  it.each(['\x1b[38;2;12;34;56mModel\x1b[39m', 'NoColor Model'])(
+    'leaves semantic and NoColor styling to the shared preset output: %s',
+    (line) => {
+      const { container } = render(
+        <Footer
+          config={fakeConfig()}
+          streaming={false}
+          statusLine={{
+            lines: [line],
+            useThemeColors: true,
+            respectUserColors: false,
+            hideContextIndicator: true,
+          }}
+        />,
+      );
+      expect(container.textContent).toContain('Model');
+      expect(mocks.styleText).toHaveBeenCalledWith(line, { dim: false });
+    },
+  );
 
   it.each([
     [ApprovalMode.PLAN, 'plan mode', C.green],
@@ -685,7 +701,7 @@ describe('OpenTuiFooter', () => {
       row.textContent?.includes('5.0% context used'),
     );
     expect(usage?.textContent).toBe('5.0% context used');
-    expect(usage?.getAttribute('data-fg')).toBe(C.dim);
+    expect(usage?.getAttribute('data-fg')).toBe(C.secondary);
     rerender(
       <Footer
         config={fakeConfig()}

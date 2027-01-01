@@ -12,10 +12,12 @@ import java.util.Map;
 import java.util.Properties;
 
 /**
- * Turns on Connector/J's per-connection cache of parsed SQL for a MySQL pool.
- * Without it the driver parses a statement's SQL again on every
- * {@code prepareStatement}, which was the largest single share of the control
- * plane's Java CPU under load.
+ * Turns on Connector/J's per-connection cache of parsed SQL and batched
+ * statement rewriting for a MySQL pool. Without the parse cache the driver
+ * parses a statement's SQL again on every {@code prepareStatement}, which was
+ * the largest single share of the control plane's Java CPU under load; without
+ * {@code rewriteBatchedStatements}, {@code executeBatch} sends each row in its
+ * own network round trip even while holding hot row locks.
  *
  * <p>Each setting is added only when neither the URL nor the pool's connection
  * properties name it, because Connector/J lets a connection property override
@@ -90,6 +92,7 @@ public final class MySqlStatementCache {
         defaults.put("cachePrepStmts", "true");
         defaults.put("prepStmtCacheSize", "512");
         defaults.put("prepStmtCacheSqlLimit", "8192");
+        defaults.put("rewriteBatchedStatements", "true");
         return Collections.unmodifiableMap(defaults);
     }
 }

@@ -5,11 +5,11 @@
  */
 
 import { Box, Text } from 'ink';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  Storage,
   isDebugLogFileEnabled,
   isDebugLoggingDegraded,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { useConfig } from '../contexts/ConfigContext.js';
 import { theme } from '../semantic-colors.js';
 

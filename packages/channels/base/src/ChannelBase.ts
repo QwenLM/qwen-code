@@ -1,5 +1,6 @@
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { normalizeChannelUserQuestions } from './user-question-normalizer.js';
 import type {
   ChannelBoundSessions,
   ChannelConfig,
@@ -13,6 +14,7 @@ import type {
   ChannelPermissionRequestContext,
   ChannelPromptOwner,
   ChannelProactiveTarget,
+  ChannelResponseOutcome,
   ChannelRuntimeIdentity,
   ChannelRuntimeMemoryScope,
   ChannelTaskCancellationReason,
@@ -39,6 +41,7 @@ import {
 } from './ChannelProactiveDeliveryError.js';
 import { appendChannelEvent } from './channel-events.js';
 import type { ChannelEventInput } from './channel-events.js';
+import { ChannelMessageAttendance } from './channel-message-attendance.js';
 import { GroupGate } from './GroupGate.js';
 import { DmGate } from './DmGate.js';
 import { GroupHistoryStore } from './group-history-store.js';
@@ -80,6 +83,11 @@ import type {
   SessionDiedEvent,
   ToolCallEvent,
 } from './ChannelAgentBridge.js';
+import {
+  ChannelToolCallCapError,
+  prepareChannelPromptDelivery,
+  type ChannelPromptDelivery,
+} from './channel-tool-call-cap.js';
 import {
   BACKGROUND_WORKFLOW_APPROVAL_META_KEY,
   CHANNEL_WORKFLOW_ORIGIN_META_KEY,
@@ -400,6 +408,7 @@ type CollectBufferEntry = {
   /** Admitted by the bounded inject-rejection fallback, not plain `collect`. */
   injectFallback?: boolean;
 };
+
 /** A message handed to the running turn's mid-turn queue, in arrival order. */
 type PendingInjectedMessage = {
   text: string;
@@ -419,13 +428,17 @@ type NamedTurnBinding = {
   claimed: boolean;
   released: boolean;
 };
+type ChannelPromptTerminal =
+  | { type: 'completed' }
+  | { type: 'failed'; error: unknown }
+  | { type: 'cancelled'; reason: ChannelTaskCancellationReason };
 type ActivePrompt = {
   runId: string;
   owner?: ChannelPromptOwner;
   activeSegmentId?: string;
   cancelled: boolean;
   cancelPending?: boolean;
-  cancellationEmitted?: boolean;
+  terminal?: ChannelPromptTerminal['type'];
   cancelRequested?: Promise<boolean>;
   /** Set once response delivery to the platform has begun; past this point a cancel can no longer suppress the turn's output. */
   deliveryStarted?: boolean;
@@ -561,6 +574,7 @@ export abstract class ChannelBase {
   /** Per-session promise chain to serialize prompt + send (followup mode). */
   private sessionQueues: Map<string, Promise<void>> = new Map();
   private queuedTurns: Map<string, number> = new Map();
+  private readonly messageAttendance = new ChannelMessageAttendance();
   private namedTurnBindings = new WeakMap<Envelope, NamedTurnBinding>();
   private readonly inboundErrorSourceLabels = new WeakMap<Envelope, string>();
   private readonly registerBridgeEvents: boolean;
@@ -1401,76 +1415,7 @@ export abstract class ChannelBase {
   private normalizeUserQuestions(
     pending: PendingPermission,
   ): ChannelUserQuestion[] | undefined {
-    const toolCall = pending.request.toolCall as unknown as Record<
-      string,
-      unknown
-    >;
-    const meta = isRecord(toolCall['_meta']) ? toolCall['_meta'] : undefined;
-    const canonical = meta?.['qwenInteractionKind'] === 'user_question';
-    const identifiedLegacy =
-      meta?.['toolName'] === 'ask_user_question' ||
-      toolCall['kind'] === 'ask_user_question';
-    const rawInput = isRecord(toolCall['rawInput'])
-      ? toolCall['rawInput']
-      : undefined;
-    const rawQuestions = canonical
-      ? meta?.['qwenQuestions']
-      : identifiedLegacy
-        ? rawInput?.['questions']
-        : undefined;
-    if (
-      !Array.isArray(rawQuestions) ||
-      rawQuestions.length < 1 ||
-      rawQuestions.length > 4
-    ) {
-      return undefined;
-    }
-
-    const questions: ChannelUserQuestion[] = [];
-    for (const [index, rawQuestion] of rawQuestions.entries()) {
-      if (!isRecord(rawQuestion)) {
-        return undefined;
-      }
-      const header = rawQuestion['header'];
-      const question = rawQuestion['question'];
-      const rawOptions = rawQuestion['options'];
-      const multiSelect = rawQuestion['multiSelect'];
-      if (
-        typeof header !== 'string' ||
-        header.trim().length === 0 ||
-        typeof question !== 'string' ||
-        question.trim().length === 0 ||
-        !Array.isArray(rawOptions) ||
-        rawOptions.length < 2 ||
-        rawOptions.length > 4 ||
-        (multiSelect !== undefined && typeof multiSelect !== 'boolean')
-      ) {
-        return undefined;
-      }
-      const options: ChannelUserQuestion['options'] = [];
-      for (const rawOption of rawOptions) {
-        if (
-          !isRecord(rawOption) ||
-          typeof rawOption['label'] !== 'string' ||
-          rawOption['label'].trim().length === 0 ||
-          typeof rawOption['description'] !== 'string'
-        ) {
-          return undefined;
-        }
-        options.push({
-          label: rawOption['label'],
-          description: rawOption['description'],
-        });
-      }
-      questions.push({
-        answerKey: String(index),
-        header,
-        question,
-        options,
-        multiSelect: multiSelect ?? false,
-      });
-    }
-    return questions;
+    return normalizeChannelUserQuestions(pending.request.toolCall);
   }
 
   private async respondToUserInput(
@@ -1693,7 +1638,7 @@ export abstract class ChannelBase {
       this.router.setRotationActivityChecker(this.name, (sessionId) =>
         this.isNamedSessionBusy(sessionId),
       );
-      this.router.setRotationListener(this.name, (sessionId, target) => {
+      this.router.setRotationListener(this.name, (sessionId, target, limit) => {
         try {
           this.onSessionRetiring(sessionId);
         } catch (error) {
@@ -1709,10 +1654,14 @@ export abstract class ChannelBase {
         this.removePendingPermissionsForSession(sessionId);
         this.sessionQueues.delete(sessionId);
         this.sessionGenerations.delete(sessionId);
+        const reached =
+          limit.maxTurns !== undefined
+            ? `${limit.maxTurns}-message`
+            : `${limit.maxAgeHours}-hour`;
         void this.sendThreadMessage(
           target.chatId,
           target.threadId,
-          'This conversation reached its configured limit. Starting a fresh session.',
+          `This conversation reached its ${reached} limit, so your message is being handled in a new session. I'll reply here once it's done. Earlier messages aren't carried over.`,
         ).catch((error: unknown) => {
           process.stderr.write(
             `[${this.name}] Failed to announce session rotation: ${this.lifecycleError(error)}\n`,
@@ -1817,27 +1766,54 @@ export abstract class ChannelBase {
     );
   }
 
-  private emitTaskCancellation(
+  private finishPrompt(
     active: ActivePrompt,
     sessionId: string,
-    reason: ChannelTaskCancellationReason,
+    terminal: ChannelPromptTerminal,
   ): void {
-    if (active.cancellationEmitted) {
+    if (
+      active.terminal ||
+      (active.cancelled && terminal.type !== 'cancelled')
+    ) {
       return;
     }
-    active.cancellationEmitted = true;
+    active.terminal = terminal.type;
     const segment = this.closeOutputSegment(sessionId, active);
     void this.notifyOutputSegmentEnd(
       active.chatId,
       sessionId,
       segment,
-      'cancelled',
+      terminal.type,
     );
-    this.emitTaskLifecycle({
-      ...this.lifecycleBase(active.chatId, sessionId, active.messageId),
-      type: 'cancelled',
-      reason,
-    });
+    const base = this.lifecycleBase(active.chatId, sessionId, active.messageId);
+    if (terminal.type === 'failed') {
+      const { error } = terminal;
+      this.emitTaskLifecycle({
+        ...base,
+        type: 'failed',
+        error: this.lifecycleError(error),
+        phase:
+          active.deliveryStarted && !(error instanceof ChannelToolCallCapError)
+            ? 'delivery'
+            : 'agent',
+      });
+    } else if (terminal.type === 'cancelled') {
+      this.emitTaskLifecycle({
+        ...base,
+        type: 'cancelled',
+        reason: terminal.reason,
+      });
+    } else {
+      this.emitTaskLifecycle({ ...base, type: 'completed' });
+    }
+  }
+
+  private emitTaskCancellation(
+    active: ActivePrompt,
+    sessionId: string,
+    reason: ChannelTaskCancellationReason,
+  ): void {
+    this.finishPrompt(active, sessionId, { type: 'cancelled', reason });
   }
 
   private resolveIdentity(
@@ -2470,6 +2446,10 @@ export abstract class ChannelBase {
       imageBase64: undefined,
       imageMimeType: undefined,
     };
+    this.messageAttendance.coalesce(
+      syntheticEnvelope,
+      buffer.map(({ envelope }) => envelope),
+    );
     if (this.namedSessions) {
       this.bindNamedTurn(syntheticEnvelope, sessionId);
     }
@@ -2688,7 +2668,7 @@ export abstract class ChannelBase {
       promptBridge.on('responseBoundary', onResponseBoundary);
 
       try {
-        const response = await this.runLoopBridgePrompt(
+        const delivery = await this.runLoopBridgePrompt(
           promptBridge,
           sessionId,
           promptToSend,
@@ -2714,9 +2694,9 @@ export abstract class ChannelBase {
             'cancel_command',
           );
         }
-        if (response) {
+        if (delivery.text) {
           promptState.deliveryStarted = true;
-          await this.pushProactive(job.target, response);
+          await this.pushProactive(job.target, delivery.text);
         }
         // Once delivery started the run counts as completed — a cancel settling
         // during/after the send must not convert a delivered run into a skip
@@ -2730,15 +2710,9 @@ export abstract class ChannelBase {
             );
           }
         }
-        // /clear can evict mid-delivery and emit its own terminal event; never
-        // follow a cancelled event with completed for the same prompt.
-        if (!promptState.cancellationEmitted) {
-          this.emitTaskLifecycle({
-            ...this.lifecycleBase(job.target.chatId, sessionId, job.id),
-            type: 'completed',
-          });
-        }
-        return response;
+        if (delivery.type === 'failed') throw delivery.error;
+        this.finishPrompt(promptState, sessionId, delivery);
+        return delivery.text;
       } catch (err) {
         // Once delivery started, a late-settling cancel must not flip
         // `cancelled` here — it would suppress the failed emit while the
@@ -2756,11 +2730,9 @@ export abstract class ChannelBase {
           !(err instanceof ChannelLoopSkippedError)
         ) {
           releaseHeldChunks();
-          this.emitTaskLifecycle({
-            ...this.lifecycleBase(job.target.chatId, sessionId, job.id),
+          this.finishPrompt(promptState, sessionId, {
             type: 'failed',
-            error: this.lifecycleError(err),
-            phase: promptState.deliveryStarted ? 'delivery' : 'agent',
+            error: err,
           });
         } else if (
           promptState.cancelled &&
@@ -2989,7 +2961,7 @@ export abstract class ChannelBase {
       promptBridge.on('textChunk', onChunk);
 
       try {
-        const response = await this.runLoopBridgePrompt(
+        const delivery = await this.runLoopBridgePrompt(
           promptBridge,
           sessionId,
           promptToSend,
@@ -3006,9 +2978,9 @@ export abstract class ChannelBase {
           );
         }
         releaseHeldChunks();
-        if (response) {
+        if (delivery.text) {
           promptState.deliveryStarted = true;
-          await this.pushProactive(target, response);
+          await this.pushProactive(target, delivery.text);
         }
         if (!promptState.deliveryStarted) {
           await this.settleCancelRequested(promptState);
@@ -3019,13 +2991,9 @@ export abstract class ChannelBase {
             );
           }
         }
-        if (!promptState.cancellationEmitted) {
-          this.emitTaskLifecycle({
-            ...this.lifecycleBase(target.chatId, sessionId, taskId),
-            type: 'completed',
-          });
-        }
-        return response;
+        if (delivery.type === 'failed') throw delivery.error;
+        this.finishPrompt(promptState, sessionId, delivery);
+        return delivery.text;
       } catch (err) {
         if (!promptState.deliveryStarted) {
           await this.settleCancelRequested(promptState);
@@ -3039,11 +3007,9 @@ export abstract class ChannelBase {
           !(err instanceof ChannelLoopSkippedError)
         ) {
           releaseHeldChunks();
-          this.emitTaskLifecycle({
-            ...this.lifecycleBase(target.chatId, sessionId, taskId),
+          this.finishPrompt(promptState, sessionId, {
             type: 'failed',
-            error: this.lifecycleError(err),
-            phase: promptState.deliveryStarted ? 'delivery' : 'agent',
+            error: err,
           });
         } else if (
           promptState.cancelled &&
@@ -3103,11 +3069,13 @@ export abstract class ChannelBase {
     workflowOrigin: SessionTarget,
     jobId: string,
     timeoutMs: number | undefined,
-  ): Promise<string> {
-    const prompt = promptBridge.prompt(sessionId, promptText, {
-      displayText: sanitizeDisplayText(promptText),
-      workflowOrigin,
-    });
+  ): Promise<ChannelPromptDelivery> {
+    const prompt = prepareChannelPromptDelivery(
+      promptBridge.prompt(sessionId, promptText, {
+        displayText: sanitizeDisplayText(promptText),
+        workflowOrigin,
+      }),
+    );
     prompt.catch(() => {});
     if (timeoutMs === undefined) {
       return prompt;
@@ -3213,6 +3181,9 @@ export abstract class ChannelBase {
     if (active.deliveryStarted) {
       return Promise.resolve(false);
     }
+    if (active.terminal) {
+      return Promise.resolve(active.terminal === 'cancelled');
+    }
     const cancelRequested =
       active.cancelRequested ??
       this.bridge.cancelSession(sessionId).then(
@@ -3236,14 +3207,14 @@ export abstract class ChannelBase {
         // response the user received. A turn that ended already-cancelled
         // (the abort landed) still counts as a successful cancel.
         const turnEnded = this.activePrompts.get(sessionId) !== active;
-        if (
-          !cancelSucceeded ||
-          active.deliveryStarted ||
-          (turnEnded && !active.cancelled && !active.cancellationEmitted)
-        ) {
+        if (!cancelSucceeded || active.deliveryStarted) {
           return false;
         }
+        if (active.terminal) {
+          return active.terminal === 'cancelled';
+        }
         if (turnEnded) {
+          if (!active.cancelled) return false;
           this.emitTaskCancellation(active, sessionId, reason);
           return true;
         }
@@ -3639,6 +3610,8 @@ export abstract class ChannelBase {
   /**
    * Called when the agent's full response is ready.
    * Override to customize delivery (e.g., finalize an AI card).
+   * On failure, fullText includes the stop explanation. Streaming adapters can
+   * use the outcome to send that explanation with only their unsent text.
    * Default: sends the full response text.
    */
   protected async onResponseComplete(
@@ -3646,6 +3619,7 @@ export abstract class ChannelBase {
     fullText: string,
     sessionId: string,
     segment?: ChannelOutputSegmentContext,
+    _outcome?: ChannelResponseOutcome,
   ): Promise<void> {
     await this.sendResponseMessage(
       chatId,
@@ -7885,6 +7859,11 @@ export abstract class ChannelBase {
                   injectText,
                 );
                 if (receipt.accepted) {
+                  this.messageAttendance.record(
+                    this.bridge,
+                    sessionId,
+                    envelope,
+                  );
                   // Consume the history this injection carried. No await
                   // between the accepted queue call and this drain, so no other
                   // turn can deliver the same backfill. The consumed entries
@@ -7983,6 +7962,7 @@ export abstract class ChannelBase {
             };
             if (injectFallback) entry.injectFallback = true;
             buffer.push(entry);
+            this.messageAttendance.record(this.bridge, sessionId, envelope);
             // A parked message gates the rest of the turn: a later injection
             // would overtake it, so every follower parks here too.
             this.injectOrderLockedSessions.add(sessionId);
@@ -8103,6 +8083,13 @@ export abstract class ChannelBase {
       // a fresh Promise.resolve()) is what guarantees this turn never runs while the
       // turn it supersedes is still active — see the steer branch above.
       const prev = this.sessionQueues.get(sessionId) ?? Promise.resolve();
+      if (
+        active ||
+        (this.queuedTurns.get(sessionId) ?? 0) > (namedTurn ? 1 : 0)
+      ) {
+        this.messageAttendance.record(this.bridge, sessionId, envelope);
+      }
+      const attendanceKeys = this.messageAttendance.forEnvelope(envelope);
       // Fresh turns snapshot the generation at enqueue time. A collected re-entry
       // keeps the generation captured when its buffer drained, so /clear cannot
       // resurrect it while preprocessing runs before this queue.
@@ -8338,7 +8325,10 @@ export abstract class ChannelBase {
             isGroup: envelope.isGroup,
             messageRoute: envelope.messageRoute,
           };
-          let response = await promptBridge.prompt(sessionId, promptToSend, {
+          const reply = promptBridge.prompt(sessionId, promptToSend, {
+            ...(attendanceKeys.length > 0
+              ? { attendance: attendanceKeys }
+              : {}),
             workflowOrigin: {
               ...workflowTarget,
               userInitiated: true,
@@ -8361,6 +8351,8 @@ export abstract class ChannelBase {
             // controls that can reorder or hide rendered text are neutralized.
             displayText: sanitizeDisplayText(promptToSend),
           });
+          const delivery = await prepareChannelPromptDelivery(reply);
+          let response = delivery.text;
 
           await this.settleCancelRequested(promptState);
           if (!promptState.cancelled) {
@@ -8376,12 +8368,19 @@ export abstract class ChannelBase {
           }
           if (!promptState.cancelled && response) {
             const segment = this.ensureOutputSegment(sessionId, promptState);
-            if (segment && taskResultPartial) segment.partial = true;
+            if (
+              segment &&
+              (taskResultPartial ||
+                (delivery.type === 'failed' && delivery.error.partialText))
+            ) {
+              segment.partial = true;
+            }
             await this.onResponseComplete(
               envelope.chatId,
               response,
               sessionId,
               segment,
+              delivery,
             );
             answerDelivered = true;
             if (segment && promptState.activeSegmentId === segment.segmentId) {
@@ -8418,23 +8417,7 @@ export abstract class ChannelBase {
           if (!promptState.deliveryStarted) {
             await this.settleCancelRequested(promptState);
           }
-          if (!promptState.cancelled && !promptState.cancellationEmitted) {
-            const segment = this.closeOutputSegment(sessionId, promptState);
-            void this.notifyOutputSegmentEnd(
-              envelope.chatId,
-              sessionId,
-              segment,
-              'completed',
-            );
-            this.emitTaskLifecycle({
-              ...this.lifecycleBase(
-                envelope.chatId,
-                sessionId,
-                envelope.messageId,
-              ),
-              type: 'completed',
-            });
-          }
+          this.finishPrompt(promptState, sessionId, delivery);
         } catch (err) {
           const runtimeCancelled =
             !promptState.deliveryStarted &&
@@ -8454,22 +8437,9 @@ export abstract class ChannelBase {
           }
           if (!promptState.cancelled && !runtimeCancelled) {
             releaseHeldChunks();
-            const segment = this.closeOutputSegment(sessionId, promptState);
-            void this.notifyOutputSegmentEnd(
-              envelope.chatId,
-              sessionId,
-              segment,
-              'failed',
-            );
-            this.emitTaskLifecycle({
-              ...this.lifecycleBase(
-                envelope.chatId,
-                sessionId,
-                envelope.messageId,
-              ),
+            this.finishPrompt(promptState, sessionId, {
               type: 'failed',
-              error: this.lifecycleError(err),
-              phase: promptState.deliveryStarted ? 'delivery' : 'agent',
+              error: err,
             });
           } else {
             const channel = sanitizeLogText(this.name, 64);

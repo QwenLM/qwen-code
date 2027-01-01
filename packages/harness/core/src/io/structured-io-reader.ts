@@ -87,6 +87,7 @@ export interface InboundUserMessage {
   shouldQuery?: boolean;
   timestamp?: string;
   uuid?: string;
+  source_uuid?: string;
   session_id?: string;
   commandMode?: CommandMode;
   isMeta?: boolean;

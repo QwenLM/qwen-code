@@ -20,6 +20,7 @@ import {
   ResponsesPipeline,
   normalizeOpenAiWireBaseUrl,
 } from './responses-pipeline.js';
+import { resolveResponsesBaseUrl } from '../openaiContentGenerator/constants.js';
 import { buildSessionAwareFetch } from '../outbound-session-id.js';
 import {
   buildRuntimeFetchOptions,
@@ -67,8 +68,11 @@ export class OpenAIResponsesContentGenerator implements ContentGenerator {
     // own -- only to its own built-in default. Normalize the same way the
     // streaming pipeline does so a bare-origin baseUrl still resolves to
     // .../v1/embeddings instead of .../embeddings (404).
-    const baseURL = this.contentGeneratorConfig.baseUrl
-      ? `${normalizeOpenAiWireBaseUrl(this.contentGeneratorConfig.baseUrl)}/v1`
+    const effectiveBaseUrl = resolveResponsesBaseUrl(
+      this.contentGeneratorConfig.baseUrl,
+    );
+    const baseURL = effectiveBaseUrl
+      ? `${normalizeOpenAiWireBaseUrl(effectiveBaseUrl)}/v1`
       : undefined;
     this.openaiClient = new OpenAISDK({
       apiKey,

@@ -41,6 +41,7 @@ function addErrorMetadata(
   try {
     Object.defineProperties(error, {
       requestId: { value: requestId },
+      requestIdIsLocal: { value: true },
       ...(httpStatus === undefined
         ? {}
         : { httpStatus: { value: httpStatus } }),
@@ -63,6 +64,7 @@ export class TypeSafeJudge implements Judge {
     options: JudgeOptions = {},
   ): Promise<JudgmentResult<Q>> {
     const { signal, sideEffectFree = false } = options;
+    const singleAttempt = options.singleAttempt === true || sideEffectFree;
     signal?.throwIfAborted();
     validateJudgmentRequest(request);
     const body = JSON.stringify({
@@ -90,12 +92,12 @@ export class TypeSafeJudge implements Judge {
           {
             operation: 'judgment.typesafe',
             requestId,
-            requestTimeoutMs: 10_000,
-            ...(sideEffectFree ? { singleAttempt: true } : {}),
+            requestTimeoutMs: options.requestTimeoutMs ?? 10_000,
+            ...(singleAttempt ? { singleAttempt: true } : {}),
           },
         );
       } catch (error) {
-        if (signal?.aborted || sideEffectFree || attempt >= 2) {
+        if (signal?.aborted || singleAttempt || attempt >= 2) {
           addErrorMetadata(error, requestId);
           throw error;
         }
@@ -119,7 +121,7 @@ export class TypeSafeJudge implements Judge {
           response.status === 408 ||
           response.status === 429 ||
           response.status >= 500;
-        if (!transient || sideEffectFree || attempt >= 2) {
+        if (!transient || singleAttempt || attempt >= 2) {
           const error = new Error(
             `TypeSafe judgment request failed (HTTP ${response.status})`,
           );
@@ -149,13 +151,17 @@ export class TypeSafeJudge implements Judge {
           data,
           request.questions,
           'TypeSafe',
+          this.settings.apiKey,
         );
         return {
           api: 'typesafe',
           provider: 'typesafe',
-          model: result.model,
+          model: result.model.includes(this.settings.apiKey)
+            ? this.settings.model
+            : result.model,
           answers: result.answers as JudgmentResult<Q>['answers'],
           requestId,
+          requestIdIsLocal: true,
           usage: result.usage
             ? {
                 inputTokens: result.usage.input_tokens,

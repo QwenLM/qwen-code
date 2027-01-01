@@ -39,8 +39,12 @@ const report = `## 订单主题分析
 [^c]: [资源组规格说明](https://example.com/resource-groups) — 不同规格对应不同并发上限。
 `;
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
+
 function block(
-  value: Omit<
+  value: DistributiveOmit<
     DaemonTranscriptBlock,
     'clientReceivedAt' | 'createdAt' | 'updatedAt'
   >,

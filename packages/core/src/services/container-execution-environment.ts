@@ -668,12 +668,13 @@ export class ContainerExecutionEnvironment implements ExecutionEnvironment {
     id: string,
     signal: AbortSignal,
     update?: (output: ToolResultDisplay) => void,
+    originalShellCommand?: string | null,
   ): Promise<ToolResult> {
     const worker = this.invocation(id);
     let result: ToolResult;
     try {
       result = await worker.request<ToolResult>(
-        { method: 'execute', invocationId: id },
+        { method: 'execute', invocationId: id, originalShellCommand },
         signal,
         update,
       );

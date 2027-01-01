@@ -5,6 +5,7 @@
  */
 
 import { CLAUDE_CODE_EVENTS } from './claude-events.js';
+import { MOD_TOOL_EVENTS } from './dispatch.js';
 import {
   DESKTOP_ELEMENTS,
   INVALIDATABLE_EVENTS,
@@ -146,9 +147,12 @@ export const MOD_GUEST_FACTORY = String.raw`
     if (!registering) throw new Error('on() is only available during register()');
     if (typeof matcher === 'function' && handler === undefined) { handler = matcher; matcher = undefined; }
     const name = typeof event === 'string' ? event.replace(/^!/, '') : '';
-    // A known event Qwen does not run yet registers without ever matching.
+    const [, namespace, rest] = /^([a-z]+)\.(\w+|\*)$/.exec(name) ?? [];
+    // An event Qwen does not run, or does not know in a namespace it knows,
+    // registers without ever matching. A negated unknown name would instead
+    // hear every event, the misspelled one included.
     if (typeof event !== 'string' || event === '!*' || event.startsWith('!!') ||
-        !known.has(name) && name !== '*' && !(/^[a-z]+\.\*$/.test(name) && knownNamespaces.has(name.slice(0, -2)))) {
+        !known.has(name) && name !== '*' && !(knownNamespaces.has(namespace) && (rest === '*' || event === name))) {
       throw new Error('Mod event not supported: ' + event);
     }
     if (typeof handler !== 'function') throw new Error('Mod hook must be a function');
@@ -178,6 +182,8 @@ export const MOD_GUEST_FACTORY = String.raw`
       session: {
         cwd: () => invoke('session.cwd', {}),
         id: () => invoke('session.id', {}),
+        identity: () => invoke('session.identity', {}),
+        messages: (args = {}) => invoke('session.messages', args),
         model: () => invoke('session.model', {}),
         root: () => invoke('session.root', {}),
         surface: () => invoke('session.surface', {}),
@@ -321,6 +327,20 @@ export const MOD_GUEST_FACTORY = String.raw`
           ? sites.filter(site => matches(h.matcher.component, site))
           : null
       })));
+    },
+    // Which built-in tools some tool hook may hear, and whether one may hear a
+    // tool that is not built in. The answer's size does not depend on the
+    // matchers, and no pattern runs on the host.
+    tools: async json => {
+      const builtin = parse(json);
+      const heard = hooks
+        .filter(h => ${JSON.stringify(MOD_TOOL_EVENTS)}.some(event => patternMatches(h.event, event)))
+        .map(h => object(h.matcher) && hasOwn(h.matcher, 'tool') ? [h.matcher.tool].flat(Infinity) : null);
+      return stringify({
+        names: builtin.filter(name => heard.some(tools => !tools || matches(tools, name))),
+        others: heard.some(tools => !tools || tools.some(tool =>
+          tool instanceof RegExp || typeof tool === 'string' && !builtin.includes(tool)))
+      });
     },
     run: async json => {
       const run = parse(json);

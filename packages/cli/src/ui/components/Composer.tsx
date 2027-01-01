@@ -5,7 +5,13 @@
  */
 
 import { Box, Text, useIsScreenReaderEnabled, type DOMElement } from 'ink';
-import { useCallback, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import { LoadingIndicator } from './LoadingIndicator.js';
 import { InputPrompt } from './InputPrompt.js';
 import { Footer } from './Footer.js';
@@ -26,15 +32,27 @@ import { t } from '../../i18n/index.js';
 
 interface ComposerProps {
   footerRef?: RefObject<DOMElement | null>;
+  /** Keeps the composer and footer visible (unfocused) beneath a floating modal. */
+  isBackgrounded?: boolean;
+  /** Reports whether autocomplete suggestions are currently floating above the input. */
+  onSuggestionsOverlayChange?: (open: boolean) => void;
 }
 
-export const Composer = ({ footerRef }: ComposerProps) => {
+export const Composer = ({
+  footerRef,
+  isBackgrounded = false,
+  onSuggestionsOverlayChange,
+}: ComposerProps) => {
   const config = useConfig();
   const isScreenReaderEnabled = useIsScreenReaderEnabled();
   const uiState = useUIState();
   const subscriptionActive =
     config.getAuthType() === AuthType.QWEN_SUBSCRIPTION;
   const uiActions = useUIActions();
+  const showInput =
+    uiState.isInputActive ||
+    uiState.isStatusLineDialogOpen ||
+    (isBackgrounded && uiState.isConfigInitialized);
   const { vimEnabled } = useVimModeState();
   const modBand = useModBand(config);
 
@@ -72,7 +90,16 @@ export const Composer = ({ footerRef }: ComposerProps) => {
   // local to Composer because nothing outside this component needs the
   // narrow signal.
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [floatingSuggestionsOpen, setFloatingSuggestionsOpen] = useState(false);
   const clipboardUnavailableShownRef = useRef(false);
+  const floatSuggestionsAbove =
+    uiState.useTerminalBuffer && uiState.terminalHeight >= 16;
+
+  useEffect(() => {
+    const active = floatingSuggestionsOpen && showInput;
+    onSuggestionsOverlayChange?.(active);
+    return () => onSuggestionsOverlayChange?.(false);
+  }, [floatingSuggestionsOpen, showInput, onSuggestionsOverlayChange]);
 
   // Broad signal — any input-area Tab consumer. Forwarded to AppContainer
   // via UIActionsContext so useAutoAcceptIndicator's `shouldBlockTab` can
@@ -84,21 +111,35 @@ export const Composer = ({ footerRef }: ComposerProps) => {
     [uiActions],
   );
 
+  // Reserve 1 row for LoadingIndicator in VP mode so mounting/unmounting the
+  // indicator at turn start/end keeps Composer height constant and prevents
+  // the transcript and input box from shifting vertically.
+  const reserveLoadingSlot =
+    uiState.useTerminalBuffer &&
+    !uiState.embeddedShellFocused &&
+    !suppressBottomLoadingIndicator &&
+    uiState.terminalHeight >= 12;
+
   return (
     <Box flexDirection="column" marginTop={1}>
       {!uiState.embeddedShellFocused && !suppressBottomLoadingIndicator && (
-        <LoadingIndicator
-          currentLoadingPhrase={uiState.currentLoadingPhrase}
-          elapsedTime={uiState.elapsedTime}
-          showCancelHint={!uiState.commandCancellationBlocked}
-          candidatesTokens={responseCandidateTokens}
-          taskStartTokens={taskStartTokens}
-          taskStartStreamingChars={taskStartStreamingChars}
-          streamingCharsRef={streamingResponseLengthRef}
-          isStreaming={isStreaming}
-          showResponseTokensPerSecond={config.getShowResponseTokensPerSecond()}
-          isReceivingContent={isReceivingContent}
-        />
+        <Box
+          flexDirection="column"
+          minHeight={reserveLoadingSlot ? 1 : undefined}
+        >
+          <LoadingIndicator
+            currentLoadingPhrase={uiState.currentLoadingPhrase}
+            elapsedTime={uiState.elapsedTime}
+            showCancelHint={!uiState.commandCancellationBlocked}
+            candidatesTokens={responseCandidateTokens}
+            taskStartTokens={taskStartTokens}
+            taskStartStreamingChars={taskStartStreamingChars}
+            streamingCharsRef={streamingResponseLengthRef}
+            isStreaming={isStreaming}
+            showResponseTokensPerSecond={config.getShowResponseTokensPerSecond()}
+            isReceivingContent={isReceivingContent}
+          />
+        </Box>
       )}
       {/*
        * Narrow-terminal fallback: when the full LoadingIndicator is suppressed
@@ -115,18 +156,22 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           </Box>
         )}
 
-      <QueuedMessageDisplay messageQueue={uiState.messageQueue} />
+      {!uiState.isStatusLineDialogOpen && (
+        <QueuedMessageDisplay messageQueue={uiState.messageQueue} />
+      )}
 
-      {uiState.isFeedbackDialogOpen && <FeedbackDialog />}
+      {uiState.isFeedbackDialogOpen && (
+        <FeedbackDialog onSelect={uiActions.submitFeedback} />
+      )}
 
-      {uiState.isInputActive && (
+      {uiState.isInputActive && !uiState.isStatusLineDialogOpen && (
         <ModBand
           band={modBand}
           maxRows={modBandMaxRows(uiState.terminalHeight)}
         />
       )}
 
-      {uiState.isInputActive && (
+      {showInput && (
         <InputPrompt
           buffer={uiState.buffer}
           pendingPastes={uiState.pendingPastes}
@@ -147,8 +192,10 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           onToggleShortcuts={handleToggleShortcuts}
           showShortcuts={showShortcuts}
           onSuggestionsVisibilityChange={setShowSuggestions}
+          onSuggestionsOverlayChange={setFloatingSuggestionsOpen}
           onTabConsumerChange={handleTabConsumerChange}
-          focus={true}
+          floatSuggestionsAbove={floatSuggestionsAbove}
+          focus={!uiState.isStatusLineDialogOpen && !isBackgrounded}
           vimHandleInput={uiActions.vimHandleInput}
           isEmbeddedShellFocused={uiState.embeddedShellFocused}
           placeholder={
@@ -173,10 +220,12 @@ export const Composer = ({ footerRef }: ComposerProps) => {
       {/* The footer is the only production consumer of useConfigInitMessage,
           which returns a message exactly while initialization is pending — so
           it has to mount on that window too, or startup shows no progress at
-          all. InputPrompt stays gated on isInputActive alone. */}
-      {(uiState.isInputActive || !uiState.isConfigInitialized) &&
-        !showSuggestions &&
-        (showShortcuts ? (
+          all. The status-line picker also keeps its inactive input visible. */}
+      {(showInput || !uiState.isConfigInitialized) &&
+        (!showSuggestions ||
+          floatingSuggestionsOpen ||
+          uiState.isStatusLineDialogOpen) &&
+        (showShortcuts && !uiState.isStatusLineDialogOpen ? (
           <KeyboardShortcuts />
         ) : (
           !isScreenReaderEnabled && <Footer containerRef={footerRef} />

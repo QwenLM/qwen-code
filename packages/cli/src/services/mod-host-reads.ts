@@ -203,7 +203,7 @@ function resolvedSecrets(
 export function modHostReads(
   settings: LoadedSettings,
   env: NodeJS.ProcessEnv = process.env,
-): ModHostReads {
+): Omit<ModHostReads, 'messages'> {
   const includeProject = settings.isTrusted && settings.workspaceSettingsActive;
   const rule = () => {
     const scopes = [

@@ -54,7 +54,6 @@ import {
   FORK_AGENT,
   FORK_DEFAULT_MAX_TURNS,
   FORK_SUBAGENT_TYPE,
-  FORK_PLACEHOLDER_RESULT,
   buildForkExecutionAllowlist,
   buildForkedMessages,
   buildChildMessage,
@@ -113,6 +112,7 @@ import type {
   AgentFinishEvent,
   AgentErrorEvent,
   AgentApprovalRequestEvent,
+  AgentApprovalResolvedEvent,
   AgentUsageEvent,
 } from '../../agents/runtime/agent-events.js';
 import {
@@ -121,7 +121,10 @@ import {
 } from '../../subagents/builtin-agents.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { PermissionMode } from '../../hooks/types.js';
+import { resolveInteractionMode } from '../../core/prompts.js';
+import { checkLaunch, isPlanExploreAgent } from './launch-check.js';
 import { approvalModeToPermissionMode } from '../../hooks/permission-mode.js';
+import { applySubagentStartHook } from '../../agents/subagent-start-hook.js';
 import {
   backgroundFixAt,
   backgroundFixHolding,
@@ -139,21 +142,20 @@ import {
   appendStopHookBlockingCapWarning,
   formatStopHookBlockingCapWarning,
 } from '../../hooks/stopHookCap.js';
+import { hasEnabledHostHooks } from '../../hooks/sessionHooksManager.js';
 import { toModelVisibleSubagentResult } from '../../agents/subagent-result.js';
+import { ApprovalMode } from '../../config/approval-mode.js';
+import { deriveApprovalModeConfig } from '../../config/config-approval-mode.js';
 import {
-  ApprovalMode,
   deriveConfig,
-  deriveApprovalModeConfig,
   deriveWorktreeConfig,
   installSessionWorkflowRevisionWriteThrough,
-  normalizeMaxSubagentDepth,
   validateMaxSessionTurns,
-  type Config,
-} from '../../config/config.js';
-import {
-  isTeammate,
-  runOutsideTeammateIdentity,
-} from '../../agents/team/identity.js';
+} from '../../config/config-derive.js';
+import { normalizeMaxSubagentDepth } from '../../config/subagent-limits.js';
+import type { Config } from '../../config/config.js';
+import { isTeammate } from '../../agents/team/identity.js';
+import type { TeamManager } from '../../agents/team/TeamManager.js';
 import { isSubagentLikeExecutionContext } from '../../agents/runtime/subagent-plan-tool-policy.js';
 import {
   buildAgentTranscriptAttach,
@@ -220,64 +222,6 @@ function persistBackgroundCancellation(
       ? getAgentMetaTerminalSummary(stats, recentActivities)
       : {}),
   });
-}
-
-function createLocalExternalInputQueue(): {
-  enqueue: (input: AgentExternalInput) => boolean;
-  drain: () => AgentExternalInput[];
-  wait: (signal: AbortSignal) => Promise<AgentExternalInput[]>;
-  wake: () => void;
-} {
-  const inputs: AgentExternalInput[] = [];
-  const waiters = new Set<() => void>();
-
-  const drain = () => inputs.splice(0);
-  const wakeWaiters = () => {
-    const pending = Array.from(waiters);
-    for (const waiter of pending) {
-      waiter();
-    }
-  };
-
-  return {
-    enqueue(input: AgentExternalInput): boolean {
-      inputs.push(input);
-      wakeWaiters();
-      return true;
-    },
-    drain,
-    wake(): void {
-      wakeWaiters();
-    },
-    wait(signal: AbortSignal): Promise<AgentExternalInput[]> {
-      const immediate = drain();
-      if (immediate.length > 0 || signal.aborted) {
-        return Promise.resolve(immediate);
-      }
-
-      return new Promise<AgentExternalInput[]>((resolve) => {
-        const cleanup = () => {
-          waiters.delete(onWake);
-          signal.removeEventListener('abort', onAbort);
-        };
-        const onWake = () => {
-          cleanup();
-          resolve(drain());
-        };
-        const onAbort = () => {
-          cleanup();
-          resolve([]);
-        };
-        waiters.add(onWake);
-        signal.addEventListener('abort', onAbort, { once: true });
-        if (signal.aborted) {
-          cleanup();
-          resolve([]);
-          return;
-        }
-      });
-    },
-  };
 }
 
 export interface AgentParams {
@@ -349,7 +293,7 @@ function getExecutionBackendError(
     return 'Container execution is not enabled by this host.';
   }
   if (config.getCodeModeOnly?.()) {
-    return 'Container execution cannot be combined with tools.codeModeOnly.';
+    return 'Container execution requires tools.mode to be "direct".';
   }
   if (params.name !== undefined || !isTopLevelSession()) {
     return 'Container execution is available only for top-level regular subagents.';
@@ -360,17 +304,7 @@ function getExecutionBackendError(
   ) {
     return 'Container execution cannot be combined with a fork.';
   }
-  const hookSystem = config.getHookSystem?.();
-  if (
-    !config.getDisableAllHooks?.() &&
-    (hookSystem
-      ?.getRegistry()
-      .getAllHooks()
-      .some((entry) => entry.enabled) ||
-      hookSystem
-        ?.getSessionHooksManager()
-        .getAllSessionHooks(config.getSessionId()).length)
-  ) {
+  if (hasEnabledHostHooks(config)) {
     return 'Container execution cannot be combined with enabled host hooks.';
   }
   return undefined;
@@ -423,7 +357,7 @@ const TEAM_AGENT_READ_ONLY_PROPERTY = {
  * three cases where an explicit value is rejected.
  */
 const RUN_IN_BACKGROUND_DESCRIPTION =
-  'Top-level regular subagents: explicit value > definition background > agents.defaultBackground (true: background, false: foreground; default: true). Set to false for foreground execution with an inline result. Set to true for an interactive fork to receive its completion notification; headless forks always run in the background. Nested agents run in the foreground unless run_in_background is explicitly true, which is rejected because they cannot receive background completion notifications. Unnamed caller-owned working_dir launches run in the foreground; explicit run_in_background: true is rejected, while a configured background default is rejected at the top level and downgraded to the foreground for nested launches because the caller owns the worktree lifecycle. A configured default comes from a subagent definition with background: true.';
+  'Top-level regular subagents: explicit value > definition background > agents.defaultBackground (true: background, false: foreground; default: true). Set to false for foreground execution with an inline result. Forks always run in the background. Nested agents run in the foreground unless run_in_background is explicitly true, which is rejected because they cannot receive background completion notifications. Unnamed caller-owned working_dir launches run in the foreground; explicit run_in_background: true is rejected, while a configured background default is rejected at the top level and downgraded to the foreground for nested launches because the caller owns the worktree lifecycle. A configured default comes from a subagent definition with background: true.';
 
 /**
  * The teammate half, appended only when `isAgentTeamEnabled()`. It is about
@@ -666,10 +600,6 @@ export interface ApprovalModeOverrideOptions {
   externalExecutor?: boolean;
 }
 
-function hasOwn(value: object, key: PropertyKey): boolean {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
 function applyPersistedCliFlagOverrides(
   override: Config,
   flags: AgentPersistedCliFlags | undefined,
@@ -683,7 +613,7 @@ function applyPersistedCliFlagOverrides(
   if (flags.safeMode !== undefined) {
     ov.isSafeMode = () => flags.safeMode;
   }
-  if (hasOwn(flags, 'sandbox')) {
+  if (Object.hasOwn(flags, 'sandbox')) {
     const sandbox = flags.sandbox ?? undefined;
     ov.getSandbox = () => sandbox;
   }
@@ -797,7 +727,7 @@ export function stampBackgroundPromptPolicy(
 // `updateDescriptionAndSchema()` rebuilds from it after — define it once so
 // the cold-start copy cannot drift away from the tested, assembled one.
 const AGENT_DESCRIPTION_FIRST_LINE =
-  'Delegate complex, independent work to specialized agents for explicit parallel requests or broad codebase research that clearly needs more than 3 searches.';
+  'Delegate substantial independent tasks, parallel checks or reviews to specialized agents; use for broad codebase research needing more than 3 searches.';
 
 /** AgentTool's own char budget; the scheduler truncates past it tail-first. */
 const AGENT_TOOL_MAX_OUTPUT_CHARS = 32_000;
@@ -897,11 +827,11 @@ function trackPendingToolTimeouts(
 
 /**
  * Agent tool that enables primary agents to delegate tasks to specialized agents.
- * The tool dynamically loads available agents and includes them in its description
- * for the model to choose from.
+ * Main sessions receive the live roster through user-role reminders.
  */
 export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
   static readonly Name: string = ToolNames.AGENT;
+  override readonly alwaysListsWhenToUse = true;
 
   override get maxOutputChars(): number {
     return AGENT_TOOL_MAX_OUTPUT_CHARS;
@@ -925,7 +855,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
   // list_agents is excluded for subagents and teammates, whose registries can
   // still list it. Decided once for the context that builds this instance, so
   // a refresh fired from another scope cannot flip the description.
-  private readonly listAgentsReachable = isTopLevelSession() && !isTeammate();
+  private readonly mainSession = isTopLevelSession() && !isTeammate();
 
   constructor(private readonly config: Config) {
     // Initialize with a basic schema first
@@ -1016,7 +946,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     super(
       AgentTool.Name,
       ToolDisplayNames.AGENT,
-      `${AGENT_DESCRIPTION_FIRST_LINE}\n\nThe Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.\n\nAvailable agent types and the tools they have access to:\n`,
+      `${AGENT_DESCRIPTION_FIRST_LINE}\n\nThe Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.`,
       Kind.Agent,
       initialSchema,
       true, // isOutputMarkdown
@@ -1051,15 +981,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
       this.availableSubagents = BuiltinAgentRegistry.getBuiltinAgents();
       this.updateDescriptionAndSchema();
     } finally {
-      // Update the client with the new tools. A teammate's derived Config
-      // resolves to the leader's client, and a schema such as send_message's
-      // reads the ambient teammate scope, so rebuilding here inside a
-      // teammate's context would write the teammate view into the leader's
-      // declarations.
-      const llmClient = this.config.getLlmClient();
-      if (llmClient) {
-        await runOutsideTeammateIdentity(() => llmClient.setTools());
-      }
+      await this.config.getLlmClient()?.setTools();
     }
   }
 
@@ -1067,8 +989,11 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
    * Updates the tool's description and schema based on available subagents.
    */
   private updateDescriptionAndSchema(): void {
-    let subagentDescriptions = '';
-    if (this.availableSubagents.length === 0) {
+    let subagentDescriptions: string;
+    if (this.mainSession && !this.config.getExecutionEnvironment?.()) {
+      subagentDescriptions =
+        'Choose a named subagent_type from the current Agent roster in system reminders.';
+    } else if (this.availableSubagents.length === 0) {
       subagentDescriptions =
         'No subagents are currently configured. You can create subagents using the /agents command.';
     } else {
@@ -1104,7 +1029,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     );
     const registry = this.config.getToolRegistry?.();
     const rosterDiscovery =
-      this.listAgentsReachable &&
+      this.mainSession &&
       registry &&
       isDirectToolBridgeAvailable(registry) &&
       registry.getAllToolNames().includes(ToolNames.LIST_AGENTS)
@@ -1113,7 +1038,6 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
     const baseDescription = `${AGENT_DESCRIPTION_FIRST_LINE}
 The Agent tool launches specialized agents (subprocesses) that autonomously handle complex tasks. Each agent type has specific capabilities and tools available to it.
 
-Available agent types and the tools they have access to:
 ${subagentDescriptions}
 
 When using the Agent tool, specify a subagent_type to select which agent type to use. If omitted, the general-purpose agent is used. Top-level regular subagents use \`agents.defaultBackground\` unless the call or definition overrides it: \`true\` runs in the background with completion notifications; \`false\` waits and returns the result inline. A fork (\`subagent_type: "fork"\`) inherits the parent conversation context. A background fork's result arrives through a completion notification. Forks inherit the full parent conversation by default; set \`fork_turns\` to a positive integer string to limit inheritance to that many recent real user turns. Set \`fork_tools\` to restrict which of the still-visible parent tools the fork may execute, or \`fork_profile\` to load the same restriction from a project profile.
@@ -1122,7 +1046,7 @@ When NOT to use the Agent tool:
 - If you want to read a specific file path, use the ${ToolNames.READ_FILE} tool or the ${ToolNames.GLOB} tool instead of the ${ToolNames.AGENT} tool, to find the match more quickly
 - If you are searching for a specific class definition like "class Foo", use the ${ToolNames.GREP} tool instead, to find the match more quickly
 - If you are searching for code within a specific file or set of 2-3 files, use the ${ToolNames.READ_FILE} tool instead of the ${ToolNames.AGENT} tool, to find the match more quickly
-- Other tasks that are not related to the agent descriptions above
+- Other tasks that are not related to the available agents' descriptions
 
 ${teamGuidance}
 
@@ -1152,7 +1076,7 @@ ${rosterDiscovery}**Don't peek.** Do not read or tail a background agent's outpu
 
 ## When to fork
 
-A fork (\`subagent_type: "fork"\`) inherits your full context by default. Set \`fork_turns\` to a positive integer string only when a bounded recent window is sufficient. A background fork reports its result through a completion notification; set \`run_in_background: true\` in interactive sessions when you need that result. Headless forks always use this background path. Omitting \`subagent_type\` does NOT fork.
+A fork (\`subagent_type: "fork"\`) inherits your full context by default. Set \`fork_turns\` to a positive integer string only when a bounded recent window is sufficient. A fork always runs in the background and reports its result through a completion notification. Omitting \`subagent_type\` does NOT fork.
 
 Choose a fork when the task needs substantial context from the parent conversation. Use a regular subagent when a fresh prompt provides enough context.
 
@@ -1546,6 +1470,10 @@ The background-agent rules above apply to background forks unchanged.${delegatio
       // launch that looks benign from subagent_type + prompt alone could be
       // pinning the child to a different tree.
       working_dir: params.working_dir,
+      ...(params.isolation === 'worktree' &&
+        resolveInteractionMode(this.config) === 'headless' && {
+          isolation: params.isolation,
+        }),
       prompt: params.prompt ?? '',
     };
   }
@@ -1563,6 +1491,14 @@ The background-agent rules above apply to background forks unchanged.${delegatio
  * Review wenshao @ #4410.
  */
 type SubagentOutcomeSink = (metadata: SubagentSpanMetadata) => void;
+
+type PendingConfirmation = Pick<
+  AgentResultDisplay,
+  | 'pendingConfirmation'
+  | 'pendingConfirmationCallId'
+  | 'pendingConfirmationKey'
+  | 'pendingConfirmationAgent'
+>;
 
 /**
  * Compose `reason` + `header` + `text` + `suffix` inside the tool's own budget.
@@ -1728,6 +1664,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   private callId?: string;
   private executionBackend?: 'container';
   private attributedDurationMs?: number;
+  /** What the permission check read, so that this runs. */
+  private checkedLaunch?: ReturnType<typeof checkLaunch>;
 
   constructor(
     private readonly config: Config,
@@ -1817,7 +1755,20 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     captureWorkflowDetails = false,
     eventEmitter = this.eventEmitter,
   ): void {
-    let pendingConfirmationCallId: string | undefined;
+    // A batch can park several calls at once; show them one at a time, in
+    // arrival order, so none is left without a prompt.
+    const pendingConfirmations = new Map<string, PendingConfirmation>();
+    // An answer can settle queued calls too ("always allow"), so show the next
+    // prompt only once the scheduler has taken it. Do not wait for the answered
+    // call to finish: a call that it makes can need approval too.
+    const untakenAnswers = new Set<string>();
+    const nextPendingConfirmation = (): PendingConfirmation =>
+      (!untakenAnswers.size && pendingConfirmations.values().next().value) || {
+        pendingConfirmation: undefined,
+        pendingConfirmationCallId: undefined,
+        pendingConfirmationKey: undefined,
+        pendingConfirmationAgent: undefined,
+      };
     const preserveProtocolPayloads = !this.config.isInteractive();
 
     eventEmitter.on(AgentEventType.START, () => {
@@ -1882,18 +1833,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         // confirmation, clear the stale prompt. This handles the case where
         // the IDE diff-tab accept resolved the tool via CoreToolScheduler's
         // IDE confirmation handler, which bypasses the UI's onConfirm wrapper.
-        const clearPending =
-          pendingConfirmationCallId === event.callId
-            ? { pendingConfirmation: undefined }
-            : {};
-        if (pendingConfirmationCallId === event.callId) {
-          pendingConfirmationCallId = undefined;
-        }
+        pendingConfirmations.delete(event.callId);
 
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            ...clearPending,
+            ...nextPendingConfirmation(),
           },
           updateOutput,
         );
@@ -1962,7 +1907,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         }
 
         // Bridge scheduler confirmation details to UI inline prompt
-        pendingConfirmationCallId = event.callId;
         const details: ToolCallConfirmationDetails = {
           ...(event.confirmationDetails as Omit<
             ToolCallConfirmationDetails,
@@ -1974,7 +1918,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           ) => {
             // Clear the inline prompt immediately
             // and optimistically mark the tool as executing for proceed outcomes.
-            pendingConfirmationCallId = undefined;
+            pendingConfirmations.delete(event.callId);
+            untakenAnswers.add(event.callId);
             this.onInlineApprovalAnswered?.(event.callId);
             const proceedOutcomes = new Set<ToolConfirmationOutcome>([
               ToolConfirmationOutcome.ProceedOnce,
@@ -1995,37 +1940,93 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   status: 'executing',
                 };
               }
-              this.updateDisplay(
-                {
-                  toolCalls: [...this.currentToolCalls!],
-                  pendingConfirmation: undefined,
-                },
-                updateOutput,
-              );
-            } else {
-              this.updateDisplay(
-                { pendingConfirmation: undefined },
-                updateOutput,
-              );
             }
+            this.updateDisplay(
+              {
+                toolCalls: [...this.currentToolCalls!],
+                ...nextPendingConfirmation(),
+              },
+              updateOutput,
+            );
 
-            await event.respond(outcome, payload);
+            try {
+              await event.respond(outcome, payload);
+            } finally {
+              // For an answer that the scheduler did not take.
+              if (
+                untakenAnswers.delete(event.callId) &&
+                pendingConfirmations.size
+              ) {
+                this.updateDisplay(nextPendingConfirmation(), updateOutput);
+              }
+            }
           },
         } as ToolCallConfirmationDetails;
+        pendingConfirmations.set(event.callId, {
+          pendingConfirmation: details,
+          pendingConfirmationCallId: event.callId,
+          pendingConfirmationKey: randomUUID(),
+          pendingConfirmationAgent: undefined,
+        });
 
         this.updateDisplay(
           {
             toolCalls: [...this.currentToolCalls!],
-            pendingConfirmation: details,
+            ...nextPendingConfirmation(),
           },
           updateOutput,
         );
       },
     );
+
+    // Also covers calls that leave awaiting_approval without their prompt being
+    // answered, e.g. auto-approved by a sibling's "always allow".
+    eventEmitter.on(
+      AgentEventType.TOOL_APPROVAL_RESOLVED,
+      (...args: unknown[]) => {
+        const event = args[0] as AgentApprovalResolvedEvent;
+        const answered = untakenAnswers.delete(event.callId);
+        if (!pendingConfirmations.delete(event.callId) && !answered) return;
+        this.updateDisplay(nextPendingConfirmation(), updateOutput);
+      },
+    );
+
+    // The prompt of an agent that this one started arrives with the output of
+    // the call that started it.
+    eventEmitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, (...args: unknown[]) => {
+      const { callId, outputChunk: nested } =
+        args[0] as AgentToolOutputUpdateEvent;
+      if (
+        typeof nested !== 'object' ||
+        !('type' in nested) ||
+        nested.type !== 'task_execution' ||
+        nested.pendingConfirmation ===
+          pendingConfirmations.get(callId)?.pendingConfirmation
+      ) {
+        return;
+      }
+      if (nested.pendingConfirmation) {
+        pendingConfirmations.set(callId, {
+          pendingConfirmation: nested.pendingConfirmation,
+          pendingConfirmationCallId: nested.pendingConfirmationCallId,
+          pendingConfirmationKey: nested.pendingConfirmationKey ?? randomUUID(),
+          pendingConfirmationAgent:
+            nested.pendingConfirmationAgent ?? nested.subagentName,
+        });
+      } else {
+        pendingConfirmations.delete(callId);
+      }
+      this.updateDisplay(nextPendingConfirmation(), updateOutput);
+    });
   }
 
   getDescription(): string {
     return this.params.description;
+  }
+
+  private getLaunchTeam(): TeamManager | null {
+    if (!this.params.name || isTeammate() || !isTopLevelSession()) return null;
+    return this.config.getTeamManager();
   }
 
   /**
@@ -2034,10 +2035,50 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
    * prompt before the spawn happens — but the scheduler short-circuits
    * at L4 when `finalPermission === 'allow'`, so the L3 default must be
    * `'ask'` or the classifier projection added in this PR would never
-   * be reached.
+   * be reached. A one-shot run checks the calls of the agent instead.
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
-    return 'ask';
+    if (resolveInteractionMode(this.config) !== 'headless') return 'ask';
+    return (await this.launchEffects()).length ? 'ask' : 'allow';
+  }
+
+  async isReadOnlyForPlan(): Promise<boolean> {
+    if (
+      this.params.subagent_type?.toLowerCase() !== 'explore' ||
+      this.params.name
+    ) {
+      return false;
+    }
+    // A custom definition can shadow Explore. Check the same launch that
+    // execute() will use, including worktrees, hooks and external processes.
+    try {
+      if ((await this.launchEffects()).length) return false;
+      const agent = await this.checkedLaunch?.agent;
+      return !!agent && isPlanExploreAgent(this.config, agent);
+    } catch {
+      // A failed definition or backend lookup cannot establish a safe launch.
+      return false;
+    }
+  }
+
+  override async getConfirmationDetails(signal: AbortSignal) {
+    const details = await super.getConfirmationDetails(signal);
+    const effects = await this.launchEffects();
+    if (details.type === 'info' && effects.length) {
+      details.autoEditAsks = true;
+      details.renderPromptAsPlainText = true;
+      details.prompt += `\n\n${effects.join(' ')}`;
+    }
+    return details;
+  }
+
+  private launchEffects(): Promise<string[]> {
+    this.checkedLaunch ??= checkLaunch(
+      this.params,
+      this.getLaunchTeam(),
+      this.subagentManager,
+    );
+    return this.checkedLaunch.effects;
   }
 
   /**
@@ -2564,6 +2605,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       agentId: string;
       agentType: string;
       resolvedMode: PermissionMode;
+      systemPrompt?: string;
       externalExecutor?: boolean;
       attributeExternalExecution?: boolean;
       signal?: AbortSignal;
@@ -2583,31 +2625,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         ? undefined
         : this.config.getHookSystem();
 
-    // Always set hook_context so ${hook_context} in systemPrompt does not
-    // throw when no hook is configured or the hook returns no additional context.
-    contextState.set('hook_context', '');
-
     try {
-      if (hookSystem) {
-        try {
-          const startHookOutput = await hookSystem.fireSubagentStartEvent(
-            agentId,
-            agentType,
-            resolvedMode,
-            signal,
-          );
-
-          // Inject additional context from hook output into subagent context
-          const additionalContext = startHookOutput?.getAdditionalContext();
-          if (additionalContext) {
-            contextState.set('hook_context', additionalContext);
-          }
-        } catch (hookError) {
-          debugLogger.warn(
-            `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-          );
-        }
-      }
+      await applySubagentStartHook(hookSystem, contextState, opts);
 
       // Execute the subagent (blocking)
       await this.executeSubagent(
@@ -2734,6 +2753,13 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     };
   }
 
+  private buildTeamChangedResult(): ToolResult {
+    return this.buildSpawnBlockedResult(
+      'The active team changed while the agent launch was pending. Retry the agent call.',
+      'Active team changed',
+    );
+  }
+
   async execute(
     signal?: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
@@ -2822,12 +2848,16 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     // sub-agent could pass `name` and reach executeTeammate, bypassing both
     // the v1 "teammates do not nest" rule and the depth guard below. A nested
     // sub-agent's `name` falls through to the normal path.
-    if (this.params.name && !isTeammate() && isTopLevelSession()) {
-      if (!this.config.getTeamManager()) {
-        debugLogger.debug(
-          `[AgentTool] Ignoring teammate name "${this.params.name}" because no team is active.`,
-        );
-      } else if (this.params.model !== undefined) {
+    const team = this.getLaunchTeam();
+    if (this.checkedLaunch && this.checkedLaunch.team !== team) {
+      // Another team can select another definition, so check that one.
+      this.checkedLaunch = undefined;
+      if ((await this.launchEffects()).length) {
+        return this.buildTeamChangedResult();
+      }
+    }
+    if (team && this.params.name) {
+      if (this.params.model !== undefined) {
         return this.buildSpawnBlockedResult(
           'Error: "model" is not supported for a named teammate.',
           'model is incompatible with a named teammate',
@@ -2846,15 +2876,19 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           'run_in_background: false is incompatible with a named teammate',
         );
       } else {
-        return this.executeTeammate(this.params.name, signal, updateOutput);
+        return this.executeTeammate(
+          team,
+          this.params.name,
+          signal,
+          updateOutput,
+        );
       }
     } else if (this.params.name && !isTeammate()) {
-      // Nested sub-agent passing `name`: the parameter is dropped and a
-      // regular one-shot agent spawns at the next level. Log it — the
-      // silent fall-through is otherwise invisible to operators debugging
-      // why an expected teammate never appeared.
+      const reason = isTopLevelSession()
+        ? 'because no team is active.'
+        : 'from a nested sub-agent; spawning a regular sub-agent instead.';
       debugLogger.debug(
-        `[AgentTool] Ignoring teammate name "${this.params.name}" from a nested sub-agent; spawning a regular sub-agent instead.`,
+        `[AgentTool] Ignoring teammate name "${this.params.name}" ${reason}`,
       );
     }
 
@@ -3162,9 +3196,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // (general-purpose by default). Its execution mode is decided separately
       // below; a fork is opt-in, never the default.
       const requestedType = this.params.subagent_type;
-      const isForkRequested =
-        requestedType?.toLowerCase() === FORK_SUBAGENT_TYPE;
-      if (isForkRequested && !isTopLevelSession()) {
+      const isFork = requestedType?.toLowerCase() === FORK_SUBAGENT_TYPE;
+      if (isFork && !isTopLevelSession()) {
         debugLogger.debug(
           '[AgentTool] Fork request rejected because forks do not nest.',
         );
@@ -3182,7 +3215,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           'Background execution is not supported from a nested sub-agent',
         );
       }
-      const isFork = isForkRequested;
       const parentRequest = isFork
         ? this.config.getLlmClient()?.getChat().getDispatchedRequest?.()
         : undefined;
@@ -3201,9 +3233,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       if (isFork) {
         subagentConfig = FORK_AGENT;
       } else {
-        const loadedConfig = await this.subagentManager.loadSubagent(
-          effectiveSubagentType,
-        );
+        const loadedConfig = await (this.checkedLaunch?.agent ??
+          this.subagentManager.loadSubagent(effectiveSubagentType));
         if (!loadedConfig) {
           // loadSubagent() reads from disk, so reaching this point means the
           // agent genuinely doesn't exist (validation no longer rejects on a
@@ -3252,12 +3283,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       if (model !== undefined && model !== subagentConfig.model) {
         subagentConfig = { ...subagentConfig, model };
       }
-      // Headless forks always use the background registry, even when
-      // run_in_background is false. Forks are detached by definition, and a
-      // short-lived non-interactive process must hold open until the inherited
-      // work completes. Otherwise, an explicit tool parameter wins. An
-      // agent-level background flag retains its existing meaning, and safe
-      // ordinary one-shot launches use agents.defaultBackground (default true).
+      // Forks always run in the background, even when run_in_background is
+      // false: there the user can answer and stop them, the result comes back,
+      // and a one-shot run waits for it. Otherwise, an explicit tool parameter
+      // wins. An agent-level background flag retains its existing meaning, and
+      // safe ordinary launches use agents.defaultBackground (default true).
       //
       // Background delegation is top-level-only in v1. A nested launcher would
       // be handed a completion contract it cannot honor — the success guidance
@@ -3283,17 +3313,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // rule, so it may classify a foreground launch as background when the
       // setting is false.
       const backgroundRequested =
-        isFork && !this.config.isInteractive()
-          ? true
-          : (this.params.run_in_background ??
-            subagentConfig.background ??
-            (!isForkRequested &&
-              this.params.working_dir === undefined &&
-              // A `name` passed without an active team falls through to a regular
-              // one-shot agent above; keep it foreground so legacy UI fallbacks
-              // (which exclude `name`) stay consistent with core dispatch.
-              this.params.name === undefined &&
-              this.config.getAgentsSettings().defaultBackground !== false));
+        isFork ||
+        (this.params.run_in_background ??
+          subagentConfig.background ??
+          (this.params.working_dir === undefined &&
+            // A `name` passed without an active team falls through to a regular
+            // one-shot agent above; keep it foreground so legacy UI fallbacks
+            // (which exclude `name`) stay consistent with core dispatch.
+            this.params.name === undefined &&
+            this.config.getAgentsSettings().defaultBackground !== false));
       const shouldRunInBackground = backgroundRequested && isTopLevelSession();
 
       // The fix agent of a watch whose fixes run unattended may: the launch
@@ -3336,6 +3364,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         taskDescription: this.params.description,
         taskPrompt: this.params.prompt,
         executionMode: shouldRunInBackground ? 'background' : 'foreground',
+        executor: subagentConfig.executor?.kind ?? 'in-process',
         subagentSessionReady: false,
         status: 'running' as const,
         subagentColor: subagentConfig.color,
@@ -3405,11 +3434,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           },
           updateOutput,
         );
-      } else if (
-        !isFork &&
-        isTopLevelSession() &&
-        subagentConfig.executor === undefined
-      ) {
+      } else if (isTopLevelSession() && subagentConfig.executor === undefined) {
         // Foreground top-level sub-agents previously bypassed the per-model
         // concurrency cap entirely: the cap lived only in the background
         // reservation path, so a skill (e.g. /batch) or any single message
@@ -3425,9 +3450,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         // `catch` via releaseBackgroundSlotReservation(). Gated on a
         // configured per-model cap so uncapped models keep their current
         // behavior, and on top-level launches so a nested agent never waits
-        // on a slot its own parent holds. Interactive forks are excluded:
-        // their detached body returns a placeholder with no release site on
-        // this path, so capping them would leak the slot.
+        // on a slot its own parent holds.
         subagentModelId =
           this.resolveSubagentModel(subagentConfig.model)?.modelId ??
           this.config.getModel();
@@ -3750,14 +3773,18 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       }
       // Codex has no Qwen classifier: native writes need an explicit grant,
       // not an intermediate subagent's implicit auto-edit or fork yolo mode.
-      const ungrantedMode = resolveSubagentApprovalMode(
-        isCodex && parentApprovalMode === ApprovalMode.AUTO
-          ? ApprovalMode.DEFAULT
-          : parentApprovalMode,
-        subagentConfig.approvalMode ??
-          (isCodex ? parentApprovalMode : undefined),
-        this.config.isTrustedFolder(),
-      );
+      // Nobody can answer in a one-shot run, so an agent gets the run's mode.
+      const ungrantedMode =
+        resolveInteractionMode(this.config) === 'headless'
+          ? approvalModeToPermissionMode(parentApprovalMode)
+          : resolveSubagentApprovalMode(
+              isCodex && parentApprovalMode === ApprovalMode.AUTO
+                ? ApprovalMode.DEFAULT
+                : parentApprovalMode,
+              subagentConfig.approvalMode ??
+                (isCodex ? parentApprovalMode : undefined),
+              this.config.isTrustedFolder(),
+            );
       const resolvedMode = unattendedFixes
         ? PermissionMode.Yolo
         : ungrantedMode;
@@ -3850,6 +3877,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         // rows, and the meta sidecar all read this field.
         agentType: subagentConfig.name,
         resolvedMode,
+        systemPrompt: subagentConfig.systemPrompt,
         externalExecutor: subagentConfig.executor !== undefined,
         signal,
         updateOutput,
@@ -3972,9 +4000,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
 
       const contextState = new ContextState();
       contextState.set('task_prompt', taskPrompt);
-      // Always set hook_context so ${hook_context} in systemPrompt does not
-      // throw when no hook is configured or the hook returns no additional context.
-      contextState.set('hook_context', '');
 
       // ── Background (async) execution path ──────────────────────
       if (executionEnvironment) {
@@ -3988,26 +4013,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const hookSystem = executionEnvironment
           ? undefined
           : this.config.getHookSystem();
-        let subagentStartHookCompleted = false;
-        if (hookSystem) {
-          try {
-            const startHookOutput = await hookSystem.fireSubagentStartEvent(
-              hookOpts.agentId,
-              hookOpts.agentType,
-              resolvedMode,
-              signal,
-            );
-            const additionalContext = startHookOutput?.getAdditionalContext();
-            if (additionalContext) {
-              contextState.set('hook_context', additionalContext);
-            }
-            subagentStartHookCompleted = true;
-          } catch (hookError) {
-            debugLogger.warn(
-              `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-            );
-          }
-        }
+        const subagentStartHookCompleted = await applySubagentStartHook(
+          hookSystem,
+          contextState,
+          hookOpts,
+        );
 
         // Create an independent AbortController — background agents
         // survive ESC cancellation of the parent's current turn.
@@ -4030,7 +4040,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const bgEventEmitter = backgroundEventEmitter!;
         const bgSubagent = subagent;
         const bgInitialMessages = initialMessages;
-        const bgTaskPrompt = taskPrompt;
+        // What the agent is sent, hook context included: a fork's cold
+        // resume replays this as its first message.
+        const bgTaskPrompt = String(contextState.get('task_prompt'));
         const bgToolConfig = toolConfig;
         const bgSubagentDispose = subagentDispose;
 
@@ -4429,32 +4441,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           turnRunning = true;
           try {
             while (true) {
-              if (shouldFireStartHook && hookSystem) {
-                try {
-                  const startHookOutput =
-                    await hookSystem.fireSubagentStartEvent(
-                      hookOpts.agentId,
-                      hookOpts.agentType,
-                      resolvedMode,
-                      turnAbortController.signal,
-                    );
-                  const additionalContext =
-                    startHookOutput?.getAdditionalContext();
-                  if (additionalContext) {
-                    turnContextState.set('hook_context', additionalContext);
-                    // The resident chat's system instruction was rendered on
-                    // its first turn, so make new hook context visible in the
-                    // continuation user turn as well.
-                    turnContextState.set(
-                      'task_prompt',
-                      `${String(turnContextState.get('task_prompt'))}\n\n${additionalContext}`,
-                    );
-                  }
-                } catch (hookError) {
-                  debugLogger.warn(
-                    `[Agent] SubagentStart hook failed, continuing execution: ${hookError}`,
-                  );
-                }
+              if (shouldFireStartHook) {
+                // The resident chat's system instruction was rendered on its
+                // first turn, so new hook context goes into this turn's task.
+                await applySubagentStartHook(hookSystem, turnContextState, {
+                  agentId: hookOpts.agentId,
+                  agentType: hookOpts.agentType,
+                  resolvedMode,
+                  signal: turnAbortController.signal,
+                });
               }
               shouldFireStartHook = false;
 
@@ -4874,87 +4869,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         };
       }
 
-      // Same agent-identity frame as the background path: a foreground
-      // subagent can also launch nested agents, and those nested launches
-      // need to see this subagent's id as their `parentAgentId`.
-
-      if (isFork) {
-        const forkMonitorInputs = createLocalExternalInputQueue();
-        subagent.setExternalMessageProvider?.(() => forkMonitorInputs.drain());
-        subagent.setExternalMessageWaiter?.((waitSignal) =>
-          forkMonitorInputs.wait(waitSignal),
-        );
-        subagent.setExternalMessageWaitPredicate?.(() =>
-          this.config.getMonitorRegistry().hasRunningForOwner(hookOpts.agentId),
-        );
-        const cleanupOwnedMonitorNotifications =
-          this.registerOwnedMonitorNotifications(
-            hookOpts.agentId,
-            forkMonitorInputs.enqueue,
-            forkMonitorInputs.wake,
-          );
-
-        // Background fork execution. Run under an AsyncLocalStorage frame so
-        // nested `agent` tool calls by the fork's model can be detected.
-        // Forks run async (return a placeholder); skip foreground registration.
-        // Wrap the fork body in try/finally so the per-subagent ToolRegistry
-        // is stopped after the fork finishes — the other three spawn paths
-        // (foreground non-fork, background fork, background non-fork) already
-        // do this in their finally blocks. Without it, every AgentTool /
-        // SkillTool the fork's model instantiates from this registry leaks
-        // its change-listener on shared SubagentManager / SkillManager.
-        // Wrap fork body in qwen-code.subagent span (#3731 Phase 3). Forks
-        // are fire-and-forget — span gets a NEW traceId + `Link` back to the
-        // invoking tool span. Spec recommends Link for "long running
-        // asynchronous data processing operations" (OTel trace spec). Span
-        // lifetime is decoupled from this AgentTool.execute return; the 4h
-        // TTL safety net catches genuinely abandoned forks.
-        const runFramedFork = () =>
-          this.runWithSubagentSpan(
-            this.buildSubagentSpanSpec(hookOpts, subagentConfig, 'fork'),
-            // Forks are fire-and-forget. The parent turn's signal is the
-            // wrong abort source for span classification here — if the
-            // parent turn happens to be cancelled at the same instant the
-            // fork throws an unrelated internal error, the catch fallback
-            // would otherwise misclassify it as 'aborted'. Pass undefined
-            // so the fallback classifies as 'failed' (review wenshao @
-            // #4410). The fork's actual abort wiring still flows through
-            // runSubagentWithHooks → recordOutcome, which is the
-            // load-bearing path.
-            undefined,
-            (recordSpanOutcome) =>
-              runInLaunchContext(async () => {
-                try {
-                  await this.runSubagentWithHooks(subagent, contextState, {
-                    ...hookOpts,
-                    recordSpanOutcome,
-                  });
-                } finally {
-                  cleanupOwnedMonitorNotifications();
-                  void agentConfig
-                    .getToolRegistry()
-                    .stop()
-                    .catch(() => {});
-                  // Restore parent PM's dangerous allow rules if this AUTO
-                  // override stripped them. Fork-async path: restore fires
-                  // when the fork body terminates, not when the outer
-                  // execute() returns the FORK_PLACEHOLDER_RESULT.
-                  restoreParentPM();
-                }
-              }),
-          );
-        // Defensive `.catch` — same reason as the bg path above.
-        runInForkContext(runFramedFork).catch((err) =>
-          debugLogger.warn(
-            `[Agent] fork subagent ${hookOpts.agentId} body raised unexpected rejection: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        );
-        return {
-          llmContent: [{ text: FORK_PLACEHOLDER_RESULT }],
-          returnDisplay: this.currentDisplay!,
-        };
-      }
-
       // ── Foreground (synchronous) execution path ────────────────
       // Compose a child AbortController so the dialog's per-agent cancel
       // can abort just this subagent without aborting the parent turn.
@@ -5178,20 +5092,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             : undefined,
           lastUpdatedAt: new Date().toISOString(),
           resolvedApprovalMode,
-          ...(isFork &&
-          (this.params.fork_tools !== undefined ||
-            this.forkProfile !== undefined) &&
-          toolConfig?.executionAllowedTools !== undefined
-            ? {
-                executionAllowedTools: [...toolConfig.executionAllowedTools],
-              }
-            : {}),
-          // Unlike the allowlist above, the blocklist persists whenever the
-          // fork carries one — it also bounds plain forks whose allowlist is
-          // rebuilt from the live parent surface on resume.
-          ...(isFork && toolConfig?.disallowedTools?.length
-            ? { disallowedTools: [...toolConfig.disallowedTools] }
-            : {}),
           executor: subagentConfig.executor?.kind,
           persistedCliFlags:
             subagentConfig.executor !== undefined
@@ -5489,23 +5389,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
    * teammate's runtime config is loaded.
    */
   private async executeTeammate(
+    teamManager: TeamManager,
     name: string,
     signal?: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
-    // Caller (`execute`) gates routing on `!isTeammate()`, so the
-    // recursive-spawn check is upstream. Re-check `getTeamManager`
-    // only — it can race with team_delete between the routing
-    // decision and this point.
-    const teamManager = this.config.getTeamManager();
-    if (!teamManager) {
-      return {
-        llmContent: 'No active team. Use TeamCreate to start a team first.',
-        returnDisplay: 'No active team. Use TeamCreate to start a team first.',
-        error: { message: 'No active team.' },
-      };
-    }
-
     if (signal?.aborted) {
       return {
         llmContent: `Teammate spawn aborted before "${name}" was registered.`,
@@ -5560,6 +5448,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         cwd = resolved.path;
       }
 
+      const agentDefinition = await this.checkedLaunch?.agent;
       if (signal?.aborted) {
         return {
           llmContent: `Teammate spawn aborted before "${name}" was registered.`,
@@ -5568,10 +5457,14 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         };
       }
 
+      if (this.checkedLaunch && this.config.getTeamManager() !== teamManager) {
+        return this.buildTeamChangedResult();
+      }
       await teamManager.spawnTeammate({
         name,
         prompt: this.params.prompt,
         agentType: this.params.subagent_type,
+        agentDefinition,
         cwd,
         planModeRequired: this.params.plan_mode_required === true,
         readOnly: this.params.read_only === true,

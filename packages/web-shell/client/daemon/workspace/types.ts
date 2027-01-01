@@ -5,8 +5,10 @@
  */
 
 import type { ReactNode } from 'react';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import type {
   DaemonAgentMutationResult,
+  DaemonAutofixPrWatch,
   DaemonAuthProviderId,
   DaemonAuthProviderCatalog,
   DaemonAuthProviderInstallRequest,
@@ -14,6 +16,7 @@ import type {
   DaemonAuthStatusSnapshot,
   DaemonSubscriptionActivation,
   DaemonCapabilities,
+  DaemonSessionPrActivity,
   DaemonChannelDelivery,
   DaemonChannelEvent,
   DaemonChannelEventsQuery,
@@ -37,6 +40,11 @@ import type {
   DaemonGeneratedAgentContent,
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
+  DaemonModelHealthResponse,
+  DaemonScheduledTaskWebhookConfig,
+  DaemonScheduledTaskWebhookDeliveriesResponse,
+  DaemonScheduledTaskWebhookSummary,
+  DaemonScheduledTaskWebhookUpsertRequest,
   ExtensionMutationResponse,
   ExtensionInteractionResponse,
   ExtensionInteractionResponseResult,
@@ -112,8 +120,11 @@ import type {
   DaemonSessionExportFormat,
   DaemonSessionExportResult,
   DaemonStatusReport,
+  DaemonStatusHealthReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonUsageDashboard,
+  DaemonUsageDashboardProgressResponse,
   DaemonUsageRange,
   DaemonWriteMemoryRequest,
   DaemonWriteMemoryResult,
@@ -142,17 +153,41 @@ export interface ResourceResult<T> extends ResourceState<T> {
 
 // ── Workspace Provider ──────────────────────────────────────────────
 
+/**
+ * Pre-fetched `/capabilities` snapshot supplied by an embedding host to skip
+ * the initial mount request while keeping subsequent refreshes live.
+ */
+export interface DaemonInitialCapabilities {
+  /** Daemon base URL that produced `data` (normalized before comparison). */
+  baseUrl: string;
+  /** Raw `GET /capabilities` payload returned by that daemon. */
+  data: DaemonCapabilities;
+}
+
 export interface DaemonWorkspaceProviderProps {
+  clientType?: 'web' | 'desktop' | 'vscode';
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;
   autoConnect?: boolean;
-  sessionAdapter?: import('../session/session-adapter.js').WebShellSessionAdapter;
+  /**
+   * Synchronous, one-shot `/capabilities` snapshot used to bootstrap the
+   * initial mount for the matching `baseUrl` without waiting on a Promise or
+   * blocking subsequent live refreshes.
+   */
+  initialCapabilities?: DaemonInitialCapabilities;
+  sessionAdapter?: import('../session/session-adapter.js').SessionAdapter;
   /**
    * Optional pluggable transport forwarded to `DaemonClient`. When
    * omitted the client uses the default REST+SSE transport.
    */
   transport?: import('@qwen-code/sdk/daemon').DaemonTransport;
+  /**
+   * Custom `fetch` implementation used for daemon HTTP, SSE, and health-probe
+   * requests when the embedding host relays traffic instead of letting the
+   * browser reach the daemon directly.
+   */
+  fetch?: typeof globalThis.fetch;
   children: ReactNode;
 }
 
@@ -166,6 +201,8 @@ export interface DaemonWorkspaceContextValue {
   client: DaemonClient;
   token?: string;
   baseUrl: string;
+  /** Host REST fetch for requests that can outlive the provider's client. */
+  restFetch?: typeof globalThis.fetch;
   workspaceCwd?: string;
   status: DaemonWorkspaceStatus;
   error?: Error;
@@ -367,6 +404,13 @@ export interface DaemonScheduledTaskGateStatus {
 }
 
 export interface DaemonScheduledTask {
+  lifecycle?: {
+    role: 'fix' | 'verify';
+    repo: string;
+    pr: number;
+    revision: string;
+    state?: 'active' | 'paused' | 'closed' | 'merged';
+  };
   id: string;
   name: string | null;
   cron: string;
@@ -379,7 +423,9 @@ export interface DaemonScheduledTask {
    * the capability says whether POST and PATCH accept it. */
   gate?: string | null;
   gateStatus?: DaemonScheduledTaskGateStatus | null;
+  webhook?: DaemonScheduledTaskWebhookSummary | null;
   delivery?: DaemonChannelDelivery;
+  deliveries?: DaemonChannelDelivery[];
   createdAt: number;
   lastFiredAt: number | null;
   /** Next scheduled fire (epoch ms), or null for a disabled task. A GET-time
@@ -428,6 +474,8 @@ export interface DaemonCreateScheduledTaskRequest {
    * only on a recurring task. */
   gate?: string;
   delivery?: DaemonChannelDelivery;
+  /** Only to a daemon advertising `scheduled_task_multi_delivery`. */
+  deliveries?: DaemonChannelDelivery[];
 }
 
 /** Partial update. `name: null` (or '') clears the name. Omitted fields are
@@ -447,6 +495,8 @@ export interface DaemonUpdateScheduledTaskRequest {
   gate?: string | null;
   /** Null explicitly removes delivery; omission preserves it. */
   delivery?: DaemonChannelDelivery | null;
+  /** An empty array removes every target; omission preserves the targets. */
+  deliveries?: DaemonChannelDelivery[];
 }
 
 export interface DaemonAddWorkspaceResult {
@@ -480,6 +530,11 @@ export interface DaemonGoal {
   hasActivePrompt: boolean;
   /** Canonical lifecycle state; UI controls must use its goalId/revision. */
   snapshot: GoalSnapshotV2;
+  /**
+   * True when the goal was read from disk because the live engine does not
+   * support goal control extension methods.
+   */
+  readOnly?: boolean;
   /** The owning workspace's cwd, tagged client-side by the Goals page (in
    * every listing branch) so opening a goal's session restores it in that
    * workspace's context. Absent when the daemon advertises no workspaces. */
@@ -497,58 +552,15 @@ export interface DaemonGoalList {
   droppedCount: number;
 }
 
-/**
- * One `/autofix-pr` watch of a workspace's clone, as `qwen autofix-pr status`
- * lists it (`GET /autofix-pr/watches`, advertised as `autofix_pr_watches`).
- */
-export interface DaemonAutofixPrWatch {
-  pr: number;
-  /** `<owner>/<repo>`. */
-  repo: string;
-  host: string;
-  url: string;
-  headRefName: string;
-  /** The PR head the watch knows of. */
-  headSha: string;
-  pushes: number;
-  maxPushes: number;
-  /** The session that owns the watch: maybe no session of this daemon. */
-  session: string;
-  preparedAt: string | null;
-  /** The last run of the watch's own gate. */
-  lastCheck: string | null;
-  /** Whether `lastCheck` is within two of the watch's intervals. */
-  checkedRecently: boolean;
-  /** The last round's snapshot. */
-  lastRound: string | null;
-  /** The gate saw the PR end, and the watch was not cleaned up. */
-  stopped: 'merged' | 'closed' | null;
-  /** The task `schedule` recorded, or null for a `--once` round. */
-  watch: {
-    every: number;
-    reply: boolean;
-    instructions: string;
-    task?: string;
-  } | null;
-  /** A `cleanup` that kept the worktree ended the watch. */
-  ended: { at: string; reason: string } | null;
-  /** Items the watch left for a person, newest last. */
-  needsHuman: Array<{ sha: string; at: string; text: string }>;
-  worktreeExists: boolean;
-  /** True when the watch operates directly in the user's checkout (`--in-place`). */
-  inPlace?: boolean;
-  /** A background fix's attempt: `fresh` while it has not ended. */
-  fix: {
-    attempt: string | null;
-    startedAt: string | null;
-    fresh: boolean;
-  } | null;
-}
+export type { DaemonAutofixPrWatch };
 
 /** The `GET /autofix-pr/watches` payload. */
 export interface DaemonAutofixPrWatchList {
   /** False when no git repository is found for the workspace. */
   available: boolean;
+  /** Present only when filesystem discovery confirmed no Git repository
+   * covers the workspace, distinct from a real enumeration failure. */
+  reason?: 'not-a-repository';
   /** The clone's main worktree: two workspaces of one clone list the same
    * watches. */
   root?: string;
@@ -559,18 +571,52 @@ export interface DaemonAutofixPrWatchList {
   unreadable?: Array<{ pr: number; error: string }>;
 }
 
+/** Per-workspace outcome returned by `listAutofixPrWatchesBatch`. */
+export type DaemonAutofixPrWatchBatchEntry =
+  | { ok: true; list: DaemonAutofixPrWatchList }
+  | { ok: false; error: string };
+
+/** Engine-level diagnostics for one PR watch state file, read-only. */
+export interface DaemonPrWatchDiagnosticEntry {
+  key: string;
+  observedAt?: string;
+  detailObservedAt?: string;
+  eval?: {
+    awaitingBaseline?: 'checks';
+    checksPending?: boolean;
+    checksAwaitedSince?: string | null;
+  };
+  ended: boolean;
+  pendingCount: number;
+  pendingKinds: string[];
+}
+
+/** The `GET /autofix-pr/watch-diagnostics` payload. */
+export interface DaemonPrWatchDiagnosticsSnapshot {
+  v: 1;
+  now: string;
+  watches: DaemonPrWatchDiagnosticEntry[];
+  unreadableCount: number;
+  invalidCount: number;
+  truncated: boolean;
+  unavailable?: true;
+}
+
 /** Input history kinds persisted per workspace on the daemon. */
 export type DaemonInputHistoryKind = 'prompt' | 'shell';
+
+/** Authoritative snapshot returned by workspace input-history endpoints. */
+export interface DaemonInputHistorySnapshot {
+  kind: DaemonInputHistoryKind;
+  entries: string[];
+  items?: InputHistoryItem[];
+  revision: string;
+}
 
 /** Result of `GET /workspace/input-history` (or workspace-qualified). */
 export type DaemonInputHistoryResult =
   | { notModified: true }
-  | {
-      notModified: false;
-      kind: DaemonInputHistoryKind;
-      entries: string[];
-      revision: string;
-    };
+  | ({ notModified: false } & DaemonInputHistorySnapshot);
 
 /** One entry of a Channel's event journal (`GET .../channels/events`). */
 export type DaemonChannelEventEntry = DaemonChannelEvent;
@@ -723,14 +769,29 @@ export interface DaemonWorkspaceActions
 
   // Daemon status (read-only)
   loadDaemonStatus(
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
+  loadDaemonStatus(
     detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
+
+  // Daemon-wide model route health (dual-source: provider + local)
+  loadDaemonModelHealth?(options?: {
+    refresh?: boolean;
+  }): Promise<DaemonModelHealthResponse>;
 
   // Token-usage dashboard (read-only)
   loadUsageDashboard(opts?: {
     range?: DaemonUsageRange;
+    date?: string;
     heatmapDays?: number;
+    refresh?: boolean;
   }): Promise<DaemonUsageDashboard>;
+  loadUsageDashboardProgress?(opts?: {
+    signal?: AbortSignal;
+  }): Promise<DaemonUsageDashboardProgressResponse>;
 
   // Skills
   loadSkillsStatus(): Promise<DaemonWorkspaceSkillsStatus>;
@@ -765,6 +826,10 @@ export interface DaemonWorkspaceActions
     options?: {
       mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
     },
+  ): Promise<DaemonSettingUpdateResult>;
+  unsetWorkspaceSetting(
+    scope: 'workspace' | 'user',
+    key: string,
   ): Promise<DaemonSettingUpdateResult>;
 
   // Memory
@@ -824,6 +889,11 @@ export interface DaemonWorkspaceActions
   // every trusted workspace and threads each task's `workspaceId` back into the
   // mutations.
   listScheduledTasks(workspaceId?: string): Promise<DaemonScheduledTask[]>;
+  changePrLifecycle?(
+    task: DaemonScheduledTask,
+    action: 'link' | 'pause' | 'resume' | 'stop',
+    workspaceId?: string,
+  ): Promise<void>;
   createScheduledTask(
     req: DaemonCreateScheduledTaskRequest,
     workspaceId?: string,
@@ -853,10 +923,64 @@ export interface DaemonWorkspaceActions
     workspaceId?: string,
     expectedSessionId?: string | null,
   ): Promise<void>;
+  getScheduledTaskWebhook?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig | null>;
+  upsertScheduledTaskWebhook?(
+    id: string,
+    req: DaemonScheduledTaskWebhookUpsertRequest,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig>;
+  rotateScheduledTaskWebhookSecret?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig>;
+  deleteScheduledTaskWebhook?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<boolean>;
+  listScheduledTaskWebhookDeliveries?(
+    id: string,
+    options?: {
+      workspaceId?: string;
+      expectedSessionId?: string | null;
+      limit?: number;
+    },
+  ): Promise<DaemonScheduledTaskWebhookDeliveriesResponse>;
 
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
   listAutofixPrWatches(workspaceId?: string): Promise<DaemonAutofixPrWatchList>;
+  /** Read-only engine diagnostics for the daemon's native PR watch store.
+   * Resolves `null` when the daemon does not expose the endpoint. */
+  getPrWatchDiagnostics?(): Promise<DaemonPrWatchDiagnosticsSnapshot | null>;
+  listPrLinks?(cwd: string): Promise<{
+    links: Array<{
+      url: string;
+      sessionId: string;
+      kind: 'binding' | 'verify';
+      role?: 'review' | 'verify' | 'fix';
+      activity?: Omit<
+        DaemonSessionPrActivity,
+        'unresolvedReviewThreadsTruncated'
+      > & { unresolvedReviewThreadsTruncated?: boolean };
+    }>;
+    partial: boolean;
+    bindingsPartial?: boolean;
+    linksPartial?: boolean;
+    journal?: DaemonChannelEventsSnapshot;
+  }>;
+
+  /** Batch `/autofix-pr` watches across multiple registered workspaces in one
+   * request (`POST /autofix-pr/watches`, advertised as `autofix_pr_watches_batch`). */
+  listAutofixPrWatchesBatch?(
+    workspaceIds: ReadonlyArray<string>,
+  ): Promise<ReadonlyMap<string, DaemonAutofixPrWatchBatchEntry>>;
 
   /** Workspace-scoped prompt/shell input history (`workspace_input_history`). */
   loadInputHistory(opts: {
@@ -869,7 +993,17 @@ export interface DaemonWorkspaceActions
     kind: DaemonInputHistoryKind;
     entry: string;
     workspaceId?: string;
+    recordUsage?: boolean;
   }): Promise<void>;
+  setInputHistoryPinned?(opts: {
+    entry: string;
+    pinned: boolean;
+    workspaceId?: string;
+  }): Promise<DaemonInputHistorySnapshot>;
+  deleteInputHistoryEntry?(opts: {
+    entry: string;
+    workspaceId?: string;
+  }): Promise<DaemonInputHistorySnapshot>;
 
   /** The provider workspace's Channel event journal, newest last. A scoped
    * workspace reads its own through its client. */
@@ -983,6 +1117,7 @@ export interface DaemonWorkspaceActions
     workspaceSelector: string,
     update: DaemonWorkspaceUpdate,
   ): Promise<DaemonWorkspaceCapability>;
+  testCodexConnection?(workspaceId: string): Promise<unknown>;
   listWorkspaceDirectories(
     workspaceSelector: string,
   ): Promise<DaemonWorkspaceDirectories>;
@@ -1011,7 +1146,21 @@ export interface DaemonWorkspaceActions
 }
 
 export type {
+  DaemonScheduledTaskWebhookAuthMode,
+  DaemonScheduledTaskWebhookDelivery,
+  DaemonScheduledTaskWebhookDeliveryStatus,
+  DaemonScheduledTaskWebhookFilter,
+  DaemonScheduledTaskWebhookFilterMode,
+  DaemonScheduledTaskWebhookPayloadCondition,
+  DaemonScheduledTaskWebhookPayloadOperator,
+} from '@qwen-code/sdk/daemon';
+
+export type {
   DaemonArtifactLibraryMemberError,
+  DaemonScheduledTaskWebhookConfig,
+  DaemonScheduledTaskWebhookDeliveriesResponse,
+  DaemonScheduledTaskWebhookSummary,
+  DaemonScheduledTaskWebhookUpsertRequest,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonArtifactLibrarySessionMetadata,
   DaemonChannelQrLoginStartResult,

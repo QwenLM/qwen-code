@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 
-import { act, type ComponentProps } from 'react';
+import { act, createRef, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LiveVoiceButton } from './LiveVoiceButton';
+import { LiveVoiceButton, type LiveVoiceButtonHandle } from './LiveVoiceButton';
 import type { UseLiveVoiceResult } from './useLiveVoice';
 
 (
@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
       inputLevel: { current: { level: 0, at: 0, dropping: false } },
       connect: vi.fn(),
       disconnect: vi.fn(),
+      muteLocally: vi.fn(),
       screenShare: {
         supported: false,
         sharing: false,
@@ -74,6 +75,13 @@ function mount(
 function click(element: Element): void {
   act(() => {
     element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+}
+
+async function flushRefresh(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
   });
 }
 
@@ -201,7 +209,7 @@ describe('LiveVoiceButton', () => {
     expect(mocks.result.start).not.toHaveBeenCalled();
   });
 
-  it('starts a new conversation as soon as the dialog opens while ready', () => {
+  it('waits for the open status check, then starts a new conversation when ready', async () => {
     mocks.result.status = {
       v: 1,
       available: true,
@@ -215,11 +223,18 @@ describe('LiveVoiceButton', () => {
         provider: 'ready',
       },
     };
+    let finishRefresh!: () => void;
+    mocks.result.refresh.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishRefresh = resolve)),
+    );
     const container = mount();
     const trigger = container.querySelector('button');
     if (!trigger) throw new Error('Live trigger was not rendered');
     click(trigger);
 
+    expect(mocks.result.refresh).toHaveBeenCalledWith(true);
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    await act(async () => finishRefresh());
     expect(mocks.result.start).toHaveBeenCalledOnce();
     expect(mocks.result.start).toHaveBeenCalledWith('new');
     expect(mocks.result.begin).toHaveBeenCalledOnce();
@@ -237,7 +252,7 @@ describe('LiveVoiceButton', () => {
     expect(mocks.result.start).toHaveBeenCalledOnce();
   });
 
-  it('opens a new conversation again after the previous one stopped', () => {
+  it('opens a new conversation again after the previous one stopped', async () => {
     mocks.result.status = {
       v: 1,
       available: true,
@@ -246,11 +261,42 @@ describe('LiveVoiceButton', () => {
     };
     const container = mount();
     click(container.querySelector('button')!);
+    await flushRefresh();
     expect(mocks.result.start).toHaveBeenCalledTimes(1);
     click(document.querySelector('[data-slot="dialog-close"]')!);
     click(container.querySelector('button')!);
+    await flushRefresh();
     expect(mocks.result.start).toHaveBeenCalledTimes(2);
     expect(mocks.result.start).toHaveBeenNthCalledWith(2, 'new');
+  });
+
+  it('does not replace a call found active by the open status check', async () => {
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'idle',
+      shortcut: '',
+      host: { kind: 'native' },
+    };
+    let finishRefresh!: () => void;
+    mocks.result.refresh.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishRefresh = resolve)),
+    );
+    const container = mount();
+    click(container.querySelector('button')!);
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'listening',
+      callId: 'external-call',
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await act(async () => finishRefresh());
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    // Ending the external call later must not resurrect the discarded open.
+    mocks.result.status = { ...mocks.result.status, state: 'idle' };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    expect(mocks.result.start).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -344,6 +390,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       inputLevel: { current: { level: 0, at: 0, dropping: false } },
       connect: vi.fn(),
       disconnect: vi.fn(),
+      muteLocally: vi.fn(),
       screenShare: {
         supported: false,
         sharing: false,
@@ -376,7 +423,7 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(mocks.result.browserHost.connect).toHaveBeenCalledWith();
   });
 
-  it('drives the call from this tab once it holds the lease', () => {
+  it('drives the call from this tab once it holds the lease', async () => {
     mocks.result.browserHost.phase = 'connected';
     mocks.result.status = {
       v: 1,
@@ -386,6 +433,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       host: { version: 'web-shell', protocolVersion: 9, kind: 'browser' },
     };
     openDialog();
+    await flushRefresh();
 
     expect(document.body.textContent).toContain(
       'live.browser.readyDescription',
@@ -408,6 +456,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       host: { kind: 'browser' },
     };
     act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await flushRefresh();
     expect(mocks.result.start).toHaveBeenCalledOnce();
     expect(mocks.result.start).toHaveBeenCalledWith('new');
 
@@ -420,11 +469,56 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(document.querySelector('[data-web-shell-live-dialog]')).toBeNull();
   });
 
-  it('waits for the old browser microphone to close before a quick restart', async () => {
+  it('does not label a connectable browser as broken or open the microphone with invalid configuration', () => {
+    const trigger = mount().querySelector('button')!;
+    expect(trigger.dataset.available).not.toBe('false');
+    mocks.result.status = {
+      ...mocks.result.status!,
+      blocker: 'provider_config',
+      message: 'Invalid provider',
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    click(trigger);
+    expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
+    expect(mocks.result.begin).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-live-browser-connect]')).toBeNull();
+    expect(document.body.textContent).toContain('live.providerConfig');
+  });
+
+  it('cancels a local start on dismiss but not a remote start', async () => {
+    openDialog();
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'idle',
+      shortcut: '',
+      host: { kind: 'browser' },
+    };
+    const rerender = () =>
+      act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    rerender();
+    await flushRefresh();
+    expect(mocks.result.start).toHaveBeenCalledOnce();
+    mocks.result.status = { ...mocks.result.status, state: 'starting' };
+    rerender();
+    click(buttonNamed('settings.liveSetup.cancel'));
+    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
+    expect(mocks.result.stop).toHaveBeenCalledOnce();
+    mocks.result.browserHost.phase = 'idle';
+    mocks.result.status = { ...mocks.result.status, host: { kind: 'native' } };
+    rerender();
+    click(mounted.at(-1)!.container.querySelector('button')!);
+    click(document.querySelector('[data-slot="dialog-close"]')!);
+    expect(mocks.result.stop).toHaveBeenCalledOnce();
+  });
+
+  it('keeps controls available during refresh and releases media before a pending stop settles', async () => {
     let finishStop!: () => void;
     mocks.result.stop.mockImplementationOnce(
       () => new Promise<void>((resolve) => (finishStop = resolve)),
     );
+    mocks.result.loading = true;
     mocks.result.browserHost.phase = 'connected';
     mocks.result.status = {
       v: 1,
@@ -433,21 +527,125 @@ describe('LiveVoiceButton as a browser Host', () => {
       shortcut: '',
       host: { kind: 'browser' },
     };
+    openDialog();
+    expect(buttonNamed('live.muteInput').disabled).toBe(false);
+    expect(buttonNamed('live.muteOutput').disabled).toBe(false);
+    mocks.result.mutating = true;
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    act(() => buttonNamed('live.stop').click());
+    expect(mocks.result.stop).toHaveBeenCalledOnce();
+    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
+    await act(async () => finishStop());
+  });
+
+  it('does not start a new call after an explicitly taken-over active call ends', async () => {
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'idle',
+      shortcut: '',
+      host: { kind: 'browser' },
+    };
     const container = mount();
     click(container.querySelector('button')!);
-    click(buttonNamed('live.stop'));
+    await flushRefresh();
+    click(buttonNamed('live.browser.takeOver'));
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'listening',
+      callId: 'other-call',
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await flushRefresh();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'idle',
+      callId: undefined,
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await flushRefresh();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+  });
+
+  it('drops an active-call takeover if the call ends before the host connects', async () => {
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'listening',
+      callId: 'other-call',
+      shortcut: '',
+      host: { kind: 'browser' },
+    };
+    const container = mount();
     click(container.querySelector('button')!);
-    mocks.result.status = { ...mocks.result.status, state: 'idle' };
+    await flushRefresh();
+    click(buttonNamed('live.browser.takeOver'));
+    mocks.result.browserHost.phase = 'connecting';
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'idle',
+      callId: undefined,
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
+    await flushRefresh();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+  });
+
+  it('keeps the restart intent through an immediate disconnect and a pending stop', async () => {
+    let finishStop!: () => void;
+    mocks.result.stop.mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishStop = resolve)),
+    );
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.browserHost.disconnect.mockImplementationOnce(() => {
+      mocks.result.browserHost.phase = 'idle';
+    });
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'listening',
+      callId: 'call-1',
+      shortcut: '',
+      host: { kind: 'browser' },
+    };
+    const container = mount();
+    click(container.querySelector('button')!);
+    await flushRefresh();
+    click(buttonNamed('live.stop'));
+    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
+    expect(mocks.result.browserHost.phase).toBe('idle');
+    mocks.result.mutating = true;
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+
+    // Reopen before the stop response: reconnect now, but do not start twice.
+    click(container.querySelector('button')!);
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+    await flushRefresh();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    mocks.result.browserHost.phase = 'connected';
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    // The new socket reports idle while the previous stop still holds mutating.
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'idle',
+      callId: undefined,
+    };
     act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
     expect(mocks.result.start).not.toHaveBeenCalled();
 
-    await act(async () => finishStop());
-    expect(mocks.result.browserHost.disconnect).toHaveBeenCalledOnce();
-    mocks.result.browserHost.phase = 'idle';
+    await act(async () => {
+      mocks.result.mutating = false;
+      finishStop();
+      await Promise.resolve();
+    });
     act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    await flushRefresh();
     expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
-    mocks.result.browserHost.phase = 'connected';
-    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
     expect(mocks.result.start).toHaveBeenCalledOnce();
     expect(mocks.result.start).toHaveBeenCalledWith('new');
   });
@@ -689,11 +887,22 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(mocks.result.browserHost.connect).toHaveBeenCalledWith({
       takeover: true,
     });
+    mocks.result.browserHost.phase = 'connected';
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    mocks.result.browserHost.phase = 'idle';
+    mocks.result.status = {
+      ...mocks.result.status,
+      state: 'idle',
+      host: undefined,
+    };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton />));
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+    expect(mocks.result.start).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
     'offers takeover of an idle browser host before starting (controlled: %s)',
-    (controlled) => {
+    async (controlled) => {
       mocks.result.status = {
         v: 1,
         available: true,
@@ -704,6 +913,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       const props = controlled ? { open: true } : {};
       const container = mount(props);
       if (!controlled) click(container.querySelector('button')!);
+      await flushRefresh();
 
       expect(document.querySelector('[data-live-establishing]')).toBeNull();
       expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
@@ -712,9 +922,19 @@ describe('LiveVoiceButton as a browser Host', () => {
       expect(mocks.result.browserHost.connect).toHaveBeenCalledWith({
         takeover: true,
       });
+      // A status refresh can still report the old active call while the host
+      // reconnects; an explicit takeover must keep its pending start.
+      mocks.result.browserHost.phase = 'connecting';
+      mocks.result.status = { ...mocks.result.status };
+      act(() => mounted.at(-1)!.root.render(<LiveVoiceButton {...props} />));
 
       mocks.result.browserHost.phase = 'connected';
+      mocks.result.status.state = 'stopping';
       act(() => mounted.at(-1)!.root.render(<LiveVoiceButton {...props} />));
+      expect(mocks.result.start).not.toHaveBeenCalled();
+      mocks.result.status = { ...mocks.result.status, state: 'idle' };
+      act(() => mounted.at(-1)!.root.render(<LiveVoiceButton {...props} />));
+      await flushRefresh();
       expect(mocks.result.start).toHaveBeenCalledExactlyOnceWith('new');
     },
   );
@@ -757,7 +977,7 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(document.body.textContent).toContain('No microphone found.');
   });
 
-  it('stays a plain remote control while a native Host is attached', () => {
+  it('stays a plain remote control while a native Host is attached', async () => {
     mocks.result.nativeSupported = true;
     mocks.result.status = {
       v: 1,
@@ -767,6 +987,7 @@ describe('LiveVoiceButton as a browser Host', () => {
       host: { version: '1.0.0', protocolVersion: 9 },
     };
     openDialog();
+    await flushRefresh();
 
     expect(document.querySelector('[data-live-browser-connect]')).toBeNull();
     expect(document.body.textContent).toContain('live.readyDescription');
@@ -884,5 +1105,313 @@ describe('mobile Live voice entry', () => {
     };
     const container = mount({ hideInactiveTrigger: true });
     expect(container.querySelector('[data-active="true"]')).not.toBeNull();
+  });
+
+  it('renders compact collapsed idle trigger, connects synchronously on tap, and surfaces closeReason dot', () => {
+    mocks.result.browserSupported = true;
+    mocks.result.browserHost.phase = 'error';
+    mocks.result.browserHost.closeReason = 'lost';
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const onActiveChange = vi.fn();
+
+    mount({
+      portalContainer: slot,
+      portalVariant: 'collapsed',
+      hideInactiveTrigger: true,
+      onActiveChange,
+    });
+
+    expect(onActiveChange).toHaveBeenLastCalledWith(false);
+    const trigger = slot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-live-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger!.getAttribute('data-active')).toBe('false');
+    expect(trigger!.getAttribute('data-closed-reason')).toBe('lost');
+    expect(
+      slot.querySelector('[data-web-shell-collapsed-live-closed-dot]'),
+    ).not.toBeNull();
+    expect(slot.querySelector('[data-live-hangup]')).toBeNull();
+
+    // Clicking connects synchronously inside the user gesture handler.
+    let connectedDuringClick = false;
+    mocks.result.browserHost.connect.mockImplementationOnce(() => {
+      connectedDuringClick = true;
+    });
+    click(trigger!);
+    expect(connectedDuringClick).toBe(true);
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+    expect(mocks.result.begin).toHaveBeenCalledOnce();
+    mocks.result.browserHost.phase = 'idle';
+    mocks.result.browserHost.closeReason = undefined;
+  });
+
+  it('renders active collapsed status trigger + quick mic mute without exposing Hangup, and polls inputDropping while dialog is closed', () => {
+    vi.useFakeTimers();
+    try {
+      mocks.result.browserSupported = true;
+      mocks.result.browserHost.phase = 'connected';
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0.2,
+        at: 100,
+        dropping: false,
+      };
+      mocks.result.status = {
+        v: 1,
+        available: true,
+        state: 'speaking',
+        shortcut: 'Command+Q',
+        inputMuted: false,
+        host: { kind: 'browser' },
+      };
+      const slot = document.createElement('div');
+      document.body.appendChild(slot);
+      const onActiveChange = vi.fn();
+
+      mount({
+        portalContainer: slot,
+        portalVariant: 'collapsed',
+        hideInactiveTrigger: true,
+        onActiveChange,
+      });
+
+      expect(onActiveChange).toHaveBeenLastCalledWith(true);
+      expect(
+        slot.querySelector('[data-web-shell-collapsed-live-active]'),
+      ).not.toBeNull();
+      // Hangup must never appear in the collapsed bar — it stays inside the dialog.
+      expect(slot.querySelector('[data-live-hangup]')).toBeNull();
+
+      const muteBtn = slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-live-mute]',
+      );
+      expect(muteBtn).not.toBeNull();
+      expect(muteBtn!.getAttribute('aria-pressed')).toBe('false');
+      click(muteBtn!);
+      expect(mocks.result.setMute).toHaveBeenCalledWith({ inputMuted: true });
+
+      const statusTrigger = slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-live-trigger]',
+      )!;
+      expect(statusTrigger.getAttribute('data-active')).toBe('true');
+      expect(statusTrigger.getAttribute('data-state')).toBe('speaking');
+      expect(statusTrigger.getAttribute('data-dropping')).toBeNull();
+
+      // Dropping frames surface on the collapsed trigger even while the dialog is closed.
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0.2,
+        at: 200,
+        dropping: true,
+      };
+      act(() => {
+        vi.advanceTimersByTime(260);
+      });
+      expect(statusTrigger.getAttribute('data-dropping')).toBe('true');
+
+      // Opening the dialog exposes Hangup safely inside the dialog.
+      click(statusTrigger);
+      expect(document.querySelector('[data-live-hangup]')).not.toBeNull();
+    } finally {
+      mocks.result.browserHost.phase = 'idle';
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0,
+        at: 0,
+        dropping: false,
+      };
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps collapsed quick mute enabled during background status polls (loading=true) and disables only while mutating', () => {
+    mocks.result.status = {
+      v: 1,
+      available: true,
+      state: 'speaking',
+      shortcut: 'Command+Q',
+      inputMuted: false,
+      host: { kind: 'native' },
+    };
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    try {
+      mocks.result.loading = true;
+      mocks.result.mutating = false;
+      act(() => {
+        root.render(
+          <LiveVoiceButton
+            portalContainer={slot}
+            portalVariant="collapsed"
+            hideInactiveTrigger
+          />,
+        );
+      });
+      const muteBtn = slot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-collapsed-live-mute]',
+      )!;
+      expect(muteBtn.disabled).toBe(false);
+      click(muteBtn);
+      expect(mocks.result.setMute).toHaveBeenCalledWith({ inputMuted: true });
+
+      mocks.result.loading = false;
+      mocks.result.mutating = true;
+      act(() => {
+        root.render(
+          <LiveVoiceButton
+            portalContainer={slot}
+            portalVariant="collapsed"
+            hideInactiveTrigger
+          />,
+        );
+      });
+      expect(muteBtn.disabled).toBe(true);
+    } finally {
+      mocks.result.loading = false;
+      mocks.result.mutating = false;
+    }
+  });
+
+  it('resets inputDropping when an active call ends so a subsequent native-host call starts clean (kills D3)', () => {
+    vi.useFakeTimers();
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const renderCollapsed = () => {
+      act(() => {
+        root.render(
+          <LiveVoiceButton
+            portalContainer={slot}
+            portalVariant="collapsed"
+            hideInactiveTrigger
+          />,
+        );
+      });
+    };
+
+    try {
+      mocks.result.browserSupported = true;
+      mocks.result.browserHost.phase = 'connected';
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0.2,
+        at: 100,
+        dropping: true,
+      };
+      mocks.result.status = {
+        v: 1,
+        available: true,
+        state: 'speaking',
+        shortcut: 'Command+Q',
+        inputMuted: false,
+        host: { kind: 'browser' },
+      };
+      renderCollapsed();
+      act(() => {
+        vi.advanceTimersByTime(260);
+      });
+      expect(
+        slot
+          .querySelector('[data-web-shell-collapsed-live-trigger]')
+          ?.getAttribute('data-dropping'),
+      ).toBe('true');
+
+      // End call -> inputDropping must reset immediately while inactive.
+      mocks.result.browserHost.phase = 'idle';
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0,
+        at: 200,
+        dropping: false,
+      };
+      mocks.result.status = {
+        v: 1,
+        available: true,
+        state: 'idle',
+        shortcut: 'Command+Q',
+        inputMuted: false,
+        host: { kind: 'native' },
+      };
+      renderCollapsed();
+
+      // Subsequent native-host call (no browser-host poll) starts with data-dropping cleared.
+      mocks.result.status = {
+        v: 1,
+        available: true,
+        state: 'listening',
+        shortcut: 'Command+Q',
+        inputMuted: false,
+        host: { kind: 'native' },
+      };
+      renderCollapsed();
+      expect(
+        slot
+          .querySelector('[data-web-shell-collapsed-live-trigger]')
+          ?.getAttribute('data-dropping'),
+      ).toBeNull();
+    } finally {
+      mocks.result.browserHost.phase = 'idle';
+      mocks.result.browserHost.inputLevel.current = {
+        level: 0,
+        at: 0,
+        dropping: false,
+      };
+      vi.useRealTimers();
+    }
+  });
+
+  it('connects browser Host synchronously via prepareOpenFromGesture without double-connecting when controlled open flips true', () => {
+    mocks.result.browserSupported = true;
+    mocks.result.browserHost.phase = 'idle';
+    const ref = createRef<LiveVoiceButtonHandle>();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        <LiveVoiceButton ref={ref} hideInactiveTrigger open={false} />,
+      );
+    });
+
+    mocks.result.browserHost.connect.mockImplementationOnce(() => {
+      mocks.result.browserHost.phase = 'connecting';
+    });
+    act(() => {
+      ref.current!.prepareOpenFromGesture();
+    });
+    expect(mocks.result.begin).toHaveBeenCalledOnce();
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+
+    // Subsequent controlled open after drawer close does not re-call connect().
+    act(() => {
+      root.render(<LiveVoiceButton ref={ref} hideInactiveTrigger open />);
+    });
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+    mocks.result.browserHost.phase = 'idle';
+  });
+
+  it('marks the inline toolbar trigger with data-web-shell-live-inline-trigger for composer width budgeting', () => {
+    mocks.result.browserSupported = true;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(<LiveVoiceButton />);
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-live-inline-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger?.getAttribute('data-active')).toBe('false');
   });
 });

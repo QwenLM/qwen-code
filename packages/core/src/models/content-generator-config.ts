@@ -27,6 +27,7 @@ import {
   DEFAULT_DASHSCOPE_BASE_URL,
   DEFAULT_OPENAI_BASE_URL,
   normalizeOpenAiWireBaseUrl,
+  resolveResponsesBaseUrl,
 } from '../core/openaiContentGenerator/constants.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
@@ -95,6 +96,13 @@ export function buildAgentContentGeneratorConfig(
     modelId,
     authOverrides,
   );
+  const parentConfig = base.getContentGeneratorConfig();
+  if (
+    nextConfig.model !== parentConfig.model ||
+    nextConfig.authType !== parentConfig.authType ||
+    nextConfig.baseUrl !== parentConfig.baseUrl
+  )
+    delete nextConfig.thinkingOffRequired;
   if (options.reasoningEffort !== undefined) {
     applyAgentReasoningEffort(base, nextConfig, options.reasoningEffort);
   }
@@ -238,12 +246,13 @@ function buildInheritedAgentContentGeneratorConfig(
     );
   }
   if (
+    resolvedModel?.videoOnly ||
     resolvedModel?.imageOnly ||
     resolvedModel?.voiceOnly ||
     resolvedModel?.realtimeOnly
   ) {
     throw new Error(
-      `${resolvedModel.imageOnly ? 'Image' : resolvedModel.voiceOnly ? 'Voice' : 'Realtime'}-only model '${resolvedModel.id}' cannot be used for content generation`,
+      `${resolvedModel.videoOnly ? 'Video' : resolvedModel.imageOnly ? 'Image' : resolvedModel.voiceOnly ? 'Voice' : 'Realtime'}-only model '${resolvedModel.id}' cannot be used for content generation`,
     );
   }
 
@@ -273,10 +282,20 @@ function buildInheritedAgentContentGeneratorConfig(
     return nextConfig;
   }
 
+  nextConfig.baseUrl =
+    authOverrides.baseUrl ??
+    resolveCredentialField(
+      undefined,
+      sameProvider ? parentConfig.baseUrl : undefined,
+      authOverrides.authType,
+      'baseUrl',
+    );
   if (modelId && modelId !== parentConfig.model) {
     nextConfig.thinkingMandatory = undefined;
     if (sameProvider) {
-      nextConfig.contextWindowSize = knownTokenLimit(modelId, 'input');
+      nextConfig.contextWindowSize = knownTokenLimit(modelId, 'input', {
+        baseUrl: nextConfig.baseUrl,
+      });
     }
   }
 
@@ -293,14 +312,6 @@ function buildInheritedAgentContentGeneratorConfig(
       authOverrides.baseUrl !== parentConfig.baseUrl)
   )
     nextConfig.reasoningRouteBaseUrl = authOverrides.baseUrl;
-  nextConfig.baseUrl =
-    authOverrides.baseUrl ??
-    resolveCredentialField(
-      undefined,
-      sameProvider ? parentConfig.baseUrl : undefined,
-      authOverrides.authType,
-      'baseUrl',
-    );
   nextConfig.apiKeyEnvKey = sameProvider
     ? parentConfig.apiKeyEnvKey
     : undefined;
@@ -358,7 +369,7 @@ function openAiApiPrefix(
   }
   if (authType === AuthType.USE_OPENAI_RESPONSES) {
     // Responses appends /v1 even when the configured URL has another prefix.
-    return `${normalizeOpenAiWireBaseUrl(baseUrl)}/v1`;
+    return `${normalizeOpenAiWireBaseUrl(resolveResponsesBaseUrl(baseUrl))}/v1`;
   }
   return undefined;
 }
@@ -505,6 +516,7 @@ function applyResolvedModelConfig(
     targetConfig.contextWindowSize = knownTokenLimit(
       targetConfig.model,
       'input',
+      { baseUrl: targetConfig.baseUrl },
     );
   }
 }

@@ -9,8 +9,11 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   buildSplitUrl,
   clearSplitSessions,
+  loadSplitReturnTarget,
   loadSplitSessions,
   parseSplitSessionIds,
+  removeSplitSessions,
+  saveSplitReturnTarget,
   saveSplitSessions,
 } from './splitUrl';
 
@@ -156,5 +159,55 @@ describe('split session persistence (sessionStorage)', () => {
     expect(loadSplitSessions()).toEqual(['p1']);
     setDaemonParam('http://dev-box:4170');
     expect(loadSplitSessions()).toEqual([]);
+  });
+
+  it('round-trips and clears the split return target scoped to the active daemon', () => {
+    expect(loadSplitReturnTarget()).toBeUndefined();
+    saveSplitReturnTarget('chat');
+    expect(loadSplitReturnTarget()).toBe('chat');
+
+    setDaemonParam('http://dev-box:4170');
+    expect(loadSplitReturnTarget()).toBeUndefined();
+
+    setDaemonParam(null);
+    expect(loadSplitReturnTarget()).toBe('chat');
+
+    sessionStorage.setItem('qwen-webshell-split-return-target', 'invalid');
+    expect(loadSplitReturnTarget()).toBeUndefined();
+
+    saveSplitReturnTarget('sessions');
+    expect(loadSplitReturnTarget()).toBe('sessions');
+    clearSplitSessions();
+    expect(loadSplitReturnTarget()).toBeUndefined();
+    expect(
+      sessionStorage.getItem('qwen-webshell-split-return-target'),
+    ).toBeNull();
+  });
+
+  it('removes deleted session ids from persisted split storage and clears when empty', () => {
+    saveSplitSessions(['s1', 's2']);
+    saveSplitReturnTarget('chat');
+
+    removeSplitSessions(['s1']);
+    expect(loadSplitSessions()).toEqual(['s2']);
+    expect(loadSplitReturnTarget()).toBe('chat');
+
+    removeSplitSessions(['s2']);
+    expect(loadSplitSessions()).toEqual([]);
+    expect(loadSplitReturnTarget()).toBeUndefined();
+    expect(
+      sessionStorage.getItem('qwen-webshell-split-sessions-for'),
+    ).toBeNull();
+  });
+
+  it('does not touch split storage belonging to another daemon target', () => {
+    setDaemonParam('http://dev-box:4170');
+    saveSplitSessions(['d1']);
+    setDaemonParam(null);
+
+    removeSplitSessions(['d1']);
+
+    setDaemonParam('http://dev-box:4170');
+    expect(loadSplitSessions()).toEqual(['d1']);
   });
 });

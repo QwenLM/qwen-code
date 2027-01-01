@@ -30,12 +30,18 @@ export interface FileState {
   changeNoticeMtime?: number;
   /** Recorded by a CodeMode script the model never saw; direct Edit/Write treat the file as unread. */
   readByScriptOnly?: boolean;
+  /** Baseline seeded by a discovered memory attachment before request projection. */
+  autoInjectedMemory?: boolean;
+  /** Automatic plugin-rule baseline; explicit reads replace this ownership. */
+  autoInjectedPluginRule?: true;
   /**
    * Disk mtime in whole milliseconds, recorded by a model Read.
    * Unlike timestamp, this is not populated from transcript message timestamps.
    */
   readMtimeMs?: number;
   timestamp: number;
+  /** A replayed result's message time, when its original disk mtime is unavailable. */
+  timestampFromTranscript?: boolean;
   offset: number | undefined;
   limit: number | undefined;
   /**
@@ -202,6 +208,20 @@ export function createToolFileStateCache(): FileStateCache {
     DEFAULT_MAX_CACHE_SIZE_BYTES,
     true,
   );
+}
+
+export function snapshotFileModificationTimes(
+  cache: FileStateCache,
+): ReadonlyMap<string, number | undefined> {
+  const times = new Map<string, number | undefined>();
+  for (const [filePath, state] of cache.entries()) {
+    if (state.readByScriptOnly || state.retainIfMissing) continue;
+    times.set(
+      filePath,
+      state.timestampFromTranscript ? undefined : state.timestamp,
+    );
+  }
+  return times;
 }
 
 /** Clone a FileStateCache, preserving size limit configuration. */

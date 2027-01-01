@@ -6,6 +6,7 @@
  */
 
 import type { Model } from '../provider/model/model.js';
+import type { Config } from './config.js';
 
 export const MODEL_ALIAS_AUTO = 'auto';
 
@@ -148,12 +149,16 @@ export function supportsMultimodalFunctionResponse(
  * blocks image input rather than silently sending images the model cannot
  * understand.
  *
- * Used to gate user image input (paste/drag/SDK content blocks) and image
- * tool reads (FileRead on .png/.jpg/.jpeg/.gif/.webp).
- *
- * @param model The model name to check.
- * @returns True if the model can ingest images.
+ * Reports the model's native ability to ingest images.
  */
 export function isVisionSupportedModel(model: Model | undefined): boolean {
   return hasVisionCapability(model);
+}
+
+/** Checks whether the session can use native vision or a provider fallback. */
+export async function isVisionSupportedWithFallback(
+  model: Model | undefined,
+  config: Config,
+): Promise<boolean> {
+  return config.getModelProviderManager().isVisionSupportedWithFallback(model);
 }

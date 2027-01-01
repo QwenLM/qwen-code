@@ -362,23 +362,18 @@ describe('GitWorktreeService custom worktree.root integration', () => {
 
     // R2-3: SessionReferenceService also resolves the custom-root transcript
     // only when configured with worktreeRoot.
-    const refWithoutRoot = new SessionReferenceService(repo, {
-      runtimeBaseDir,
-    });
-    expect(await refWithoutRoot.resolve(sessionId)).toEqual({
-      notFound: true,
-    });
-
-    const refWithRoot = new SessionReferenceService(repo, {
-      runtimeBaseDir,
-      worktreeRoot: '.worktrees',
-    });
-    const resolvedRef = await refWithRoot.resolve(sessionId);
-    expect('notFound' in resolvedRef).toBe(false);
-    if (!('notFound' in resolvedRef)) {
-      expect(resolvedRef.meta.sessionId).toBe(sessionId);
-      expect(resolvedRef.text).toContain('hello from custom wt');
-    }
+    const signal = new AbortController().signal;
+    await expect(
+      new SessionReferenceService(withoutRoot).readPage(
+        sessionId,
+        undefined,
+        signal,
+      ),
+    ).rejects.toThrow();
+    const resolvedRef = await new SessionReferenceService(
+      withCustomRoot,
+    ).readPage(sessionId, undefined, signal);
+    expect(resolvedRef.text).toContain('hello from custom wt');
   });
 
   it('removes both checkout and per-checkout exclude rule on unmerged-index carry refusal (R3-3)', async () => {

@@ -6,16 +6,27 @@
 // @vitest-environment jsdom
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import chalk from 'chalk';
 import { renderHook, act } from '@testing-library/react';
 import * as child_process from 'child_process';
 import { StreamingState } from '../types.js';
-import type { StatusLinePresetReasoning } from '../statusLinePresets.js';
+import type {
+  StatusLinePresetConfig,
+  StatusLinePresetReasoning,
+} from '../statusLinePresets.js';
 import { useStatusLine } from './use-ink-status-line.js';
+import { theme } from '../semantic-colors.js';
 
 const debugLogMock = vi.hoisted(() => ({
   log: vi.fn(),
   error: vi.fn(),
   warn: vi.fn(),
+}));
+vi.mock('../semantic-colors.js', () => ({
+  theme: {
+    text: { accent: '', link: '', secondary: '' },
+    status: { success: '', warning: '' },
+  },
 }));
 
 // --- Mock child_process (auto-mock, then override exec in beforeEach) ---
@@ -48,6 +59,7 @@ const mockUIState = {
   branchName: 'main' as string | undefined,
   streamingState: StreamingState.Idle,
   statusLineSettingsVersion: 0,
+  statusLinePreviewConfig: undefined as StatusLinePresetConfig | undefined,
   statusLineConfigOverride: undefined as
     | {
         type: 'preset';
@@ -103,20 +115,14 @@ vi.mock('./useTerminalSize.js', () => ({
   useTerminalSize: () => ({ columns: 110, rows: 24 }),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...original,
-    createDebugLogger: () => debugLogMock,
-    // Stub cron-task exports to avoid loading async-mutex under fake timers
-    readCronTasks: vi.fn(async () => []),
-    updateCronTasks: vi.fn(async () => undefined),
-    removeCronTasks: vi.fn(async () => undefined),
-    getCronFilePath: vi.fn(() => '/tmp/cron-tasks.json'),
-    generateCronTaskId: vi.fn(() => 'test-id'),
-  };
-});
+// Stub cron-task exports to avoid loading async-mutex under fake timers
+vi.mock('@qwen-code/qwen-code-core/services/cronTasksFile.js', () => ({
+  readCronTasks: vi.fn(async () => []),
+  updateCronTasks: vi.fn(async () => undefined),
+  removeCronTasks: vi.fn(async () => undefined),
+  getCronFilePath: vi.fn(() => '/tmp/cron-tasks.json'),
+  generateCronTaskId: vi.fn(() => 'test-id'),
+}));
 
 // --- exec mock state ---
 
@@ -155,9 +161,11 @@ function setStatusLineConfig(
 }
 
 describe('useStatusLine', () => {
+  const originalChalkLevel = chalk.level;
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    theme.text.accent = '';
     mockConfig.getShellExecutionSandbox.mockReturnValue(undefined);
     lastExecCommand = undefined;
     stdinWrittenData = '';
@@ -199,6 +207,7 @@ describe('useStatusLine', () => {
     mockUIState.branchName = 'main';
     mockUIState.statusLineSettingsVersion = 0;
     mockUIState.statusLineConfigOverride = undefined;
+    mockUIState.statusLinePreviewConfig = undefined;
     mockUIState.sessionStats.metrics.tools.totalCalls = 0;
     mockUIState.sessionStats.metrics.files.totalLinesAdded = 0;
     mockUIState.sessionStats.metrics.files.totalLinesRemoved = 0;
@@ -212,6 +221,7 @@ describe('useStatusLine', () => {
   });
 
   afterEach(() => {
+    chalk.level = originalChalkLevel;
     vi.useRealTimers();
   });
 
@@ -240,7 +250,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
       expect(child_process.exec).not.toHaveBeenCalled();
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -250,7 +260,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
 
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -261,7 +271,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
 
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Main Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Main Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -460,6 +470,64 @@ describe('useStatusLine', () => {
   });
 
   describe('preset status line', () => {
+    it('repaints semantic colors on theme changes and removes them in a plain preview', () => {
+      chalk.level = 3;
+      setStatusLineConfig({
+        type: 'preset',
+        items: ['model'],
+        useThemeColors: true,
+      });
+      theme.text.accent = 'red';
+      const { result, rerender } = renderHook(() => useStatusLine());
+      expect(result.current.lines).toEqual(['\x1b[31mTest Model\x1b[39m']);
+      theme.text.accent = 'blue';
+      rerender();
+      expect(result.current.lines).toEqual(['\x1b[34mTest Model\x1b[39m']);
+      mockUIState.statusLinePreviewConfig = {
+        type: 'preset',
+        items: ['model'],
+        useThemeColors: false,
+      };
+      rerender();
+      expect(result.current.lines).toEqual(['Test Model']);
+      expect(result.current.useThemeColors).toBe(false);
+    });
+    it.each([null, undefined, { type: 'command', command: 'echo saved' }])(
+      'previews over %j and restores it without writing settings',
+      async (savedConfig) => {
+        setStatusLineConfig(savedConfig);
+        const before = structuredClone(mockSettings.merged);
+        const { result, rerender } = renderHook(() => useStatusLine());
+        mockUIState.statusLinePreviewConfig = {
+          type: 'preset',
+          items: ['model'],
+          useThemeColors: false,
+        };
+        rerender();
+        expect(result.current.lines).toEqual(['Test Model']);
+        mockUIState.statusLinePreviewConfig = {
+          type: 'preset',
+          items: [],
+          useThemeColors: false,
+        };
+        rerender();
+        expect(result.current.lines).toEqual([]);
+        mockUIState.statusLinePreviewConfig = undefined;
+        rerender();
+        if (savedConfig?.type === 'command') {
+          expect(lastExecCommand).toBe('echo saved');
+          await act(async () => {
+            execCallback(null, 'saved\n', '');
+          });
+          expect(result.current.lines).toEqual(['saved']);
+        } else if (savedConfig === null) {
+          expect(result.current.lines).toEqual([]);
+        } else {
+          expect(result.current.lines[0]).toContain('main');
+        }
+        expect(mockSettings.merged).toEqual(before);
+      },
+    );
     it('returns the preset theme color preference', () => {
       setStatusLineConfig({
         type: 'preset',
@@ -889,6 +957,101 @@ describe('useStatusLine', () => {
 
       const input = JSON.parse(stdinWrittenData);
       expect(input.model.display_name).toBe('Main Model');
+    });
+
+    it('omits model.reasoning_effort when the model has no reasoning effort', () => {
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect('reasoning_effort' in input.model).toBe(false);
+    });
+
+    it('omits model.reasoning_effort when reasoning has no effort field', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: {},
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect('reasoning_effort' in input.model).toBe(false);
+    });
+
+    it('includes model.reasoning_effort when reasoning effort is configured', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'high' },
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect(input.model.reasoning_effort).toBe('high');
+    });
+
+    it('sets model.reasoning_effort to "off" when reasoning is disabled', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: false,
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect(input.model.reasoning_effort).toBe('off');
+    });
+
+    it('re-runs the command with updated model.reasoning_effort when effort changes mid-session', async () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'medium' },
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      const { rerender } = renderHook(() => useStatusLine());
+
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe(
+        'medium',
+      );
+      expect(child_process.exec).toHaveBeenCalledTimes(1);
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'high' },
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe('high');
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: false,
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe('off');
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(4);
+      expect('reasoning_effort' in JSON.parse(stdinWrittenData).model).toBe(
+        false,
+      );
     });
   });
 

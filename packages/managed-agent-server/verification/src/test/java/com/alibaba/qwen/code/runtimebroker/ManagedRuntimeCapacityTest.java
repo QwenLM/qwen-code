@@ -13,7 +13,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -42,8 +42,15 @@ class ManagedRuntimeCapacityTest {
     private static final RuntimeProvisionRequest REQUEST = ManagedContextProtocolTest.request();
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 2})
-    void capacityRefusalRetriesTheSameBindingAndSeed(int handleVersion) throws Exception {
+    @CsvSource({
+        "1,runtime_local_capacity",
+        "2,runtime_local_capacity",
+        "1,runtime_pool_capacity",
+        "2,runtime_pool_capacity",
+        "1,runtime_pool_slot_refused",
+        "2,runtime_pool_slot_refused"
+    })
+    void capacityRefusalRetriesTheSameBindingAndSeed(int handleVersion, String code) throws Exception {
         RuntimeResourceHandle handle = localResourceHandle(handleVersion);
         AtomicReference<RuntimeProvisionSeed> attestedSeed = new AtomicReference<>();
         List<RuntimeProvisionSeed> attemptedSeeds = new ArrayList<>();
@@ -93,8 +100,8 @@ class ManagedRuntimeCapacityTest {
                 attemptedSeeds.add(seed);
                 if (attemptedSeeds.size() == 1) {
                     return CompletableFuture.failedFuture(new RuntimeBrokerException(
-                            503, "runtime_local_capacity", "startup capacity exhausted", true,
-                            new RejectedExecutionException()));
+                            503, code, "startup capacity exhausted", true,
+                            "runtime_local_capacity".equals(code) ? new RejectedExecutionException() : null));
                 }
                 attestedSeed.set(seed);
                 return CompletableFuture.completedFuture(new RuntimeLease(seed.getProvisionalRuntimeId(),
@@ -106,7 +113,7 @@ class ManagedRuntimeCapacityTest {
         var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
         try (var service = service(source, bindings, provisioner)) {
             RuntimeBrokerException refusal = failure(service.warm("harness"));
-            assertEquals("runtime_local_capacity", refusal.getCode());
+            assertEquals(code, refusal.getCode());
             assertEquals(503, refusal.getStatusCode());
             assertTrue(refusal.isRetryable());
             RuntimeBindingRecord waiting = bindings.findActive(REQUEST);

@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
-import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
@@ -28,6 +27,7 @@ import java.util.function.BiFunction;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.externalShellNoStartAnswer;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isDetachedCapture;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapStoreFailure;
@@ -77,8 +77,7 @@ final class RuntimeExecutionCancellation {
             String executionCallId,
             BiFunction<String, String, CompletionStage<SessionContext>> sessionLookup) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId,
-                "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapStoreFailure(safeStage(() -> {
             OwnedExecution owned = executionState.requireOwnership(harnessSessionId,
                     runtimeSessionId, executionId);
@@ -104,7 +103,8 @@ final class RuntimeExecutionCancellation {
                 // does; another Harness's Session under the same id stays a
                 // conflict below.
                 CompletableFuture<SessionContext> local = bindingRegistry.session(runtimeSessionId);
-                if (local == null || !local.isDone() || local.isCompletedExceptionally()) {
+                if ((local == null && !RuntimeObservationCoordinator.isExternalRequestBinding(binding))
+                        || (local != null && (!local.isDone() || local.isCompletedExceptionally()))) {
                     throw unavailable("runtime_reconciliation_required",
                             "Runtime Session is not active in this Broker process; "
                                     + "acquire the Session again to confirm the cancellation");
@@ -117,6 +117,7 @@ final class RuntimeExecutionCancellation {
                         boolean publicationV3;
                         boolean drainProofLane;
                         context.lock();
+                        boolean locked = true;
                         try {
                             bindingRegistry.requireReadySessionRecord(context);
                             ToolExecutionRecord current = executionState.requireExecution(
@@ -137,7 +138,7 @@ final class RuntimeExecutionCancellation {
                             }
                             publicationV3 = isPublicationV3(requested.getReference());
                             drainProofLane = publicationV3
-                                    && WorkspaceExecutionProfile.isExternalShellRequest(
+                                    && WorkspaceExecutionProfile.usesExternalBrokerPull(
                                             context.binding().getRequest());
                             // An UNKNOWN record may still have an invocation
                             // running in this process, or be one its original
@@ -151,11 +152,24 @@ final class RuntimeExecutionCancellation {
                                                     executionId)
                                             && !publicationV3
                                             && !requested.observableAfterLoss())) {
-                                return CompletableFuture.completedFuture(
-                                        requested);
+                                if (!requested.isTerminal()) {
+                                    return CompletableFuture.completedFuture(
+                                            requested);
+                                }
+                                context.unlock();
+                                locked = false;
+                                executionState.settleUnstartedBackgroundSiblings(
+                                        executionId, requested.getResult());
+                                safeStage(() -> RuntimeExecutionExternalShell.discardUnused(
+                                        publicationVerifier, executionRepository,
+                                        context, requested, null))
+                                        .whenComplete((ignored, error) -> {});
+                                return CompletableFuture.completedFuture(requested);
                             }
                         } finally {
-                            context.unlock();
+                            if (locked) {
+                                context.unlock();
+                            }
                         }
                         if (requested.getState()
                                 == ToolExecutionRecord.State.DISPATCHING) {
@@ -168,7 +182,8 @@ final class RuntimeExecutionCancellation {
                         if (requested.getState()
                                         == ToolExecutionRecord.State
                                                 .CANCEL_REQUESTED
-                                && !dispatcher.isInvoking(executionId)) {
+                                && !dispatcher.isInvoking(executionId)
+                                && !executionState.awaitsResume(context, requested)) {
                             // Fence a lapsed claim nothing here is running. A
                             // claim the repository still holds live falls
                             // through to the physical cancel, as does an
@@ -219,7 +234,12 @@ final class RuntimeExecutionCancellation {
                                     return latest == null ? requested : latest;
                                 });
                     }),
-                    harnessSessionId, runtimeSessionId, executionId);
+                    harnessSessionId, runtimeSessionId, executionId)
+                    .whenComplete((record, error) -> {
+                        if (error != null || record.getState() == ToolExecutionRecord.State.UNKNOWN) {
+                            bindingRegistry.workerFailed(stored.getBindingId());
+                        }
+                    });
         }));
     }
 
@@ -339,7 +359,7 @@ final class RuntimeExecutionCancellation {
         }
         Map<String, Object> result = runtimeMap(status.get("result"),
                 "cancellation result");
-        if (drainProofLane && !externalShellNoStartAnswer(result)) {
+        if (drainProofLane && !externalShellNoStartAnswer(result) && !isDetachedCapture(result)) {
             Map<String, Object> durable = publicationVerifier == null
                     ? null : publicationVerifier.finished(requested);
             if (durable == null) {
@@ -351,7 +371,7 @@ final class RuntimeExecutionCancellation {
             result = durable;
         }
         try {
-            executionState.settleExecution(requested, result);
+            RuntimeBrokerSupport.settleDispatch(executionState, requested, result);
         } catch (IllegalArgumentException exception) {
             throw unavailable("runtime_execution_cancel_failed",
                     "Runtime cancellation returned an invalid result",

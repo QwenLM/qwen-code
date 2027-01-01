@@ -1,8 +1,10 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSideQueries;
 import org.junit.jupiter.api.BeforeEach;
@@ -69,6 +71,24 @@ class ManagedSideQueryServiceTest {
                 "http://127.0.0.1:8080/internal/managed-session-store/v1/sessions/session/side-queries/query");
         verify(harness, never()).createOrLoad(any(), any(), anyBoolean());
         verify(target, never()).close();
+    }
+
+    @Test
+    void executionLinksToItsAdmissionAndRecordsOnlyTheFailureType() {
+        SpanRecorder recorder = new SpanRecorder();
+        service.configureTracer(recorder.tracer);
+        TraceContext admission = TraceContext.parse(
+                "00-11111111111111111111111111111111-2222222222222222-01", null);
+        when(queries.admit("tenant", "actor", "session", request, true))
+                .thenReturn(new Admission(query("preparing"), false, true, admission));
+        when(target.submit(any())).thenThrow(new IllegalStateException("private question"));
+        service.create("tenant", "actor", "session", request);
+        assertThat(recorder.spans("managed_agent.side_query.execute")).singleElement().satisfies(span -> {
+            assertThat(SpanRecorder.links(span)).containsExactly(admission.spanId());
+            assertThat(span.getTraceId()).isNotEqualTo(admission.traceId());
+            assertThat(SpanRecorder.attribute(span, "error.type")).isEqualTo("IllegalStateException");
+            assertThat(span.toString()).doesNotContain("question");
+        });
     }
 
     @Test
@@ -193,6 +213,44 @@ class ManagedSideQueryServiceTest {
         verify(queries, never()).interrupt(any(), any(), any(), any());
         verify(target, never()).close();
         verify(target, never()).cancel(any(), any());
+    }
+
+    @Test
+    void crossReplicaCancelForwardsPersistedClaimToHarness() {
+        when(queries.cancel("tenant", "actor", "session", "remote-query")).thenReturn(query("cancelled"));
+        when(queries.claimOf("tenant", "session", "remote-query")).thenReturn(claim);
+
+        Query cancelled = service.cancel("tenant", "actor", "session", "remote-query");
+        assertThat(cancelled.status()).isEqualTo("cancelled");
+        verify(harness).cancelSideQuery("tenant", "session", "remote-query", "instance", "boot",
+                Map.of("instanceId", "instance", "bootId", "boot", "generation", 1L, "token", "claim-token"));
+
+        // Already-completed queries do not look up a claim or contact the Harness.
+        when(queries.cancel("tenant", "actor", "session", "done-query")).thenReturn(query("completed"));
+        assertThat(service.cancel("tenant", "actor", "session", "done-query").status()).isEqualTo("completed");
+        verify(queries, never()).claimOf("tenant", "session", "done-query");
+
+        // Unclaimed or unbound queries return null from claimOf and safely no-op.
+        when(queries.cancel("tenant", "actor", "session", "unclaimed-query")).thenReturn(query("cancelled"));
+        when(queries.claimOf("tenant", "session", "unclaimed-query")).thenReturn(null);
+        service.cancel("tenant", "actor", "session", "unclaimed-query");
+        verify(harness, never()).cancelSideQuery(eq("tenant"), eq("session"), eq("unclaimed-query"), any(), any(), any());
+    }
+
+    @Test
+    void crossReplicaCancelFallsBackInlineOnExecutorRejectionAndSwallowsRemoteErrors() {
+        doThrow(new RejectedExecutionException()).when(executor).execute(any());
+        when(queries.cancel("tenant", "actor", "session", "remote-query")).thenReturn(query("cancelled"));
+        when(queries.claimOf("tenant", "session", "remote-query")).thenReturn(claim);
+        doThrow(new IllegalStateException("holder unreachable"))
+                .when(harness).cancelSideQuery(any(), any(), any(), any(), any(), any());
+
+        assertThat(service.cancel("tenant", "actor", "session", "remote-query").status()).isEqualTo("cancelled");
+        verify(harness).cancelSideQuery("tenant", "session", "remote-query", "instance", "boot",
+                Map.of("instanceId", "instance", "bootId", "boot", "generation", 1L, "token", "claim-token"));
+
+        when(queries.claimOf("tenant", "session", "remote-query")).thenThrow(new IllegalStateException("db hiccup"));
+        assertThat(service.cancel("tenant", "actor", "session", "remote-query").status()).isEqualTo("cancelled");
     }
 
     private Query query(String state) {

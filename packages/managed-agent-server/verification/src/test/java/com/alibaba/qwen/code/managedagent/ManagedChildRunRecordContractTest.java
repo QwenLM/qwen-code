@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords.InvalidRecordException;
@@ -49,6 +50,20 @@ class ManagedChildRunRecordContractTest {
         for (String state : List.of("settled", "failed", "cancelled")) {
             assertEquals(ManagedExtensionRecords.CHILD_AGENT_STOP_REASONS
                     .get(state), jsonList(agentReasons.required(state)), state);
+        }
+        assertEquals(List.of("childRunId", "completion", "inputRef", "kind",
+                "ownerScopeId", "resultRef", "resultVersion", "run",
+                "stopReason", "stopRequested", "targetSessionId",
+                "targetTurnId", "targetWorkspaceId", "terminalReceiptRef"),
+                jsonList(fixtures.required("sessionDelegationKeys")));
+        assertEquals(List.of("childRunId", "completion", "inputRef", "kind",
+                "ownerScopeId", "targetWorkspaceId"),
+                jsonList(fixtures.required("sessionDelegationFixedKeys")));
+        JsonNode delegationReasons = fixtures.required(
+                "sessionDelegationStopReasons");
+        for (String state : List.of("settled", "failed", "cancelled")) {
+            assertEquals(ManagedDelegationRecords.STOP_REASONS.get(state),
+                    jsonList(delegationReasons.required(state)), state);
         }
     }
 
@@ -119,6 +134,15 @@ class ManagedChildRunRecordContractTest {
         assertTrue(ManagedExtensionRecords.isChildSessionRun(
                 templates.get("workflow")));
         assertFalse(ManagedExtensionRecords.isChildSessionRun(
+                templates.get("child_run")));
+        // A delegation's target is no child Session, but its result comes
+        // back through the same acceptance.
+        JsonNode delegation = templates.get("session_delegation");
+        assertFalse(ManagedExtensionRecords.isChildSessionRun(delegation));
+        assertTrue(ManagedExtensionRecords.returnsAcceptedResult(delegation));
+        assertTrue(ManagedExtensionRecords.returnsAcceptedResult(
+                templates.get("child_agent")));
+        assertFalse(ManagedExtensionRecords.returnsAcceptedResult(
                 templates.get("child_run")));
         // The validator refuses any other kind before these run; past it, an
         // unlisted kind still joins no child Session rule and projects no

@@ -133,7 +133,11 @@ describe('request lifecycle persistence', () => {
         await current.flush();
         const readEvents = async (session: string) => {
           const contents = await readFile(
-            join(config.storage.getProjectDir(), 'chats', `${session}.jsonl`),
+            join(
+              config.storage.getProjectDir(),
+              'chats',
+              `${session}.telemetry.json`,
+            ),
             'utf8',
           );
           return contents

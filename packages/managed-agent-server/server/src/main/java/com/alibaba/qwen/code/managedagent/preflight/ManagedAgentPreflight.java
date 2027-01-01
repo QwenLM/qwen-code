@@ -2,15 +2,8 @@ package com.alibaba.qwen.code.managedagent.preflight;
 
 import com.alibaba.qwen.code.managedagent.config.BrokerSecurity;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.ManagedDataSourceDefaults;
 import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
-import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
-import com.alibaba.qwen.code.managedagent.harness.HarnessNegotiation;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilityFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapacityFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessTransportFailure;
 import com.alibaba.qwen.code.managedagent.preflight.ServerEnvironment.Format;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -19,8 +12,10 @@ import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
+import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.MigrationVersion;
+import org.flywaydb.core.api.output.ValidateResult;
 import org.springframework.boot.ApplicationContextFactory;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
@@ -36,6 +31,7 @@ import org.springframework.core.env.PropertySource;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
@@ -54,10 +50,6 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
@@ -70,7 +62,6 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLTimeoutException;
 import java.sql.Statement;
-import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -78,7 +69,6 @@ import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -109,8 +99,6 @@ public final class ManagedAgentPreflight {
     private static final String WORKER_ARG = "managed-runtime-worker";
     // The kernel appends this to /proc/<pid>/cwd once the directory is removed.
     private static final String DELETED_SUFFIX = " (deleted)";
-    private static final String SHELL_MCP_FEATURE = "workspace-shell-mcp/1";
-    private static final Pattern QWEN_CODE_VERSION = Pattern.compile("[0-9A-Za-z.+-]{1,64}");
     private static final Pattern DIGEST =
             Pattern.compile("sha256:[0-9a-f]{64}");
     private static final int TIMEOUT_MILLIS = 5_000;
@@ -207,7 +195,7 @@ public final class ManagedAgentPreflight {
         checks.add(startupValidationCheck(properties));
         checks.add(keyRingCheck(properties));
         checks.add(row("auth", () -> authCheck(environment, properties)));
-        checks.add(harnessCheck(properties, distributionQwenCodeVersion()));
+        checks.add(harnessCheck(properties));
         checks.add(credentialsFileCheck(properties, access.account(), runner));
         checks.add(sessionStoreCheck(properties));
         checks.add(toolPathCheck(properties));
@@ -1207,17 +1195,16 @@ public final class ManagedAgentPreflight {
     }
 
     /**
-     * Probes the Harness, then negotiates with it as the first Session does,
-     * and compares its Qwen Code version with the distribution's manifest.
+     * Checks the Hosted Harness configuration; pollers negotiate their feature
+     * contract with the server on the work-poll route after startup.
      */
-    static Check harnessCheck(ManagedAgentProperties properties,
-            String expectedQwenCodeVersion) {
+    static Check harnessCheck(ManagedAgentProperties properties) {
         ManagedAgentProperties.Harness harness = properties.getHarness();
         if (!harness.isEnabled()) {
             return new Check("harness", Status.SKIP, "disabled", null);
         }
         String file = harness.getCredentialsFile();
-        // Probing with whatever startup left bound would test credentials
+        // Checking whatever startup left bound would test credentials
         // it just refused.
         if (StringUtils.isNotBlank(file)
                 && !properties.harnessCredentialsApplied()) {
@@ -1248,222 +1235,14 @@ public final class ManagedAgentPreflight {
                     "capability digest is not sha256:<64 lowercase hex>",
                     "set " + digestSetting);
         }
-        if (harness.getPool().isEnabled()) {
-            if (!properties.getSessionStore().isEnabled() || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
-                return new Check("harness", Status.FAIL, "pool Session Store or binding key is missing", "enable session-store with a binding key");
-            }
-            return new Check("harness", Status.SKIP, "pool endpoints negotiate identity and TLS through the configured discovery source",
-                    "verify individual Harness pool readiness after startup");
-        }
-        String baseUrl = harness.getBaseUrl();
-        if (StringUtils.isBlank(baseUrl)) {
-            return new Check("harness", Status.FAIL, "base URL is empty",
-                    "set QWEN_MANAGED_AGENT_HARNESS_BASE_URL");
-        }
-        // A URL the probe cannot use fails on its setting alone: the parser's
-        // own message quotes the value, credentials included. The server parses
-        // this property untrimmed, so a padded value has to fail here too.
-        URI origin = harnessOrigin(baseUrl);
-        if (origin == null) {
-            return unusableHarnessUrl();
-        }
-        String url = trimTrailingSlash(baseUrl) + "/capabilities";
-        try {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofMillis(TIMEOUT_MILLIS))
-                    .build();
-            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-                    .timeout(Duration.ofMillis(TIMEOUT_MILLIS))
-                    .header("Accept", "application/json")
-                    .header("Authorization", "Bearer " + harness.getToken())
-                    .GET()
-                    .build();
-            HttpResponse<String> response = client.send(request,
-                    HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 401 || response.statusCode() == 403) {
-                return new Check("harness", Status.FAIL,
-                        url + " rejected the configured token ("
-                                + response.statusCode() + ")",
-                        "set " + tokenSetting + " to the token the"
-                                + " Harness accepts");
-            }
-            if (response.statusCode() != 200) {
-                return new Check("harness", Status.FAIL,
-                        url + " answered " + response.statusCode(),
-                        "start a compatible Hosted Harness");
-            }
-            return compatibilityCheck(url, origin, response.body(), properties,
-                    tokenSetting, StringUtils.isBlank(file), digestSetting,
-                    expectedQwenCodeVersion);
-        } catch (IOException | RuntimeException error) {
+        if (!properties.getSessionStore().isEnabled()
+                || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
             return new Check("harness", Status.FAIL,
-                    url + " is unreachable: " + printable(rootMessage(error)),
-                    "start `qwen serve --profile hosted-harness`");
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-            return new Check("harness", Status.FAIL,
-                    url + " probe was interrupted", null);
+                    "Session Store or binding key is missing",
+                    "enable session-store and set QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY");
         }
-    }
-
-    private static Check compatibilityCheck(String url, URI origin, String body,
-            ManagedAgentProperties properties, String tokenSetting,
-            boolean environmentDigest, String digestSetting,
-            String expectedQwenCodeVersion) {
-        ManagedAgentProperties.Harness harness = properties.getHarness();
-        String install = expectedQwenCodeVersion == null
-                ? "install the Qwen Code version the distribution manifest names"
-                : "install Qwen Code " + expectedQwenCodeVersion;
-        String retry = "check that the Harness is reachable, then run --check again";
-        HarnessCapabilities capabilities;
-        // The same client and rules the first Session uses.
-        try (HarnessNegotiation negotiation = new HarnessNegotiation(origin, harness.getToken(),
-                harness.getCapabilityDigest(), Duration.ofMillis(TIMEOUT_MILLIS))) {
-            capabilities = negotiation.capabilities();
-        } catch (HarnessCapabilityFailure mismatch) {
-            // Without the credentials file, each process has its own variable.
-            return new Check("harness", Status.FAIL,
-                    url + " advertises another capability digest",
-                    environmentDigest
-                            ? "give the Harness's QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST"
-                                    + " and the control plane's " + digestSetting
-                                    + " the same value"
-                            : "give the Harness and the control plane the same "
-                                    + digestSetting);
-        } catch (HarnessTransportFailure | HarnessCapacityFailure unanswered) {
-            return new Check("harness", Status.FAIL,
-                    url + " did not answer the compatibility request: "
-                            + printable(rootMessage(unanswered)), retry);
-        } catch (HarnessHttpFailure refused) {
-            int status = refused.getStatusCode();
-            // The status alone: the response body is the Harness's text.
-            return status == 401 || status == 403
-                    ? new Check("harness", Status.FAIL,
-                            url + " rejected the configured token on the"
-                                    + " compatibility request (" + status + ")",
-                            "set " + tokenSetting + " to the token the Harness accepts")
-                    : new Check("harness", Status.FAIL,
-                            url + " answered the compatibility request with HTTP " + status,
-                            retry);
-        } catch (HarnessFailure incompatible) {
-            return new Check("harness", Status.FAIL,
-                    url + " is not a compatible Hosted Harness: "
-                            + printable(rootMessage(incompatible)), install);
-        } catch (IllegalArgumentException unusable) {
-            return new Check("harness", Status.FAIL,
-                    "the Harness base URL is not usable: "
-                            + printable(rootMessage(unusable)),
-                    "set QWEN_MANAGED_AGENT_HARNESS_BASE_URL to the Harness http(s)"
-                            + " origin, without credentials, a query or a fragment");
-        }
-        Check lifecycle = lifecycleCheck(url, properties, capabilities, install);
-        if (lifecycle != null) {
-            return lifecycle;
-        }
-        String version = qwenCodeVersion(body);
-        String detail = url + " compatible: Hosted Harness protocol "
-                + capabilities.getCurrentProtocolVersion()
-                + ", capability digest matches"
-                + (version == null ? "" : ", Qwen Code " + version);
-        List<String> warnings = new ArrayList<>();
-        List<String> fixes = new ArrayList<>();
-        if (expectedQwenCodeVersion != null && version == null) {
-            warnings.add("it does not advertise a readable Qwen Code version, so"
-                    + " it was not compared with " + expectedQwenCodeVersion);
-            fixes.add(install);
-        } else if (expectedQwenCodeVersion != null
-                && !version.equals(expectedQwenCodeVersion)) {
-            warnings.add("this distribution was built for " + expectedQwenCodeVersion);
-            fixes.add(install);
-        }
-        // The connector refuses a Shell Session that pins MCP servers without it.
-        if (harness.isWorkspaceShellEnabled()
-                && !capabilities.getFeatures().contains(SHELL_MCP_FEATURE)) {
-            warnings.add("it does not offer " + SHELL_MCP_FEATURE
-                    + ", so Shell Sessions whose agent pins MCP servers fail");
-            fixes.add("upgrade the Harness to a build that offers " + SHELL_MCP_FEATURE
-                    + ", or disable Shell for agents that pin MCP servers");
-        }
-        return warnings.isEmpty()
-                ? new Check("harness", Status.PASS, detail, null)
-                : new Check("harness", Status.WARN,
-                        detail + ", but " + String.join("; ", warnings),
-                        String.join("; ", fixes));
-    }
-
-    // Each Workspace profile the deployment may admit needs its lifecycle, by
-    // the rule the connector applies (WorkspaceToolProfiles.lifecycleProtocol).
-    private static Check lifecycleCheck(String url, ManagedAgentProperties properties,
-            HarnessCapabilities capabilities, String install) {
-        ManagedAgentProperties.Harness harness = properties.getHarness();
-        Set<String> profiles = new LinkedHashSet<>();
-        if (harness.isWorkspaceFilesEnabled()) {
-            profiles.add(WorkspaceToolProfiles.FILES);
-            profiles.addAll(properties.getDefinitionToolProfiles());
-        }
-        if (harness.isWorkspaceShellEnabled()) {
-            profiles.add(WorkspaceToolProfiles.SHELL);
-        }
-        // The Harness takes its list whole, so name every profile to keep.
-        Set<String> v2Profiles = new LinkedHashSet<>();
-        for (String advertised : capabilities.getLifecycleV2Profiles()) {
-            if (WorkspaceToolProfiles.lifecycleProtocol(advertised) == 2) {
-                v2Profiles.add(advertised);
-            }
-        }
-        for (String profile : profiles) {
-            if (WorkspaceToolProfiles.lifecycleProtocol(profile) == 2) {
-                v2Profiles.add(profile);
-            }
-        }
-        for (String profile : profiles) {
-            int protocol = WorkspaceToolProfiles.lifecycleProtocol(profile);
-            if (protocol == 1 && capabilities.getLifecycleProtocolVersion() != 1) {
-                return new Check("harness", Status.FAIL,
-                        url + " does not support Workspace files", install);
-            }
-            if (protocol == 2 && !capabilities.getLifecycleV2Profiles().contains(profile)) {
-                return new Check("harness", Status.FAIL,
-                        url + " does not offer " + profile,
-                        "add " + profile + " to QWEN_HOSTED_LIFECYCLE_V2_PROFILES in the"
-                                + " Harness environment; an explicit value replaces the"
-                                + " whole list, so set it to "
-                                + String.join(",", v2Profiles));
-            }
-        }
-        return null;
-    }
-
-    // A Harness string reaches a root-run report, so only a version's shape.
-    private static String qwenCodeVersion(String body) {
-        try {
-            JsonNode version = JSON.readTree(body)
-                    .path("qwenCodeVersion");
-            return version.isTextual()
-                    && QWEN_CODE_VERSION.matcher(version.asText()).matches()
-                    ? version.asText() : null;
-        } catch (IOException | RuntimeException error) {
-            return null;
-        }
-    }
-
-    /**
-     * The Qwen Code version the reference distribution was built for, from the
-     * manifest.json the database row also reads.
-     */
-    static String distributionQwenCodeVersion() {
-        Path manifest = manifestPath();
-        return manifest == null ? null : manifestQwenCodeVersion(manifest);
-    }
-
-    static String manifestQwenCodeVersion(Path manifest) {
-        try {
-            JsonNode version = JSON.readTree(manifest.toFile())
-                    .path("compatibility").path("qwenCodeVersion");
-            return version.isTextual() ? version.asText() : null;
-        } catch (IOException | RuntimeException error) {
-            return null;
-        }
+        return new Check("harness", Status.PASS,
+                "pull-only Harness configured; pollers negotiate contract on startup", null);
     }
 
     // KillMode=process leaves Runtime workers running after the server stops,
@@ -1682,10 +1461,11 @@ public final class ManagedAgentPreflight {
         boolean files = harness.isWorkspaceFilesEnabled();
         boolean shell = harness.isWorkspaceShellEnabled();
         boolean externalShell = harness.isExternalWorkspaceShellEnabled();
-        if (externalShell && !ExternalRuntimeKinds.isWorkspace(broker.getProvisioner())) {
+        if (externalShell && !broker.isExternalWorkspaceEnabled()) {
             return new Check("tool-path", Status.FAIL,
                     "External Workspace Shell requires the external-workspace Runtime provisioner",
                     "set qwen.managed-agent.runtime-broker.provisioner=external-workspace,"
+                            + " enable external-workspace-companion-enabled,"
                             + " or disable external-workspace-shell-enabled");
         }
         if (ExternalRuntimeKinds.isExternal(broker.getProvisioner()) && (files || shell || externalShell)) {
@@ -1885,12 +1665,15 @@ public final class ManagedAgentPreflight {
                 + " at " + (StringUtils.isBlank(managedAgentOrigin)
                         ? "the Managed Agent internal origin" : managedAgentOrigin);
         HarnessBrokerUrl.Result read = HarnessBrokerUrl.read(url);
+        if (read.verdict() == HarnessBrokerUrl.Verdict.PLAIN_OUTSIDE_LOOPBACK) {
+            return new Check("broker-url", Status.WARN,
+                    url + " uses remote HTTP; preflight cannot see the Hosted Harness startup arguments",
+                    "use HTTPS or pass --managed-runtime-broker-require-tls=false to the Hosted Harness");
+        }
         String refusal = switch (read.verdict()) {
             case INVALID -> ", which is not a valid URL";
             case NOT_ORIGIN -> ", which is not an http or https origin";
-            case PLAIN_OUTSIDE_LOOPBACK -> ", because it uses plain http"
-                    + " outside the loopback interface";
-            case ACCEPTED, UNCLASSIFIED -> null;
+            case ACCEPTED, UNCLASSIFIED, PLAIN_OUTSIDE_LOOPBACK -> null;
         };
         if (refusal != null) {
             return new Check("broker-url", Status.FAIL,
@@ -2115,9 +1898,19 @@ public final class ManagedAgentPreflight {
                 String.valueOf(TIMEOUT_MILLIS));
         credentials.setProperty("socketTimeout",
                 String.valueOf(TIMEOUT_MILLIS));
-        return DriverManager.getConnection(
-                environment.getRequiredProperty("spring.datasource.url"),
-                credentials);
+        String url = environment.getRequiredProperty("spring.datasource.url");
+        Connection connection = DriverManager.getConnection(url, credentials);
+        try {
+            ManagedDataSourceDefaults.applyMySqlSessionDefaults(connection, url);
+            return connection;
+        } catch (SQLException | RuntimeException error) {
+            try {
+                connection.close();
+            } catch (SQLException closeError) {
+                error.addSuppressed(closeError);
+            }
+            throw error;
+        }
     }
 
     private static void requirePerformanceSchemaGrant(Connection connection)
@@ -2135,21 +1928,21 @@ public final class ManagedAgentPreflight {
     }
 
     // An older schema is what an upgrade looks like until its first start,
-    // which migrates it forward; only a newer one cannot be served. A schema at
-    // this release's version is held to the same validation the server runs
-    // at startup: until the first formal release, a release may change its
-    // baseline in place.
+    // which migrates it forward; a newer one can be served only when every
+    // newer migration is marked compatible. A schema at this release's version
+    // is held to the same validation the server runs at startup: until the
+    // first formal release, a release may change its baseline in place.
     static Check schemaCheck(String schema, String expected,
-            SchemaValidation validation) {
+            boolean newerCompatible, SchemaValidation validation) {
+        int order = 0;
         if (expected != null && schema != null && !expected.equals(schema)) {
-            int order;
             try {
                 order = MigrationVersion.fromVersion(schema)
                         .compareTo(MigrationVersion.fromVersion(expected));
             } catch (FlywayException error) {
                 order = 1;
             }
-            if (order > 0) {
+            if (order > 0 && !newerCompatible) {
                 return new Check("database", Status.FAIL,
                         "schema=" + schema + " but the manifest expects "
                                 + expected,
@@ -2176,6 +1969,15 @@ public final class ManagedAgentPreflight {
                                 + " keep the release that created this one");
             }
         }
+        if (order > 0) {
+            return new Check("database", Status.WARN,
+                    "schema=" + schema + " is newer than the manifest's "
+                            + expected + "; every newer migration is marked"
+                            + " compatible, so this distribution starts"
+                            + " without migrating",
+                    "this distribution ignores what the newer release keeps"
+                            + " only in its new tables and columns");
+        }
         return new Check("database", Status.PASS,
                 "schema=" + (schema == null ? "not migrated yet" : schema)
                         + "; performance_schema grant ok",
@@ -2184,14 +1986,42 @@ public final class ManagedAgentPreflight {
 
     /** The database row for a reachable database: its schema, held to the server's validation. */
     static Check schemaCheck(Connection connection, String expected) {
-        return schemaCheck(schemaVersion(connection), expected,
-                () -> ManagedSchema.validate(connection));
+        boolean newerCompatible;
+        try {
+            newerCompatible = expected != null
+                    && ManagedSchema.newerMigrationsCompatible(connection, expected);
+        } catch (SQLException error) {
+            newerCompatible = false;
+        }
+        return schemaCheck(schemaVersion(connection), expected, newerCompatible,
+                () -> validateSchema(connection));
+    }
+
+    private static void validateSchema(Connection connection) throws SQLException {
+        ValidateResult validation;
+        try {
+            validation = Flyway.configure()
+                    .dataSource(new SingleConnectionDataSource(connection, true))
+                    .locations(ManagedSchema.FLYWAY_LOCATION)
+                    .ignoreMigrationPatterns("*:future")
+                    .load()
+                    .validateWithResult();
+        } catch (FlywayException error) {
+            throw new SQLException(
+                    "Flyway migration validation failed: " + error.getMessage(), error);
+        }
+        if (!validation.validationSuccessful) {
+            throw new SQLException(
+                    "Flyway migration validation failed: " + validation.getAllErrorMessages());
+        }
+        ManagedSchema.validate(connection);
     }
 
     private static String schemaVersion(Connection connection) {
         try (Statement statement = connection.createStatement();
                 ResultSet result = statement.executeQuery(
                         "SELECT version FROM flyway_schema_history "
+                                + "WHERE version IS NOT NULL "
                                 + "ORDER BY installed_rank DESC LIMIT 1")) {
             return result.next() ? result.getString(1) : null;
         } catch (SQLException error) {
@@ -2295,59 +2125,6 @@ public final class ManagedAgentPreflight {
         } catch (IllegalArgumentException error) {
             return false;
         }
-    }
-
-    private static String trimTrailingSlash(String value) {
-        String trimmed = value;
-        while (trimmed.endsWith("/")) {
-            trimmed = trimmed.substring(0, trimmed.length() - 1);
-        }
-        return trimmed;
-    }
-
-    /**
-     * The verdict the upgrade command takes on the Harness base URL: "skip"
-     * with the Harness disabled, where the server never reads it, as
-     * {@link #harnessCheck} returns before it reads the value; otherwise
-     * whether {@link #harnessOrigin} takes it. The single Harness's connector
-     * refuses to start on any other, even when that row skips or fails for
-     * another reason first. Pooled, the row skips before it reads the value,
-     * but each member's connector checks it by the same rule, and the pool's
-     * refresh drops a member whose connector refuses it, so such a pool
-     * accepts no Session.
-     */
-    static String harnessUrlVerdict(ManagedAgentProperties.Harness harness) {
-        if (!harness.isEnabled()) {
-            return "skip";
-        }
-        String base = harness.getBaseUrl();
-        return String.valueOf(base != null && harnessOrigin(base) != null);
-    }
-
-    // Nothing the URL contains reaches the report, so a typo cannot print
-    // credentials. Null unless it is an HTTP origin without user information,
-    // a query or a fragment; the getUserInfo check is what keeps credentials
-    // out, since every URL that carries them is rejected here.
-    static URI harnessOrigin(String base) {
-        try {
-            URI origin = URI.create(base);
-            String scheme = origin.getScheme();
-            return ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                    && origin.getHost() != null
-                    && origin.getUserInfo() == null
-                    && origin.getQuery() == null
-                    && origin.getFragment() == null
-                    ? origin : null;
-        } catch (IllegalArgumentException unusable) {
-            return null;
-        }
-    }
-
-    private static Check unusableHarnessUrl() {
-        return new Check("harness", Status.FAIL,
-                "the Harness base URL is not usable",
-                "set QWEN_MANAGED_AGENT_HARNESS_BASE_URL to the Harness http(s)"
-                        + " origin, without credentials, a query or a fragment");
     }
 
     // Text another process controls, kept to one bounded line.

@@ -89,6 +89,10 @@ describe('stable release notes workflow', () => {
     );
     const update = getStep(finalizeWorkflow, 'Update GitHub Release notes');
     const changelog = getStep(finalizeWorkflow, 'Regenerate CHANGELOG.md');
+    const pushChangelog = getStep(
+      finalizeWorkflow,
+      'Commit and push CHANGELOG.md',
+    );
 
     expect(
       finalizeWorkflow.slice(0, finalizeWorkflow.indexOf('jobs:')),
@@ -141,16 +145,16 @@ describe('stable release notes workflow', () => {
       'gh release edit "${RELEASE_TAG}" --notes-file "${RELEASE_NOTES_FILE}"',
     );
     expect(changelog).not.toContain('continue-on-error: true');
-    expect(changelog).toContain("GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'");
-    expect(changelog).toContain('gh auth setup-git');
-    expect(changelog.indexOf('gh auth setup-git')).toBeLessThan(
-      changelog.indexOf('git push origin "${BRANCH_NAME}"'),
-    );
+    expect(changelog).not.toContain('CI_BOT_PAT');
+    expect(pushChangelog).not.toContain('continue-on-error: true');
+    expect(pushChangelog).toContain("GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'");
+    expect(pushChangelog).toContain('core.hooksPath=/dev/null');
+    expect(pushChangelog).toContain('push --no-verify');
   });
 
   it('updates the changelog before opening the release PR', () => {
     const changelog = finalizeWorkflow.indexOf(
-      "name: 'Regenerate CHANGELOG.md'",
+      "name: 'Commit and push CHANGELOG.md'",
     );
     const pr = finalizeWorkflow.indexOf(
       "name: 'Create PR to merge release branch into main'",
@@ -158,26 +162,36 @@ describe('stable release notes workflow', () => {
 
     expect(changelog).toBeGreaterThanOrEqual(0);
     expect(pr).toBeGreaterThan(changelog);
-    expect(finalizeWorkflow).toContain("name: 'Approve release PR'");
-    expect(finalizeWorkflow).toContain(
-      "name: 'Enable auto-merge for release PR'",
-    );
+  });
+
+  it('requests one bot approval and uses GitHub auto-merge', () => {
+    const approve = getStep(finalizeWorkflow, 'Approve release PR');
+    const merge = getStep(finalizeWorkflow, 'Enable auto-merge for release PR');
+
+    expect(
+      finalizeWorkflow.match(/^\s+gh pr review .* --approve\b/gm),
+    ).toHaveLength(1);
+    expect(approve).toContain('gh pr review "${PR_URL}" --approve');
+    expect(merge).toContain('gh pr merge "${PR_URL}"');
+    expect(merge).toContain('--auto');
+    expect(merge).not.toContain('--admin');
   });
 
   it('comments released-in version only for squash-merge PR trailers', () => {
-    const step = getStep(
+    const collect = getStep(finalizeWorkflow, 'Collect released PR numbers');
+    const comment = getStep(
       finalizeWorkflow,
       'Comment released-in version on merged PRs',
     );
 
-    expect(step).toContain('continue-on-error: true');
-    expect(step).toContain("grep -oE '\\(#[0-9]+\\)$'");
-    expect(step).toContain("tr -d '()#'");
-    expect(step).not.toContain("grep -oE '#[0-9]+'");
-    expect(step).toContain("marker='<!-- qwen-release-comment:v1 -->'");
-    expect(step).toContain('gh pr view "${num}" --json comments');
-    expect(step).toContain('grep -qF "${marker}" <<<"${existing}"');
-    expect(step).toContain('gh pr comment "${num}" --body "${body}"');
+    expect(collect).toContain("grep -oE '\\(#[0-9]+\\)$'");
+    expect(collect).toContain("tr -d '()#'");
+    expect(collect).not.toContain("grep -oE '#[0-9]+'");
+    expect(comment).toContain('continue-on-error: true');
+    expect(comment).toContain("marker='<!-- qwen-release-comment:v1 -->'");
+    expect(comment).toContain('gh pr view "${num}" --json comments');
+    expect(comment).toContain('grep -qF "${marker}" <<<"${existing}"');
+    expect(comment).toContain('gh pr comment "${num}" --body "${body}"');
   });
 
   it.each([
@@ -232,6 +246,7 @@ esac
           timeout: 5000,
           env: {
             PATH: `${dir}:${process.env.PATH}`,
+            RUNNER_TEMP: dir,
             GITHUB_OUTPUT: output,
             CALL_LOG: log,
             PR_URL: url,

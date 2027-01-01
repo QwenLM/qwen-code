@@ -7,3 +7,4 @@
 export const ACTIVITY_MESSAGES_EN = {};
 export const ACTIVITY_MESSAGES_ZH = {};
 export const ACTIVITY_MESSAGES_RU = {};
+export const ACTIVITY_MESSAGES_JA = {};

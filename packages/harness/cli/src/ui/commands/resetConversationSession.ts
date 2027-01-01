@@ -77,6 +77,7 @@ export async function resetConversationSession(
   if (config) {
     newSessionId = randomUUID();
     config.setSessionId(newSessionId);
+    config.getSkillManager().resetSessionSkillActivations();
     // The process keeps the same peer socket across `/clear` and `/new`, so
     // replace its published identity in place instead of leaving peers with
     // the outgoing session's id and name.

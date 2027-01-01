@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Part } from '@google/genai';
 import { AuthType } from '../../utils/auth-type.js';
+import { parseResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
+import { resolveResponsesBaseUrl } from '../openaiContentGenerator/constants.js';
 import { isDashScopeProvider } from '../openaiContentGenerator/provider/dashscope-detection.js';
 
 export type ResponsesWireDialectName = 'openai' | 'dashscope';
@@ -106,20 +109,51 @@ export const DASHSCOPE_RESPONSES_DIALECT: ResponsesWireDialect = Object.freeze({
  * Resolve the immutable `ResponsesWireDialect` for a target Responses `baseUrl`
  * (honoring `DASHSCOPE_PROXY_BASE_URL` via `isDashScopeProvider()`).
  *
- * Unset/empty `baseUrl` always resolves to strict `OPENAI_RESPONSES_DIALECT`
- * (unlike Chat Completions' `isDashScopeProvider()`, which treats an omitted
- * `baseUrl` as DashScope).
+ * An unset/empty `baseUrl` still honors the proxy environment, matching Chat
+ * Completions' provider selection.
  */
 export function resolveResponsesWireDialect(
   baseUrl?: string,
 ): ResponsesWireDialect {
-  if (!baseUrl) {
+  const effectiveBaseUrl = resolveResponsesBaseUrl(baseUrl);
+  if (!effectiveBaseUrl) {
     return OPENAI_RESPONSES_DIALECT;
   }
   return isDashScopeProvider({
     authType: AuthType.USE_OPENAI_RESPONSES,
-    baseUrl,
+    baseUrl: effectiveBaseUrl,
   })
     ? DASHSCOPE_RESPONSES_DIALECT
     : OPENAI_RESPONSES_DIALECT;
+}
+
+export type ResponsesReasoningReplay =
+  | { mode: 'encrypted'; payload: { id: string; encrypted_content: string } }
+  | { mode: 'plaintext'; payload: { id: string; plaintext: true } }
+  | { mode: 'none' };
+
+/**
+ * Single source of truth for how a prior-turn thoughts part is replayed on a
+ * Responses wire: both the request converter and token estimation / compaction
+ * slimming call this so the replay rule and its wire cost cannot drift.
+ */
+export function resolveResponsesReasoningReplay(
+  part: Pick<Part, 'thought' | 'text' | 'thoughtSignature'>,
+  dialect: ResponsesWireDialect = OPENAI_RESPONSES_DIALECT,
+): ResponsesReasoningReplay {
+  if (!part.thought) return { mode: 'none' };
+  const payload = parseResponsesReasoningSignature(part.thoughtSignature);
+  if (!payload) return { mode: 'none' };
+  if ('encrypted_content' in payload) {
+    return { mode: 'encrypted', payload };
+  }
+  if (
+    'plaintext' in payload &&
+    dialect.supportsPlaintextReasoningReplay &&
+    typeof part.text === 'string' &&
+    part.text.length > 0
+  ) {
+    return { mode: 'plaintext', payload };
+  }
+  return { mode: 'none' };
 }

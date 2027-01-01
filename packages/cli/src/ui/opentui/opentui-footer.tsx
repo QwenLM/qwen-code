@@ -19,7 +19,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import wrapAnsi from 'wrap-ansi';
 import { useTerminalDimensions } from '@opentui/react';
-import { ApprovalMode, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import type {
   StatusLineState,
@@ -46,6 +47,10 @@ import { isNarrowWidth } from '../utils/isNarrowWidth.js';
 import { getCachedStringWidth, truncateToWidth } from '../utils/textUtils.js';
 import { formatExecutionSandbox } from '../utils/execution-sandbox-display.js';
 import { C } from './theme.js';
+import {
+  getWorkingPulseColor,
+  type WorkingPhase,
+} from '../utils/working-cadence.js';
 import { statusLineStyledText } from './status-line-text.js';
 
 /** One coloured run of the footer's bottom hint row. */
@@ -80,16 +85,26 @@ function approvalModeColor(mode: ApprovalMode): string {
  * while responding and draws one static frame while a call is parked on a
  * confirmation, so that row emits no bytes at all until the user answers.
  */
-function Spinner({ waiting }: { waiting: boolean }) {
+function Spinner({
+  waiting,
+  phase,
+}: {
+  waiting: boolean;
+  phase: WorkingPhase;
+}) {
   const [frame, setFrame] = useState(0);
   useEffect(() => {
     if (waiting) return;
     const spin = setInterval(() => setFrame((f) => f + 1), SPINNER_INTERVAL_MS);
     return () => clearInterval(spin);
   }, [waiting]);
+  const pulseColor = getWorkingPulseColor(frame, phase, {
+    isLight: Boolean(C.bg),
+    noColor: C.text === '',
+  });
   return (
     <box width={2}>
-      <text fg={C.dim}>
+      <text fg={pulseColor ?? C.dim}>
         {waiting
           ? WAITING_SPINNER_FRAME
           : SPINNER_FRAMES[frame % SPINNER_FRAMES.length]}
@@ -180,10 +195,15 @@ export function OpenTuiLoadingIndicator({
       : phraseText
         ? `${phraseText} ${suffix}`
         : suffix;
+  const phase: WorkingPhase = waiting
+    ? 'waiting'
+    : isReceivingContent
+      ? 'streaming'
+      : 'thinking';
   return (
     <box paddingLeft={2} flexDirection={isNarrow ? 'column' : 'row'}>
       <box flexDirection="row">
-        <Spinner waiting={waiting} />
+        <Spinner waiting={waiting} phase={phase} />
         <text fg={C.dim}>{lineText}</text>
       </box>
       {stackSuffix && suffix ? <text fg={C.dim}>{suffix}</text> : null}
@@ -207,6 +227,10 @@ export interface OpenTuiFooterProps {
   /** Armed two-press quit warning: takes the bottom hint slot and gates the
    * status line off, as it does in ink. */
   exitHint?: string | null;
+  /** Click handler on the approval mode label to cycle modes. */
+  onCycleApprovalMode?: () => void;
+  /** Click handler on the context usage indicator to inspect context details. */
+  onContextClick?: () => void;
 }
 
 /** The status line (ink `Footer` parity). */
@@ -223,7 +247,11 @@ export function OpenTuiFooter({
   shellModeActive = false,
   vimMode,
   exitHint = null,
+  onCycleApprovalMode,
+  onContextClick,
 }: OpenTuiFooterProps) {
+  const [modeHovered, setModeHovered] = useState(false);
+  const [contextHovered, setContextHovered] = useState(false);
   const workflowMode = useWorkflowMode(config);
   const { width } = useTerminalDimensions();
   const generationConfig = config.getContentGeneratorConfig();
@@ -301,12 +329,15 @@ export function OpenTuiFooter({
       ? 0
       : getCachedStringWidth(contextLabel) + 1;
   const statusWidth = Math.max(1, rowBudget - contextWidth);
-  const statusLines = wrapAnsi(statusLine.lines.join('\n'), statusWidth, {
-    trim: false,
-    hard: true,
-  })
-    .split('\n')
-    .slice(0, 2);
+  const statusLines =
+    statusLine.lines.length <= 1
+      ? statusLine.lines.map((line) => truncateToWidth(line, statusWidth))
+      : wrapAnsi(statusLine.lines.join('\n'), statusWidth, {
+          trim: false,
+          hard: true,
+        })
+          .split('\n')
+          .slice(0, 2);
   // One truncated line in ink; cut part by part against the remaining budget so
   // the coloured mode label survives narrowing instead of being dropped whole.
   const hintRow: HintPart[] = [];
@@ -410,10 +441,6 @@ export function OpenTuiFooter({
               <text
                 key={index}
                 content={statusLineStyledText(line, {
-                  color:
-                    !statusLine.respectUserColors && statusLine.useThemeColors
-                      ? C.accent
-                      : undefined,
                   dim:
                     !statusLine.respectUserColors && !statusLine.useThemeColors,
                 })}
@@ -440,23 +467,64 @@ export function OpenTuiFooter({
           )}
           {hintRow.length > 0 && (
             <box flexDirection="row">
-              {hintRow.map((part, i) => (
-                <text key={`${i}`} fg={part.color}>
-                  {part.text}
-                </text>
-              ))}
+              {hintRow.map((part, i) => {
+                const isModeSegment =
+                  Boolean(approvalMode && onCycleApprovalMode) &&
+                  !vimMode &&
+                  !shellModeActive &&
+                  part.text.includes(formatApprovalModeName(approvalMode!));
+                if (isModeSegment) {
+                  return (
+                    <box
+                      key={`${i}`}
+                      backgroundColor={modeHovered ? C.hover : undefined}
+                      onMouseOver={() => setModeHovered(true)}
+                      onMouseOut={() => setModeHovered(false)}
+                      onMouseUp={() => onCycleApprovalMode?.()}
+                    >
+                      <text
+                        fg={modeHovered ? C.text : part.color}
+                        attributes={modeHovered ? 8 : 0}
+                      >
+                        {part.text}
+                      </text>
+                    </box>
+                  );
+                }
+                return (
+                  <text key={`${i}`} fg={part.color}>
+                    {part.text}
+                  </text>
+                );
+              })}
             </box>
           )}
         </box>
         {contextLabel && (
-          <text
-            fg={
-              promptTokenCount > (contextWindowSize ?? Infinity) ? C.red : C.dim
-            }
+          <box
             flexShrink={0}
+            backgroundColor={
+              contextHovered && onContextClick ? C.hover : undefined
+            }
+            onMouseOver={() => {
+              if (onContextClick) setContextHovered(true);
+            }}
+            onMouseOut={() => setContextHovered(false)}
+            onMouseUp={() => onContextClick?.()}
           >
-            {contextLabel}
-          </text>
+            <text
+              fg={
+                promptTokenCount > (contextWindowSize ?? Infinity)
+                  ? C.red
+                  : contextHovered && onContextClick
+                    ? C.text
+                    : (C.secondary ?? C.dim)
+              }
+              attributes={contextHovered && onContextClick ? 8 : 0}
+            >
+              {contextLabel}
+            </text>
+          </box>
         )}
       </box>
     </box>

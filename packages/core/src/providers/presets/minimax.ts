@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { AuthType } from '../../core/contentGenerator.js';
+import { AuthType } from '../../utils/auth-type.js';
 import type { ProviderConfig } from '../types.js';
 
 export const minimaxProvider: ProviderConfig = {
@@ -28,6 +28,11 @@ export const minimaxProvider: ProviderConfig = {
   ],
   envKey: 'MINIMAX_API_KEY',
   models: [
+    {
+      id: 'MiniMax-M4',
+      contextWindowSize: 1000000,
+      modalities: { image: true, video: true },
+    },
     {
       id: 'MiniMax-M3',
       contextWindowSize: 1000000,

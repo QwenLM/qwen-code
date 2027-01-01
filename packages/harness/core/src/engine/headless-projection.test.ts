@@ -615,6 +615,39 @@ describe('splitAssistantForSdk', () => {
     },
   );
 
+  it('forwardSubagentText 开启后只外发子 Agent 的 thinking、redacted_thinking、text 与 tool_use 块', () => {
+    const assistant = makeAssistant();
+    assistant.parent_tool_use_id = 'parent-call';
+    assistant.message = {
+      ...assistant.message,
+      content: [
+        { type: 'thinking', thinking: '思考', signature: 'sig' },
+        { type: 'redacted_thinking', data: 'opaque' },
+        { type: 'text', text: '正文' },
+        { type: 'tool_use', id: 'first', name: 'Read', input: {} },
+        { type: 'server_tool_use', id: 'srv-1', name: 'web_search', input: {} } as never,
+      ],
+    };
+    const blockTypes = (events: ReturnType<typeof splitAssistantForSdk>) =>
+      events.map((event) => event.message.content[0]?.type);
+
+    expect(blockTypes(splitAssistantForSdk(assistant, 'session'))).toEqual([
+      'tool_use',
+    ]);
+
+    const forwarded = splitAssistantForSdk(assistant, 'session', true);
+    expect(blockTypes(forwarded)).toEqual([
+      'thinking',
+      'redacted_thinking',
+      'text',
+      'tool_use',
+    ]);
+    expect(
+      forwarded.every((event) => event.parent_tool_use_id === 'parent-call'),
+    ).toBe(true);
+    expect(new Set(forwarded.map((event) => event.uuid)).size).toBe(4);
+  });
+
   it('preserves the compaction replay marker on every split block without changing history', () => {
     const assistant = makeAssistant();
     const before = structuredClone(assistant);

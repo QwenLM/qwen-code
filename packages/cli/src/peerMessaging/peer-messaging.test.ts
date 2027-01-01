@@ -15,30 +15,40 @@ import * as fs from 'node:fs/promises';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+  InboundPolicy,
+  PolicyScope,
+  PeerControlFrame,
+  PeerFrame,
+  PeerInbox,
+} from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
-  addPeerController,
-  ApprovalMode,
-  buildDeliveryStatusFrame,
-  buildUserFrame,
   MAX_HELD_MESSAGES,
   MAX_SETTLED_IDS,
-  parsePeerFrame,
+} from '@qwen-code/qwen-code-core/ipc/inbound-gate.js';
+import {
   PEER_ADMISSION_LIMITS,
   PeerAdmission,
-  setSendPacerClockForTest,
+} from '@qwen-code/qwen-code-core/ipc/peer-admission.js';
+import {
+  addPeerController,
   removePeerController,
   resetPeerControllerRegistryPathForTest,
+} from '@qwen-code/qwen-code-core/ipc/peer-controllers.js';
+import {
+  buildDeliveryStatusFrame,
+  buildUserFrame,
+  parsePeerFrame,
+} from '@qwen-code/qwen-code-core/ipc/peer-frames.js';
+import {
+  setSendPacerClockForTest,
   resetSendPacerForTest,
   resetSentPeerMessagesForTest,
-  sendPeerFrame,
-  startPeerInbox,
   trackSentPeerMessageForTest,
-  type InboundPolicy,
-  type PolicyScope,
-  type PeerControlFrame,
-  type PeerFrame,
-  type PeerInbox,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/ipc/peer-send.js';
+import { sendPeerFrame } from '@qwen-code/qwen-code-core/ipc/uds-client.js';
+import { startPeerInbox } from '@qwen-code/qwen-code-core/ipc/uds-inbox.js';
 import {
   MAX_ACCEPTED_BACKLOG,
   MESSAGING_SOCKET_ENV,

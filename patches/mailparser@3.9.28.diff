@@ -1,0 +1,35 @@
+diff --git a/lib/mail-parser.js b/lib/mail-parser.js
+index a6249f615973d2e24aab7b861438219cd8ba22ad..415f54aced9e69a71d23e8b813c64ed2052dd51c 100644
+--- a/lib/mail-parser.js
++++ b/lib/mail-parser.js
+@@ -10,7 +10,6 @@ const punycode = require('punycode.js');
+ const FlowedDecoder = require('@zone-eu/mailsplit/lib/flowed-decoder');
+ const StreamHash = require('./stream-hash');
+ const iconv = require('iconv-lite');
+-const { htmlToText } = require('html-to-text');
+ const he = require('he');
+ const linkify = require('linkify-it')();
+ const tlds = require('tlds');
+@@ -308,9 +307,11 @@ class MailParser extends Transform {
+     }
+ 
+     cleanup(done) {
+-        let finish = () => {
++        let finish = async () => {
+             try {
+-                let t = this.getTextContent();
++                // The patched parser is ESM, including on Node versions without require(esm).
++                const { htmlToText } = this.hasHtml && !this.options.skipHtmlToText ? await import('html-to-text') : {};
++                let t = this.getTextContent(htmlToText);
+                 this.push(t);
+             } catch (err) {
+                 // report through the stream instead of leaving _flush hanging
+@@ -717,7 +718,7 @@ class MailParser extends Transform {
+         return newNode;
+     }
+ 
+-    getTextContent() {
++    getTextContent(htmlToText) {
+         let text = [];
+         let html = [];
+         let processNode = (alternative, level, node) => {

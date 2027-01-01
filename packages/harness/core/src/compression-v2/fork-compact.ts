@@ -53,10 +53,15 @@ import { ensureCompactModelSelected } from './compact-model.js';
 import { retainCompactionPrefix } from './compaction-prefix.js';
 import {
   canPreserveResponseGroup,
+  findUnansweredPrompt,
   splitForCompaction,
 } from './response-groups.js';
 import { buildForkContextMessagesFromPrefix } from '../utils/forkContextUtils.js';
 import { buildModelProjectionOptions } from '../utils/modelProjectionOptions.js';
+import { normalizeMessagesForAPI } from '../protocol/provider/request-converter.js';
+import { isReplayableUserMessage } from '../protocol/transcript/message-utils.js';
+import type { ModelStreamMessage } from '../provider/modelStreamRequest.js';
+import { countRequestTokens } from '../utils/request-token-count.js';
 import { wrapWithParentToolSchemas } from '../agents/fork-subagent.js';
 import {
   hasStructuredMediaTooLargeDetails,
@@ -89,7 +94,6 @@ import { stripInlineDataForCompaction } from './strip-inline-data.js';
 import { findEmptyAssistantCompletionError } from '../model-request/empty-assistant-completion.js';
 import { findModelInferenceError } from '../provider/modelInferenceError.js';
 import { QODER_PROVIDER_ID } from '../provider/modelProvider.js';
-import type { QoderListedModel } from '../qoder/models/qoder-model-fields.js';
 
 /** Node/undici socket-level codes that indicate a network failure. */
 const NETWORK_ERROR_CODES = new Set([
@@ -271,21 +275,27 @@ function createModelRequestFailureResult(
   };
 }
 
+type CompactionExecution = { text: string; includedTail: boolean };
+
 /** Classify this request's failure without observing unrelated UI notifications. */
 async function runCompactionRequest(
   input: CompressionStageContext['input'],
   originalTokenCount: number,
-  execute: (signal: AbortSignal) => Promise<string | null>,
+  execute: (signal: AbortSignal) => Promise<CompactionExecution>,
   logPrefix: string,
 ): Promise<
-  | { snapshot: string; summaryParseReason: SummaryParseTelemetryReason }
+  | {
+      snapshot: string;
+      summaryParseReason: SummaryParseTelemetryReason;
+      includedTail: boolean;
+    }
   | CompressionPipelineResult
 > {
   const parentSignal = input.abortSignal;
   const signal = parentSignal ?? new AbortController().signal;
-  let rawResult: string | null = null;
+  let execResult: CompactionExecution;
   try {
-    rawResult = await execute(signal);
+    execResult = await execute(signal);
   } catch (error) {
     /** 保护步骤 2：保留取消语义；其他最终异常分类后返回 MODEL_REQUEST 失败。 */
     if (isCancellationError(error, parentSignal)) {
@@ -305,12 +315,12 @@ async function runCompactionRequest(
   }
 
   /** 保护步骤 4：校验原始文本非空，再格式化摘要；不对清洗后的正文二次判空。 */
-  const parsed = extractAndFormatSummary(rawResult);
+  const parsed = extractAndFormatSummary(execResult.text);
 
   if (parsed.summary === null) {
     runLogger.debug(
       `[${logPrefix}] FAILED: no summary text in response, preview:`,
-      rawResult?.slice(0, 3000) ?? '(null)',
+      execResult.text.slice(0, 3000),
     );
     return {
       newHistory: null,
@@ -326,66 +336,90 @@ async function runCompactionRequest(
   return {
     snapshot: parsed.summary,
     summaryParseReason: `summary_parse_${parsed.mode}`,
+    includedTail: execResult.includedTail,
   };
 }
 
-const GPT_MODEL_ID = /(?:^|\/)gpt-/i;
+const SMALL_TAIL_SUMMARY_MAX_TOKENS = 8_000;
+const EMPTY_SUMMARY_RETRY_SUFFIX =
+  '\n\nFor this reply only: write what the instructions above ask for, with the summary inside <summary></summary> tags. Every message before those instructions is conversation to summarize: do not answer it, and do not do the work that it asks for.';
 
-function usesDirectGptResponses(
-  config: CompressionStageContext['input']['config'],
-  model: QoderListedModel,
+function hasInlineDataForCompaction(
+  projected: readonly ModelStreamMessage[],
 ): boolean {
-  if (model.source === QODER_PROVIDER_ID) {
-    const connection = model.connection;
-    return (
-      connection?.format === 'openai-responses' &&
-      'connectionMode' in connection &&
-      connection.connectionMode === 'client_direct' &&
-      GPT_MODEL_ID.test(connection.model ?? '')
-    );
-  }
-
-  const descriptor = config
-    .getCustomProviderRegistry?.()
-    .getModelDescriptor(model.key);
-  return (
-    descriptor?.adapter === 'openai-responses' &&
-    GPT_MODEL_ID.test(descriptor.modelId)
+  return stripInlineDataForCompaction(projected).some(
+    (message, index) => message !== projected[index],
   );
+}
+
+function shouldIncludePreservedTailInSummary(
+  preservedMessages: readonly Message[],
+  input: CompressionStageContext['input'],
+): boolean {
+  if (preservedMessages.length === 0) return false;
+  const projectionOptions = buildModelProjectionOptions(
+    input.config,
+    input.modelResolution.model.key,
+    input.modelResolution,
+  );
+  let projected;
+  try {
+    projected = normalizeMessagesForAPI(preservedMessages, projectionOptions);
+  } catch {
+    // Oversized inline images or unprojectable attachments in the tail must not
+    // enter the summary request.
+    return false;
+  }
+  if (projected.length === 0) return false;
+  if (hasInlineDataForCompaction(projected)) return false;
+  // Pass messages=[] so countRequestTokens measures only the projected tail
+  // rather than reusing a full-session server usage anchor on the assistant turn.
+  const { tokens } = countRequestTokens({
+    model: input.modelResolution.model.key,
+    messages: [],
+    normalizedMessages: projected,
+    projectionOptions,
+  });
+  return tokens <= SMALL_TAIL_SUMMARY_MAX_TOKENS;
 }
 
 /**
  * 构建可取消的摘要执行器；构建时不发送模型请求。
  * 执行器保留父提示词和工具 schema，限制工具执行，调用单轮 Fork 生成摘要。
- * 媒体降级和摘要请求 PTL 重试都在该执行器内，独立于宿主主请求的 reactive 恢复。
+ * 尾轮/媒体降级、空摘要补救与 PTL 裁头重试都在该执行器内，独立于宿主主请求的 reactive 恢复。
  * @param input 模型、提示词、工具、身份及宿主回调等阶段入参。
  * @param originalTokenCount PTL 重试使用的原始 Token 基数。
- * @param messages 本次需要总结的历史；局部压缩仅传入待总结切片。
+ * @param baseMessages 本次必须总结的历史；局部压缩仅传入待总结切片。
  * @param forkLabel 摘要 Fork 的用途标签。
- * @returns 接收 AbortSignal、返回模型原始文本的异步函数。
+ * @param tailMessages 可选的小保留尾轮，超窗时优先丢弃。
+ * @returns 接收 AbortSignal、返回模型原始文本及是否包含尾轮的异步函数。
  */
 function buildCompactionExecutor(
   input: CompressionStageContext['input'],
   originalTokenCount: number,
-  messages: readonly Message[],
+  baseMessages: readonly Message[],
   forkLabel: string,
-): (signal: AbortSignal) => Promise<string | null> {
-  /** 请求步骤 1：准备摘要指令、父工具 schema、原始历史副本并检测内联媒体。 */
+  tailMessages: readonly Message[] = [],
+): (signal: AbortSignal) => Promise<CompactionExecution> {
+  /** 请求步骤 1：准备父工具 schema、历史构造器并检测内联媒体。 */
   const parentToolSchemas =
     input.tools ?? input.config.getParentToolSchemas?.();
   const toolRegistry = wrapWithParentToolSchemas(
     parentToolSchemas,
     input.config,
   );
-  const originalMessages = [...messages];
-  const initialForkContext = buildForkContextMessagesFromPrefix(
-    originalMessages,
-    input.requestPrefixMessages,
-  );
-  const initialContextWithoutInlineData =
-    stripInlineDataForCompaction(initialForkContext);
-  const hasInlineData = initialContextWithoutInlineData.some(
-    (message, index) => message !== initialForkContext[index],
+  const buildMessages = (withTail: boolean): Message[] =>
+    withTail ? [...baseMessages, ...tailMessages] : [...baseMessages];
+  const projectRuleRoots = input.config
+    .getMemoryContextManager?.()
+    ?.getProjectRuleRoots?.();
+  const hasInlineData = hasInlineDataForCompaction(
+    buildForkContextMessagesFromPrefix(
+      buildMessages(tailMessages.length > 0),
+      input.requestPrefixMessages,
+      {},
+      projectRuleRoots,
+    ),
   );
 
   return async (signal) => {
@@ -408,6 +442,7 @@ function buildCompactionExecutor(
     };
     const ptlOptions: PtlRetryOptions = {
       config: input.config,
+      rootSessionId: input.rootSessionId,
       beforeTokenCount: originalTokenCount,
       onRecovery: requestTrace
         ? (observation) => {
@@ -445,24 +480,27 @@ function buildCompactionExecutor(
         : undefined,
     };
     /**
-     * 请求步骤 2：每次尝试复用已解析的模型配置，组装请求前缀并运行单轮 Fork。
+     * 请求步骤 2：单次 Fork 摘要请求。
      * skipCacheWrite 禁止本次写缓存；保留父前缀仍可尝试读取已有缓存。
      */
-    const generateSummary = async (
+    const runSingleForkAttempt = async (
       messagesToSummarize: Message[],
       stripInlineData: boolean,
-    ) => {
+      formatRetry = false,
+    ): Promise<string> => {
       const resolution = await ensureCompactModelSelected(input);
-      const directive = buildCompactDirective(
-        input.config,
-        input.customInstructions,
-        resolution.model,
-      );
+      const directive =
+        buildCompactDirective(
+          input.config,
+          input.customInstructions,
+          resolution.model,
+        ) + (formatRetry ? EMPTY_SUMMARY_RETRY_SUFFIX : '');
       const { model } = resolution;
       const forkContext = buildForkContextMessagesFromPrefix(
         messagesToSummarize,
         input.requestPrefixMessages,
         buildModelProjectionOptions(input.config, model.key, resolution),
+        projectRuleRoots,
       );
       const mediaActionStartedAt =
         requestTrace && pendingMediaRecovery
@@ -521,9 +559,10 @@ function buildCompactionExecutor(
         toolRegistry,
         toolExecutor: input.config.getToolExecutor(),
         executionDisabled: true,
-        toolChoice: usesDirectGptResponses(input.config, model)
-          ? undefined
-          : 'none',
+        // Omit toolChoice on the primary attempt across all protocols so the
+        // parent prompt-cache prefix stays intact; executionDisabled rejects
+        // any tool call and a single empty-summary retry sets toolChoice='none'.
+        ...(formatRetry ? { toolChoice: 'none' as const } : {}),
         parentRequestSetId: input.parentRequestSetId,
         parentBusinessInfo: input.parentBusinessInfo,
         workdirs: input.config.getWorkspaceContext?.().getDirectories() ?? [],
@@ -564,32 +603,102 @@ function buildCompactionExecutor(
     };
 
     /**
-     * 请求步骤 3：有内联媒体时先原样请求，以保留父前缀。
-     * 只有媒体过大或超窗才进入去媒体路径，其他异常直接交给外层分类。
+     * 主请求仅在返回空文本（含仅调用工具）时做一次兜底补救：
+     * 启用 toolChoice='none' 并附加格式纠正后缀；首答为完整纯文本（plain）时直接接受以保留前缀缓存。
+     * 重试阶段抛出的 API/取消异常直接透传，避免掩盖配额、认证或超窗错误。
      */
-    if (hasInlineData) {
+    const generateWithFormatRecovery = async (
+      messagesToSummarize: Message[],
+      stripInlineData: boolean,
+    ): Promise<string> => {
+      const primaryText = await runSingleForkAttempt(
+        messagesToSummarize,
+        stripInlineData,
+      );
+      const parsed = extractAndFormatSummary(primaryText);
+      if (parsed.mode !== 'empty') {
+        return primaryText;
+      }
+      recordRecovery(() => ({
+        recovery_type: 'summary_format',
+        action: 'retry_with_format_directive',
+        outcome: 'ready',
+        will_retry: true,
+        from_fork_index: forkIndex,
+        next_fork_index: forkIndex + 1,
+        failure_reason: 'empty_summary',
+        action_duration_ms: 0,
+        planned_delay_ms: 0,
+        delay_source: 'none',
+      }));
+      runLogger.debug(
+        '[CompressionV2] Compact fork returned empty summary; retrying once with toolChoice=none and summary tag reminder',
+      );
+      const retryText = await runSingleForkAttempt(
+        messagesToSummarize,
+        stripInlineData,
+        true,
+      );
+      const retryParsed = extractAndFormatSummary(retryText);
+      return retryParsed.summary !== null ? retryText : primaryText;
+    };
+
+    /**
+     * 请求步骤 3：按 (includeTail, stripMedia) 单调降级。
+     * 遇 PTL 先丢弃可选小尾轮，再去内联媒体；降级完毕后交给 withPtlRetry 裁头，不重复发同一状态。
+     */
+    let includeTail = tailMessages.length > 0;
+    let stripMedia = false;
+
+    while (includeTail || (hasInlineData && !stripMedia)) {
       try {
-        // Preserve the unmodified prefix on the first attempt so the compact
-        // fork can still share the parent prompt cache.
-        return await generateSummary(originalMessages, false);
+        return {
+          text: await generateWithFormatRecovery(
+            buildMessages(includeTail),
+            stripMedia,
+          ),
+          includedTail: includeTail,
+        };
       } catch (error) {
         const failure = classifyCompactionRequestError(
           error,
           input.modelResolution.model.source,
         );
-        const failureReason = failure.failureReason;
-        if (
-          failureReason !== 'media_too_large' &&
-          failureReason !== 'prompt_too_long'
-        ) {
+        const reason = failure.failureReason;
+        if (reason === 'prompt_too_long' && includeTail) {
+          includeTail = false;
+          recordRecovery(() => ({
+            recovery_type: 'ptl',
+            action: 'drop_preserved_tail',
+            outcome: 'ready',
+            will_retry: true,
+            from_fork_index: forkIndex,
+            next_fork_index: forkIndex + 1,
+            failure_reason: reason,
+            error_code: failure.errorCode,
+            status_code: failure.providerStatus,
+            before_messages: baseMessages.length + tailMessages.length,
+            remaining_messages: baseMessages.length,
+            dropped_messages: tailMessages.length,
+            action_duration_ms: 0,
+            planned_delay_ms: 0,
+            delay_source: 'none',
+          }));
+          runLogger.debug(
+            '[CompressionV2] Compact request with small preserved tail hit PTL; retrying without tail',
+          );
+          continue;
+        }
+        if (!hasInlineData || stripMedia) throw error;
+        if (reason !== 'media_too_large' && reason !== 'prompt_too_long') {
           recordRecovery(() => ({
             recovery_type: 'media',
             action: 'strip_inline_media',
-            outcome: failureReason === 'cancelled' ? 'aborted' : 'stopped',
+            outcome: reason === 'cancelled' ? 'aborted' : 'stopped',
             will_retry: false,
             stop_reason: 'non_recoverable_media_error',
             from_fork_index: forkIndex,
-            failure_reason: failureReason,
+            failure_reason: reason,
             error_code: failure.errorCode,
             status_code: failure.providerStatus,
             action_duration_ms: 0,
@@ -599,22 +708,26 @@ function buildCompactionExecutor(
           throw error;
         }
         pendingMediaRecovery = failure;
+        stripMedia = true;
         runLogger.debug(
-          `[CompressionV2] Compact request failed with ${failureReason}; retrying without inline media`,
+          `[CompressionV2] Compact request failed with ${reason}; retrying without inline media`,
         );
       }
     }
 
     /**
      * 请求步骤 4：进入摘要请求的 PTL 包装；有媒体时使用去媒体后的请求。
-     * PTL 可裁旧轮次后最多重试 3 次；不可再裁或次数耗尽时抛给额度保护层。
+     * 走到这里时尾轮已丢弃或本就没有；PTL 可裁旧轮次后最多重试 3 次，不可再裁或次数耗尽时抛给额度保护层。
      */
-    return withPtlRetry(
-      (messagesToSummarize) =>
-        generateSummary(messagesToSummarize, hasInlineData),
-      originalMessages,
-      ptlOptions,
-    );
+    return {
+      text: await withPtlRetry(
+        (messagesToSummarize) =>
+          generateWithFormatRecovery(messagesToSummarize, stripMedia),
+        buildMessages(false),
+        ptlOptions,
+      ),
+      includedTail: false,
+    };
   };
 }
 
@@ -643,7 +756,16 @@ export async function runForkCompact(
   });
 
   /** 完整压缩步骤 2：在额度保护下执行摘要请求；请求或空摘要失败直接返回。 */
-  const split = splitForCompaction(context.workingHistory);
+  // A processed user prompt may already be in the transcript. Preserve its
+  // UUIDs along with the last response, but never send it to the summarizer.
+  const history = context.workingHistory;
+  const cut =
+    input.trigger === 'manual' || input.newUserPromptFollows
+      ? history.length
+      : findUnansweredPrompt(history);
+  const completed = history.slice(0, cut);
+  const unanswered = history.slice(cut);
+  const split = splitForCompaction(completed);
   // With no older response to summarize, retain the existing full-summary
   // recovery path rather than making a long opening turn impossible to compact.
   const segmented =
@@ -652,9 +774,13 @@ export async function runForkCompact(
       split.preservedMessages,
       new Set(context.state.seenFunctionResponseIds),
     );
-  const summaryHistory = segmented
-    ? split.summaryHistory
-    : context.workingHistory;
+  const summaryHistory = segmented ? split.summaryHistory : completed;
+  const tail = segmented ? split.preservedMessages : [];
+  // The parent request already overflowed. Keep the latest group verbatim
+  // without spending the summary request's remaining space on it again.
+  const includeSmallTail =
+    input.trigger !== 'reactive' &&
+    shouldIncludePreservedTailInSummary(tail, input);
   const callResult = await runCompactionRequest(
     input,
     originalTokenCount,
@@ -663,11 +789,12 @@ export async function runForkCompact(
       originalTokenCount,
       summaryHistory,
       'compact',
+      includeSmallTail ? tail : [],
     ),
     'fork-compact',
   );
   if (!('snapshot' in callResult)) return callResult;
-  const { snapshot, summaryParseReason } = callResult;
+  const { snapshot, summaryParseReason, includedTail } = callResult;
 
   /** 完整压缩步骤 3：摘要有效后发送 post_processing，组装边界、摘要和必要尾部。 */
   // Emit 'post_processing' — LLM returned a valid summary; now assembling
@@ -684,27 +811,30 @@ export async function runForkCompact(
 
   const newHistory = buildPostCompactHistory(
     snapshot,
-    segmented ? [] : context.workingHistory,
+    segmented ? [] : completed,
     new Set(context.state.seenFunctionResponseIds),
     {
       trigger: toCompactMetadataTrigger(input.trigger),
       preTokens: originalTokenCount,
-      messagesSummarized: summaryHistory.length,
+      messagesSummarized:
+        summaryHistory.length + (includedTail ? tail.length : 0),
     },
     {
       transcriptPath: input.transcriptPath,
       isAutoCompact: input.trigger === 'auto',
-      hasPreservedMessages: segmented && split.preservedMessages.length > 0,
+      // Queued messages stay outside the summary but belong to the current
+      // turn. Only a new user turn should suppress the resume instruction.
+      newUserPromptFollows:
+        input.newUserPromptFollows || unanswered.some(isReplayableUserMessage),
+      hasPreservedMessages: tail.length > 0,
+      preservedMessagesIncludedInSummary: includedTail,
     },
   );
 
-  if (segmented) {
-    retainCompactionPrefix(
-      context.fullHistory,
-      newHistory,
-      split.preservedMessages,
-    );
-    newHistory.push(...split.preservedMessages);
+  const preserved = [...tail, ...unanswered];
+  if (preserved.length > 0) {
+    retainCompactionPrefix(context.fullHistory, newHistory, preserved);
+    newHistory.push(...preserved);
   }
 
   /** 完整压缩步骤 4：估算新历史；未减少 Token 就返回膨胀失败，不在此重生成摘要。 */

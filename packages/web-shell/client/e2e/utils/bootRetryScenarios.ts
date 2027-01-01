@@ -1,5 +1,6 @@
 import { expect, type Page, type TestInfo } from '@playwright/test';
 import http from 'node:http';
+import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import {
   BOOT_RELOAD_BACKOFF_MS,
@@ -24,6 +25,60 @@ const SPURIOUS_RELOAD_WINDOW_MS = BOOT_RELOAD_BACKOFF_MS[0] + 500;
 const BOOT_VISIBLE_TIMEOUT_MS = 40_000;
 const ENTRY_URL = (sessionId: string, suffix = '') =>
   `/session/${sessionId}?theme=light&language=en${suffix}`;
+const MODULE_SCRIPT_TAG_RE = /<script\b[^>]*>/gi;
+const entryModulePathByOrigin = new Map<string, Promise<string>>();
+
+function parseEntryModulePath(html: string): string {
+  for (const [tag] of html.matchAll(MODULE_SCRIPT_TAG_RE)) {
+    if (!/\btype\s*=\s*["']module["']/i.test(tag)) continue;
+    const srcMatch = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(tag);
+    const src = srcMatch?.[1];
+    if (!src) continue;
+    const pathname = new URL(src, 'http://127.0.0.1').pathname;
+    if (pathname.startsWith('/@')) continue;
+    return pathname;
+  }
+  return '/main.tsx';
+}
+
+function fetchDocumentHtml(url: URL): Promise<string> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (html: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(html);
+    };
+    const client = url.protocol === 'https:' ? https : http;
+    const req = client.get(url, { headers: { accept: 'text/html' } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.once('end', () => finish(Buffer.concat(chunks).toString('utf8')));
+      res.once('close', () => finish(''));
+      res.once('error', () => finish(''));
+    });
+    req.setTimeout(5_000, () => {
+      req.destroy();
+      finish('');
+    });
+    req.once('error', () => finish(''));
+  });
+}
+
+// Resolve the entry script served by index.html so the scenarios work under
+// both `vite dev` (`/main.tsx`) and `vite preview` (`/assets/index-*.js`).
+function resolveEntryModulePath(baseURL: string): Promise<string> {
+  const origin = new URL(baseURL).origin;
+  let pending = entryModulePathByOrigin.get(origin);
+  if (!pending) {
+    pending = fetchDocumentHtml(new URL('/', origin)).then((html) => {
+      if (!html) entryModulePathByOrigin.delete(origin);
+      return parseEntryModulePath(html);
+    });
+    entryModulePathByOrigin.set(origin, pending);
+  }
+  return pending;
+}
 
 export interface BootRetryScenario {
   title: string;
@@ -71,16 +126,22 @@ export const bootRetryScenarios: BootRetryScenario[] = [
       'an aborted entry module reloads instead of stranding the boot @smoke',
     async run(page, testInfo) {
       const scenario = await openShell(page, testInfo);
+      const entryPath = await resolveEntryModulePath(
+        String(testInfo.project.use.baseURL),
+      );
 
       let entryRequests = 0;
-      await page.route('**/main.tsx', async (route) => {
-        entryRequests += 1;
-        if (entryRequests === 1) {
-          await route.abort('failed');
-          return;
-        }
-        await route.fallback();
-      });
+      await page.route(
+        (url) => url.pathname === entryPath,
+        async (route) => {
+          entryRequests += 1;
+          if (entryRequests === 1) {
+            await route.abort('failed');
+            return;
+          }
+          await route.fallback();
+        },
+      );
 
       await page.goto(ENTRY_URL(scenario.sessionId));
 
@@ -101,6 +162,9 @@ export const bootRetryScenarios: BootRetryScenario[] = [
     title: 'a boot outlasts an abort storm spanning several attempts @smoke',
     async run(page, testInfo) {
       const scenario = await openShell(page, testInfo);
+      const entryPath = await resolveEntryModulePath(
+        String(testInfo.project.use.baseURL),
+      );
 
       // Anchored to the field, not to the ladder: run 42546153793 aborted
       // scripts across four consecutive seconds. Deriving this from the
@@ -121,7 +185,7 @@ export const bootRetryScenarios: BootRetryScenario[] = [
           await route.fallback();
           return;
         }
-        if (new URL(request.url()).pathname === '/main.tsx') entryRequests += 1;
+        if (new URL(request.url()).pathname === entryPath) entryRequests += 1;
         stormEndsAt ??= Date.now() + STORM_MS;
         if (Date.now() < stormEndsAt) {
           abortedScripts += 1;
@@ -151,12 +215,18 @@ export const bootRetryScenarios: BootRetryScenario[] = [
       'an entry module that never loads stops after the reload budget @smoke',
     async run(page, testInfo) {
       const scenario = await openShell(page, testInfo);
+      const entryPath = await resolveEntryModulePath(
+        String(testInfo.project.use.baseURL),
+      );
 
       let entryRequests = 0;
-      await page.route('**/main.tsx', async (route) => {
-        entryRequests += 1;
-        await route.abort('failed');
-      });
+      await page.route(
+        (url) => url.pathname === entryPath,
+        async (route) => {
+          entryRequests += 1;
+          await route.abort('failed');
+        },
+      );
 
       await page.goto(ENTRY_URL(scenario.sessionId));
 
@@ -178,22 +248,41 @@ export const bootRetryScenarios: BootRetryScenario[] = [
   {
     // The budget is per boot, not per page: a boot that completes must hand it
     // back, or the next aborted navigation in the same tab finds nothing left.
-    title:
-      'a completed boot keeps the reload budget for later navigations @smoke',
+    title: 'a completed boot keeps the reload budget for later navigations',
     async run(page, testInfo) {
+      const navigations = [1, 2, 3];
+      // Three aborted-and-reloaded dev-server boots each carry a
+      // BOOT_VISIBLE_TIMEOUT_MS (40 s) visibility budget, exceeding the
+      // suite's default 60 s test timeout under CI host contention.
+      testInfo.setTimeout(
+        navigations.length * BOOT_VISIBLE_TIMEOUT_MS + 60_000,
+      );
       const scenario = await openShell(page, testInfo);
+      const entryPath = await resolveEntryModulePath(
+        String(testInfo.project.use.baseURL),
+      );
 
       let entryRequests = 0;
-      await page.route('**/main.tsx', async (route) => {
-        entryRequests += 1;
-        if (entryRequests % 2 === 1) {
-          await route.abort('failed');
-          return;
-        }
-        await route.fallback();
-      });
+      await page.route(
+        (url) => url.pathname === entryPath,
+        async (route) => {
+          entryRequests += 1;
+          if (entryRequests % 2 === 1) {
+            await route.abort('failed');
+            return;
+          }
+          const response = await route.fetch();
+          await route.fulfill({
+            response,
+            headers: {
+              ...response.headers(),
+              'cache-control': 'no-store',
+            },
+          });
+        },
+      );
 
-      for (const navigation of [1, 2, 3]) {
+      for (const navigation of navigations) {
         await page.goto(
           ENTRY_URL(scenario.sessionId, `&navigation=${navigation}`),
         );
@@ -210,8 +299,7 @@ export const bootRetryScenarios: BootRetryScenario[] = [
     // navigation cancels them and the failure is reported after the
     // destination's own document request, so a frame-only predicate charges it
     // to the new boot and reloads a healthy page.
-    title:
-      'a module cancelled by navigation does not reload the destination @smoke',
+    title: 'a module cancelled by navigation does not reload the destination',
     async run(page, testInfo) {
       const scenario = await openShell(page, testInfo);
       // Never settled: the import stays pending until navigation cancels it.
@@ -222,7 +310,8 @@ export const bootRetryScenarios: BootRetryScenario[] = [
         timeout: BOOT_VISIBLE_TIMEOUT_MS,
       });
       await page.evaluate(() => {
-        void import('/pending-import.js').catch(() => {});
+        const pendingUrl = '/pending-import.js';
+        void import(/* @vite-ignore */ pendingUrl).catch(() => {});
       });
 
       const documents = trackDocuments(page);
@@ -239,7 +328,7 @@ export const bootRetryScenarios: BootRetryScenario[] = [
     // The retry keys on main-frame script requests only. A queued fetch that
     // fails during the boot window proves nothing about the graph, and
     // reloading for it would interrupt every page in the suite.
-    title: 'a fetch aborted during boot does not reload the page @smoke',
+    title: 'a fetch aborted during boot does not reload the page',
     async run(page, testInfo) {
       const scenario = await openShell(page, testInfo);
       await page.addInitScript(() => {
@@ -262,8 +351,7 @@ export const bootRetryScenarios: BootRetryScenario[] = [
     // its failure cannot strand the shell's boot. The frame has to be in the
     // served HTML — a script-inserted iframe does not delay the parent's load,
     // so its failure would arrive after the decision point and prove nothing.
-    title:
-      'a sub-frame script aborted during boot does not reload the page @smoke',
+    title: 'a sub-frame script aborted during boot does not reload the page',
     async run(page, testInfo) {
       const scenario = await openShell(page, testInfo);
       await page.route('**/boot-probe-frame.html', (route) =>
@@ -315,17 +403,22 @@ export const bootRetryScenarios: BootRetryScenario[] = [
     // Specs that install a peer daemon call the installer twice on one page.
     // Two listener sets each reload at the same load event, doubling the
     // navigations a failing boot performs.
-    title:
-      'a second install on the same page does not double the reloads @smoke',
+    title: 'a second install on the same page does not double the reloads',
     async run(page, testInfo) {
       const scenario = await openShell(page, testInfo);
       await installBootRetry(page);
+      const entryPath = await resolveEntryModulePath(
+        String(testInfo.project.use.baseURL),
+      );
 
       let entryRequests = 0;
-      await page.route('**/main.tsx', async (route) => {
-        entryRequests += 1;
-        await route.abort('failed');
-      });
+      await page.route(
+        (url) => url.pathname === entryPath,
+        async (route) => {
+          entryRequests += 1;
+          await route.abort('failed');
+        },
+      );
 
       const documents = trackDocuments(page);
       await page.goto(ENTRY_URL(scenario.sessionId));
@@ -345,7 +438,7 @@ export const bootRetryScenarios: BootRetryScenario[] = [
     // pending* also belongs to the page being left. A real server is needed:
     // routed documents commit early enough that the effect disappears.
     title:
-      'a module started during a pending navigation does not reload the destination @smoke',
+      'a module started during a pending navigation does not reload the destination',
     async run(page) {
       const server = http.createServer((request, response) => {
         const url = new URL(request.url ?? '/', 'http://127.0.0.1');

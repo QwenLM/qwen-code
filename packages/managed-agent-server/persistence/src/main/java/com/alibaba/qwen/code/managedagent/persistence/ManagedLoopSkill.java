@@ -36,30 +36,39 @@ import java.util.Map;
  */
 final class ManagedLoopSkill {
     static final String NAME = "loop";
+
+    /**
+     * Which workspace profile receives which sidecar, declared once as data.
+     * A profile absent here has no /loop creator and receives no skill. The
+     * Java routing test enumerates every {@link WorkspaceToolProfiles} constant
+     * against an independent expected map, and the TypeScript parity test reads
+     * this declaration and checks that it is read outside its declaration, so
+     * neither the behaviour nor the cross-language pair can drift alone. See
+     * docs/design/2026-11-30-managed-loop-routing-declaration.md.
+     */
+    private static final Map<String, String> PROFILE_KEYS = Map.of(
+            WorkspaceToolProfiles.SHELL_V4, "union",
+            WorkspaceToolProfiles.FILES_V4, "cron",
+            WorkspaceToolProfiles.INTERNAL_TEAM_LEAD_V2, "cron",
+            WorkspaceToolProfiles.SHELL_V3, "wakeup");
+
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static volatile Map<String, Map<String, Object>> sidecarCache;
 
     private ManagedLoopSkill() {
+    }
+
+    private static final class Sidecars {
+        private static final Map<String, Map<String, Object>> ALL = Map.of(
+                "union", readSidecar("managed-loop-skill-union.json"),
+                "cron", readSidecar("managed-loop-skill-cron.json"),
+                "wakeup", readSidecar("managed-loop-skill-wakeup.json"),
+                "bundled", readSidecar("managed-loop-skill-bundled-body.json"));
     }
 
     /** The parsed sidecars are immutable classpath constants pinned by the
      * parity test; read them once, not per admission. */
     private static Map<String, Map<String, Object>> sidecars() {
-        Map<String, Map<String, Object>> cache = sidecarCache;
-        if (cache == null) {
-            synchronized (ManagedLoopSkill.class) {
-                cache = sidecarCache;
-                if (cache == null) {
-                    cache = Map.of(
-                            "union", readSidecar("managed-loop-skill-union.json"),
-                            "cron", readSidecar("managed-loop-skill-cron.json"),
-                            "wakeup", readSidecar("managed-loop-skill-wakeup.json"),
-                            "bundled", readSidecar("managed-loop-skill-bundled-body.json"));
-                    sidecarCache = cache;
-                }
-            }
-        }
-        return cache;
+        return Sidecars.ALL;
     }
 
     /**
@@ -67,15 +76,13 @@ final class ManagedLoopSkill {
      * creator (cron_create or loop_wakeup) and so must not receive the skill.
      */
     static Map<String, Object> forProfile(String profile) {
-        String key;
-        if (WorkspaceToolProfiles.SHELL_V4.equals(profile)) {
-            key = "union";
-        } else if (WorkspaceToolProfiles.FILES_V4.equals(profile)
-                || WorkspaceToolProfiles.INTERNAL_TEAM_LEAD_V2.equals(profile)) {
-            key = "cron";
-        } else if (WorkspaceToolProfiles.SHELL_V3.equals(profile)) {
-            key = "wakeup";
-        } else {
+        // Map.of rejects a null key, and a session with no tool profile is a
+        // real caller: the former equals-chain answered null for it.
+        if (profile == null) {
+            return null;
+        }
+        String key = PROFILE_KEYS.get(profile);
+        if (key == null) {
             return null;
         }
         Map<String, Object> sidecar = sidecars().get(key);

@@ -28,27 +28,33 @@ const script = {
   checkRules: '' as string,
   checkRulesThrows: false,
 };
-vi.mock('./git.js', async (importOriginal) => {
-  const real = await importOriginal<typeof import('./git.js')>();
-  return {
-    ...real,
-    gitRaw: (...args: string[]): Buffer => {
-      if (args.includes('ls-files')) return Buffer.from(script.lsFiles);
-      return real.gitRaw(...args);
-    },
-    gitOpt: (...args: string[]): string | null => {
-      if (args.includes('core.sparseCheckout')) return script.sparseBool;
-      return real.gitOpt(...args);
-    },
-    gitWithInputRaw: (input: Buffer, args: string[]): string => {
-      if (args.includes('check-rules')) {
-        if (script.checkRulesThrows) throw new Error('no such subcommand');
-        return script.checkRules;
-      }
-      return real.gitWithInputRaw(input, args);
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/git.js',
+  async (importOriginal) => {
+    const real =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/git.js')
+      >();
+    return {
+      ...real,
+      gitRaw: (...args: string[]): Buffer => {
+        if (args.includes('ls-files')) return Buffer.from(script.lsFiles);
+        return real.gitRaw(...args);
+      },
+      gitOpt: (...args: string[]): string | null => {
+        if (args.includes('core.sparseCheckout')) return script.sparseBool;
+        return real.gitOpt(...args);
+      },
+      gitWithInputRaw: (input: Buffer, args: string[]): string => {
+        if (args.includes('check-rules')) {
+          if (script.checkRulesThrows) throw new Error('no such subcommand');
+          return script.checkRules;
+        }
+        return real.gitWithInputRaw(input, args);
+      },
+    };
+  },
+);
 
 import { invisibleTrackedPaths } from './local-anchor.js';
 

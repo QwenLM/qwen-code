@@ -1,5 +1,8 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.local;
 
+import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAttestation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -24,33 +27,47 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
 import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeBrokerTestAccess;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 public class RuntimeHarnessDrainTest {
@@ -76,6 +93,116 @@ public class RuntimeHarnessDrainTest {
 
     javax.sql.DataSource createSource() {
         return source();
+    }
+
+    private JdbcTemplate activeWorkspaceSession() {
+        var jdbc = new JdbcTemplate(source);
+        jdbc.update("""
+                INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,
+                    display_name, config_ref, policy_ref, state)
+                VALUES ('tenant', 'workspace', 1, 'storage', 'Workspace', 'config', 'policy', 'ACTIVE')
+                """);
+        jdbc.update("""
+                INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified,
+                    workspace_id, workspace_generation, workspace_storage_id, cwd_relative, context_config_ref,
+                    context_revision, workspace_config_ref, workspace_policy_ref)
+                VALUES ('tenant', 'harness', 'qwen-code', 1, 1, 'workspace', 1, 'storage', '.', 'context', 1, 'config', 'policy')
+                """);
+        return jdbc;
+    }
+
+    @Test
+    void idleReleaseFencesAdmissionWithoutClosingTheWorkspaceOrHarness() throws Exception {
+        var jdbc = activeWorkspaceSession();
+        var first = ready();
+        var id = first.getBindingId();
+        long generation = first.getGeneration();
+        provisioner.stop = new CompletableFuture<>();
+        transport.allowAcquire = true;
+        try (var service = warmingService()) {
+            assertFalse(service.isIdleBinding("tenant", id, generation));
+            provisioner.registered = true;
+            service.acquire("harness", "first", "bootstrap").toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
+            assertTrue(service.release("harness", "first").toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertFalse(service.isIdleBinding("other", id, generation));
+            assertFalse(service.isIdleBinding("tenant", id, generation + 1));
+            jdbc.update("UPDATE ma_session SET owner_only=1, owner_actor_key='other'");
+            assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
+            String actor = new ClassPathResource("managed-local/actor-id.txt").getContentAsString(StandardCharsets.UTF_8).strip();
+            jdbc.update("UPDATE ma_session SET owner_actor_key=?", actor);
+            assertTrue(service.isIdleBinding("tenant", id, generation));
+            var release = service.releaseIdleBinding("tenant", id, generation).toCompletableFuture();
+            await().atMost(Duration.ofSeconds(5)).until(() -> bindings.findById(id).isDrainRequested());
+            assertThrows(RuntimeBrokerException.class, () -> bindings.admitSession(sessions, candidate(first, "late")));
+            provisioner.stop.complete(receipt(first));
+            assertTrue(release.get(5, TimeUnit.SECONDS));
+            assertEquals(1, provisioner.stops);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, bindings.findById(id).getState());
+            assertNotNull(bindings.findById(id).getDrainReceipt());
+            assertFalse(bindings.isHarnessDraining("tenant", "harness"));
+            assertEquals("ACTIVE", jdbc.queryForObject("SELECT state FROM ma_workspace", String.class));
+            assertEquals("ACTIVE", jdbc.queryForObject("SELECT status FROM ma_session", String.class));
+            provisioner.resource = CompletableFuture.completedFuture(handle());
+            provisioner.allowReprovision = true;
+            var next = service.acquire("harness", "next", "bootstrap").toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertEquals(1, provisioner.provisions);
+            assertTrue(next.getRuntimeGeneration() > generation);
+            assertNotEquals(id, next.getBindingId());
+            assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().get());
+        }
+    }
+
+    @Test
+    void idleReleaseAcceptsRegisteredPidWithoutProcessLocalOwnership() throws Exception {
+        activeWorkspaceSession();
+        var first = ready();
+        var id = first.getBindingId();
+        try (var service = service()) {
+            provisioner.registered = true;
+            provisioner.usable = false;
+            assertFalse(provisioner.isUsable(first.getLease()));
+            assertNotNull(provisioner.registeredLocalPid(first.getProvisionSeed().getProvisionRequestId(),
+                    first.getResourceHandle().toJson()));
+            assertTrue(service.isIdleBinding("tenant", id, first.getGeneration()));
+            assertTrue(service.releaseIdleBinding("tenant", id, first.getGeneration()).toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS));
+            assertEquals(1, provisioner.stops);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, bindings.findById(id).getState());
+        }
+    }
+
+    @Test
+    void idleDrainRechecksTurnsAndExecutionHoldsAfterClaim() {
+        var jdbc = activeWorkspaceSession();
+        var first = ready();
+        var id = first.getBindingId();
+        try (var service = service()) {
+            provisioner.registered = true;
+            assertTrue(service.isIdleBinding("tenant", id, first.getGeneration()));
+            var claim = bindings.claimOperation(id, "release", Duration.ofSeconds(30));
+            var draining = claim.withDrainRequested(true, Instant.now())
+                    .withState(RuntimeBindingRecord.State.DRAINING, claim.getLease(), Instant.now());
+            jdbc.update("""
+                    INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest,
+                        status, gmt_create, gmt_modified) VALUES ('tenant','harness','turn','prompt','[]','digest','ACCEPTED',1,1)
+                    """);
+            assertNull(bindings.beginIdleDrain(claim, draining));
+            jdbc.update("UPDATE ma_turn SET status = 'COMPLETED'");
+            assertTrue(bindings.isIdleBinding(claim));
+            jdbc.update("""
+                    INSERT INTO ma_tool_execution (execution_call_id, idempotency_key, binding_id, runtime_generation,
+                        harness_session_id, runtime_session_id, turn_id, tool_call_id, request_digest, reference_json,
+                        execution_state, last_sequence, is_cancel_requested, dispatch_generation, record_version)
+                    VALUES ('terminal-attach:test:process','hold',?,?,'harness','terminal','turn','tool','digest','{}',
+                        'EXECUTING',0,0,1,1)
+                    """, id, first.getGeneration());
+            assertNull(bindings.beginIdleDrain(claim, draining));
+            assertEquals(RuntimeBindingRecord.State.READY, bindings.findById(id).getState());
+            assertEquals(0, provisioner.stops);
+            var sharedBinding = ready(bindings, shared);
+            assertFalse(service.isIdleBinding("tenant", sharedBinding.getBindingId(), sharedBinding.getGeneration()));
+        }
     }
 
     @Test
@@ -515,6 +642,372 @@ public class RuntimeHarnessDrainTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @EnabledOnOs(OS.LINUX)
+    @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
+    void cgroupRetirementProvesTheOriginalUnitBeforeClearingTheMember(boolean killWorkerFirst,
+            @TempDir Path directory) throws Exception {
+        Path delegated = newTestDelegation();
+        try {
+            Path workerPid = directory.resolve("worker");
+            Path childPid = directory.resolve("child");
+            var command = List.of("/bin/sh", "-c", """
+                    printf '%s\\n' "$$" > "$1"
+                    setsid /bin/sleep 120 </dev/null >/dev/null 2>&1 &
+                    printf '%s\\n' "$!" > "$2"
+                    exec node "$3"
+                    """, "fixture", workerPid.toString(), childPid.toString(),
+                    Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath().toString());
+            var host = LocalRuntimeStore.HostIdentity.linux();
+            var http = new HttpRuntimeTransport();
+            RuntimeBindingRecord original;
+            try (var local = new LocalProcessRuntimeProvisioner(command, directory, http, ignored -> "storage",
+                    new LocalRuntimeStore(directory, host, delegated));
+                    var initial = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                            local, http, bindings, sessions, executions, "cgroup-initial",
+                            Duration.ofSeconds(10), Duration.ofSeconds(10))) {
+                original = initial.warm("harness").toCompletableFuture().get(10, TimeUnit.SECONDS);
+            }
+            assertTrue(RuntimeProviderKinds.isLocalProcessCgroup(original.getResourceHandle()));
+            assertTrue(bindings.findRecoveryCandidates("local-process", null, 10).stream()
+                    .anyMatch(candidate -> original.getBindingId().equals(candidate.getBindingId())));
+            var unit = LinuxRuntimeCgroup.saved(original.getResourceHandle());
+            Path leaf = delegated.resolve("qwen-runtime-" + unit.resourceId());
+            ProcessHandle worker = ProcessHandle.of(Long.parseLong(Files.readString(workerPid).strip())).orElseThrow();
+            ProcessHandle child = ProcessHandle.of(Long.parseLong(Files.readString(childPid).strip())).orElseThrow();
+            String childStart = LocalRuntimeStore.startIdentity(child);
+            assertNotNull(childStart);
+            Path childStat = Path.of("/proc", Long.toString(child.pid()), "stat");
+            await().atMost(Duration.ofSeconds(5)).until(() -> {
+                String stat = Files.readString(childStat);
+                return Long.toString(child.pid()).equals(stat.substring(stat.lastIndexOf(')') + 1).strip().split("\\s+")[3]);
+            });
+            assertTrue(unit.contains(worker.pid()));
+            assertTrue(unit.contains(child.pid()));
+
+            var jdbc = new JdbcTemplate(source);
+            var ownership = new JdbcWorkspaceExecutionStore(jdbc, new DataSourceTransactionManager(source));
+            String physical = "a".repeat(64);
+            jdbc.update("INSERT INTO ma_storage (tenant_id,storage_id,physical_id,"
+                            + "storage_kind,registration_state,registration_revision,registration_json)"
+                            + " VALUES (?,?,?,'LOCAL','REGISTERED',1,'{}')",
+                    "tenant", "storage", physical);
+            jdbc.update("INSERT INTO ma_storage_owner (physical_id,storage_kind,mount_state) VALUES (?,'LOCAL','READY')", physical);
+            var context = new ContextBinding("tenant", "workspace", 1, "storage", ".", "fixture", 1);
+            bindings.admitSession(sessions, candidate(original, "original"));
+            var member = sessions.findById(scope, "original");
+            ownership.claim(context, member);
+            assertTrue(ownership.hasHolder(original));
+            assertEquals(1L, memberCount(jdbc, physical));
+            String storageKeyQuery = "SELECT execution_storage_id FROM ma_runtime_session"
+                    + " WHERE binding_id = ? AND runtime_generation = ?";
+            assertEquals(physical, jdbc.queryForObject(storageKeyQuery, String.class,
+                    original.getBindingId(), original.getGeneration()));
+
+            if (killWorkerFirst) {
+                assertTrue(worker.destroyForcibly());
+                await().atMost(Duration.ofSeconds(5)).until(() -> !worker.isAlive());
+            }
+            assertFalse(unit.empty());
+            assertFalse(LocalRuntimeStore.linuxProcessAbsent(childStat, childStart));
+
+            Path sibling = Files.createDirectory(delegated.resolve("sibling"));
+            var canary = new ProcessBuilder("/bin/sh", "-c",
+                    "printf '%s\\n' \"$$\" > \"$1\"; exec /bin/sleep 120", "canary",
+                    sibling.resolve("cgroup.procs").toString()).start();
+            await().atMost(Duration.ofSeconds(5)).until(() ->
+                    Files.readAllLines(sibling.resolve("cgroup.procs")).contains(Long.toString(canary.pid())));
+
+            try (var restored = new LocalProcessRuntimeProvisioner(List.of("must-not-run"), directory, http, null,
+                    new LocalRuntimeStore(directory, host));
+                    var broker = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                            new WorkspaceRuntimeProvisioner(restored, null, ownership, bindings),
+                            new WorkspaceRuntimeTransport(http, ownership, bindings, sessions, ignored -> context),
+                            bindings, sessions, executions, "cgroup-restored", Duration.ofSeconds(10), Duration.ofSeconds(10))) {
+                if (killWorkerFirst) {
+                    var observed = restored.reconcile(request, original.getProvisionSeed(), original.getResourceHandle(),
+                            original.getLease()).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    assertEquals(RuntimeObservation.Outcome.NOT_FOUND, observed.getOutcome());
+                    assertTrue(observed.getLossEvidence().matches(
+                            original.getProvisionSeed(), original.getResourceHandle(), original.getLease()));
+                    assertNull(observed.getStopEvidence());
+                }
+                RuntimeLifecycleAuthority authority = killWorkerFirst ? null : resourceClaim();
+                if (authority == null) {
+                    broker.requestHarnessDrain("tenant", "harness");
+                }
+                Supplier<CompletionStage<Void>> drain = () -> authority == null
+                        ? broker.drainHarnessSession("tenant", "harness")
+                        : broker.drainHarnessResources("tenant", "harness", authority, false);
+                bindMount(sibling, leaf);
+                try {
+                    var rejected = assertThrows(ExecutionException.class,
+                            () -> drain.get().toCompletableFuture().get(10, TimeUnit.SECONDS));
+                    assertEquals("workspace_close_stop_unconfirmed",
+                            assertInstanceOf(RuntimeBrokerException.class, rejected.getCause()).getCode());
+                    assertNull(bindings.findById(original.getBindingId()).getDrainReceipt());
+                    assertTrue(ownership.hasHolder(original));
+                    assertEquals(1L, memberCount(jdbc, physical));
+                    assertFalse(LocalRuntimeStore.linuxProcessAbsent(childStat, childStart));
+                    assertTrue(canary.isAlive());
+                } finally {
+                    mountCommand("umount", leaf.toString());
+                }
+                // An empty child keeps the original leaf from being removed
+                // even after the whole unit has stopped.
+                Path emptyChild = Files.createDirectory(leaf.resolve("empty-child"));
+                try {
+                    drain.get().toCompletableFuture().get(10, TimeUnit.SECONDS);
+                    assertTrue(unit.empty());
+                    assertTrue(Files.isDirectory(leaf));
+                } finally {
+                    Files.deleteIfExists(emptyChild);
+                }
+                var retired = bindings.findById(original.getBindingId());
+                assertEquals(RuntimeBindingRecord.State.RELEASED, retired.getState());
+                assertTrue(retired.getDrainReceipt().matches(retired));
+                assertEquals(original.getResourceHandle(), retired.getDrainReceipt().resourceHandle());
+                assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findById(scope, "original").getState());
+                assertFalse(ownership.hasHolder(original));
+                assertEquals(0L, memberCount(jdbc, physical));
+                assertNull(jdbc.queryForObject(storageKeyQuery, String.class,
+                        original.getBindingId(), original.getGeneration()));
+                assertTrue(LocalRuntimeStore.linuxProcessAbsent(childStat, childStart));
+                assertTrue(canary.isAlive());
+
+                assertTrue(restored.stopDrained(retired).toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS).matches(retired));
+                assertFalse(Files.exists(leaf));
+
+                Files.createDirectory(leaf);
+                bindMount(sibling, leaf);
+                try {
+                    var replayed = restored.stopDrained(retired).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                    assertTrue(replayed.matches(retired));
+                    assertTrue(Files.isDirectory(leaf));
+                    assertTrue(canary.isAlive());
+                } finally {
+                    mountCommand("umount", leaf.toString());
+                }
+            }
+        } finally {
+            cleanupDelegation(delegated);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
+    void liveHandbackWaitsForTheOriginalWorkerToBeTheOnlyCgroupMember(@TempDir Path directory) throws Exception {
+        Path delegation = newTestDelegation();
+        try {
+            var http = new HttpRuntimeTransport();
+            var command = List.of("node",
+                    Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath().toString());
+            var store = new LocalRuntimeStore(directory, LocalRuntimeStore.HostIdentity.linux(), delegation);
+            try (var local = new LocalProcessRuntimeProvisioner(command, directory, http, ignored -> "storage", store);
+                    var broker = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                            local, http, bindings, sessions, executions, "handback",
+                            Duration.ofSeconds(10), Duration.ofSeconds(10))) {
+                var binding = broker.warm("harness").toCompletableFuture().get(10, TimeUnit.SECONDS);
+                var unit = LinuxRuntimeCgroup.saved(binding.getResourceHandle());
+                Path procs = delegation.resolve("qwen-runtime-" + unit.resourceId()).resolve("cgroup.procs");
+                var original = Files.readAllLines(procs);
+                assertEquals(1, original.size());
+                var worker = ProcessHandle.of(Long.parseLong(original.getFirst())).orElseThrow();
+                var writer = new ProcessBuilder("/bin/sleep", "30").start();
+                try {
+                    Files.writeString(procs, Long.toString(writer.pid()), StandardOpenOption.WRITE);
+                    assertTrue(unit.contains(writer.pid()));
+                    var refusal = assertThrows(ExecutionException.class,
+                            () -> local.verifyConfinedHandback(binding).toCompletableFuture().get(5, TimeUnit.SECONDS));
+                    assertEquals("workspace_writer_unproven",
+                            assertInstanceOf(RuntimeBrokerException.class, refusal.getCause()).getCode());
+                    assertTrue(worker.isAlive());
+                    assertTrue(writer.isAlive());
+                } finally {
+                    writer.destroyForcibly();
+                    assertTrue(writer.waitFor(5, TimeUnit.SECONDS));
+                }
+                await().atMost(Duration.ofSeconds(5)).until(() -> Files.readAllLines(procs).equals(original));
+                local.verifyConfinedHandback(binding).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertTrue(worker.isAlive());
+            }
+        } finally {
+            cleanupDelegation(delegation);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
+    void invalidReadyRecordRetiresTheOriginalCgroup(@TempDir Path directory) throws Exception {
+        Path delegated = newTestDelegation();
+        try {
+            var command = List.of("node",
+                    Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath().toString(),
+                    "--ready-version=2.0000000000000001D");
+            var store = new LocalRuntimeStore(directory, LocalRuntimeStore.HostIdentity.linux(), delegated);
+            try (var local = new LocalProcessRuntimeProvisioner(command, directory, new HttpRuntimeTransport(),
+                    ignored -> "storage", store)) {
+                var seed = bindings.findOrCreate(request).getProvisionSeed();
+                var handle = local.ensureResource(request, seed, null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                var unit = LinuxRuntimeCgroup.saved(handle);
+                Path leaf = delegated.resolve("qwen-runtime-" + unit.resourceId());
+                assertTrue(Files.isDirectory(leaf));
+
+                var rejected = assertThrows(ExecutionException.class,
+                        () -> local.provision(request, seed).toCompletableFuture().get(15, TimeUnit.SECONDS));
+                var error = assertInstanceOf(RuntimeBrokerException.class, rejected.getCause());
+                assertEquals("runtime_provision_failed", error.getCode());
+                assertFalse(error.isRetryable());
+                assertEquals("Managed context startup failed; recovery is blocked.", error.getMessage());
+                var registration = store.locked(request, seed, handle, false, (resource, saved) -> saved);
+                assertEquals(LocalRuntimeStore.State.RETIRED, registration.state());
+                assertTrue(registration.processAbsent());
+                assertTrue(Files.notExists(leaf) || unit.empty());
+            }
+        } finally {
+            cleanupDelegation(delegated);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
+    void pendingCgroupRetirementCompletesOnSameBootWithoutRebootTrust(@TempDir Path directory) throws Exception {
+        Path delegated = newTestDelegation();
+        try {
+            var host = LocalRuntimeStore.HostIdentity.linux();
+            var store = new LocalRuntimeStore(directory, host, delegated);
+            var original = bindings.findOrCreate(request);
+            var seed = original.getProvisionSeed();
+            var http = new HttpRuntimeTransport();
+            RuntimeResourceHandle handle;
+            try (var first = new LocalProcessRuntimeProvisioner(List.of("must-not-run"), directory, http,
+                    null, store, false)) {
+                handle = first.ensureResource(request, seed, null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                store.locked(request, seed, handle, false, (resource, saved) -> {
+                    resource.save(saved.withState(LocalRuntimeStore.State.RETIRING));
+                    return null;
+                });
+            }
+
+            var restored = new LocalRuntimeStore(directory, host, delegated);
+            var draining = original.withResourceHandle(handle, Instant.now()).withDrainRequested(true, Instant.now());
+            var unit = LinuxRuntimeCgroup.saved(handle);
+            Path leaf = delegated.resolve("qwen-runtime-" + unit.resourceId());
+            assertNull(draining.getLease());
+            try (var retry = new LocalProcessRuntimeProvisioner(List.of("must-not-run"), directory, http,
+                    null, restored, false)) {
+                assertTrue(retry.stopDrained(draining).toCompletableFuture().get(5, TimeUnit.SECONDS).matches(draining));
+                var registration = restored.locked(request, seed, handle, false, (resource, saved) -> saved);
+                assertEquals(LocalRuntimeStore.State.RETIRED, registration.state());
+                assertEquals(0, registration.pid());
+                assertTrue(Files.notExists(leaf) || unit.empty());
+            }
+        } finally {
+            cleanupDelegation(delegated);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    @EnabledIfSystemProperty(named = "qwen.test.cgroup.root", matches = ".+")
+    void cgroupWorkerRequiresBothRealMembershipAndTheLaunchGate(@TempDir Path directory) throws Exception {
+        Path delegated = newTestDelegation();
+        try {
+            Path marker = directory.resolve("exec-marker");
+            var command = List.of("/bin/sh", "-c", "printf reached > \"$1\"", "fixture", marker.toString());
+            var store = new LocalRuntimeStore(directory, LocalRuntimeStore.HostIdentity.linux(), delegated);
+            try (var local = new LocalProcessRuntimeProvisioner(command, directory, new HttpRuntimeTransport(), null, store)) {
+                var seed = bindings.findOrCreate(request).getProvisionSeed();
+                var handle = local.ensureResource(request, seed, null).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                var unit = LinuxRuntimeCgroup.saved(handle);
+                var trampoline = unit.prepare(new ProcessBuilder(command)).start();
+                try {
+                    unit.awaitMember(trampoline, Duration.ofSeconds(5));
+                    assertFalse(Files.exists(marker));
+                    trampoline.getOutputStream().close();
+                    assertTrue(trampoline.waitFor(5, TimeUnit.SECONDS));
+                    assertEquals(125, trampoline.exitValue());
+                    assertFalse(Files.exists(marker));
+                } finally {
+                    trampoline.destroyForcibly();
+                }
+
+                Path procs = delegated.resolve("qwen-runtime-" + unit.resourceId()).resolve("cgroup.procs");
+                bindMount(procs, procs);
+                try {
+                    mountCommand("mount", "-o", "remount,bind,ro", procs.toString());
+                    var refused = assertThrows(ExecutionException.class,
+                            () -> local.provision(request, seed).toCompletableFuture().get(8, TimeUnit.SECONDS));
+                    assertEquals("The Runtime did not join its original cgroup.", refused.getCause().getCause().getMessage());
+                    assertFalse(Files.exists(marker));
+                    var registration = store.locked(request, seed, handle, false, (resource, saved) -> saved);
+                    assertEquals(LocalRuntimeStore.State.RETIRED, registration.state());
+                    assertTrue(Files.notExists(procs.getParent()) || unit.empty());
+                } finally {
+                    if (Files.exists(procs)) {
+                        mountCommand("umount", procs.toString());
+                    }
+                }
+            }
+        } finally {
+            cleanupDelegation(delegated);
+        }
+    }
+
+    private static long memberCount(JdbcTemplate template, String physical) {
+        return template.queryForObject("SELECT member_count FROM ma_storage_owner WHERE physical_id = ?", Long.class, physical);
+    }
+
+    private static Path newTestDelegation() throws Exception {
+        return Files.createTempDirectory(Path.of(System.getProperty("qwen.test.cgroup.root")).toRealPath(), "broker-");
+    }
+
+    private static void mountCommand(String... args) throws Exception {
+        var process = new ProcessBuilder(args).inheritIO().start();
+        try {
+            assertTrue(process.waitFor(5, TimeUnit.SECONDS));
+            assertEquals(0, process.exitValue());
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    private static void bindMount(Path source, Path target) throws Exception {
+        try {
+            mountCommand("mount", "--bind", source.toString(), target.toString());
+        } catch (Exception | AssertionError failure) {
+            try {
+                mountCommand("umount", target.toString());
+            } catch (Exception | AssertionError cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            if (failure instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw failure;
+        }
+    }
+
+    private static void cleanupDelegation(Path delegated) throws Exception {
+        try (var children = Files.list(delegated)) {
+            for (var group : children.filter(Files::isDirectory).toList()) {
+                Files.writeString(group.resolve("cgroup.kill"), "1", StandardOpenOption.WRITE);
+                await().atMost(Duration.ofSeconds(5)).until(() ->
+                        Files.readAllLines(group.resolve("cgroup.events")).contains("populated 0"));
+                Files.delete(group);
+            }
+        }
+        Files.delete(delegated);
+    }
+
+    @ParameterizedTest
     @CsvSource({"PROVISIONING,false", "PROVISIONING,true", "RECOVERY_BLOCKED,false", "RECOVERY_BLOCKED,true"})
     @DisabledOnOs(OS.WINDOWS)
     void closeRetiresUnstartedBindingsBeforeTheirHandleWasSaved(String state, boolean intentExists,
@@ -588,7 +1081,7 @@ public class RuntimeHarnessDrainTest {
                 RuntimeBindingRecord ready = null;
                 try {
                     try (var blocked = new LocalProcessExecutorTest.Saturation(
-                            LocalProcessExecutorTest.pool(local, pool), "readers".equals(pool) ? 64 : 16)) {
+                            LocalProcessExecutorTest.pool(local, pool), "readers".equals(pool) ? 256 : 16)) {
                         var error = assertThrows(ExecutionException.class,
                                 () -> service.warm("harness").toCompletableFuture().get(5, TimeUnit.SECONDS));
                         var refusal = assertInstanceOf(RuntimeBrokerException.class, error.getCause());
@@ -612,6 +1105,63 @@ public class RuntimeHarnessDrainTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void brokerCloseWithQueuedLocalStartupClearsThePlaceholderForRetry(@TempDir Path directory) throws Exception {
+        var marker = directory.resolve("worker-spawned");
+        var command = List.of("/bin/sh", "-c",
+                "printf '%s\\n' \"$$\" >> \"$1\"; shift; exec node \"$@\"",
+                "fixture", marker.toString(),
+                Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath().toString());
+        var http = new HttpRuntimeTransport();
+        var initial = bindings.findOrCreate(request);
+        var seed = initial.getProvisionSeed();
+        try (var local = new LocalProcessRuntimeProvisioner(command, directory, http, ignored -> "storage")) {
+            var first = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                    local, http, bindings, sessions, executions, "close-queued",
+                    Duration.ofSeconds(10), Duration.ofSeconds(10));
+            try {
+                var executor = LocalProcessExecutorTest.pool(local, "executor");
+                try (var held = new LocalProcessExecutorTest.Saturation(executor, 16, false)) {
+                    var warm = first.warm("harness").toCompletableFuture();
+                    await().atMost(Duration.ofSeconds(5)).until(() -> executor.getQueue().size() == 1);
+                    var claimed = bindings.findById(initial.getBindingId());
+                    assertEquals(RuntimeBindingRecord.State.PROVISIONING, claimed.getState());
+                    assertNotNull(claimed.getResourceHandle());
+                    assertEquals("local-process", claimed.getResourceHandle().getKind());
+                    assertEquals(1, claimed.getResourceHandle().getVersion());
+                    assertEquals(seed, claimed.getProvisionSeed());
+                    assertFalse(warm.isDone());
+                    assertTrue(Files.notExists(marker));
+                    first.close();
+                }
+                await().atMost(Duration.ofSeconds(5)).until(
+                        () -> bindings.findById(initial.getBindingId()).getOperationOwner() == null);
+                var retained = bindings.findById(initial.getBindingId());
+                assertEquals(RuntimeBindingRecord.State.PROVISIONING, retained.getState());
+                assertNull(retained.getResourceHandle());
+                assertEquals(seed, retained.getProvisionSeed());
+                assertTrue(Files.notExists(marker));
+            } finally {
+                first.close();
+            }
+        }
+        var retryHttp = new HttpRuntimeTransport();
+        try (var retryLocal = new LocalProcessRuntimeProvisioner(command, directory, retryHttp, ignored -> "storage");
+                var second = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                        retryLocal, retryHttp, bindings, sessions, executions, "retry-queued",
+                        Duration.ofSeconds(10), Duration.ofSeconds(10))) {
+            var ready = second.warm("harness").toCompletableFuture().get(15, TimeUnit.SECONDS);
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(initial.getBindingId(), ready.getBindingId());
+            assertEquals(seed, ready.getProvisionSeed());
+            assertTrue(Files.exists(marker));
+            assertEquals(1, Files.readAllLines(marker).size());
+        } finally {
+            retryHttp.close();
         }
     }
 
@@ -691,8 +1241,10 @@ public class RuntimeHarnessDrainTest {
         var rivalScope = new RuntimeScope("tenant", "other-workspace", "1", "/different-path",
                 WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
         var rival = new RuntimeProvisionRequest(rivalScope, "rival", "local-process", "storage");
-        assertEquals("runtime_placement_recovery_required",
-                assertThrows(RuntimeBrokerException.class, () -> registry.findOrCreate(rival)).getCode());
+        RuntimeBrokerException initialFailure = assertThrows(RuntimeBrokerException.class,
+                () -> registry.findOrCreate(rival));
+        assertEquals("runtime_placement_recovery_required", initialFailure.getCode());
+        assertFalse(initialFailure.isRetryable());
         var stop = new CompletableFuture<RuntimeDrainReceipt>();
         provisioner.stop = stop;
         try (var service = new RuntimeBrokerService(ignored -> CompletableFuture.failedFuture(new AssertionError()),
@@ -701,19 +1253,67 @@ public class RuntimeHarnessDrainTest {
             var close = service.drainHarnessSession("tenant", "harness").toCompletableFuture();
             assertEquals("LOST".equals(state) ? RuntimeBindingRecord.State.LOST : RuntimeBindingRecord.State.DRAINING,
                     registry.findById(binding.getBindingId()).getState());
-            assertEquals("runtime_placement_recovery_required",
-                    assertThrows(RuntimeBrokerException.class, () -> registry.findOrCreate(rival)).getCode());
+            RuntimeBrokerException duringDrain = assertThrows(RuntimeBrokerException.class,
+                    () -> registry.findOrCreate(rival));
+            assertEquals("runtime_placement_recovery_required", duringDrain.getCode());
+            assertEquals("RECOVERY_BLOCKED".equals(state), duringDrain.isRetryable());
             registry.findOrCreate(new RuntimeProvisionRequest(rivalScope, "unrelated", "local-process", "other-storage"));
             stop.completeExceptionally(LocalRuntimeStore.blocked());
             var failure = assertThrows(ExecutionException.class, close::get);
             assertEquals("runtime_broker_recovery_blocked", ((RuntimeBrokerException) failure.getCause()).getCode());
             assertNull(registry.findById(binding.getBindingId()).getDrainReceipt());
-            assertEquals("runtime_placement_recovery_required",
-                    assertThrows(RuntimeBrokerException.class, () -> registry.findOrCreate(rival)).getCode());
+            RuntimeBrokerException afterFailure = assertThrows(RuntimeBrokerException.class,
+                    () -> registry.findOrCreate(rival));
+            assertEquals("runtime_placement_recovery_required", afterFailure.getCode());
+            assertEquals("RECOVERY_BLOCKED".equals(state), afterFailure.isRetryable());
             provisioner.stop = null;
             service.drainHarnessSession("tenant", "harness").toCompletableFuture().get();
             assertEquals(RuntimeBindingRecord.State.RELEASED, registry.findById(binding.getBindingId()).getState());
             assertNotNull(registry.findOrCreate(rival));
+        }
+    }
+
+    @Test
+    void healthyOverlappedClosePreservesSiblingAndUnblocksSameWorkspaceRival() throws Exception {
+        RuntimeBindingRepository registry = bindings;
+        var siblingRequest = new RuntimeProvisionRequest(scope, "sibling", "local-process", "storage");
+        var sibling = ready(registry, siblingRequest);
+        var siblingSession = registry.admitSession(sessions, new RuntimeSessionRecord(
+                new RuntimeSession("sibling", "sibling-runtime", "bootstrap", scope),
+                sibling.getBindingId(), sibling.getGeneration(),
+                RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        var siblingReady = sessions.compareAndSet(siblingSession,
+                siblingSession.withState(RuntimeSessionRecord.State.READY, Instant.now()));
+        assertNotNull(siblingReady);
+        var closing = ready(registry, request);
+        provisioner.original = closing;
+        var rivalSameWorkspace = new RuntimeProvisionRequest(scope, "rival", "local-process", "storage");
+        var separateScope = new RuntimeScope("tenant", "other-workspace", "1", "/other-workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        var separateWorkspace = new RuntimeProvisionRequest(separateScope, "separate", "local-process", "other-storage");
+        var stop = new CompletableFuture<RuntimeDrainReceipt>();
+        provisioner.stop = stop;
+        try (var service = new RuntimeBrokerService(ignored -> CompletableFuture.failedFuture(new AssertionError()),
+                provisioner, transport, registry, sessions, executions, "drainer", Duration.ofSeconds(2), Duration.ofSeconds(2))) {
+            service.requestHarnessDrain("tenant", "harness");
+            var close = service.drainHarnessSession("tenant", "harness").toCompletableFuture();
+            assertEquals(RuntimeBindingRecord.State.DRAINING, registry.findById(closing.getBindingId()).getState());
+            assertEquals(RuntimeBindingRecord.State.READY, registry.findById(sibling.getBindingId()).getState());
+            assertEquals(RuntimeSessionRecord.State.READY,
+                    sessions.findById(scope, siblingReady.getRuntimeSessionId()).getState());
+            RuntimeBrokerException overlapping = assertThrows(RuntimeBrokerException.class,
+                    () -> registry.findOrCreate(rivalSameWorkspace));
+            assertEquals("runtime_placement_recovery_required", overlapping.getCode());
+            assertTrue(overlapping.isRetryable());
+            assertTrue(registry.findByHarnessSession("tenant", "rival", null, 10).isEmpty());
+            assertNotNull(registry.findOrCreate(separateWorkspace));
+            stop.complete(receipt(closing));
+            close.get(5, TimeUnit.SECONDS);
+            assertEquals(RuntimeBindingRecord.State.RELEASED, registry.findById(closing.getBindingId()).getState());
+            assertEquals(RuntimeBindingRecord.State.READY, registry.findById(sibling.getBindingId()).getState());
+            assertEquals(RuntimeSessionRecord.State.READY,
+                    sessions.findById(scope, siblingReady.getRuntimeSessionId()).getState());
+            assertNotNull(registry.findOrCreate(rivalSameWorkspace));
         }
     }
 
@@ -1316,6 +1916,11 @@ public class RuntimeHarnessDrainTest {
 
     private class Provider implements RuntimeProvisioner {
         RuntimeBindingRecord original;
+        boolean registered;
+        public Long registeredLocalPid(String requestId, String handleJson) {
+            return registered && requestId.equals(original.getProvisionSeed().getProvisionRequestId())
+                    && handleJson.equals(original.getResourceHandle().toJson()) ? 123L : null;
+        }
         CompletableFuture<RuntimeDrainReceipt> stop;
         CompletableFuture<RuntimeObservation> observation;
         CompletableFuture<RuntimeResourceHandle> resource;
@@ -1334,6 +1939,15 @@ public class RuntimeHarnessDrainTest {
         public RuntimeProvisionRequest createRequest(RuntimeScope scope, String id) { return request; }
         public java.util.concurrent.CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
                 RuntimeProvisionSeed seed, RuntimeResourceHandle known) { return resource; }
+        boolean allowReprovision;
+        public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+            if (!allowReprovision) {
+                return provision(request);
+            }
+            provisions++;
+            return CompletableFuture.completedFuture(new RuntimeLease(seed.getProvisionalRuntimeId(),
+                    URI.create("http://127.0.0.1:9998"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
+        }
         public java.util.concurrent.CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
             provisions++;
             throw new AssertionError("Close must not provision");

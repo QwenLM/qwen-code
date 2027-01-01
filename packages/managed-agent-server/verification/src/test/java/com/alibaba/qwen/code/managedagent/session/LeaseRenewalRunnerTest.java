@@ -15,6 +15,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class LeaseRenewalRunnerTest {
+    private static final Duration LEASE = Duration.ofSeconds(60);
+
     @Test
     void dispatchOnceDeduplicatesInFlightKeyAndReleasesOnCompletionOrRejection()
             throws Exception {
@@ -58,12 +60,12 @@ class LeaseRenewalRunnerTest {
     }
 
     @Test
-    void startFixedDelayMarksLeaseLostOnFalseOrExceptionAndStopsOnClose() throws Exception {
+    void startFixedDelayMarksLeaseLostOnFalse() throws Exception {
         try (LeaseRenewalRunner runner = new LeaseRenewalRunner("test-renewal-delay")) {
             AtomicReference<String> threadName = new AtomicReference<>();
             CountDownLatch lost = new CountDownLatch(1);
             AtomicInteger ticks = new AtomicInteger();
-            try (var handle = runner.startFixedDelay(10, () -> {
+            try (var handle = runner.startFixedDelay(LEASE, 10, () -> {
                 threadName.set(Thread.currentThread().getName());
                 if (ticks.incrementAndGet() == 1) {
                     return true;
@@ -79,13 +81,44 @@ class LeaseRenewalRunnerTest {
                 assertThat(handle.isLive()).isFalse();
                 assertThat(threadName.get()).isEqualTo("test-renewal-delay");
             }
+        }
+    }
 
-            CountDownLatch errored = new CountDownLatch(1);
-            try (var handle = runner.startFixedDelay(10, () -> {
-                throw new IllegalStateException("boom");
-            }, error -> errored.countDown())) {
-                assertThat(errored.await(5, TimeUnit.SECONDS)).isTrue();
-                assertThat(handle.leaseLost().get()).isTrue();
+    @Test
+    void aFailedRenewalKeepsTheLeaseThatALaterOneRenews() throws Exception {
+        try (LeaseRenewalRunner runner = new LeaseRenewalRunner("test-renewal-retry")) {
+            AtomicInteger ticks = new AtomicInteger();
+            AtomicInteger errors = new AtomicInteger();
+            CountDownLatch renewed = new CountDownLatch(1);
+            try (var handle = runner.startFixedRate(LEASE, 10, () -> {
+                if (ticks.incrementAndGet() <= 2) {
+                    throw new IllegalStateException("database unavailable");
+                }
+                return true;
+            }, renewed::countDown, error -> errors.incrementAndGet())) {
+                assertThat(renewed.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(errors).hasValue(2);
+                assertThat(handle.isLive()).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void repeatedRenewalFailuresLoseTheLeaseBeforeItEnds() throws Exception {
+        try (LeaseRenewalRunner runner = new LeaseRenewalRunner("test-renewal-failing")) {
+            Duration lease = Duration.ofMillis(600);
+            long startedAt = System.nanoTime();
+            try (var handle = runner.startFixedDelay(lease, 200, () -> {
+                throw new IllegalStateException("database unavailable");
+            }, error -> {})) {
+                assertThat(handle.isLive()).isTrue();
+                while (handle.isLive()
+                        && System.nanoTime() - startedAt < TimeUnit.SECONDS.toNanos(5)) {
+                    Thread.sleep(5);
+                }
+                assertThat(handle.isLive()).isFalse();
+                assertThat(System.nanoTime() - startedAt)
+                        .isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(400));
             }
         }
     }
@@ -97,7 +130,7 @@ class LeaseRenewalRunnerTest {
             CountDownLatch lost = new CountDownLatch(1);
             AtomicInteger ticks = new AtomicInteger();
             AtomicInteger hooks = new AtomicInteger();
-            try (var handle = runner.startFixedRate(10, () -> {
+            try (var handle = runner.startFixedRate(LEASE, 10, () -> {
                 int n = ticks.incrementAndGet();
                 if (n == 1) {
                     return true;

@@ -141,7 +141,7 @@ final class RuntimeProvisionLostRecovery {
                         return failed(unavailable("runtime_broker_runtime_lost",
                                 "Runtime is lost; recovery requires complete evidence and cleanup"));
                     }
-                    bindingRegistry.forgetBinding(recovered.getBindingId());
+                    bindingRegistry.forgetBinding(recovered);
                     return provisioning.ensureBinding(request);
                 });
     }

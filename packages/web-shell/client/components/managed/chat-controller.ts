@@ -83,6 +83,10 @@ export interface ManagedChatControllerDeps {
 
   // Live pending actions (permissions and questions) for this session.
   readonly pendingActions: readonly ManagedAgentPendingAction[];
+  canResumeResponse?(
+    action: ManagedAgentPendingAction,
+    operationId: string,
+  ): boolean;
 
   // Optional clock used to filter expired actions (defaults to Date.now).
   readonly now?: () => number;
@@ -189,6 +193,7 @@ export function toManagedQuestionPermissionRequest(
           id: option.id,
           label: option.label,
           description: option.description ?? '',
+          ...(option.recommended === true ? { recommended: true } : {}),
         })),
         multiSelect: question.multiple,
         required: question.required,
@@ -521,12 +526,19 @@ export function createManagedChatController(
     }
   };
 
-  const hasLiveAction = (actionKey: string): boolean =>
+  const hasLiveAction = (
+    actionKey: string,
+    action: ManagedAgentPendingAction,
+  ): boolean =>
     tracked.some(
       (entry) =>
         (entry.kind === 'approval' || entry.kind === 'question') &&
         entry.boundActionKey === actionKey &&
-        !isTerminalOperation(entry.state),
+        !isTerminalOperation(entry.state) &&
+        !(
+          entry.backendOperationId &&
+          deps.canResumeResponse?.(action, entry.backendOperationId)
+        ),
     );
 
   const target = (extra?: Omit<IntentTarget, 'sessionId'>): IntentTarget =>
@@ -575,6 +587,14 @@ export function createManagedChatController(
     let matched = false;
     for (const entry of tracked) {
       if (entry.backendOperationId !== event.operationId) continue;
+      // Re-admission can complete the same failed response ID before the new intent binds it.
+      if (
+        entry.state === 'failed' &&
+        (entry.kind === 'approval' || entry.kind === 'question') &&
+        entry.boundActionKey &&
+        inFlightActionKeys.has(entry.boundActionKey)
+      )
+        continue;
       matched = true;
       applyState(entry, next);
     }
@@ -651,7 +671,16 @@ export function createManagedChatController(
       entry: TrackedOperation,
       admitted: ManagedTransportAdmission,
     ) => void,
+    responseKey?: string,
   ): Promise<IntentResult> => {
+    const resumed =
+      responseKey &&
+      tracked.find(
+        (previous) =>
+          previous.boundActionKey === responseKey &&
+          previous.kind === kind &&
+          !isTerminalOperation(previous.state),
+      );
     const sequence = ++seq;
     const entry: TrackedOperation = {
       id: `managed-op-${sequence}`,
@@ -700,6 +729,15 @@ export function createManagedChatController(
     }
 
     if (response.operationId) {
+      if (resumed && resumed.backendOperationId === response.operationId) {
+        removeTracked(entry);
+        pruneBuffers();
+        return {
+          admission: 'accepted',
+          outcome: 'unsettled',
+          target: opTarget,
+        };
+      }
       entry.backendOperationId = response.operationId;
       const buffered = bufferedOperationSettlement.get(response.operationId);
       if (
@@ -904,7 +942,7 @@ export function createManagedChatController(
         action.kind === 'question' ||
         isActionExpired(action, getNow()) ||
         inFlightActionKeys.has(actionKey) ||
-        hasLiveAction(actionKey) ||
+        hasLiveAction(actionKey, action) ||
         !action.options.some((option) => option.id === optionId)
       ) {
         return {
@@ -937,6 +975,7 @@ export function createManagedChatController(
               );
             }
           },
+          actionKey,
         );
       } finally {
         inFlightActionKeys.delete(actionKey);
@@ -960,7 +999,7 @@ export function createManagedChatController(
         !actionKey ||
         isActionExpired(action, getNow()) ||
         inFlightActionKeys.has(actionKey) ||
-        hasLiveAction(actionKey)
+        hasLiveAction(actionKey, action)
       ) {
         return {
           admission: 'rejected',
@@ -999,6 +1038,7 @@ export function createManagedChatController(
               );
             }
           },
+          actionKey,
         );
       } finally {
         inFlightActionKeys.delete(actionKey);

@@ -14,7 +14,8 @@ import { theme } from '../semantic-colors.js';
 import { ICON } from '../constants.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { t } from '../../i18n/index.js';
-import { AuthType, discoverProviderModels } from '@qwen-code/qwen-code-core';
+import { discoverProviderModels } from '@qwen-code/qwen-code-core/providers/model-discovery.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type {
   ModelWireApi,
   ProviderConfig,

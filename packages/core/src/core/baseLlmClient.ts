@@ -38,10 +38,12 @@ import { ApiRetryEvent } from '../telemetry/types.js';
 import { logApiRetry } from '../telemetry/loggers.js';
 import { getFunctionCalls } from '../utils/generateContentResponseUtilities.js';
 import { getResponseText } from '../utils/partUtils.js';
+import { SchemaValidator } from '../utils/schemaValidator.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
   resolveSlimmingConfig,
+  replaceImagesPricedAboveFlat,
   slimCompactionInput,
 } from '../services/compactionInputSlimming.js';
 import {
@@ -69,6 +71,49 @@ function splitModelBaseUrl(model: string): { model: string; baseUrl?: string } {
     model: modelPart,
     baseUrl: model.slice(idx + 1) || undefined,
   };
+}
+
+/**
+ * Whether a model/compaction selector routes to the main content generator:
+ * the resolved model is the main one, a spelled authType is the main one, and
+ * the `\0` endpoint pin matches the main base URL. That normalization is the
+ * only thing that makes `openai:test-model` and `test-model` one route;
+ * comparing route keys never would. Shared by `resolveForModel`'s early
+ * return and the compression service's route gate; a caller that resolves
+ * the selector itself keeps its own unresolvable-selector fallback
+ * (`resolveForModel` falls back to the main generator, the compression side
+ * to the cold path). The selector is split with `splitModelBaseUrl`, which
+ * changes three selector shapes versus the raw gate this replaces — a
+ * trailing empty pin segment (`"model\0"`) counts as unpinned, an empty
+ * model part drops the pin entirely, and only the first NUL splits the
+ * pin — all three pinned in `baseLlmClient.main-route-selector.test.ts`.
+ */
+export function isMainRouteSelector(selector: string, config: Config): boolean {
+  const { model, baseUrl: pin } = splitModelBaseUrl(selector);
+  return isMainRoute(
+    model,
+    pin,
+    resolveModelId(model, buildModelIdContext(config)),
+    config,
+  );
+}
+
+/**
+ * The route test on a selector the caller has already split and resolved, so
+ * `resolveForModel` does not resolve the same selector twice.
+ */
+export function isMainRoute(
+  model: string,
+  pin: string | undefined,
+  resolved: ResolvedModelId | undefined,
+  config: Config,
+): boolean {
+  const main = config.getContentGeneratorConfig();
+  return (
+    (resolved?.modelId ?? model) === config.getModel() &&
+    (!resolved?.authType || resolved.authType === main?.authType) &&
+    (pin === undefined || pin === main?.baseUrl)
+  );
 }
 
 /**
@@ -204,8 +249,23 @@ function estimateResponseSchemaTokens(schema: unknown): number {
  *   falls back to `DEFAULT_TOKEN_LIMIT` (200 000) and does not bind. That
  *   fabrication is pre-existing and shared with the main turn
  *   (`tokenLimit`), not something this budget introduces.
+ *
+ * Returns `undefined` when the window is too short for the request to carry
+ * an answer, or to share one with reasoning; `budgetOutputTokensForWindow`
+ * below decides what to send then.
+ *
+ * `pricedAtFlat` adds back to the room the tokens the kept media is priced
+ * above the flat estimate, which measures the request as the base priced it.
+ * `carryCeiling` emits a limit where the window does not bind as well, for a
+ * request this layer rebuilt: that one must not rely on each wire's own
+ * fallback, because the Responses wire reads no environment ceiling.
  */
-function budgetOutputTokensForWindow(
+interface SideQueryBudget {
+  config: GenerateContentConfig;
+  contents: Content[];
+}
+
+function measureOutputTokensForWindow(
   requestConfig: GenerateContentConfig,
   contents: Content[],
   model: string,
@@ -213,8 +273,11 @@ function budgetOutputTokensForWindow(
   resolvedContextWindowSize: number | undefined,
   imageTokenEstimate: number,
   tools?: Tool[],
-): GenerateContentConfig {
-  if (requestConfig.maxOutputTokens !== undefined) return requestConfig;
+  options: { pricedAtFlat?: number; carryCeiling?: boolean } = {},
+): SideQueryBudget | undefined {
+  if (requestConfig.maxOutputTokens !== undefined) {
+    return { config: requestConfig, contents };
+  }
 
   // The env override is an operator ceiling, not a licence to emit above the
   // model's own output maximum. Two wires apply no output clamp of their own —
@@ -248,15 +311,31 @@ function budgetOutputTokensForWindow(
     contentGeneratorConfig?.contextWindowSize,
   ].find((v): v is number => typeof v === 'number' && v > 0);
   const room =
-    (declaredWindow ?? tokenLimit(model, 'input')) -
+    (declaredWindow ??
+      tokenLimit(model, 'input', {
+        baseUrl: contentGeneratorConfig?.baseUrl,
+      })) +
+    (options.pricedAtFlat ?? 0) -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
     // prevent.
-    estimateContentTokens(contents, imageTokenEstimate) -
+    // The floor prices each kept image at no less than the resolved flat
+    // estimate (#17321 F2): the resolution charge can fall below what the
+    // provider actually transports, and that gap is exactly the
+    // non-retryable 400 this budget exists to prevent.
+    estimateContentTokens(
+      contents,
+      imageTokenEstimate,
+      imageTokenEstimate,
+      contentGeneratorConfig?.authType,
+      contentGeneratorConfig?.baseUrl,
+    ) -
     estimateSystemInstructionTokens(requestConfig.systemInstruction) -
     estimateToolTokens(tools) -
     estimateResponseSchemaTokens(requestConfig.responseJsonSchema);
+
+  const ceiling = explicitCeiling ?? defaultOutputCeiling(model);
 
   // A window the measured prompt all but fills is not this layer's to paper
   // over: `max_tokens: 12` would send a request that can only answer with a
@@ -267,15 +346,26 @@ function budgetOutputTokensForWindow(
   // that can still carry an answer, and it has to sit below the 3 192 the
   // tight-window case pins: `MIN_CLAMPED_OUTPUT_TOKENS` (4 000) is a floor that
   // can itself exceed a tight window, which is what this path must not do.
-  if (room < 256) return requestConfig;
+  // A ceiling that fits in what is left is the one exception: an answer capped
+  // at 128 tokens fits a 150-token room as the request stands.
+  if (room < 256 && room < ceiling) return undefined;
 
-  const ceiling = explicitCeiling ?? defaultOutputCeiling(model);
+  // The rebuilt request's limit stays within what the model can output too:
+  // the Gemini builder forwards the smaller of the configured ceiling and the
+  // request's limit to the SDK with no further clamp, and a backend that
+  // enforces the model limit rejects anything above it.
+  const modelLimit =
+    options.carryCeiling && hasExplicitOutputLimit(model)
+      ? tokenLimit(model, 'output')
+      : Number.POSITIVE_INFINITY;
+  const limit = Math.min(room, ceiling, modelLimit);
+
   // Only the window term is this layer's business: when it does not bind,
   // leave the request alone so each wire keeps applying whatever output limit
   // it applied before side queries were budgeted. Two wires apply none at all —
   // Gemini/Vertex (`llm-content-generator.ts`) and OpenAI Responses
   // (`responses-pipeline.ts`) — so always emitting one would cap them at
-  // `defaultOutputCeiling` (8 192 for `gemini-2.5-pro`, via the
+  // `defaultOutputCeiling` (8 192 for `gemini-2.0-flash`, via the
   // `[/^gemini-/, LIMITS['8k']]` row) and silently truncate side-query output
   // that used to be uncapped.
   //
@@ -283,7 +373,17 @@ function budgetOutputTokensForWindow(
   // below the room (env 2 000, room 3 000) an auto-ceiling test would emit
   // 3 000 and displace that value, since the ceiling-applying providers read
   // the override only when the request carries no output limit of its own.
-  if (room >= ceiling) return requestConfig;
+  //
+  // Two requests are the exception on every wire and carry the limit above. The
+  // one rebuilt without its costly images, because it is this layer's own. And
+  // one whose room is too small for an answer while a ceiling still fits it:
+  // the request goes as it stands, with the ceiling stated because the
+  // Responses wire reads no environment ceiling. A caller that asked for
+  // reasoning gets no such statement — half a ceiling that small is under the
+  // 1 024 a reasoning budget needs — and its request goes as it did before.
+  if (room >= ceiling && !options.carryCeiling && room >= 256) {
+    return { config: requestConfig, contents };
+  }
 
   // Reasoning is paid out of the same budget. The manual Anthropic route clamps
   // `budget_tokens` to `max_tokens - 1` and drops thinking below 1 024, so an
@@ -300,19 +400,88 @@ function budgetOutputTokensForWindow(
   // for.
   const thinking = requestConfig.thinkingConfig;
   if (!thinking || thinking.includeThoughts === false) {
-    return { ...requestConfig, maxOutputTokens: room };
+    return {
+      config: { ...requestConfig, maxOutputTokens: limit },
+      contents,
+    };
   }
   const thinkingBudget = Math.min(
-    thinking.thinkingBudget ?? room,
-    Math.floor(room / 2),
+    thinking.thinkingBudget ?? limit,
+    Math.floor(limit / 2),
   );
-  if (thinkingBudget < 1024) return requestConfig;
+  if (thinkingBudget < 1024) return undefined;
 
   return {
-    ...requestConfig,
-    maxOutputTokens: room,
-    thinkingConfig: { ...thinking, thinkingBudget },
+    config: {
+      ...requestConfig,
+      maxOutputTokens: limit,
+      thinkingConfig: { ...thinking, thinkingBudget },
+    },
+    contents,
   };
+}
+
+/**
+ * `measureOutputTokensForWindow`, with one recourse when the window is too
+ * short. An image is the one payload whose charge is priced by resolution, so
+ * it is the one that can carry a request across the cutoff that the flat
+ * estimate let through: the charge for a 4K screenshot is several times that
+ * estimate, and with it a request that had been capped went out with no limit
+ * at all (#17321). The request is then sent with the images priced above the
+ * flat estimate as the placeholders a model without image input would see, and
+ * a limit of its own on every wire. An image priced at the flat estimate is
+ * kept, and so is a request that was too short under that pricing as well:
+ * neither became short here. A side query can usually be answered from the
+ * text alone. When the replacement is too short too, the request goes out as
+ * built.
+ */
+function budgetOutputTokensForWindow(
+  requestConfig: GenerateContentConfig,
+  contents: Content[],
+  model: string,
+  contentGeneratorConfig: ContentGeneratorConfig | undefined,
+  resolvedContextWindowSize: number | undefined,
+  imageTokenEstimate: number,
+  tools?: Tool[],
+): SideQueryBudget {
+  const measured = measureOutputTokensForWindow(
+    requestConfig,
+    contents,
+    model,
+    contentGeneratorConfig,
+    resolvedContextWindowSize,
+    imageTokenEstimate,
+    tools,
+  );
+  if (measured) return measured;
+  const asBuilt: SideQueryBudget = { config: requestConfig, contents };
+  const { history: withoutGrownImages, pricedAboveFlat } =
+    replaceImagesPricedAboveFlat(contents, imageTokenEstimate);
+  if (pricedAboveFlat === 0) return asBuilt;
+  const basePriced = measureOutputTokensForWindow(
+    requestConfig,
+    contents,
+    model,
+    contentGeneratorConfig,
+    resolvedContextWindowSize,
+    imageTokenEstimate,
+    tools,
+    { pricedAtFlat: pricedAboveFlat },
+  );
+  if (basePriced) {
+    const replacement = measureOutputTokensForWindow(
+      requestConfig,
+      withoutGrownImages,
+      model,
+      contentGeneratorConfig,
+      resolvedContextWindowSize,
+      imageTokenEstimate,
+      tools,
+      { carryCeiling: true },
+    );
+    if (replacement) return replacement;
+  }
+  return asBuilt;
 }
 
 /**
@@ -366,6 +535,11 @@ export interface GenerateTextOptions {
    */
   maxAttempts?: number;
   /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
+  boundedRetries?: boolean;
+  /**
    * Stream the response instead of awaiting the whole non-streaming body.
    * Defaults to `false` (unchanged non-streaming behavior). Opt in to keep the
    * HTTP connection alive against BFF gateways whose `proxy_read_timeout` would
@@ -379,6 +553,11 @@ export interface GenerateTextOptions {
    * the adapter deliberately excludes the final message from cache marking.
    */
   promptCacheSharing?: boolean;
+  /**
+   * Mark only the system prompt for prompt caching, for a request whose
+   * conversation no later request resends.
+   */
+  promptCacheSystemOnly?: boolean;
   /**
    * When true, throw instead of silently falling back to the main generator if
    * a distinct generator for `model` can't be created (model not registered, or
@@ -439,6 +618,36 @@ function parseLooseJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
+// Fast models under `tool_choice: 'required'` occasionally misspell the sole
+// synthetic `respond_in_schema` tool name (e.g. `response_in_schema`) while
+// still returning schema-valid arguments. Accept that sole call only when the
+// arguments satisfy the declared schema and name at least one declared property.
+function matchesSchemaFallbackArgs(
+  schema: Record<string, unknown>,
+  args: unknown,
+): boolean {
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    return false;
+  }
+  if (SchemaValidator.validateStrict(schema, args) !== null) {
+    return false;
+  }
+  const properties = schema['properties'];
+  if (
+    typeof properties === 'object' &&
+    properties !== null &&
+    !Array.isArray(properties) &&
+    Object.keys(properties).length > 0
+  ) {
+    return Object.keys(args).some((key) =>
+      Object.prototype.hasOwnProperty.call(properties, key),
+    );
+  }
+  // A schema that declares no properties has no key to match on, so strict
+  // validation above is the whole guard: any valid object is accepted.
+  return true;
+}
+
 /**
  * Options for the generateJson utility function.
  */
@@ -475,6 +684,10 @@ export interface GenerateJsonOptions {
    * The maximum number of attempts for the request.
    */
   maxAttempts?: number;
+  /**
+   * Caller-owned bounded retry budget. Disables unattended persistent retries
+   * and provider SDK retries for this request.
+   */
   boundedRetries?: boolean;
 }
 
@@ -541,20 +754,23 @@ export class BaseLlmClient {
       model: requestModel,
       contextWindowSize: resolvedContextWindowSize,
     } = await this.resolveForModel(model);
+    // Keep signatures in the payload: converters use them for route-specific
+    // replay/demotion; budgetOutputTokensForWindow prices only wire-sent ones.
     const requestContents = slimCompactionInput(
       contents,
       contentGeneratorConfig.modalities,
     ).slimmedHistory;
-    const budgetedConfig = budgetOutputTokensForWindow(
-      requestConfig,
-      requestContents,
-      requestModel,
-      contentGeneratorConfig,
-      resolvedContextWindowSize,
-      resolveSlimmingConfig(this.config.getChatCompression?.())
-        .imageTokenEstimate,
-      tools,
-    );
+    const { config: budgetedConfig, contents: budgetedContents } =
+      budgetOutputTokensForWindow(
+        requestConfig,
+        requestContents,
+        requestModel,
+        contentGeneratorConfig,
+        resolvedContextWindowSize,
+        resolveSlimmingConfig(this.config.getChatCompression?.())
+          .imageTokenEstimate,
+        tools,
+      );
 
     try {
       const apiCall = () =>
@@ -574,7 +790,7 @@ export class BaseLlmClient {
                 functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
               },
             },
-            contents: requestContents,
+            contents: budgetedContents,
           },
           promptId ?? '',
         );
@@ -584,6 +800,7 @@ export class BaseLlmClient {
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
         persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -608,9 +825,13 @@ export class BaseLlmClient {
 
       const functionCalls = getFunctionCalls(result);
       if (functionCalls && functionCalls.length > 0) {
-        const functionCall = functionCalls.find(
-          (call) => call.name === 'respond_in_schema',
-        );
+        const functionCall =
+          functionCalls.find((call) => call.name === 'respond_in_schema') ??
+          (functionCalls.length === 1 &&
+          functionCalls[0]?.args &&
+          matchesSchemaFallbackArgs(schema, functionCalls[0].args)
+            ? functionCalls[0]
+            : undefined);
         if (functionCall && functionCall.args) {
           return functionCall.args as Record<string, unknown>;
         }
@@ -695,22 +916,24 @@ export class BaseLlmClient {
       contents,
       contentGeneratorConfig.modalities,
     ).slimmedHistory;
-    const budgetedConfig = budgetOutputTokensForWindow(
-      requestConfig,
-      requestContents,
-      requestModel,
-      contentGeneratorConfig,
-      resolvedContextWindowSize,
-      resolveSlimmingConfig(this.config.getChatCompression?.())
-        .imageTokenEstimate,
-    );
+    const { config: budgetedConfig, contents: budgetedContents } =
+      budgetOutputTokensForWindow(
+        requestConfig,
+        requestContents,
+        requestModel,
+        contentGeneratorConfig,
+        resolvedContextWindowSize,
+        resolveSlimmingConfig(this.config.getChatCompression?.())
+          .imageTokenEstimate,
+      );
 
     try {
       const request: PromptCacheSharingParameters = {
         model: requestModel,
         config: budgetedConfig,
-        contents: requestContents,
+        contents: budgetedContents,
         ...(options.promptCacheSharing && { promptCacheSharing: true }),
+        ...(options.promptCacheSystemOnly && { promptCacheSystemOnly: true }),
       };
 
       // Both branches resolve to the same `{ text, usage }` shape so a single
@@ -756,7 +979,8 @@ export class BaseLlmClient {
         ...(isolatedRequest && { singleAttempt: true }),
         authType: retryAuthType,
         extraRetryErrorCodes: retryErrorCodes,
-        persistentMode: isUnattendedMode(),
+        persistentMode: options.boundedRetries ? false : isUnattendedMode(),
+        ...(options.boundedRetries && { boundedRetries: true }),
         signal: abortSignal,
         heartbeatFn: (info) => {
           process.stderr.write(
@@ -866,13 +1090,15 @@ export class BaseLlmClient {
     const mainAuthType = mainGeneratorConfig?.authType;
     const mainBaseUrl = mainGeneratorConfig?.baseUrl;
     const mainRetryErrorCodes = mainGeneratorConfig?.retryErrorCodes;
-    const matchesMainBaseUrl =
-      requested.baseUrl === undefined || requested.baseUrl === mainBaseUrl;
-
+    // An unresolvable selector falls back to the main generator only when
+    // its endpoint pin does not point elsewhere; otherwise the shared
+    // predicate decides whether the request rides the main route, on the
+    // selector resolved above.
     if (
-      requestModel === mainModel &&
-      (!selector?.authType || selector.authType === mainAuthType) &&
-      matchesMainBaseUrl
+      (selector === undefined &&
+        (requested.baseUrl === undefined ||
+          requested.baseUrl === mainBaseUrl)) ||
+      isMainRoute(requested.model, requested.baseUrl, selector, this.config)
     ) {
       // The default URL can be shared by an implicit row and an explicit one.
       const pinnedModel =
@@ -922,17 +1148,33 @@ export class BaseLlmClient {
     // the generator that sends the request, even when the target differs.
     const fellBackToSessionGenerator =
       contentGeneratorConfig === mainGeneratorConfig;
+    const isForeignRouteFallback =
+      fellBackToSessionGenerator &&
+      ((resolvedModel !== undefined &&
+        (resolvedModel.authType !== mainAuthType ||
+          (resolvedModel.baseUrl || undefined) !==
+            (mainBaseUrl || undefined))) ||
+        (selector?.authType !== undefined &&
+          mainAuthType !== undefined &&
+          selector.authType !== mainAuthType) ||
+        (requested.baseUrl !== undefined && requested.baseUrl !== mainBaseUrl));
+    const effectiveModel =
+      isForeignRouteFallback && this.config.getModel()
+        ? mainModel
+        : targetModel;
 
     return {
       contentGenerator,
       contentGeneratorConfig,
       retryAuthType,
       retryErrorCodes,
-      model: targetModel,
+      model: effectiveModel,
       contextWindowSize: fellBackToSessionGenerator
         ? undefined
         : (contentGeneratorConfig?.contextWindowSize ??
-          knownTokenLimit(targetModel, 'input')),
+          knownTokenLimit(effectiveModel, 'input', {
+            baseUrl: contentGeneratorConfig?.baseUrl,
+          })),
     };
   }
 

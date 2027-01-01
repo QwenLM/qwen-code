@@ -8,11 +8,10 @@ import { useMemo, useState } from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../../../semantic-colors.js';
 import { RadioButtonSelect } from '../../shared/RadioButtonSelect.js';
-import {
-  redactUrlCredentials,
-  type Extension,
-} from '@qwen-code/qwen-code-core';
+import type { Extension } from '@qwen-code/qwen-code-core';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
 import { t } from '../../../../i18n/index.js';
+import type { ExtensionModRow } from '../../../../services/extension-mod-rows.js';
 import { extensionComponentsSummary } from '../../../../services/extension-components-summary.js';
 import { stripUnsafeCharacters } from '../../../utils/textUtils.js';
 
@@ -29,6 +28,8 @@ interface PluginDetailViewProps {
   scope: string;
   isFavorite: boolean;
   hasUpdateAvailable: boolean;
+  /** What the extension's Mod does in this session. */
+  modRows?: readonly ExtensionModRow[];
   isFocused: boolean;
   /** Whether to offer the favorite toggle (hidden in the Sources tab). */
   showFavorite?: boolean;
@@ -67,6 +68,7 @@ export const PluginDetailView = ({
   scope,
   isFavorite,
   hasUpdateAvailable,
+  modRows = [],
   isFocused,
   showFavorite = true,
   initialAction,
@@ -163,6 +165,15 @@ export const PluginDetailView = ({
         <InfoRow label={t('Components:')}>
           {extensionComponentsSummary(ext)}
         </InfoRow>
+        {modRows.map(({ label, text, isProblem }) => (
+          <InfoRow key={label} label={label}>
+            {isProblem ? (
+              <Text color={theme.status.warning}>{text}</Text>
+            ) : (
+              text
+            )}
+          </InfoRow>
+        ))}
       </Box>
 
       <Box flexDirection="column">

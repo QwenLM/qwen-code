@@ -4,21 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  AgentTask,
+  Config,
+  MonitorTask,
+  ShellTask,
+  WorkflowSnapshot,
+  WorkflowTask,
+} from '@qwen-code/qwen-code-core';
 import {
   buildBackgroundEntryLabel,
+  MAX_RETAINED_TERMINAL_AGENTS,
+} from '@qwen-code/qwen-code-core/agents/background-tasks.js';
+import {
   getSubagentSessionDir,
   MAX_AGENT_TRACE_NODES,
-  MAX_RETAINED_TERMINAL_AGENTS,
   readAgentMetaAsync,
   sanitizeFilenameComponent,
-  snapshotArgsUnavailable,
-  type AgentTask,
-  type Config,
-  type MonitorTask,
-  type ShellTask,
-  type WorkflowSnapshot,
-  type WorkflowTask,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { serializeWorkflowSnapshot } from '@qwen-code/acp-bridge/workflowHistory';
 import {
   nextCronJobFireMs,
   type CronJob,
@@ -123,6 +127,7 @@ function serializeAgentTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('subagentType', entry.subagentType),
     isBackgrounded: entry.isBackgrounded,
+    isIdle: false,
     // Nested-agent lineage for client-side tree rendering. AgentTask uses
     // `null` parentAgentId for top-level launches — normalize to absent.
     ...optionalField('parentAgentId', entry.parentAgentId ?? undefined),
@@ -158,13 +163,15 @@ export function serializeShellTask(
     | 'cwd'
     | 'pid'
     | 'exitCode'
+    | 'signal'
     | 'error'
     | 'toolUseId'
-  >,
+  > & { truncatedIds?: readonly string[] },
   now: number,
 ): ServeSessionShellTaskStatus {
   return {
     kind: 'shell',
+    isBackgrounded: true,
     id: entry.id,
     label: entry.description || entry.command,
     description: entry.description,
@@ -177,15 +184,21 @@ export function serializeShellTask(
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
+    ...optionalField('signal', entry.signal),
     ...optionalField('error', entry.error),
-    ...optionalField('toolUseId', entry.toolUseId),
+    ...optionalField(
+      'toolUseId',
+      entry.truncatedIds?.includes('toolUseId') ? undefined : entry.toolUseId,
+    ),
   };
 }
 
 function serializeMonitorTask(
   entry: MonitorTask,
   now: number,
+  includeRecentEvents: boolean,
 ): ServeSessionMonitorTaskStatus {
+  const shouldIncludeEvents = includeRecentEvents || entry.status === 'running';
   return {
     kind: 'monitor',
     id: entry.id,
@@ -198,6 +211,20 @@ function serializeMonitorTask(
     eventCount: entry.eventCount,
     lastEventTime: entry.lastEventTime,
     droppedLines: entry.droppedLines,
+    ...optionalField('cwd', entry.cwd),
+    ...optionalField('maxEvents', entry.maxEvents),
+    ...optionalField('idleTimeoutMs', entry.idleTimeoutMs),
+    ...optionalField('source', entry.source),
+    ...(shouldIncludeEvents &&
+    entry.recentEvents &&
+    entry.recentEvents.length > 0
+      ? {
+          recentEvents: entry.recentEvents.map((ev) => ({
+            at: ev.at,
+            line: ev.line,
+          })),
+        }
+      : {}),
     ...optionalField('endTime', entry.endTime),
     ...optionalField('pid', entry.pid),
     ...optionalField('exitCode', entry.exitCode),
@@ -276,76 +303,7 @@ function serializeWorkflowTask(
   };
 }
 
-function serializeWorkflowSnapshot(
-  snapshot: WorkflowSnapshot,
-): ServeSessionWorkflowTaskStatus {
-  return {
-    kind: 'workflow',
-    id: snapshot.runId,
-    ...optionalField('parentSessionId', snapshot.parentSessionId),
-    isHistorical: true,
-    ...optionalField('argsOmitted', snapshot.argsOmitted),
-    // The daemon's own answer, so a client never offers a retry or rerun it
-    // would refuse. `args` itself stays off the wire: it can be 256 KiB, and
-    // it is the caller's data.
-    ...optionalField(
-      'argsUnavailable',
-      // `true as const`: the field is `true | undefined`, and a plain `true`
-      // in this position widens to `boolean`.
-      snapshotArgsUnavailable(snapshot) === undefined
-        ? undefined
-        : (true as const),
-    ),
-    ...optionalField('toolUseId', snapshot.toolUseId),
-    ...optionalField('workflowName', snapshot.workflowName),
-    ...optionalField(
-      'sourceRef',
-      snapshot.sourceRef && { ...snapshot.sourceRef },
-    ),
-    ...optionalField(
-      'workflowCalls',
-      snapshot.workflowCalls?.map((call) => ({ ...call })),
-    ),
-    ...optionalField('workflowCallsTruncated', snapshot.workflowCallsTruncated),
-    ...optionalField('sourceRunId', snapshot.sourceRunId),
-    ...optionalField('startMode', snapshot.startMode),
-    label:
-      snapshot.meta?.name ??
-      snapshot.workflowName ??
-      snapshot.description ??
-      snapshot.runId,
-    description:
-      snapshot.meta?.description ?? snapshot.description ?? snapshot.runId,
-    status: snapshot.status,
-    startTime: snapshot.startTime,
-    ...optionalField('endTime', snapshot.endTime),
-    runtimeMs: runtimeMs(snapshot, snapshot.endTime ?? snapshot.startTime),
-    isBackgrounded: false,
-    currentPhase: snapshot.phases.at(-1) ?? null,
-    phaseVisits: (snapshot.phaseVisits ?? []).map((visit) => ({ ...visit })),
-    ...optionalField('plannedPhases', plannedPhases(snapshot.meta)),
-    dispatches: (snapshot.dispatches ?? []).map((dispatch) => ({
-      ...dispatch,
-      dependsOn: [...dispatch.dependsOn],
-    })),
-    agentsDispatched: snapshot.agentsDispatched,
-    agentsCompleted: snapshot.agentsCompleted,
-    agentsRespawned: snapshot.agentsRespawned ?? 0,
-    ...optionalField(
-      'sizeWarning',
-      snapshot.sizeWarning ? { ...snapshot.sizeWarning } : undefined,
-    ),
-    tokensSpent: snapshot.tokensSpent,
-    tokenBudgetTotal: snapshot.tokenBudgetTotal,
-    recentLogs: [...snapshot.recentLogs],
-    ...optionalField(
-      'events',
-      snapshot.events?.map((event) => ({ ...event })),
-    ),
-    pendingApprovalCount: 0,
-    ...optionalField('error', snapshot.error),
-  };
-}
+export { serializeWorkflowSnapshot };
 
 function serializeSessionScheduledTask(
   job: CronJob,
@@ -371,9 +329,10 @@ export function buildSessionTasksStatus(
   config: Config,
   now = Date.now(),
   workflowHistory: readonly WorkflowSnapshot[] = [],
-  options: { includeWorkflows?: boolean } = {},
+  options: { includeWorkflows?: boolean; includeMonitorEvents?: boolean } = {},
 ): ServeSessionTasksStatus {
   const includeWorkflows = options.includeWorkflows === true;
+  const includeMonitorEvents = options.includeMonitorEvents === true;
   const workflowTasks = includeWorkflows
     ? config.getWorkflowRunRegistry().list()
     : [];
@@ -392,7 +351,7 @@ export function buildSessionTasksStatus(
     ...config
       .getMonitorRegistry()
       .getAll()
-      .map((entry) => serializeMonitorTask(entry, now)),
+      .map((entry) => serializeMonitorTask(entry, now, includeMonitorEvents)),
     ...(includeWorkflows
       ? workflowTasks.map((entry) => serializeWorkflowTask(entry, now))
       : []),
@@ -415,11 +374,17 @@ export function buildSessionTasksStatus(
     )
     .sort((a, b) => a.createdAt - b.createdAt);
 
+  const videoTasks = config.getVideoTaskManager?.().list();
+  const startingWorkflowRunIds = includeWorkflows
+    ? (config.getWorkflowRunRegistry().listStartingBackgroundRunIds?.() ?? [])
+    : [];
   return {
     v: STATUS_SCHEMA_VERSION,
     sessionId,
     now,
     tasks,
+    ...(videoTasks?.length ? { videoTasks } : {}),
+    ...(startingWorkflowRunIds.length ? { startingWorkflowRunIds } : {}),
     scheduledTasks,
   };
 }

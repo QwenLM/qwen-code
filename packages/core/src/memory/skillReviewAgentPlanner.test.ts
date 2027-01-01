@@ -30,6 +30,8 @@ import {
 } from './skillReviewAgentPlanner.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { runForkedAgent } from '../agents/forkedAgent.js';
+import { evaluatePermissionFlow } from '../core/permissionFlow.js';
+import type { AnyToolInvocation } from '../tools/tools.js';
 
 vi.mock('../agents/forkedAgent.js', () => ({
   runForkedAgent: vi.fn(),
@@ -513,5 +515,36 @@ describe('skill-scoped shim registration-gate delegation (#10075)', () => {
       ['mcp__foo:bar__a.b'],
       identity,
     );
+  });
+});
+
+describe('skill review writes in a run that cannot ask', () => {
+  it.each([
+    ['a new skill', ['.qwen', 'skills', 'auto-skill-x', 'SKILL.md'], 'allow'],
+    ['a project file', ['src.ts'], 'deny'],
+  ] as const)('%s', async (_name, target, expected) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-allow-only-'));
+    try {
+      const scoped = createSkillScopedAgentConfig(
+        {
+          getProjectRoot: () => root,
+          getTargetDir: () => root,
+          getPermissionManager: () => undefined,
+          permissionsAllowOnly: [WRITE_FILE],
+        } as unknown as Config,
+        root,
+      );
+      const flow = await evaluatePermissionFlow(
+        scoped,
+        {
+          getDefaultPermission: async () => 'ask',
+        } as unknown as AnyToolInvocation,
+        WRITE_FILE,
+        { file_path: path.join(root, ...target), content: 'x' },
+      );
+      expect(flow.finalPermission).toBe(expected);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

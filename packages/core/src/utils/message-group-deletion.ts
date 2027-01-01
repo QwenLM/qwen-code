@@ -15,6 +15,7 @@ import type {
   UiTelemetryRecordPayload,
 } from '../services/chatRecordingService.js';
 import {
+  hasManualSkillActivation,
   prepareTranscriptRecords,
   selectActiveGeneratedUiStateRecordUuids,
   selectActiveSideArtifactRecordUuids,
@@ -182,6 +183,7 @@ export function parseMessageGroupTranscript(text: string): ChatRecord[] {
 
 const GROUP_SYSTEM_SUBTYPES = new Set([
   'slash_command',
+  'session_clear',
   'ui_telemetry',
   'at_command',
   'omni_recall',
@@ -195,6 +197,7 @@ const GROUP_SYSTEM_SUBTYPES = new Set([
   // had; the next durable request re-appends the current catalog anyway.
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'input_rejected',
 ]);
 
 export function rootOwnedTelemetrySubagentId(
@@ -287,6 +290,7 @@ export function getTranscriptMessageGroups(
   const active = prepareTranscriptRecords(records).records as ChatRecord[];
   const groups: MessageGroup[] = [];
   const groupsByPromptId = new Map<string, MessageGroup>();
+  const pendingInvocations = new Map<string, MessageGroup>();
   let group: MessageGroup | undefined;
   let owner: ChatRecord | undefined;
   let command: string | undefined;
@@ -318,8 +322,25 @@ export function getTranscriptMessageGroups(
         'Invalid slash command record',
       );
     }
+    const matchingLocalCommand =
+      slash?.phase === 'result' &&
+      slash.sentToModel === false &&
+      record.promptId !== undefined
+        ? groupsByPromptId.get(record.promptId)
+        : undefined;
+    if (matchingLocalCommand) {
+      matchingLocalCommand.recordIds.push(record.uuid);
+      continue;
+    }
     if (record.type === 'user' && record.subtype === undefined) {
-      if (
+      const invocation =
+        record.promptId && pendingInvocations.get(record.promptId);
+      if (record.promptId) pendingInvocations.delete(record.promptId);
+      if (invocation && hasManualSkillActivation(record.systemPayload)) {
+        group = invocation;
+        group.id = record.uuid;
+        if (record.daemonPromptId) group.promptId = record.daemonPromptId;
+      } else if (
         owner?.subtype === 'turn_attempt' &&
         record.daemonPromptId !== undefined &&
         owner.daemonPromptId === record.daemonPromptId
@@ -357,6 +378,9 @@ export function getTranscriptMessageGroups(
     } else if (slash?.phase === 'invocation') {
       group = { id: record.uuid, recordIds: [] };
       groups.push(group);
+      if (record.promptId && slash.sentToModel === false) {
+        pendingInvocations.set(record.promptId, group);
+      }
       command = slash.rawCommand;
       owner = record;
     } else if (slash?.phase === 'result' && command !== slash.rawCommand) {
@@ -597,7 +621,15 @@ export function deleteTranscriptMessageGroups(
   const removed = new Set(selected.flatMap((group) => group.recordIds));
   const removedPromptIds = new Set(
     records
-      .filter((record) => removed.has(record.uuid))
+      .filter((record) => {
+        if (!removed.has(record.uuid)) return false;
+        // An interrupted invocation has a pairing ID but owns no model input.
+        return (
+          record.subtype !== 'slash_command' ||
+          (record.systemPayload as SlashCommandRecordPayload).phase !==
+            'invocation'
+        );
+      })
       .map((record) => record.promptId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0),
   );
@@ -606,9 +638,13 @@ export function deleteTranscriptMessageGroups(
   );
   const displayCommandRecords = new Set(
     selected
-      .filter((group) =>
-        group.recordIds.some((id) => byId.get(id)?.subtype === 'slash_command'),
-      )
+      .filter((group) => {
+        const owner = byId.get(group.id);
+        if (hasManualSkillActivation(owner?.systemPayload)) return false;
+        return group.recordIds.some(
+          (id) => byId.get(id)?.subtype === 'slash_command',
+        );
+      })
       .flatMap((group) => group.recordIds),
   );
   const removedToolCalls = new Set(

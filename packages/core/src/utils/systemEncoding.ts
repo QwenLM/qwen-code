@@ -75,7 +75,13 @@ export function getCachedEncodingForBuffer(buffer: Buffer): string {
   // UTF-8 locale or unknown system encoding — try chardet
   const detected = detectEncodingFromBuffer(buffer);
   if (detected) {
-    return detected;
+    const decodable = toDecodableLabel(detected);
+    if (decodable) {
+      return decodable;
+    }
+    debugLogger.warn(
+      `Detected encoding "${detected}" is not supported by TextDecoder; falling back to "${cachedSystemEncoding ?? 'utf-8'}".`,
+    );
   }
 
   if (cachedSystemEncoding) {

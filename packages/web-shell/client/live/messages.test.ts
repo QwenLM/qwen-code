@@ -12,6 +12,7 @@ import { getTranslator } from '../i18n';
 import {
   LIVE_MESSAGES_AR,
   LIVE_MESSAGES_EN,
+  LIVE_MESSAGES_JA,
   LIVE_MESSAGES_RU,
   LIVE_MESSAGES_ZH,
 } from './messages';
@@ -55,12 +56,14 @@ describe('Live Voice messages', () => {
     expect(Object.keys(LIVE_MESSAGES_ZH).sort()).toEqual([...en].sort());
     expect(Object.keys(LIVE_MESSAGES_RU).sort()).toEqual([...en].sort());
     expect(Object.keys(LIVE_MESSAGES_AR).sort()).toEqual([...en].sort());
+    expect(Object.keys(LIVE_MESSAGES_JA).sort()).toEqual([...en].sort());
   });
 
   it('are replaced by a stub of the same shape in the transcript build', () => {
     expect(Object.keys(transcriptStub).sort()).toEqual([
       'LIVE_MESSAGES_AR',
       'LIVE_MESSAGES_EN',
+      'LIVE_MESSAGES_JA',
       'LIVE_MESSAGES_RU',
       'LIVE_MESSAGES_ZH',
     ]);
@@ -68,6 +71,7 @@ describe('Live Voice messages', () => {
     expect(transcriptStub.LIVE_MESSAGES_EN).toEqual({});
     expect(transcriptStub.LIVE_MESSAGES_ZH).toEqual({});
     expect(transcriptStub.LIVE_MESSAGES_RU).toEqual({});
+    expect(transcriptStub.LIVE_MESSAGES_JA).toEqual({});
   });
 
   // The transcript build drops this module. Whether anything the transcript

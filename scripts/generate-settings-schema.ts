@@ -23,9 +23,9 @@ import type {
   SettingDefinition,
   SettingItemDefinition,
   SettingsSchema,
-} from '../packages/cli/src/config/settingsSchema.js';
-import { getSettingsSchema } from '../packages/cli/src/config/settingsSchema.js';
-import { SETTINGS_VERSION } from '../packages/cli/src/config/settings.js';
+} from '../packages/settings/src/config/settingsSchema.js';
+import { getSettingsSchema } from '../packages/settings/src/config/settingsSchema.js';
+import { SETTINGS_VERSION } from '../packages/settings/src/config/settings.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { spawnSync } from 'node:child_process';
 
 import {
@@ -74,6 +75,7 @@ export function icuSmallNeedsProbe(icuSmall: unknown): boolean {
 
 /** True when the runtime might lack full ICU and needs the child probe. */
 function needsProbe(): boolean {
+  if (isCompiledBun()) return true;
   // Guard the Intl binding itself first: on a no-icu build the namespace may
   // not exist at all, and `typeof Intl.Segmenter` would throw ReferenceError
   // instead of reporting the missing segmenter.
@@ -87,6 +89,7 @@ function needsProbe(): boolean {
 
 /** Launch args for the probe child: forward an --icu-data-dir the user passed. */
 function probeArgs(): string[] {
+  if (isCompiledBun()) return ['--internal-icu-probe'];
   // A user who repairs ICU with Node's own --icu-data-dir has a working
   // parent; the child must see the same data directory or it faults and
   // misdiagnoses the host as ICU-less. Both the space and = forms occur.
@@ -114,6 +117,15 @@ export function assertFullIcuAvailable(probe: Probe = defaultProbe): void {
     result = probe(process.execPath, probeArgs());
   } catch {
     result = { status: null, signal: null, error: new Error('probe threw') };
+  }
+  if (
+    isCompiledBun() &&
+    (result.error || result.signal || result.status !== 0)
+  ) {
+    writeStderrLine(
+      'Qwen Code cannot start the interactive UI: the standalone Intl.Segmenter probe failed. Try the Node.js CLI with full ICU support.',
+    );
+    process.exit(1);
   }
   if (result.error) {
     // A child that never started is not a verdict on this host's ICU data:

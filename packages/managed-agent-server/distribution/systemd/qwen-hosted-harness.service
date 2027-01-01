@@ -12,7 +12,7 @@ WorkingDirectory=/srv/qwen-workspace
 EnvironmentFile=/etc/qwen-managed-agent/harness.env
 # The Broker URL and token for the Workspace tool path come from harness.env,
 # never from the command line.
-ExecStart=/usr/local/bin/qwen serve --profile hosted-harness --hostname 127.0.0.1 --port 4170 --no-web
+ExecStart=/usr/local/bin/qwen serve --profile hosted-harness --no-web
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=60s

@@ -17,6 +17,7 @@ import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscript
 vi.mock('@qwen-code/qwen-code-core/qwen/subscription-session.js', () => ({
   QwenSubscriptionSession: class {
     isSignedIn = () => true;
+    getIdentity = () => 'login';
   },
 }));
 
@@ -143,6 +144,26 @@ function stubConfig(overrides: Partial<Config>): Config {
 }
 
 describe('buildModelEntries', () => {
+  it('keeps the protocol visible for subscription video models', async () => {
+    const catalog = await import(
+      '@qwen-code/qwen-code-core/qwen/subscription-models.js'
+    );
+    const cached = vi
+      .spyOn(catalog, 'readCachedSubscriptionCatalog')
+      .mockReturnValueOnce({
+        revision: 'login',
+        scenes: { video: [{ id: 'clip' }] },
+      });
+    const config = stubConfig({
+      getModelProvidersConfig: () => ({}),
+      getProviderProtocolConfig: () => ({}),
+    });
+    const entry = buildModelEntries(config, 'video')[0];
+    expect(entry.description).toBeUndefined();
+    expect(entry.model?.videoProtocol).toBe('dashscope-video');
+    cached.mockRestore();
+  });
+
   it('only lists fresh discovery results, preserving scene order and API Key candidates', () => {
     const catalog: AvailableModel[] = [
       {
@@ -1208,6 +1229,35 @@ describe('applyModelSelection', () => {
       });
     });
 
+    it('selects the video endpoint without changing the chat or image model', async () => {
+      const baseUrl = 'https://video.example/v1';
+      const setVideoModel = vi.fn();
+      const config = resolvedConfig({
+        setVideoModel,
+        resolveVideoGenerationModel: () => ({
+          model: 'clip',
+          baseUrl,
+          apiKeyEnv: 'KEY',
+          videoProtocol: 'openai-videos',
+        }),
+      });
+      const { settings, written } = createFakeSettings();
+      const entry = modelRow({ id: 'clip', baseUrl });
+      const result = await applyModelSelection({
+        config,
+        settings,
+        entries: [entry],
+        mode: 'video',
+        selectionKey: entry.key,
+      });
+      expect(result.ok).toBe(true);
+      const value = 'openai:clip\0https://video.example/v1';
+      expect(written).toEqual([
+        { scope: SettingScope.User, key: 'videoModel', value },
+      ]);
+      expect(setVideoModel).toHaveBeenCalledWith(value);
+    });
+
     it('image mode applies the runtime image model before persisting imageModel', async () => {
       const setImageModel = vi.fn(async () => {});
       const switchModel = vi.fn(async () => {});
@@ -1782,7 +1832,7 @@ describe('MCP OAuth enrichment (real token state)', () => {
   });
 });
 
-vi.mock('../../config/mcpApprovals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
   loadMcpApprovals: () => ({
     setState: vi.fn(),
     getState: vi.fn(() => 'pending'),
@@ -1912,13 +1962,19 @@ describe('applyMcpServerAction (real server actions)', () => {
     expect(result.message).toContain('Enabled');
   });
 
-  it('clear-auth deletes stored tokens and disconnects', async () => {
-    const { MCPOAuthTokenStorage } = await import('@qwen-code/qwen-code-core');
-    const deleteCredentials = vi
-      .spyOn(MCPOAuthTokenStorage.prototype, 'deleteCredentials')
+  it('clear-auth revokes stored tokens and disconnects', async () => {
+    const { MCPOAuthProvider } = await import('@qwen-code/qwen-code-core');
+    const revokeAndClearCredentials = vi
+      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentials')
       .mockResolvedValue(undefined);
     const disconnectServer = vi.fn(async () => {});
     const config = stubConfig({
+      getMcpServers: (() => ({
+        srv: {
+          oauth: { enabled: true, clientId: 'cid' },
+          httpUrl: 'https://mcp.example/mcp',
+        },
+      })) as unknown as Config['getMcpServers'],
       getToolRegistry: (() => ({
         disconnectServer,
       })) as unknown as Config['getToolRegistry'],
@@ -1930,7 +1986,11 @@ describe('applyMcpServerAction (real server actions)', () => {
       serverInfo({ hasOAuthTokens: true }),
       'clear-auth',
     );
-    expect(deleteCredentials).toHaveBeenCalledWith('srv');
+    expect(revokeAndClearCredentials).toHaveBeenCalledWith(
+      'srv',
+      { enabled: true, clientId: 'cid' },
+      'https://mcp.example/mcp',
+    );
     expect(disconnectServer).toHaveBeenCalledWith('srv');
     expect(result.changed).toBe(true);
   });

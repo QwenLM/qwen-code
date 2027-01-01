@@ -12,7 +12,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,14 +22,30 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import {
+  hostileLaneEnvPatch,
+  withLaneEnvPollution,
+} from './lane-env-test-helper.mjs';
+import { createVitest, parseCLI } from 'vitest/node';
 import { parse, stringify } from 'yaml';
 
 import { hooks as pnpmHooks, workspacePackageNames } from '../../.pnpmfile.mjs';
 import { checkReleaseTarballExecBits } from '../check-release-tarball-exec-bits.mjs';
 import { getPinnedPnpmPackage } from '../pnpm-package.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
-import { INDEPENDENT_PACKAGES } from '../release-packages.mjs';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import {
+  CORE_NATIVE_PLATFORM_SPECS,
+  INDEPENDENT_PACKAGES,
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
+import {
+  isSessionScanPlatformSupported,
+  setupRipgrepBinaries,
+  setupSessionScanBinary,
+} from '../../packages/core/scripts/postinstall.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
 
@@ -38,6 +56,19 @@ const huskyTestEnv = {
   GIT_CONFIG_COUNT: '1',
   GIT_CONFIG_KEY_0: 'core.hooksPath',
   GIT_CONFIG_VALUE_0: '.husky/_',
+};
+// The lane script scopes workspaces from these CI job variables; the lane
+// fixtures pin full-lane behavior, so no spawn may inherit them.
+const ciSelectionEnv = {
+  GITHUB_EVENT_NAME: '',
+  QWEN_CI_WORKSPACE: '',
+  QWEN_CI_AFFECTED_WORKSPACES: '',
+  QWEN_CI_EXTRA_TESTS: '',
+  QWEN_CI_SKIP_UNIT_TESTS: '',
+  QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+  QWEN_CI_UNIT_TEST_ONLY: '',
+  QWEN_CI_TEST_CACHE_FILE: '',
+  QWEN_CI_AFFECTED_TESTS_FILE: '',
 };
 
 function readPackageJson() {
@@ -57,7 +88,12 @@ const heapCap = (value) => value?.match(/--max-old-space-size=(\d+)/)?.[1];
  * a packer pick the tree up, and optionally
  * `vendor/landlock-run/<platform>/qwen-landlock-run` binaries.
  */
-function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
+function writeVendoredBinaryFixture(
+  directory,
+  platforms,
+  landlock = {},
+  sessionScan = {},
+) {
   writeFileSync(
     path.join(directory, 'package.json'),
     JSON.stringify({
@@ -76,6 +112,12 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
   for (const [platform, mode] of Object.entries(landlock)) {
     binaries.push([`vendor/landlock-run/${platform}/qwen-landlock-run`, mode]);
   }
+  for (const [platform, mode] of Object.entries(sessionScan)) {
+    binaries.push([
+      `vendor/session-scan/${platform}/${platform.endsWith('-win32') ? 'qwen-session-scan.exe' : 'qwen-session-scan'}`,
+      mode,
+    ]);
+  }
   for (const [relative, mode] of binaries) {
     const binary = path.join(directory, relative);
     mkdirSync(path.dirname(binary), { recursive: true });
@@ -88,6 +130,43 @@ function writeVendoredBinaryFixture(directory, platforms, landlock = {}) {
 const releaseStepScript = readWorkflow('.github/scripts/run-release-step.sh');
 
 describe('package scripts', () => {
+  it('runs Oxlint in every package-local lint script that delegates to ESLint', () => {
+    // The root flat config hands the rules in `.oxlintrc.json` to Oxlint and
+    // disables them in ESLint, so an ESLint-only package script reports a clean
+    // run without enforcing them. Packages that ship their own flat config
+    // never load that block and stay ESLint-only.
+    const manifests = new Set();
+    for (const pattern of readPackageJson().workspaces ?? []) {
+      if (pattern.startsWith('!')) continue;
+      if (!pattern.endsWith('/*')) {
+        manifests.add(path.join(root, pattern, 'package.json'));
+        continue;
+      }
+      const parent = path.join(root, pattern.slice(0, -2));
+      if (!existsSync(parent)) continue;
+      for (const entry of readdirSync(parent, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          manifests.add(path.join(parent, entry.name, 'package.json'));
+        }
+      }
+    }
+
+    const offenders = [];
+    for (const manifest of [...manifests].filter(existsSync)) {
+      const directory = path.dirname(manifest);
+      if (readdirSync(directory).some((n) => /^eslint\.config\./.test(n))) {
+        continue;
+      }
+      const { scripts = {} } = JSON.parse(readFileSync(manifest, 'utf8'));
+      for (const name of ['lint', 'lint:fix']) {
+        const script = scripts[name];
+        if (!script || !/\beslint\b/.test(script)) continue;
+        if (!/\boxlint\b/.test(script)) offenders.push(`${manifest}:${name}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('keeps documented CI variable defaults in sync with workflows', () => {
     const guide = readWorkflow('docs/developers/development/ci-variables.md');
     const docRows = new Map(
@@ -986,11 +1065,11 @@ describe('package scripts', () => {
     );
     const job = workflow.jobs.install;
 
-    expect(job.strategy.matrix.os).toEqual([
-      'ubuntu-latest',
-      'macos-latest',
-      'windows-latest',
-    ]);
+    expect(job.strategy.matrix.os).toBe(
+      '${{ fromJSON((github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') && \'["ubuntu-latest","macos-latest","windows-latest"]\' || \'["ubuntu-latest"]\') }}',
+    );
+    expect(workflow.on.schedule).toEqual([{ cron: '29 16 * * *' }]);
+    expect(workflow.on).toHaveProperty('workflow_dispatch');
     expect(job.strategy['fail-fast']).toBe(false);
     expect(
       job.steps.find(
@@ -1028,7 +1107,12 @@ describe('package scripts', () => {
     );
 
     // A post-merge run is the only witness of a regression on main, so
-    // consecutive merges must not cancel each other.
+    // consecutive merges must not cancel each other — neither in-progress nor
+    // while queued (GitHub keeps only one pending run per concurrency group
+    // regardless of cancel-in-progress).
+    expect(workflow.concurrency.group).toBe(
+      "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+    );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
     );
@@ -1113,6 +1197,29 @@ describe('package scripts', () => {
     expect(created).toContain('new file mode');
   });
 
+  it('keeps the chokidar preflight needle on an added line of every handler', () => {
+    const buildScript = readFileSync(
+      path.join(root, 'scripts/build.js'),
+      'utf8',
+    );
+    const needle = buildScript.match(
+      /const chokidarPatchNeedle =\n?\s*'([^']+)'/,
+    )?.[1];
+    expect(needle).toBeDefined();
+
+    // Unlike the ink sentinel, the chokidar patch edits an existing file, so
+    // the needle only proves the patch is applied while it is an added line.
+    // Deriving it from the patch would not help: the preflight must not read
+    // patches/, which CI build caches and fixture repositories lack.
+    const addedLines = readFileSync(
+      path.join(root, 'patches/chokidar+4.0.3.patch'),
+      'utf8',
+    )
+      .split('\n')
+      .filter((line) => line.startsWith('+'));
+    expect(addedLines.filter((line) => line.includes(needle))).toHaveLength(2);
+  });
+
   it('keeps the root build above the heap ceiling that broke the CLI compile', () => {
     const { build } = readPackageJson().scripts;
     const cap = heapCap(build);
@@ -1138,6 +1245,35 @@ describe('package scripts', () => {
     // and install-time paths. A raise on the root entry point intended for
     // that compile must be mirrored here.
     expect(Number(pnpmCap)).toBeGreaterThanOrEqual(Number(buildCap));
+  });
+
+  it('routes hoisted tsc CLI calls to TypeScript 7 while keeping TypeScript 5.x JS API available', () => {
+    const pkg = readPackageJson();
+    expect(pkg.devDependencies?.['typescript-7']).toMatch(
+      /^npm:typescript@7\./,
+    );
+    expect(pkg.devDependencies?.typescript).toBeUndefined();
+    expect(pkg.dependencies?.typescript).toBeUndefined();
+
+    const isWindows = process.platform === 'win32';
+    const tscBin = isWindows
+      ? '.\\node_modules\\.bin\\tsc.cmd'
+      : path.join(root, 'node_modules', '.bin', 'tsc');
+    const result = spawnSync(tscBin, ['--version'], {
+      cwd: root,
+      encoding: 'utf8',
+      shell: isWindows,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toMatch(/^Version 7\./);
+
+    const jsApiPkg = JSON.parse(
+      readFileSync(
+        path.join(root, 'node_modules', 'typescript', 'package.json'),
+        'utf8',
+      ),
+    );
+    expect(jsApiPkg.version).toMatch(/^5\./);
   });
 
   it('keeps the web-shell build heap cap wrapping the whole build chain', () => {
@@ -1275,7 +1411,7 @@ describe('package scripts', () => {
       "QWEN_CI_SKIP_STANDALONE_RUNTIMES: \"${{ matrix.shard != 1 && '1' || '' }}\"",
     );
     // The step hands the shard and the retry to the lane script, which
-    // passes them to all three of its Vitest runs: the CLI and core suites in the main lane, and
+    // passes them to all three of its Vitest runs: the CLI, serve, and core suites in the main lane, and
     // the other workspaces and scripts/tests in the side lane.
     expect(step).toContain(
       '.github/scripts/ci/run-unit-test-lanes.sh "${retry_arg[@]}"',
@@ -1309,7 +1445,7 @@ describe('package scripts', () => {
 
   it('prints the side lane of a test step killed before its replay', () => {
     // The lane script replays the side lane only after the main lane ends,
-    // so a timeout or a cancel would lose every suite but the CLI and core
+    // so a timeout or a cancel would lose every suite but the CLI, serve, and core
     // ones. The step names the log outside the TMPDIR it removes, and the
     // next step prints whatever is left of it.
     const job = getWorkflowJob(
@@ -1335,30 +1471,6 @@ describe('package scripts', () => {
     ).toBeLessThan(
       job.indexOf("- name: 'Print the side lane of a killed test step'"),
     );
-  });
-
-  it('prepares terminal fonts in the isolated unit-test HOME', () => {
-    const job = getWorkflowJob(
-      readWorkflow('.github/workflows/ci.yml'),
-      'test',
-    );
-    const prepare = getWorkflowStep(
-      job,
-      'Prepare terminal fonts for unit tests',
-    );
-    const tests = getWorkflowStep(job, 'Run tests and generate reports');
-    const isolatedHome = "HOME: '${{ runner.temp }}/qwen-ci-home'";
-    expect(prepare).toContain(isolatedHome);
-    expect(tests).toContain(isolatedHome);
-    expect(prepare).toContain("steps.ci_profile.outputs.ci_profile == 'full'");
-    expect(prepare).toContain("runner.environment == 'self-hosted'");
-    expect(prepare).toContain(
-      'installer=.github/scripts/ecs-runner/install-qwen-font-baseline.sh',
-    );
-    expect(prepare).toContain('bash "${installer}" --user-terminal');
-    expect(prepare).not.toMatch(/^\s+continue-on-error:/m);
-    expect(prepare).not.toContain('sudo');
-    expect(job.indexOf(prepare)).toBeLessThan(job.indexOf(tests));
   });
 
   it('drops DAC capabilities for root unit tests on every CI command', () => {
@@ -1400,12 +1512,14 @@ describe('package scripts', () => {
 
   // `tail --pid` is GNU; the script runs only in the Linux test job.
   it.runIf(process.platform === 'linux')(
-    'runs every other suite beside the CLI and core suites',
+    'runs every other suite beside the CLI, serve, and core suites',
     () => {
-      // The CLI and core suites keep their workers busy for most of the
-      // step, while the other suites are small or wait on a few files and the
-      // standalone regression starts one runtime at a time, so the lane
-      // script runs all of those beside the CLI and core suites. Run it
+      // The CLI and core suites keep their workers busy for most of the step;
+      // serve is in the main lane because its runtime tests came here from the
+      // CLI suite and the rest of its suite is arriving. The other suites are
+      // small or wait on a few files and the standalone regression starts one
+      // runtime at a time, so the lane script runs all of those beside the CLI,
+      // serve, and core suites. Run it
       // against a stub npm: each lane runs what it should, beside the other,
       // every failure reaches the exit code, and the side lane's log comes
       // out whole after the main lane's.
@@ -1481,6 +1595,7 @@ describe('package scripts', () => {
         const allWorkspaces = {
           '@qwen-code/acp-bridge': 'vitest run',
           '@qwen-code/qwen-code': 'vitest run',
+          '@qwen-code/serve': 'vitest run',
           '@qwen-code/qwen-code-core': 'vitest run',
           '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
           '@qwen-code/web-templates': {},
@@ -1538,9 +1653,11 @@ describe('package scripts', () => {
               // In CI this suite runs inside the side lane, whose own log
               // ci.yml names here: never write to it.
               SIDE_LANE_LOG: sideLog,
+              GITHUB_STEP_SUMMARY: '',
               // ci.yml sets it on every shard but the first, this suite's
               // own run included: the passing case needs it unset.
               QWEN_CI_SKIP_STANDALONE_RUNTIMES: skipStandalone,
+              ...ciSelectionEnv,
               LANES: lanes,
               STUB_CALLS: calls,
               STUB_WORKSPACES: pkgGet,
@@ -1571,12 +1688,11 @@ describe('package scripts', () => {
               : [],
           };
         };
-        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
-        const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
-        const standalone =
-          'npm run test:standalone:runtimes:ci heap= workers=4/6';
-        const scriptsUnit =
-          'npm run test:scripts:unit -- --retry=2 heap= workers=2/3';
+        const ehpaDisable = '--disable-warning=UNDICI-EHPA';
+        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} ${ehpaDisable} workers=4/6`;
+        const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} ${ehpaDisable} workers=2/3`;
+        const standalone = `npm run test:standalone:runtimes:ci heap=${ehpaDisable} workers=4/6`;
+        const scriptsUnit = `npm run test:scripts:unit -- --retry=2 heap=${ehpaDisable} workers=2/3`;
 
         // The two lanes run at once, so only the side lane's order is fixed.
         const passing = run('passing');
@@ -1590,6 +1706,11 @@ describe('package scripts', () => {
         expect([...passing.calls].sort()).toEqual(
           [mainSuites, sideWorkspaces, standalone, scriptsUnit].sort(),
         );
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('hostile-ambient'),
+        );
+        expect(hostile.rc).toBe('0');
+        expect([...hostile.calls].sort()).toEqual([...passing.calls].sort());
         const order = (calls, line) => calls.indexOf(line);
         expect(order(passing.calls, sideWorkspaces)).toBeLessThan(
           order(passing.calls, standalone),
@@ -1686,19 +1807,20 @@ describe('package scripts', () => {
           );
         }
 
-        // With nothing left beside the CLI and core suites, the step fails
+        // With nothing left beside the CLI, serve, and core suites, the step fails
         // rather than fall back to the root's test:ci, which reruns every
         // suite.
         const nothingElse = run('nothing-else', {
           workspaces: {
             '@qwen-code/qwen-code': 'vitest run',
+            '@qwen-code/serve': 'vitest run',
             '@qwen-code/qwen-code-core': 'vitest run',
             '@qwen-code/web-templates': {},
           },
         });
         expect(nothingElse.rc).toBe('1');
         expect(nothingElse.stdout).toContain(
-          '::error::Found no workspaces to test beside the CLI and core suites.',
+          '::error::Found no workspaces to test beside the CLI, serve, and core suites.',
         );
         expect(nothingElse.calls).toEqual([]);
 
@@ -1818,29 +1940,29 @@ describe('package scripts', () => {
 
   it('keeps every copy of the permission-bit probe identical', () => {
     // The probe is copied, not shared: each package that uses it keeps its
-    // own copy, and cli, core and browser-use also keep its tests (wecom
+    // own copy, and serve, core and browser-use also keep its tests (wecom
     // inlines a smaller probe for its one case). A fix to one copy has to
     // reach the others, or the packages measure differently.
     const copies = {
       'permission-bits.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
         'packages/sdk-typescript/test/test-utils',
         'integrations/test-failure-explorer/src/test-utils',
       ],
       'permission-bits.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-fs.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
       'permission-bits.mocked-path.test.ts': [
-        'packages/cli/src/test-utils',
+        'packages/serve/src/support/test-utils',
         'packages/core/src/test-utils',
         'packages/browser-use/src/test-utils',
       ],
@@ -1867,6 +1989,7 @@ describe('package scripts', () => {
     const allWorkspaces = {
       '@qwen-code/acp-bridge': 'vitest run',
       '@qwen-code/qwen-code': 'vitest run',
+      '@qwen-code/serve': 'vitest run',
       '@qwen-code/qwen-code-core': 'vitest run',
       '@qwen-code/web-shell': 'vitest run --config vitest.config.ts',
       '@qwen-code/web-templates': {},
@@ -1894,7 +2017,7 @@ describe('package scripts', () => {
     );
     chmodSync(path.join(bin, 'npm'), 0o755);
     const heap = heapCap(readPackageJson().scripts['test:ci:workspaces']);
-    const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
+    const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} --disable-warning=UNDICI-EHPA workers=2/3`;
     const rpcReport = (workspace, version = '0.27.2') =>
       [
         `> ${workspace}@${version} test:ci`,
@@ -1939,7 +2062,9 @@ describe('package scripts', () => {
           VITEST_MAX_FORKS: '4',
           VITEST_MAX_THREADS: '6',
           SIDE_LANE_LOG: '',
+          GITHUB_STEP_SUMMARY: '',
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
+          ...ciSelectionEnv,
           STUB_CALLS: calls,
           STUB_WORKSPACES: JSON.stringify(allWorkspaces),
           STUB_FAIL: fail,
@@ -1972,11 +2097,44 @@ describe('package scripts', () => {
   }
 
   it.runIf(process.platform === 'linux')(
+    'summarizes workspace durations without changing a failed batch result',
+    () => {
+      const harness = laneRetryHarness();
+      const dir = mkdtempSync(path.join(tmpdir(), 'unit-times-'));
+      try {
+        const summary = path.join(dir, 'summary.md');
+        const result = harness.run('timings', {
+          report: [
+            '> @qwen-code/acp-bridge@0.29.10 test:ci',
+            '   Duration  12.34s (transform 1s, tests 45s)',
+            '> @qwen-code/web-shell@0.29.10 test:ci',
+            '   Duration  915ms (tests 400ms)',
+          ].join('\n'),
+          reportRc: '7',
+          extraEnv: { GITHUB_STEP_SUMMARY: summary },
+        });
+        expect(result.rc).toBe('7');
+        const table = readFileSync(summary, 'utf8');
+        expect(table).toContain('| `@qwen-code/acp-bridge` | 12.34s |');
+        expect(table).toContain('| `@qwen-code/web-shell` | 915ms |');
+      } finally {
+        harness.dispose();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'linux')(
     'retries a workspace whose only failure is the RPC timeout',
     () => {
       const harness = laneRetryHarness();
       try {
         const { run, rpcReport, passing, sideWorkspaces } = harness;
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('hostile-ambient'),
+        );
+        expect(hostile.rc).toBe(passing.rc);
+        expect([...hostile.calls].sort()).toEqual([...passing.calls].sort());
         // A suite whose every test passed can still exit non-zero because
         // Vitest's worker->main RPC budget expired on a contended host: main
         // runs 43018456551 and 43016357976 went red with 902 of 902 tests
@@ -2010,10 +2168,12 @@ describe('package scripts', () => {
         expect([...retried.calls].sort()).toEqual(
           [
             ...passing.calls,
-            sideWorkspaces.replace(
-              '--workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk',
-              '--workspace=@qwen-code/web-shell',
-            ),
+            sideWorkspaces
+              .replace(
+                '--workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk',
+                '--workspace=@qwen-code/web-shell',
+              )
+              .replace('workers=2/3', 'workers=1/1'),
           ].sort(),
         );
 
@@ -2026,6 +2186,14 @@ describe('package scripts', () => {
         expect(mainRetried.stdout).toContain(
           'Every test passed but Vitest reported the worker RPC timeout',
         );
+
+        expect(
+          mainRetried.calls.find((call) =>
+            call.startsWith(
+              'npm run test:ci --workspace=@qwen-code/qwen-code-core ',
+            ),
+          ),
+        ).toContain('workers=2/3');
 
         // An operator can make the first failure stand without a PR.
         const retryOff = run('rpc-retry-off', {
@@ -2472,15 +2640,14 @@ describe('package scripts', () => {
   );
 
   it.runIf(process.platform === 'linux')(
-    'runs the workspace retry loop for every configured round',
+    'retries only while the latest suite report proves an RPC timeout',
     () => {
       const harness = laneRetryHarness();
       try {
         const { run, rpcReport } = harness;
         // RPC_RETRY is a count: with 2, the affected workspace is attempted
         // three times (the batch plus two re-runs) and a stall that outlives
-        // them still fails, which is the only shape that reaches the loop's
-        // second round and its status reset.
+        // them still fails.
         const twoRounds = run('workspace-two-rounds', {
           report: rpcReport('@qwen-code/web-shell'),
           reportOnce: false,
@@ -2492,6 +2659,22 @@ describe('package scripts', () => {
             call.includes('--workspace=@qwen-code/web-shell'),
           ).length,
         ).toBe(3);
+
+        for (const [name, match] of [
+          ['workspace-error', '--workspace=@qwen-code/web-shell'],
+          ['scripts-error', 'test:scripts:unit'],
+        ]) {
+          const failure = run(name, {
+            report: rpcReport('@qwen-code/web-shell'),
+            reportMatch: match,
+            fail: match,
+            rpcRetry: '2',
+          });
+          expect(failure.rc, failure.stdout).toBe('7');
+          expect(
+            failure.calls.filter((call) => call.includes(match)),
+          ).toHaveLength(2);
+        }
       } finally {
         harness.dispose();
       }
@@ -2500,12 +2683,12 @@ describe('package scripts', () => {
 
   it('keeps both copies of the slow-test-host predicate identical', () => {
     // The predicate is copied, not shared, and each copy's header says to keep
-    // them in sync. The files are not byte-identical (only the cli copy also
+    // them in sync. The files are not byte-identical (only the serve copy also
     // exports slowHostBudgetMs), so compare the shared function itself. A
     // threshold tweak that reaches one copy and not the other silently splits
     // the suites the two packages put on the raised budgets.
     const copies = [
-      'packages/cli/src/test-utils/slow-test-host.ts',
+      'packages/serve/src/support/test-utils/slow-test-host.ts',
       'packages/core/src/test-utils/slow-test-host.ts',
     ];
     const bodies = copies.map((file) => {
@@ -2525,12 +2708,15 @@ describe('package scripts', () => {
   it('bounds the CI unit step so a hang fails instead of stalling', () => {
     // #10490's run 3 was cancelled at ~60 minutes, leaving behind
     // orphaned test processes; a stall reads as a timeout, not a failure.
+    // A recent main shard finished in 54m58s. The 60-minute step cap leaves
+    // five more minutes for loaded hosts, while the 75-minute job cap reserves
+    // time for setup and diagnostics. See docs/developers/development/ci-variables.md.
     const job = getWorkflowJob(
       readWorkflow('.github/workflows/ci.yml'),
       'test',
     );
     const step = getWorkflowStep(job, 'Run tests and generate reports');
-    expect(step).toContain('timeout-minutes: 45');
+    expect(step).toContain('timeout-minutes: 60');
     // The step cap is the one that must fire: it fails the step and leaves
     // the job alive for the diagnostic steps below it, while a job timeout
     // cancels the job and skips them.
@@ -2553,12 +2739,38 @@ describe('package scripts', () => {
   it('limits SDK integration tests through the forks pool', () => {
     const packageJson = readPackageJson();
 
-    expect(packageJson.scripts['test:integration:sdk:sandbox:none']).toContain(
-      '--poolOptions.forks.maxForks 2',
+    for (const script of [
+      'test:integration:sdk:sandbox:none',
+      'test:integration:sdk:sandbox:docker',
+      'test:integration:sdk:release',
+    ]) {
+      expect(packageJson.scripts[script]).toContain(
+        '--poolOptions.forks.maxForks 2',
+      );
+    }
+  });
+
+  it('selects exactly the named test file for each SDK release filter', async () => {
+    const { scripts } = readPackageJson();
+    const { filter, options } = parseCLI(
+      scripts['test:integration:sdk:release'],
     );
-    expect(
-      packageJson.scripts['test:integration:sdk:sandbox:docker'],
-    ).toContain('--poolOptions.forks.maxForks 2');
+    expect(filter.length).toBeGreaterThan(0);
+
+    const suite = await createVitest('test', { ...options, watch: false });
+    try {
+      for (const entry of filter) {
+        const files = await suite.globTestSpecifications([
+          path.posix.normalize(entry),
+        ]);
+        expect(
+          files.map(({ moduleId }) => path.normalize(moduleId)),
+          entry,
+        ).toEqual([path.resolve(root, 'integration-tests', entry)]);
+      }
+    } finally {
+      await suite.close();
+    }
   });
 
   it('cleans package build artifacts before checking the serve fast path bundle', () => {
@@ -2931,9 +3143,19 @@ describe('package scripts', () => {
     );
 
     expect(buildJob).toContain("name: 'Check Serve Fast Path Bundle'");
-    expect(buildJob).toContain('npm run check:serve-fast-path-bundle');
+    expect(buildJob).not.toContain('npm run check:serve-fast-path-bundle');
+    expect(serveFastPathStep).toContain("DEV: 'true'");
+    expect(serveFastPathStep).toContain('npm run bundle');
+    expect(serveFastPathStep).not.toContain('npm run build');
+    expect(serveFastPathStep).not.toContain('scripts/build.js');
+    expect(serveFastPathStep).toContain(
+      'node scripts/check-serve-fast-path-bundle.js',
+    );
+    expect(buildJob.indexOf(buildStep)).toBeLessThan(
+      buildJob.indexOf(serveFastPathStep),
+    );
     expect(buildJob.indexOf(serveFastPathStep)).toBeLessThan(
-      buildJob.indexOf(buildStep),
+      buildJob.indexOf(packStep),
     );
     expect(buildJob.indexOf(uploadStep)).toBeGreaterThan(
       buildJob.indexOf(packStep),
@@ -2948,8 +3170,11 @@ describe('package scripts', () => {
     expect(workspaceTestStep).toContain(
       '.github/scripts/run-release-workspace-tests.sh',
     );
-    expect(workspaceTestScript).toContain('npm run test:release:workspaces');
-    expect(workspaceTestScript).not.toContain('npm run test:ci');
+    expect(workspaceTestScript).toContain(
+      "NODE_OPTIONS='--max-old-space-size=3072'",
+    );
+    expect(workspaceTestScript).toContain("'--coverage.enabled=false'");
+    expect(workspaceTestScript).not.toContain('npm run test:ci --workspaces');
     expect(scriptsTestStep).toContain('npm run test:scripts');
     for (const cappedStep of [workspaceTestStep, scriptsTestStep]) {
       for (const name of ['VITEST_MAX_THREADS', 'VITEST_MAX_FORKS']) {
@@ -2976,8 +3201,8 @@ describe('package scripts', () => {
       ) || [];
 
     // The validation jobs reuse the anchored install step; only the anchor
-    // definition plus prepare, build_release, and publish are textual copies.
-    expect(installSteps.length).toBe(4);
+    // definition plus prepare and publish are textual copies.
+    expect(installSteps.length).toBe(3);
     for (const installStep of installSteps.slice(0, 2)) {
       expect(installStep).toContain('npm run generate');
     }
@@ -2992,8 +3217,11 @@ describe('package scripts', () => {
 
     for (const jobName of ['integration_none', 'integration_docker']) {
       const integrationJob = getWorkflowJob(workflow, jobName);
+      expect(integrationJob).toContain('- *download_release_build');
+      expect(integrationJob).toContain('- *unpack_release_build');
       const buildStep = getWorkflowStep(integrationJob, 'Build Bundle');
-      expect(buildStep).toContain('npm run build && npm run bundle');
+      expect(buildStep).toContain('npm run bundle');
+      expect(buildStep).not.toContain('npm run build');
     }
 
     const publishJob = getWorkflowJob(workflow, 'publish');
@@ -3116,12 +3344,21 @@ describe('package scripts', () => {
             'x64-win32': 0o644,
           },
           { 'x64-linux': 0o755 },
+          {
+            'x64-linux': 0o755,
+            'arm64-linux': 0o755,
+            'arm64-darwin': 0o755,
+            'x64-win32': 0o644,
+          },
         );
         const { entries } = checkReleaseTarballExecBits(fixture);
         expect(entries.map(([name]) => name)).toEqual([
           'package/vendor/landlock-run/x64-linux/qwen-landlock-run',
           'package/vendor/ripgrep/arm64-darwin/rg',
           'package/vendor/ripgrep/x64-linux/rg',
+          'package/vendor/session-scan/arm64-darwin/qwen-session-scan',
+          'package/vendor/session-scan/arm64-linux/qwen-session-scan',
+          'package/vendor/session-scan/x64-linux/qwen-session-scan',
         ]);
         for (const [name, mode] of entries) {
           expect(mode & 0o111, name).toBe(0o111);
@@ -3141,6 +3378,7 @@ describe('package scripts', () => {
           fixture,
           { 'x64-linux': 0o755 },
           { 'x64-linux': 0o644 },
+          { 'x64-linux': 0o755 },
         );
         expect(() => checkReleaseTarballExecBits(fixture)).toThrow(
           /package\/vendor\/landlock-run\/x64-linux\/qwen-landlock-run: 0644 lacks an exec bit/,
@@ -3153,6 +3391,7 @@ describe('package scripts', () => {
           writeVendoredBinaryFixture(
             shrunk,
             { 'arm64-linux': 0o755 },
+            { 'x64-linux': 0o755 },
             { 'x64-linux': 0o755 },
           );
           mkdirSync(path.join(shrunk, 'vendor', 'ripgrep', 'x64-linux'), {
@@ -3175,6 +3414,9 @@ describe('package scripts', () => {
           mkdirSync(path.join(empty, 'vendor', 'landlock-run'), {
             recursive: true,
           });
+          mkdirSync(path.join(empty, 'vendor', 'session-scan'), {
+            recursive: true,
+          });
           expect(() => checkReleaseTarballExecBits(empty)).toThrow(
             /no spawned vendored executables under/,
           );
@@ -3187,12 +3429,318 @@ describe('package scripts', () => {
     },
   );
 
+  it.skipIf(!arePermissionBitsEnforced())(
+    'release tarball gate verifies split dist-native platform packages and rejects leaked main binaries',
+    () => {
+      const workspace = mkdtempSync(path.join(tmpdir(), 'cli-split-gate-'));
+      const distDir = path.join(workspace, 'dist');
+      const nativeRoot = path.join(workspace, 'dist-native');
+      try {
+        mkdirSync(path.join(distDir, 'vendor', 'tree-sitter'), {
+          recursive: true,
+        });
+        writeFileSync(
+          path.join(distDir, 'vendor', 'tree-sitter', 'tree-sitter-bash.wasm'),
+          'wasm',
+        );
+        writeFileSync(
+          path.join(distDir, 'package.json'),
+          JSON.stringify({
+            name: '@qwen-code/qwen-code',
+            version: '1.2.3',
+            files: ['vendor'],
+            optionalDependencies: Object.fromEntries(
+              NATIVE_PLATFORM_PACKAGES.map((name) => [name, '1.2.3']),
+            ),
+          }),
+        );
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          const pkgDir = path.join(nativeRoot, spec.id);
+          mkdirSync(pkgDir, { recursive: true });
+          writeFileSync(
+            path.join(pkgDir, 'package.json'),
+            JSON.stringify({
+              name: spec.packageName,
+              version: '1.2.3',
+              os: [spec.os],
+              cpu: [spec.cpu],
+              files: ['vendor'],
+            }),
+          );
+          for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+            if (!spec.requiredTools.includes(tool)) continue;
+            const binPath = path.join(
+              pkgDir,
+              'vendor',
+              tool,
+              spec.vendorDir,
+              binaryName(spec.os),
+            );
+            mkdirSync(path.dirname(binPath), { recursive: true });
+            writeFileSync(binPath, '#!/bin/sh\n');
+            chmodSync(binPath, spec.os === 'win32' ? 0o644 : 0o755);
+          }
+        }
+
+        const { entries } = checkReleaseTarballExecBits(distDir);
+        expect(entries.map(([name]) => name)).toContain(
+          'linux-x64:package/vendor/ripgrep/x64-linux/rg',
+        );
+        expect(entries.map(([name]) => name)).toContain(
+          'linux-riscv64:package/vendor/session-scan/riscv64-linux/qwen-session-scan',
+        );
+        expect(entries.map(([name]) => name)).toContain(
+          'darwin-arm64:package/vendor/session-scan/arm64-darwin/qwen-session-scan',
+        );
+        for (const [name, mode] of entries) {
+          expect(mode & 0o111, name).toBe(0o111);
+        }
+
+        // Dropping exec bit in a native package must fail.
+        const linuxRg = path.join(
+          nativeRoot,
+          'linux-x64',
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        );
+        chmodSync(linuxRg, 0o644);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: package\/vendor\/ripgrep\/x64-linux\/rg: 0644 lacks an exec bit/,
+        );
+        chmodSync(linuxRg, 0o755);
+
+        // Missing or mismatched optionalDependencies pin in dist/package.json must fail.
+        const distPkgPath = path.join(distDir, 'package.json');
+        const originalDistPkg = readFileSync(distPkgPath, 'utf8');
+        const badDistPkg = JSON.parse(originalDistPkg);
+        badDistPkg.optionalDependencies['@qwen-code/native-darwin-arm64'] =
+          '0.0.1';
+        writeFileSync(distPkgPath, JSON.stringify(badDistPkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /darwin-arm64: main optionalDependencies\[@qwen-code\/native-darwin-arm64\] \(0\.0\.1\) !== 1\.2\.3/,
+        );
+        const extraNativePkg = JSON.parse(originalDistPkg);
+        extraNativePkg.optionalDependencies['@qwen-code/native-freebsd-x64'] =
+          '1.2.3';
+        writeFileSync(distPkgPath, JSON.stringify(extraNativePkg));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /unexpected native optionalDependency in main package\.json: @qwen-code\/native-freebsd-x64/,
+        );
+
+        // A malformed 6-package manifest with an empty or mismatched RISC-V pin must fail.
+        const emptyRiscvPin = JSON.parse(originalDistPkg);
+        emptyRiscvPin.optionalDependencies['@qwen-code/native-linux-riscv64'] =
+          '';
+        writeFileSync(distPkgPath, JSON.stringify(emptyRiscvPin));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: main optionalDependencies\[@qwen-code\/native-linux-riscv64\] \(\) !== 1\.2\.3/,
+        );
+
+        // Removing the RISC-V directory while the 6-package manifest declares it must fail.
+        writeFileSync(distPkgPath, originalDistPkg);
+        const riscvDir = path.join(nativeRoot, 'linux-riscv64');
+        const riscvBackup = path.join(workspace, 'linux-riscv64-backup');
+        renameSync(riscvDir, riscvBackup);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-riscv64: missing native package directory/,
+        );
+
+        // A historical 5-package commit (frozen to the literal 5 pre-riscv64
+        // package names without linux-riscv64) must pass with all 10 Unix
+        // executables verified (darwin-x64 ships session-scan since S3).
+        const fivePkgManifest = {
+          ...JSON.parse(originalDistPkg),
+          optionalDependencies: {
+            '@qwen-code/native-linux-x64': '1.2.3',
+            '@qwen-code/native-linux-arm64': '1.2.3',
+            '@qwen-code/native-darwin-arm64': '1.2.3',
+            '@qwen-code/native-darwin-x64': '1.2.3',
+            '@qwen-code/native-win32-x64': '1.2.3',
+          },
+        };
+        writeFileSync(distPkgPath, JSON.stringify(fivePkgManifest));
+        const fivePkgResult = checkReleaseTarballExecBits(distDir);
+        expect(fivePkgResult.entries).toHaveLength(10);
+        expect(
+          fivePkgResult.entries.some(([name]) =>
+            name.startsWith('linux-riscv64:'),
+          ),
+        ).toBe(false);
+
+        // Dropping one of the 5 core platforms from a split manifest must still fail.
+        const fourCoreManifest = JSON.parse(JSON.stringify(fivePkgManifest));
+        delete fourCoreManifest.optionalDependencies[
+          '@qwen-code/native-linux-x64'
+        ];
+        writeFileSync(distPkgPath, JSON.stringify(fourCoreManifest));
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /linux-x64: main optionalDependencies\[@qwen-code\/native-linux-x64\] \(undefined\) !== 1\.2\.3/,
+        );
+
+        // Restore 6-package state before checking leaked binaries.
+        renameSync(riscvBackup, riscvDir);
+        writeFileSync(distPkgPath, originalDistPkg);
+        expect(CORE_NATIVE_PLATFORM_SPECS).toHaveLength(5);
+
+        // Leaking vendored binary back into dist/ must fail.
+        const leakedRg = path.join(
+          distDir,
+          'vendor',
+          'ripgrep',
+          'x64-linux',
+          'rg',
+        );
+        mkdirSync(path.dirname(leakedRg), { recursive: true });
+        writeFileSync(leakedRg, '#!/bin/sh\n');
+        chmodSync(leakedRg, 0o755);
+        expect(() => checkReleaseTarballExecBits(distDir)).toThrow(
+          /the CLI tarball still bundles split vendored binaries/,
+        );
+      } finally {
+        rmSync(workspace, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'core postinstall restores 0755 on linux/riscv64 session-scan helper and skips unsupported pairs',
+    () => {
+      expect(isSessionScanPlatformSupported('linux', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('linux', 'riscv64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'x64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'arm64')).toBe(true);
+      expect(isSessionScanPlatformSupported('darwin', 'riscv64')).toBe(false);
+      expect(isSessionScanPlatformSupported('win32', 'x64')).toBe(false);
+
+      const tmp = mkdtempSync(path.join(tmpdir(), 'core-postinstall-riscv64-'));
+      try {
+        const riscvBin = path.join(tmp, 'riscv64-linux', 'qwen-session-scan');
+        mkdirSync(path.dirname(riscvBin), { recursive: true });
+        writeFileSync(riscvBin, '#!/bin/sh\n');
+        chmodSync(riscvBin, 0o644);
+
+        const darwinRiscvBin = path.join(
+          tmp,
+          'riscv64-darwin',
+          'qwen-session-scan',
+        );
+        mkdirSync(path.dirname(darwinRiscvBin), { recursive: true });
+        writeFileSync(darwinRiscvBin, '#!/bin/sh\n');
+        chmodSync(darwinRiscvBin, 0o644);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'linux',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(true);
+        expect(statSync(riscvBin).mode & 0o777).toBe(0o755);
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'darwin',
+            arch: 'riscv64',
+            vendorDir: tmp,
+          }),
+        ).toBe(false);
+        expect(statSync(darwinRiscvBin).mode & 0o777).toBe(0o644);
+      } finally {
+        rmSync(tmp, { force: true, recursive: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'core postinstall clears macOS quarantine via execFileSync without shell interpolation on hostile paths',
+    () => {
+      const postinstallSource = readFileSync(
+        path.join(root, 'packages/core/scripts/postinstall.js'),
+        'utf8',
+      );
+      expect(postinstallSource).not.toMatch(/\bexecSync\b/);
+
+      const tmp = mkdtempSync(path.join(tmpdir(), 'core-postinstall-xattr-'));
+      const originalPath = process.env.PATH;
+      try {
+        const marker = path.join(tmp, 'pwned-marker');
+        const argsLog = path.join(tmp, 'xattr-args.log');
+        const binDir = path.join(tmp, 'bin');
+        mkdirSync(binDir, { recursive: true });
+        const fakeXattr = path.join(binDir, 'xattr');
+        writeFileSync(
+          fakeXattr,
+          `#!/bin/sh\nprintf '%s\\t%s\\t%s\\t%s\\n' "$#" "$1" "$2" "$3" >> ${JSON.stringify(argsLog)}\n`,
+        );
+        chmodSync(fakeXattr, 0o755);
+
+        // Directory name containing $(...), backticks, and embedded double quotes
+        // that would execute via /bin/sh if passed to execSync(`xattr ... "${path}"`).
+        const hostileVendorDir = path.join(
+          tmp,
+          `dir-$(touch ${marker})-\`touch ${marker}\`-"quote"`,
+        );
+        const sessionBin = path.join(
+          hostileVendorDir,
+          'arm64-darwin',
+          'qwen-session-scan',
+        );
+        const rgBin = path.join(hostileVendorDir, 'arm64-darwin', 'rg');
+        mkdirSync(path.dirname(sessionBin), { recursive: true });
+        writeFileSync(sessionBin, '#!/bin/sh\n');
+        writeFileSync(rgBin, '#!/bin/sh\n');
+        chmodSync(sessionBin, 0o644);
+        chmodSync(rgBin, 0o644);
+
+        process.env.PATH = `${binDir}${path.delimiter}${originalPath ?? ''}`;
+
+        expect(
+          setupSessionScanBinary({
+            platform: 'darwin',
+            arch: 'arm64',
+            vendorDir: hostileVendorDir,
+          }),
+        ).toBe(true);
+        expect(
+          setupRipgrepBinaries({
+            platform: 'darwin',
+            arch: 'arm64',
+            vendorDir: hostileVendorDir,
+          }),
+        ).toBe(true);
+
+        expect(existsSync(marker)).toBe(false);
+        expect(statSync(sessionBin).mode & 0o777).toBe(0o755);
+        expect(statSync(rgBin).mode & 0o777).toBe(0o755);
+
+        const lines = readFileSync(argsLog, 'utf8')
+          .trim()
+          .split('\n')
+          .map((l) => l.split('\t'));
+        expect(lines).toEqual([
+          ['3', '-d', 'com.apple.quarantine', sessionBin],
+          ['3', '-d', 'com.apple.quarantine', rgBin],
+        ]);
+      } finally {
+        if (originalPath === undefined) {
+          delete process.env.PATH;
+        } else {
+          process.env.PATH = originalPath;
+        }
+        rmSync(tmp, { force: true, recursive: true });
+      }
+    },
+  );
+
   it('meets npm trusted publishing requirements', () => {
     for (const [workflowPath, jobName, publishStepName] of [
       ['.github/workflows/release.yml', 'publish', 'Publish npm packages'],
       [
         '.github/workflows/release-sdk.yml',
-        'release-sdk',
+        'publish',
         'Publish @qwen-code/sdk',
       ],
       [
@@ -3229,7 +3777,6 @@ describe('package scripts', () => {
     }
 
     for (const packageDirectory of [
-      'integrations/external-context-mem0',
       'packages/audio-capture',
       'packages/cli',
       'packages/channels/base',
@@ -3258,17 +3805,16 @@ describe('package scripts', () => {
   });
 
   it('fast-tracks trusted autofix issue triggers before LLM assessment', () => {
-    const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
-    const issueJob = getWorkflowJob(workflow, 'issue-autofix');
-    const scanStep = getWorkflowStep(issueJob, 'Find candidate issues');
-    const fastTrackStep = getWorkflowStep(issueJob, 'Fast-track decision');
-    const assessStep = getWorkflowStep(issueJob, 'Assess candidates');
-
-    expect(issueJob.indexOf(scanStep)).toBeLessThan(
-      issueJob.indexOf(fastTrackStep),
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
     );
-    expect(issueJob.indexOf(fastTrackStep)).toBeLessThan(
-      issueJob.indexOf(assessStep),
+    const scanJob = getWorkflowJob(issueWorkflow, 'scan');
+    const scanStep = getWorkflowStep(scanJob, 'Find candidate issues');
+    const fastTrackStep = getWorkflowStep(scanJob, 'Fast-track decision');
+    const assessJob = getWorkflowJob(issueWorkflow, 'assess');
+
+    expect(scanJob.indexOf(scanStep)).toBeLessThan(
+      scanJob.indexOf(fastTrackStep),
     );
     expect(fastTrackStep).toContain("id: 'fasttrack'");
     expect(fastTrackStep).toContain('FAST_TRACK=false');
@@ -3278,24 +3824,33 @@ describe('package scripts', () => {
     expect(fastTrackStep).toContain(
       'Fast-tracked: trusted trigger bypasses LLM assessment.',
     );
-    expect(assessStep).toContain(
-      "steps.fasttrack.outputs.fast_tracked != 'true'",
+    // Assessment moved to its own job in the issue-lane split, so "before
+    // assessment" is now scan exporting the flag plus assess gating on it.
+    expect(scanJob).toContain(
+      "fast_tracked: '${{ steps.fasttrack.outputs.fast_tracked }}'",
     );
+    expect(assessJob).toContain("needs: ['scan']");
+    expect(assessJob).toContain("needs.scan.outputs.fast_tracked != 'true'");
+    expect(assessJob).toContain("name: 'Assess candidates'");
   });
 
   it('skips autofix install-time prepare without disabling dependency scripts', () => {
     const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
+    );
 
     // review-address restores the shared build-cli bundle instead of
-    // compiling, so its install step is npm ci only; the other two jobs
+    // compiling, so its install step is npm ci only; the other jobs
     // still build from sources. Husky hooks are re-armed after the
     // prepare-skip only where git commits happen (build-cli never commits).
-    for (const [jobName, stepName, armsHooks] of [
-      ['issue-autofix', 'Install dependencies and build', true],
-      ['build-cli', 'Install dependencies and build', false],
-      ['review-address', 'Install dependencies', true],
+    for (const [source, jobName, stepName, armsHooks] of [
+      [issueWorkflow, 'assess', 'Install dependencies and build', true],
+      [issueWorkflow, 'develop', 'Install dependencies and build', true],
+      [workflow, 'build-cli', 'Install dependencies and build', false],
+      [workflow, 'review-address', 'Install dependencies', true],
     ]) {
-      const job = getWorkflowJob(workflow, jobName);
+      const job = getWorkflowJob(source, jobName);
       const installStep = getWorkflowStep(job, stepName);
 
       expect(installStep).toContain("QWEN_SKIP_PREPARE: '1'");
@@ -3311,6 +3866,9 @@ describe('package scripts', () => {
 
   it('runs changed autofix tests instead of full touched-package suites', () => {
     const workflow = readWorkflow('.github/workflows/qwen-autofix.yml');
+    const issueWorkflow = readWorkflow(
+      '.github/workflows/qwen-autofix-issue.yml',
+    );
     const reviewVerificationRunner = readWorkflow(
       '.github/scripts/run-autofix-review-verification.sh',
     );
@@ -3318,7 +3876,7 @@ describe('package scripts', () => {
 
     for (const verificationBody of [
       getWorkflowStep(
-        getWorkflowJob(workflow, 'issue-autofix'),
+        getWorkflowJob(issueWorkflow, 'develop'),
         'Verification gate',
       ),
       reviewVerificationRunner,
@@ -3327,7 +3885,7 @@ describe('package scripts', () => {
         'npm run test --workspace "${p}" --if-present -- --changed origin/main --passWithNoTests',
       );
       expect(verificationBody).toContain(
-        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh"',
+        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh" --tests)',
       );
       expect(verificationBody).toContain('pkg.scripts?.test');
       expect(verificationBody).toContain('!= *vitest*');

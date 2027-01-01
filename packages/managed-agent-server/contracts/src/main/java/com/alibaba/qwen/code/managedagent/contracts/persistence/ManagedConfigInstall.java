@@ -14,6 +14,9 @@ import java.util.Set;
 public final class ManagedConfigInstall {
     public static final String KIND = "hosted-extension-config";
     private static final long MAX = 9_007_199_254_740_991L;
+    private static final List<String> CONTENT_FIELDS = List.of("kind", "formatVersion", "command", "mode",
+            "phaseOperationId", "configRevision", "previousConfigRevision", "phase", "previousBundleRef",
+            "restoresBundleRef", "bundleRef", "rootSnapshotRef", "stageAckRefs", "enableAckRefs", "error");
     private static final Set<String> PHASES = Set.of("preparing", "prepared", "committed", "active", "recovery_required", "failed");
     private static final Map<String, Set<String>> TRANSITIONS = Map.of(
             "preparing", Set.of("prepared", "failed"), "prepared", Set.of("committed", "failed"),
@@ -122,6 +125,10 @@ public final class ManagedConfigInstall {
     }
 
     public static void successor(JsonNode previous, JsonNode next) {
+        successor(previous, next, null);
+    }
+
+    public static void successor(JsonNode previous, JsonNode next, JsonNode active) {
         require(next);
         if (!isPackageConfig(previous)) {
             check("preparing".equals(next.path("phase").asText()) && "apply".equals(next.path("mode").asText())
@@ -129,6 +136,12 @@ public final class ManagedConfigInstall {
             return;
         }
         require(previous);
+        if (active != null) {
+            require(active);
+        }
+        if (moves(previous, next, active)) {
+            return;
+        }
         String phase = previous.path("phase").asText();
         if (!previous.get("operationId").equals(next.get("operationId"))) {
             check(Set.of("active", "failed").contains(phase)
@@ -156,6 +169,40 @@ public final class ManagedConfigInstall {
             check(previous.get("bundleRef").equals(next.get("bundleRef")),
                     "Prepared configuration changed");
         }
+    }
+
+    /**
+     * Whether the active configuration only follows its Workspace to another Runtime, after its own is gone for good.
+     * A failed change left {@code active} in use, so the move must match that record on every content field except
+     * {@code rootSnapshotRef}, which must change.
+     */
+    public static boolean moves(JsonNode previous, JsonNode next) {
+        return moves(previous, next, null);
+    }
+
+    public static boolean moves(JsonNode previous, JsonNode next, JsonNode active) {
+        if (!isPackageConfig(previous) || !isPackageConfig(next) || !"active".equals(next.path("phase").asText())) {
+            return false;
+        }
+        JsonNode current;
+        if ("active".equals(previous.path("phase").asText())) {
+            current = previous;
+        } else if ("failed".equals(previous.path("phase").asText())
+                && "apply".equals(previous.path("mode").asText())
+                && isPackageConfig(active)
+                && "active".equals(active.path("phase").asText())
+                && previous.path("previousConfigRevision").asLong() == active.path("configRevision").asLong()
+                && previous.path("previousBundleRef").path("digest").equals(active.path("bundleRef").path("digest"))) {
+            current = active;
+        } else {
+            return false;
+        }
+        for (String field : CONTENT_FIELDS) {
+            if (current.path(field).equals(next.path(field)) == "rootSnapshotRef".equals(field)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static boolean barrier(JsonNode body) {

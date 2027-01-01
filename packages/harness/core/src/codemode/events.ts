@@ -112,6 +112,7 @@ export function emitCodeModeScriptEvent(
       ...(event.unshownImages ? { unshown_images: event.unshownImages } : {}),
     },
   });
+
 }
 
 /** A direct call refused because a running cell owns its agent's tool execution. */
@@ -131,4 +132,5 @@ export function emitCodeModeGuardRejected(
       ...(origin.mode ? { mode: origin.mode } : {}),
     },
   });
+
 }

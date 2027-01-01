@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { t } from '../../i18n/index.js';
 import type { TextBuffer } from '../components/shared/text-buffer.js';
@@ -110,11 +110,14 @@ interface UseVoiceInputArgs {
 
 interface UseVoiceInputReturn {
   status: VoiceInputStatus;
+  /** Reads the current activity before React has rendered the status. */
+  isActive?(): boolean;
   /** Live partial transcript during streaming (empty otherwise). */
   interimText: string;
   /** Recent input level 0..1 during recording (for a waveform). */
   audioLevel: number;
   handleKeypress: (key: Key) => boolean;
+  cancelRecording?: () => void;
 }
 
 function formatError(error: unknown): string {
@@ -219,6 +222,7 @@ export function useVoiceInput({
       setStatus(next);
     }
   }, []);
+  const isActive = useCallback(() => statusRef.current !== 'idle', []);
 
   const clearReleaseTimer = useCallback(() => {
     if (releaseTimerRef.current) {
@@ -686,5 +690,12 @@ export function useVoiceInput({
     ],
   );
 
-  return { status, interimText, audioLevel, handleKeypress };
+  return {
+    status,
+    isActive,
+    interimText,
+    audioLevel,
+    handleKeypress,
+    cancelRecording,
+  };
 }

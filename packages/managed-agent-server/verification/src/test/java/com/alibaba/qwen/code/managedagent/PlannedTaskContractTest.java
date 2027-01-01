@@ -120,6 +120,34 @@ class PlannedTaskContractTest {
         assertThat(failures).isEmpty();
     }
 
+    // #22906: a delegation names its target Workspace from the start and the
+    // Session and Turn there together, and no other kind names any of them.
+    @Test
+    void onlyADelegationNamesItsTarget() {
+        String target = "0d7f3c2e-5b6a-4e1f-8a9b-abcdef012345";
+        ObjectNode started = task("running", 2L, null, "cancel")
+                .put("kind", "session_delegation")
+                .put("target_workspace_id", "workspace-2");
+        accept("a delegation before its target exists", started);
+        accept("a delegation with its target", started.deepCopy()
+                .put("target_session_id", target)
+                .put("target_turn_id", "turn-2"));
+        reject("a target Session without its Turn", started.deepCopy()
+                .put("target_session_id", target));
+        reject("a target Turn without its Session", started.deepCopy()
+                .put("target_turn_id", "turn-2"));
+        reject("a delegation without its Workspace",
+                task("running", 2L, null).put("kind", "session_delegation"));
+        reject("a delegation with a child Session", started.deepCopy()
+                .put("child_session_id", target));
+        for (String field : List.of("target_workspace_id",
+                "target_session_id", "target_turn_id")) {
+            reject("a child agent with " + field, task("running", 2L, null)
+                    .put("kind", "child_agent").put(field, target));
+        }
+        assertThat(failures).isEmpty();
+    }
+
     @Test
     void taskEventsKeepOneShapePerType() {
         check("PublicTaskEvent", "state_changed",

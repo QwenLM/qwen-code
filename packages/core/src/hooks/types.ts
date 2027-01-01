@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type { ChildProcess } from 'child_process';
+import type { Part, PartListUnion } from '@google/genai';
 import type { ToolArtifact } from '../tools/tools.js';
 import type { TaskStatus } from '../agents/tasks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isCommandHookArgs } from '../utils/exec-hook-config.js';
+import { isHookIfRule } from './hook-if-rule.js';
 
 export {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
@@ -102,10 +104,16 @@ export interface CommandHookConfig {
    * these arguments and no shell.
    */
   args?: string[];
+  /** Only false opts this command out of eager checkout during lazy session startup. */
+  requiresCheckout?: boolean;
+  /** Executable as configured, before settings environment expansion. */
+  commandForDisplay?: string;
   /** Args as configured, before settings environment expansion, for display. */
   argsForDisplay?: string[];
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   timeout?: number;
   source?: HooksConfigSource;
   env?: Record<string, string>;
@@ -113,6 +121,10 @@ export interface CommandHookConfig {
   shell?: 'bash' | 'powershell';
   /** Custom status message to display while hook is executing */
   statusMessage?: string;
+  onFailure?: HookOnFailure;
+  if?: string;
+  /** Skill frontmatter only: remove the hook after its first successful run. */
+  once?: boolean;
 }
 
 /**
@@ -127,10 +139,19 @@ export interface HttpHookConfig {
   if?: string;
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   statusMessage?: string;
   once?: boolean;
   source?: HooksConfigSource;
+  onFailure?: HookOnFailure;
 }
+
+/**
+ * What happens to the action when a command or HTTP hook fails: `block`
+ * treats the failure as the hook's exit code 2.
+ */
+export type HookOnFailure = 'continue' | 'block';
 
 /**
  * Hook execution outcome - describes the result of hook execution
@@ -208,8 +229,11 @@ export interface PromptHookConfig {
   timeout?: number;
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   source?: HooksConfigSource;
   statusMessage?: string;
+  if?: string;
 }
 
 /**
@@ -270,18 +294,93 @@ export function formatCommandHook(
     .join(' ');
 }
 
+const ON_FAILURE_BLOCKING_EVENTS: ReadonlySet<HookEventName> = new Set([
+  HookEventName.PreToolUse,
+  HookEventName.PostToolUse,
+  HookEventName.PostToolBatch,
+  HookEventName.UserPromptSubmit,
+  HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
+  HookEventName.PermissionRequest,
+  HookEventName.TodoCreated,
+]);
+
+export function onFailureNoEffectReason(
+  config: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string | undefined {
+  if (config.type !== HookType.Command && config.type !== HookType.Http) {
+    return `${config.type} hooks`;
+  }
+  if (config.type === HookType.Command && config.async === true) {
+    return 'async hooks';
+  }
+  if (
+    eventName !== undefined &&
+    (!ON_FAILURE_BLOCKING_EVENTS.has(eventName) ||
+      (eventName === HookEventName.TodoCreated &&
+        phase === HookPhase.PostWrite))
+  ) {
+    return `${eventName} hooks`;
+  }
+  return undefined;
+}
+
+export function withOnFailure(
+  hook: CommandHookConfig | HttpHookConfig,
+  key: string,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return hook.onFailure === 'block' &&
+    onFailureNoEffectReason(hook, eventName, phase) === undefined
+    ? `${key}:onFailure=block`
+    : key;
+}
+
 /**
  * Generate a unique key for a hook configuration
  */
-export function getHookKey(hook: HookConfig): string {
+export function getHookKey(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return withIf(hook, getHookKeyWithoutIf(hook, eventName, phase));
+}
+
+/**
+ * Keeps copies of one hook with different `if` conditions apart. A malformed
+ * `if` is ignored, so it does not set its hook apart either.
+ */
+export function withIf(hook: HookConfig, key: string): string {
+  return 'if' in hook && isHookIfRule(hook.if) ? `${key}:if=${hook.if}` : key;
+}
+
+function getHookKeyWithoutIf(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
   const name = hook.name ?? '';
   switch (hook.type) {
     case HookType.Command: {
       const identity = commandHookIdentity(hook);
-      return name ? `${name}:${identity}` : identity;
+      return withOnFailure(
+        hook,
+        name ? `${name}:${identity}` : identity,
+        eventName,
+        phase,
+      );
     }
     case HookType.Http:
-      return name ? `${name}:${hook.url}` : hook.url;
+      return withOnFailure(
+        hook,
+        name ? `${name}:${hook.url}` : hook.url,
+        eventName,
+        phase,
+      );
     case HookType.Function:
       return name
         ? `${name}:${hook.id ?? 'function'}`
@@ -656,6 +755,36 @@ export function toUpdatedToolInput(
   }
 }
 
+function toReplacementPart(value: unknown): Part | null {
+  if (typeof value === 'string') return { text: value };
+  if (!isPlainObject(value)) return null;
+  if (typeof value['text'] === 'string') return { text: value['text'] };
+  const media = value['inlineData'];
+  return isPlainObject(media) &&
+    typeof media['mimeType'] === 'string' &&
+    typeof media['data'] === 'string'
+    ? { inlineData: { mimeType: media['mimeType'], data: media['data'] } }
+    : null;
+}
+
+/**
+ * A hook's replacement for the output the model sees, in the shape of
+ * `tool_response.llmContent`: `undefined` when absent, `null` when present but
+ * not an object whose `llmContent` is a string or text and inline-data parts.
+ */
+export function toUpdatedToolOutput(
+  value: unknown,
+): PartListUnion | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value)) return null;
+  const content = value['llmContent'];
+  if (typeof content === 'string') return content;
+  const parts = (Array.isArray(content) ? content : [content]).map(
+    toReplacementPart,
+  );
+  return parts.includes(null) ? null : (parts as Part[]);
+}
+
 /**
  * Specific hook output class for PostToolUse events.
  * Default behavior is to allow tool usage if the hook does not explicitly set a decision.
@@ -683,6 +812,11 @@ export class PostToolUseHookOutput extends DefaultHookOutput {
         'PostToolUseHookOutput: No explicit reason set, defaulting to "No reason provided"',
       );
     }
+  }
+
+  /** See {@link toUpdatedToolOutput}. */
+  getUpdatedToolOutput(): PartListUnion | null | undefined {
+    return toUpdatedToolOutput(this.hookSpecificOutput?.['updatedToolOutput']);
   }
 }
 
@@ -914,6 +1048,7 @@ export interface PostToolUseOutput extends HookOutput {
     hookEventName: 'PostToolUse';
     additionalContext?: string;
     artifacts?: ToolArtifact[];
+    updatedToolOutput?: { llmContent: PartListUnion };
   };
 }
 
@@ -1166,6 +1301,7 @@ export interface SessionStartInput extends HookInput {
   source: SessionStartSource;
   model: string;
   agent_type?: AgentType;
+  session_title?: string;
 }
 
 /**
@@ -1176,6 +1312,9 @@ export interface SessionStartOutput extends HookOutput {
     hookEventName: 'SessionStart';
     additionalContext?: string;
     watchPaths?: string[];
+    sessionTitle?: string;
+    reloadSkills?: boolean;
+    initialUserMessage?: string;
   };
 }
 
@@ -1494,6 +1633,13 @@ export interface HookExecutionPlan {
   hookConfigs: HookConfig[];
   hookSources?: HooksConfigSource[];
   sequential: boolean;
+  /**
+   * Optional per-hook sequential group identifier aligned 1:1 with
+   * `hookConfigs`. Hooks sharing a non-undefined group id run serially with
+   * input chaining; hooks with `undefined` or distinct group ids run
+   * concurrently.
+   */
+  sequentialGroupIds?: ReadonlyArray<string | undefined>;
 }
 
 /**
@@ -1502,6 +1648,12 @@ export interface HookExecutionPlan {
 export interface PendingAsyncHook {
   hookId: string;
   hookName: string;
+  /**
+   * Optional per-hook identity for deduplicating repeated failure notices
+   * (for example exec-form hooks that share an executable like `node` but
+   * differ in `args`). Falls back to `hookName` when omitted.
+   */
+  dedupKey?: string;
   hookEvent: HookEventName;
   sessionId: string;
   startTime: number;

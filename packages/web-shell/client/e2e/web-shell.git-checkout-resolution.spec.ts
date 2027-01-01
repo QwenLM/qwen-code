@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   installMockDaemon,
   type MockDaemonController,
@@ -99,7 +99,7 @@ test('dirty checkout offers stash and switch, keeping the entry named @smoke', a
   ).toBeVisible();
 });
 
-test('dirty checkout offers discard and switch behind a confirm @smoke', async ({
+test('dirty checkout offers discard and switch behind a confirm', async ({
   page,
 }, testInfo) => {
   const scenario = createGitWorkspaceScenario({ gitCheckoutDirty: true });
@@ -130,7 +130,7 @@ test('dirty checkout offers discard and switch behind a confirm @smoke', async (
   await expect(popover).not.toBeVisible();
 });
 
-test('cancelling the checkout resolution sends nothing @smoke', async ({
+test('cancelling the checkout resolution sends nothing', async ({
   page,
 }, testInfo) => {
   const scenario = createGitWorkspaceScenario({ gitCheckoutDirty: true });
