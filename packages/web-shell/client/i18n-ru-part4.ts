@@ -423,6 +423,7 @@ export const RU_PART4: Record<
   'shell.card.aborted': 'Прервано',
   'shell.card.timedOut': 'Время ожидания истекло',
   'shell.card.failed': 'Ошибка',
+  'toolSummary.matches': (v) => `Совпадений: ${v?.count}`,
   'shell.card.exitCode': (v) => `код выхода ${v?.code}`,
   'shell.card.rerun': 'Запустить снова',
   'shell.card.edit': 'Изменить команду',

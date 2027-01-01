@@ -3739,6 +3739,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'shell.card.aborted': '已中止',
   'shell.card.timedOut': '已逾時',
   'shell.card.failed': '失敗',
+  'toolSummary.matches': (v) => `${v?.count} 處相符`,
   'shell.card.exitCode': (v) => `退出碼 ${v?.code}`,
   'shell.card.rerun': '重新執行',
   'shell.card.edit': '編輯命令',

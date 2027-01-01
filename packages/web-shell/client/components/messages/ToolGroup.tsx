@@ -99,6 +99,8 @@ import {
   isMachineToolDescription,
   getAdvisorDisplayText,
   getToolSummaryDescription,
+  collapsedReadDescription,
+  getCollapsedToolResult,
   getToolResultSummary,
   isAdvisorToolName,
   isAskUserQuestionToolName,
@@ -997,13 +999,19 @@ function DefaultToolHeaderExtra({
   );
 }
 
-function ToolHeaderExtra({ info }: { info: ToolHeaderExtraRenderInfo }) {
+function ToolHeaderExtra({
+  info,
+  description = info.description,
+}: {
+  info: ToolHeaderExtraRenderInfo;
+  description?: string;
+}) {
   const { renderToolHeaderExtra } = useWebShellCustomization();
   const customExtra = renderToolHeaderExtra?.(info);
   if (customExtra) return <>{customExtra}</>;
   return (
     <DefaultToolHeaderExtra
-      description={info.description}
+      description={description}
       machine={isMachineToolDescription(
         info.tool,
         info.description,
@@ -1154,9 +1162,11 @@ function getSingleToolSummaryInfo(
 
 function SingleToolSummary({
   tool,
+  resultMode,
   workspaceCwd,
 }: {
   tool: ACPToolCall;
+  resultMode: 'collapsed' | 'expanded' | 'off';
   workspaceCwd?: string;
 }) {
   const { t, language } = useI18n();
@@ -1187,6 +1197,18 @@ function SingleToolSummary({
   }
 
   const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
+  let result = '';
+  let displayDescription: string | undefined;
+  if (import.meta.env.MODE !== 'transcript' && resultMode !== 'off') {
+    const description =
+      baseInfo.kind === 'read'
+        ? collapsedReadDescription(tool, baseInfo.description, workspaceCwd)
+        : baseInfo.description;
+    if (resultMode === 'collapsed' || description !== baseInfo.description) {
+      result = getCollapsedToolResult(tool, description, t);
+      if (result) displayDescription = description;
+    }
+  }
   const activity = isLiveAgent ? getAgentCurrentToolHint(tool, t) : '';
   const info = isLiveAgent
     ? {
@@ -1205,7 +1227,8 @@ function SingleToolSummary({
         {!info.hideDisplayName && (
           <span className={styles.lineName}>{info.displayName}</span>
         )}
-        <ToolHeaderExtra info={info} />
+        <ToolHeaderExtra info={info} description={displayDescription} />
+        {result && <bdi className="shrink-0 tabular-nums">· {result}</bdi>}
       </span>
     </>
   );
@@ -2844,6 +2867,13 @@ export const ToolGroup = memo(function ToolGroup({
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}
+                resultMode={
+                  documentMode || renderToolHeaderExtra
+                    ? 'off'
+                    : showGroupContent
+                      ? 'expanded'
+                      : 'collapsed'
+                }
                 workspaceCwd={workspaceCwd}
               />
             ) : (
