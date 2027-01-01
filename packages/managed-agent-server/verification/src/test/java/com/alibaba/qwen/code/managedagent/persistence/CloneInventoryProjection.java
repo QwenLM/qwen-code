@@ -66,6 +66,7 @@ final class CloneInventoryProjection {
         String previous = "";
         for (String receipt : receipts) {
             require(receipt.compareTo(previous) > 0 && receipt.matches("[0-9a-f]{64}")
+                    && input.remaining() >= 64
                     && input.slice(input.position(), 64).equals(StandardCharsets.US_ASCII.encode(receipt)));
             previous = receipt;
             input.position(input.position() + 64);
@@ -73,6 +74,7 @@ final class CloneInventoryProjection {
             Stamp marker = stamp(input, domain, 0100000);
             require(marker.links() == 1 && marker.size() >= 1 && marker.size() <= 4096);
             int length = (int) marker.size();
+            require(input.remaining() >= length);
             String json = StandardCharsets.UTF_8.newDecoder().decode(input.slice(input.position(), length)).toString();
             input.position(input.position() + length);
             var file = new MarkerFile(WorkspaceStorageMarkers.FILE_NAME, domain.parent().device(), marker.inode(),
@@ -94,6 +96,7 @@ final class CloneInventoryProjection {
     private record Stamp(String inode, int links, long size, Instant birth, Instant change) {}
 
     private static Stamp stamp(ByteBuffer input, Domain domain, int kind) {
+        require(input.remaining() >= 70);
         long device = input.getLong();
         long inode = input.getLong();
         require(device != 0 && Long.toUnsignedString(device).equals(domain.parent().device()) && inode != 0
@@ -106,7 +109,7 @@ final class CloneInventoryProjection {
     private static Instant time(ByteBuffer input) {
         long seconds = input.getLong();
         long nanos = input.getLong();
-        require(seconds > 0 && nanos >= 0 && nanos < 1_000_000_000);
+        require(seconds > 0 && seconds <= 31556889864403199L && nanos >= 0 && nanos < 1_000_000_000);
         return Instant.ofEpochSecond(seconds, nanos);
     }
 

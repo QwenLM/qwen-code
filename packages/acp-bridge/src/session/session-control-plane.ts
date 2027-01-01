@@ -2748,12 +2748,18 @@ export function createSessionControlPlane(
   const shardingEnabled =
     !executionEngines && Number.isFinite(maxSessionsPerChild);
   const defaultSessionScope = opts.sessionScope ?? 'single';
-  // Resolved once beside the other option defaults: this default is
-  // load-bearing for every non-daemon consumer, and reading `?? true` inline
-  // would let a second `initialize` site drift away from it.
-  const delegateReadTextFileToClient =
-    opts.delegateReadTextFileToClient ?? true;
-  const stagingEnabled = opts.stageLargeSameHostWrites === true;
+  const hostFs = !opts.privateTranscript;
+  const readLocalTranscriptPage = hostFs
+    ? opts.readLocalTranscriptPage
+    : undefined;
+  const readLocalWorkflowHistory = hostFs
+    ? opts.readLocalWorkflowHistory
+    : undefined;
+  // Omitting the adapter would fall back to BridgeClient's inline host proxy.
+  const denyHostFile = async (): Promise<never> => {
+    throw new Error('Host filesystem is unavailable to private children');
+  };
+  const stagingEnabled = hostFs && opts.stageLargeSameHostWrites === true;
   const staging = createSameHostStagingManager(stagingEnabled);
   // `undefined` → default 128 (see `ServeOptions.maxSessions` for sizing).
   // `0` → explicitly unlimited (operator opt-out).
@@ -3456,7 +3462,7 @@ export function createSessionControlPlane(
   } = promptSettledClose;
   const attachFastPath = createSessionAttachFastPath({
     statusCache,
-    hasLocalTranscriptReader: opts.readLocalTranscriptPage !== undefined,
+    hasLocalTranscriptReader: readLocalTranscriptPage !== undefined,
     runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
     generatedUiRefreshCacheTtlMs: opts.generatedUiRefreshCacheTtlMs,
     isEntryLive: (entry: SessionEntry) => byId.get(entry.sessionId) === entry,
@@ -5202,7 +5208,9 @@ export function createSessionControlPlane(
       // adapter into BridgeClient's fs proxy methods. Tests + Mode A
       // consumers + channels / IDE companion omit it; BridgeClient
       // falls back to its inline fs proxy.
-      opts.fileSystem,
+      hostFs
+        ? opts.fileSystem
+        : { readText: denyHostFile, writeText: denyHostFile },
       // §2.3: centralised model_switched publish — keeps cache + generation
       // update atomic. BridgeClient calls this instead of inlining publish.
       (entry, modelId, originator, subscriptionSignedOut) =>
@@ -5379,6 +5387,7 @@ export function createSessionControlPlane(
       async (reportedEntry, timestamp) => {
         const entry = byId.get(reportedEntry.sessionId);
         if (entry === reportedEntry) entry.lastUserPromptAt = timestamp;
+        if (!hostFs) return;
         await new SessionService(reportedEntry.workspaceCwd, {
           runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         }).setLastUserPromptAt(reportedEntry.sessionId, timestamp);
@@ -5632,7 +5641,10 @@ export function createSessionControlPlane(
     telemetry,
     initialRuntimeEpoch,
     runtimeEpochSource,
-    delegateReadTextFileToClient,
+    fileCapabilities: {
+      readTextFile: hostFs && (opts.delegateReadTextFileToClient ?? true),
+      writeTextFile: hostFs,
+    },
     desktopProject: Boolean(opts.previewDesktopProject),
     ...(stagingEnabled
       ? { getSameHostStaging: () => staging.getCapability() }
@@ -6276,6 +6288,7 @@ export function createSessionControlPlane(
         boundWorkspace,
         baseCommit,
         Boolean(branch || worktree),
+        hostFs,
       );
       const entry = createSessionEntry(
         ci,
@@ -7649,6 +7662,7 @@ export function createSessionControlPlane(
         modelId,
         previousModelId,
         modelsState: entry.advertisedModels,
+        initialSelection: !entry.hasAdmittedPrompt,
         reconciled: opts?.reconciled,
         subscriptionSignedOut,
       }),
@@ -7887,6 +7901,7 @@ export function createSessionControlPlane(
         recencyAt: options.recencyAt,
         freshZeroTurn: options.freshZeroTurn,
         lifecycleReason: options.lifecycleReason,
+        hostFs,
       },
     );
     const rawEntry: SessionEntry = {
@@ -7912,6 +7927,7 @@ export function createSessionControlPlane(
       artifacts: new SessionArtifactStore({
         sessionId,
         workspaceCwd,
+        allowWorkspaceArtifacts: hostFs,
         videoOutputCwd: () => entry.effectiveCwd,
         runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         persistence: createSessionArtifactPersistence(ci.connection, sessionId),
@@ -7944,7 +7960,9 @@ export function createSessionControlPlane(
       sideRequestCount: 0,
       checkoutSideRequestCount: 0,
       branchSourceCapacityHoldCount: 0,
-      ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
+      ...(hostFs && opts.promptLedger
+        ? { promptLedger: opts.promptLedger }
+        : {}),
       pendingPromptList: [],
       terminalTurnStatuses: new Map(),
       enrichedTerminalPromptIds: new Set(),
@@ -7986,9 +8004,11 @@ export function createSessionControlPlane(
       entry.prepareArtifactWorkspace = () =>
         prepareStandaloneArtifactWorkspace(entry);
     }
-    void new SessionService(entry.workspaceCwd, {
-      runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-    }).setLastUserPromptAt(entry.sessionId, undefined);
+    if (hostFs) {
+      void new SessionService(entry.workspaceCwd, {
+        runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+      }).setLastUserPromptAt(entry.sessionId, undefined);
+    }
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
     sessionReaper.start();
@@ -8556,7 +8576,7 @@ export function createSessionControlPlane(
 
   const requestSessionTranscriptPage = createTranscriptPageReader({
     lookup: (id) => byId.get(id),
-    readLocal: opts.readLocalTranscriptPage,
+    readLocal: readLocalTranscriptPage,
     viaChannel: requestSessionTranscriptPageViaChannel,
     timeoutMs: Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
   });
@@ -9714,7 +9734,7 @@ export function createSessionControlPlane(
         : undefined;
       const prefetchController =
         action === 'load' &&
-        opts.readLocalTranscriptPage &&
+        readLocalTranscriptPage &&
         restoreChannel.harness.executionEngine !== 'managed'
           ? new AbortController()
           : undefined;
@@ -9977,7 +9997,7 @@ export function createSessionControlPlane(
       }
 
       const restoredTimeline =
-        ci.harness.executionEngine === 'managed'
+        !hostFs || ci.harness.executionEngine === 'managed'
           ? {}
           : await preloadRestoredSessionTimeline(
               workspaceKey,
@@ -10148,7 +10168,9 @@ export function createSessionControlPlane(
           state._meta['hasRunningBackgroundTasks'];
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
-      hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      if (hostFs) {
+        hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      }
       entry.resumeFromZero = resume;
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
@@ -14201,6 +14223,7 @@ export function createSessionControlPlane(
         const artifacts = new SessionArtifactStore({
           sessionId,
           workspaceCwd: expectation.child.canonicalPath,
+          allowWorkspaceArtifacts: hostFs,
           runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
           persistence: createSessionArtifactPersistence(
             entry.connection,
@@ -15682,7 +15705,7 @@ export function createSessionControlPlane(
             SERVE_STATUS_EXT_METHODS.sessionTasks,
             p,
           ),
-        readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
+        readLocalWorkflowHistory,
         lookupEntry: () => entryBeforeTasks,
         fallbackCwd: boundWorkspace,
       });
@@ -17896,6 +17919,7 @@ export function createSessionControlPlane(
         await clearLiveSessionPromptTime(
           entry,
           opts.artifactSnapshotRuntimeBaseDir,
+          hostFs,
         );
         entry.turnErrorEvent = undefined;
         // Clear both reconnect replay and compacted content before publishing
@@ -18186,6 +18210,7 @@ export function createSessionControlPlane(
         await clearLiveSessionPromptTime(
           entry,
           opts.artifactSnapshotRuntimeBaseDir,
+          hostFs,
         );
         entry.events.resetReplay();
         const survivingReplay = entry.events.seedReplayEvents(
