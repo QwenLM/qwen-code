@@ -30,6 +30,10 @@ export function isWellFormedText(text: string) {
   return true;
 }
 
+export function hasVisibleText(text: string) {
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(text);
+}
+
 function parseReply(
   bytes: Buffer,
   onUsage?: (tokens: number | null) => void,
@@ -48,12 +52,14 @@ function parseReply(
     'function_call' in reply ||
     'tool_calls' in choice ||
     'function_call' in choice ||
-    (choice.finish_reason !== undefined && choice.finish_reason !== 'stop') ||
+    (choice.finish_reason !== undefined &&
+      choice.finish_reason !== null &&
+      choice.finish_reason !== 'stop') ||
     message?.role !== 'assistant' ||
     Object.keys(message).some((key) => key !== 'role' && key !== 'content') ||
     typeof message.content !== 'string' ||
     !isWellFormedText(message.content) ||
-    !message.content.trim() ||
+    !hasVisibleText(message.content) ||
     message.content.length > MAX_TEXT
   ) {
     throw new Error(FAILURE);
@@ -97,7 +103,7 @@ export function createTeamTextModel(
           (role !== 'user' && role !== 'assistant') ||
           typeof content !== 'string' ||
           content.length > MAX_TEXT ||
-          !content.trim()
+          !hasVisibleText(content)
         ) {
           throw new Error(FAILURE);
         }

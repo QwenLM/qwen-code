@@ -174,7 +174,7 @@ it('rejects non-members, invalid scopes, extra fields and overlong UTF-16 input'
   }
   await post('cancel', input).expect(400);
   await post('chat', scope).expect(400);
-  for (const text of ['', 1, '😀'.repeat(2000) + 'a'])
+  for (const text of ['', 1, '\u200b', '😀'.repeat(2000) + 'a'])
     await post('chat', { ...scope, text }).expect(400);
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -325,7 +325,7 @@ it('aborts context reads on matching workspace revocation only', async () => {
   const { post, fetch, model, revoke } = setup();
   const pending = deferred<Response>();
   fetch.mockReturnValueOnce(pending.promise);
-  const running = post('chat', input).then((r) => r.status);
+  const running = post('chat', input).then((r) => r);
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   const signal = fetch.mock.calls[0][1]?.signal;
   revoke('other');
@@ -335,7 +335,10 @@ it('aborts context reads on matching workspace revocation only', async () => {
   expect(signal?.aborted).toBe(true);
   pending.resolve(Response.json(history));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(await running).toBe(401);
+  expect(await running).toMatchObject({
+    status: 403,
+    body: { error: 'chat_forbidden' },
+  });
   expect(model).not.toHaveBeenCalled();
 });
 
@@ -470,6 +473,15 @@ it('logs prompt-free stage diagnostics for genuine failures', async () => {
   expect(logs).toContain('stage=model');
   expect(logs).not.toContain('secret prompt');
   expect(logs).not.toContain('private prompt');
+});
+
+it('keeps the 502 contract when diagnostics cannot write to stderr', async () => {
+  const { post, model, stderr } = setup();
+  model.mockRejectedValueOnce(new Error('private failure'));
+  stderr.mockImplementation(() => {
+    throw new Error('EPIPE');
+  });
+  await post('chat', input).expect(502, { error: 'chat_failed' });
 });
 
 it('fails closed on invalid history, backend conflicts, model errors and invalid receipts', async () => {

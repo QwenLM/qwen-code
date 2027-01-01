@@ -21,6 +21,122 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { createTeamAuth } from './managed-team-auth.js';
 import type { TeamUser, TeamUsers } from './managed-team-users.js';
 
+it('aborts the upstream model request when a grant is revoked mid-flight', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'team-models-'));
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+  const users: TeamUser[] = ['admin', 'alice'].map((username, i) => ({
+    username,
+    actorId: randomUUID(),
+    enabled: true,
+    role: i ? 'MEMBER' : 'ADMIN',
+  }));
+  const accounts: TeamUsers = {
+    get: (id) => users.find((u) => u.actorId === id),
+    authenticate: async (name) => users.find((u) => u.username === name),
+    list: () => users,
+    needsSetup: () => false,
+    setup: vi.fn(),
+    create: vi.fn(),
+    setEnabled: vi.fn(),
+    changePassword: vi.fn(),
+    resetPassword: vi.fn(),
+  };
+  let seen = false;
+  let closed = false;
+  const local = express();
+  local.use(express.json());
+  local.post('/v1/chat/completions', (req, res) => {
+    seen = true;
+    req.on('close', () => {
+      if (!res.writableEnded) closed = true;
+    });
+  });
+  const server = local.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  onTestFinished(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing port');
+  const java = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) =>
+      Response.json(
+        String(url).endsWith('chat-context')
+          ? { version: 'v1', messages: [] }
+          : { saved: true },
+      ),
+    );
+  onTestFinished(() => {
+    java.mockRestore();
+  });
+  const api = request(
+    express().use(
+      '/team',
+      createTeamAuth(
+        accounts,
+        'setup',
+        {
+          tenantId: 't',
+          actorId: users[0].actorId,
+          signingKey: 'test',
+          agentId: 'test',
+          javaUrl: 'http://127.0.0.1:1',
+        },
+        {
+          directory,
+          models: [
+            {
+              id: 'held',
+              model: 'held',
+              legacy: false,
+              port: address.port,
+            },
+          ],
+        },
+      ).router,
+    ),
+  );
+  const login = async (username: string) =>
+    (
+      await api
+        .post('/team/auth/login')
+        .send({ username, password: 'example-password' })
+        .expect(200)
+    ).body.token as string;
+  const admin = await login('admin');
+  const alice = await login('alice');
+  const actorId = users[1].actorId;
+  await api
+    .put('/team/models')
+    .auth(admin, { type: 'bearer' })
+    .send({ actorId, modelIds: ['held'], expectedModelIds: [] })
+    .expect(204);
+  const running = api
+    .post('/team/workspaces/sessions/chat')
+    .auth(alice, { type: 'bearer' })
+    .send({
+      workspaceId: 'w',
+      sessionId: randomUUID(),
+      requestId: randomUUID(),
+      text: 'hello',
+      modelId: 'held',
+    })
+    .then((response) => response);
+  await vi.waitFor(() => expect(seen).toBe(true));
+  await api
+    .put('/team/models')
+    .auth(admin, { type: 'bearer' })
+    .send({ actorId, modelIds: [], expectedModelIds: ['held'] })
+    .expect(204);
+  await vi.waitFor(() => expect(closed).toBe(true));
+  expect(await running).toMatchObject({
+    status: 403,
+    body: { error: 'model_not_allowed', models: [] },
+  });
+});
+
 it('requires a grant, routes to the selected model and persists advisory usage without revealing other accounts', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'team-models-'));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));

@@ -99,6 +99,7 @@ export function TeamSessions({
     selected.canShare === true &&
     selected.canChat === true;
   const heading = useRef<HTMLHeadingElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
   const drafts = useRef(new Map<string, string>());
   const pendingSends = useRef(
@@ -324,6 +325,7 @@ export function TeamSessions({
 
   function send(session: Session) {
     if (!canSend) return;
+    composer.current?.focus();
     const sentText = text;
     const requestId = randomUUID();
     pendingSends.current.set(session.sessionId, {
@@ -374,6 +376,7 @@ export function TeamSessions({
 
   function cancel(session: Session) {
     if (!sending) return;
+    composer.current?.focus();
     void run<{ cancelled: boolean }>(
       'cancel',
       { sessionId: session.sessionId, requestId: sending },
@@ -485,6 +488,7 @@ export function TeamSessions({
               )}
               <p id={hintId}>{copy.chatHint}</p>
               <Textarea
+                ref={composer}
                 aria-label={copy.messageLabel}
                 aria-describedby={`${hintId} ${counterId}`}
                 value={text}
@@ -513,7 +517,10 @@ export function TeamSessions({
                     key="refresh"
                     type="button"
                     disabled={busy}
-                    onClick={() => refresh(selected)}
+                    onClick={() => {
+                      refresh(selected);
+                      composer.current?.focus();
+                    }}
                   >
                     {copy.refreshSession}
                   </Button>

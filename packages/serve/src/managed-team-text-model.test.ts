@@ -120,6 +120,7 @@ it('rejects non-text, over-budget and cancelled inputs before sending', async ()
     [],
     [{ role: 'system', content: 'private' }],
     [{ role: 'user', content: [] }],
+    [{ role: 'user', content: '\u200b' }],
     [{ role: 'user', content: 'x'.repeat(16_001) }],
     Array(3).fill({ role: 'user', content: '汉'.repeat(16_000) }),
     Array(2).fill({ role: 'user', content: '\0'.repeat(16_000) }),
@@ -140,12 +141,26 @@ it.each([
   { message: { ...assistant, audio: {} } },
   { message: { ...assistant, content: ['private'] } },
   { message: { ...assistant, content: ' ' } },
+  { message: { ...assistant, content: '\u200b' } },
   { message: { ...assistant, role: 'tool' } },
 ])('rejects unsafe response choice %#', async (choice) => {
   const model = await localModel((_, res) =>
     res.end(JSON.stringify({ choices: [choice] })),
   );
   await expect(model(prompt, signal)).rejects.toEqual(failure);
+});
+
+it('treats an absent, null or stop finish reason as a complete reply', async () => {
+  for (const choice of [
+    { message: assistant },
+    { message: assistant, finish_reason: null },
+    { message: assistant, finish_reason: 'stop' },
+  ]) {
+    const model = await localModel((_, res) =>
+      res.end(JSON.stringify({ choices: [choice] })),
+    );
+    await expect(model(prompt, signal)).resolves.toBe('收到');
+  }
 });
 
 it('rejects invalid UTF-8 bytes and lone surrogates in model responses', async () => {

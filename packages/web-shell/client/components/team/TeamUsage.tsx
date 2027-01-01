@@ -239,10 +239,14 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
       </div>
       <div role="status">
         {loading && copy.loading}
-        {failed && copy.loadFailed}
         {usage && admin && counts(sum(usage.rows), budgets.get(null))}
         {usage && !usage.rows.length && copy.empty}
       </div>
+      {failed && (
+        <p role="alert" className="text-destructive">
+          {copy.loadFailed}
+        </p>
+      )}
       {Array.from(groups, ([id, rows]) => (
         <div
           key={id}

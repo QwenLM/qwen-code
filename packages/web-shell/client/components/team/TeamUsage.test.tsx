@@ -91,7 +91,10 @@ it('treats malformed usage responses as load failures', async () => {
     request.mockResolvedValueOnce(Response.json({ month, budgets: [] })),
   );
   render(panel());
-  await screen.findByText(/Could not load usage/);
+  await screen.findByRole('alert');
+  expect(screen.getByRole('status').textContent).not.toContain(
+    'Could not load usage',
+  );
 });
 
 it('shows known zero tokens alongside unknown replies', async () => {

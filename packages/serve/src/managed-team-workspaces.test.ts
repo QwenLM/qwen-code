@@ -364,7 +364,7 @@ it.each(['READER', 'NONE'])(
         }),
     );
     const { port } = server.address() as AddressInfo;
-    const { member, login, post } = setup([
+    const { member, login, post, api } = setup([
       { id: 'default', model: 'm', port, legacy: true },
     ]);
     const admin = await login('admin');
@@ -381,7 +381,7 @@ it.each(['READER', 'NONE'])(
       sessionId: randomUUID(),
       requestId: randomUUID(),
       text: 'Hello',
-    }).then((response) => response.status);
+    }).then((response) => response);
     await vi.waitFor(() => expect(seen).toBe(true));
     const grant = { workspaceId: 'w', actorId: member.actorId };
     await post('members/set', admin, { ...grant, role: 'OPERATOR' }).expect(
@@ -389,10 +389,68 @@ it.each(['READER', 'NONE'])(
     );
     expect(aborted).toBe(false);
     await post('members/set', admin, { ...grant, role }).expect(200);
-    expect(await running).toBe(401);
+    expect(await running).toMatchObject({
+      status: 403,
+      body: { error: 'chat_forbidden' },
+    });
+    await api.get('/team/auth/me').auth(alice, { type: 'bearer' }).expect(200);
     await vi.waitFor(() => expect(aborted).toBe(true));
   },
 );
+
+it('aborts a pending chat and closes its upstream connection on router logout', async () => {
+  let seen = false;
+  let aborted = false;
+  const server = createServer((req, res) => {
+    seen = true;
+    req.on('close', () => {
+      if (!res.writableEnded) aborted = true;
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  );
+  const { port } = server.address() as AddressInfo;
+  const { login, post, api } = setup([
+    { id: 'default', model: 'm', port, legacy: true },
+  ]);
+  const alice = await login('alice');
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) =>
+      Response.json(
+        String(url).endsWith('chat-context')
+          ? { version: 'v1', messages: [] }
+          : { saved: true },
+      ),
+    );
+  onTestFinished(() => {
+    fetch.mockRestore();
+  });
+  const running = post('sessions/chat', alice, {
+    workspaceId: 'w',
+    sessionId: randomUUID(),
+    requestId: randomUUID(),
+    text: 'Hello',
+  }).then((response) => response);
+  await vi.waitFor(() => expect(seen).toBe(true));
+  await api
+    .post('/team/auth/logout')
+    .auth(alice, { type: 'bearer' })
+    .send({})
+    .expect(204);
+  expect(await running).toMatchObject({
+    status: 401,
+    body: { error: 'invalid_credentials' },
+  });
+  await vi.waitFor(() => expect(aborted).toBe(true));
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 
 it('enforces the 32KB chat body parser only on accepted chat route spellings', async () => {
   const server = createServer((_req, res) => {

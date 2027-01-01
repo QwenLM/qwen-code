@@ -7,8 +7,9 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { signedManagedHeaders } from './managed-local-signed-headers.js';
-import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import { writeStderrLineSafe } from './support/utils/stdioHelpers.js';
 import {
+  hasVisibleText,
   isWellFormedText,
   type TeamTextModel,
 } from './managed-team-text-model.js';
@@ -18,28 +19,12 @@ import type { TeamWorkspaceConfig } from './managed-team-workspaces.js';
 const maxConcurrent = 8;
 const maxConcurrentPerActor = 2;
 
-function isJavaWhitespace(code: number) {
-  return (
-    (code >= 0x09 && code <= 0x0d) ||
-    (code >= 0x1c && code <= 0x1f) ||
-    code === 0x20 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x2006) ||
-    (code >= 0x2008 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x205f ||
-    code === 0x3000
-  );
-}
-
 function validText(text: string, limit: number) {
   return (
     text.length > 0 &&
     text.length <= limit &&
     isWellFormedText(text) &&
-    text.trim().length > 0 &&
-    Array.from(text).some((char) => !isJavaWhitespace(char.codePointAt(0) ?? 0))
+    hasVisibleText(text)
   );
 }
 
@@ -336,12 +321,10 @@ export function createTeamChat(
           const abortedBy = job.abortedBy;
           if (abortedBy === 'model_revoke' && stillMember()) {
             denyModel();
-          } else if (
-            abortedBy === 'logout' ||
-            abortedBy === 'revoke' ||
-            abortedBy === 'model_revoke'
-          ) {
+          } else if (abortedBy === 'logout' || abortedBy === 'model_revoke') {
             res.status(401).json({ error: 'invalid_credentials' });
+          } else if (abortedBy === 'revoke') {
+            res.status(403).json({ error: 'chat_forbidden' });
           } else if (abortedBy === 'close') {
             res.status(503).json({ error: 'unavailable' });
           } else if (abortedBy || signal.aborted) {
@@ -352,7 +335,7 @@ export function createTeamChat(
                 ? String((error as { code?: unknown }).code ?? '')
                 : '';
             const name = error instanceof Error ? error.name : typeof error;
-            writeStderrLine(
+            writeStderrLineSafe(
               `[team-chat] request failed stage=${stage} error=${code || name}`,
             );
             res.status(502).json({ error: 'chat_failed' });

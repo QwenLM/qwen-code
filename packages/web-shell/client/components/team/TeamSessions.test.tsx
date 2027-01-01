@@ -312,6 +312,24 @@ it('defaults to the first model, sends the chosen id and refreshes usage even af
   expect(usage).toHaveBeenCalledOnce();
 });
 
+it('keeps focus in the composer when Send swaps to Cancel', async () => {
+  await openChat(models);
+  request.mockImplementationOnce(() => new Promise(() => {}));
+  const input = screen.getByLabelText<HTMLTextAreaElement>('Message');
+  fireEvent.change(input, { target: { value: 'Hello' } });
+  const send = screen.getByRole('button', { name: 'Send' });
+  send.focus();
+  fireEvent.click(send);
+  await screen.findByRole('button', { name: 'Cancel' });
+  expect(document.activeElement).toBe(input);
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  cancel.focus();
+  reply({ cancelled: true });
+  fireEvent.click(cancel);
+  await screen.findByText('Cancelled.');
+  expect(document.activeElement).toBe(input);
+});
+
 it('omits modelId on cancellation even for a model-specific chat', async () => {
   await openChat(models);
   request.mockImplementationOnce(() => new Promise(() => {}));
