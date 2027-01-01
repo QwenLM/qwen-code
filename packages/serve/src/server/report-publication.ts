@@ -233,11 +233,6 @@ function isMetadataLabel(name: string): boolean {
 function isReportCredential(name: string): boolean {
   if (isMetadataLabel(name)) return false;
   if (/^(?:密码|密钥|令牌|口令|私钥|凭证)/u.test(name)) return true;
-  const colon = name.indexOf(':');
-  if (colon >= 0) {
-    const label = name.slice(0, colon).trim();
-    if (label && label !== name && isReportCredential(label)) return true;
-  }
   const normalized = name.replace(/[—–]/g, '-');
   return (
     isReportCredentialName(normalized.replace(/\s+/g, '')) ||
