@@ -82,6 +82,9 @@ export function SideTaskHistory({
     }
   }, [open]);
   useLayoutEffect(() => {
+    if (!liveStateEnabled) setKind('');
+  }, [liveStateEnabled]);
+  useLayoutEffect(() => {
     if (!hasContent || !filterRef.current) return;
     const nodeRoot = filterRef.current.getRootNode();
     const eventRoot =

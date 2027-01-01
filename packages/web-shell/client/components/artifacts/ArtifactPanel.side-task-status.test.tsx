@@ -634,15 +634,31 @@ it('does not show snapshot status without parent or workspace', () => {
   expect(subscribeSpy).not.toHaveBeenCalled();
   subscribeSpy.mockRestore();
 });
-it('disables status filtering when live state is unavailable', () => {
+it('disables and clears status filtering when live state becomes unavailable', () => {
   const root = mountReact(
-    panel(false, 'parent', false, { sideTaskLiveStateEnabled: false }),
+    panel(false, 'parent', false, { sideTaskLiveStateEnabled: true }),
   );
   openSideTaskMenu(root);
   const select = document.querySelector<HTMLSelectElement>(
     'select[aria-label="Status"]',
+  )!;
+  act(() => {
+    select.value = 'error';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(select.value).toBe('error');
+  rerenderReact(
+    root,
+    panel(false, 'parent', false, { sideTaskLiveStateEnabled: false }),
   );
-  expect(select?.disabled).toBe(true);
+  const next = document.querySelector<HTMLSelectElement>(
+    'select[aria-label="Status"]',
+  )!;
+  expect(next.disabled).toBe(true);
+  expect(next.value).toBe('');
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain(
+    'Build',
+  );
 });
 it('keeps the tab status icon decorative', () => {
   mountReact(panel());
