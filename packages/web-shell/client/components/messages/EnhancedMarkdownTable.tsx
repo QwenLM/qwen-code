@@ -2152,9 +2152,7 @@ export function EnhancedTable({
   const [hasMeasuredOverflow, setHasMeasuredOverflow] = useState(false);
   const [hasLayoutAvailable, setHasLayoutAvailable] = useState(false);
   const [density, setDensity] = useState<TableDensity>('standard');
-  const [frozenColumnShadowLeft, setFrozenColumnShadowLeft] = useState<
-    number | null
-  >(null);
+  const frozenShadowRef = useRef<HTMLDivElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [copiedVisible, setCopiedVisible] = useState(false);
   const [copiedSelection, setCopiedSelection] = useState(false);
@@ -3257,26 +3255,25 @@ export function EnhancedTable({
     const scroller = containerRef.current;
     if (!freezeFirstColumn || frozenColumnIndex === undefined) {
       scroller?.style.removeProperty('--frozen-column-width');
-      setFrozenColumnShadowLeft(null);
       return;
     }
     const frozenHeader = frozenHeaderCellRef.current;
-    if (!shell || !frozenHeader) return;
+    const shadow = frozenShadowRef.current;
+    if (!shell || !frozenHeader || !shadow) return;
     const updateShadowPosition = () => {
       const frozenRect = frozenHeader.getBoundingClientRect();
+      const left = getFrozenShadowInlineOffset(
+        shell.getBoundingClientRect(),
+        frozenRect,
+        shell.clientLeft,
+        isRtl,
+        isLandscapeRotated,
+      );
       scroller?.style.setProperty(
         '--frozen-column-width',
         `${frozenRect.width}px`,
       );
-      setFrozenColumnShadowLeft(
-        getFrozenShadowInlineOffset(
-          shell.getBoundingClientRect(),
-          frozenRect,
-          shell.clientLeft,
-          isRtl,
-          isLandscapeRotated,
-        ),
-      );
+      shadow.style.left = `${left}px`;
     };
     updateShadowPosition();
     if (typeof ResizeObserver === 'undefined') {
@@ -3336,8 +3333,8 @@ export function EnhancedTable({
       setHasMeasuredOverflow(false);
       return;
     }
-    // Column widths commit once per animation frame during a resize drag;
-    // measuring every frame would rescan every cell for a non-final width.
+    // Column-group previews still resize observed headers every frame.
+    // Wait until the drag ends to scan the body at its final width.
     if (resizingColumnRef.current !== null) return;
     const scroller = containerRef.current;
     if (!scroller) {
@@ -3368,8 +3365,7 @@ export function EnhancedTable({
     if (!scroller || typeof ResizeObserver === 'undefined') return;
     // CSS distributes spare width without a React render. Mirror the actual
     // untransformed border box for assistive technology, not the base estimate.
-    // Key the subscription on structural changes only so per-frame drag commits
-    // do not tear down and re-observe every header.
+    // Width changes alone don't require re-observing every header.
     const observer = new ResizeObserver((entries) => {
       for (const { target } of entries) {
         const header =
@@ -4744,10 +4740,10 @@ export function EnhancedTable({
         suppressedPointerRef={fullscreenClickPointerRef}
         resetKey={`${scope ?? ''}:${longTextExpanded ? 1 : 0}:${density}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}:${searchQuery}`}
       />
-      {freezeFirstColumn && frozenColumnShadowLeft !== null && (
+      {freezeFirstColumn && frozenColumnIndex !== undefined && (
         <div
+          ref={frozenShadowRef}
           className={styles.frozenColumnShadow}
-          style={{ left: frozenColumnShadowLeft }}
           aria-hidden="true"
         />
       )}

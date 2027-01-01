@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import postcss from 'postcss';
-import { act, type ReactNode } from 'react';
+import { act, Profiler, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -946,7 +946,36 @@ describe('mobile portrait fullscreen landscape stage', () => {
     ).toBe('138px');
   });
 
-  it('updates frozen-column aria-valuemax when only the scroller resizes', () => {
+  it('adds the filler on the first drag frame of the last flexible column', async () => {
+    const { container } = renderInShell(
+      <Markdown
+        content={'| A | B |\n| --- | --- |\n| a | b |'}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    const handles = container.querySelectorAll('[role="separator"]');
+    act(() => {
+      handles[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+      );
+    });
+    const columns = () => container.querySelectorAll('colgroup col').length;
+    expect(columns()).toBe(3);
+    act(() => {
+      handles[1]!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 60 }));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(columns()).toBe(4);
+    act(() => {
+      window.dispatchEvent(new MouseEvent('mouseup'));
+    });
+  });
+
+  it('tracks the frozen shadow without a React commit and reconciles aria-valuemax on pane resize', () => {
     const activeObservers = new Set<TrackingResizeObserver>();
     class TrackingResizeObserver {
       readonly observed = new Set<Element>();
@@ -984,12 +1013,15 @@ describe('mobile portrait fullscreen landscape stage', () => {
     vi.stubGlobal('ResizeObserver', TrackingResizeObserver);
     setViewport(1280, 800, false);
     try {
+      const onRender = vi.fn();
       const { container } = renderInShell(
-        <Markdown
-          content={SUMMARY_TABLE_MARKDOWN}
-          tableMode="advanced"
-          isStreaming={false}
-        />,
+        <Profiler id="table" onRender={onRender}>
+          <Markdown
+            content={SUMMARY_TABLE_MARKDOWN}
+            tableMode="advanced"
+            isStreaming={false}
+          />
+        </Profiler>,
       );
       const scroller = container.querySelector<HTMLElement>('[tabindex="0"]')!;
       const headers = container.querySelectorAll<HTMLElement>(
@@ -1048,6 +1080,31 @@ describe('mobile portrait fullscreen landscape stage', () => {
       fireResize(secondHeader);
       expect(firstHandle.getAttribute('aria-valuemax')).toBe('200');
       expect(secondHandle.getAttribute('aria-valuemax')).toBe('640');
+
+      act(() => {
+        firstHandle.dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true }),
+        );
+      });
+      vi.spyOn(firstHeader, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(40, 0, 140, 40),
+      );
+      const scan = vi.spyOn(scroller, 'querySelectorAll');
+      onRender.mockClear();
+      fireResize(firstHeader);
+      expect(scroller.style.getPropertyValue('--frozen-column-width')).toBe(
+        '140px',
+      );
+      expect(
+        container.querySelector<HTMLElement>('[class*="frozenColumnShadow"]')
+          ?.style.left,
+      ).toBe('180px');
+      expect(scan).not.toHaveBeenCalledWith(expect.stringContaining('cell'));
+      expect(onRender).not.toHaveBeenCalled();
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mouseup'));
+      });
+      expect(scan).toHaveBeenCalledWith(expect.stringContaining('cell'));
 
       // Pane-only resizes keep the frozen header width at 140px, so only the
       // scroller ResizeObserver entry fires.
@@ -1165,8 +1222,7 @@ describe('mobile portrait fullscreen landscape stage', () => {
       expect(baselineConstructs).toBeGreaterThan(0);
       expect(baselineObserves).toBeGreaterThan(0);
 
-      // Multi-frame resize drag commits columnWidths per rAF without tearing
-      // down or re-observing the ResizeObserver.
+      // Preview frames must not tear down and re-observe the headers.
       act(() => {
         firstHandle.dispatchEvent(
           new MouseEvent('mousedown', {
@@ -1567,7 +1623,7 @@ describe('mobile portrait fullscreen landscape stage', () => {
     },
   );
 
-  it('cancels an active column resize when rotated orientation or fullscreen changes', () => {
+  it('preserves the preview and stops active resizing on rotation or fullscreen change', async () => {
     setViewport(390, 844, true);
     const { container, portalRoot } = renderInShell(
       <Markdown
@@ -1612,14 +1668,18 @@ describe('mobile portrait fullscreen landscape stage', () => {
         }),
       );
     });
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('mousemove', { clientY: 460 }));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    const width = () => dialog.querySelectorAll('col')[1]!.style.width;
+    expect(width()).toBe('180px');
     act(() => {
       setViewport(844, 390, true);
       window.dispatchEvent(new Event('resize'));
     });
     expect(dialog.getAttribute('data-table-fullscreen-landscape')).toBeNull();
-    const expectedAfterRotateWidth =
-      dialog.querySelectorAll<HTMLElement>('col')[1]!.style.width;
-    expect(expectedAfterRotateWidth).not.toBe('80px');
+    expect(width()).toBe('180px');
     act(() => {
       window.dispatchEvent(
         new MouseEvent('mousemove', {
@@ -1630,8 +1690,7 @@ describe('mobile portrait fullscreen landscape stage', () => {
       );
       window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-    const colsAfterRotate = Array.from(dialog.querySelectorAll('col'));
-    expect(colsAfterRotate[1]?.style.width).toBe(expectedAfterRotateWidth);
+    expect(width()).toBe('180px');
 
     // 2) Toggling fullscreen on a non-rotated viewport (where isLandscapeRotated
     // stays false throughout) must still cancel an in-progress column resize.
