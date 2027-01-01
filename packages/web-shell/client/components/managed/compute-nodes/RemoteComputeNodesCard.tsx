@@ -980,7 +980,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                       <span
                         data-testid={`compute-node-version-${node.nodeId}`}
                         title={tooltip}
-                        className="max-w-full truncate text-xs font-mono tabular-nums text-muted-foreground"
+                        className="max-w-full text-xs font-mono tabular-nums text-muted-foreground [overflow-wrap:anywhere]"
                       >
                         <bdi dir="ltr">{versionLabel}</bdi>
                       </span>
@@ -990,7 +990,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                         variant="outline"
                         data-testid={`compute-node-outdated-${node.nodeId}`}
                         title={tooltip}
-                        className="border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
+                        className="max-w-full border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
                       >
                         {workspaceCopy.versionOutdatedBadge}
                       </Badge>
@@ -1141,7 +1141,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                               <span
                                 data-testid={`compute-node-version-${node.nodeId}`}
                                 title={tooltip}
-                                className="max-w-full truncate font-mono tabular-nums"
+                                className="max-w-full font-mono tabular-nums [overflow-wrap:anywhere]"
                               >
                                 <bdi dir="ltr">{versionLabel}</bdi>
                               </span>
@@ -1153,7 +1153,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
                             variant="outline"
                             data-testid={`compute-node-outdated-${node.nodeId}`}
                             title={tooltip}
-                            className="border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
+                            className="max-w-full border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
                           >
                             {workspaceCopy.versionOutdatedBadge}
                           </Badge>

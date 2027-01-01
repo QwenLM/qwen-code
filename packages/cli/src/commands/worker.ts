@@ -498,7 +498,7 @@ export const workerCommand: CommandModule = {
             );
             return;
           }
-          const clientVersion = await getCliVersion();
+          const clientVersion = await getCliVersion().catch(() => 'unknown');
           process.stdout.write(
             `${JSON.stringify(
               {

@@ -21,7 +21,7 @@ const GATEWAY_ACK_TTL_MS = 45_000;
 const MAX_VERSION_LENGTH = 64;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
 const DISALLOWED_VERSION_CHAR_RE =
-  /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/u;
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/u;
 const ALLOWED_CLI_PACKAGE_NAMES = new Set([
   '@qwen-code/qwen-code',
   '@qwen-code/cli',
@@ -39,7 +39,10 @@ function normalizeWorkerVersion(value: unknown): string | undefined {
     return undefined;
   }
   const stripped = /^[vV]\d/.test(trimmed) ? trimmed.slice(1) : trimmed;
-  if (stripped.toLowerCase() === 'unknown') return undefined;
+  const lowered = stripped.toLowerCase();
+  if (lowered === 'unknown' || lowered === 'dev' || lowered === 'test') {
+    return undefined;
+  }
   return stripped;
 }
 

@@ -227,6 +227,23 @@ function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
   );
 }
 
+const MAX_HOST_VERSION_LENGTH = 64;
+const DISALLOWED_HOST_VERSION_CHAR_RE =
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
+const PLACEHOLDER_HOST_VERSIONS = new Set(['unknown', 'dev', 'test']);
+
+function normalizeHostVersion(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(DISALLOWED_HOST_VERSION_CHAR_RE, '')
+    .trim()
+    .slice(0, MAX_HOST_VERSION_LENGTH);
+  if (!cleaned) return undefined;
+  const stripped = /^[vV]\d/.test(cleaned) ? cleaned.slice(1) : cleaned;
+  if (PLACEHOLDER_HOST_VERSIONS.has(stripped.toLowerCase())) return undefined;
+  return stripped;
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -1648,14 +1665,11 @@ export async function runManagedLocalServe(
     const hostCliVersion = await getServeHost()
       .getVersion()
       .catch(() => undefined);
-    const normalizedHostCliVersion =
-      hostCliVersion && hostCliVersion.trim().toLowerCase() !== 'unknown'
-        ? hostCliVersion.trim()
-        : undefined;
+    const normalizedHostCliVersion = normalizeHostVersion(hostCliVersion);
     const resolveHostCliVersion = () =>
       readCliEntryPackageVersion(runtime.cliEntry) ??
       normalizedHostCliVersion ??
-      runtimeMetadata.cliVersion;
+      normalizeHostVersion(runtimeMetadata.cliVersion);
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,

@@ -71,8 +71,8 @@ describe('RemoteComputeNodesCard version display and drift hints', () => {
         protocolVersion: 2,
       }),
       makeWorkerNode({
-        nodeId: 'pwn_dev',
-        displayName: 'Dev Worker',
+        nodeId: 'pwn_devbuild',
+        displayName: 'Dev Build Worker',
         clientVersion: 'dev-build',
         protocolVersion: 1,
       }),
@@ -80,6 +80,12 @@ describe('RemoteComputeNodesCard version display and drift hints', () => {
         nodeId: 'pwn_unknown',
         displayName: 'Unknown Worker',
         clientVersion: 'unknown',
+        protocolVersion: 1,
+      }),
+      makeWorkerNode({
+        nodeId: 'pwn_dev',
+        displayName: 'Dev Worker',
+        clientVersion: 'dev',
         protocolVersion: 1,
       }),
       makeWorkerNode({
@@ -153,16 +159,20 @@ describe('RemoteComputeNodesCard version display and drift hints', () => {
     ).toBeNull();
 
     const devVersion = container.querySelector(
-      '[data-testid="compute-node-version-pwn_dev"]',
+      '[data-testid="compute-node-version-pwn_devbuild"]',
     );
     expect(devVersion?.textContent).toBe('dev-build');
     expect(devVersion?.getAttribute('title')).toBe(
       'Worker dev-build · protocol v1',
     );
     expect(
+      container.querySelector(
+        '[data-testid="compute-node-outdated-pwn_devbuild"]',
+      ),
+    ).toBeNull();
+    expect(
       container.querySelector('[data-testid="compute-node-outdated-pwn_dev"]'),
     ).toBeNull();
-
     expect(
       container.querySelector(
         '[data-testid="compute-node-version-pwn_unknown"]',

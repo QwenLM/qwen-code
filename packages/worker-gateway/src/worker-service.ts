@@ -1709,29 +1709,31 @@ function sanitizeDisplayName(
   displayName: string | undefined,
   platform: string | undefined,
 ): string {
-  let trimmed = displayName?.trim() ?? '';
-  if (trimmed.length === 0) {
-    trimmed = platform?.trim() || 'Personal Device';
+  const cleaned = sanitizeShort(displayName, MAX_DISPLAY_NAME_LENGTH);
+  if (cleaned.length > 0) {
+    return cleaned;
   }
-  return trimmed.slice(0, MAX_DISPLAY_NAME_LENGTH);
+  const fallback = sanitizeShort(platform, MAX_DISPLAY_NAME_LENGTH);
+  return fallback || 'Personal Device';
 }
 
 function sanitizeWorkspaceDisplayName(
   displayName: string | undefined,
   rawPath: string,
 ): string {
-  const trimmed = displayName?.trim() ?? '';
+  const trimmed = sanitizeShort(displayName, MAX_DISPLAY_NAME_LENGTH);
   if (trimmed.length > 0) {
-    return trimmed.slice(0, MAX_DISPLAY_NAME_LENGTH);
+    return trimmed;
   }
   const stripped = rawPath.replace(/[\\/]+$/, '');
   const idx = Math.max(stripped.lastIndexOf('/'), stripped.lastIndexOf('\\'));
   const base = idx >= 0 ? stripped.slice(idx + 1) : stripped;
-  return (base.trim() || 'Local Workspace').slice(0, MAX_DISPLAY_NAME_LENGTH);
+  const cleanedBase = sanitizeShort(base, MAX_DISPLAY_NAME_LENGTH);
+  return cleanedBase || 'Local Workspace';
 }
 
 const DISALLOWED_DISPLAY_CONTROL_RE =
-  /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
 
 function sanitizeShort(value: string | undefined, maxLength: number): string {
   if (!value) {

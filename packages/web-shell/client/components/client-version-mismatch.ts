@@ -4,10 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-const PLACEHOLDER_VERSIONS = new Set(['unknown', 'dev', 'test']);
+export const PLACEHOLDER_VERSIONS = new Set(['unknown', 'dev', 'test']);
 const SEMVER_RE =
   /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 const NUMERIC_ID_RE = /^\d+$/;
+
+export function isPlaceholderVersion(version: string | undefined): boolean {
+  if (!version) return true;
+  const stripped = version.trim();
+  return !stripped || PLACEHOLDER_VERSIONS.has(stripped.toLowerCase());
+}
 
 export interface ClientVersionMismatchInput {
   standaloneShell: boolean;

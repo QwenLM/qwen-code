@@ -7,6 +7,7 @@
 import {
   compareSemver,
   formatVersionBadge,
+  isPlaceholderVersion,
 } from '../../client-version-mismatch';
 import type {
   PersonalWorkspaceRecord,
@@ -296,17 +297,24 @@ export function subscribePersonalWorkerCatalogRefresh(
   };
 }
 
+const MAX_WORKER_VERSION_LENGTH = 64;
 const DISALLOWED_VERSION_CHAR_RE =
-  /[\p{Cc}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/gu;
 
 export function normalizeWorkerDisplayVersion(
   raw: unknown,
 ): string | undefined {
   if (typeof raw !== 'string') return undefined;
-  const cleaned = raw.replace(DISALLOWED_VERSION_CHAR_RE, '').trim();
-  if (!cleaned) return undefined;
+  const cleaned = raw
+    .replace(DISALLOWED_VERSION_CHAR_RE, '')
+    .trim()
+    .slice(0, MAX_WORKER_VERSION_LENGTH);
+  // Reject anything that is not a plain version-like token, so a truncated
+  // ANSI escape (e.g. "0.35.1[31m") cannot masquerade as a version.
+  if (!/^[0-9A-Za-z][0-9A-Za-z.+-]*$/.test(cleaned)) return undefined;
   const stripped = /^[vV]\d/.test(cleaned) ? cleaned.slice(1) : cleaned;
-  if (stripped.toLowerCase() === 'unknown') return undefined;
+  if (isPlaceholderVersion(stripped)) return undefined;
+  if (/^[vV]$/.test(stripped)) return undefined;
   return stripped;
 }
 

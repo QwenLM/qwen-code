@@ -38,6 +38,7 @@ import {
 } from './managed-local-ops-diagnostics';
 import { ManagedLocalWorkerCard } from './ManagedLocalWorkerCard';
 import { RemoteComputeNodesCard } from './compute-nodes/RemoteComputeNodesCard';
+import { formatWorkerVersionLabel } from './compute-nodes/personal-worker-workspace-meta';
 import { LocalRuntimeResources } from './LocalRuntimeResources';
 import styles from './ManagedLocalOpsCard.module.css';
 
@@ -1167,9 +1168,7 @@ function ManagedLocalOpsCardBody({
                     </span>
                     <span className={styles.rowValue}>
                       {[
-                        runtimeCfg.cliVersion
-                          ? `v${runtimeCfg.cliVersion}`
-                          : null,
+                        formatWorkerVersionLabel(runtimeCfg.cliVersion) ?? null,
                         runtimeCfg.serverSha256Prefix ?? null,
                       ]
                         .filter(Boolean)

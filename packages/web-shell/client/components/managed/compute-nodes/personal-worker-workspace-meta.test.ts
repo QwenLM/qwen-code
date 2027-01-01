@@ -332,14 +332,21 @@ describe('personal-worker-workspace-meta', () => {
     }
   });
 
-  it('normalizes worker versions, strips control/BiDi chars, and evaluates outdatedness safely', () => {
+  it('normalizes worker versions, strips control/BiDi/format chars, and evaluates outdatedness safely', () => {
     expect(normalizeWorkerDisplayVersion(' v0.35.1 ')).toBe('0.35.1');
-    expect(normalizeWorkerDisplayVersion('V0.35.1\u202e\x1b[31m')).toBe(
-      '0.35.1[31m',
-    );
+    expect(
+      normalizeWorkerDisplayVersion('V0.35.1\u202e\x1b[31m'),
+    ).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('0.35.1\u200b')).toBe('0.35.1');
+    expect(normalizeWorkerDisplayVersion('0.35.1\ufeff')).toBe('0.35.1');
+    expect(normalizeWorkerDisplayVersion('0.35.1\u00ad')).toBe('0.35.1');
     expect(normalizeWorkerDisplayVersion('unknown')).toBeUndefined();
     expect(normalizeWorkerDisplayVersion('UNKNOWN')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('dev')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('test')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('v')).toBeUndefined();
     expect(normalizeWorkerDisplayVersion(undefined)).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('1'.repeat(200))).toHaveLength(64);
     expect(formatWorkerVersionLabel('v0.35.1')).toBe('v0.35.1');
     expect(formatWorkerVersionLabel('dev-build')).toBe('dev-build');
     expect(formatWorkerVersionLabel('unknown')).toBeUndefined();
@@ -355,6 +362,9 @@ describe('personal-worker-workspace-meta', () => {
     expect(isWorkerVersionOutdated('0.35.1+abc', '0.35.1+def')).toBe(false);
     expect(isWorkerVersionOutdated('0.36.0', '0.35.1')).toBe(false);
     expect(isWorkerVersionOutdated('unknown', '0.35.1')).toBe(false);
+    expect(isWorkerVersionOutdated('0.34.0', 'dev')).toBe(false);
+    // Zero-width format characters are stripped, so outdatedness is still detected.
+    expect(isWorkerVersionOutdated('0.34.0\u200b', '0.35.1')).toBe(true);
     expect(isWorkerVersionOutdated(undefined, '0.35.1')).toBe(false);
 
     const en = getWorkerWorkspaceMessages('en');

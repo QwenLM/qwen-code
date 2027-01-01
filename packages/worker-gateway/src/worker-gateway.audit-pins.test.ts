@@ -376,6 +376,58 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
     }
   });
 
+  it('strips control/BiDi characters from pairing display name, platform, and client version', async () => {
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'java-provider-secret',
+      managementToken: 'mgmt-secret',
+      sweepIntervalMs: 0,
+    });
+    cleanups.push(() => gateway.close());
+
+    const started = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/start`,
+      {
+        displayName: 'Evil\u202eName\x1b',
+        platform: 'lin\u2066ux\u200b',
+        clientVersion: '0.35.0\u202e\x1b[31m',
+        protocolVersion: 1,
+      },
+    );
+    expect(started.status).toBe(200);
+    const pairingId = String(started.json['pairingId']);
+    const deviceCode = String(started.json['deviceCode']);
+    expect(pairingId.length).toBeGreaterThan(0);
+    const polled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/poll`,
+      { deviceCode },
+    );
+    expect(polled.status).toBe(200);
+    expect(polled.json['status']).toBe('pending');
+    expect(polled.json['displayName']).toBe('EvilName');
+    // eslint-disable-next-line no-control-regex -- assert ANSI ESC never reaches clients
+    const hiddenChars = /[\u202a-\u202e\u2066-\u2069\u200b\x1b]/u;
+    expect(JSON.stringify(started.json)).not.toMatch(hiddenChars);
+    expect(JSON.stringify(polled.json)).not.toMatch(hiddenChars);
+
+    const fallback = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/start`,
+      {
+        displayName: '',
+        platform: '\u202eEvilPlatform',
+        clientVersion: '0.35.0',
+        protocolVersion: 1,
+      },
+    );
+    expect(fallback.status).toBe(200);
+    const fallbackPolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/poll`,
+      { deviceCode: String(fallback.json['deviceCode']) },
+    );
+    expect(fallbackPolled.status).toBe(200);
+    expect(fallbackPolled.json['displayName']).toBe('EvilPlatform');
+  });
+
   it('closes WSS handshake with 4400 on control-character connectionId and pins HTTP long-poll reply status fallback', async () => {
     const gateway = await createWorkerGateway({
       dbPath: ':memory:',

@@ -563,10 +563,12 @@ if (action === 'connect') {
     });
 
     // Reject control/BiDi chars and future timestamps without mutating runningVersion.
+    const echoed = once(worker['child']!, 'message');
     worker['child']!.send({
       event: 'ack',
       clientVersion: '0.99.0\u202e\x1b[31m',
     });
+    await echoed;
     worker['child']!.send({
       event: 'ack',
       at: Date.now() + 60_000,
@@ -574,6 +576,19 @@ if (action === 'connect') {
     });
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect((await worker.status()).runningVersion).toBe('0.35.0-ipc');
+
+    // A stale event may still report the (per-child invariant) version, but it
+    // must not move the gateway state backwards.
+    worker['child']!.send({
+      event: 'reconnecting',
+      at: 1,
+      clientVersion: '0.35.0-ipc',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(await worker.status()).toMatchObject({
+      gatewayState: 'online',
+      runningVersion: '0.35.0-ipc',
+    });
 
     currentCliVersion = '0.36.0';
     expect(await worker.status()).toMatchObject({

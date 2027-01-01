@@ -453,7 +453,7 @@ function Workers({
                         <span
                           data-testid={`local-worker-node-version-${node.nodeId}`}
                           title={tooltip}
-                          className="max-w-full truncate font-mono tabular-nums"
+                          className="max-w-full font-mono tabular-nums [overflow-wrap:anywhere]"
                         >
                           <bdi dir="ltr">{versionLabel}</bdi>
                         </span>
@@ -463,7 +463,7 @@ function Workers({
                           variant="outline"
                           data-testid={`local-worker-node-outdated-${node.nodeId}`}
                           title={tooltip}
-                          className="border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
+                          className="max-w-full border-[color-mix(in_srgb,var(--warning-color)_45%,var(--border))] text-[var(--warning-color)]"
                         >
                           {workspaceCopy.versionOutdatedBadge}
                         </Badge>
