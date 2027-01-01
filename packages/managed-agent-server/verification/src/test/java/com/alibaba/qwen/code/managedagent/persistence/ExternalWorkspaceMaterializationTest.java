@@ -1734,6 +1734,22 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void workerRegistrationAdoptsUnmaterializedRebindStorageUnderLegacyKey() {
+        var identity = new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-root", 2L);
+        var registration = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(
+                "rebind", "/private/rebind", "/private/rebind", "session", "owner", true));
+        registrations.registerExternalStorage("tenant", "pw-reg-rebind:storage", registration);
+        String key = "pw-storage-" + "c".repeat(32);
+        var recovered = registrations.registerExternalStorage("tenant", key, registration);
+        assertThat(recovered).isEqualTo(registrations.registerExternalStorage("tenant", key, registration));
+        assertThat(registrations.find("tenant", "rebind").orElseThrow().registrationRevision()).isEqualTo(2L);
+        var changed = new ExternalStorageRegistration(identity, new ExternalStorageRegistration.StorageAlias(
+                "rebind", "/private/rebind", "/private/rebind", "workspace", "owner", true));
+        conflict(() -> registrations.registerExternalStorage("tenant", "pw-storage-" + "e".repeat(32), changed),
+                "alias_conflict");
+    }
+
+    @Test
     void deterministicMaterializeKeyAdoptsStorageOnlyLegacyPartialCommit() {
         registrations.registerExternalStorage("tenant", "storageonly:storage", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", "private-storage-only", 1),

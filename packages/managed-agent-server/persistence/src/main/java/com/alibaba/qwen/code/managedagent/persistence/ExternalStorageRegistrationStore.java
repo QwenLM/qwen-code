@@ -109,7 +109,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
             long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
             var alias = registration.alias();
             var identity = registration.identity();
-            if (idempotencyKey.matches("pw-storage-[0-9a-f]{32}") && identity.registrationRevision() == 1
+            if (idempotencyKey.matches("pw-storage-[0-9a-f]{32}")
                     && alias.privateOwnerActorId() != null && alias.isolationClass() != null
                     && alias.foregroundShellSupported() == null) {
                 var existing = find(tenant, workspace);

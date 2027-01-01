@@ -15,7 +15,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { openNoFollowWithParentIdentity } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { parseStatusBranchLine } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
@@ -611,19 +611,27 @@ async function inspect(
       changed: paths.size + untrackedListing.count,
     };
     if (operation === 'diff') {
-      const prefix = Buffer.from(`${root}/`);
-      for (const path of paths) {
-        const file = Buffer.concat([prefix, Buffer.from(path, 'latin1')]);
-        const info = await lstat(file, {
-          bigint: true,
-        }).catch((error: NodeJS.ErrnoException) => {
-          // A tracked file can be deleted by replacing its parent with a file.
-          if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-            return undefined;
-          throw error;
-        });
-        if (info?.isFile() && info.nlink !== 1n) throw new Error();
-      }
+      const realRoot = await realpath(root);
+      const prefix = Buffer.from(`${realRoot}/`);
+      const assertTrackedPaths = async () => {
+        for (const path of paths) {
+          const file = Buffer.concat([prefix, Buffer.from(path, 'latin1')]);
+          const info = await lstat(file, {
+            bigint: true,
+          }).catch((error: NodeJS.ErrnoException) => {
+            // A tracked file can be deleted by replacing its parent with a file.
+            if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+              return undefined;
+            throw error;
+          });
+          if (!info) continue;
+          if (info.isFile() && info.nlink !== 1n) throw new Error();
+          const resolved = await realpath(file).catch(() => undefined);
+          if (!resolved || !resolved.startsWith(realRoot + sep))
+            throw new Error();
+        }
+      };
+      await assertTrackedPaths();
       const diff = [
         'diff',
         '--no-color',
@@ -658,6 +666,7 @@ async function inspect(
         );
       }
       payload.diff = patches.join('');
+      await assertTrackedPaths();
     }
     if (Buffer.byteLength(JSON.stringify(payload)) > MAX_BYTES)
       throw new Error();

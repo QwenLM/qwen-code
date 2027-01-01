@@ -808,5 +808,18 @@ describe('personal worker workspace Git', () => {
     const diff = await read('diff');
     expect(diff.status).toBe(409);
     expect(diff.body).not.toContain('TRACKED_HARDLINK_SECRET_4242');
+    await rm(tracked);
+    if (process.platform !== 'win32') {
+      await mkdir(join(root, 'sub'), { recursive: true });
+      await writeFile(join(root, 'sub', 'a.txt'), 'base\n');
+      git('add', 'sub/a.txt');
+      git('commit', '-qm', 'sub');
+      await rm(join(root, 'sub'), { recursive: true });
+      await symlink(temp, join(root, 'sub'));
+      await writeFile(join(temp, 'a.txt'), 'OUTSIDE_PARENT_SECRET\n');
+      const swapped = await read('diff');
+      expect(swapped.status).toBe(409);
+      expect(swapped.body).not.toContain('OUTSIDE_PARENT_SECRET');
+    }
   });
 });

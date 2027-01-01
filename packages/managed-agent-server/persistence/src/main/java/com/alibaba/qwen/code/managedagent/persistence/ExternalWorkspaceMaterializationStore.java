@@ -293,8 +293,9 @@ public final class ExternalWorkspaceMaterializationStore {
                 + " AND binding_state <> 'RELEASED' LIMIT 1 FOR UPDATE", tenant, workspace, workspace).isEmpty());
         require(jdbc.queryForList("SELECT 1 FROM ma_runtime_slot WHERE tenant_id = ? AND (workspace_id = ? OR storage_id = ?)"
                 + " AND active_binding_id IS NOT NULL LIMIT 1 FOR UPDATE", tenant, workspace, workspace).isEmpty());
-        require(jdbc.queryForList("SELECT 1 FROM ma_runtime_session WHERE tenant_id = ? AND workspace_id = ?"
-                + " AND session_state NOT IN ('RELEASED','FAILED') LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
+        require(jdbc.queryForList("SELECT 1 FROM ma_runtime_session WHERE execution_storage_id = ? OR (tenant_id = ? AND workspace_id = ?"
+                + " AND (session_state NOT IN ('RELEASED','FAILED') OR mount_operation_id IS NOT NULL)) LIMIT 1 FOR UPDATE",
+                ManagedSchemaKeys.identity(registration.ownerKey()), tenant, workspace).isEmpty());
         require(jdbc.queryForList("SELECT 1 FROM ma_tool_execution e JOIN ma_runtime_binding b ON e.binding_id = b.binding_id"
                 + " WHERE b.tenant_id = ? AND b.workspace_id = ? AND e.execution_state NOT IN ('SETTLED','ABANDONED')"
                 + " LIMIT 1 FOR UPDATE", tenant, workspace).isEmpty());
@@ -329,6 +330,7 @@ public final class ExternalWorkspaceMaterializationStore {
                 + " LIMIT 1 FOR UPDATE", tenant, workspace, workspace, tenant, workspace).isEmpty());
         require(jdbc.update("DELETE FROM ma_storage_owner WHERE physical_id = ? AND tenant_id = ? AND storage_id = ?"
                 + " AND storage_kind = 'EXTERNAL' AND mount_root = ? AND mount_revision = ? AND mount_state = 'UNVERIFIED'"
+                + " AND member_count = 0 AND mount_operation_id IS NULL"
                 + " AND holder_id IS NULL AND binding_id IS NULL AND runtime_generation IS NULL AND runtime_session_id IS NULL"
                 + " AND maintenance_id IS NULL AND maintenance_generation IS NULL", ManagedSchemaKeys.identity(registration.ownerKey()),
                 tenant, workspace, registration.mountRoot(), registration.registrationRevision()) == 1);
