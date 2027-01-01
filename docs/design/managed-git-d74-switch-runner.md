@@ -35,7 +35,7 @@ D74 tightens `checkPlan` as follows:
 
 1. Validates non-null `plan`, `plan.before()`, and `plan.intended()`, valid `isolationId`, and calls `checkActual(plan.before())` and `checkActual(plan.intended())` so all six keys (`head`, `symbolicRef`, `index`, `files`, `refs`, `config`) exist and match `OID` / `HASH`.
 2. Verifies `input.expectedHead.equals(before.head)`.
-3. For `switchBranch`, requires all four invariants:
+3. For `switchBranch`, requires all five invariants:
    - `!before.symbolicRef.equals(intended.symbolicRef)` — switching to the already-active branch is rejected.
    - `before.refs.equals(intended.refs)` — branch switching must not create, delete, or move any refs.
    - `before.config.equals(intended.config)` — branch switching must not alter Git config.
@@ -45,6 +45,7 @@ D74 tightens `checkPlan` as follows:
    - Same commit / same tree across two branch names: `head` and `index` legitimately remain equal.
    - Different commit / same tree: `head` changes while `index` legitimately remains equal.
    - Different commit / different tree: both `head` and `index` legitimately change.
+   - The guard treats `head` and `index` as independent fields, so it also admits the physically impossible combination of an unchanged `head` with a changed `index`. That permissiveness is deliberate — the worker's own dispatch-time checks stay authoritative — and is pinned by `switchBranchPlanChecksAllSixSnapshotFields`.
 
 Any violation fails `checkPlan` before `isolationId` is journaled, triggering `WorkspaceGitMutations.reject` -> `runner.cancel(start)` -> `notDispatched` proof verification -> journal transition to `failed` -> fence release -> `409 workspace_git_conflict`.
 
@@ -61,7 +62,7 @@ Any violation fails `checkPlan` before `isolationId` is journaled, triggering `W
     - `workspaceGitSwitchPlan: 1`
   - Missing, `null`, `0`, `2`, string `"1"`, boolean `true`, duplicate JSON keys, or `null`/empty capability payloads all fail closed with `503 workspace_git_unavailable`.
 - **Two-Stage Pre-Probe and Pre-Reserve Check for `switchBranch`**:
-  - No worker implements a read-only `switchBranch` plan today: `managed-workspace-git.ts:411-413` rejects the operation at the mutation entry and `refs.ts:192-195` rejects any `phase` for `switchBranch`. Those are precisely the two gates D73 (#23730) lifts when it advertises `workspaceGitSwitchPlan: 1`. Because `inspect("refs")` only checks `workspaceGitRefs` and `workspaceGitRefsPlan`, a host that probed `gitPlan` `prepare` for `switchBranch` would be trusting a path no worker has validated; `WorkspaceGitLocalRunner.prepare` therefore checks `requireCapabilities(supervisor.capabilities(), true, true)` **before** sending `gitPlan` (`phase: "prepare"`) to `supervisor.read(...)` for `switchBranch`, and rechecks it right **before** `claim.attempt.reserve(root)`, so an unadvertised worker is never probed and never reserves.
+  - No worker implements a read-only `switchBranch` plan today: `managed-workspace-git.ts:412-413` rejects the operation at the mutation entry and `refs.ts:192-195` rejects any `phase` for `switchBranch`. Those are precisely the two gates D73 (#23730) lifts when it advertises `workspaceGitSwitchPlan: 1`. Because `inspect("refs")` only checks `workspaceGitRefs` and `workspaceGitRefsPlan`, a host that probed `gitPlan` `prepare` for `switchBranch` would be trusting a path no worker has validated; `WorkspaceGitLocalRunner.prepare` therefore checks `requireCapabilities(supervisor.capabilities(), true, true)` **before** sending `gitPlan` (`phase: "prepare"`) to `supervisor.read(...)` for `switchBranch`, and rechecks it right **before** `claim.attempt.reserve(root)`, so an unadvertised worker is never probed and never reserves.
   - An older worker lacking `workspaceGitSwitchPlan: 1` therefore never receives a `gitPlan` `prepare` probe for `switchBranch` and never reserves an isolation domain.
   - Non-`switchBranch` operations keep the exact existing single capability check before `reserve`.
 - **Routing**:
@@ -101,7 +102,7 @@ Before **S3** enables production wiring for `switchBranch` in `ManagedLocalGitCo
 
 ### Remaining Gaps Specific to `switchBranch` (Mandatory S3 Pre-Gates)
 
-Unlike `stage` / `unstage` / `commit` / `createBranch` / `*Remote`, **`switchBranch` rewrites working-tree files and `HEAD` in place** on the workspace's default checkout. Four concrete gaps must be addressed or explicitly decided in S3:
+Unlike `stage` / `unstage` / `commit` / `createBranch` / `*Remote`, **`switchBranch` rewrites working-tree files and `HEAD` in place** on the workspace's default checkout. Five concrete gaps must be addressed or explicitly decided in S3:
 
 1. **Gap 1 — Pre-Admission `workspace_busy` Reporting & Avoiding `pending` Journal Rows (`WorkspaceGitAccess` / `WorkspaceGitMutations`)**:
    - `WorkspaceGitAccess` currently does **not** check active turns. In `WorkspaceGitMutations.handle` (`WorkspaceGitMutations.java:97-116`), `beforeAdmission` becomes `false` and `journal.admit(...)` inserts a `pending` journal row **before** `fence.acquire(...)` runs `requireIdle(...)`.
@@ -127,9 +128,14 @@ Unlike `stage` / `unstage` / `commit` / `createBranch` / `*Remote`, **`switchBra
    - **S3 Action**: Decide and implement how a switch-capable write domain exposes the working tree (bind the checkout writable for `switchBranch` only, or add a dedicated tree-write domain), re-review the current "the write domain only mutates `.git`" invariant, and document the reconciliation entry for `blocked` rows.
 
 5. **Gap 5 — S3 Wiring & Worker Readiness Checklist**:
-   - Worker (`packages/serve`) must lift both `switchBranch` gates (`managed-workspace-git.ts:411-413`, `refs.ts:192-195`) and implement a strictly **read-only** `gitPlan` `prepare` for `switchBranch`, advertising `workspaceGitSwitchPlan: 1` only once that planner is read-only and exact.
+   - Worker (`packages/serve`) must lift both `switchBranch` gates (`managed-workspace-git.ts:412-413`, `refs.ts:192-195`) and implement a strictly **read-only** `gitPlan` `prepare` for `switchBranch`, advertising `workspaceGitSwitchPlan: 1` only once that planner is read-only and exact.
    - That planner must predict `intended` exactly, because `actual` must equal `intended` on all six fields — including the post-switch `index` digest (for example by materialising the target tree into a temporary index) — and `files` must become a real working-tree digest instead of the constant `hash('[]')` if the host is to have independent evidence of cleanliness.
-   - `ManagedLocalGitConfiguration.Scope.from` couples `"switchBranch"` to `"refs"` only through `REF_WRITES`, which this slice keeps unchanged, so S3 must add an explicit `switchBranch` to `refs` coupling plus a test; `workspaceGitWitness` must also call the 3-argument `WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), needsRefs, needsSwitch)`.
+   - `ManagedLocalGitConfiguration.Scope.from` does **not** couple `"switchBranch"` to `"refs"` today: its only refs gate is derived from `REF_WRITES`, which excludes `switchBranch`, so S3 must add the explicit coupling plus a test. `workspaceGitWitness` must also call the 3-argument `WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), needsRefs, needsSwitch)`.
+   - Each capability probe starts a fresh sandboxed worker (`LinuxGitSupervisor.capabilities()`), and one `switchBranch` request probes three times (refs inspection, pre-plan, pre-reserve); S3 should decide whether to cache the capability bytes per request or accept the extra processes.
+   - Bind `intended.head` to the `oid` of the requested branch taken from the same `inspect("refs")` snapshot that `checkVersion` already validates, so a wrong target prediction fails before the destructive `git switch` instead of after it, where it can only become `blocked` with the fence still held.
+   - Persist the requested branch name with the journal row (intent or evidence). `intent` currently carries only locator/physicalId/commonId/worktreeId/expectedHead/refsVersion, so a `blocked` switch cannot be reconciled without guessing the name from `intended.symbolicRef`.
+   - Align the branch names accepted by `response("refs", ...)` with the `switchBranch` request pattern, or mark unswitchable branches in the projection, so a UI cannot offer a branch that the request would reject with `400`.
+   - Give `createBranch` the equivalent `name` to `refs` binding. It is already production-wired through `REF_WRITES`, but its plan only requires `refs` to change, not that the created ref is `refs/heads/<name>`.
    - `WorkspaceGitCapabilities.ALLOWED_OPERATIONS` and `WorkspaceGitService.OPERATIONS` / `authorized(...)` must add `"switchBranch"` as a workspace-only refs-family write (never exposed via `sessionId`).
 
 ## Acceptance Criteria
