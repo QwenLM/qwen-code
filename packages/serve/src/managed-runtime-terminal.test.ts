@@ -190,17 +190,16 @@ function waitForOutput(ws: WebSocket, marker: string): Promise<string> {
   });
 }
 
-/** Waits for the server to close the socket after a release control frame. */
-function waitForClose(ws: WebSocket): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+function waitForClose(ws: WebSocket): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
     watchdogCount += 1;
     const timer = setTimeout(() => {
       ws.off('close', onClose);
-      reject(new Error('terminal release close timed out'));
+      reject(new Error('terminal close timed out'));
     }, WAIT_TIMEOUT_MS);
-    const onClose = () => {
+    const onClose = (code: number) => {
       clearTimeout(timer);
-      resolve();
+      resolve(code);
     };
     ws.once('close', onClose);
   });
@@ -599,17 +598,16 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
     const ws = await attachAndEcho(port, 'native-exit', 'session-a');
     // Let the shell exit natively with a distinct code; the native-exit arm of
     // control() must report that code, not the synthetic release receipt.
+    const closed = waitForClose(ws);
     ws.send('exit 7\r');
-    await vi.waitFor(() => {
-      expect(
-        terminals!.control(op('terminal-status', 'native-exit', 'session-a')),
-      ).toEqual({
-        operationId: 'native-exit',
-        state: 'exited',
-        evidence: { exitCode: 7, exitSignal: null },
-      });
+    expect(await closed).toBe(4000);
+    expect(
+      terminals!.control(op('terminal-status', 'native-exit', 'session-a')),
+    ).toEqual({
+      operationId: 'native-exit',
+      state: 'exited',
+      evidence: { exitCode: 7, exitSignal: null },
     });
-    ws.terminate();
   });
 
   it('pins the release exit code to the registry release receipt', async () => {

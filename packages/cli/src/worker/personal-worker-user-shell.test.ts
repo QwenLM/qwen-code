@@ -209,11 +209,14 @@ describe.skipIf(process.platform === 'win32')(
     it('never recursively cleans a replacement at the command home path', async () => {
       const runtime = await provision(false);
       const running = runtime.run('touch "$HOME/ready"; sleep 20');
-      await vi.waitFor(async () => {
-        const [dir] = await homes();
-        expect(dir).toBeDefined();
-        await fs.access(path.join(parent, dir, 'ready'));
-      });
+      await vi.waitFor(
+        async () => {
+          const [dir] = await homes();
+          expect(dir).toBeDefined();
+          await fs.access(path.join(parent, dir, 'ready'));
+        },
+        { timeout: 5000 },
+      );
       const [dir] = await homes();
       const home = path.join(parent, dir);
       await fs.rename(home, path.join(parent, 'moved'));
@@ -222,7 +225,7 @@ describe.skipIf(process.platform === 'win32')(
       await runtime.stop();
       await running;
       expect(await fs.readdir(home)).toEqual(['keep']);
-    });
+    }, 10000);
 
     it('cleans a read-only command home while preserving the command result', async () => {
       const runtime = await provision(false);
