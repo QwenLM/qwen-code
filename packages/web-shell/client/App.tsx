@@ -1013,7 +1013,10 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
-import { shouldShowAutoApprovalNotice } from './utils/auto-approval-notice';
+import {
+  dispatchAutoApprovalNotice,
+  shouldShowAutoApprovalNotice,
+} from './utils/auto-approval-notice';
 import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
 import {
   claimJoinedPromptPreparation,
@@ -18090,13 +18093,7 @@ export function App({
         executionModeRef.current = modeId;
         setPlanExecutionMode(modeId);
         if (shouldShowAutoApprovalNotice(previousMode, modeId, planMode)) {
-          store.dispatch([
-            {
-              type: 'status',
-              promptId: `local-command:${randomUUID()}`,
-              text: t('mode.auto.notice'),
-            },
-          ]);
+          dispatchAutoApprovalNotice(store.dispatch, t('mode.auto.notice'));
         }
         setPendingMode(planMode ? 'plan' : modeId);
         return true;
@@ -18124,13 +18121,7 @@ export function App({
             effectiveMode === 'plan',
           )
         ) {
-          store.dispatch([
-            {
-              type: 'status',
-              promptId: `local-command:${randomUUID()}`,
-              text: t('mode.auto.notice'),
-            },
-          ]);
+          dispatchAutoApprovalNotice(store.dispatch, t('mode.auto.notice'));
         }
         const approval = pendingApprovalRef.current;
         if (
