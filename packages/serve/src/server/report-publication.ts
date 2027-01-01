@@ -218,11 +218,13 @@ function looksLikeUnformattedSecret(value: string): boolean {
   ) {
     return false;
   }
-  if (/^(?:[A-Za-z]+[ \t]+)+\d{4}[-/]\d{2}(?:[-/]\d{2})?$/.test(text)) {
-    return false;
+  if (/^[A-Za-z]+[- ]\d{2,4}$/.test(text)) {
+    // A credential word plus a year is a password, not an identifier.
+    const [stem] = text.split(/[- ]/, 1);
+    if (!credentialName.test(stem)) return false;
   }
-  if (/^[A-Za-z]+[- ]\d{2,4}$/.test(text)) return false;
   if (/^[A-Za-z]+\d+(?:\.\d+)+$/.test(text)) return false;
+  // Strip sentence punctuation but keep `!` as password punctuation.
   const symbolText = first.replace(/[.,;?]+$/, '').trim();
   if (/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]).{8,}$/.test(symbolText)) {
     return true;
