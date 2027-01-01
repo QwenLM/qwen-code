@@ -91,6 +91,7 @@ it('updates the open declaration list on refresh without probing on toggle', asy
     'li button[aria-expanded]',
   )!;
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  expect(trigger.textContent).not.toContain('Last report');
   expect(request).toHaveBeenCalledTimes(2);
   await act(async () => trigger.click());
   expect(request).toHaveBeenCalledTimes(2);
