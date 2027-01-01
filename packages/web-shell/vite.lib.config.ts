@@ -438,6 +438,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/utils/selectionClipboard.transcript-stub.ts',
     ],
     [
+      './client/components/messages/WorkflowRecoveryAction.tsx',
+      './client/components/messages/WorkflowRecoveryAction.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/workflow-agent-details.ts',
       './client/components/messages/workflow-agent-details.transcript-stub.ts',
     ],
@@ -468,6 +472,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/artifacts/workspace-artifact-library-messages.ts',
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/artifacts/artifact-list-messages.ts',
+      './client/components/artifacts/artifact-list-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/workspace-tool-scope-messages.ts',
+      './client/components/workspace-tool-scope-messages.transcript-stub.ts',
     ],
     [
       './client/components/context-compression-ux-messages.ts',
@@ -600,6 +612,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s4-messages.ts',
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/skills/skill-editor-messages.ts',
+      './client/components/skills/skill-editor-messages.transcript-stub.ts',
     ],
     [
       './client/components/dialogs/scheduled-task-webhook-messages.ts',

@@ -245,6 +245,34 @@ After a restart, continuing an existing Session may wait for its previous SQL
 writer lease to expire (60 seconds by default). Keep the original data directory
 and retry after that interval; restarting processes does not clear ownership.
 
+### Cross-Workspace delegation (off by default)
+
+Before enabling delegation, open a Session in the default Workspace and in each imported Workspace. Check that each runs in the intended project directory and can read a known file from that project. If an imported Workspace uses the default root instead, keep delegation off. Every server and Hosted Harness must support `cross-workspace-delegation/1`.
+
+Ordinary Sessions alone do not verify delegated creation. Before rollout, test the server in isolation: delegate to an imported Workspace and confirm that a **new** target Session starts in the selected project, not its parent. Replay and follow-ups preserve the existing directory.
+
+For `qwen serve --managed`, the launcher ignores the standalone server setting `QWEN_MANAGED_AGENT_CROSS_WORKSPACE_DELEGATION_ENABLED`. Set the managed-local variable in the launch shell. Values from `.env` and `settings.env` are ignored.
+
+```sh
+QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
+```
+
+The same prefix works with `qwen serve --managed`, `qwen daemon start --managed` and `qwen daemon restart --port <port>`. Only the exact value `true` in the launch environment enables it. To turn it off, restart with `false` or unset the variable. Work that already has a target Turn can finish. The server refuses new delegations and follow-ups, including retries still waiting for a target Turn.
+
+An eligible public Shell root Session in a LOCAL Workspace can use `create_sub_session` with a different `workspace` ID and `prompt`; add `sessionId` to send a new turn to an existing Session. An EXTERNAL foreground Shell cannot initiate it. Access and approval checks still apply. Everyone who can read the source Session can read the result.
+
+### Delegate to a new worktree in the same LOCAL Workspace
+
+This is off by default. With a matching server and Hosted Harness supporting `same-workspace-worktree-delegation/1`, opt in from the operator's shell:
+
+```sh
+QWEN_MANAGED_LOCAL_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
+```
+
+The same prefix works for `qwen serve --managed`, `qwen daemon start --managed` and `qwen daemon restart --port <port>`. Only exact `true` counts; workspace settings, `.env` and `settings.env` cannot opt in. Unset it before restarting to disable it. In-place updates and rollbacks keep the original decision. This does not change cross-Workspace delegation, external Shell or terminal access.
+
+Use an eligible public Shell root Session in a registered LOCAL Workspace on a non-Windows host. The Git repository must be below the storage root, not the root itself. Call `create_sub_session` with `{"isolation":"worktree","prompt":"Run the tests"}`. It returns without waiting and starts from committed HEAD, not uncommitted edits. Existing private checkouts, recursive delegation, continuation, stacking and shared-directory fallback are not supported.
+
 ### Updating from Web Shell
 
 Both dual-track (`qwen serve --managed`) and pure (`qwen serve --managed --managed-only`)

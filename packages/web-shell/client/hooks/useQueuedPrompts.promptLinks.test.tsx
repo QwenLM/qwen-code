@@ -719,7 +719,8 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       undefined,
       undefined,
       undefined,
-      onRemoved,
+      false,
+      { onRemoved },
     );
 
   it.each(['event', 'reply'])('mid-turn removal: %s first', async (first) => {

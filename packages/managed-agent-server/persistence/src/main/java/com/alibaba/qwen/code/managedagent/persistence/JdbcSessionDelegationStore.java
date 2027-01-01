@@ -1,13 +1,17 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegatedApprovalMode;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -45,8 +49,6 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
     private static final String ENDED = "('done', 'orphaned', 'unknown')";
     /** The Harness that dispatched commits the target first; the relay looks after it. */
     private static final long FIRST_LOOK_MILLIS = 5_000;
-    /** The prompt of the Turn that a delegation's own result starts. */
-    private static final String RESULT_PROMPT_SUFFIX = ":accept:notify";
 
     private static final String DUE = " AND o.available_at <= " + ManagedSchemaTime.SQL_NOW
             + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + " OR o.claim_owner = ?)";
@@ -127,10 +129,141 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
     @Transactional
     public Admission admitTurn(String tenantId, DelegationOrigin origin, String actorId,
             Supplier<Admission> admission) {
+        requireSource(jdbc, tenantId, origin, actorId, null, null);
         Admission admitted = admission.get();
+        requireTarget(jdbc, tenantId, origin, admitted);
         recordTarget(jdbc, tenantId, origin, actorId, TARGETED_TURN, admitted.turnId(), "targetSessionId",
                 admitted.sessionId());
         return admitted;
+    }
+
+    static void lockCreationSourceIfDelegated(JdbcTemplate jdbc, String tenant, DelegationOrigin origin) {
+        if (origin != null) {
+            // Serialize competing dispatches before InnoDB checks the unique creation receipt.
+            jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                    tenant, origin.sessionId());
+        }
+    }
+
+    @Override
+    public ContextBinding localProject(String tenant, String session) {
+        return localProject(jdbc, tenant, session, false);
+    }
+
+    private static ContextBinding localProject(JdbcTemplate jdbc, String tenant, String session, boolean lock) {
+        var rows = jdbc.query("SELECT s.workspace_id, s.workspace_generation, s.workspace_storage_id,"
+                + " s.cwd_relative, s.context_config_ref, s.context_revision FROM ma_session s"
+                + " JOIN ma_workspace w ON w.tenant_id = s.tenant_id AND w.workspace_id = s.workspace_id"
+                + " AND w.workspace_generation = s.workspace_generation AND w.storage_id = s.workspace_storage_id"
+                + " JOIN ma_storage st ON st.tenant_id = s.tenant_id AND st.storage_id = w.storage_id"
+                + " WHERE s.tenant_id = ? AND s.session_id = ? AND w.state = 'ACTIVE' AND st.storage_kind = 'LOCAL'"
+                + " AND w.workspace_kind = 'ROOT' AND st.registration_state = 'REGISTERED'"
+                + " AND st.fence_operation_id IS NULL AND s.cwd_relative IS NOT NULL AND s.context_revision = 1"
+                + " AND s.context_config_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ma_session_worktree t"
+                + " WHERE t.tenant_id = s.tenant_id AND t.session_id = s.session_id)"
+                + (lock ? JdbcLockClauses.share(jdbc) : ""),
+                (row, index) -> new ContextBinding(tenant, row.getString(1), row.getLong(2), row.getString(3),
+                        row.getString(4), row.getString(5), row.getLong(6)), tenant, session);
+        return rows.size() == 1 ? rows.getFirst() : null;
+    }
+
+    static void requireSource(JdbcTemplate jdbc, String tenant, DelegationOrigin origin, String actor,
+            String creationMode, Plan worktree) {
+        var binding = origin.binding();
+        boolean followUp = creationMode == null;
+        if (binding == null || followUp != (binding.targetSessionId() != null)
+                || binding.sourceMode() == null || binding.targetMode() == null
+                || !binding.targetMode().equals(DelegatedApprovalMode.of(binding.sourceMode(),
+                        followUp ? binding.targetMode() : creationMode))) {
+            throw policyMismatch();
+        }
+        String session = origin.sessionId();
+        String prompt = binding.sourcePromptId();
+        if (followUp) {
+            // Opposite follow-ups must take the two Session locks in the same order.
+            List.of(session, binding.targetSessionId()).stream().sorted().forEach(id -> jdbc.queryForList(
+                    "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE", tenant, id));
+        }
+        Source source = source(jdbc, tenant, session);
+        if (source == null || !source.mayDelegate() || isDelegatedTurn(jdbc, tenant, session, prompt)) {
+            throw new ManagedAgentException(409, "delegation_unavailable", "The source cannot delegate work.");
+        }
+        boolean local = source.workspaceId().equals(binding.targetWorkspaceId());
+        var project = origin.localProject();
+        if (local != (project != null) || local != (worktree != null)
+                || local && (followUp || worktree.isSsh() || worktree.baseRef() != null
+                || StringUtils.isAnyBlank(worktree.storageIdentity(), worktree.commonIdentity(), worktree.baseCommit())
+                || !project.equals(worktree.source()) || !project.equals(localProject(jdbc, tenant, session, true)))) {
+            throw new ManagedAgentException(409, "delegation_same_workspace", "The destination is this Workspace.");
+        }
+        List<String> actors = actors(jdbc, tenant, session, prompt);
+        Set<String> others = new LinkedHashSet<>(actors);
+        others.add(source.ownerId());
+        others.remove(actor);
+        if (actors.isEmpty() || !actors.getFirst().equals(actor) || !others.equals(origin.otherPeople())) {
+            throw new ManagedAgentException(409, "delegation_actor_unknown", "The delegation participants changed.");
+        }
+        if (followUp) {
+            others.add(actor);
+            for (String person : others) {
+                if (jdbc.queryForList("SELECT 1 FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
+                        + " AND actor_id = ? AND role IN ('OPERATOR', 'OWNER')" + JdbcLockClauses.share(jdbc),
+                        tenant, binding.targetWorkspaceId(), person).isEmpty()) {
+                    throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
+                }
+            }
+        }
+        requirePolicy(jdbc, tenant, session, prompt, true, binding.sourceMode(), binding.sourceRevision(), false);
+    }
+
+    static void recordCreationIfDelegated(JdbcTemplate jdbc, String tenant, DelegationOrigin origin,
+            String actor, Admission admitted) {
+        if (origin != null) {
+            requireTarget(jdbc, tenant, origin, admitted);
+            if (origin.localProject() != null) {
+                var tree = JdbcSessionWorktreeStore.find(jdbc, tenant, admitted.sessionId());
+                if (tree == null || !origin.localProject().equals(tree.plan().source())
+                        || !jdbc.queryForList("SELECT cwd_relative FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                                String.class, tenant, admitted.sessionId()).equals(List.of(tree.plan().cwdRelative()))) {
+                    throw new ManagedAgentException(409, "worktree_source_changed", "The checkout binding changed.");
+                }
+            }
+            recordTarget(jdbc, tenant, origin, actor, admitted.sessionId(), admitted.turnId());
+        }
+    }
+
+    private static void requireTarget(JdbcTemplate jdbc, String tenant, DelegationOrigin origin, Admission admitted) {
+        var binding = origin.binding();
+        boolean followUp = binding.targetSessionId() != null;
+        Source target = source(jdbc, tenant, admitted.sessionId());
+        if (target == null || !"ACTIVE".equals(target.status()) || target.child()
+                || followUp && target.ownerOnly()
+                || !binding.targetWorkspaceId().equals(target.workspaceId())
+                || followUp && !binding.targetSessionId().equals(admitted.sessionId())) {
+            throw new ManagedAgentException(409, "delegation_session_unavailable", "The target is unavailable.");
+        }
+        requirePolicy(jdbc, tenant, admitted.sessionId(), admitted.turnId(), false, binding.targetMode(),
+                binding.targetRevision(), binding.targetPlan());
+    }
+
+    private static void requirePolicy(JdbcTemplate jdbc, String tenant, String session, String id,
+            boolean source, String mode, long revision, boolean plan) {
+        var matches = jdbc.query("SELECT t.approval_mode, COALESCE(s.selected_approval_mode, s.approval_mode)"
+                + " FROM ma_session s JOIN ma_turn t ON t.tenant_id = s.tenant_id AND t.session_id = s.session_id"
+                + " WHERE s.tenant_id = ? AND s.session_id = ? AND " + (source ? "t.prompt_id" : "t.turn_id")
+                + " = ? AND t.approval_revision = ? AND s.approval_revision = t.approval_revision"
+                + " AND t.is_plan_enabled = ? AND s.is_plan_enabled = t.is_plan_enabled"
+                + " AND s.permission_rules_json IS NULL AND t.permission_rules_json IS NULL"
+                + JdbcLockClauses.share(jdbc),
+                (row, index) -> mode.equals(row.getString(1)) && mode.equals(row.getString(2)),
+                tenant, session, id, revision, plan ? 1 : 0);
+        if (!matches.equals(List.of(true))) {
+            throw policyMismatch();
+        }
+    }
+
+    private static ManagedAgentException policyMismatch() {
+        return new ManagedAgentException(409, "delegation_approval_mode", "The delegation policy no longer matches.");
     }
 
     @Override
@@ -241,6 +374,10 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
 
     @Override
     public Source source(String tenantId, String sessionId) {
+        return source(jdbc, tenantId, sessionId);
+    }
+
+    private static Source source(JdbcTemplate jdbc, String tenantId, String sessionId) {
         return jdbc.query("SELECT s.status, s.workspace_id, s.tool_profile, s.owner_only, s.parent_session_id,"
                         + " COALESCE(s.owner_actor_key, s.creator_actor_key) AS owner_id,"
                         + " EXISTS (SELECT 1 FROM ma_operation o WHERE o.operation_kind = '" + KIND + "'"
@@ -256,13 +393,15 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
 
     @Override
     public List<String> actors(String tenantId, String sessionId, String promptId) {
+        return actors(jdbc, tenantId, sessionId, promptId);
+    }
+
+    private static List<String> actors(JdbcTemplate jdbc, String tenantId, String sessionId, String promptId) {
         Set<String> people = new LinkedHashSet<>();
         List<String> turns = jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE prompt_id = ? AND tenant_id = ?"
                 + " AND session_id = ?", String.class, promptId, tenantId, sessionId);
-        if (turns.isEmpty()) {
-            Row cause = promptId.endsWith(RESULT_PROMPT_SUFFIX) ? find(tenantId, sessionId,
-                    StringUtils.removeEnd(promptId, RESULT_PROMPT_SUFFIX)) : null;
-            people.add(cause == null || !cause.hasTarget() ? null : cause.actorId());
+        if (turns.size() != 1) {
+            return List.of();
         } else {
             String turnId = turns.getFirst();
             // A cancel's receipt names the same Turn, but not the person behind its words.
@@ -280,6 +419,10 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
 
     @Override
     public boolean isDelegatedTurn(String tenantId, String sessionId, String promptId) {
+        return isDelegatedTurn(jdbc, tenantId, sessionId, promptId);
+    }
+
+    private static boolean isDelegatedTurn(JdbcTemplate jdbc, String tenantId, String sessionId, String promptId) {
         // Two reads: a join would compare a binary identity with a text column.
         return jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE prompt_id = ? AND tenant_id = ?"
                         + " AND session_id = ?", String.class, promptId, tenantId, sessionId).stream()

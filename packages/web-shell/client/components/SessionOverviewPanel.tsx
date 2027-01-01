@@ -589,11 +589,20 @@ function SessionOverviewPanelInner({
       : {}),
   });
   const [actionFailure, setActionFailure] = useState<
-    | string
-    | { restoreCwd: string; previousError?: Error; retrying: boolean }
-    | null
+    string | { restoreCwd: string; previousError?: Error } | null
   >(null);
+  const [restoreRetrying, setRestoreRetrying] = useState<{
+    restoreCwd: string;
+    previousError?: Error;
+  } | null>(null);
   const restoreRetry = typeof actionFailure === 'string' ? null : actionFailure;
+  const reportedCwds = useMemo(
+    () =>
+      [restoreRetry, restoreRetrying].flatMap((retry) =>
+        retry ? [retry.restoreCwd] : [],
+      ),
+    [restoreRetry, restoreRetrying],
+  );
   const actionError =
     typeof actionFailure === 'string'
       ? actionFailure
@@ -617,7 +626,7 @@ function SessionOverviewPanelInner({
     LIST_POLL_MS,
     shouldPollOtherWorkspace,
     undefined,
-    restoreRetry?.restoreCwd,
+    reportedCwds,
   );
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -746,7 +755,7 @@ function SessionOverviewPanelInner({
   } = sideSession;
   const [popupBlocked, setPopupBlocked] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
-  const refreshing = (restoreRetry?.retrying ?? false) || refreshingAll;
+  const refreshing = restoreRetrying !== null || refreshingAll;
   const [searchQuery, setSearchQuery] = useState('');
   const [taskType, setTaskType] = useState('');
   const [viewMode, setViewMode] = useState<SessionOverviewViewMode>(() =>
@@ -805,9 +814,12 @@ function SessionOverviewPanelInner({
   // The catalog publishes its error before the restore promise rejects.
   const visibleError =
     restoringIds.size > 0 ||
-    (restoreRetry &&
-      restoreRetry.restoreCwd === scopedWorkspaceCwd &&
-      error !== restoreRetry.previousError)
+    [restoreRetry, restoreRetrying].some(
+      (retry) =>
+        retry &&
+        retry.restoreCwd === scopedWorkspaceCwd &&
+        error !== retry.previousError,
+    )
       ? undefined
       : error;
   const [archiveTarget, setArchiveTarget] = useState<SessionCard[] | null>(
@@ -1358,15 +1370,21 @@ function SessionOverviewPanelInner({
       if (refreshing) return false;
       setOverviewRefreshVersion((version) => version + 1);
       if (restoreRetry && interactive) {
-        const pending = { ...restoreRetry, retrying: true };
-        setActionFailure(pending);
-        // A later action may own the alert by the time this request settles.
-        const finish = (next: typeof restoreRetry | null) =>
-          setActionFailure((current) => (current === pending ? next : current));
-        void reloadData({ interactive, restoreCwd: pending.restoreCwd }).then(
-          () => finish(null),
-          () => finish(restoreRetry),
-        );
+        setRestoreRetrying(restoreRetry);
+        const finish = () =>
+          setRestoreRetrying((current) =>
+            current === restoreRetry ? null : current,
+          );
+        void reloadData({
+          interactive,
+          restoreCwd: restoreRetry.restoreCwd,
+        }).then(() => {
+          // Another action may have replaced the alert while retrying.
+          setActionFailure((current) =>
+            current === restoreRetry ? null : current,
+          );
+          finish();
+        }, finish);
         return true;
       }
       const managedRefresh = managedEnabled ? reloadManaged() : undefined;
@@ -1616,7 +1634,6 @@ function SessionOverviewPanelInner({
             setActionFailure({
               restoreCwd: card.workspaceCwd,
               previousError: error,
-              retrying: false,
             });
             return;
           }

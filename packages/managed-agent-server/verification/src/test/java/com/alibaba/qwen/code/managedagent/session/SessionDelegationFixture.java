@@ -121,7 +121,7 @@ abstract class SessionDelegationFixture {
     }
 
     /** The transactions that the application's own store has around its entries. */
-    private ManagedAgentStore transactional(ManagedAgentStore target) {
+    ManagedAgentStore transactional(ManagedAgentStore target) {
         var proxy = new ProxyFactory(target);
         proxy.setProxyTargetClass(true);
         proxy.addAdvice(new TransactionInterceptor((TransactionManager) transactions,
@@ -197,7 +197,7 @@ abstract class SessionDelegationFixture {
                 .put("targetWorkspaceId", target);
     }
 
-    private void delegate(String session, String run, String target, String completion, ObjectNode launch) {
+    void delegate(String session, String run, String target, String completion, ObjectNode launch) {
         CommitResource envelope = resource("managed-input", launch.toString());
         ObjectNode body = json.createObjectNode().put("kind", "session_delegation").put("childRunId", run)
                 .put("ownerScopeId", session).put("completion", completion).put("targetWorkspaceId", target);

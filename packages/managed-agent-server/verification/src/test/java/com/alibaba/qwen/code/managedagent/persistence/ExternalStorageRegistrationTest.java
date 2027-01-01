@@ -672,6 +672,111 @@ public class ExternalStorageRegistrationTest {
                 .isNotNull();
     }
 
+    @Test
+    public void registrationRequiresABooleanGrepFlag() throws Exception {
+        var request = json.readTree(body(registration("provider", "volume", "workspace", "/aliases/one"),
+                "key", "request"));
+        var alias = (ObjectNode) request.get("alias");
+        for (Object value : List.of(-1, 0, "true", "false", "")) {
+            alias.set("grepSupported", json.valueToTree(value));
+            mvc.perform(operator().content(json.writeValueAsBytes(request)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("invalid_external_storage_registration"));
+        }
+        assertThat(store.find("tenant", "workspace")).isEmpty();
+        alias.put("grepSupported", true);
+        mvc.perform(operator().content(json.writeValueAsBytes(request))).andExpect(status().isOk());
+        assertThat(store.find("tenant", "workspace").orElseThrow().allowsGrep()).isTrue();
+    }
+
+    @Test
+    public void grepSupportedFailsClosedWhenNullOrFalsePersistsInAliasJsonAndRejectsMalformed() throws Exception {
+        var legacy = registration("provider", "volume", "workspace", "/aliases/one");
+        assertThat(legacy.alias().grepSupported()).isNull();
+        assertThat(legacy.allowsGrep()).isFalse();
+        assertThat(json.writeValueAsString(legacy)).doesNotContain("grepSupported");
+
+        var explicitFalse = new ExternalStorageRegistration(
+                new ExternalStorageIdentity("provider", "volume", 1),
+                new StorageAlias("workspace", "/aliases/one", "/worker/workspace",
+                        "session", null, null, true, false));
+        assertThat(explicitFalse.allowsGrep()).isFalse();
+        var explicitTrue = new ExternalStorageRegistration(
+                new ExternalStorageIdentity("provider", "volume", 1),
+                new StorageAlias("workspace", "/aliases/one", "/worker/workspace",
+                        "session", null, null, true, true));
+        assertThat(explicitTrue.allowsGrep()).isTrue();
+
+        assertThatThrownBy(() -> new com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry
+                .RegisteredExternalStorage("provider", null, 1, "ephemeral",
+                        "/worker/workspace", "/worker/workspace", "tenant", null, null, false, null, true))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        store.registerExternalStorage("tenant", "key", legacy);
+        var initial = store.find("tenant", "workspace").orElseThrow();
+        assertThat(initial.grepSupported()).isNull();
+        assertThat(initial.allowsGrep()).isFalse();
+
+        // Legacy 4-arg update omits grepSupported and keeps it unset.
+        var shellOnly = store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true);
+        assertThat(shellOnly.updated()).isTrue();
+        assertThat(shellOnly.grepSupported()).isNull();
+        assertThat(store.find("tenant", "workspace").orElseThrow().allowsGrep()).isFalse();
+
+        // Enabling grepSupported persists in alias JSON; repeating is a no-op.
+        var enabled = store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true, true);
+        assertThat(enabled.updated()).isTrue();
+        assertThat(enabled.grepSupported()).isTrue();
+        var afterEnable = store.find("tenant", "workspace").orElseThrow();
+        assertThat(afterEnable.grepSupported()).isTrue();
+        assertThat(afterEnable.allowsGrep()).isTrue();
+        assertThat(store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true, true).updated())
+                .isFalse();
+
+        // Legacy 4-arg update (grepSupported=null) preserves existing grepSupported=true.
+        var legacyAfterEnable = store.updateExternalStorageCapabilities("tenant", "provider", "workspace", false);
+        assertThat(legacyAfterEnable.updated()).isTrue();
+        assertThat(legacyAfterEnable.grepSupported()).isTrue();
+        assertThat(store.find("tenant", "workspace").orElseThrow().allowsGrep()).isTrue();
+
+        // Downgrading grepSupported to false persists and flips allowsGrep() to false.
+        var disabled = store.updateExternalStorageCapabilities("tenant", "provider", "workspace", false, false);
+        assertThat(disabled.updated()).isTrue();
+        assertThat(disabled.grepSupported()).isFalse();
+        assertThat(store.find("tenant", "workspace").orElseThrow().allowsGrep()).isFalse();
+
+        // Malformed grepSupported in registration_json is rejected before comparing flags.
+        String select = "SELECT registration_json FROM ma_storage"
+                + " WHERE tenant_id = 'tenant' AND storage_id = 'workspace'";
+        var root = (ObjectNode) json.readTree(jdbc.queryForObject(select, String.class));
+        ((ObjectNode) root.get("alias")).put("grepSupported", "yes");
+        String malformed = json.writeValueAsString(root);
+        assertThatThrownBy(() -> com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry
+                .decodeRegistration(malformed))
+                .isInstanceOf(IllegalArgumentException.class);
+        jdbc.update("UPDATE ma_storage SET registration_json = ? WHERE tenant_id = 'tenant' AND storage_id = 'workspace'",
+                malformed);
+        assertThatThrownBy(() -> store.updateExternalStorageCapabilities("tenant", "provider", "workspace", true, true))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                });
+    }
+
+    @Test
+    public void legacyPersonalWorkerRegistrationReplayToleratesSyncedGrepSupported() {
+        var registration = new ExternalStorageRegistration(
+                new ExternalStorageIdentity("worker-gateway", "pwk_" + "a".repeat(48), 1),
+                new StorageAlias("pw_" + "b".repeat(16), "/personal/ws", "/personal/ws",
+                        "session", "actor-alice", true));
+        store.registerExternalStorage("tenant", "pw-storage-" + "1".repeat(32), registration);
+        store.updateExternalStorageCapabilities("tenant", "worker-gateway", "pw_" + "b".repeat(16), true, true);
+
+        var replayed = store.registerExternalStorage("tenant", "pw-storage-" + "2".repeat(32), registration);
+        assertThat(replayed.storageKind()).isEqualTo("EXTERNAL");
+        assertThat(store.find("tenant", "pw_" + "b".repeat(16)).orElseThrow().allowsGrep()).isTrue();
+    }
+
     private MockHttpServletRequestBuilder operator() {
         return post(ROUTE).contentType("application/json").header("X-Qwen-Tenant-Id", "tenant")
                 .header("Authorization", "Bearer operator-secret").with(request -> {

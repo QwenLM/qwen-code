@@ -378,3 +378,119 @@ it('keeps an h2 heading for each PID group inside diagnostics', async () => {
   );
   expect(heading).toBeDefined();
 });
+
+it('displays remote worker version, inline update hint, skips revoked, and clears durable format labels', async () => {
+  await renderPage(async (path) => {
+    if (path.startsWith('/v1/personal-workers/nodes')) {
+      return Response.json({
+        nodes: [
+          {
+            nodeId: 'n_old',
+            displayName: 'Old Box',
+            online: true,
+            platform: 'linux',
+            protocolVersion: 1,
+            clientVersion: 'v0.34.0',
+          },
+          {
+            nodeId: 'n_curr',
+            displayName: 'Current Box',
+            online: true,
+            platform: 'darwin',
+            protocolVersion: 2,
+            clientVersion: '0.36.0',
+          },
+          {
+            nodeId: 'n_revoked',
+            displayName: 'Old Revoked',
+            online: false,
+            status: 'REVOKED',
+            platform: 'linux',
+            protocolVersion: 1,
+            clientVersion: '0.33.0',
+          },
+        ],
+      });
+    }
+    return Response.json({
+      ...opsBody([
+        { id: 'live-1', pid: 42, state: 'READY', alive: true, version: 1 },
+        { id: 'live-2', pid: 43, state: 'READY', alive: true, version: 2 },
+      ]),
+      runtime: { cliVersion: '0.35.0', hostCliVersion: '0.36.0' },
+    });
+  }, 'en');
+
+  const oldVer = host.querySelector(
+    '[data-testid="local-worker-node-version-n_old"]',
+  );
+  expect(oldVer?.textContent).toBe('v0.34.0');
+  expect(oldVer?.getAttribute('title')).toContain('protocol v1');
+  expect(oldVer?.getAttribute('title')).toContain('v0.36.0');
+  expect(
+    host.querySelector('[data-testid="local-worker-node-outdated-n_old"]')
+      ?.textContent,
+  ).toBe('Update recommended');
+  expect(
+    host.querySelector('[data-testid="local-worker-node-outdated-hint-n_old"]')
+      ?.textContent,
+  ).toContain('local Managed Agent v0.36.0');
+
+  const currVer = host.querySelector(
+    '[data-testid="local-worker-node-version-n_curr"]',
+  );
+  expect(currVer?.textContent).toBe('v0.36.0');
+  expect(currVer?.getAttribute('title')).toBe('Worker v0.36.0 · protocol v2');
+  expect(
+    host.querySelector('[data-testid="local-worker-node-outdated-n_curr"]'),
+  ).toBeNull();
+
+  expect(
+    host.querySelector('[data-testid="local-worker-node-version-n_revoked"]')
+      ?.textContent,
+  ).toBe('v0.33.0');
+  expect(
+    host.querySelector('[data-testid="local-worker-node-outdated-n_revoked"]'),
+  ).toBeNull();
+  expect(
+    host.querySelector(
+      '[data-testid="local-worker-node-outdated-hint-n_revoked"]',
+    ),
+  ).toBeNull();
+
+  expect(host.textContent).toContain('record format v1');
+  expect(host.textContent).toContain('cgroup v2 format');
+});
+
+it('localizes outdated worker badge and hint into Japanese without English leakage', async () => {
+  await renderPage(async (path) => {
+    if (path.startsWith('/v1/personal-workers/nodes')) {
+      return Response.json({
+        nodes: [
+          {
+            nodeId: 'n_ja',
+            displayName: 'Mac Mini',
+            online: true,
+            platform: 'darwin',
+            protocolVersion: 1,
+            clientVersion: '0.34.0',
+          },
+        ],
+      });
+    }
+    return Response.json({
+      ...opsBody([]),
+      runtime: { hostCliVersion: '0.36.0' },
+    });
+  }, 'ja');
+
+  expect(
+    host.querySelector('[data-testid="local-worker-node-outdated-n_ja"]')
+      ?.textContent,
+  ).toBe('アップデート推奨');
+  expect(
+    host.querySelector('[data-testid="local-worker-node-outdated-hint-n_ja"]')
+      ?.textContent,
+  ).toContain('プロトコル v1');
+  expect(host.textContent).not.toContain('Update recommended');
+});

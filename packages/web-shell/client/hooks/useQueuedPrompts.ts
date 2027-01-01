@@ -72,11 +72,11 @@ import type {
 import { filePromptReference } from '../daemon/session/prompt-attachments';
 import { readWorkspaceFileAsBlob } from '../components/artifacts/artifactUtils';
 import {
-  MAX_FILE_ATTACHMENT_DATA_BYTES,
-  normalizeImageMediaType,
-  normalizeTextMediaType,
-  sanitizeAttachmentName,
-} from '../utils/imageIngestion';
+  annotatedFile,
+  annotatedFiles,
+  queuedPromptHistoryOptions,
+} from './useQueuedPrompts-annotations';
+import { MAX_FILE_ATTACHMENT_DATA_BYTES } from '../utils/imageIngestion';
 
 interface RefBox<T> {
   current: T;
@@ -173,74 +173,6 @@ function retireChainWhenDrained<T extends { tail: Promise<void> }>(
     ref.current = null;
   };
   void tail.then(settle, settle);
-}
-
-interface AnnotatedFiles {
-  displayText: string;
-  paths: string[];
-}
-
-function annotatedFiles(
-  text: string,
-  inputAnnotations: readonly DaemonInputAnnotation[] | undefined,
-): AnnotatedFiles | undefined {
-  if (!inputAnnotations || inputAnnotations.length === 0) {
-    return { displayText: text.trim(), paths: [] };
-  }
-  const leadingWhitespace = text.length - text.trimStart().length;
-  const trimmed = text.trim();
-  const ranges: Array<{ start: number; end: number }> = [];
-  const paths: string[] = [];
-  let previousEnd = 0;
-  for (const annotation of inputAnnotations) {
-    const start = annotation.start - leadingWhitespace;
-    const end = annotation.end - leadingWhitespace;
-    const metadata = annotation.reference.metadata;
-    // Local references must keep their annotations on the next-turn path.
-    // Only workspace files can be converted to mid-turn attachments.
-    if (metadata && typeof metadata === 'object' && 'localFile' in metadata) {
-      return undefined;
-    }
-    const fileKind =
-      metadata && typeof metadata === 'object' && 'fileKind' in metadata
-        ? metadata.fileKind
-        : undefined;
-    if (
-      annotation.reference.kind !== 'file' ||
-      (fileKind !== undefined && fileKind !== 'file') ||
-      !annotation.reference.value ||
-      start < previousEnd ||
-      start < 0 ||
-      end > trimmed.length ||
-      trimmed.slice(start, end) !== annotation.text
-    ) {
-      return undefined;
-    }
-    previousEnd = end;
-    if (normalizeImageMediaType('', annotation.reference.value)) {
-      ranges.push({ start, end });
-      paths.push(annotation.reference.value);
-    }
-  }
-  let displayText = trimmed;
-  for (const range of ranges.reverse()) {
-    displayText = `${displayText.slice(0, range.start)}${displayText.slice(range.end)}`;
-  }
-  return {
-    displayText: displayText.trim(),
-    paths,
-  };
-}
-
-function annotatedFile(filePath: string): PromptFile {
-  const name = sanitizeAttachmentName(filePath);
-  return {
-    name,
-    media_type:
-      normalizeImageMediaType('', name) ??
-      normalizeTextMediaType('', name) ??
-      'application/octet-stream',
-  };
 }
 
 type RefreshPendingPromptsResult =
@@ -394,8 +326,8 @@ export interface UseQueuedPromptsResult {
     submittedPrompt?: string,
     extraBlocks?: readonly PromptContentBlock[],
     promptLink?: PromptLinkSubmissionMeta,
-    onRemoved?: () => void,
-    options?: { restoreOnFailure?: boolean },
+    suppressInputHistory?: boolean,
+    options?: { restoreOnFailure?: boolean; onRemoved?: () => void },
   ) => boolean;
   removeQueuedPrompt: (id: number) => void;
   insertQueuedPrompt: (id: number) => Promise<void>;
@@ -2259,6 +2191,7 @@ export function useQueuedPrompts({
         return sessionActions
           .sendPrompt(prompt.text, {
             submittedPrompt: prompt.submittedPrompt,
+            ...queuedPromptHistoryOptions(prompt.suppressInputHistory),
             ...(prompt.promptLink ?? {}),
             images: prompt.images,
             files: prompt.files,
@@ -2331,6 +2264,7 @@ export function useQueuedPrompts({
           ...(prompt.submittedPrompt !== undefined
             ? { submittedPrompt: prompt.submittedPrompt }
             : {}),
+          ...queuedPromptHistoryOptions(prompt.suppressInputHistory),
           ...(prompt.promptLink ?? {}),
           images: prompt.images,
           files: prompt.files,
@@ -3138,8 +3072,8 @@ export function useQueuedPrompts({
       submittedPrompt?: string,
       extraBlocks?: readonly PromptContentBlock[],
       promptLink?: PromptLinkSubmissionMeta,
-      onRemoved?: () => void,
-      options?: { restoreOnFailure?: boolean },
+      suppressInputHistory = false,
+      options?: { restoreOnFailure?: boolean; onRemoved?: () => void },
     ) => {
       const onAdmittedOnce = onceCallback(onAdmitted);
       const keepOutOfDraft = options?.restoreOnFailure === false;
@@ -3186,6 +3120,7 @@ export function useQueuedPrompts({
         (fileList.length === 0 || canSendMidTurnFiles) &&
         annotated !== undefined &&
         (annotatedFileList.length === 0 || canSendMidTurnAnnotatedFiles) &&
+        !suppressInputHistory &&
         !isCommandPrompt(trimmed, shellCommandEnabled);
       const midTurnMessageId =
         shouldInsertMidTurn && canQueryMidTurn
@@ -3223,7 +3158,7 @@ export function useQueuedPrompts({
           payloadCompleteness:
             annotatedFileList.length > 0 ? 'summary-only' : 'complete',
           onAdmitted: midTurnAdmitted,
-          onRemoved: onceCallback(onRemoved),
+          onRemoved: onceCallback(options?.onRemoved),
           ...(keepOutOfDraft ? { restoreToDraft: false } : {}),
         };
         pendingMidTurnAdmissionsRef.current.set(midTurnMessageId, {
@@ -3607,6 +3542,7 @@ export function useQueuedPrompts({
       const prompt: QueuedPrompt = {
         ...(submittedPrompt !== undefined ? { submittedPrompt } : {}),
         ...(promptLink ? { promptLink } : {}),
+        ...(suppressInputHistory ? { suppressInputHistory: true } : {}),
         id: nextQueuedPromptIdRef.current++,
         sessionId: targetSessionId,
         text: trimmed,
@@ -3617,7 +3553,7 @@ export function useQueuedPrompts({
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
         onComplete,
         onAdmitted: onAdmittedOnce,
-        onRemoved: onceCallback(onRemoved),
+        onRemoved: onceCallback(options?.onRemoved),
         ...(keepOutOfDraft ? { restoreToDraft: false } : {}),
         payloadCompleteness: 'complete',
         ...(holdQueuedPromptsLocallyRef.current

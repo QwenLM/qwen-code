@@ -175,6 +175,7 @@ function truncateQueuedPromptParts(parts: readonly QueuedPromptPreviewPart[]): {
 
 export interface QueuedPrompt {
   submittedPrompt?: string;
+  suppressInputHistory?: boolean;
   promptLink?: PromptLinkSubmissionMeta;
   id: number;
   sessionId?: string;
