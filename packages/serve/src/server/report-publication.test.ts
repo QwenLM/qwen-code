@@ -523,6 +523,7 @@ describe('report publication preflight', () => {
     ['Secret Name', 'Correct-Horse-1'],
     ['Secret Name', 'My-Passw0rd'],
     ['Secret Name', 'Q7.Zebra-Lane'],
+    ['Password History', 'Q7.Zebra-Lane'],
     ['Secret Name', '9f8e7d6c5b4a3f2e1d0c9b8a7f6e'],
     ['Secret Name', 'abcdefabcdefabcdefabcdefabcdef'],
     ['Secret Name', 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi'],
@@ -546,6 +547,9 @@ describe('report publication preflight', () => {
 
   it.each([
     'Secret Name: correct horse battery staple',
+    'Secret Name: R3d?Panda-42',
+    'Password History: My&#45;Passw0rd',
+    'Password History: none\nMy-Passw0rd',
     'Password History: Tr0ub4dor&3',
     'Secret Name: 9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c',
     'Password History: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0',
