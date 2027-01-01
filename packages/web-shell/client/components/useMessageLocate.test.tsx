@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 
+import { tableWindows } from '../utils/table-copy-spacers';
+
 class FakeHighlight {
   readonly ranges = new Set<Range>();
   add = (range: Range) => this.ranges.add(range);
@@ -142,6 +144,7 @@ describe('useMessageLocate', () => {
           }
           vi.advanceTimersByTime(opts.advance ?? 20);
         }),
+      scrollToOffset,
       getApi: () => api,
       unmount: () => {
         if (root) act(() => root!.unmount());
@@ -149,6 +152,155 @@ describe('useMessageLocate', () => {
       },
     };
   }
+
+  it('centers a sticky header without scrolling its table', () => {
+    const h = mountHarness();
+    h.renderRow();
+    const outer = host.querySelector<HTMLElement>(
+      '[data-testid="scroll-container"]',
+    )!;
+    Object.defineProperty(outer, 'clientHeight', { value: 700 });
+    const body = host.querySelector<HTMLElement>('[data-markdown-source]')!;
+    const box = document.createElement('div');
+    box.dataset.rowWindow = 'true';
+    body.replaceChildren(box);
+    const table = document.createElement('table');
+    box.append(table);
+    const header = document.createElement('th');
+    table.createTHead().insertRow().append(header);
+    header.textContent = TARGET.searchMatch!.snippet;
+    box.scrollTop = 500;
+    box.getBoundingClientRect = () => new DOMRect(0, 100, 500, 700);
+    Object.defineProperty(box, 'clientHeight', { value: 700 });
+    header.getBoundingClientRect = () => new DOMRect(0, 100, 500, 40);
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+      new DOMRect(0, 105, 80, 20),
+    ] as unknown as DOMRectList);
+    h.flash();
+    tick(60);
+    expect.soft(box.scrollTop).toBe(500);
+    expect(h.scrollToOffset).toHaveBeenCalledWith(-235);
+    expect(box.scrollLeft).toBe(0);
+    vi.mocked(Range.prototype.getClientRects).mockReturnValue([
+      new DOMRect(880, 105, 80, 20),
+    ] as unknown as DOMRectList);
+    h.flash();
+    tick(60);
+    expect(box.scrollLeft).toBe(670);
+    expect(box.scrollTop).toBe(500);
+  });
+
+  it.each(['ltr', 'rtl'])(
+    'reveals a header match behind a frozen column in %s',
+    (dir) => {
+      const h = mountHarness();
+      h.renderRow();
+      const body = host.querySelector<HTMLElement>('[data-markdown-source]')!;
+      body.innerHTML =
+        '<div data-row-window><table><thead><tr><th data-frozen-column></th><th></th></tr></thead></table></div>';
+      const box = body.firstElementChild as HTMLElement;
+      box.style.direction = dir;
+      const rtl = dir === 'rtl';
+      box.scrollLeft = rtl ? -400 : 400;
+      box.scrollTop = 500;
+      box.getBoundingClientRect = () => new DOMRect(0, 100, 500, 700);
+      const [frozen, header] = box.querySelectorAll('th');
+      frozen!.getBoundingClientRect = () =>
+        new DOMRect(rtl ? 300 : 0, 100, 200, 40);
+      header!.textContent = TARGET.searchMatch!.snippet;
+      vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+        new DOMRect(rtl ? 395 : 45, 110, 60, 20),
+      ] as unknown as DOMRectList);
+      h.flash();
+      tick(60);
+      expect(box.scrollLeft).toBe(rtl ? -125 : 125);
+      expect(box.scrollTop).toBe(500);
+    },
+  );
+
+  it('waits for the logical match across repeated window shifts', () => {
+    const h = mountHarness();
+    h.renderRow();
+    const body = host.querySelector<HTMLElement>('[data-markdown-source]')!;
+    const box = document.createElement('div');
+    box.dataset.rowWindow = 'true';
+    body.replaceChildren(box);
+    const table = document.createElement('table');
+    box.append(table);
+    const cell = table.insertRow().insertCell();
+    table.tBodies[0]!.dataset.tableRowIndex = '0';
+    const gap = table.createTBody();
+    gap.dataset.selectionCopyIgnore = 'true';
+    const text = ['First copy of retry backoff.', TARGET.searchMatch!.snippet];
+    cell.textContent = text[0]!;
+    const reveal = vi.fn();
+    tableWindows.set(box, {
+      text: () => text,
+      reveal,
+      expand: vi.fn(),
+      takeSnapshot: () => [],
+    });
+    h.flash();
+    tick(60);
+    expect(reveal).toHaveBeenCalledWith(1);
+    expect(reveal).toHaveBeenCalledTimes(2);
+    expect(highlights.size).toBe(0);
+    gap.remove();
+    cell.textContent = text[1]!;
+    tick(100);
+    const active = highlights.get('qwen-conversation-search')!;
+    expect(active.size).toBe(1);
+    expect([...active.ranges][0]?.startContainer.textContent).toBe(text[1]);
+    const header = document.createElement('th');
+    table.createTHead().insertRow().append(header);
+    box.scrollTop = 500;
+    box.getBoundingClientRect = () => new DOMRect(0, 100, 500, 735);
+    Object.defineProperty(box, 'clientHeight', { value: 720 });
+    header.getBoundingClientRect = () => new DOMRect(0, 100, 500, 40);
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+      new DOMRect(0, 110, 80, 20),
+    ] as unknown as DOMRectList);
+    cell.scrollIntoView = vi.fn();
+    h.flash();
+    tick(60);
+    expect(reveal).toHaveBeenCalledTimes(2);
+    expect(cell.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(box.scrollTop).toBe(140);
+  });
+
+  it('expands a clipped match and measures again before scrolling', () => {
+    const h = mountHarness();
+    h.renderRow();
+    const body = host.querySelector<HTMLElement>('[data-markdown-source]')!;
+    body.innerHTML =
+      '<div data-row-window><table><tbody><tr><td><div data-overflow-tooltip="cell"></div></td></tr></tbody></table></div>';
+    const box = body.firstElementChild as HTMLElement;
+    const text = body.querySelector<HTMLElement>('[data-overflow-tooltip]')!;
+    text.textContent = TARGET.searchMatch!.snippet;
+    Object.defineProperty(box, 'clientHeight', { value: 500 });
+    text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 60);
+    const expand = vi.fn(() => {
+      delete text.dataset.overflowTooltip;
+    });
+    tableWindows.set(box, {
+      text: () => [],
+      reveal: vi.fn(),
+      expand,
+      takeSnapshot: () => [],
+    });
+    vi.spyOn(Range.prototype, 'getClientRects').mockImplementation(
+      () =>
+        [
+          new DOMRect(0, text.dataset.overflowTooltip ? 1500 : 210, 80, 20),
+        ] as unknown as DOMRectList,
+    );
+    h.flash();
+    tick(160);
+    expect(expand).toHaveBeenCalledTimes(1);
+    expect(box.scrollTop).toBe(0);
+    expect(h.scrollToOffset).toHaveBeenCalledWith(220);
+    expect(highlights.get('qwen-conversation-search')?.size).toBe(1);
+  });
 
   it('highlights a quote on row mount without remount resurrection', () => {
     const h = mountHarness();

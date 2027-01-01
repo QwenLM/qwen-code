@@ -13,6 +13,8 @@ import {
   highlightConversationSearchRange,
 } from './conversation-search-range';
 
+import { revealTableMatch, tableWindows } from '../utils/table-copy-spacers';
+
 export interface LocateFlashTarget {
   messageId: string;
   /** Crossing from paged history into the live list is not an explicit jump. */
@@ -51,6 +53,27 @@ export function shouldAdjustVirtualScrollPosition(
   scrollOffset: number,
 ): boolean {
   return itemEnd <= scrollOffset;
+}
+
+// scrollIntoView on a sticky header also moves the table vertically.
+function revealTableColumn(
+  table: HTMLElement,
+  cell: HTMLTableCellElement,
+  rect: DOMRect,
+) {
+  const frozen = table.querySelector<HTMLTableCellElement>(
+    'thead th[data-frozen-column]',
+  );
+  if (frozen?.cellIndex === cell.cellIndex) return;
+  let { left, right } = table.getBoundingClientRect();
+  if (frozen) {
+    const edge = frozen.getBoundingClientRect();
+    if (getComputedStyle(table).direction === 'rtl') right = edge.left;
+    else left = edge.right;
+  }
+  if (rect.left < left || rect.right > right) {
+    table.scrollLeft += rect.left + rect.width / 2 - (left + right) / 2;
+  }
 }
 
 export function useMessageLocate({
@@ -178,7 +201,17 @@ export function useMessageLocate({
       (candidate) => candidate.dataset.messageRowKey === flashTarget.rowKey,
     );
     if (!row) return;
-    const frame = requestAnimationFrame(() => {
+    let frame: number;
+    let alignedCell: Element | null = null;
+    let retries = 0;
+    const retry = () => {
+      if (++retries > 8) return;
+      // Allow ResizeObserver to commit the next measured window.
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(reveal);
+      });
+    };
+    const reveal = () => {
       if (
         !row.isConnected ||
         scrollGeneration.current !== flashTarget.scrollGeneration ||
@@ -186,20 +219,54 @@ export function useMessageLocate({
       ) {
         return;
       }
-      revealedSearchTarget.current = flashTarget;
-      const body = row.querySelector<HTMLElement>(
-        '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
-      );
-      const range = findConversationSearchRange(body ?? row, searchMatch);
-      if (!range) return;
+      const body =
+        row.querySelector<HTMLElement>(
+          '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
+        ) ?? row;
+      const projected = revealTableMatch(body, searchMatch);
+      // A second measurement may evict the target again. A DOM-only lookup
+      // would then highlight a different occurrence in the current window.
+      if (projected === true) return retry();
+      const target =
+        projected || findConversationSearchRange(body, searchMatch);
+      if (!target) return;
+      const start = target.startContainer.parentElement;
+      const table = start?.closest<HTMLElement>('[data-row-window]');
+      const cell = table && start?.closest<HTMLTableCellElement>('td, th');
+      if (cell?.tagName === 'TD' && cell !== alignedCell) {
+        alignedCell = cell;
+        cell.scrollIntoView?.({ block: 'center', inline: 'center' });
+        return retry();
+      }
       const rect =
-        Array.from(range.getClientRects()).find((entry) => entry.height > 0) ??
-        range.getBoundingClientRect();
+        Array.from(target.getClientRects()).find((entry) => entry.height > 0) ??
+        target.getBoundingClientRect();
       if (rect && rect.height > 0) {
+        let center = rect.top + rect.height / 2;
+        if (table && cell) revealTableColumn(table, cell, rect);
+        if (table && cell?.tagName === 'TD') {
+          const clamp = start?.closest('[data-overflow-tooltip="cell"]');
+          if (clamp && rect.bottom > clamp.getBoundingClientRect().bottom) {
+            tableWindows.get(table)?.expand();
+            alignedCell = null;
+            return retry();
+          }
+          const edge = table.getBoundingClientRect().top + table.clientTop;
+          const bottom = edge + table.clientHeight;
+          const top = Math.max(
+            edge,
+            table.querySelector('thead th')?.getBoundingClientRect().bottom ??
+              edge,
+          );
+          if (rect.top < top || rect.bottom > bottom) {
+            const before = table.scrollTop;
+            table.scrollTop += center - (top + bottom) / 2;
+            center -= table.scrollTop - before;
+          }
+        }
         const offset =
           scroll.scrollTop +
-          rect.top +
-          rect.height / 2 -
+          center -
           scroll.getBoundingClientRect().top -
           scroll.clientHeight / 2;
         if (useVirtualScroll && !frozenViewportRef.current) {
@@ -214,9 +281,11 @@ export function useMessageLocate({
           };
         }
       }
+      revealedSearchTarget.current = flashTarget;
       clearSearchHighlight.current?.();
-      clearSearchHighlight.current = highlightConversationSearchRange(range);
-    });
+      clearSearchHighlight.current = highlightConversationSearchRange(target);
+    };
+    frame = requestAnimationFrame(reveal);
     return () => cancelAnimationFrame(frame);
   }, [
     containerRef,

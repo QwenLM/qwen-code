@@ -1,4 +1,5 @@
 import TurndownService from 'turndown';
+import { tableCopySpacers, tableTextSnapshot } from './table-copy-spacers';
 import {
   collectVisibleTextNodes,
   CONVERSATION_VISIBLE_TEXT_SKIP_SELECTOR,
@@ -36,8 +37,56 @@ export function getReplySelectionRange(body: HTMLElement): Range | null {
     : null;
 }
 
+export function registerWindowedTableCopy(scroller: HTMLElement) {
+  const body =
+    scroller.closest<HTMLElement>(
+      '[data-web-shell-root], [data-web-shell-portal-root]',
+    ) ?? scroller.closest<HTMLElement>('[data-assistant-body]');
+  if (!body) return;
+  const onCopy = (event: ClipboardEvent) => {
+    if (event.defaultPrevented || !event.clipboardData) return;
+    const target = event.composedPath()[0];
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable || target.closest('input,textarea'))
+    )
+      return;
+    const range = getReplySelectionRange(body);
+    if (!range || !range.intersectsNode(scroller)) return;
+    const gaps = scroller.querySelectorAll('tbody[data-selection-copy-ignore]');
+    if (!Array.from(gaps).some((gap) => range.intersectsNode(gap))) return;
+    const ancestor = range.commonAncestorContainer;
+    if (!(ancestor instanceof HTMLElement)) return;
+    const selected = cloneReplyContent(ancestor, range);
+    if (!selected) return;
+    event.clipboardData.setData(
+      'text/plain',
+      plainText(selected).replace(/^\n+|\n+$/g, ''),
+    );
+    event.clipboardData.setData(
+      'text/html',
+      selected instanceof HTMLTableElement
+        ? selected.outerHTML
+        : selected.innerHTML,
+    );
+    event.preventDefault();
+  };
+  body.ownerDocument.addEventListener('copy', onCopy);
+  return () => body.ownerDocument.removeEventListener('copy', onCopy);
+}
+
 function cloneSelected(node: Node, range: Range): Node | null {
   if (!range.intersectsNode(node)) return null;
+  if (node instanceof HTMLTableSectionElement) {
+    const copy = tableCopySpacers.get(node);
+    if (copy && !node.contains(range.commonAncestorContainer)) {
+      return copy((body) => {
+        const all = body.ownerDocument.createRange();
+        all.selectNodeContents(body);
+        return cloneSelected(body, all);
+      });
+    }
+  }
   if (node instanceof Element && node.matches(IGNORED)) return null;
   if (node instanceof Element && node.matches('.katex')) {
     const source = node.querySelector(
@@ -360,7 +409,17 @@ export function extractSelectionQuoteContext(
   body: HTMLElement,
   range: Range,
 ): SelectionQuoteContext | null {
-  if (range.collapsed) return null;
+  if (
+    range.collapsed ||
+    !body.contains(range.startContainer) ||
+    !body.contains(range.endContainer)
+  )
+    return null;
+  const view = tableTextSnapshot(body, range);
+  if (view) {
+    body = view.snapshot;
+    range = view.range;
+  }
   const doc = body.ownerDocument;
   const { nodes, text } = collectVisibleTextNodes(body);
   if (nodes.length === 0) return null;
