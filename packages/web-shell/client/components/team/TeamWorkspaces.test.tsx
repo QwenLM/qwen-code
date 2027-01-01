@@ -247,6 +247,11 @@ it('protects admins and owners, saving only explicit changes and using returned 
   );
   expect(screen.getByText('Owner')).toBeTruthy();
   expect(screen.getByText('admin')).toBeTruthy();
+  expect(
+    screen.queryByRole('button', { name: 'Create empty session' }),
+  ).toBeNull();
+  expect(screen.getAllByRole('list')).toHaveLength(2);
+  expect(screen.getAllByRole('listitem')).toHaveLength(5);
   expect(screen.getAllByRole('combobox')).toHaveLength(1);
   expect(screen.queryByRole('option', { name: 'Owner' })).toBeNull();
   for (const role of ['OPERATOR', 'NONE', 'READER']) {
@@ -269,6 +274,70 @@ it('protects admins and owners, saving only explicit changes and using returned 
       role,
     );
   }
+  const calls = request.mock.calls.length;
+  fireEvent.click(screen.getByRole('button', { name: 'Save: bob' }));
+  expect(request).toHaveBeenCalledTimes(calls);
+});
+
+it('keeps focus on save after a role update', async () => {
+  await manage();
+  fireEvent.change(screen.getByLabelText('Access: bob'), {
+    target: { value: 'OPERATOR' },
+  });
+  reply({ members: [owner, { ...reader, role: 'OPERATOR' }] });
+  const save = screen.getByRole('button', { name: 'Save: bob' });
+  save.focus();
+  fireEvent.click(save);
+  await screen.findByText('Access saved.');
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Save: bob' }),
+    ),
+  );
+});
+
+it('scopes member details to the selected workspace', async () => {
+  reply({ data: [first, second], hasMore: false });
+  render(panel());
+  reply({ users });
+  reply({ members: [owner, reader] });
+  fireEvent.click(
+    await screen.findByRole('button', { name: /Manage access: Alpha/ }),
+  );
+  await screen.findByLabelText('Access: bob');
+  reply({ users });
+  reply({ members: [owner] });
+  fireEvent.click(screen.getByRole('button', { name: /Manage access: Beta/ }));
+  await screen.findByRole('heading', { name: /Manage access: Beta/ });
+  await waitFor(() =>
+    expect(screen.getByLabelText<HTMLSelectElement>('Access: bob').value).toBe(
+      'NONE',
+    ),
+  );
+});
+
+it('mints create keys without crypto.randomUUID', async () => {
+  const cryptoBefore = globalThis.crypto;
+  vi.stubGlobal(
+    'crypto',
+    cryptoBefore?.getRandomValues
+      ? { getRandomValues: cryptoBefore.getRandomValues.bind(cryptoBefore) }
+      : undefined,
+  );
+  reply({ data: [first] });
+  render(panel(false));
+  reply({ sessionId: 'created' });
+  reply({ data: [] });
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Create empty session' }),
+  );
+  await screen.findByText('Empty session created: created');
+  const create = request.mock.calls.find(
+    ([path]) => path === '/team/workspaces/sessions/create',
+  );
+  const body = JSON.parse(String(create?.[1]?.body));
+  expect(body.idempotencyKey).toEqual(expect.any(String));
+  expect(body.idempotencyKey.length).toBeGreaterThan(0);
 });
 
 it('focuses the selected heading and retains confirmed access after a failed save', async () => {

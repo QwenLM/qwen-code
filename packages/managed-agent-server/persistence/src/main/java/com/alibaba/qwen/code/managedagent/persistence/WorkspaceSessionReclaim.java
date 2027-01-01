@@ -1,0 +1,126 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package com.alibaba.qwen.code.managedagent.persistence;
+
+import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.List;
+import java.util.Map;
+
+final class WorkspaceSessionReclaim {
+    private WorkspaceSessionReclaim() {}
+
+    static final String RECLAIMABLE = "x.status = 'ACTIVE' AND x.session_kind = 'PUBLIC' AND x.owner_only = 1"
+            + " AND x.creator_actor_key IS NOT NULL AND x.owner_actor_key = x.creator_actor_key"
+            + " AND x.parent_session_id IS NULL AND x.memory_store_id IS NULL AND x.is_recovery_protected = 0"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_workspace_access g WHERE g.tenant_id = x.tenant_id"
+            + " AND g.workspace_id = x.workspace_id AND g.actor_id = x.owner_actor_key)"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_turn t WHERE t.tenant_id = x.tenant_id"
+            + " AND t.session_id = x.session_id AND " + WorkspaceCreationStore.LIVE_TURN + ")"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_operation o WHERE o.tenant_id = x.tenant_id"
+            + " AND o.session_id = x.session_id AND o.state NOT IN ("
+            + WorkspaceCreationStore.TERMINAL_OPERATION_STATES + ")"
+            + WorkspaceCreationStore.TERMINAL_OPERATION_KINDS + ")"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_runtime_binding b WHERE b.tenant_id = x.tenant_id"
+            + " AND (b.workspace_id = x.workspace_id OR b.storage_id = x.workspace_storage_id)"
+            + " AND (b.binding_state NOT IN ('RELEASED','FAILED')"
+            + " OR (b.binding_state = 'FAILED' AND b.is_provision_seeded = TRUE)))"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_runtime_session s WHERE s.tenant_id = x.tenant_id"
+            + " AND s.harness_session_id = x.session_id AND (s.session_state NOT IN ('RELEASED','FAILED')"
+            + " OR s.mount_operation_id IS NOT NULL))"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_user_message m WHERE m.tenant_id = x.tenant_id"
+            + " AND m.session_id = x.session_id AND m.state IN ('queued','claimed','recovery_blocked'))"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_session_record r WHERE r.tenant_id = x.tenant_id"
+            + " AND r.session_id = x.session_id AND ((r.task_kind IS NOT NULL AND (r.task_state IS NULL"
+            + " OR r.task_state NOT IN ('completed','failed','cancelled')))"
+            + " OR (r.record_kind = 'ACTION' AND r.state = 'requested')))"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_side_query q WHERE q.tenant_id = x.tenant_id"
+            + " AND q.session_id = x.session_id AND q.state IN ('preparing','running'))"
+            + " AND NOT EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = x.tenant_id"
+            + " AND h.harness_session_id = x.session_id AND ((h.writer_lease_until IS NOT NULL AND "
+            + HeadLiveness.writerLive("h") + ") OR (h.activation_expires_at IS NOT NULL AND NOT "
+            + HeadLiveness.activationLapsed("h") + ")))";
+
+    private record Candidate(String sessionId, String actorId) {}
+
+    static void closeRevoked(JdbcTemplate jdbc, ObjectMapper json, Clock clock,
+            ManagedAgentStore sessions, String tenant, String workspace, String storage) {
+        if (sessions == null) {
+            throw new IllegalStateException("ManagedAgentStore is required for workspace session reclamation");
+        }
+        jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ?"
+                + " AND status = 'ACTIVE' AND owner_only = 1 FOR UPDATE", String.class, tenant, workspace);
+        List<Candidate> candidates = jdbc.query(
+                "SELECT x.session_id, x.owner_actor_key FROM ma_session x JOIN ma_workspace w"
+                        + " ON w.tenant_id = x.tenant_id AND w.workspace_id = x.workspace_id"
+                        + " WHERE x.tenant_id = ? AND x.workspace_id = ? AND x.workspace_storage_id = ?"
+                        + " AND x.workspace_generation = w.workspace_generation AND " + RECLAIMABLE,
+                (row, index) -> new Candidate(row.getString(1), row.getString(2)),
+                tenant, workspace, storage);
+        for (Candidate candidate : candidates) {
+            closeOne(jdbc, json, clock, sessions, tenant, candidate);
+        }
+    }
+
+    private static void closeOne(JdbcTemplate jdbc, ObjectMapper json, Clock clock,
+            ManagedAgentStore sessions, String tenant, Candidate candidate) {
+        String sessionId = candidate.sessionId();
+        String actorId = candidate.actorId();
+        long now = clock.millis();
+        String operationId = AgentStoreRows.publicId("op");
+        String idempotencyKey = "wr-" + operationId;
+        String operationRef = AgentStoreRows.sessionOperationKey(
+                tenant, sessionId, OperationKind.CLOSE, operationId);
+        String requestDigest = ManagedSchemaKeys.key("workspace-removal", tenant, sessionId);
+        String actorDigest = ManagedSchemaKeys.key(actorId);
+        String receiptId = AgentStoreRows.publicId("rcpt");
+        String resultJson = writeJson(json, Map.of("sessionId", sessionId, "operationId", operationId));
+        ManagedReceipts.insertCommand(jdbc, tenant, "CLOSE", idempotencyKey, requestDigest,
+                sessionId, null, "COMPLETED", "ACTIVE", actorId.getBytes(StandardCharsets.UTF_8),
+                resultJson, now);
+        ManagedReceipts.linkCommandOperation(jdbc, tenant, "CLOSE", idempotencyKey, operationRef);
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind,"
+                        + " target_id, phase, request_json, idempotency_digest, tenant_id, session_id,"
+                        + " operation_id, operation_kind, actor_id, actor_digest, idempotency_key,"
+                        + " request_digest, state, admission_stage, delivery_state, session_status_before,"
+                        + " receipt_id, available_at, gmt_create, gmt_modified, completed_at,"
+                        + " lifecycle_protocol_version, traceparent, tracestate) VALUES (?, 'SESSION', ?,"
+                        + " 'SESSION', ?, 'COMPLETED', ?, ?, ?, ?, ?, 'CLOSE', ?, ?, ?, ?, 'COMPLETED',"
+                        + " 'JAVA_DURABLE', 'CONFIRMED', 'ACTIVE', ?, ?, ?, ?, ?, 0, NULL, NULL)",
+                ManagedSchemaKeys.identity(operationRef),
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)),
+                writeJson(json, Map.of("schemaVersion", 1, "kind", "CLOSE",
+                        "sessionId", sessionId, "sessionStatusBefore", "ACTIVE", "protocolVersion", 0)),
+                ManagedSchemaKeys.key(idempotencyKey), tenant, sessionId, operationId, actorId,
+                actorDigest, idempotencyKey, requestDigest, receiptId, now, now, now, now);
+        if (jdbc.update("UPDATE ma_session SET status = 'CLOSED', harness_event_epoch = NULL,"
+                        + " harness_last_event_id = 0, gmt_modified = ?, version = version + 1"
+                        + " WHERE tenant_id = ? AND session_id = ? AND status = 'ACTIVE'",
+                now, tenant, sessionId) != 1) {
+            throw new IllegalStateException("Workspace Session changed during removal");
+        }
+        JdbcManagedUserMessageStore.retireQueued(jdbc, tenant, sessionId);
+        ManagedSideQueryStore.cancelSession(jdbc, tenant, sessionId);
+        sessions.appendLiveSessionEventIfAbsent(tenant, sessionId,
+                LifecycleOperationNames.completedEvent(OperationKind.CLOSE),
+                Map.of("sessionId", sessionId, "operationId", operationId),
+                AgentEventJournal.operationSource(operationId, "completed"));
+    }
+
+    private static String writeJson(ObjectMapper json, Map<String, Object> value) {
+        try {
+            return json.writeValueAsString(value);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+            throw new IllegalArgumentException("Value is not valid JSON", error);
+        }
+    }
+}

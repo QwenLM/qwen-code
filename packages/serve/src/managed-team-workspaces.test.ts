@@ -11,6 +11,18 @@ import { expect, it, vi } from 'vitest';
 import { createTeamAuth } from './managed-team-auth.js';
 import type { TeamUser, TeamUsers } from './managed-team-users.js';
 
+const { debugLogger } = vi.hoisted(() => ({
+  debugLogger: {
+    debug: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => debugLogger,
+}));
+
 it('signs discovery and explicit empty creation as the member, and restricts grant writes to the owner', async () => {
   const admin: TeamUser = {
     actorId: randomUUID(),
@@ -210,6 +222,17 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
     );
     expect(recent.text).not.toContain(session.sessionId);
 
+    debugLogger.error.mockClear();
+    fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    await post('query', m, { limit: 50 }).expect(502);
+    fetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+    await post('query', m, { limit: 50 }).expect(502);
+    fetch.mockResolvedValueOnce(new Response('not json', { status: 200 }));
+    await post('query', m, { limit: 50 }).expect(502);
+    fetch.mockResolvedValueOnce(new Response('not json', { status: 200 }));
+    await post('sessions/create', m, selection).expect(502);
+    expect(debugLogger.error).toHaveBeenCalledTimes(4);
+
     fetch.mockClear();
     fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
     await post('sessions/create', m, selection).expect(404);
@@ -231,6 +254,16 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
     });
     await post('sessions/create', m, selection).expect(401);
     expect(fetch).toHaveBeenCalledTimes(4);
+    member.enabled = false;
+    fetch.mockClear();
+    await post('members/set', a, { ...grant, role: 'READER' }).expect(400);
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockResolvedValueOnce(Response.json({ members: [] }));
+    await post('members/set', a, { ...grant, role: 'NONE' }).expect(200);
+    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+      ...grant,
+      role: 'NONE',
+    });
   } finally {
     fetch.mockRestore();
   }

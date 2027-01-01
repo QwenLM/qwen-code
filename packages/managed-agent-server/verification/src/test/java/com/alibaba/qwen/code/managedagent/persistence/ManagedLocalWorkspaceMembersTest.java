@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityRea
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
@@ -140,15 +141,33 @@ class ManagedLocalWorkspaceMembersTest {
         creation.remove("tenant", "admin", workspace);
         assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
         assertThat(sessions.requireSession("tenant", session).ownerOnly()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation WHERE tenant_id = 'tenant'"
+                + " AND session_id = ? AND operation_kind = 'CLOSE' AND state = 'COMPLETED'"
+                + " AND receipt_id IS NOT NULL", Integer.class, session)).isOne();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE tenant_id = 'tenant'"
+                + " AND session_id = ? AND namespace = 'SESSION_COMMAND' AND operation = 'CLOSE'"
+                + " AND state = 'COMPLETED'", Integer.class, session)).isOne();
+        assertThat(jdbc.queryForObject("SELECT last_sequence FROM ma_event_stream WHERE tenant_id = 'tenant'"
+                + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''", Long.class, session))
+                .isGreaterThan(1L);
         assertThat(creation.restore("tenant", "admin", workspace, null).state()).isEqualTo("ACTIVE");
         assertThat(sessions.listSessions("tenant", "member", null, null, 10).sessions()).isEmpty();
         members.set(OWNER, workspace, "member", "OPERATOR");
         assertThat(create(sessions, "member", new WorkspaceSelection(workspace, "."))).isEqualTo(session);
         assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        var archived = tx.execute(status -> sessions.beginWorkspaceLifecycle("tenant", session,
+                OperationKind.ARCHIVE, "member", "a".repeat(64), "archive-1", "d".repeat(71), true));
+        assertThat(archived.operation().state()).isEqualTo("COMPLETED");
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("ARCHIVED");
+        var deleted = tx.execute(status -> sessions.beginWorkspaceLifecycle("tenant", session,
+                OperationKind.DELETE, "member", "a".repeat(64), "delete-1", "d".repeat(71), true));
+        assertThat(deleted.operation().kind()).isEqualTo(OperationKind.DELETE);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("DELETING");
     }
 
     @Test
-    void tasksAndCompletedTurnsStillBlockRemovalAfterRevocation(@TempDir Path temp) throws Exception {
+    void tasksAndQueuedMessagesBlockWhileQuiescentSessionsClose(@TempDir Path temp) throws Exception {
         var creation = creation(temp);
         var sessions = store(teamEnvironment());
         String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
@@ -173,9 +192,31 @@ class ManagedLocalWorkspaceMembersTest {
         jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
                 + " gmt_create, gmt_modified) VALUES ('tenant', ?, 'turn', 'prompt', '[]', ?, 'COMPLETED', 1, 1)",
                 session, "d".repeat(71));
+        var actions = creation.actions("tenant", "admin", List.of(workspace)).get(workspace);
+        assertThat(actions.blocked()).isFalse();
+        creation.remove("tenant", "admin", workspace);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
+        assertThat(sessions.requireSession("tenant", empty).status()).isEqualTo("CLOSED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = 'tenant' AND session_id = ?",
+                Integer.class, session)).isOne();
+    }
+
+    @Test
+    void liveTurnAndSharedSessionsStillBlockRemoval(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        String session = create(sessions, "member", new WorkspaceSelection(workspace, "."));
+        members.set(OWNER, workspace, "member", "NONE");
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                + " gmt_create, gmt_modified) VALUES ('tenant', ?, 'live', 'prompt', '[]', ?, 'RUNNING', 1, 1)",
+                session, "d".repeat(71));
+        assertBlocked(creation, workspace);
+        jdbc.update("UPDATE ma_turn SET status = 'COMPLETED' WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = 'tenant' AND session_id = ?", session);
         assertBlocked(creation, workspace);
         assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("ACTIVE");
-        assertThat(sessions.requireSession("tenant", empty).status()).isEqualTo("ACTIVE");
     }
 
     @Test
@@ -213,8 +254,10 @@ class ManagedLocalWorkspaceMembersTest {
                     Long.toUnsignedString(((Number) attributes.get("dev")).longValue()),
                     Long.toUnsignedString(((Number) attributes.get("ino")).longValue()), "2026-10-15T00:00:00.123456789Z");
         });
-        return new WorkspaceCreationStore(jdbc, manager, guard, new JdbcManagedWorkspaceRegistry(jdbc),
+        var creation = new WorkspaceCreationStore(jdbc, manager, guard, new JdbcManagedWorkspaceRegistry(jdbc),
                 properties, new ObjectMapper(), Clock.systemUTC());
+        creation.setSessions(store(teamEnvironment()));
+        return creation;
     }
 
     @Test

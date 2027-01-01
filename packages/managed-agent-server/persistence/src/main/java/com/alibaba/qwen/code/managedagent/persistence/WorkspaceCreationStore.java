@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptS
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -54,6 +55,12 @@ public class WorkspaceCreationStore {
     private final boolean privateWorkspaceSessions;
     private final ObjectMapper json;
     private final Clock clock;
+    private ManagedAgentStore sessions;
+
+    @Autowired(required = false)
+    void setSessions(ManagedAgentStore sessions) {
+        this.sessions = sessions;
+    }
 
     public WorkspaceCreationStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
             WorkspaceStorageGuard guard, JdbcManagedWorkspaceRegistry registry,
@@ -285,24 +292,6 @@ public class WorkspaceCreationStore {
         return localDirectories.project(localPath);
     }
 
-    // Discovery and removal must agree. Only a revoked creator's untouched private Session
-    // can be closed without a Harness lifecycle; never infer emptiness from the absence of a live Turn.
-    private static final String RECLAIMABLE = "x.status = 'ACTIVE' AND x.session_kind = 'PUBLIC' AND x.owner_only = 1"
-            + " AND x.creator_actor_key IS NOT NULL AND x.owner_actor_key = x.creator_actor_key"
-            + " AND x.parent_session_id IS NULL AND x.memory_store_id IS NULL AND x.is_recovery_protected = 0"
-            + " AND x.harness_placement_state = 'UNASSIGNED' AND x.harness_claim_requested_at IS NULL"
-            + " AND x.harness_claim_reserved_until IS NULL AND x.harness_boot_id IS NULL"
-            + " AND NOT EXISTS (SELECT 1 FROM ma_workspace_access g WHERE g.tenant_id = x.tenant_id"
-            + " AND g.workspace_id = x.workspace_id AND g.actor_id = x.owner_actor_key)"
-            + " AND EXISTS (SELECT 1 FROM ma_event_stream e WHERE e.tenant_id = x.tenant_id AND e.session_id = x.session_id"
-            + " AND e.stream_kind = 'SESSION' AND e.last_sequence = 1)"
-            + " AND NOT EXISTS (SELECT 1 FROM ma_turn t WHERE t.tenant_id = x.tenant_id AND t.session_id = x.session_id)"
-            + " AND NOT EXISTS (SELECT 1 FROM ma_message m WHERE m.tenant_id = x.tenant_id AND m.session_id = x.session_id)"
-            + " AND NOT EXISTS (SELECT 1 FROM ma_user_message u WHERE u.tenant_id = x.tenant_id AND u.session_id = x.session_id)"
-            + " AND NOT EXISTS (SELECT 1 FROM ma_session_record r WHERE r.tenant_id = x.tenant_id AND r.session_id = x.session_id)"
-            + " AND NOT EXISTS (SELECT 1 FROM ma_side_query q WHERE q.tenant_id = x.tenant_id AND q.session_id = x.session_id)"
-            + " AND NOT EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = x.tenant_id AND h.session_id = x.session_id)";
-
     public Map<String, Actions> actions(String tenant, String actor, List<String> ids) {
         if (ids.isEmpty()) {
             return Map.of();
@@ -321,7 +310,8 @@ public class WorkspaceCreationStore {
                         + " AND (x.workspace_id = w.workspace_id OR x.workspace_storage_id = w.storage_id)"
                         + " AND x.status NOT IN ('CLOSED','ARCHIVED','DELETED')"
                         + (privateWorkspaceSessions ? " AND (x.workspace_id = w.workspace_id AND x.workspace_storage_id = w.storage_id"
-                                + " AND x.workspace_generation = w.workspace_generation AND " + RECLAIMABLE + ") IS NOT TRUE" : "")
+                                + " AND x.workspace_generation = w.workspace_generation AND "
+                                + WorkspaceSessionReclaim.RECLAIMABLE + ") IS NOT TRUE" : "")
                         + ")"
                         + " OR EXISTS (SELECT 1 FROM ma_schedule x WHERE x.tenant_id = w.tenant_id"
                         + " AND x.workspace_id = w.workspace_id AND x.state <> 'retired')"
@@ -397,15 +387,7 @@ public class WorkspaceCreationStore {
             WorkspaceStorageKindGuard.lockDomain(jdbc, tenant);
             String storage = lockOwnedRoot(tenant, actor, workspace, "ACTIVE");
             if (privateWorkspaceSessions) {
-                // Serialize with Turn admission before reading related rows at READ_COMMITTED.
-                // A failing idle check below rolls the entire close back with the removal.
-                jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ?"
-                        + " AND status = 'ACTIVE' AND owner_only = 1 FOR UPDATE", String.class, tenant, workspace);
-                jdbc.update("UPDATE ma_session x SET status = 'CLOSED', gmt_modified = ?, version = version + 1"
-                        + " WHERE x.tenant_id = ? AND x.workspace_id = ? AND x.workspace_storage_id = ?"
-                        + " AND x.workspace_generation = (SELECT workspace_generation FROM ma_workspace"
-                        + " WHERE tenant_id = ? AND workspace_id = ?) AND " + RECLAIMABLE,
-                        clock.millis(), tenant, workspace, storage, tenant, workspace);
+                WorkspaceSessionReclaim.closeRevoked(jdbc, json, clock, sessions, tenant, workspace, storage);
             }
             verifyExclusiveRoot(tenant, actor, workspace, storage, ".");
             if (jdbc.update("UPDATE ma_workspace SET state = 'REMOVED', gmt_modified = ? WHERE tenant_id = ?"
