@@ -197,6 +197,7 @@ export class GitHubPrScheduler {
       : undefined;
     if (blocked) {
       blocked.state = 'queued';
+      blocked.payload = task.payload;
       blocked.modelServiceId = modelServiceId.trim();
       delete blocked.reason;
       this.clearRetry(blocked.taskId);
