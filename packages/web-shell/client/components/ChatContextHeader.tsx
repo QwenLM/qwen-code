@@ -113,6 +113,7 @@ interface ChatContextHeaderProps {
   hideWorkspaceIcon?: boolean;
   environmentOpen: boolean;
   environmentAvailable: boolean;
+  environmentLabel?: string;
   /** Whether the panel holds an in-progress subagent or background task. */
   environmentRunning?: boolean;
   rightPanelOpen: boolean;
@@ -167,6 +168,7 @@ export function ChatContextHeader({
   hideWorkspaceIcon,
   environmentOpen,
   environmentAvailable,
+  environmentLabel,
   environmentRunning,
   rightPanelOpen,
   rightPanelAvailable,
@@ -189,6 +191,7 @@ export function ChatContextHeader({
   renderTrailingAction,
 }: ChatContextHeaderProps) {
   const { t, language } = useI18n();
+  const toggleLabel = environmentLabel ?? t('chatHeader.toggleEnvironment');
   const header = useRef<HTMLElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const afterMenuClose = useRef<'qr' | 'artifacts' | null>(null);
@@ -425,9 +428,9 @@ export function ChatContextHeader({
             type="button"
             className={styles.action}
             data-web-shell-environment-toggle
-            aria-label={t('chatHeader.toggleEnvironment')}
+            aria-label={toggleLabel}
             aria-pressed={environmentOpen}
-            title={t('chatHeader.toggleEnvironment')}
+            title={toggleLabel}
             onClick={onToggleEnvironment}
           >
             <LayoutListIcon />
@@ -480,7 +483,7 @@ export function ChatContextHeader({
                   onSelect={onToggleEnvironment}
                 >
                   <LayoutListIcon />
-                  {t('chatHeader.toggleEnvironment')}
+                  {toggleLabel}
                 </DropdownMenuItem>
               )}
               {showTasks && (

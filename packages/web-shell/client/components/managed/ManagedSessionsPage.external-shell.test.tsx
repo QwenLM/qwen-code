@@ -257,7 +257,9 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     const toggle = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-environment-toggle]',
     );
-    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute('aria-label')).toBe(
+      'Toggle environment information',
+    );
     await act(async () => toggle!.click());
     const panel = document.querySelector('[data-managed-task-panel]');
     for (const text of [

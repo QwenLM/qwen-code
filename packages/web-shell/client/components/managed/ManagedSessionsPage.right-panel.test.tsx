@@ -212,7 +212,8 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     const tasksButton = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-environment-toggle]',
     );
-    expect(tasksButton).toBeTruthy();
+    expect(tasksButton?.getAttribute('aria-label')).toBe('Session tasks');
+    expect(tasksButton?.title).toBe('Session tasks');
     await act(async () => {
       tasksButton!.click();
       await flush();
