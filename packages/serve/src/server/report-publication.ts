@@ -66,7 +66,7 @@ const metadataLabel = new RegExp(
   'iu',
 );
 const tokenColumn =
-  /^(?:(?:total|总)[ _-]?)?(?:(?:input|output|prompt|completion|(?:cost|price) per(?: \d+[kmb]?)?|输入|输出)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
+  /^(?:(?:total|总|總)[ _-]?)?(?:(?:input|output|prompt|completion|cached|reasoning|(?:cost|price) per(?: \d+[kmb]?)?|输入|輸入|输出|輸出|缓存|快取|推理)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
 const tokenUnit =
   /^(?:usd|eur|gbp|cny|rmb|jpy|hkd|aud|cad|sgd|chf|inr|krw|nzd|[$¥€£%]|thousands?|millions?|billions?|per (?:token|tokens|day|month|year|call|request)|\d+[kmb]?|[kmb])$/i;
 const amount =
@@ -251,8 +251,16 @@ function secretShape(value: string): boolean {
   );
 }
 
-function looksLikeUnformattedSecret(value: string): boolean {
-  const raw = matchingText(value);
+function segmentSecretShape(segment: string, index: number): boolean {
+  const padded = segment.match(/^[A-Za-z0-9+/]{23,}=+/)?.[0];
+  if (padded && secretShape(padded)) return true;
+  if (index === 0) return secretShape(segment);
+  const label = segment.match(/^([A-Za-z][\w _-]*)(:|=(?![=]))\s*(?=\S)/);
+  if (!label) return secretShape(segment);
+  return secretShape(segment.slice(label[0].length));
+}
+
+function looksLikeUnformattedSecretText(raw: string): boolean {
   return raw.split(/\r?\n/).some((line) => {
     // Do not combine a value with the next field's label and punctuation.
     const valueText = line.split(/[,;]\s*(?=[A-Za-z][\w _-]*[:=])/, 1)[0] ?? '';
@@ -260,13 +268,7 @@ function looksLikeUnformattedSecret(value: string): boolean {
       secretShape(valueText) ||
       line
         .split(/[,;]\s*/)
-        .some((segment, index) =>
-          secretShape(
-            index === 0
-              ? segment
-              : segment.replace(/^[A-Za-z][\w _-]*(?::|=(?![=]))\s*(?=\S)/, ''),
-          ),
-        )
+        .some((segment, index) => segmentSecretShape(segment, index))
     );
   });
 }
@@ -274,7 +276,10 @@ function looksLikeUnformattedSecret(value: string): boolean {
 function reportAssignments(value: string) {
   const fields = [];
   for (const match of value.matchAll(assignment)) {
-    const [prefix, label, separator] = match;
+    const [prefix, rawLabel, separator] = match;
+    const listMarker = rawLabel.match(/^\d+[.)][ \t]+/);
+    const label = listMarker ? rawLabel.slice(listMarker[0].length) : rawLabel;
+    const labelOffset = match.index + (listMarker?.[0].length ?? 0);
     // Prefer the longest known label, e.g. "cost per token" over "token".
     // Check compound identifiers without treating surrounding prose as a key.
     for (const word of label.matchAll(/\S+/g)) {
@@ -283,7 +288,7 @@ function reportAssignments(value: string) {
       const metadata = isMetadataLabel(name);
       if (metric || metadata || isReportCredential(name)) {
         fields.push({
-          start: match.index + word.index,
+          start: labelOffset + word.index,
           end: match.index + prefix.length,
           name,
           separator,
@@ -313,21 +318,57 @@ function inspectHardCredentials(value: string) {
   }
 }
 
-function inspectAssignments(value: string) {
+type CommentSpan = readonly [number, number];
+
+function withoutCommentSpans(
+  value: string,
+  start: number,
+  end: number,
+  spans: readonly CommentSpan[],
+): string {
+  if (!spans.length) return value.slice(start, end);
+  let result = '';
+  let cursor = start;
+  for (const [spanStart, spanEnd] of spans) {
+    if (spanEnd <= start || spanStart < start) continue;
+    if (spanStart >= end) break;
+    if (spanStart > cursor) result += value.slice(cursor, spanStart);
+    cursor = Math.max(cursor, Math.min(spanEnd, end));
+    if (cursor >= end) break;
+  }
+  if (cursor < end) result += value.slice(cursor, end);
+  return result;
+}
+
+function inspectAssignments(
+  value: string,
+  commentSpans: readonly CommentSpan[] = [],
+) {
   const assignments = reportAssignments(value);
   for (const [
     index,
-    { end, name, separator, metric, metadata },
+    { start, end, name, separator, metric, metadata },
   ] of assignments.entries()) {
     const next = assignments[index + 1];
-    const rest = value.slice(end, next?.start);
-    if (metric && metricValue.test(rest.trim())) continue;
+    const enclosingSpan = commentSpans.find(
+      ([spanStart, spanEnd]) => spanStart <= start && end <= spanEnd,
+    );
+    const restEnd = Math.min(
+      next?.start ?? value.length,
+      enclosingSpan?.[1] ?? Infinity,
+    );
+    const rest = value.slice(end, restEnd);
+    let metricRest = withoutCommentSpans(value, end, restEnd, commentSpans);
+    if (next) {
+      metricRest = metricRest.replace(/\n[ \t]*(?:[-*+•]|\d+[.)])[ \t]+$/, '');
+    }
+    if (metric && metricValue.test(metricRest.trim())) continue;
     if (metadata) {
       if (
         rest
           .trim()
           .split(/\r?\n/)
-          .every((line) => !looksLikeUnformattedSecret(line))
+          .every((line) => !looksLikeUnformattedSecretText(line))
       ) {
         continue;
       }
@@ -350,30 +391,174 @@ function inspectAssignments(value: string) {
   }
 }
 
-function markupText(value: string): string {
-  const parts: string[] = [];
-  for (const match of value.matchAll(/<!--([\s\S]*?)-->/g)) {
-    parts.push(match[1]);
+function tagAttributes(tag: string): Array<{ name: string; value: string }> {
+  const inner = tag.slice(1, -1).replace(/^\/?[a-z][\w:-]*/i, '');
+  const attributes: Array<{ name: string; value: string }> = [];
+  for (const match of inner.matchAll(
+    /(?:^|\s)([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g,
+  )) {
+    attributes.push({
+      name: match[1]!,
+      value: (match[2] ?? match[3] ?? match[4] ?? '').trim(),
+    });
   }
-  for (const match of value.matchAll(/<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/gi)) {
-    parts.push(match[0]);
-  }
-  return parts.join('\n');
+  return attributes;
 }
 
-function inspectText(input: string): boolean {
+function neutralizeMarkup(value: string): {
+  text: string;
+  commentSpans: CommentSpan[];
+  joined: string;
+  fragments: string[];
+  splitCandidates: string[];
+} {
+  let text = '';
+  let joined = '';
+  let tokenPrefix = '';
+  const commentSpans: CommentSpan[] = [];
+  const fragments: string[] = [];
+  const splitCandidates: string[] = [];
+  let offset = 0;
+  while (offset < value.length) {
+    if (value.startsWith('<!--', offset)) {
+      const close = value.indexOf('-->', offset + 4);
+      if (close >= 0) {
+        const body = value.slice(offset + 4, close);
+        const nextCharacter = value[close + 3] ?? '';
+        const embedded =
+          (offset > 0 && !/\s/.test(value[offset - 1] ?? '')) ||
+          (nextCharacter !== '' && !/\s/.test(nextCharacter));
+        const innocuous =
+          !/[:=]/.test(body) &&
+          !credentialName.test(body) &&
+          !credentialValue.test(body) &&
+          scanForSecrets(body).length === 0 &&
+          !/[A-Za-z0-9+/=_-]{8,}/.test(body);
+        if (innocuous && embedded) {
+          joined += body.trim();
+          offset = close + 3;
+          continue;
+        }
+        text += '\n';
+        const start = text.length;
+        text += body.replace(/[<>]/g, ' ');
+        commentSpans.push([start, text.length]);
+        if (/\s/.test(nextCharacter)) text += '\n';
+        fragments.push(body);
+        joined += body.trim();
+        offset = close + 3;
+        continue;
+      }
+    }
+    if (value[offset] === '<') {
+      const tag = value
+        .slice(offset)
+        .match(/^<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/i);
+      if (tag) {
+        const attributes = tagAttributes(tag[0]);
+        text += ' ';
+        for (const { name, value: attrValue } of attributes) {
+          if (attrValue) fragments.push(`${name}=${attrValue}`);
+        }
+        if (tokenPrefix) {
+          const prefix = tokenPrefix.slice(-64);
+          const after = offset + tag[0].length;
+          let suffixEnd = after;
+          while (
+            suffixEnd < value.length &&
+            !/[\s<]/.test(value[suffixEnd] ?? '')
+          ) {
+            suffixEnd++;
+          }
+          const suffix = value.slice(after, suffixEnd).slice(0, 64);
+          for (const { value: attrValue } of attributes) {
+            if (attrValue) {
+              splitCandidates.push(prefix + attrValue + suffix);
+            }
+          }
+        }
+        offset += tag[0].length;
+        continue;
+      }
+    }
+    const character = value[offset];
+    text += character === '<' || character === '>' ? ' ' : character;
+    joined += character;
+    if (/\s/.test(character)) tokenPrefix = '';
+    else tokenPrefix += character;
+    offset++;
+  }
+  return { text, commentSpans, joined, fragments, splitCandidates };
+}
+
+interface TextVariants {
+  value: string;
+  decoded: string;
+  neutralized: string;
+  commentSpans: CommentSpan[];
+  joined: string;
+  fragments: string[];
+  splitCandidates: string[];
+}
+
+function textVariants(input: string): TextVariants {
   const value = matchingText(input);
   const decoded = decodedText(input);
+  if (decoded === value) {
+    return {
+      value,
+      decoded,
+      neutralized: value,
+      commentSpans: [],
+      joined: value,
+      fragments: [],
+      splitCandidates: [],
+    };
+  }
+  const { text, commentSpans, joined, fragments, splitCandidates } =
+    neutralizeMarkup(decoded);
+  return {
+    value,
+    decoded,
+    neutralized: text,
+    commentSpans,
+    joined,
+    fragments,
+    splitCandidates,
+  };
+}
+
+function inspectPrepared(prepared: TextVariants): boolean {
+  const {
+    value,
+    decoded,
+    neutralized,
+    commentSpans,
+    joined,
+    fragments,
+    splitCandidates,
+  } = prepared;
   inspectHardCredentials(value);
   inspectAssignments(value);
   let flagged = sensitive.test(value) || credentialName.test(value);
   if (decoded !== value) {
     inspectHardCredentials(decoded);
-    inspectAssignments(markupText(decoded));
+    inspectHardCredentials(joined);
+    for (const candidate of splitCandidates) {
+      inspectHardCredentials(candidate);
+    }
+    for (const fragment of fragments) {
+      inspectAssignments(fragment);
+    }
+    inspectAssignments(neutralized, commentSpans);
     flagged =
       sensitive.test(decoded) || credentialName.test(decoded) || flagged;
   }
   return flagged;
+}
+
+function inspectText(input: string): boolean {
+  return inspectPrepared(textVariants(input));
 }
 
 function rejectChartMetadata(dataUri: string) {
@@ -470,21 +655,34 @@ function inspectBlock(block: ReportBlock) {
       fields.push(block.alt);
     } else {
       block.columns.forEach(({ key, label }, index) => {
-        const headersText = [key, label].map((header) =>
-          matchingText(header)
-            .trim()
-            .replace(/^[A-Z]+ · /, ''),
-        );
-        const credentials = headersText.filter(isReportCredential);
+        const preparedHeaders = [key, label].map(textVariants);
+        const candidates = [
+          ...new Set(
+            preparedHeaders.flatMap(({ value, neutralized }) => [
+              value,
+              neutralized,
+            ]),
+          ),
+        ]
+          .map((header) =>
+            header
+              .trim()
+              .replace(/^[A-Z]+ · /, '')
+              .replace(/\s+/g, ' ')
+              .trim(),
+          )
+          .filter(Boolean);
+        const credentials = candidates.filter(isReportCredential);
         const metric =
           credentials.length > 0 &&
           credentials.every((name) => isTokenColumn(name));
         const descriptiveHeader =
-          headersText.find((name) => isMetadataLabel(name)) ?? '';
-        const headers = [key, label].map(inspectText);
-        let flagged = credentials.length > 0 || headers.includes(true);
+          candidates.find((name) => isMetadataLabel(name)) ?? '';
+        let flagged =
+          credentials.length > 0 || preparedHeaders.some(inspectPrepared);
         for (const row of block.rows) {
           const cell = String(row[index] ?? '').trim();
+          const preparedCell = cell ? textVariants(cell) : null;
           if (
             credentials.length &&
             cell &&
@@ -492,10 +690,14 @@ function inspectBlock(block: ReportBlock) {
           ) {
             throw new Error('report-credential');
           }
-          if (descriptiveHeader && cell && looksLikeUnformattedSecret(cell)) {
+          if (
+            descriptiveHeader &&
+            preparedCell &&
+            looksLikeUnformattedSecretText(preparedCell.value)
+          ) {
             throw new Error('report-credential');
           }
-          if (inspectText(cell)) flagged = true;
+          if (preparedCell && inspectPrepared(preparedCell)) flagged = true;
         }
         if (flagged) sensitiveColumns.push(index);
       });

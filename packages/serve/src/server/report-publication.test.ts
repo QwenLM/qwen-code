@@ -160,6 +160,9 @@ describe('report publication preflight', () => {
     'Invalid character reference &#9999999;',
     'Use the sk-learn-decision-trees benchmark',
     'pypi-package-index-mirror',
+    'Rotate key <!-- benign note --> quarterly',
+    '<a href="https://example.com">link</a>',
+    'Use <a title="sk-learn" href="decision-trees">x</a> now',
   ])(
     'allows ordinary report text %s without warnings or altering the snapshot',
     (title) => {
@@ -284,6 +287,10 @@ describe('report publication preflight', () => {
     ['B', 'Total input tokens', '12345'],
     ['B', 'B · Total input tokens', '12345'],
     ['B', 'Total output tokens', '678'],
+    ['B', 'B · Cached tokens', '128'],
+    ['B', 'B · Reasoning tokens', '128'],
+    ['B', 'B · 缓存 token', '128'],
+    ['B', 'B · 推理 token', '128'],
   ] as const)('warns on token counts in %s / %s', (key, label, count) => {
     const { checks } = new ReportPublicationPreflight().prepare(local, {
       ...report,
@@ -299,6 +306,34 @@ describe('report publication preflight', () => {
       ],
     });
     expect(checks.blocks[0].sensitiveColumns).toEqual([1]);
+  });
+
+  it.each([
+    '<a title="Cost per token (USD): 0.002">link</a>',
+    '<a title="Password: rotate monthly">link</a>',
+    'Rotate <!-- Total input tokens: 12345 --> quarterly',
+    'Tota<!-- x -->l input tokens: 12345',
+    'Cost<!-- x --> per token (USD): 0.002',
+    '<p>Output token: 1.2M tokens</p>',
+  ])('warns on markup-wrapped metric or policy text: %s', (value) => {
+    const doc = { ...report, description: value };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.sensitiveHeader).toBe(true);
+    expect(preview.html).toBe(renderReportHtml(doc));
+  });
+
+  it.each([
+    '- Total input tokens: 12345\n- Total output tokens: 678',
+    '1. Total input tokens: 12345\n2. Total output tokens: 678',
+  ])('warns on consecutive list-item metrics in text blocks: %s', (value) => {
+    const doc = {
+      ...report,
+      description: '',
+      blocks: [{ ...text, text: value }],
+    };
+    const preview = new ReportPublicationPreflight().prepare(local, doc);
+    expect(preview.checks.blocks[0].sensitiveText).toBe(true);
+    expect(preview.html).toBe(renderReportHtml(doc));
   });
 
   it.each(['Token (value)', 'Token (raw)'])(
@@ -502,9 +537,33 @@ describe('report publication preflight', () => {
         'See <a title="ghp_abcdefghijklmnopqrstuvwxyz123456">link</a>',
     },
     { description: 'Contact <admin password="Pr0d!Secret9"> for help' },
+    { description: '<a title="password: hunter two">link</a>' },
     { description: 'Contact <!-- password: hunter two --> for help' },
+    { description: 'Rotate <!-- password: --> hunter two quarterly' },
+    { description: '<!-- password -->: hunter two' },
+    { description: 'Contact <x<!-- --> password="Pr0d!Secret9"> for help' },
+    { description: 'See <scr<a>ipt password=hunter2> now' },
+    {
+      description: 'Use ghp_abcdefghij<x y="klmnopqrstuvwxyz123456"> now',
+    },
+    {
+      description: 'Use sk-abcdefghij<x y="klmnopqrstuvwxyz123456"> now',
+    },
+    {
+      description: 'Use ghp_abcdefghij<!-- klmnopqrstuvwxyz123456 --> now',
+    },
+    {
+      description:
+        'Use ghp_abcdefghij<x a="dummy" y="klmnopqrstuvwxyz123456"> now',
+    },
+    {
+      description: 'Use ghp_abcdefghij<x y="klmnop">qrstuvwxyz123456 now',
+    },
     {
       blocks: [{ ...text, text: '<span data-token="hunter two">note</span>' }],
+    },
+    {
+      blocks: [{ ...text, text: '- Total input tokens: 12345\n- hunter2' }],
     },
   ])('blocks credentials without echoing data #%#', (patch) => {
     expect(() =>
@@ -592,6 +651,9 @@ describe('report publication preflight', () => {
     ['Password Policy', 'review, note=Ab3dEfGh!9xZk'],
     ['Password Policy', 'review; note=Ab3dEfGh!9xZk'],
     ['Password Policy', 'review, Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi='],
+    ['Password Policy', 'review, Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi= trailing'],
+    ['Password Policy', 'review, Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi== trailing'],
+    ['Password Policy', 'zm9vymfyymf6cxv4mtizndu2nzg5mgfi= trailing'],
     ['Password Policy', 'review, correct horse battery staple'],
     ['Password Policy', 'review; correct horse battery staple'],
     ['Password Policy', 'Ab3dEfgh,9xYz'],
@@ -792,6 +854,7 @@ describe('report publication preflight', () => {
     ['api_keys', 'API Keys'],
     ['private_keys', 'Private Keys'],
     ['pass\tword', 'Value'],
+    ['x', '<x<!-- --> password>'],
   ])('blocks nonempty credential columns %s / %s', (key, label) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, {
