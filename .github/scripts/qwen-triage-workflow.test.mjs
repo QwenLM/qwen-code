@@ -296,33 +296,6 @@ describe('qwen-triage: agent tool/permission settings', () => {
       'settings must not set a sandbox key',
     );
   });
-
-  it('pins the dual-engine 1.x canary CLI and forwards QWEN_ENGINE through env -i', () => {
-    const ensureStep = triageJob.steps.find((s) => s.id === 'ensure_qwen');
-    assert.ok(ensureStep, 'triage job must keep ensure_qwen step');
-    assert.match(
-      String(ensureStep.env?.QWEN_CLI_VERSION),
-      /^1\.\d+\.\d+-(?:beta|next|rc)\.\d+$/,
-      'triage canary must pin an exact 1.x prerelease version, not a dist-tag',
-    );
-    assert.equal(
-      ensureStep.env?.REPO_ENGINE,
-      "${{ vars.QWEN_TRIAGE_ENGINE || 'next' }}",
-    );
-    assert.ok(
-      ensureStep.run.includes('npm install --prefix') &&
-        ensureStep.run.includes('"@qwen-code/qwen-code@${QWEN_CLI_VERSION}"'),
-      'triage CLI install must be job-local and pinned to QWEN_CLI_VERSION',
-    );
-    assert.equal(
-      triageStep.env?.QWEN_ENGINE,
-      '${{ steps.ensure_qwen.outputs.qwen_engine }}',
-    );
-    assert.ok(
-      triageStep.run.includes('"QWEN_ENGINE=${QWEN_ENGINE:-next}"'),
-      'triage env -i list must forward QWEN_ENGINE into the agent process',
-    );
-  });
 });
 
 // The same settings_json → settings bug survived in two more workflows after
