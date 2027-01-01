@@ -4,23 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { FolderOpenIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { isMobilePlatform } from '../utils/platform';
 import { useManagedLocalFilesBridge } from '../local-files/useManagedLocalFilesBridge';
-import type { LocalFilesPhase } from '../local-files/useLocalFilesBridge';
 import type { ManagedFetch } from '../local-files/managed-client-files-bridge';
 import type { ManagedAgentProvider } from './managed/managed-agent-provider';
-import { LocalFilesPanel } from './LocalFilesControl';
+import {
+  LocalFilesPanel,
+  getLocalFilesDotClass,
+  getLocalFilesTooltip,
+} from './LocalFilesPanel';
+import { requestToast } from './ToastHost';
+import { useWebShellPortalRoot } from '../portalRoot';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { cn } from '@/lib/utils';
-
-const BUSY: readonly LocalFilesPhase[] = ['connecting'];
 
 export interface ManagedLocalFilesControlProps {
   provider: ManagedAgentProvider;
   sessionId: string | undefined;
   triggerClassName: string;
+  /** Bound session title, shown while connected when known. */
+  sessionName?: string;
 }
 
 /**
@@ -33,9 +39,15 @@ export function ManagedLocalFilesControl({
   provider,
   sessionId,
   triggerClassName,
+  sessionName,
 }: ManagedLocalFilesControlProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const stateDescriptionId = useId();
+  // Own the toast dispatch scope so the notice lands in this shell even when
+  // focus sits elsewhere (or nowhere) in the host document.
+  const toastScope = useWebShellPortalRoot();
+  const mobile = useMemo(() => isMobilePlatform(), []);
 
   const transport = provider.clientFiles?.transport();
   const unavailableFetch = (async () =>
@@ -48,8 +60,8 @@ export function ManagedLocalFilesControl({
 
   if (!transport) return null;
 
-  const active = status.phase === 'connected';
-  const busy = BUSY.includes(status.phase);
+  const dotClass = getLocalFilesDotClass(status);
+  const stateDescription = getLocalFilesTooltip(status, t, mobile);
 
   const control = (
     <Popover open={open} onOpenChange={setOpen}>
@@ -58,15 +70,19 @@ export function ManagedLocalFilesControl({
           type="button"
           className={cn('relative', triggerClassName)}
           aria-label={t('localFiles.trigger')}
-          title={t('localFiles.trigger')}
+          aria-describedby={stateDescriptionId}
+          title={stateDescription}
         >
           <FolderOpenIcon size={16} strokeWidth={1.2} aria-hidden="true" />
-          {active || busy ? (
+          <span id={stateDescriptionId} className="sr-only">
+            {stateDescription}
+          </span>
+          {dotClass ? (
             <span
               aria-hidden="true"
               className={cn(
-                'absolute right-1 bottom-1 h-1.5 w-1.5 rounded-full',
-                active ? 'bg-primary' : 'bg-muted-foreground',
+                'absolute end-1 bottom-1 h-1.5 w-1.5 rounded-full',
+                dotClass,
               )}
             />
           ) : null}
@@ -79,11 +95,26 @@ export function ManagedLocalFilesControl({
       >
         <LocalFilesPanel
           status={status}
+          mobile={mobile}
           onConnect={() => void connect()}
           onDisconnect={disconnect}
           onOpenInNewTab={() => {
             window.open(window.location.href, '_blank', 'noopener');
           }}
+          onChangeDirectory={() => {
+            void connect({ forcePicker: true }).then((result) => {
+              // A failed re-pick keeps the running bridge connected, but the
+              // click must not be silent (R1-5).
+              if (result?.kind === 'repick-failed') {
+                requestToast(
+                  'error',
+                  t('localFiles.changeDirectoryFailed'),
+                  toastScope,
+                );
+              }
+            });
+          }}
+          sessionName={sessionName}
         />
       </PopoverContent>
     </Popover>

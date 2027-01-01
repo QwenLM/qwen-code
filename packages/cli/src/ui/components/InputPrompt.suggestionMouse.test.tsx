@@ -10,7 +10,7 @@ import type { InputPromptProps } from './InputPrompt.js';
 import { InputPrompt } from './InputPrompt.js';
 import type { TextBuffer } from './shared/text-buffer.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import * as path from 'node:path';
 import type { CommandContext, SlashCommand } from '../commands/types.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -538,6 +538,20 @@ describe('InputPrompt suggestion mouse routing', () => {
     expect(mockCommandCompletion.handleAutocomplete).toHaveBeenCalledWith(0);
     expect(mockCommandCompletion.dismissCompletion).toHaveBeenCalled();
     expect(props.onSubmit).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('routes mouse wheel up/down inside /xxx and @xxx dropdowns to clamped completion navigation', () => {
+    const { unmount } = renderWithProviders(<InputPrompt {...props} />);
+    const onWheel = captured.props!['onWheel'] as (dir: 'up' | 'down') => void;
+    expect(typeof onWheel).toBe('function');
+
+    act(() => {
+      onWheel('down');
+      onWheel('up');
+    });
+    expect(mockCommandCompletion.navigateDown).toHaveBeenCalledWith(false);
+    expect(mockCommandCompletion.navigateUp).toHaveBeenCalledWith(false);
     unmount();
   });
 });

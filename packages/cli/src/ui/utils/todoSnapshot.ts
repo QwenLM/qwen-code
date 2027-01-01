@@ -52,35 +52,29 @@ function clampStickyTodoVisibleItems(value: number): number {
 function extractTodosFromResultDisplay(
   resultDisplay: unknown,
 ): TodoItem[] | null {
-  if (!resultDisplay) {
-    return null;
-  }
+  if (!resultDisplay) return null;
 
-  if (typeof resultDisplay === 'object') {
-    const candidate = resultDisplay as Record<string, unknown>;
-    if (
-      candidate['type'] === 'todo_list' &&
-      Array.isArray(candidate['todos'])
-    ) {
-      if (candidate['unchanged'] === true) {
-        return null;
-      }
-      return candidate['todos'] as TodoItem[];
+  let candidate: unknown = resultDisplay;
+  if (typeof candidate === 'string') {
+    const trimmed = candidate.trimStart();
+    if (!trimmed.startsWith('{') || !trimmed.includes('"todo_list"')) {
+      return null;
     }
-  }
-
-  if (typeof resultDisplay === 'string') {
     try {
-      const parsed = JSON.parse(resultDisplay) as Record<string, unknown>;
-      if (parsed['type'] === 'todo_list' && Array.isArray(parsed['todos'])) {
-        return parsed['todos'] as TodoItem[];
-      }
+      candidate = JSON.parse(trimmed);
     } catch {
       return null;
     }
   }
 
-  return null;
+  if (typeof candidate !== 'object' || candidate === null) return null;
+
+  const record = candidate as Record<string, unknown>;
+  if (record['type'] !== 'todo_list' || !Array.isArray(record['todos'])) {
+    return null;
+  }
+  if (record['unchanged'] === true) return null;
+  return record['todos'] as TodoItem[];
 }
 
 function findLatestTodoSnapshot(
@@ -140,17 +134,15 @@ function hasUserMessageAfter(
   return false;
 }
 
-export function getStickyTodos(
-  history: readonly HistoryItem[],
+export function hasPendingTodoSnapshot(
   pendingHistoryItems: readonly HistoryItemWithoutId[],
-): TodoItem[] | null {
-  const pendingSnapshot = findLatestTodoSnapshot(pendingHistoryItems);
-  if (pendingSnapshot !== undefined) {
-    // The pending TodoWrite result is already rendered inline above the
-    // composer, so defer the sticky panel until the turn commits to history.
-    return null;
-  }
+): boolean {
+  return findLatestTodoSnapshot(pendingHistoryItems) !== undefined;
+}
 
+export function getHistoryStickyTodos(
+  history: readonly HistoryItem[],
+): TodoItem[] | null {
   const historySnapshot = findLatestTodoSnapshot(history);
   if (historySnapshot === undefined || historySnapshot.todos === null) {
     return null;
@@ -176,6 +168,19 @@ export function getStickyTodos(
   return historySnapshot.todos;
 }
 
+export function getStickyTodos(
+  history: readonly HistoryItem[],
+  pendingHistoryItems: readonly HistoryItemWithoutId[],
+): TodoItem[] | null {
+  if (hasPendingTodoSnapshot(pendingHistoryItems)) {
+    // The pending TodoWrite result is already rendered inline above the
+    // composer, so defer the sticky panel until the turn commits to history.
+    return null;
+  }
+
+  return getHistoryStickyTodos(history);
+}
+
 export function getOrderedStickyTodos(todos: readonly TodoItem[]): TodoItem[] {
   return todos
     .map((todo, index) => ({ todo, index }))
@@ -198,30 +203,6 @@ export function getStickyTodosRenderKey(
   return JSON.stringify(
     todos.map((todo) => [todo.id, todo.content, todo.status]),
   );
-}
-
-export function getStickyTodosLayoutKey(
-  todos: readonly TodoItem[] | null,
-  width: number,
-  maxVisibleItems: number,
-): string {
-  if (!todos) {
-    return 'null';
-  }
-
-  const visibleTodoCount = clampStickyTodoVisibleItems(maxVisibleItems);
-  const orderedOpenTodos = getOrderedStickyTodos(todos).filter(
-    (todo) => todo.status !== 'completed',
-  );
-  const visibleTodos = orderedOpenTodos.slice(0, visibleTodoCount);
-  const hasHiddenTodos = orderedOpenTodos.length > visibleTodos.length;
-
-  return JSON.stringify({
-    width,
-    maxVisibleItems: visibleTodoCount,
-    hasHiddenTodos,
-    todos: visibleTodos.map((todo) => [todo.id, todo.content, todo.status]),
-  });
 }
 
 export function getStickyTodoMaxVisibleItems(terminalHeight: number): number {

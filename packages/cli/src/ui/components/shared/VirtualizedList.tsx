@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { theme } from '../../semantic-colors.js';
 import {
   useState,
   useRef,
@@ -28,9 +29,19 @@ export const SCROLL_TO_ITEM_END = Number.MAX_SAFE_INTEGER;
 
 export type VirtualizedListProps<T> = {
   data: T[];
-  renderItem: (info: { item: T; index: number }) => React.ReactElement;
+  renderItem: (info: {
+    item: T;
+    index: number;
+    isInViewport: boolean;
+  }) => React.ReactElement;
   estimatedItemHeight: (index: number) => number;
   keyExtractor: (item: T, index: number) => string;
+  /**
+   * Optional secondary key used to carry measured heights across item key
+   * transitions (e.g. a streaming pending item committing into history with a
+   * new id), preventing a one-frame collapse to `estimatedItemHeight`.
+   */
+  heightCacheKey?: (item: T, index: number) => string | undefined;
   initialScrollIndex?: number;
   initialScrollOffsetInIndex?: number;
   targetScrollIndex?: number;
@@ -189,6 +200,7 @@ function VirtualizedList<T>(
     renderItem,
     estimatedItemHeight,
     keyExtractor,
+    heightCacheKey,
     initialScrollIndex,
     initialScrollOffsetInIndex,
     renderStatic,
@@ -249,6 +261,18 @@ function VirtualizedList<T>(
   const containerWidth = measuredContainerWidth;
 
   const [heights, setHeights] = useState<Record<string, number>>({});
+  const fallbackHeightsRef = useRef<Map<string, number>>(new Map());
+  const prevFallbackWidthRef = useRef(containerWidth);
+  if (prevFallbackWidthRef.current !== containerWidth) {
+    prevFallbackWidthRef.current = containerWidth;
+    fallbackHeightsRef.current.clear();
+  }
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const keyExtractorRef = useRef(keyExtractor);
+  keyExtractorRef.current = keyExtractor;
+  const heightCacheKeyRef = useRef(heightCacheKey);
+  heightCacheKeyRef.current = heightCacheKey;
   const measureAtFullHeight = props.measureAtFullHeight === true;
   const [fullHeightMeasurementPending, setFullHeightMeasurementPending] =
     useState(measureAtFullHeight);
@@ -273,6 +297,26 @@ function VirtualizedList<T>(
   const isInitialScrollSet = useRef(false);
 
   const onHeightChange = useCallback((key: string, height: number) => {
+    const getFallbackKey = heightCacheKeyRef.current;
+    if (getFallbackKey && Number.isFinite(height) && height >= 0) {
+      const items = dataRef.current;
+      const getKey = keyExtractorRef.current;
+      for (let i = items.length - 1; i >= 0; i--) {
+        if (getKey(items[i], i) === key) {
+          const fallbackKey = getFallbackKey(items[i], i);
+          if (fallbackKey !== undefined) {
+            const cache = fallbackHeightsRef.current;
+            cache.delete(fallbackKey);
+            cache.set(fallbackKey, height);
+            if (cache.size > 64) {
+              const oldest = cache.keys().next().value;
+              if (oldest !== undefined) cache.delete(oldest);
+            }
+          }
+          break;
+        }
+      }
+    }
     setHeights((prev) => {
       if (prev[key] === height) return prev;
       return { ...prev, [key]: height };
@@ -316,12 +360,24 @@ function VirtualizedList<T>(
     });
   }, [data, keyExtractor]);
 
+  const getKnownHeight = useCallback(
+    (key: string, item: T, index: number): number | undefined => {
+      const direct = heights[key];
+      if (direct !== undefined) return direct;
+      const fallbackKey = heightCacheKey?.(item, index);
+      return fallbackKey !== undefined
+        ? fallbackHeightsRef.current.get(fallbackKey)
+        : undefined;
+    },
+    [heights, heightCacheKey],
+  );
+
   const { totalHeight, offsets } = useMemo(() => {
     const offsets: number[] = [0];
     let totalHeight = 0;
     for (let i = 0; i < data.length; i++) {
       const key = keyExtractor(data[i], i);
-      const raw = heights[key] ?? estimatedItemHeight(i);
+      const raw = getKnownHeight(key, data[i], i) ?? estimatedItemHeight(i);
       // Defensive coerce: a buggy estimator returning NaN / negative /
       // Infinity would poison every downstream scroll-math read (binary
       // search assumes monotonic offsets). Clamp at 0 and fall through.
@@ -330,7 +386,7 @@ function VirtualizedList<T>(
       offsets.push(totalHeight);
     }
     return { totalHeight, offsets };
-  }, [heights, data, estimatedItemHeight, keyExtractor]);
+  }, [data, estimatedItemHeight, keyExtractor, getKnownHeight]);
 
   const scrollableContainerHeight = containerHeight;
 
@@ -400,7 +456,9 @@ function VirtualizedList<T>(
     if (scrollAnchor.offset === SCROLL_TO_ITEM_END) {
       const item = data[scrollAnchor.index];
       const key = item ? keyExtractor(item, scrollAnchor.index) : '';
-      const itemHeight = heights[key] ?? 0;
+      const itemHeight = item
+        ? (getKnownHeight(key, item, scrollAnchor.index) ?? 0)
+        : 0;
       return offset + itemHeight - scrollableContainerHeight;
     }
 
@@ -408,7 +466,7 @@ function VirtualizedList<T>(
   }, [
     scrollAnchor,
     offsets,
-    heights,
+    getKnownHeight,
     scrollableContainerHeight,
     data,
     keyExtractor,
@@ -438,10 +496,13 @@ function VirtualizedList<T>(
       prevTotalHeight.current <= prevContainerHeight.current;
     const wasScrolledToBottomPixels =
       prevScrollTop.current >=
-      prevTotalHeight.current - prevContainerHeight.current - 1;
+      prevTotalHeight.current - prevContainerHeight.current;
     const wasAtBottom = contentPreviouslyFit || wasScrolledToBottomPixels;
 
-    if (wasAtBottom && actualScrollTop >= prevScrollTop.current) {
+    if (
+      wasAtBottom &&
+      actualScrollTop >= totalHeight - scrollableContainerHeight
+    ) {
       if (!isStickingToBottom) {
         setIsStickingToBottom(true);
       }
@@ -577,9 +638,17 @@ function VirtualizedList<T>(
   // cascade shrank the content and re-engaged sticking); windowing
   // around the anchor then leaves the visible bottom rows unmounted and
   // paints a fully blank frame that only a scroll heals.
+  const firstVisibleIndex = findLastLE(offsets, clampedScrollTop);
+  const viewportBottom = clampedScrollTop + scrollableContainerHeight;
+  const bottomIndex = findLastLE(offsets, viewportBottom);
+  // A run starting exactly at the bottom edge is outside the viewport.
+  const visibleEndIndex =
+    offsets[bottomIndex] === viewportBottom
+      ? firstIndexOfOffsetRun(offsets, bottomIndex)
+      : bottomIndex + 1;
   const startIndex = firstIndexOfOffsetRun(
     offsets,
-    Math.max(0, findLastLE(offsets, clampedScrollTop) - 1),
+    Math.max(0, firstVisibleIndex - 1),
   );
   const viewHeightForEndIndex =
     scrollableContainerHeight > 0 ? scrollableContainerHeight : 50;
@@ -625,9 +694,15 @@ function VirtualizedList<T>(
     for (let i = renderRangeStart; i <= renderRangeEnd; i++) {
       const item = data[i];
       if (item) {
-        const isOutsideViewport = i < startIndex || i > endIndex;
+        const key = keyExtractor(item, i);
+        // Keep unmeasured and zero-height rows mounted for layout only.
+        const isInViewport =
+          i >= firstVisibleIndex &&
+          i < visibleEndIndex &&
+          (getKnownHeight(key, item, i) ?? 0) > 0;
+        const isOutsideWindow = i < startIndex || i > endIndex;
         const shouldBeStatic =
-          (renderStatic === true && isOutsideViewport) ||
+          (renderStatic === true && isOutsideWindow) ||
           isStaticItem?.(item, i) === true;
 
         // Isolate per-item render failures so one buggy history record
@@ -640,17 +715,15 @@ function VirtualizedList<T>(
         // to scrollback or screen-scrapers.
         let content: React.ReactElement;
         try {
-          content = renderItem({ item, index: i });
+          content = renderItem({ item, index: i, isInViewport });
         } catch (err) {
           debugLogger.debug(`renderItem threw at index ${i}`, err);
           content = (
             <Box flexDirection="column" flexShrink={0}>
-              <Text color="red">[render error]</Text>
+              <Text color={theme.status.error}>[render error]</Text>
             </Box>
           );
         }
-        const key = keyExtractor(item, i);
-
         items.push(
           <VirtualizedListItem
             key={key}
@@ -670,6 +743,9 @@ function VirtualizedList<T>(
     renderRangeStart,
     renderRangeEnd,
     data,
+    firstVisibleIndex,
+    visibleEndIndex,
+    getKnownHeight,
     startIndex,
     endIndex,
     renderStatic,
@@ -682,6 +758,13 @@ function VirtualizedList<T>(
   ]);
 
   const { getScrollTop, setPendingScrollTop } = useBatchedScroll(scrollTop);
+
+  // Animated scrollbar: the thumb glyph pops bright only on explicit scroll
+  // actions (wheel, keyboard, drag, programmatic scroll) rather than streaming
+  // auto-scroll, preventing a 1.5s post-answer fade-out redraw across the
+  // whole viewport. The track column keeps width 1 in all states.
+  const { isVisible: scrollbarThumbActive, flashScrollbar } =
+    useAnimatedScrollbar();
 
   const getScrollbarGeometry = useCallback(() => {
     const shouldShowScrollbar = (props.showScrollbar ?? true) && maxScroll > 0;
@@ -731,6 +814,9 @@ function VirtualizedList<T>(
       );
       const scrollRatio = rowInTrack / Math.max(1, geometry.height - 1);
       const newScrollTop = Math.round(scrollRatio * maxScroll);
+      if (maxScroll > 0) {
+        flashScrollbar();
+      }
       if (newScrollTop >= maxScroll) {
         setIsStickingToBottom(true);
         setPendingScrollTop(Number.MAX_SAFE_INTEGER);
@@ -753,6 +839,7 @@ function VirtualizedList<T>(
       maxScroll,
       offsets,
       setPendingScrollTop,
+      flashScrollbar,
     ],
   );
 
@@ -765,6 +852,9 @@ function VirtualizedList<T>(
         }
         const currentScrollTop = getScrollTop();
         const maxScroll = Math.max(0, totalHeight - scrollableContainerHeight);
+        if (delta !== 0 && maxScroll > 0) {
+          flashScrollbar();
+        }
         const actualCurrent = Math.min(currentScrollTop, maxScroll);
         const newScrollTop = Math.max(0, actualCurrent + delta);
         // Reaching the bottom must use the same live-recomputing end anchor as
@@ -788,6 +878,9 @@ function VirtualizedList<T>(
       },
       scrollTo: (offset: number) => {
         const maxScroll = Math.max(0, totalHeight - scrollableContainerHeight);
+        if (maxScroll > 0) {
+          flashScrollbar();
+        }
         if (offset >= maxScroll || offset === SCROLL_TO_ITEM_END) {
           setIsStickingToBottom(true);
           setPendingScrollTop(Number.MAX_SAFE_INTEGER);
@@ -805,6 +898,9 @@ function VirtualizedList<T>(
         }
       },
       scrollToEnd: () => {
+        if (totalHeight > scrollableContainerHeight) {
+          flashScrollbar();
+        }
         setIsStickingToBottom(true);
         setPendingScrollTop(Number.MAX_SAFE_INTEGER);
         if (data.length > 0) {
@@ -830,6 +926,9 @@ function VirtualizedList<T>(
             0,
             totalHeight - scrollableContainerHeight,
           );
+          if (maxScroll > 0) {
+            flashScrollbar();
+          }
           const newScrollTop = Math.max(
             0,
             Math.min(
@@ -859,6 +958,9 @@ function VirtualizedList<T>(
               0,
               totalHeight - scrollableContainerHeight,
             );
+            if (maxScroll > 0) {
+              flashScrollbar();
+            }
             const newScrollTop = Math.max(
               0,
               Math.min(
@@ -896,35 +998,17 @@ function VirtualizedList<T>(
       setPendingScrollTop,
       hitTestScrollbar,
       scrollToScrollbarRow,
+      flashScrollbar,
     ],
   );
 
   const showScrollbar = (props.showScrollbar ?? true) && maxScroll > 0;
 
-  // Animated scrollbar: the thumb glyph pops bright on scroll, then
-  // fades back into the dim track after a short idle. The track column
-  // itself stays in the layout regardless, so the viewport width never
-  // reflows (which would force per-item re-measure + a visible jitter).
-  const { isVisible: scrollbarThumbActive, flashScrollbar } =
-    useAnimatedScrollbar();
   // The transcript lets the bar fade out so it does not compete with the
   // conversation; a small panel that has no other scroll affordance (the
   // `/btw` answer) keeps it painted while content overflows.
   const scrollbarPainted =
     scrollbarThumbActive || props.scrollbarAutoHide === false;
-
-  // `clampedScrollTop` updates on every scroll-driven recompute, so a
-  // layout-effect keyed on it is the cheapest "the user just scrolled"
-  // signal we have. Skip the very first commit (no scroll happened) so
-  // we don't paint a flash on initial mount.
-  const isInitialScrollFlash = useRef(true);
-  useLayoutEffect(() => {
-    if (isInitialScrollFlash.current) {
-      isInitialScrollFlash.current = false;
-      return;
-    }
-    flashScrollbar();
-  }, [clampedScrollTop, flashScrollbar]);
 
   const scrollbarContent = useMemo(() => {
     if (!showScrollbar || scrollableContainerHeight <= 0) return null;

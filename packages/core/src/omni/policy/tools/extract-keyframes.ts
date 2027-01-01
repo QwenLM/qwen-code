@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../../../code-mode/tool-call-runtime.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
@@ -494,16 +495,17 @@ class ExtractKeyframesInvocation extends BaseMediaPolicyToolInvocation<ExtractKe
       }
 
       const summary = `Extracted ${frames.length} keyframe(s) from ${path.basename(this.params.inputPath)} (${originalDuration}${originalResolution})`;
-      const outputPaths = frames
-        .map((frame) => path.join(this.params.outputDir, frame.fileName))
-        .join('\n');
+      const outputPaths = frames.map((frame) =>
+        path.join(this.params.outputDir, frame.fileName),
+      );
       // Not mediaPolicyToolSuccess: that helper encodes the common
       // one-artifact contract, while this is the multi-artifact tool —
       // every frame is its own artifact with its own disclosure.
       return {
         llmContent:
-          `${summary}\nOutput files:\n${outputPaths}\n` +
+          `${summary}\nOutput files:\n${outputPaths.join('\n')}\n` +
           'Use read_file with these absolute paths to inspect the results.',
+        ...codeModeFields(() => ({ outputFiles: outputPaths })),
         returnDisplay: summary,
         artifacts,
       };

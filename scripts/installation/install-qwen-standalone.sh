@@ -38,10 +38,8 @@ supports_truecolor() {
 }
 
 if supports_truecolor; then
-    BRAND_BLUE='\033[38;2;71;150;228m'
     BRAND_PURPLE='\033[38;2;132;122;206m'
 else
-    BRAND_BLUE='\033[38;5;68m'
     BRAND_PURPLE='\033[38;5;140m'
 fi
 
@@ -78,9 +76,11 @@ print_progress() {
     [ "$percent" -gt 100 ] && percent=100
     local on=$(( percent * width / 100 ))
     local off=$(( width - on ))
-    local filled=$(printf "%*s" "$on" "")
+    local filled
+    filled=$(printf "%*s" "$on" "")
     filled=${filled// /■}
-    local empty=$(printf "%*s" "$off" "")
+    local empty
+    empty=$(printf "%*s" "$off" "")
     empty=${empty// /･}
     printf "\r${BRAND_ORANGE}%s%s %3d%%${NC}" "$filled" "$empty" "$percent" >&2
 }
@@ -1089,7 +1089,8 @@ ensure_managed_install_dir() {
         return 0
     fi
 
-    local backup="${install_dir}.backup.$(date +%Y%m%dT%H%M%S 2>/dev/null || date +%Y%m%d%H%M%S)"
+    local backup
+    backup="${install_dir}.backup.$(date +%Y%m%dT%H%M%S 2>/dev/null || date +%Y%m%d%H%M%S)"
     log_warning "${install_dir} exists but is not a Qwen Code standalone install."
     log_warning "Backing up to: ${backup}"
     if mv "${install_dir}" "${backup}"; then
@@ -1453,9 +1454,7 @@ print_logo() {
 print_final_instructions() {
     local install_bin_dir="${1:-}"
     local install_dir="${2:-}"
-    local install_method="${3:-standalone}"
     local installed_bin=""
-    local standalone_uninstall_url="https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/uninstall-qwen-standalone.sh"
     if [[ -n "${install_bin_dir}" ]]; then
         installed_bin="${install_bin_dir}/qwen"
         export PATH="${install_bin_dir}:${PATH}"

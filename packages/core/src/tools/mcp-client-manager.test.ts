@@ -33,6 +33,7 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
 import { ResourceRegistry } from '../resources/resource-registry.js';
 import { connectionIdOf } from './mcp-pool-key.js';
+import type { McpPoolBindings } from './mcp-pool-bindings.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 
@@ -122,7 +123,9 @@ function mkPool(acquire: unknown = vi.fn(), budget?: unknown) {
   return {
     acquire,
     releaseSession: vi.fn(),
+    publishStatus: vi.fn().mockReturnValue(false),
     getBudget: vi.fn().mockReturnValue(budget),
+    tryMakeRoomFor: vi.fn().mockReturnValue(false),
   } as unknown as McpTransportPool;
 }
 
@@ -130,8 +133,12 @@ function mkPool(acquire: unknown = vi.fn(), budget?: unknown) {
 function mkConn(name: string, extra: Rec = {}) {
   return {
     release: vi.fn(),
+    project: vi.fn(),
+    updateConfig: vi.fn(),
     on: vi.fn(),
+    off: vi.fn(),
     id: `${name}::abc`,
+    transportId: connectionIdOf(name, {} as MCPServerConfig),
     serverName: name,
     entryIndex: 0,
     ...extra,
@@ -333,12 +340,8 @@ describe('McpClientManager', () => {
     // constructing its own McpClient; catches the pool branch being silently
     // bypassed (N sessions revert to N spawns). The fake pool's `getBudget()`
     // returns undefined, disabling the `beginBulkPass`/`endBulkPass` bracket.
-    const acquireSpy = vi.fn().mockResolvedValue({
-      release: vi.fn(),
-      id: 'srv::abc',
-      serverName: 'srv',
-      entryIndex: 0,
-    });
+    const conn = mkConn('srv');
+    const acquireSpy = vi.fn().mockResolvedValue(conn);
     const { config, manager } = poolManager(() => ({ srv: {} }), acquireSpy);
     await manager.discoverAllMcpTools(config);
     expect(populateMcpServerCommand).toHaveBeenCalledWith(
@@ -354,7 +357,10 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
+    // Acquiring registers nothing; the manager projects what it keeps.
+    expect(conn.project).toHaveBeenCalledOnce();
     // Critical inverse invariant: pool path must NOT also spawn its
     // own McpClient (would double-spawn one process per session).
     expect(McpClient).not.toHaveBeenCalled();
@@ -405,6 +411,7 @@ describe('McpClientManager', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(McpClient).not.toHaveBeenCalled();
   });
@@ -441,109 +448,38 @@ describe('McpClientManager', () => {
     expectRemoved(spies, 'srv');
   });
 
-  it('stop() awaits in-flight pool discovery before releasing pool connections (W94/W108/W112)', async () => {
-    // Pre-W94: stop() called releaseAllPooledConnections() while
-    // discoverAllMcpToolsViaPool was mid-flight; the pass then acquired and
-    // attached a fresh entry AFTER the release loop cleared the Map → leaked
-    // pool ref.
+  it('stop() does not wait for a connect in flight and releases what it brings', async () => {
     const acquireGate = deferred();
-    const events: string[] = [];
-    const acquireSpy = vi.fn().mockImplementation(async (name: string) => {
-      events.push(`acquire-start-${name}`);
+    const conn = mkConn('srv');
+    const acquireSpy = vi.fn().mockImplementation(async () => {
       await acquireGate.promise;
-      events.push(`acquire-end-${name}`);
-      // releaseAllPooledConnections invokes this release(); tracking it
-      // lets the test assert the ordering.
-      return mkConn(name, {
-        release: vi.fn(() => void events.push(`release-${name}`)),
-      });
+      return conn;
     });
     const { config, manager } = poolManager(() => ({ srv: {} }), acquireSpy);
 
-    // Kick off discovery; it enters in-flight (acquire awaits the gate).
     const discoveryPromise = manager.discoverAllMcpTools(config);
     await Promise.resolve();
-    await Promise.resolve();
-    expect(events).toEqual(['acquire-start-srv']);
+    await manager.stop();
+    const { signal } = acquireSpy.mock.calls[0]![6] as { signal: AbortSignal };
+    expect(signal.aborted).toBe(true);
 
-    // stop() must AWAIT discoveryInFlight before releasing (conn.release).
-    const stopPromise = manager.stop();
-    await Promise.resolve();
-    // Pre-fix release-srv fired BEFORE acquire-end-srv; post-fix the outer
-    // Promise.race waits up to 5s for in-flight discovery.
-    expect(events).toEqual(['acquire-start-srv']);
-
-    // Release the gate; discovery completes, then stop() proceeds.
+    // A pool that hands the connection over anyway gets it straight back.
     acquireGate.resolve();
     await discoveryPromise;
-    await stopPromise;
-
-    // Ordering invariant: acquire-end MUST precede release-srv.
-    const acquireEndIdx = events.indexOf('acquire-end-srv');
-    const releaseIdx = events.indexOf('release-srv');
-    expect(acquireEndIdx).toBeGreaterThan(-1);
-    expect(releaseIdx).toBeGreaterThan(acquireEndIdx);
+    expect(conn.release).toHaveBeenCalledOnce();
+    expect(conn.project).not.toHaveBeenCalled();
+    expect(manager.getServerStatus('srv')).toBe(MCPServerStatus.DISCONNECTED);
   });
 
-  it('stop() proceeds when injected discoveryInFlight rejects (W94/W108/W112/W116 rejection path)', async () => {
-    // Pre-W116 this test wrapped discoverAllMcpTools, but
-    // runDiscoverAllMcpToolsViaPool catches per-server failures, so
-    // discoveryInFlight always resolved and was cleared before stop() ran:
-    // the test passed while exercising zero W108 code. Injecting a rejecting
-    // promise into the private field is the only way to hit the W108 catch
-    // + debug log path.
-    const { manager } = poolManager();
-    const rejected = Promise.reject(new Error('synthetic-discovery-failure'));
-    rejected.catch(() => {
-      /* noop catch avoids Node's UnhandledPromiseRejection warning;
-         manager.stop() attaches its own */
-    });
-    Object.assign(manager, { discoveryInFlight: rejected });
-
-    // stop() must NOT throw even though discoveryInFlight rejects.
-    await expect(manager.stop()).resolves.toBeUndefined();
-  });
-
-  it('stop() proceeds when discoveryInFlight exceeds the 5s grace cap (W108/W116 timeout path)', async () => {
-    // Pre-W108 a single hung MCP server could block daemon SIGTERM for the
-    // full 30s acquire timeout; now an outer Promise.race against a 5s grace
-    // timer caps the wait. With a never-settling discoveryInFlight, stop()
-    // must resolve past 5s AND set the W115 stopTimedOut flag so a
-    // late-resolving pool.acquire skips its pooledConnections.set.
-    vi.useFakeTimers();
-    try {
-      const { manager } = poolManager();
-      Object.assign(manager, {
-        discoveryInFlight: new Promise<void>(() => {
-          /* never resolves */
-        }),
-      });
-
-      const stopPromise = manager.stop();
-      await vi.advanceTimersByTimeAsync(5_100);
-      await expect(stopPromise).resolves.toBeUndefined();
-      expect(priv<boolean>(manager, 'stopTimedOut')).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('discovery resets stopTimedOut so manager remains usable after a timed-out shutdown (W118)', async () => {
-    // Pre-W118 stopTimedOut was sticky: once set by a 5s grace timeout,
-    // every later pass released/skipped each acquired connection, so the
-    // manager could never reattach pooled servers. Now each pass resets it.
-    const { config, manager } = poolManager(
-      () => ({ srv: {} }),
-      vi.fn().mockResolvedValue(mkConn('srv')),
-    );
-
-    // Simulate a prior timed-out shutdown that set the sticky flag.
-    Object.assign(manager, { stopTimedOut: true });
+  it('a stopped manager does not acquire again', async () => {
+    const acquireSpy = vi.fn().mockResolvedValue(mkConn('srv'));
+    const { config, manager } = poolManager(() => ({ srv: {} }), acquireSpy);
+    await manager.stop();
 
     await manager.discoverAllMcpTools(config);
-    expect(priv<boolean>(manager, 'stopTimedOut')).toBe(false);
-    // Connection MUST be tracked, not silently released by the flag guard.
-    expect(priv(manager, 'pooledConnections').has('srv')).toBe(true);
+    await manager.restorePooledConnection('srv');
+
+    expect(acquireSpy).not.toHaveBeenCalled();
   });
 
   it('routes incremental discovery through the pool when injected (F2 commit 4 C7 / W38)', async () => {
@@ -670,15 +606,11 @@ describe('McpClientManager', () => {
     'rejects an unsuccessful pooled repair (%j)',
     async ({ result }) => {
       let serverConfig = { command: 'node' };
-      const acquireSpy = vi.fn().mockResolvedValue({
-        release: vi.fn(),
-        updateConfig: vi.fn(),
-        transportId: connectionIdOf('srv', serverConfig),
-        on: vi.fn(),
-        id: 'srv::abc',
-        serverName: 'srv',
-        entryIndex: 0,
-      });
+      const acquireSpy = vi
+        .fn()
+        .mockResolvedValue(
+          mkConn('srv', { transportId: connectionIdOf('srv', serverConfig) }),
+        );
       const restartByName = vi.fn().mockResolvedValue(result);
       const fakePool = {
         restartByName,
@@ -717,15 +649,13 @@ describe('McpClientManager', () => {
       expect(acquireSpy).toHaveBeenCalledTimes(1);
       expect(McpClient).not.toHaveBeenCalled();
       serverConfig = { command: 'different' };
-      acquireSpy.mockResolvedValueOnce({
-        release: vi.fn(),
-        updateConfig: vi.fn(),
-        transportId: connectionIdOf('srv', serverConfig),
-        on: vi.fn(),
-        id: 'srv::replacement',
-        serverName: 'srv',
-        entryIndex: 1,
-      });
+      acquireSpy.mockResolvedValueOnce(
+        mkConn('srv', {
+          transportId: connectionIdOf('srv', serverConfig),
+          id: 'srv::replacement',
+          entryIndex: 1,
+        }),
+      );
       await manager.discoverMcpToolsForServer('srv', mockConfig, true);
       expect(acquireSpy).toHaveBeenCalledTimes(2);
       expect(restartByName).toHaveBeenCalledOnce();
@@ -754,14 +684,10 @@ describe('McpClientManager', () => {
     expect(McpClient).not.toHaveBeenCalled();
   });
 
-  it('readResource self-heals when pooled handle is dead (R24 T19)', async () => {
-    // R24 T19: pre-fix the pooled fast-path skipped any McpClient health
-    // check. Between a silent transport drop (W120/W131 flips the entry to
-    // 'failed') and the `onFailed` listener evicting the handle, a
-    // `readResource` hit the dead transport and surfaced an opaque
-    // `"Transport is closed"`. Post-fix a non-CONNECTED status evicts the
-    // handle inline (next call re-acquires via the legacy spawn path) and
-    // throws a clear server-unavailable error.
+  it('readResource reports a pooled connection that is down instead of using it (R24 T19)', async () => {
+    // Between a silent transport drop and the entry's terminal event, or
+    // during a restart, a read would hit the closed transport and surface an
+    // opaque "Transport is closed".
     const readResource = vi.fn().mockResolvedValue({
       contents: [{ uri: 'mcp://srv/doc', text: 'pooled' }],
     });
@@ -779,16 +705,18 @@ describe('McpClientManager', () => {
       },
     );
 
-    // Silent-drop window: the handle is still in pooledConnections
-    // (onFailed hasn't run) but the McpClient status is DISCONNECTED.
     mockedStatus = MCPServerStatus.DISCONNECTED;
 
     await expect(manager.readResource('srv', 'mcp://srv/doc')).rejects.toThrow(
       /pool entry disconnected; retry after discovery/,
     );
 
-    // Handle evicted — confirms self-heal cleanup ran.
-    expect(priv(manager, 'pooledConnections').has('srv')).toBe(false);
+    // The connection is still the session's: a restart brings it back.
+    mockedStatus = MCPServerStatus.CONNECTED;
+    await expect(
+      manager.readResource('srv', 'mcp://srv/doc'),
+    ).resolves.toBeDefined();
+    expect(McpClient).not.toHaveBeenCalled();
   });
 
   it('disconnectServer releases pooled connection in pool mode (F2 commit 4 / W39)', async () => {
@@ -807,11 +735,9 @@ describe('McpClientManager', () => {
     expect(releaseSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('serializes concurrent discovery passes via mutex (F2 commit 6 W6)', async () => {
-    // Wenshao W6: pre-fix two concurrent `discoverAllMcpTools[Incremental]`
-    // calls could both see `pooledConnections.has(name) === false` and both
-    // acquire; the second `set(name, conn2)` overwrote the first → conn1
-    // leaked. The mutex makes the second caller await the first promise.
+  it('overlapping discovery passes share one connect per server (F2 commit 6 W6)', async () => {
+    // Two passes that both acquired would leave the first connection
+    // without an owner. The second pass joins the attempt of the first.
     const blockedAcquire = deferred();
     const acquireSpy = vi.fn().mockImplementation(async () => {
       await blockedAcquire.promise;
@@ -820,8 +746,6 @@ describe('McpClientManager', () => {
     const { config, manager } = poolManager(() => ({ srv: {} }), acquireSpy);
     const p1 = manager.discoverAllMcpTools(config);
     const p2 = manager.discoverAllMcpTools(config);
-    // Both passes block on the in-flight acquire: pre-fix 2 calls, post-fix
-    // the second pass awaits the same `discoveryInFlight` → still 1.
     expect(acquireSpy).toHaveBeenCalledTimes(1);
     blockedAcquire.resolve();
     await Promise.all([p1, p2]);
@@ -1774,17 +1698,6 @@ describe('McpClientManager — PR 14 guardrails', () => {
     expect(accounting.refusedServerNames).toEqual([]);
   });
 
-  it('off mode does not reserve any slot', async () => {
-    stubConnectedClients();
-    const { manager } = await budgetPass(stdio('a', 'b'), undefined, 'off');
-    const accounting = manager.getMcpClientAccounting();
-    expect(accounting.total).toBe(2);
-    // `off` skips reservation altogether — operators see live count via
-    // `total`, but reservedSlots stays empty.
-    expect(accounting.reservedSlots).toEqual([]);
-    expect(accounting.refusedServerNames).toEqual([]);
-  });
-
   it('refusal is deterministic by config-declaration order', async () => {
     const created = stubConnectedClients();
     // Insertion order: zulu, alpha, mike. Budget 2 → zulu+alpha survive.
@@ -1850,7 +1763,7 @@ describe('McpClientManager — PR 14 guardrails', () => {
     const manager = mkManager({ config: cfg({}) });
     // Invalid values fall through to `undefined` budget + `off` mode —
     // no enforcement, no boot-time crash. Validation lives in the CLI
-    // flag handler (`packages/cli/src/commands/serve.ts`).
+    // flag handler (`packages/serve/src/support/commands/serve.ts`).
     expect(manager.getMcpClientBudget()).toBeUndefined();
     expect(manager.getMcpBudgetMode()).toBe('off');
   });
@@ -2783,11 +2696,18 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
         transportId: connectionIdOf(name, original),
         updateConfig,
       });
-      const manager = mkManager({ config, toolRegistry: registry });
+      const pool = mkPool(vi.fn().mockResolvedValue(conn));
+      const manager = mkManager({
+        config,
+        toolRegistry: registry,
+        options: { pool },
+      });
       if (mode === 'standalone') {
         priv(manager, 'clients').set(name, client);
       } else {
-        priv(manager, 'pooledConnections').set(name, conn);
+        await priv<McpPoolBindings>(manager, 'pooled').bind(name, original, {
+          project: false,
+        }).outcome;
       }
 
       await expect(
@@ -2840,20 +2760,24 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(config.addRuntimeMcpServer).toHaveBeenCalledWith(
       'my-server',
       expect.objectContaining({ command: 'echo' }),
+      { firstParty: false },
     );
   });
 
   it('case 2: budget enforce + at-cap + new name → throws McpBudgetWouldExceedError', async () => {
     const fakeBudget = {
       getMode: () => 'enforce' as const,
-      tryReserve: vi.fn().mockReturnValue('refused'),
+      wouldExceed: () => true,
       getBudget: () => 1,
       getReservedCount: () => 1,
       beginBulkPass: vi.fn(),
       endBulkPass: vi.fn(),
-      release: vi.fn(),
     };
-    const { pool, manager } = runtimeManager(vi.fn(), {}, fakeBudget);
+    // The pool reserves the slot of a connection it creates, and refuses.
+    const acquire = vi
+      .fn()
+      .mockRejectedValue(new BudgetExhaustedError('new-server', 1, 1));
+    const { config, manager } = runtimeManager(acquire, {}, fakeBudget);
 
     await expect(
       manager.addRuntimeMcpServer(
@@ -2863,19 +2787,18 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       ),
     ).rejects.toThrow(McpBudgetWouldExceedError);
 
-    // Pool acquire should NOT have been called
-    expect(pool.acquire).not.toHaveBeenCalled();
+    // The refused add leaves no trace in the session's configuration.
+    expect(config.removeRuntimeMcpServer).toHaveBeenCalledWith('new-server');
   });
 
   it('case 3: budget warn + at-cap + new name → skipped with budget_warning_only', async () => {
     const fakeBudget = {
       getMode: () => 'warn' as const,
-      tryReserve: vi.fn().mockReturnValue('reserved'),
+      wouldExceed: () => true,
       getBudget: () => 1,
-      getReservedCount: () => 2, // over budget after reserve
+      getReservedCount: () => 1,
       beginBulkPass: vi.fn(),
       endBulkPass: vi.fn(),
-      release: vi.fn(),
     };
     const { pool, manager } = runtimeManager(vi.fn(), {}, fakeBudget);
 
@@ -2890,8 +2813,6 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       skipped: true,
       reason: 'budget_warning_only',
     });
-    // Budget slot should have been released (soft refusal)
-    expect(fakeBudget.release).toHaveBeenCalledWith('warn-server');
     // Pool acquire should NOT have been called
     expect(pool.acquire).not.toHaveBeenCalled();
   });
@@ -2961,7 +2882,9 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     const addRuntimeSpy = config.addRuntimeMcpServer as ReturnType<
       typeof vi.fn
     >;
-    expect(addRuntimeSpy).toHaveBeenLastCalledWith('dup-srv', updatedConfig);
+    expect(addRuntimeSpy).toHaveBeenLastCalledWith('dup-srv', updatedConfig, {
+      firstParty: false,
+    });
     expect(updateConfig.mock.invocationCallOrder[0]).toBeLessThan(
       addRuntimeSpy.mock.invocationCallOrder.at(-1)!,
     );

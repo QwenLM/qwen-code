@@ -6,23 +6,27 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedToolResultStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,7 +51,7 @@ public class JdbcManagedToolResultStore
         this.sessions = sessions;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     void setJournalPacks(JdbcJournalPacks packs) { this.packs = packs; }
 
     void captureEvents(String tenant, String workspace, String session, long revision, List<JsonNode> events) {
@@ -78,25 +82,24 @@ public class JdbcManagedToolResultStore
         }
         if (!sources.isEmpty()) {
             long createdAt = now();
-            String sourceScope = scope(tenant, session);
             List<Object[]> rows = new ArrayList<>();
             for (Source source : sources.values()) {
-                String executionKey =
-                        ManagedToolResultStore.identity(
-                                        "execution",
-                                        source.executionCallId().isEmpty()
-                                                ? "sequence:" + source.receiptSequence()
-                                                : source.executionCallId())
-                                .substring(10);
+                String executionCallId =
+                        source.executionCallId().isEmpty()
+                                ? "sequence:" + source.receiptSequence()
+                                : source.executionCallId();
+                JournalStoreRows.validateStableId(executionCallId, "executionCallId", 256);
                 rows.add(new Object[] {
-                        ManagedSchemaKeys.operationKey(OperationKind.TOOL_RESULT_PROJECTION, sourceScope,
-                                executionKey, source.id()), sourceScope, sourceScope, ManagedSchemaKeys.identity(source.id()),
-                        ManagedSchemaKeys.identity(tenant), ManagedSchemaKeys.identity(workspace), ManagedSchemaKeys.identity(session),
-                        executionKey, executionKey, JSON.valueToTree(source).toString(), source.sourceDigest(),
+                        ManagedIdentityRefs.operationRef(OperationKind.TOOL_RESULT_PROJECTION.name(),
+                                tenant, "SESSION", session, executionCallId, source.id()),
+                        ManagedSchemaKeys.identity(session), source.id(),
+                        tenant, workspace, session,
+                        ManagedSchemaKeys.identity(executionCallId), executionCallId,
+                        JSON.valueToTree(source).toString(), source.sourceDigest(),
                         createdAt, createdAt});
             }
             jdbc.batchUpdate(
-                    "INSERT INTO ma_operation (operation_key, session_scope_key, scope_key, operation_kind, operation_id, tenant_id, workspace_id, session_id, target_kind, target_key, execution_key, request_json, request_digest, phase, state, gmt_create, gmt_modified) VALUES (?, ?, ?, 'TOOL_RESULT_PROJECTION', ?, ?, ?, ?, 'TOOL_EXECUTION', ?, ?, ?, ?, 'PROJECTING', 'PENDING', ?, ?)", rows);
+                    "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id, tenant_id, workspace_id, session_id, target_kind, target_id, execution_call_id, request_json, request_digest, phase, state, gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, 'TOOL_RESULT_PROJECTION', ?, ?, ?, ?, 'TOOL_EXECUTION', ?, ?, ?, ?, 'PROJECTING', 'PENDING', ?, ?)", rows);
         }
     }
 
@@ -121,25 +124,20 @@ public class JdbcManagedToolResultStore
                                                         + epoch
                                                         + " AS due_at FROM ma_operation WHERE"
                                                         + " operation_kind ="
-                                                        + " 'TOOL_RESULT_PROJECTION' AND NOT EXISTS"
-                                                        + " (SELECT 1 FROM ma_session s WHERE"
-                                                        + " s.tenant_id = ma_operation.tenant_id"
-                                                        + " AND s.session_id ="
-                                                        + " ma_operation.session_id AND s.is_csi_guard"
-                                                        + " = TRUE) AND state = ? AND "
+                                                        + " 'TOOL_RESULT_PROJECTION' AND state = ? AND "
                                                         + due
                                                         + " <= "
                                                         + bound
                                                         + " ORDER BY "
                                                         + due
-                                                        + ", operation_id LIMIT 1",
+                                                        + ", operation_id LIMIT 8",
                                                 (schemaRow, schemaIndex) ->
                                                         ManagedSchemaRows.read(schemaRow),
                                                 state,
                                                 now));
                             }
                             rows.sort(
-                                    java.util.Comparator.<Map<String, Object>>comparingLong(
+                                    Comparator.<Map<String, Object>>comparingLong(
                                                     row ->
                                                             row.get("due_at")
                                                                             instanceof
@@ -150,20 +148,12 @@ public class JdbcManagedToolResultStore
                                             .thenComparing(
                                                     row -> (String) row.get("operation_id")));
                             for (var candidate : rows) {
-                                String tenant = (String) candidate.get("tenant_id");
-                                String session = (String) candidate.get("session_id");
-                                // No tenant publication guard: a pinned Session is
-                                // skipped, and an ordinary one orders on its root and
-                                // head before the operation row, as collection does
-                                // (design 2026-11-04-managed-publication-tenant-guards, C2).
-                                if (ManagedLegacySessionGuard.isPrivate(jdbc, tenant, session)) {
-                                    continue;
-                                }
-                                ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
+                                // claim() only transitions ma_operation to LEASED; complete()
+                                // takes the Session/head lock before publishing artifacts or events.
                                 var current =
                                         jdbc.queryForList(
-                                                "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch FROM ma_operation WHERE operation_key = ? AND operation_kind = 'TOOL_RESULT_PROJECTION' FOR UPDATE",
-                                                candidate.get("operation_key"));
+                                                "SELECT " + ManagedSchemaProjection.OPERATION.columns() + ", claim_until AS claim_until_epoch FROM ma_operation WHERE operation_ref = ? AND operation_kind = 'TOOL_RESULT_PROJECTION' FOR UPDATE SKIP LOCKED",
+                                                candidate.get("operation_ref"));
                                 if (current.size() != 1) {
                                     continue;
                                 }
@@ -195,10 +185,10 @@ public class JdbcManagedToolResultStore
                                 long generation =
                                         ((Number) row.get("claim_generation")).longValue() + 1;
                                 jdbc.update(
-                                        "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'LEASED', claim_generation = ?, claim_until = ?, attempt_count = attempt_count + 1 WHERE operation_key = ?",
+                                        "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'LEASED', claim_generation = ?, claim_until = ?, attempt_count = attempt_count + 1 WHERE operation_ref = ?",
                                         generation,
                                         now + 60_000,
-                                        row.get("operation_key"));
+                                        row.get("operation_ref"));
                                 return new Claim(source, generation);
                             }
                             return null;
@@ -208,68 +198,81 @@ public class JdbcManagedToolResultStore
     public void fail(Claim claim, String state, String code) {
         require(List.of("RETRYABLE", "QUARANTINED", "UNSUPPORTED", "SUPPRESSED").contains(state),
                 "Invalid projection failure state");
+        var refs = jdbc.queryForList(
+                "SELECT operation_ref FROM ma_operation WHERE operation_kind ="
+                        + " 'TOOL_RESULT_PROJECTION' AND operation_id = ?",
+                byte[].class, claim.source().id());
+        if (refs.size() != 1) {
+            return;
+        }
+        byte[] operationRef = refs.getFirst();
         transactions.executeWithoutResult(
                 status -> {
-                    if (admitsLegacyProjection(claim)) {
-                        jdbc.update(
-                                "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = ?, failure_code = ?, claim_until ="
-                                    + " NULL, available_at = CAST(? AS DECIMAL(20, 0)) +"
-                                    + " LEAST(300000, attempt_count * 5000) WHERE operation_kind ="
-                                    + " 'TOOL_RESULT_PROJECTION' AND operation_id = ? AND tenant_id"
-                                    + " = ? AND workspace_id = ? AND session_id = ? AND"
-                                    + " request_digest = ? AND state = 'LEASED' AND"
-                                    + " claim_generation = ?",
-                                state,
-                                code,
-                                now(),
-                                claim.source().id(),
-                                claim.source().tenantId(),
-                                claim.source().workspaceId(),
-                                claim.source().sessionId(),
-                                claim.source().sourceDigest(),
-                                claim.generation());
+                    if (lockLeasedOperation(operationRef, claim) != null) {
+                        updateFailure(operationRef, claim, state, code);
                     }
                 });
     }
 
-    private void settleFailure(Source source, long generation, String state, String code) {
-        fail(new Claim(source, generation), state, code);
+    private void updateFailure(byte[] operationRef, Claim claim, String state, String code) {
+        jdbc.update(
+                "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = ?, failure_code = ?, claim_until ="
+                        + " NULL, available_at = CAST(? AS DECIMAL(20, 0)) +"
+                        + " LEAST(300000, attempt_count * 5000) WHERE operation_ref = ?"
+                        + " AND operation_kind = 'TOOL_RESULT_PROJECTION' AND operation_id = ? AND tenant_id"
+                        + " = ? AND workspace_id = ? AND session_id = ? AND"
+                        + " request_digest = ? AND state = 'LEASED' AND"
+                        + " claim_generation = ?",
+                state,
+                code,
+                now(),
+                operationRef,
+                claim.source().id(),
+                claim.source().tenantId(),
+                claim.source().workspaceId(),
+                claim.source().sessionId(),
+                claim.source().sourceDigest(),
+                claim.generation());
+    }
+
+    private Map<String, Object> lockLeasedOperation(byte[] operationRef, Claim claim) {
+        var rows = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + ", claim_until AS claim_until_epoch FROM ma_operation"
+                        + " WHERE operation_ref = ? AND operation_kind = 'TOOL_RESULT_PROJECTION' FOR UPDATE",
+                (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                operationRef);
+        if (rows.size() != 1) {
+            return null;
+        }
+        var row = rows.getFirst();
+        if (!"LEASED".equals(row.get("state"))
+                || ((Number) row.get("claim_generation")).longValue() != claim.generation()) {
+            return null;
+        }
+        Source persisted = readSource((String) row.get("request_json"));
+        requireStoredSource(row, persisted);
+        require(persisted.equals(claim.source()), "Claimed projection source conflicts");
+        return row;
     }
 
     boolean admitsLegacyProjection(Claim claim) {
-        return Boolean.TRUE.equals(
-                transactions.execute(
-                        status -> {
-                            var rows =
-                                    jdbc.queryForList(
-                                            "SELECT " + ManagedSchemaProjection.OPERATION.columns() + " FROM ma_operation WHERE operation_kind = 'TOOL_RESULT_PROJECTION' AND operation_id = ?",
-                                            claim.source().id());
-                            if (rows.size() != 1) {
-                                return false;
-                            }
-                            String tenant = (String) rows.getFirst().get("tenant_id");
-                            String session = (String) rows.getFirst().get("session_id");
-                            // As in claim: no tenant publication guard.
-                            if (ManagedLegacySessionGuard.isPrivate(jdbc, tenant, session)) {
-                                return false;
-                            }
-                            ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
-                            var row =
-                                    jdbc.queryForMap(
-                                            "SELECT " + ManagedSchemaProjection.OPERATION.columns() + " FROM ma_operation WHERE operation_kind = 'TOOL_RESULT_PROJECTION' AND operation_id = ? FOR UPDATE",
-                                            claim.source().id());
-                            if (!"LEASED".equals(row.get("state"))
-                                    || ((Number) row.get("claim_generation")).longValue()
-                                            != claim.generation()) {
-                                return false;
-                            }
-                            Source persisted = readSource((String) row.get("request_json"));
-                            requireStoredSource(row, persisted);
-                            require(
-                                    persisted.equals(claim.source()),
-                                    "Claimed projection source conflicts");
-                            return true;
-                        }));
+        var rows = jdbc.queryForList(
+                "SELECT " + ManagedSchemaProjection.OPERATION.columns()
+                        + " FROM ma_operation WHERE operation_kind = 'TOOL_RESULT_PROJECTION' AND operation_id = ?",
+                claim.source().id());
+        if (rows.size() != 1) {
+            return false;
+        }
+        var row = rows.getFirst();
+        if (!"LEASED".equals(row.get("state"))
+                || ((Number) row.get("claim_generation")).longValue() != claim.generation()) {
+            return false;
+        }
+        Source persisted = readSource((String) row.get("request_json"));
+        requireStoredSource(row, persisted);
+        require(persisted.equals(claim.source()), "Claimed projection source conflicts");
+        return true;
     }
 
     private static void requireStoredSource(Map<String, Object> row, Source source) {
@@ -322,71 +325,75 @@ public class JdbcManagedToolResultStore
     }
 
     public boolean complete(Claim claim, Projection projection, String currentPolicyVersion) {
+        Source source = claim.source();
+        var lookup = jdbc.query(
+                "SELECT operation_ref, tenant_id, session_id FROM ma_operation"
+                        + " WHERE operation_kind = 'TOOL_RESULT_PROJECTION'"
+                        + " AND operation_id = ?",
+                (row, index) -> new Object[] {
+                        row.getBytes("operation_ref"),
+                        row.getString("tenant_id"),
+                        row.getString("session_id")},
+                source.id());
+        if (lookup.size() != 1) {
+            return false;
+        }
+        byte[] operationRef = (byte[]) lookup.getFirst()[0];
+        String tenant = (String) lookup.getFirst()[1];
+        String session = (String) lookup.getFirst()[2];
         return Boolean.TRUE.equals(
                 transactions.execute(
                         status -> {
-                            Source source = claim.source();
-                            if (!admitsLegacyProjection(claim)) {
+                            ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(jdbc, tenant, session);
+                            var lockedOperation = lockLeasedOperation(operationRef, claim);
+                            if (lockedOperation == null) {
                                 return false;
                             }
-                            ManagedLegacySessionGuard.requireLegacyMutation(
-                                    jdbc, source.tenantId(), source.sessionId());
-                            var retired =
-                                    jdbc.query(
-                                            "SELECT retirement_generation FROM ma_session WHERE"
-                                                    + " tenant_key = ? AND session_key = ? AND"
-                                                    + " retired_at IS NOT NULL",
-                                            (schemaRow, schemaIndex) ->
-                                                    ManagedSchemaRows.read(schemaRow),
-                                            ToolPublicationRetentionStore.hash(source.tenantId()),
-                                            ToolPublicationRetentionStore.hash(source.sessionId()));
-                            if (!retired.isEmpty()) {
-                                fail(claim, "SUPPRESSED", "session_retired");
-                                return false;
-                            }
-                            jdbc.query(
-                                    "SELECT publication_id FROM ma_output_capture WHERE scope_key ="
-                                            + " ? AND tenant_id = ? AND session_id = ? AND"
-                                            + " publication_id = ? FOR UPDATE",
+                            var captures = jdbc.query(
+                                    "SELECT state, producer_phase, binding_digest, admission_resource_id,"
+                                            + " receipt_sequence, receipt_revision, CASE WHEN is_quarantined THEN 1"
+                                            + " ELSE 0 END AS quarantine_mark FROM ma_output_capture WHERE"
+                                            + " scope_ref = ? AND tenant_id = ? AND workspace_id = ? AND session_id"
+                                            + " = ? AND publication_id = ? FOR UPDATE",
                                     (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
                                     ToolPublicationDataStore.scope(source.sessionKey()),
                                     source.tenantId(),
+                                    source.workspaceId(),
                                     source.sessionId(),
                                     projection.publicationId());
                             var publicSessions =
                                     jdbc.query(
                                             "SELECT s.tenant_id, s.session_id, s.workspace_id,"
-                                                + " s.status, e.last_sequence FROM ma_session s"
+                                                + " s.status, s.retired_at, e.last_sequence FROM ma_session s"
                                                 + " JOIN ma_event_stream e ON e.tenant_id ="
                                                 + " s.tenant_id AND e.session_id = s.session_id AND"
-                                                + " e.stream_kind = 'SESSION' AND e.stream_id = X''"
+                                                + " e.stream_kind = 'SESSION' AND e.stream_id = ''"
                                                 + " WHERE s.tenant_id = ? AND s.session_id = ? FOR"
                                                 + " UPDATE",
                                             (schemaRow, schemaIndex) ->
                                                     ManagedSchemaRows.read(schemaRow),
                                             source.tenantId(),
                                             source.sessionId());
-                            var rows =
-                                    jdbc.query(
-                                            "SELECT state, claim_generation, claim_until AS claim_until_epoch, request_digest FROM ma_operation WHERE operation_kind = 'TOOL_RESULT_PROJECTION' AND operation_id = ? FOR UPDATE",
-                                            (schemaRow, schemaIndex) ->
-                                                    ManagedSchemaRows.read(schemaRow),
-                                            source.id());
-                            if (rows.isEmpty()
-                                    || !"LEASED".equals(rows.getFirst().get("state"))
-                                    || ((Number) rows.getFirst().get("claim_generation"))
-                                                    .longValue()
-                                            != claim.generation()) {
+                            boolean sessionRetired = !publicSessions.isEmpty()
+                                    ? publicSessions.getFirst().get("retired_at") != null
+                                    : !jdbc.query(
+                                            "SELECT retirement_generation FROM ma_session WHERE"
+                                                    + " tenant_id = ? AND session_id = ? AND"
+                                                    + " retired_at IS NOT NULL FOR UPDATE",
+                                            (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
+                                            source.tenantId(),
+                                            source.sessionId()).isEmpty();
+                            if (sessionRetired) {
+                                updateFailure(operationRef, claim, "SUPPRESSED", "session_retired");
                                 return false;
                             }
-                            if (((Number) rows.getFirst().get("claim_until_epoch")).longValue()
-                                    <= now()) {
-                                fail(claim, "RETRYABLE", "projection_claim_lapsed");
+                            if (((Number) lockedOperation.get("claim_until_epoch")).longValue() <= now()) {
+                                updateFailure(operationRef, claim, "RETRYABLE", "projection_claim_lapsed");
                                 return false;
                             }
                             require(
                                     source.sourceDigest()
-                                            .equals(rows.getFirst().get("request_digest")),
+                                            .equals(lockedOperation.get("request_digest")),
                                     "Projection source changed");
                             if (publicSessions.isEmpty()
                                     || !source.tenantId()
@@ -397,22 +404,14 @@ public class JdbcManagedToolResultStore
                                             .equals(publicSessions.getFirst().get("workspace_id"))
                                     || List.of("DELETING", "DELETED")
                                             .contains(publicSessions.getFirst().get("status"))) {
-                                settleFailure(
-                                        source,
-                                        claim.generation(),
-                                        "SUPPRESSED",
-                                        "session_unavailable");
+                                updateFailure(operationRef, claim, "SUPPRESSED", "session_unavailable");
                                 return false;
                             }
                             if (!projection.policyVersion().equals(currentPolicyVersion)) {
-                                settleFailure(
-                                        source,
-                                        claim.generation(),
-                                        "RETRYABLE",
-                                        "publication_policy_changed");
+                                updateFailure(operationRef, claim, "RETRYABLE", "publication_policy_changed");
                                 return false;
                             }
-                            verifyCatalog(source, projection);
+                            verifyCatalog(source, projection, captures);
                             long sequence =
                                     ((Number) publicSessions.getFirst().get("last_sequence"))
                                                     .longValue()
@@ -420,7 +419,7 @@ public class JdbcManagedToolResultStore
                             for (Artifact artifact : projection.artifacts()) {
                                 jdbc.update(
                                         "INSERT INTO ma_artifact (artifact_id, result_id,"
-                                            + " scope_key, descriptor_json, publication_id,"
+                                            + " scope_ref, descriptor_json, publication_id,"
                                             + " binding_json, manifest_ref_json, stream_id,"
                                             + " creation_sequence) VALUES (?, ?, ?, ?, ?, ?, ?, ?,"
                                             + " ?)",
@@ -433,11 +432,10 @@ public class JdbcManagedToolResultStore
                                         artifact.manifestRef().toString(),
                                         artifact.streamId(),
                                         sequence);
-                                String sessionScope = scope(source.tenantId(), source.sessionId());
                                 jdbc.update(
-                                        "INSERT INTO ma_resource_ref (session_scope_key, owner_kind, owner_key, owner_revision, resource_key, tenant_id, workspace_id, session_id, resource_id, gmt_create) SELECT session_scope_key, 'ARTIFACT', ?, 1, resource_key, tenant_id, workspace_id, session_id, resource_id, " + ManagedSchemaTime.SQL_NOW + " FROM ma_resource WHERE scope_key = ? AND publication_id = ? AND capture_state = 'VERIFIED' AND deletion_operation_key IS NULL",
-                                        ManagedSchemaKeys.key(
-                                                sessionScope,
+                                        "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, workspace_id, session_id, resource_id, gmt_create) SELECT 'ARTIFACT', ?, 1, tenant_id, workspace_id, session_id, resource_id, " + ManagedSchemaTime.SQL_NOW + " FROM ma_resource WHERE scope_ref = ? AND publication_id = ? AND capture_state = 'VERIFIED' AND deletion_operation_ref IS NULL",
+                                        ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES,
+                                                source.tenantId(), source.sessionId(),
                                                 artifact.descriptor().path("id").asText()),
                                         ToolPublicationDataStore.scope(source.sessionKey()),
                                         artifact.publicationId());
@@ -471,30 +469,17 @@ public class JdbcManagedToolResultStore
                             jdbc.update(
                                     "UPDATE ma_operation SET gmt_modified = " + ManagedSchemaTime.SQL_NOW + ", state = 'READY', claim_until = NULL,"
                                             + " failure_code = NULL, item_id = ?, result_json = ?,"
-                                            + " policy_version = ? WHERE operation_kind ="
-                                            + " 'TOOL_RESULT_PROJECTION' AND operation_id = ?",
+                                            + " policy_version = ? WHERE operation_ref = ?"
+                                            + " AND operation_kind = 'TOOL_RESULT_PROJECTION'",
                                     itemId,
                                     descriptor.toString(),
                                     projection.policyVersion(),
-                                    source.id());
+                                    operationRef);
                             return true;
                         }));
     }
 
-    private void verifyCatalog(Source source, Projection projection) {
-        var rows =
-                jdbc.query(
-                        "SELECT state, producer_phase, binding_digest, admission_resource_id,"
-                            + " receipt_sequence, receipt_revision, CASE WHEN is_quarantined THEN 1"
-                            + " ELSE 0 END AS quarantine_mark FROM ma_output_capture WHERE"
-                            + " scope_key = ? AND tenant_id = ? AND workspace_id = ? AND session_id"
-                            + " = ? AND publication_id = ? FOR UPDATE",
-                        (schemaRow, schemaIndex) -> ManagedSchemaRows.read(schemaRow),
-                        ToolPublicationDataStore.scope(source.sessionKey()),
-                        source.tenantId(),
-                        source.workspaceId(),
-                        source.sessionId(),
-                        projection.publicationId());
+    private void verifyCatalog(Source source, Projection projection, List<Map<String, Object>> rows) {
         require(rows.size() == 1, "Original publication disappeared");
         var row = rows.getFirst();
         require(
@@ -526,15 +511,15 @@ public class JdbcManagedToolResultStore
     public Optional<JsonNode> findResult(String tenant, String session, String itemId) {
         return jdbc.query(
                         "SELECT result_json FROM ma_operation WHERE operation_kind ="
-                            + " 'TOOL_RESULT_PROJECTION' AND scope_key = ? AND tenant_id = ? AND"
+                            + " 'TOOL_RESULT_PROJECTION' AND scope_kind = 'SESSION' AND scope_id = ? AND tenant_id = ? AND"
                             + " session_id = ? AND item_id = ? AND state = 'READY'",
-                (r, n) -> parse(r.getString(1)), scope(tenant, session), tenant, session, itemId).stream().findFirst();
+                (r, n) -> parse(r.getString(1)), session, tenant, session, itemId).stream().findFirst();
     }
 
     public Optional<Artifact> findArtifact(String tenant, String session, String artifactId) {
         return jdbc
                 .query(
-                        "SELECT " + ManagedSchemaProjection.ARTIFACT.columns("a") + ", r.request_json FROM ma_artifact a JOIN ma_operation r ON r.operation_kind = 'TOOL_RESULT_PROJECTION' AND r.operation_id = a.result_id WHERE a.scope_key = ? AND r.tenant_id = ? AND r.session_id = ? AND a.artifact_id = ? AND r.state = 'READY'",
+                        "SELECT " + ManagedSchemaProjection.ARTIFACT.columns("a") + ", r.request_json FROM ma_artifact a JOIN ma_operation r ON r.operation_kind = 'TOOL_RESULT_PROJECTION' AND r.operation_id = a.result_id WHERE a.scope_ref = ? AND r.tenant_id = ? AND r.session_id = ? AND a.artifact_id = ? AND r.state = 'READY'",
                         this::artifact,
                         scope(tenant, session),
                         tenant,
@@ -553,7 +538,7 @@ public class JdbcManagedToolResultStore
                 watermark == null
                         ? jdbc.queryForObject(
                                 "SELECT COALESCE(MAX(creation_sequence), 0)"
-                                        + " FROM ma_artifact WHERE scope_key = ?",
+                                        + " FROM ma_artifact WHERE scope_ref = ?",
                                 Long.class,
                                 scope(tenant, session))
                         : watermark;
@@ -571,13 +556,52 @@ public class JdbcManagedToolResultStore
         args.add(limit + 1);
         List<Artifact> rows =
                 jdbc.query(
-                        "SELECT " + ManagedSchemaProjection.ARTIFACT.columns("a") + ", r.request_json FROM ma_artifact a JOIN ma_operation r ON r.operation_kind = 'TOOL_RESULT_PROJECTION' AND r.operation_id = a.result_id WHERE a.scope_key = ? AND r.tenant_id = ? AND r.session_id = ? AND a.creation_sequence <= ? AND r.state = 'READY'"
+                        "SELECT " + ManagedSchemaProjection.ARTIFACT.columns("a") + ", r.request_json FROM ma_artifact a JOIN ma_operation r ON r.operation_kind = 'TOOL_RESULT_PROJECTION' AND r.operation_id = a.result_id WHERE a.scope_ref = ? AND r.tenant_id = ? AND r.session_id = ? AND a.creation_sequence <= ? AND r.state = 'READY'"
                                 + cursor
                                 + " ORDER BY a.creation_sequence DESC, a.artifact_id DESC LIMIT ?",
                         this::artifact,
                         args.toArray());
         return new ArtifactPage(List.copyOf(rows.subList(0, Math.min(rows.size(), limit))), through, rows.size() > limit);
     }
+
+    private static final String WORKSPACE_ARTIFACT_SOURCE =
+            " FROM ma_artifact a JOIN ma_operation r ON r.operation_kind = 'TOOL_RESULT_PROJECTION'"
+                    + " AND r.operation_id = a.result_id JOIN ma_session s ON s.tenant_id = r.tenant_id"
+                    + " AND s.session_id = r.session_id WHERE r.tenant_id = ? AND r.workspace_id = ?"
+                    + " AND s.workspace_id = ? AND r.state = 'READY' AND s.session_kind = 'PUBLIC'"
+                    + " AND s.status NOT IN ('DELETED', 'DELETING')"
+                    + " AND (s.owner_only = 0 OR COALESCE(s.owner_actor_key, s.creator_actor_key) = ?)";
+
+    public WorkspaceArtifactPage listWorkspaceArtifacts(String tenant, byte[] actorKey, String workspace,
+            Long watermark, Long beforeId, int limit) {
+        require(
+                limit >= 1 && limit <= 100 && (watermark == null) == (beforeId == null),
+                "Invalid workspace artifact page");
+        require(watermark == null || watermark >= 0, "Invalid workspace artifact watermark");
+        List<Object> args = new ArrayList<>(List.of(tenant, workspace, workspace, actorKey));
+        String cursor = "";
+        if (watermark != null) {
+            cursor = " AND a.id <= ? AND a.id < ?";
+            args.add(watermark);
+            args.add(beforeId);
+        }
+        args.add(limit + 1);
+        List<WorkspaceRow> rows =
+                jdbc.query(
+                        "SELECT a.id, " + ManagedSchemaProjection.ARTIFACT.columns("a")
+                                + ", r.request_json" + WORKSPACE_ARTIFACT_SOURCE
+                                + cursor + " ORDER BY a.id DESC LIMIT ?",
+                        (row, index) -> new WorkspaceRow(artifact(row, index), row.getLong("id")),
+                        args.toArray());
+        // The watermark bounds row ids; visibility is re-evaluated on every page.
+        long through = watermark == null ? (rows.isEmpty() ? 0 : rows.getFirst().id()) : watermark;
+        List<WorkspaceRow> page = rows.subList(0, Math.min(rows.size(), limit));
+        List<Artifact> artifacts = page.stream().map(WorkspaceRow::artifact).toList();
+        long lastId = page.isEmpty() ? 0 : page.getLast().id();
+        return new WorkspaceArtifactPage(List.copyOf(artifacts), through, rows.size() > limit, lastId);
+    }
+
+    private record WorkspaceRow(Artifact artifact, long id) { }
 
     private Artifact artifact(ResultSet row, int index) throws SQLException {
         return new Artifact(
@@ -591,7 +615,7 @@ public class JdbcManagedToolResultStore
     }
 
     static String scope(String tenant, String session) {
-        return ManagedToolResultStore.identity("s", tenant, session).substring(2);
+        return ManagedIdentityRefs.ref(ManagedIdentityRefs.PUBLICATION_SCOPE_REF_BYTES, tenant, session);
     }
 
     private static Source source(String tenant, String workspace, String session, long revision, JsonNode event) {
@@ -659,7 +683,7 @@ public class JdbcManagedToolResultStore
     private static Source readSource(String json) {
         try {
             return JSON.treeToValue(parse(json), Source.class);
-        } catch (java.io.IOException error) {
+        } catch (IOException error) {
             throw new IllegalStateException("Stored tool result source is invalid", error);
         }
     }

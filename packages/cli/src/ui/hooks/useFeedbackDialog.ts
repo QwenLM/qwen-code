@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import * as fs from 'node:fs';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -66,11 +66,11 @@ const shouldShowFeedbackBasedOnFatigue = (): boolean => {
  * Check if the session meets the minimum requirements for showing feedback
  * Either tool calls > 10 OR user messages > 5
  */
-const meetsMinimumSessionRequirements = (
+export const meetsMinimumSessionRequirements = (
   sessionStats: SessionStatsState,
 ): boolean => {
   const toolCallsCount = sessionStats.metrics.tools.totalCalls;
-  const userMessagesCount = sessionStats.promptCount;
+  const userMessagesCount = sessionStats.userPromptCount;
 
   return (
     toolCallsCount > MIN_TOOL_CALLS || userMessagesCount > MIN_USER_MESSAGES
@@ -94,25 +94,31 @@ export const useFeedbackDialog = ({
 }: UseFeedbackDialogProps) => {
   // Feedback dialog state
   const [isFeedbackDialogOpen, setIsFeedbackDialogOpen] = useState(false);
+  const acceptingFeedback = useRef(false);
   const [isFeedbackDismissedTemporarily, setIsFeedbackDismissedTemporarily] =
     useState(false);
 
   const openFeedbackDialog = useCallback(() => {
+    acceptingFeedback.current = true;
     setIsFeedbackDialogOpen(true);
   }, []);
 
-  const closeFeedbackDialog = useCallback(
-    () => setIsFeedbackDialogOpen(false),
-    [],
-  );
+  const closeFeedbackDialog = useCallback(() => {
+    acceptingFeedback.current = false;
+    setIsFeedbackDialogOpen(false);
+  }, []);
 
   const temporaryCloseFeedbackDialog = useCallback(() => {
-    setIsFeedbackDialogOpen(false);
+    closeFeedbackDialog();
     setIsFeedbackDismissedTemporarily(true);
-  }, []);
+  }, [closeFeedbackDialog]);
 
   const submitFeedback = useCallback(
     (rating: number) => {
+      // A click and a number key can arrive before React renders the dismissal.
+      if (!acceptingFeedback.current) return;
+      closeFeedbackDialog();
+
       // Only create and log feedback event for ratings 1-3 (GOOD, BAD, FINE)
       // Rating 0 (DISMISS) should not trigger any telemetry
       if (rating >= FEEDBACK_OPTIONS.GOOD && rating <= FEEDBACK_OPTIONS.FINE) {
@@ -132,8 +138,6 @@ export const useFeedbackDialog = ({
         'ui.feedbackLastShownTimestamp',
         Date.now(),
       );
-
-      closeFeedbackDialog();
     },
     [closeFeedbackDialog, sessionStats.sessionId, config, settings],
   );

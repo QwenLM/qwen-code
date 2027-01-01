@@ -25,6 +25,13 @@ vi.mock('node:path');
 vi.mock('../utils/paths.js');
 vi.mock('../utils/jsonl-utils.js');
 vi.mock('../utils/runtimeStatus.js');
+// These renames use mocked JSONL and stat calls rather than actual paths.
+vi.mock('./session-archive-write-fence.js', () => ({
+  acquireSessionArchiveWriteLock: vi.fn(async () => ({
+    assertHeld: vi.fn(),
+    release: vi.fn(async () => {}),
+  })),
+}));
 
 describe('SessionService - rename and custom title', () => {
   let sessionService: SessionService;
@@ -458,9 +465,14 @@ describe('SessionService - rename and custom title', () => {
   describe('listSessions with customTitle', () => {
     /** Lists session A, its tail holding `content` (stat'ed at `size`). */
     async function listWithTail(content: string, size = content.length) {
-      readdirSyncSpy.mockReturnValue([
+      vi.spyOn(fs.promises, 'readdir').mockResolvedValue([
         `${sessionIdA}.jsonl`,
       ] as unknown as Array<fs.Dirent<Buffer>>);
+      vi.spyOn(fs.promises, 'stat').mockResolvedValue({
+        size,
+        mtimeMs: Date.now(),
+        isFile: () => true,
+      } as unknown as fs.Stats);
       serveTail(content, { size, isFile: () => true });
       vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
       return (await sessionService.listSessions()).items;

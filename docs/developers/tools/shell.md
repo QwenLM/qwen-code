@@ -106,6 +106,8 @@ The `tools.shell.enableInteractiveShell` setting controls whether shell commands
 
 When the setting is omitted, explicit one-shot prompts use `child_process`; interactive TUI, ACP, stream-json input, stdin-only, and file-input sessions use PTY. On Windows builds **<= 19041** (before Windows 10 version 2004), PTY mode falls back to `child_process` because older ConPTY implementations have known reliability issues (missing output, hangs). This matches the same cutoff used by VS Code ([microsoft/vscode#123725](https://github.com/microsoft/vscode/issues/123725)). If `node-pty` is not available at runtime, the tool also falls back to `child_process`.
 
+Non-PTY commands collect both output streams through the child process's `close` event, so data delivered just after process exit is retained. A foreground buffered command waits at most 200 ms after exit if a descendant keeps a pipe open; streaming and managed raw-capture callers retain their 1000 ms drain bound. Normal commands return as soon as their pipes close. The execution service's `ShellExecutionResult.stdoutHeldAfterExit` identifies a stdout pipe still open at that bound; this internal flag is not exposed in the `run_shell_command` tool result; shell-level `&` remains untracked, so use `is_background: true` for managed background work.
+
 To explicitly override the default, set the value in `settings.json`:
 
 **Example `settings.json`:**
@@ -162,7 +164,8 @@ When an interactive command is running, you can send input to it from the Qwen C
 
 - **Security:** Be cautious when executing commands, especially those constructed from user input, to prevent security vulnerabilities.
 - **Error handling:** Check the `Stderr`, `Error`, and `Exit Code` fields to determine if a command executed successfully.
-- **Background processes:** Only `is_background=true` starts a tracked background process: the tool returns immediately with the shell id and PID, and the process keeps running. A shell-level `&` does not create one — with `is_background: true` the tool rejects a bare trailing `&`, and with `is_background=false` the shell detaches the command without the tool tracking it.
+- **One-shot runs (`qwen -p`):** Nobody can approve a command there, so one that would ask is declined. See [Tool approval in one-shot runs](../../users/features/headless.md#tool-approval-in-one-shot-runs).
+- **Background processes:** Only `is_background=true` starts a tracked background process: the tool returns immediately with the shell id and PID, and the process keeps running. A shell-level `&` does not create one — with `is_background: true` the tool rejects a bare trailing `&`, and with `is_background=false` the shell detaches the command without the tool tracking it. A one-shot run (`qwen -p`) [waits for its background commands](../../users/features/headless.md#background-work), for at most 10 minutes each.
 - **Background execution choices:** The `is_background` parameter is optional (the schema requires only `command`); set `is_background: true` for a command that will not stop on its own, because leaving it in the foreground blocks the turn until it times out. Use `is_background` rather than shell-level `&`; it provides clearer intent and the tool manages the background execution setup.
 - **Command descriptions:** When using `is_background=true`, the command description will include a `[background]` indicator to clearly show the execution mode.
 

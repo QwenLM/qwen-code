@@ -11,6 +11,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as nodePath from 'node:path';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
+import { MouseTarget } from './shared/MouseTarget.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { RadioButtonSelect } from './shared/RadioButtonSelect.js';
 import { useConfig } from '../contexts/ConfigContext.js';
@@ -19,6 +21,7 @@ import { SettingScope } from '../../config/settings.js';
 import { TextInput } from './shared/TextInput.js';
 import { Colors } from '../colors.js';
 import { t } from '../../i18n/index.js';
+import { useDialogSize } from '../contexts/DialogSizeContext.js';
 import type { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
 import type {
   RuleWithSource,
@@ -139,6 +142,8 @@ function scopeLabel(scope: string): string {
 
 interface PermissionsDialogProps {
   onExit: () => void;
+  availableTerminalHeight?: number;
+  width?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -147,7 +152,15 @@ interface PermissionsDialogProps {
 
 export function PermissionsDialog({
   onExit,
+  availableTerminalHeight,
+  width,
 }: PermissionsDialogProps): React.JSX.Element {
+  const { columns: terminalColumns } = useDialogSize();
+  const columns = Math.min(width ?? terminalColumns, terminalColumns);
+  const maxListItems = Math.max(
+    1,
+    Math.min(15, (availableTerminalHeight ?? 40) - 12),
+  );
   const config = useConfig();
   const settings = useSettings();
   const pm = config.getPermissionManager?.() as PermissionManager | null;
@@ -753,7 +766,12 @@ export function PermissionsDialog({
     const initialDirArray = Array.from(initialDirs);
     return (
       <Box flexDirection="column">
-        <TabBar tabs={tabs} activeIndex={activeTabIndex} />
+        <TabBar
+          tabs={tabs}
+          activeIndex={activeTabIndex}
+          columns={columns}
+          onSelectTab={setActiveTabIndex}
+        />
         <Text color={theme.text.secondary} wrap="wrap">
           {t(
             'Qwen Code can read files in the workspace, and make edits when auto-accept edits is on.',
@@ -778,8 +796,8 @@ export function PermissionsDialog({
           onSelect={handleDirListSelect}
           isFocused={view === 'ws-dir-list'}
           showNumbers={true}
-          showScrollArrows={false}
-          maxItemsToShow={15}
+          showScrollArrows={true}
+          maxItemsToShow={maxListItems}
         />
         <FooterHint view={view} />
       </Box>
@@ -923,32 +941,37 @@ export function PermissionsDialog({
 
   return (
     <Box flexDirection="column">
-      <TabBar tabs={tabs} activeIndex={activeTabIndex} />
-      <Text>{activeTab.description}</Text>
+      <TabBar
+        tabs={tabs}
+        activeIndex={activeTabIndex}
+        columns={columns}
+        onSelectTab={setActiveTabIndex}
+      />
+      <Text wrap="truncate-end">{activeTab.description}</Text>
       {/* Search box */}
       <Box
         borderStyle="round"
         borderColor={theme.border.default}
         paddingLeft={1}
         paddingRight={1}
-        width={60}
+        width={Math.min(60, Math.max(4, columns - 4))}
       >
         <Text color={theme.text.accent}>{'> '}</Text>
         {searchQuery ? (
-          <Text>{searchQuery}</Text>
+          <Text wrap="truncate-start">{searchQuery}</Text>
         ) : (
           <Text color={Colors.Gray}>{t('Search…')}</Text>
         )}
       </Box>
-      <Box height={1} />
+      {columns >= 80 && <Box height={1} />}
       {/* Rule list */}
       <RadioButtonSelect
         items={listItems}
         onSelect={handleListSelect}
         isFocused={view === 'rule-list'}
         showNumbers={true}
-        showScrollArrows={false}
-        maxItemsToShow={15}
+        showScrollArrows={true}
+        maxItemsToShow={maxListItems}
       />
       <FooterHint view={view} />
     </Box>
@@ -962,30 +985,69 @@ export function PermissionsDialog({
 function TabBar({
   tabs,
   activeIndex,
+  columns,
+  onSelectTab,
 }: {
   tabs: Tab[];
   activeIndex: number;
+  columns: number;
+  onSelectTab?: (index: number) => void;
 }): React.JSX.Element {
+  const narrow = columns < 80;
+  const activeTheme = themeManager.getActiveTheme();
+  const activeTabBg =
+    activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#ECEAF8'
+        : '#252236';
+  const hoverBg =
+    theme.background.surface ??
+    (activeTheme.name === 'NoColor'
+      ? undefined
+      : activeTheme.type === 'light'
+        ? '#EFEFF2'
+        : '#242428');
   return (
-    <Box marginBottom={1}>
-      <Text color={theme.text.accent} bold>
-        {t('Permissions:')}{' '}
-      </Text>
-      {tabs.map((tab, i) => (
-        <Box key={tab.id} marginRight={2}>
-          {i === activeIndex ? (
-            <Text
-              bold
-              backgroundColor={theme.text.accent}
-              color={theme.background.primary}
+    <Box
+      marginBottom={narrow ? 0 : 1}
+      flexDirection={narrow ? 'column' : 'row'}
+    >
+      {!narrow && (
+        <Text color={theme.text.primary} bold>
+          {t('Permissions:')}{' '}
+        </Text>
+      )}
+      <Box>
+        {tabs.map((tab, i) => (
+          <Box key={tab.id} marginRight={narrow ? 1 : 2}>
+            <MouseTarget
+              isActive={Boolean(onSelectTab)}
+              onClick={() => onSelectTab?.(i)}
             >
-              {` ${tab.label} `}
-            </Text>
-          ) : (
-            <Text color={theme.text.secondary}>{` ${tab.label} `}</Text>
-          )}
-        </Box>
-      ))}
+              {({ hovered }) =>
+                i === activeIndex ? (
+                  <Text
+                    bold
+                    backgroundColor={activeTabBg}
+                    color={theme.text.primary}
+                  >
+                    <Text color={theme.text.accent}>{'▏'}</Text>
+                    {` ${tab.label} `}
+                  </Text>
+                ) : (
+                  <Text
+                    color={hovered ? theme.text.primary : theme.text.secondary}
+                    backgroundColor={hovered ? hoverBg : undefined}
+                  >
+                    {` ${tab.label} `}
+                  </Text>
+                )
+              }
+            </MouseTarget>
+          </Box>
+        ))}
+      </Box>
       <Text color={theme.text.secondary}>{t('(←/→ or tab to cycle)')}</Text>
     </Box>
   );

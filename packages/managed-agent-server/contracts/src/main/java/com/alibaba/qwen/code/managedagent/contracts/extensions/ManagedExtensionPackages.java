@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.extensions;
 
+import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -12,9 +13,14 @@ public final class ManagedExtensionPackages {
     public static final int MAX_MANIFEST_BYTES = 64 * 1024;
     public static final int MAX_SETTINGS_BYTES = 8 * 1024;
     public static final List<String> COMPONENTS =
-            List.of("skills", "commands", "agents", "context", "mcp", "hooks", "settings");
+            List.of("skills", "commands", "agents", "context", "mcp", "hooks", "settings", "workflows");
 
     private ManagedExtensionPackages() { }
+
+    public static boolean validSettings(Map<String, String> values) {
+        return values != null && values.size() <= 128 && values.entrySet().stream().allMatch(entry -> entry.getKey() != null
+                && entry.getKey().matches("[A-Za-z_][A-Za-z0-9_]{0,127}") && entry.getValue() != null);
+    }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Pin(String extensionId, long packageRevision, String packageDigest,
@@ -29,6 +35,14 @@ public final class ManagedExtensionPackages {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown extension target field");
+        }
+    }
+
+    public record StandaloneSkill(String name, String description, boolean userInvocable, int catalogEntryBytes) {
+        public StandaloneSkill {
+            if (!AgentDefinitionExtensions.validSkillMetadata(name, description) || catalogEntryBytes <= 0) {
+                throw new IllegalArgumentException("Invalid compiled Skill metadata");
+            }
         }
     }
 

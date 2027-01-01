@@ -12,18 +12,26 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryContract;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRecoveryEvidence;
+import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -44,20 +52,11 @@ class WorkspaceProfileLifecycleTest {
         return f.transactions.execute(ignored -> f.store.claimOperation("tenant", f.session, id, "server-1", Duration.ofSeconds(30)).orElseThrow());
     }
 
-    @Test
-    void loopShellRevisionsArePublicShellOnLifecycleV2() {
-        assertThat(WorkspaceToolProfiles.isPublicShell(WorkspaceToolProfiles.SHELL_V3)).isTrue();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol(WorkspaceToolProfiles.SHELL_V3)).isEqualTo(2);
-        assertThat(WorkspaceToolProfiles.isPublicShell(WorkspaceToolProfiles.SHELL_V4)).isTrue();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol(WorkspaceToolProfiles.SHELL_V4)).isEqualTo(2);
-        // The retired shell/2 stays refused by the canonical vocabulary.
-        assertThat(WorkspaceToolProfiles.isPublicShell("hosted-workspace-shell/2")).isFalse();
-        assertThat(WorkspaceToolProfiles.lifecycleProtocol("hosted-workspace-shell/2")).isEqualTo(0);
-    }
-
     @ParameterizedTest
+    // D3: FILES joins the v2 settlement witnesses — its verifyResources branch
+    // settles like MCP (no Shell capture/publication/monitor).
     @ValueSource(strings = {WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.SHELL_V3,
-            WorkspaceToolProfiles.SHELL_V4, WorkspaceToolProfiles.MCP})
+            WorkspaceToolProfiles.SHELL_V4, WorkspaceToolProfiles.MCP, WorkspaceToolProfiles.FILES})
     void closesWithoutResourcesAndDeletesAtomicallyWithPrivateRetirement(String profile) {
         var f = fixture();
         var op = admit(f, profile, OperationKind.DELETE);
@@ -72,6 +71,122 @@ class WorkspaceProfileLifecycleTest {
         assertThat(f.store.requireSession("tenant", f.session).status()).isEqualTo("DELETED");
         assertThat(f.jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE retired_at IS NOT NULL", Integer.class)).isEqualTo(1);
         assertThat(f.jdbc.queryForObject("SELECT state FROM ma_workspace", String.class)).isEqualTo("ACTIVE");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"CLOSE", "DELETE"})
+    void preWarmedDedicatedBindingWithoutRuntimeActivitySettlesNeverInitializedAndRequiresStopProof(String kindName) {
+        var f = fixture();
+        var scope = new com.alibaba.qwen.code.runtimebroker.RuntimeScope("tenant", "workspace", "1", "/workspace",
+                com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var original = f.bindings.findOrCreate(new RuntimeProvisionRequest(scope, f.session, "external-workspace", "workspace"));
+        var now = java.time.Instant.now();
+        var claimed = f.bindings.claimOperation(original.getBindingId(), "host", Duration.ofMinutes(1));
+        var seed = claimed.getProvisionSeed();
+        var ready = f.bindings.compareAndSet(claimed, claimed.withAttestation(
+                new com.alibaba.qwen.code.runtimebroker.RuntimeLease(seed.getProvisionalRuntimeId(),
+                        java.net.URI.create("http://127.0.0.1:1"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()),
+                new com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle("external-workspace", 1, Map.of("worker", original.getBindingId())),
+                now, now));
+        OperationKind kind = OperationKind.valueOf(kindName);
+        var op = admit(f, WorkspaceToolProfiles.SHELL, kind);
+        assertThat(op.lifecycleProtocolVersion()).isEqualTo(2);
+        var receipt = f.transactions.execute(ignored -> f.lifecycle.recoverEffects(op));
+        assertThat(receipt).isNotNull();
+        assertThat(receipt.path("neverInitialized").asBoolean()).isTrue();
+        assertThat(receipt.path("protocolVersion").asInt()).isEqualTo(2);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyResources(op));
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true)))
+                .hasMessageContaining("proof");
+        var draining = f.bindings.compareAndSet(ready, ready.withDrainRequested(true, now));
+        var proof = new com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt(draining.getBindingId(),
+                draining.getGeneration(), seed.getProvisionRequestId(), draining.getResourceHandle(), now,
+                "developer-process-group", "process_group");
+        f.bindings.compareAndSet(draining, draining.withDrainReceipt(proof)
+                .withState(com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord.State.RELEASED, draining.getLease(), now));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true))).isTrue();
+        assertThat(f.store.requireSession("tenant", f.session).status())
+                .isEqualTo(kind == OperationKind.DELETE ? "DELETED" : "CLOSED");
+    }
+
+    @Test
+    void failedPreWarmedDedicatedBindingSynthesizesNeverInitializedButStillFailsClosedWithoutStopProof() {
+        var f = fixture();
+        var original = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        f.jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'FAILED' WHERE binding_id = ?", original.getBindingId());
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
+        var receipt = f.transactions.execute(ignored -> f.lifecycle.recoverEffects(op));
+        assertThat(receipt).isNotNull();
+        assertThat(receipt.path("neverInitialized").asBoolean()).isTrue();
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true)))
+                .hasMessageContaining("proof");
+        assertThat(f.store.requireSession("tenant", f.session).status()).isEqualTo("DELETING");
+    }
+
+    @Test
+    void dedicatedRuntimeSessionStillRefusesNeverInitializedOnV2() {
+        var f = fixture();
+        var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        var sessions = new com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository(f.jdbc.getDataSource());
+        sessions.findOrCreate(new com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord(
+                new com.alibaba.qwen.code.runtimebroker.RuntimeSession(f.session, "runtime-1", "bootstrap", f.scope()),
+                binding.getBindingId(), binding.getGeneration(),
+                com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord.State.ACQUIRING, 0, java.time.Instant.now()));
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
+        assertThat(f.transactions.<com.fasterxml.jackson.databind.JsonNode>execute(ignored -> f.lifecycle.recoverEffects(op))).isNull();
+    }
+
+    @Test
+    void dedicatedSettledToolExecutionStillRefusesNeverInitializedOnV2() {
+        var f = fixture();
+        var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        var ledger = new JdbcToolExecutionRepository(f.jdbc.getDataSource());
+        var prepared = ledger.findOrCreate(ToolExecutionRecord.prepared("call-settled", "call-settled",
+                binding.getBindingId(), binding.getGeneration(), f.session, "runtime-1", "turn-1", "tool-1",
+                "a".repeat(64), Map.of("sessionId", "runtime-1", "promptId", "turn-1", "callId", "tool-1",
+                        "argsDigest", "a".repeat(64))));
+        ledger.settlePrepared(prepared, Map.of("executionStatus", "success", "responseParts", List.of()), java.time.Instant.now());
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
+        assertThat(f.transactions.<com.fasterxml.jackson.databind.JsonNode>execute(ignored -> f.lifecycle.recoverEffects(op))).isNull();
+    }
+
+    @Test
+    void preWarmedDedicatedBindingWithoutRuntimeActivitySettlesNeverInitializedAndStillRequiresStopProof() {
+        var f = fixture();
+        var scope = new com.alibaba.qwen.code.runtimebroker.RuntimeScope("tenant", "workspace", "1", "/workspace",
+                com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        var original = f.bindings.findOrCreate(new RuntimeProvisionRequest(scope, f.session, "external-workspace", "workspace"));
+        var now = java.time.Instant.now();
+        var claimed = f.bindings.claimOperation(original.getBindingId(), "host", Duration.ofMinutes(1));
+        var seed = claimed.getProvisionSeed();
+        var ready = f.bindings.compareAndSet(claimed, claimed.withAttestation(
+                new com.alibaba.qwen.code.runtimebroker.RuntimeLease(seed.getProvisionalRuntimeId(),
+                        java.net.URI.create("http://127.0.0.1:1"), seed.getToken(), seed.getLeaseId(), seed.getEpoch()),
+                new com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle("external-workspace", 1, java.util.Map.of("worker", original.getBindingId())),
+                now, now));
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.DELETE);
+        assertThat(op.lifecycleProtocolVersion()).isEqualTo(2);
+        var receipt = f.transactions.execute(ignored -> f.lifecycle.recoverEffects(op));
+        assertThat(receipt).isNotNull();
+        assertThat(receipt.path("neverInitialized").asBoolean()).isTrue();
+        assertThat(receipt.path("protocolVersion").asInt()).isEqualTo(2);
+        f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyResources(op));
+        // Completion still requires the warmed dedicated binding to be drained and released with stop proof.
+        assertThatThrownBy(() -> f.transactions.execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true)))
+                .hasMessageContaining("proof");
+        var draining = f.bindings.compareAndSet(ready, ready.withDrainRequested(true, now));
+        var proof = new com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt(draining.getBindingId(),
+                draining.getGeneration(), seed.getProvisionRequestId(), draining.getResourceHandle(), now,
+                "developer-process-group", "process_group");
+        f.bindings.compareAndSet(draining, draining.withDrainReceipt(proof)
+                .withState(com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord.State.RELEASED, draining.getLease(), now));
+        assertThat(f.transactions.<Boolean>execute(ignored -> f.store.completeOperation("tenant", f.session,
+                op.operationId(), op.leaseOwner(), op.claimGeneration(), true))).isTrue();
+        assertThat(f.store.requireSession("tenant", f.session).status()).isEqualTo("DELETED");
     }
 
     @Test
@@ -140,7 +255,8 @@ class WorkspaceProfileLifecycleTest {
         f.transactions.execute(ignored -> journal.acquireWriter("tenant", f.session, "w".repeat(32),
                 new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "expired", 60_000L)));
         f.jdbc.update("UPDATE ma_session_head SET writer_lease_until = 0");
-        f.jdbc.update("UPDATE ma_session SET tool_profile = ?", protocol == 2 ? WorkspaceToolProfiles.SHELL : WorkspaceToolProfiles.FILES);
+        // D3: ordinary files is v2 now; external-files keeps the v1 witness.
+        f.jdbc.update("UPDATE ma_session SET tool_profile = ?", protocol == 2 ? WorkspaceToolProfiles.SHELL : WorkspaceToolProfiles.EXTERNAL_FILES);
         f.transactions.execute(ignored -> f.store.beginWorkspaceLifecycle("tenant", f.session, OperationKind.CLOSE,
                 "owner", "a".repeat(64), "close", "digest", true, protocol));
         assertThat(f.jdbc.queryForObject("SELECT writer_lease_until FROM ma_session_head", Long.class)).isZero();
@@ -203,8 +319,11 @@ class WorkspaceProfileLifecycleTest {
     }
 
     @Test
-    void filesV1DrainingStillRejectsAnExpiredWriter() {
+    void externalFilesV1DrainingStillRejectsAnExpiredWriter() {
         var f = fixture();
+        // D3: ordinary files moved to v2; external-files keeps the v1 draining
+        // path, so the expired-writer witness rides external-files now.
+        f.jdbc.update("UPDATE ma_session SET tool_profile = ?", WorkspaceToolProfiles.EXTERNAL_FILES);
         var journal = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(f.jdbc);
         var writer = f.transactions.execute(ignored -> journal.acquireWriter("tenant", f.session, "w".repeat(32),
                 new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "resident", 60_000L)));
@@ -279,6 +398,73 @@ class WorkspaceProfileLifecycleTest {
         assertThat(f.jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE retired_at IS NOT NULL", Integer.class)).isZero();
     }
 
+    @ParameterizedTest
+    @CsvSource({"stopped,true", "fenced,true", "fenced_then_lost,true", "lost,false", "unknown,false"})
+    void aCallWithoutAnOutcomeClosesOnlyOnProofThatItStopped(String mode, boolean closes) {
+        var f = fixture();
+        var now = java.time.Instant.now();
+        var created = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session, "test-supervisor"));
+        var claimed = f.bindings.claimOperation(created.getBindingId(), "recovery", Duration.ofMinutes(5));
+        var seed = claimed.getProvisionSeed();
+        var ready = f.bindings.compareAndSet(claimed, claimed.withAttestation(
+                new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:1"), seed.getToken(),
+                        seed.getLeaseId(), seed.getEpoch()),
+                new RuntimeResourceHandle("test-supervisor", 1, Map.of("resource", "worker")), now, now));
+        var ledger = new JdbcToolExecutionRepository(f.jdbc.getDataSource());
+        var sent = dispatch(f, ledger, ready, "call-1");
+        var unknown = ledger.compareAndSet(sent, sent.withUnknown(), "dispatcher", sent.getDispatchGeneration());
+        if (mode.startsWith("fenced")) {
+            ledger.abandonFenced(unknown, "external-worker-restart:1", now);
+        }
+        if (mode.endsWith("lost") || "stopped".equals(mode)) {
+            var lost = f.bindings.compareAndSet(ready, ready.withRecoveryEvidence(
+                    RuntimeRecoveryContract.evidence(ready, RuntimeRecoveryEvidence.Fact.JOURNAL_LOST),
+                    "stopped".equals(mode) ? RuntimeRecoveryContract.evidence(ready, RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED) : null,
+                    now));
+            f.bindings.recoverLost(new JdbcRuntimeSessionRepository(f.jdbc.getDataSource()), ledger, lost);
+        }
+        String state = "unknown".equals(mode) ? "UNKNOWN" : "ABANDONED";
+        assertThat(ledger.findByExecutionCallId("call-1").getState()).hasToString(state);
+
+        var op = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
+        f.jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING'");
+        Runnable executions = () -> f.transactions.executeWithoutResult(ignored -> f.lifecycle.requireSettledExecutions(op));
+        Runnable outputs = () -> f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyOutputContents(op));
+        Runnable resources = () -> f.transactions.executeWithoutResult(ignored -> f.lifecycle.verifyResources(op));
+        if (!closes) {
+            assertThatThrownBy(executions::run).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_close_execution_unsettled"));
+            assertThatThrownBy(resources::run).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_resources_unsettled"));
+            return;
+        }
+        executions.run();
+        outputs.run();
+        resources.run();
+        assertThat(ledger.findByExecutionCallId("call-1")).satisfies(call -> {
+            assertThat(call.getState()).isEqualTo(ToolExecutionRecord.State.ABANDONED);
+            assertThat(call.getResult()).isNull();
+        });
+
+        // A settled call of the same Session still owes its receipt.
+        var settled = dispatch(f, ledger, ready, "call-2");
+        ledger.compareAndSet(settled, settled.withResult(Map.of("executionStatus", "success"), 0, now), "dispatcher",
+                settled.getDispatchGeneration());
+        executions.run();
+        for (Runnable check : List.of(outputs, resources)) {
+            assertThatThrownBy(check::run).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_resources_unsettled"));
+        }
+    }
+
+    private static ToolExecutionRecord dispatch(WorkspaceLifecycleStoreTest.Fixture f, JdbcToolExecutionRepository ledger,
+            RuntimeBindingRecord binding, String call) {
+        ledger.findOrCreate(ToolExecutionRecord.prepared(call, call, binding.getBindingId(), binding.getGeneration(),
+                f.session, "original-owner", "turn-1", call, "a".repeat(64), Map.of("sessionId", "original-owner",
+                        "promptId", "turn-1", "callId", call, "argsDigest", "a".repeat(64), "publicationId", call)));
+        return ledger.claimDispatch(call, "dispatcher", Duration.ofMinutes(5));
+    }
+
     @Test
     void aSettledExecutionWithoutItsOutputReceiptStillBlocksShellResources() {
         var f = fixture();
@@ -298,15 +484,20 @@ class WorkspaceProfileLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"read_file", "write_file", "edit", "glob", "web_fetch", "wrong_digest", "wrong_runtime", "wrong_harness",
+    @ValueSource(strings = {"read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact",
+            "wrong_digest", "wrong_runtime", "wrong_harness",
             "shell", "v3", "publication", "unreferenced", "corrupt", "unsettled"})
     void shellProfileNativeFileInputsRequireOriginalIdentityAndKnownSettlement(String mode) throws Exception {
         var f = fixture();
         var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
-        String tool = java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch").contains(mode) ? mode
+        String tool = java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact")
+                .contains(mode) ? mode
                 : "shell".equals(mode) ? "run_shell_command" : "read_file";
         Map<String, String> input = "web_fetch".equals(tool)
-                ? Map.of("url", "https://example.com/docs", "prompt", "Summarize") : Map.of("file_path", "proof.txt");
+                ? Map.of("url", "https://example.com/docs", "prompt", "Summarize")
+                : "record_artifact".equals(tool)
+                        ? Map.of("title", "External Link", "kind", "link", "url", "https://example.com/pr/42")
+                        : Map.of("file_path", "proof.txt");
         String payload = f.json.writeValueAsString(Map.of("toolName", tool, "input", input));
         String requestDigest = "sha256:" + ("wrong_digest".equals(mode) ? "a".repeat(64)
                 : ToolPublicationContract.sha256(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
@@ -340,10 +531,59 @@ class WorkspaceProfileLifecycleTest {
                 beans.getBeanProvider(JdbcManagedToolResultStore.class));
         Runnable verify = () -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation,
                 java.util.List.of(binding), WorkspaceToolProfiles.SHELL));
-        if (java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch").contains(mode)) {
+        if (java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact")
+                .contains(mode)) {
             verify.run();
         } else {
             assertThatThrownBy(verify::run).isInstanceOf(ManagedAgentException.class);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "not_started, none, true, true",
+            "not_started, none, false, false",
+            "success, none, true, false",
+            "success, other, true, false",
+            "success, original, true, true"
+    })
+    void confinedCloseRequiresOriginalInputForDispatchedShell(String status, String evidence,
+            boolean exactReference, boolean allowed) throws Exception {
+        var f = fixture();
+        var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        String payload = f.json.writeValueAsString(Map.of("toolName", "run_shell_command", "input", Map.of("command", "pwd")));
+        String digest = "sha256:" + ToolPublicationContract.sha256(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var reference = new java.util.HashMap<String, Object>(Map.of("sessionId", "original-owner",
+                "promptId", "turn-1", "callId", "tool-1", "argsDigest", digest, "dispatchMode", "deferred"));
+        if (!exactReference) {
+            reference.put("runtimeProtocol", 3);
+        }
+        var ledger = new JdbcToolExecutionRepository(f.jdbc.getDataSource());
+        var execution = ledger.findOrCreate(ToolExecutionRecord.prepared("call-1", "call-1", binding.getBindingId(),
+                binding.getGeneration(), f.session, "original-owner", "turn-1", "tool-1", digest, reference));
+        if ("success".equals(status)) {
+            var dispatched = ledger.claimDispatch(execution.getExecutionCallId(), "dispatcher", Duration.ofSeconds(30));
+            assertThat(ledger.compareAndSet(dispatched, dispatched.withResult(Map.of("executionStatus", status), 0,
+                    java.time.Instant.now()), "dispatcher", dispatched.getDispatchGeneration())).isNotNull();
+        } else {
+            ledger.settlePrepared(execution, Map.of("executionStatus", status), java.time.Instant.now());
+        }
+        if (!"none".equals(evidence)) {
+            f.resource("native-input", "managed-tool-input", f.json.createObjectNode()
+                    .put("harnessSessionId", f.session).put("runtimeSessionId", "original-owner")
+                    .put("payloadJson", "other".equals(evidence) ? payload.replace("pwd", "true") : payload));
+        }
+        String profile = WorkspaceToolProfiles.CONFINED_SHELL;
+        var operation = admit(f, profile, OperationKind.CLOSE);
+        var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        var verifier = new WorkspaceProfileLifecycleVerifier(f.jdbc, beans.getBeanProvider(ToolPublicationDataStore.class),
+                beans.getBeanProvider(JdbcManagedToolResultStore.class));
+        Runnable verify = () -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation, List.of(binding), profile));
+        if (allowed) {
+            verify.run();
+        } else {
+            assertThatThrownBy(verify::run).isInstanceOfSatisfying(ManagedAgentException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_lifecycle_resources_unsettled"));
         }
     }
 
@@ -477,7 +717,7 @@ class WorkspaceProfileLifecycleTest {
         }
         ToolPublicationContract.parseToolResult("manifest", f.json.writeValueAsBytes(manifest), 64 * 1024);
         var manifestRef = f.resource("manifest", "managed-tool-result-manifest", manifest);
-        f.jdbc.update("UPDATE ma_resource SET state = 'PUBLISHED' WHERE resource_id <> X'6f7574636f6d65'");
+        f.jdbc.update("UPDATE ma_resource SET state = 'PUBLISHED' WHERE resource_id <> 'outcome'");
         boolean committed = !captureFailed && !"open".equals(mode);
         var outcome = f.json.createObjectNode().put("version", 1).put("decision", committed ? "committed" : "blocked");
         var identity = outcome.putObject("identity");
@@ -501,8 +741,8 @@ class WorkspaceProfileLifecycleTest {
         payload.set("resultRef", !committed || "receipt".equals(mode) ? f.json.nullNode() : manifestRef);
         payload.putArray("resources").add(manifestRef);
         byte[] bytes = f.json.writeValueAsBytes(f.json.createObjectNode().put("subtype", "managed_session_event_v1").set("managedSession", event));
-        f.jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision, command_key_hash, transaction_id, operation, command_id, content_digest, first_sequence, last_sequence, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length, record_digest, gmt_create) VALUES ('tenant', 'workspace', ?, 1, ?, 'receipt', 'recordToolResult', 'call-1', ?, 1, 1, 1, 1, 'writer', ?, 0, 'identity', ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
-                f.session, "c".repeat(64), "c".repeat(64), "c".repeat(64), bytes, bytes.length, ToolPublicationContract.sha256(bytes));
+        f.jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision, command_ref, transaction_id, operation, command_id, content_digest, first_sequence, last_sequence, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length, record_digest, gmt_create) VALUES ('tenant', 'workspace', ?, 1, ?, 'receipt', 'recordToolResult', 'call-1', ?, 1, 1, 1, 1, 'writer', ?, 0, 'identity', ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
+                f.session, ManagedIdentityRefs.commandRef("recordToolResult", "call-1"), "c".repeat(64), "c".repeat(64), bytes, bytes.length, ToolPublicationContract.sha256(bytes));
         var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
         var results = new JdbcManagedToolResultStore(f.jdbc, new org.springframework.jdbc.datasource.DataSourceTransactionManager(f.jdbc.getDataSource()), f.store);
         results.captureEvents("tenant", "workspace", f.session, 1, java.util.List.of(event));
@@ -512,15 +752,15 @@ class WorkspaceProfileLifecycleTest {
         var operation = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
         Runnable verify = () -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation, java.util.List.of(binding), WorkspaceToolProfiles.SHELL));
         if (publication) {
-            f.jdbc.update("INSERT INTO ma_output_capture (scope_key, tenant_key, tenant_id, workspace_id, session_id, publication_id, execution_key,"
+            f.jdbc.update("INSERT INTO ma_output_capture (scope_ref, tenant_id, workspace_id, session_id, publication_id, execution_call_id,"
                     + " capture_id, binding_json, binding_digest, token_hash, state, capture_bytes, producer_bytes, admission_bytes, producer_phase,"
-                    + " admission_resource_id, receipt_sequence, receipt_revision) VALUES (?, ?, 'tenant', 'workspace', ?, 'pub-1', ?, 'capture-1', '{}', ?, ?,"
+                    + " admission_resource_id, receipt_sequence, receipt_revision) VALUES (?, 'tenant', 'workspace', ?, 'pub-1', ?, 'capture-1', '{}', ?, ?,"
                     + " 'READY', 1024, 1024, 1024, 'REFERENCED', 'outcome', 1, 1)",
-                    "s".repeat(64), "t".repeat(64), f.session, "e".repeat(64), "b".repeat(64), "h".repeat(64));
-            f.jdbc.update("UPDATE ma_resource SET storage_kind = 'TOOL_PUBLICATION', inline_bytes = NULL WHERE resource_id = X'6f7574636f6d65'");
+                    ManagedIdentityRefs.publicationScopeRef("tenant", "workspace", f.session), f.session, "call-1", "b".repeat(64), "h".repeat(64));
+            f.jdbc.update("UPDATE ma_resource SET storage_kind = 'TOOL_PUBLICATION', inline_bytes = NULL WHERE resource_id = 'outcome'");
             assertThatThrownBy(() -> verifier.verifyPublications(operation)).isInstanceOf(ManagedAgentException.class);
             verify.run();
-            f.jdbc.update("UPDATE ma_output_capture SET is_quarantined = TRUE WHERE publication_id = X'7075622d31'");
+            f.jdbc.update("UPDATE ma_output_capture SET is_quarantined = TRUE WHERE publication_id = 'pub-1'");
             assertThatThrownBy(verify::run).isInstanceOf(ManagedAgentException.class);
             return;
         }
@@ -533,11 +773,11 @@ class WorkspaceProfileLifecycleTest {
             return;
         }
         verify.run();
-        f.jdbc.update("UPDATE ma_resource SET sha256 = ? WHERE resource_id = X'6d616e6966657374'", "0".repeat(64));
+        f.jdbc.update("UPDATE ma_resource SET sha256 = ? WHERE resource_id = 'manifest'", "0".repeat(64));
         assertThatThrownBy(verify::run).isInstanceOf(ManagedAgentException.class);
-        f.jdbc.update("UPDATE ma_resource SET sha256 = ? WHERE resource_id = X'6d616e6966657374'", manifestRef.path("digest").asText());
+        f.jdbc.update("UPDATE ma_resource SET sha256 = ? WHERE resource_id = 'manifest'", manifestRef.path("digest").asText());
         verify.run();
-        f.jdbc.update("DELETE FROM ma_resource WHERE resource_id = X'6d616e6966657374'");
+        f.jdbc.update("DELETE FROM ma_resource WHERE resource_id = 'manifest'");
         assertThatThrownBy(verify::run).isInstanceOf(ManagedAgentException.class);
     }
 
@@ -611,22 +851,82 @@ class WorkspaceProfileLifecycleTest {
                 .putObject("runtime").put("runtimeBindingId", binding.getBindingId()).put("generation", "1");
         ManagedExtensionRecords.requireChildRun(shell);
         var ref = f.resource("background-record", "managed-child_run", shell);
-        f.jdbc.update("INSERT INTO ma_session_record (session_scope_key, record_key, tenant_id, workspace_id, session_id,"
-                + " domain, record_id, operation_hash, revision, record_resource_id, task_kind, task_state, gmt_create)"
-                + " VALUES (?, ?, 'tenant', 'workspace', ?, 'child_run', 'shell-1', ?, 1, ?, 'background_shell', 'settled', 1)",
-                ManagedSessionStore.sessionScopeKey("tenant", f.session), "r".repeat(64), f.session, "o".repeat(64), ref.path("resourceId").asText());
+        f.jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id,"
+                + " domain, record_id, operation_id, revision, record_resource_id, task_kind, task_state, gmt_create)"
+                + " VALUES ('tenant', 'workspace', ?, 'child_run', 'shell-1', ?, 1, ?, 'background_shell', 'settled', 1)", f.session, "o".repeat(64), ref.path("resourceId").asText());
         var operation = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
         var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
         var verifier = new WorkspaceProfileLifecycleVerifier(f.jdbc, beans.getBeanProvider(ToolPublicationDataStore.class),
                 beans.getBeanProvider(JdbcManagedToolResultStore.class));
         verifier.verifyPublications(operation);
         f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation, java.util.List.of(binding), WorkspaceToolProfiles.SHELL));
-        f.jdbc.update("DELETE FROM ma_resource WHERE resource_id = X'6d616e6966657374'");
+        f.jdbc.update("DELETE FROM ma_resource WHERE resource_id = 'manifest'");
         assertThatThrownBy(() -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation,
                 java.util.List.of(binding), WorkspaceToolProfiles.SHELL))).isInstanceOf(ManagedAgentException.class);
         if ("publication".equals(mode)) {
             f.jdbc.update("DELETE FROM ma_session_record WHERE domain = 'child_run'");
             assertThatThrownBy(() -> verifier.verifyPublications(operation)).isInstanceOf(ManagedAgentException.class);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"recorded", "without_receipt", "still_running", "not_given_up", "other_generation"})
+    void aRunThatWasLostWithItsWorkerOwesNoOutputButItsRecordMustSayThatItEnded(String mode) throws Exception {
+        var f = fixture();
+        var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
+        var ledger = new JdbcToolExecutionRepository(f.jdbc.getDataSource());
+        String digest = "sha256:" + "a".repeat(64);
+        Map<String, Object> reference = Map.of("sessionId", "owner", "promptId", "turn-1", "callId", "runtime-call",
+                "argsDigest", digest, "dispatchMode", "deferred_v3", "payloadDigest", digest);
+        ledger.findOrCreate(ToolExecutionRecord.prepared("call-1", "call-1", binding.getBindingId(),
+                binding.getGeneration(), f.session, "owner", "turn-1", "runtime-call", digest, reference));
+        var start = ledger.claimDispatch("call-1", "dispatcher", Duration.ofSeconds(30));
+        ledger.compareAndSet(start, start.withResult(Map.of("executionStatus", "success"), 0, java.time.Instant.now()),
+                "dispatcher", start.getDispatchGeneration());
+        var hold = new java.util.HashMap<>(reference);
+        hold.remove("payloadDigest");
+        hold.put("dispatchMode", "background_v3_process");
+        hold.put("processOf", "call-1");
+        ledger.findOrCreate(ToolExecutionRecord.prepared("call-1:process", "call-1:process", binding.getBindingId(),
+                binding.getGeneration(), f.session, "owner", "turn-1", "runtime-call", digest, hold));
+        if (!"not_given_up".equals(mode)) {
+            f.jdbc.update("UPDATE ma_tool_execution SET execution_state = 'ABANDONED', abandoned_at = 1,"
+                    + " loss_evidence_id = 'evidence' WHERE execution_call_id = 'call-1:process'");
+        }
+        var shell = (com.fasterxml.jackson.databind.node.ObjectNode) f.json.readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-child-run-record-v1.fixtures.json").toFile())
+                .path("templates").path("child_run").deepCopy();
+        var run = shell.withObject("/run");
+        run.putObject("runtime").put("runtimeBindingId", binding.getBindingId())
+                .put("generation", "other_generation".equals(mode) ? "2" : "1");
+        if (!"without_receipt".equals(mode)) {
+            shell.set("startReceiptRef", f.resource("receipt", "managed-runtime-receipt", f.json.createObjectNode()
+                    .put("executionCallId", "call-1").put("runtimeCallId", "runtime-call").put("bindingGeneration", "1")));
+        }
+        if ("still_running".equals(mode)) {
+            run.put("state", "running").put("execution", "running_attached");
+        } else if ("without_receipt".equals(mode)) {
+            run.put("state", "admitted").put("execution", "dispatch_started");
+        } else {
+            shell.put("stopReason", "process_failed");
+            run.put("state", "failed").put("execution", "settled");
+        }
+        ManagedExtensionRecords.requireChildRun(shell);
+        var ref = f.resource("background-record", "managed-child_run", shell);
+        f.jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id,"
+                + " domain, record_id, operation_id, revision, record_resource_id, task_kind, task_state, gmt_create)"
+                + " VALUES ('tenant', 'workspace', ?, 'child_run', 'shell-1', ?, 1, ?, 'background_shell', ?, 1)",
+                f.session, "o".repeat(64), ref.path("resourceId").asText(), run.path("state").asText());
+        var operation = admit(f, WorkspaceToolProfiles.SHELL, OperationKind.CLOSE);
+        var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        var verifier = new WorkspaceProfileLifecycleVerifier(f.jdbc, beans.getBeanProvider(ToolPublicationDataStore.class),
+                beans.getBeanProvider(JdbcManagedToolResultStore.class));
+        Runnable verify = () -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation,
+                java.util.List.of(binding), WorkspaceToolProfiles.SHELL));
+        if (java.util.List.of("recorded", "without_receipt").contains(mode)) {
+            verify.run();
+        } else {
+            assertThatThrownBy(verify::run).isInstanceOf(ManagedAgentException.class);
         }
     }
 

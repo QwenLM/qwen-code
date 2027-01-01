@@ -23,6 +23,7 @@ import { LoggingContentGenerator } from './index.js';
 import { OpenAIContentConverter } from '../openaiContentGenerator/converter.js';
 import { StreamingToolCallParser } from '../openaiContentGenerator/streamingToolCallParser.js';
 import { openaiRequestCaptureContext } from '../openaiContentGenerator/requestCaptureContext.js';
+import { markRequestDispatched } from './request-dispatch.js';
 import { setToolCallPreparations } from '../tool-call-preparation.js';
 import {
   convertResponsesEventToGemini,
@@ -40,6 +41,7 @@ import type OpenAI from 'openai';
 import { APIUserAbortError } from 'openai';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import { withModelObservationScope } from '../../telemetry/model-observation.js';
+import { subagentNameContext } from '../../utils/subagentNameContext.js';
 import { retryContext } from '../../utils/retryContext.js';
 import {
   collect,
@@ -62,6 +64,8 @@ const loggingSpanRecords = vi.hoisted(
     endMetadata?: {
       success?: boolean;
       cancelled?: boolean;
+      interrupted?: boolean;
+      subagentName?: string;
       inputTokens?: number;
       outputTokens?: number;
       cachedInputTokens?: number;
@@ -70,6 +74,7 @@ const loggingSpanRecords = vi.hoisted(
       responseModel?: string;
       finishReasons?: string[];
       ttftMs?: number;
+      requestBuildMs?: number;
       requestSetupMs?: number;
       attempt?: number;
       retryTotalDelayMs?: number;
@@ -88,10 +93,7 @@ const genAiExchangeState = vi.hoisted(
   (): {
     controllers: Array<{ finalize: ReturnType<typeof vi.fn> }>;
     finalizeResult: string[] | undefined;
-  } => ({
-    controllers: [],
-    finalizeResult: undefined,
-  }),
+  } => ({ controllers: [], finalizeResult: undefined }),
 );
 
 vi.mock('@opentelemetry/api', async (importOriginal) => {
@@ -184,6 +186,7 @@ vi.mock('../../telemetry/index.js', () => {
         metadata?: {
           success: boolean;
           cancelled?: boolean;
+          interrupted?: boolean;
           inputTokens?: number;
           outputTokens?: number;
           cachedInputTokens?: number;
@@ -192,6 +195,7 @@ vi.mock('../../telemetry/index.js', () => {
           responseModel?: string;
           finishReasons?: string[];
           ttftMs?: number;
+          requestBuildMs?: number;
           requestSetupMs?: number;
           attempt?: number;
           retryTotalDelayMs?: number;
@@ -208,7 +212,12 @@ vi.mock('../../telemetry/index.js', () => {
           record.endMetadata = metadata;
         }
         try {
-          if (metadata && !metadata.success && !metadata.cancelled) {
+          if (
+            metadata &&
+            !metadata.success &&
+            !metadata.cancelled &&
+            !metadata.interrupted
+          ) {
             span.setStatus({
               code: 2,
               message: metadata.error ?? 'unknown error',
@@ -386,10 +395,7 @@ const createResponse = (
   response.usageMetadata = usageMetadata;
   response.candidates = [
     {
-      content: {
-        role: 'model',
-        parts: parts as never[],
-      },
+      content: { role: 'model', parts: parts as never[] },
       finishReason: finishReason as never,
       index: 0,
       safetyRatings: [],
@@ -488,11 +494,7 @@ const makeGenerator = (
   new LoggingContentGenerator(
     createWrappedGenerator(generate, stream),
     config,
-    {
-      model: 'test-model',
-      authType: AuthType.USE_OPENAI,
-      ...overrides,
-    },
+    { model: 'test-model', authType: AuthType.USE_OPENAI, ...overrides },
   );
 
 type RunOptions = {
@@ -650,7 +652,8 @@ const deferred = () => {
 /**
  * Captures the 5-min stream idle-timeout callback through a setTimeout spy so
  * a test can fire it by hand: fake timers interact poorly with
- * async-generator iteration.
+ * async-generator iteration. The callback rechecks the time since the last
+ * chunk, so firing it also moves performance.now() 5 minutes ahead.
  */
 const captureIdleTimeout = () => {
   const realSetTimeout = global.setTimeout;
@@ -660,7 +663,15 @@ const captureIdleTimeout = () => {
   ) => {
     const [cb, ms] = args;
     if (ms === 5 * 60_000) {
-      idle.callback = cb as () => void;
+      idle.callback = () => {
+        const later = performance.now() + 5 * 60_000;
+        const now = vi.spyOn(performance, 'now').mockReturnValue(later);
+        try {
+          (cb as () => void)();
+        } finally {
+          now.mockRestore();
+        }
+      };
       return { unref: () => {} } as unknown as ReturnType<typeof setTimeout>;
     }
     return realSetTimeout(...args);
@@ -826,11 +837,14 @@ describe('LoggingContentGenerator', () => {
           'lifecycle-return',
           { config },
         );
-        if (iterated) await iterator.next();
-        await iterator.return(undefined);
-        await iterator.return(undefined);
+        await subagentNameContext.run('Explore', async () => {
+          if (iterated) await iterator.next();
+          await iterator.return(undefined);
+          await iterator.return(undefined);
+        });
         expect(close).toHaveBeenCalled();
         expectEnded(config, 'interrupted');
+        expect(llmSpan().endMetadata?.subagentName).toBe('Explore');
         expect(events(config)[1]).toMatchObject({ reason: 'consumer_closed' });
         expect(logApiError).not.toHaveBeenCalled();
       },
@@ -1206,9 +1220,7 @@ describe('LoggingContentGenerator', () => {
     await runContent(
       resolving(resp('resp-context')),
       'context-disabled-prompt',
-      {
-        request: textRequest('hello'),
-      },
+      { request: textRequest('hello') },
     );
 
     expect(spanOptions()?.contextUsage).toBeUndefined();
@@ -1436,6 +1448,17 @@ describe('LoggingContentGenerator', () => {
     expect(logApiResponse).toHaveBeenCalledTimes(1);
     expect(loggedResponse().response_text).toBeUndefined();
   });
+
+  it.each([false, true])(
+    'does not serialize request_text without a telemetry SDK (stream: %s)',
+    async (stream) => {
+      vi.mocked(isTelemetrySdkInitialized).mockReturnValue(false);
+      await runWithLogPrompts(stream, true);
+
+      expect(logApiRequest).toHaveBeenCalledTimes(1);
+      expect(loggedRequest().request_text).toBeUndefined();
+    },
+  );
 
   it.each([
     [
@@ -1788,7 +1811,7 @@ describe('LoggingContentGenerator', () => {
     });
   });
 
-  it('separates standard first-chunk timing from user-visible TTFT', async () => {
+  it('skips usage-only chunks when timing first chunk and user-visible TTFT', async () => {
     let wallClockMs = 0;
     let monotonicClockMs = 0;
     const dateNowSpy = vi
@@ -1801,14 +1824,15 @@ describe('LoggingContentGenerator', () => {
       wallClockMs = 40;
       monotonicClockMs = 40;
       return (async function* () {
-        // The wall clock is deliberately driven apart from the monotonic
-        // clock: time_to_first_chunk must come from performance.now()
-        // (100ms -> 0.1s), so a mutant reading Date.now() (900ms -> 0.9s)
-        // fails the toBeCloseTo(0.1) assertion below instead of passing.
-        wallClockMs = 900;
+        // Usage-only chunk at 100ms must not set time_to_first_chunk or ttftMs.
+        wallClockMs = 100;
         monotonicClockMs = 100;
         yield createResponse('r1', 'test-model', [], usage(10, 0));
-        wallClockMs = 300;
+        // The wall clock is deliberately driven apart from the monotonic
+        // clock on the first output chunk: time_to_first_chunk must come from
+        // performance.now() (300ms -> 0.3s), while ttftMs comes from Date.now()
+        // (900ms), so mutants reading the wrong clock or counting r1 fail.
+        wallClockMs = 900;
         monotonicClockMs = 300;
         yield createResponse(
           'r2',
@@ -1823,9 +1847,9 @@ describe('LoggingContentGenerator', () => {
       await runStream(streamFn, 'prompt-ttft');
 
       const spanRecord = llmSpan();
-      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.1);
-      expect(spanRecord.endMetadata?.ttftMs).toBe(300);
-      expect(loggedResponse().ttft_ms).toBe(300);
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.3);
+      expect(spanRecord.endMetadata?.ttftMs).toBe(900);
+      expect(loggedResponse().ttft_ms).toBe(900);
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();
@@ -1887,6 +1911,134 @@ describe('LoggingContentGenerator', () => {
       generation_ms: 400,
     });
     expect(llmSpan().endMetadata?.ttftMs).toBe(800);
+  });
+
+  it('times TTFT from the latest request dispatch before stream open', async () => {
+    let wallClockMs = 0;
+    let monotonicClockMs = 0;
+    const dateNowSpy = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => wallClockMs);
+    const performanceNowSpy = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => monotonicClockMs);
+    const streamFn = vi.fn().mockImplementation(async () => {
+      wallClockMs = 200;
+      monotonicClockMs = 200;
+      markRequestDispatched();
+      wallClockMs = 250;
+      monotonicClockMs = 250;
+      markRequestDispatched();
+      return (async function* () {
+        wallClockMs = 1000;
+        monotonicClockMs = 1000;
+        yield createResponse('r1', 'test-model', [{ text: 'a' }]);
+        wallClockMs = 1500;
+        monotonicClockMs = 1500;
+        yield createResponse('r1', 'test-model', [{ text: 'b' }]);
+        wallClockMs = 1600;
+        monotonicClockMs = 1600;
+        yield createResponse('r1', 'test-model', [], usage(10, 40), 'STOP');
+      })();
+    });
+
+    try {
+      await runStream(streamFn, 'prompt-dispatch');
+
+      expect(loggedResponse()).toMatchObject({
+        duration_ms: 1600,
+        ttft_ms: 750,
+        generation_ms: 500,
+        first_visible_offset_ms: 1000,
+      });
+      const spanRecord = llmSpan();
+      expect(spanRecord.endMetadata).toMatchObject({
+        ttftMs: 750,
+        requestBuildMs: 250,
+        durationMs: 1600,
+      });
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.75);
+    } finally {
+      dateNowSpy.mockRestore();
+      performanceNowSpy.mockRestore();
+    }
+  });
+
+  it('ignores dispatches from a nested non-streaming request during stream setup', async () => {
+    let now = 0;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const generator = makeGenerator({
+      generate: async () => {
+        now = 200;
+        markRequestDispatched();
+        return resp('inner');
+      },
+      stream: async () => {
+        await generator.generateContent(helloRequest(), 'nested');
+        now = 800;
+        markRequestDispatched();
+        return (async function* () {
+          now = 1000;
+          yield resp('outer');
+        })();
+      },
+    });
+
+    try {
+      await streamFrom(generator, 'outer');
+      const responses = vi
+        .mocked(logApiResponse)
+        .mock.calls.map((call) => call[1]);
+      expect(responses.map((response) => response.response_id)).toEqual([
+        'inner',
+        'outer',
+      ]);
+      expect(responses[0].ttft_ms).toBeUndefined();
+      expect(responses[1].ttft_ms).toBe(200);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
+  it('keeps a nested stream retry from starting the outer TTFT clock', async () => {
+    let now = 0;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const inner = makeGenerator({
+      stream: async () => {
+        now = 200;
+        markRequestDispatched();
+        return (async function* () {
+          now = 300;
+          markRequestDispatched();
+          now = 600;
+          yield resp('inner');
+        })();
+      },
+    });
+    const outer = makeGenerator({
+      stream: async () => {
+        await streamFrom(inner, 'inner');
+        now = 800;
+        markRequestDispatched();
+        return (async function* () {
+          now = 1000;
+          yield resp('outer');
+        })();
+      },
+    });
+
+    try {
+      await streamFrom(outer, 'outer');
+
+      expect(
+        vi.mocked(logApiResponse).mock.calls.map((call) => call[1]),
+      ).toMatchObject([
+        { response_id: 'inner', ttft_ms: 400 },
+        { response_id: 'outer', ttft_ms: 200, first_visible_offset_ms: 1000 },
+      ]);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
   });
 
   it('reports zero generation time when all visible output arrives in one chunk', async () => {
@@ -2013,9 +2165,9 @@ describe('LoggingContentGenerator', () => {
     expect(llmSpan().endMetadata!.cacheCreationInputTokens).toBeUndefined();
   });
 
-  it('leaves ttftMs undefined when stream yields no user-visible chunks (Phase 4a)', async () => {
-    // Only usage-metadata chunks (no text/functionCall/etc): TTFT is only
-    // meaningful when content arrives.
+  it('omits ttftMs and time_to_first_chunk when stream yields no output chunks (Phase 4a)', async () => {
+    // Only usage-metadata chunks (no text/functionCall/etc): both TTFT and
+    // gen_ai.response.time_to_first_chunk are omitted when no output arrives.
     await runStream(
       streams(createResponse('r1', 'test-model', [], usage(5, 0))),
       'prompt-no-content',
@@ -2023,8 +2175,21 @@ describe('LoggingContentGenerator', () => {
 
     const spanRecord = llmSpan();
     expect(spanRecord.endMetadata!.ttftMs).toBeUndefined();
-    expect(spanRecord.attributes[TTFC]).toBeGreaterThanOrEqual(0);
+    expect(spanRecord.attributes[TTFC]).toBeUndefined();
     expect(loggedResponse().ttft_ms).toBeUndefined();
+  });
+
+  it('omits first-chunk timing when a stream fails after only usage chunks', async () => {
+    const stream = await openStream(
+      failingStream(
+        new Error('stream-fail-before-output'),
+        createResponse('r1', 'test-model', [], usage(5, 0)),
+      ),
+      'prompt-usage-then-error',
+    );
+
+    await expect(drain(stream)).rejects.toThrow('stream-fail-before-output');
+    expect(llmSpan().attributes[TTFC]).toBeUndefined();
   });
 
   it('omits first-chunk timing when a stream yields no chunks', async () => {
@@ -2037,7 +2202,8 @@ describe('LoggingContentGenerator', () => {
     loggingSpanAttributeFailures.add(TTFC);
     const responses = [
       createResponse('r1', 'test-model', [], usage(5, 0)),
-      resp('r2'),
+      resp('r2', 'first'),
+      resp('r3', 'second'),
     ];
 
     const seen = await runStream(
@@ -2795,6 +2961,7 @@ describe('LoggingContentGenerator', () => {
 
     const spanRecord = llmSpan();
     expect(spanRecord.attributes[TTFC]).toBeGreaterThanOrEqual(0);
+    expect(spanRecord.endMetadata).toMatchObject({ interrupted: true });
     expect(spanRecord.statuses).toEqual([]);
     expect(spanRecord.ended).toBe(true);
     expect(lastFinalize()).toHaveBeenCalledWith(false);
@@ -2882,6 +3049,57 @@ describe('LoggingContentGenerator', () => {
     );
     expect(toolMessage?.content).toBe('hello world');
   });
+
+  it.each([
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      true,
+      'data:audio/wav;base64,UklGRg==',
+    ],
+    ['https://api.openai.com/v1', false, 'UklGRg=='],
+  ] as const)(
+    'mirrors useAudioDataUri=%s in reconstructed OpenAI logs for %s',
+    async (baseUrl, expectedUseAudioDataUri, expectedAudioData) => {
+      convertLlmRequestToOpenAISpy.mockImplementationOnce(
+        (request, requestContext, options) =>
+          realConvertLlmRequestToOpenAI(request, requestContext, options),
+      );
+      const request = {
+        model: 'test-model',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' },
+          }),
+        ],
+      } as unknown as GenerateContentParameters;
+
+      await runContent(resolving(resp('resp-audio-log')), 'prompt-audio-log', {
+        request,
+        overrides: {
+          enableOpenAILogging: true,
+          baseUrl,
+          modalities: { audio: true },
+        },
+      });
+
+      expect(convertLlmRequestToOpenAISpy).toHaveBeenCalledWith(
+        request,
+        expect.objectContaining({ useAudioDataUri: expectedUseAudioDataUri }),
+        { cleanOrphanToolCalls: false },
+      );
+      expect(loggedOpenAIRequest().messages).toEqual([
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'input_audio',
+              input_audio: { data: expectedAudioData, format: 'wav' },
+            },
+          ],
+        },
+      ]);
+    },
+  );
 
   it('logs the captured wire request including provider-injected fields (generateContent)', async () => {
     const wireRequest = {

@@ -44,6 +44,7 @@ import type {
 import { isSdkMcpServerConfig } from '../types/types.js';
 import { Stream } from '../utils/Stream.js';
 import { serializeJsonLine } from '../utils/jsonLines.js';
+import { isValidUUID } from '../utils/validation.js';
 import { AbortError } from '../types/errors.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import {
@@ -145,8 +146,7 @@ export class Query implements AsyncIterable<SDKMessage> {
   ) {
     this.transport = transport;
     this.options = options;
-    // When forkSession is true, sessionId is a fresh UUID (computed in createQuery)
-    // that should be used instead of the resume (source) session ID
+    // A fork's ID is provisional until the CLI reports the persisted ID.
     this.sessionId = options.forkSession
       ? (options.sessionId ?? randomUUID())
       : (options.resume ?? options.sessionId ?? randomUUID());
@@ -353,6 +353,7 @@ export class Query implements AsyncIterable<SDKMessage> {
       const response = await this.sendControlRequest(
         ControlRequestType.INITIALIZE,
         {
+          askPermissionsByDefault: true,
           hooks: null,
           timeout: this.options.timeout?.canUseTool
             ? { canUseTool: this.options.timeout.canUseTool }
@@ -370,6 +371,14 @@ export class Query implements AsyncIterable<SDKMessage> {
           workflowMode: this.options.workflowMode,
         },
       );
+      const sessionId = response?.['session_id'];
+      if (
+        this.options.forkSession &&
+        typeof sessionId === 'string' &&
+        isValidUUID(sessionId)
+      ) {
+        this.sessionId = sessionId;
+      }
       const capabilities = response?.['capabilities'];
       this.workflowModeSupported =
         typeof capabilities === 'object' &&
@@ -586,10 +595,10 @@ export class Query implements AsyncIterable<SDKMessage> {
       return { behavior: 'deny', message: 'Denied' };
     }
 
+    let timeoutId: NodeJS.Timeout | undefined;
     try {
       const canUseToolTimeout =
         this.options.timeout?.canUseTool ?? DEFAULT_CAN_USE_TOOL_TIMEOUT;
-      let timeoutId: NodeJS.Timeout | undefined;
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(
           () => reject(new Error('Permission callback timeout')),
@@ -606,10 +615,6 @@ export class Query implements AsyncIterable<SDKMessage> {
         ),
         timeoutPromise,
       ]);
-
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
 
       if (result.behavior === 'allow') {
         return {
@@ -641,6 +646,10 @@ export class Query implements AsyncIterable<SDKMessage> {
         behavior: 'deny',
         message: `Permission check failed: ${errorMessage}`,
       };
+    } finally {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
     }
   }
 
@@ -890,6 +899,16 @@ export class Query implements AsyncIterable<SDKMessage> {
       this.abortHandler = null;
     }
 
+    // Start teardown so the transport can record an already-visible exit
+    // failure before we settle pending requests. Still clean them up if a
+    // transport throws synchronously instead of returning a rejected promise.
+    let closing: Promise<void>;
+    try {
+      closing = this.transport.close();
+    } catch (error) {
+      closing = Promise.reject(error);
+    }
+
     // Use transport's exit error if available, otherwise use generic error
     const transportError = this.transport.exitError;
     const rejectionError = transportError ?? new Error('Query is closed');
@@ -907,7 +926,7 @@ export class Query implements AsyncIterable<SDKMessage> {
     }
     this.pendingMcpResponses.clear();
 
-    await this.transport.close();
+    await closing;
 
     /**
      * Complete input stream - check if aborted first.

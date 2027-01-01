@@ -19,7 +19,7 @@ import { clampDialogHeight } from '../utils/layoutUtils.js';
 import { stripUnsafeCharacters, truncateToWidth } from '../utils/textUtils.js';
 import type { ExtensionsStatusMessage } from './dialogs-extensions.js';
 import {
-  findNextEnabledIndex,
+  findNextEnabledIndexClamped,
   regionListWindow,
   wrappedRows,
 } from './dialogs-core.js';
@@ -606,7 +606,7 @@ export function OpenTuiExtensionSourcesTab({
     onWheel: (direction: 'up' | 'down') => {
       if (isActive && current())
         select.highlightIndex(
-          findNextEnabledIndex(
+          findNextEnabledIndexClamped(
             select.items,
             select.activeIndexRef.current,
             direction,
@@ -665,11 +665,11 @@ export function OpenTuiExtensionSourcesTab({
             {drawn(t('Resize terminal to enter a source.'))}
           </text>
         ) : (
-          <box flexDirection="row">
+          <box id="screen-reader-input-line" flexDirection="row">
             <text fg={C.accent}>{'> '}</text>
             {before ? <text fg={C.text}>{before}</text> : null}
             {isActive ? (
-              <text bg={C.accent}>
+              <text fg={C.hover} bg={C.accent}>
                 {stripUnsafeCharacters(spans.at) || ' '}
               </text>
             ) : (

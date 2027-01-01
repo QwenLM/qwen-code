@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_PINNED_DIRNAME,
   clearAutoMemoryRootCache,
   getAutoMemoryFilePath,
@@ -421,6 +422,71 @@ describe('managed auto-memory indexer', () => {
 
     expect(index).toContain('[Canonical Architecture](pinned/architecture.md)');
     expect(index).toContain('The hand-curated architecture reference.');
+  });
+
+  it('omits files moved into top-level archive/ when rebuilding the index while keeping nested archive/ paths', async () => {
+    const activeFile = getAutoMemoryFilePath(
+      projectRoot,
+      path.join('project', 'active.md'),
+    );
+    const retiredFile = getAutoMemoryFilePath(
+      projectRoot,
+      path.join('project', 'stale-incident.md'),
+    );
+    const archivedFile = getAutoMemoryFilePath(
+      projectRoot,
+      path.join(AUTO_MEMORY_ARCHIVE_DIRNAME, 'stale-incident.md'),
+    );
+    const nestedArchiveFile = getAutoMemoryFilePath(
+      projectRoot,
+      path.join('project', AUTO_MEMORY_ARCHIVE_DIRNAME, 'nested.md'),
+    );
+    await fs.mkdir(path.dirname(activeFile), { recursive: true });
+    await fs.mkdir(path.dirname(archivedFile), { recursive: true });
+    await fs.mkdir(path.dirname(nestedArchiveFile), { recursive: true });
+
+    const doc = (name: string, description: string) =>
+      [
+        '---',
+        'type: project',
+        `name: ${name}`,
+        `description: ${description}`,
+        '---',
+        '',
+        description,
+      ].join('\n');
+
+    await fs.writeFile(
+      activeFile,
+      doc('Active Note', 'Still needed in active context.'),
+      'utf-8',
+    );
+    await fs.writeFile(
+      retiredFile,
+      doc('Old Incident', 'Closed one-off incident record.'),
+      'utf-8',
+    );
+    await fs.writeFile(
+      nestedArchiveFile,
+      doc(
+        'Nested Archive Note',
+        'Ordinary project topic under project/archive.',
+      ),
+      'utf-8',
+    );
+
+    const beforeIndex = await rebuildManagedAutoMemoryIndex(projectRoot);
+    expect(beforeIndex).toContain('[Old Incident](project/stale-incident.md)');
+
+    await fs.rename(retiredFile, archivedFile);
+
+    const afterIndex = await rebuildManagedAutoMemoryIndex(projectRoot);
+    expect(afterIndex).toContain('[Active Note](project/active.md)');
+    expect(afterIndex).toContain(
+      '[Nested Archive Note](project/archive/nested.md)',
+    );
+    expect(afterIndex).not.toContain('Old Incident');
+    expect(afterIndex).not.toContain('stale-incident.md');
   });
 
   it('sanitizes attacker-controlled title/description before embedding', () => {

@@ -4,6 +4,8 @@
 
 状态：供讨论的提案，尚未接受。本文是 [#16320](https://github.com/QwenLM/qwen-code/issues/16320) 的第 6 步（第 1–5 步已合入），在 [#15082](https://github.com/QwenLM/qwen-code/issues/15082) 下讨论。它扩展 [Kubernetes 共享 Hosted Harness 池](2026-10-21-managed-harness-kubernetes.zh-CN.md)中的无损释放。代码引用基于 `main` 的 `0807f5d391`。只写 `:line`（行号）的引用指最近一次点名的文件。
 
+后续的[无状态 Hosted Harness 提案](2026-11-16-managed-stateless-harness.zh-CN.md)以本文的空闲计时、Java 缓存恢复、并发和结果未知处理为基线，将目标扩展到按请求常驻。它明确记录了初始 Store 协议、placement、MCP/Hook 生命周期和默认值上的不同选择。两份文档仍然都是提案；后续计划不代表本文的阶段已经实现，也不代表待决问题已经被接受。下文测量仍是历史证据，启用实现之前必须重新测量。
+
 ## parking 要消除什么
 
 Session 留在 Hosted Harness 中加载时，即使什么都没运行，也在消耗平台工作量。#16320 实测每个常驻 Session 每分钟 51–56 条语句。这些工作量的来源如下：
@@ -304,6 +306,8 @@ prompt 准入会对照 journal 去重，而已 park 的 Session 没有待处理�
        交叉核对所支撑的 `publication_incomplete` load 拒绝（`:7707-7731`）也会一并去掉，除非干净的 park 要求所有 capture 都已完成。
 
      - 资源丢失时，失败的是某个 Turn，而不是 load 回 `409 hosted_turn_recovery_required`、reason 为 `restore_verification_failed`。
+
+   - (d) **跳过恢复不会再用到的已存模型请求。** 已完成。已存的模型请求只用于恢复未完成的 Turn，而每一份都包含到该轮为止的全部历史，所以总量随轮数按平方增长。因此 load 不再读取已完成 Turn 的模型请求。这类请求丢失或损坏时，load 不再失败，因为恢复本来就不会读取它们。未完成 Turn 的请求仍会校验。
 
    这些方案都不能让 load 与历史长度无关，因为 Session 需要的状态（它的消息和扩展记录）会随历史增长。它们降低的是每个历史 Turn 的成本。问题 5 问选哪些。
 

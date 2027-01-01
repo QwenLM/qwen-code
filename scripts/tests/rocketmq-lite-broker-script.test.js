@@ -39,6 +39,7 @@ const component = `
 import { createServer } from 'node:net';
 import { readFileSync } from 'node:fs';
 const [kind, , conf] = process.argv.slice(2);
+console.log('JAVA_OPT=' + process.env.JAVA_OPT);
 const text = readFileSync(conf, 'utf8');
 const ports = kind === 'proxy'
   ? [/"grpcServerPort": (\\d+)/, /"remotingListenPort": (\\d+)/]
@@ -63,18 +64,21 @@ setInterval(() => {}, 1 << 30);
 // Answers like mqadmin: " success." and the configuration it echoes, unless
 // the named group is to be refused, which mqadmin reports with exit code 0.
 const admin = `#!/usr/bin/env bash
+echo "JAVA_OPT=$JAVA_OPT"
 if [ -n "\${FAKE_ADMIN_REFUSE:-}" ] && [[ " $* " == *" \${FAKE_ADMIN_REFUSE} "* ]]; then
   echo "[error] refused"
   exit 0
 fi
 topic=""
+group=""
 previous=""
 for arg in "$@"; do
   [ "\${previous}" != "-t" ] || topic="\${arg}"
+  [ "\${previous}" != "-g" ] || group="\${arg}"
   previous="\${arg}"
 done
 echo "create success."
-echo "topicName=\${topic} $*"
+echo "topicName=\${topic} groupName=\${group} $*"
 `;
 
 async function freePorts(count) {
@@ -181,6 +185,7 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
       RMQ_VERSION: version,
       RMQ_WORK_DIR: work,
       RMQ_JAVA_HOME: work,
+      JAVA_OPT: '-Dtest.existing=true',
       RMQ_NAMESRV_PORT: String(ports[0]),
       RMQ_BROKER_PORT: String(ports[1]),
       RMQ_PROXY_GRPC_PORT: String(ports[2]),
@@ -278,8 +283,39 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
     expect(result.stderr).toContain(
       'stopping what it started: proxy broker namesrv',
     );
-    for (const port of ports) expect(await isFree(port)).toBe(true);
+    // A bind probe races the just-killed listener's socket release on a
+    // shared host; check the listener the way the script does.
+    for (const port of ports) {
+      expect(await waitForNoListener(port)).toBe(true);
+    }
     expect(pidFiles()).toEqual([]);
+  }, 200_000);
+
+  it('enables fastjson2 SafeMode alongside existing JVM options for the cluster and mqadmin', () => {
+    const started = run('start');
+    expect(started.status, started.stderr).toBe(0);
+
+    const expected =
+      'JAVA_OPT=-Dtest.existing=true -Dfastjson2.parser.safeMode=true\n';
+    for (const name of ['namesrv', 'broker', 'proxy']) {
+      const output = readFileSync(join(work, 'logs', `${name}.out`), 'utf8');
+      expect(output).toContain(expected);
+    }
+    expect(run('admin').stdout).toContain(expected);
+  }, 200_000);
+
+  it('provisions the configured GC delay topic and ordinary group', () => {
+    const result = run('start', {
+      RMQ_DELAY_TOPIC: 'qwen-gc-fixture-delay',
+      RMQ_DELAY_GROUP: 'qwen-gc-fixture-workers',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(
+      'created DELAY topic qwen-gc-fixture-delay',
+    );
+    expect(result.stderr).toContain(
+      'created ordinary group qwen-gc-fixture-workers',
+    );
   }, 200_000);
 
   it('leaves a running cluster alone when a second start fails, and stop stops it', async () => {
@@ -303,7 +339,10 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
       RMQ_PROXY_GRPC_PORT: '1',
     });
     expect(stopped.status).toBe(0);
-    for (const port of ports) expect(await isFree(port)).toBe(true);
+    // As above, wait for the listener instead of probing with a fresh bind.
+    for (const port of ports) {
+      expect(await waitForNoListener(port)).toBe(true);
+    }
     expect(pidFiles()).toEqual([]);
   }, 200_000);
 
@@ -311,6 +350,20 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
     const chosen = choosePorts();
     const parked = parkedPorts(chosen);
     expect(existsSync(chosen.RMQ_HOLDER_DIR)).toBe(true);
+
+    const linuxPortRange = '/proc/sys/net/ipv4/ip_local_port_range';
+    if (process.platform === 'linux' && existsSync(linuxPortRange)) {
+      const [first, last] = readFileSync(linuxPortRange, 'utf8')
+        .trim()
+        .split(/\s+/)
+        .map(Number);
+      if (first - 2 - 1026 >= 5 || 65534 - (last + 3) >= 5) {
+        const broker = Number(chosen.RMQ_BROKER_PORT);
+        for (const port of [...parked, broker - 2, broker + 1]) {
+          expect(port < first || port > last).toBe(true);
+        }
+      }
+    }
 
     // start consumes the chooser's holder records exactly as the workflow
     // lane does; a record its `read` cannot parse aborts the start here.

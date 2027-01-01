@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { AuthType } from '../../core/contentGenerator.js';
+import { AuthType } from '../../utils/auth-type.js';
 import type { ProviderConfig, ModelSpec } from '../types.js';
 
 // ---------------------------------------------------------------------------
@@ -56,6 +56,19 @@ const TOKEN_PLAN_MODELS: ModelSpec[] = [
     },
     contextWindowSize: 1000000,
     enableThinking: true,
+  },
+  {
+    id: 'qwen4-max',
+    capabilities: {
+      reasoning: {
+        thinking: true,
+        efforts: ['low', 'high', 'xhigh'],
+        defaultEffort: 'high',
+        disableField: 'reasoning_effort',
+      },
+    },
+    contextWindowSize: 1000000,
+    modalities: { image: true, video: true },
   },
   {
     id: 'qwen3.8-max',

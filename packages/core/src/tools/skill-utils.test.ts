@@ -20,6 +20,7 @@ vi.mock('../utils/debugLogger.js', async (importOriginal) => ({
 import {
   applySkillAllowedTools,
   applySkillSideEffects,
+  AutofixPrActivationError,
   canApplySkillSideEffects,
   collectAvailableSkillEntries,
   clearCollectedSkillEntriesCache,
@@ -169,6 +170,7 @@ describe('applySkillSideEffects', () => {
       getPermissionManager: () => pm,
       getSessionId: () => 'session-1',
       enableReviewWorkflow: vi.fn().mockResolvedValue(undefined),
+      enableAutofixPrTool: vi.fn().mockResolvedValue(undefined),
       getHookSystem: () => ({
         getSessionHooksManager: () => ({
           addSessionHook,
@@ -306,6 +308,13 @@ describe('applySkillSideEffects', () => {
       level: 'bundled',
     } as SkillConfig);
     expect(config.enableReviewWorkflow).not.toHaveBeenCalled();
+
+    await applySkillSideEffects(config, {
+      ...gatedSkill,
+      name: 'autofix-pr',
+      level: 'bundled',
+    } as SkillConfig);
+    expect(config.enableAutofixPrTool).not.toHaveBeenCalled();
   });
 
   it('is a no-op without a config', async () => {
@@ -327,6 +336,33 @@ describe('applySkillSideEffects', () => {
       );
     },
   );
+  it.each([
+    ['autofix-pr', 'bundled', true],
+    ['autofix-pr', 'project', false],
+    ['autofix-pr', 'user', false],
+    ['other', 'bundled', false],
+  ] as const)(
+    'activates autofix_pr tool only for %s at %s level',
+    async (name, level, enabled) => {
+      const { config } = makeConfig();
+      await applySkillSideEffects(config, { ...gatedSkill, name, level });
+      expect(config.enableAutofixPrTool).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    },
+  );
+
+  it('wraps autofix_pr activation errors in AutofixPrActivationError', async () => {
+    const { config } = makeConfig();
+    vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+      new Error('setTools failed'),
+    );
+    await expect(
+      applySkillSideEffects(config, {
+        ...gatedSkill,
+        name: 'autofix-pr',
+        level: 'bundled',
+      }),
+    ).rejects.toBeInstanceOf(AutofixPrActivationError);
+  });
 });
 
 describe('skillModelInvocationBlock', () => {

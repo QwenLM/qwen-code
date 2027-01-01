@@ -62,13 +62,16 @@ function setup(
     token: 'secret',
     fetch: fetch as typeof globalThis.fetch,
   });
-  const upload = (signal?: AbortSignal) =>
+  const upload = (
+    signal?: AbortSignal,
+    onProgress?: (acknowledgedBytes: number) => void,
+  ) =>
     client.uploadSessionAttachment(
       'session 1',
       large,
       'file.bin',
       'application/octet-stream',
-      { signal, clientId: 'client-1' },
+      { signal, clientId: 'client-1', onProgress },
     );
   return { client, upload, calls, fetch };
 }
@@ -77,7 +80,9 @@ afterEach(() => vi.useRealTimers());
 describe('session attachment chunk client', () => {
   it('sends byte-exact sequential chunks with identity and validates completion', async () => {
     const { upload, calls } = setup();
-    await expect(upload()).resolves.toEqual(reference);
+    const onProgress = vi.fn();
+    await expect(upload(undefined, onProgress)).resolves.toEqual(reference);
+    expect(onProgress.mock.calls).toEqual([[CHUNK], [large.size]]);
     expect(calls).toHaveLength(5);
     expect(JSON.parse(calls[1]!.init.body as string)).toEqual({
       name: 'file.bin',
@@ -518,7 +523,7 @@ describe('session attachment chunk client', () => {
     expect(cleanup.init.signal?.aborted).toBe(false);
   });
 
-  it('rejects invalid acknowledgements and file limits without silent success', async () => {
+  it('rejects invalid acknowledgements without silent success', async () => {
     for (const suffix of ['/chunks?offset=0', '/complete']) {
       const { upload, calls } = setup(({ url }) =>
         url.endsWith(suffix)
@@ -530,15 +535,123 @@ describe('session attachment chunk client', () => {
       );
       expect(calls.at(-1)!.init.method).toBe('DELETE');
     }
-    const { client, calls } = setup();
+  });
+
+  it('allows 50 MiB files only with chunks and keeps images at 8 MiB', async () => {
+    const size = 50 * 1024 * 1024;
+    const file = new Blob(Array<Blob>(100).fill(large.slice(0, CHUNK)));
+    const { client, calls } = setup(({ url }) =>
+      url.endsWith('/complete') ? json({ ...reference, size }) : undefined,
+    );
+    const upload = (data: Blob, target = client) =>
+      target.uploadSessionAttachment('s', data, 'file.bin', reference.mimeType);
+    await expect(upload(new Blob([file, 'x']))).rejects.toThrow('50 MiB');
     await expect(
       client.uploadSessionAttachment(
         's',
-        new Blob([new Uint8Array(8 * 1024 * 1024 + 1)]),
-        'x.bin',
-        'application/octet-stream',
+        file.slice(0, 8 * 1024 * 1024 + 1),
+        'x.png',
+        'image/png',
       ),
-    ).rejects.toBeInstanceOf(RangeError);
+    ).rejects.toThrow('8 MiB');
     expect(calls).toHaveLength(0);
+    await expect(upload(file)).resolves.toMatchObject({ size });
+    expect(calls.filter(({ url }) => url.includes('/chunks?'))).toHaveLength(
+      100,
+    );
+    const legacy = setup(() => json({ features: [] }));
+    await expect(upload(file, legacy.client)).rejects.toThrow('chunked');
+    expect(legacy.calls).toHaveLength(1);
+  });
+
+  it.each([
+    { features: ['session_attachment_chunk_upload'], probes: 0 },
+    { features: [], probes: 1 },
+  ])(
+    'discovers attachment chunk support with $probes live probes given a seed',
+    async ({ features, probes }) => {
+      const { fetch, calls } = setup();
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        token: 'secret',
+        fetch: fetch as typeof globalThis.fetch,
+        initialCapabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features,
+          modelServices: [],
+        },
+      });
+      await expect(
+        client.uploadSessionAttachment(
+          'session 1',
+          large,
+          'file.bin',
+          'application/octet-stream',
+        ),
+      ).resolves.toEqual(reference);
+      expect(
+        calls.filter(({ url }) => url.endsWith('/capabilities')),
+      ).toHaveLength(probes);
+      expect(calls[probes]!.url).toContain('/attachment-uploads');
+    },
+  );
+
+  it.each(['capabilities', 'attachment probe'] as const)(
+    'keeps newer chunk support when an older %s finishes last',
+    async (older) => {
+      const olderResponse = Promise.withResolvers<Response>();
+      const { client, upload, calls } = setup(({ url }, index) =>
+        index === 0 && url.endsWith('/capabilities')
+          ? olderResponse.promise
+          : undefined,
+      );
+      const readCapabilities = () => client.capabilities();
+      const [readOlder, readNewer] =
+        older === 'capabilities'
+          ? [readCapabilities, upload]
+          : [upload, readCapabilities];
+      const olderRequest = readOlder();
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      await readNewer();
+      olderResponse.resolve(json({ features: [] }));
+      await olderRequest;
+      const latestUploadStart = calls.length;
+      await upload();
+
+      expect(
+        calls.filter(({ url }) => url.endsWith('/capabilities')),
+      ).toHaveLength(2);
+      expect(calls[latestUploadStart]?.url).toContain('/attachment-uploads');
+    },
+  );
+
+  it('starts a fresh attachment probe when a seed supersedes a probe during dispatch', async () => {
+    const olderResponse = Promise.withResolvers<Response>();
+    const { client, upload, calls } = setup(({ url }, index) => {
+      if (index !== 0 || !url.endsWith('/capabilities')) return undefined;
+      client.seedCapabilities({
+        v: 1,
+        mode: 'http-bridge',
+        features: [],
+        modelServices: [],
+      });
+      return olderResponse.promise;
+    });
+
+    const olderUpload = upload();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const newerUpload = upload();
+    try {
+      await vi.waitFor(() => {
+        expect(calls[1]?.url).toBe('http://daemon/capabilities');
+      });
+    } finally {
+      olderResponse.resolve(json({ features: [] }));
+      await Promise.all([olderUpload, newerUpload]);
+    }
+    expect(
+      calls.filter(({ url }) => url.endsWith('/attachment-uploads')),
+    ).toHaveLength(1);
   });
 });

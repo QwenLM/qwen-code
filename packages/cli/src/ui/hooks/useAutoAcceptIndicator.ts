@@ -4,12 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Config } from '@qwen-code/qwen-code-core';
 import {
   ApprovalMode,
   APPROVAL_MODES,
-  type Config,
-} from '@qwen-code/qwen-code-core';
-import { useEffect, useState } from 'react';
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { useEffect, useRef, useState } from 'react';
 import { useKeypress } from './useKeypress.js';
 import type { HistoryItemWithoutId } from '../types.js';
 import { MessageType } from '../types.js';
@@ -40,6 +40,43 @@ export interface UseAutoAcceptIndicatorArgs {
   disabled?: boolean;
 }
 
+export function cycleApprovalModeOnce(opts: {
+  config: Config;
+  settings?: LoadedSettings;
+  addItem?: (item: HistoryItemWithoutId, timestamp: number) => void;
+  onApprovalModeChange?: (mode: ApprovalMode) => void;
+}): ApprovalMode | null {
+  const { config, settings, addItem, onApprovalModeChange } = opts;
+  const currentMode = config.getApprovalMode();
+  const currentIndex = APPROVAL_MODES.indexOf(currentMode);
+  const nextIndex =
+    currentIndex === -1 ? 0 : (currentIndex + 1) % APPROVAL_MODES.length;
+  const nextApprovalMode = APPROVAL_MODES[nextIndex];
+
+  try {
+    config.setApprovalMode(nextApprovalMode);
+
+    if (
+      nextApprovalMode === ApprovalMode.AUTO &&
+      currentMode !== ApprovalMode.AUTO
+    ) {
+      emitAutoModeEntryNotices({ config, settings, addItem });
+    }
+
+    onApprovalModeChange?.(nextApprovalMode);
+    return nextApprovalMode;
+  } catch (e) {
+    addItem?.(
+      {
+        type: MessageType.INFO,
+        text: (e as Error).message,
+      },
+      Date.now(),
+    );
+    return null;
+  }
+}
+
 export function useAutoAcceptIndicator({
   config,
   settings,
@@ -51,10 +88,19 @@ export function useAutoAcceptIndicator({
   const currentConfigValue = config.getApprovalMode();
   const [showAutoAcceptIndicator, setShowAutoAcceptIndicator] =
     useState(currentConfigValue);
+  const lastNotifiedMode = useRef<ApprovalMode | undefined>(undefined);
 
   useEffect(() => {
     setShowAutoAcceptIndicator(currentConfigValue);
   }, [currentConfigValue]);
+
+  useEffect(() => {
+    if (lastNotifiedMode.current === currentConfigValue) return;
+    lastNotifiedMode.current = currentConfigValue;
+    if (currentConfigValue !== ApprovalMode.AUTO) {
+      emitStrippedRulesNotice(config, addItem);
+    }
+  }, [currentConfigValue, config, addItem]);
 
   // Mount-time AUTO entry notice: when the session starts already in AUTO
   // (`--approval-mode auto` flag or `tools.approvalMode: "auto"` in
@@ -95,35 +141,14 @@ export function useAutoAcceptIndicator({
           return;
         }
 
-        const currentMode = config.getApprovalMode();
-        const currentIndex = APPROVAL_MODES.indexOf(currentMode);
-        const nextIndex =
-          currentIndex === -1 ? 0 : (currentIndex + 1) % APPROVAL_MODES.length;
-        const nextApprovalMode = APPROVAL_MODES[nextIndex];
-
-        try {
-          config.setApprovalMode(nextApprovalMode);
-          // Update local state immediately for responsiveness
+        const nextApprovalMode = cycleApprovalModeOnce({
+          config,
+          settings,
+          addItem,
+          onApprovalModeChange,
+        });
+        if (nextApprovalMode !== null) {
           setShowAutoAcceptIndicator(nextApprovalMode);
-
-          // On AUTO entry: first-time info message + stripped-rules notice.
-          if (
-            nextApprovalMode === ApprovalMode.AUTO &&
-            currentMode !== ApprovalMode.AUTO
-          ) {
-            emitAutoModeEntryNotices({ config, settings, addItem });
-          }
-
-          // Notify the central handler about the approval mode change
-          onApprovalModeChange?.(nextApprovalMode);
-        } catch (e) {
-          addItem?.(
-            {
-              type: MessageType.INFO,
-              text: (e as Error).message,
-            },
-            Date.now(),
-          );
         }
       }
     },
@@ -167,7 +192,14 @@ export function emitAutoModeEntryNotices(opts: {
     }
   }
 
-  // Stripped-rules notice.
+  emitStrippedRulesNotice(config, addItem);
+}
+
+function emitStrippedRulesNotice(
+  config: Config,
+  addItem: UseAutoAcceptIndicatorArgs['addItem'],
+): void {
+  if (!addItem) return;
   const pm = config.getPermissionManager?.();
   const stripped = pm?.getStrippedDangerousRules?.();
   if (
@@ -181,8 +213,9 @@ export function emitAutoModeEntryNotices(opts: {
       '   (they would bypass the classifier):',
       ...stripped.persistent.map((r) => `   - ${r.raw} (from user settings)`),
       ...stripped.session.map((r) => `   - ${r.raw} (session)`),
-      '   These will be restored when leaving auto mode.',
+      '   These remain disabled while any Auto session or agent is active.',
+      '   They will be restored after the last Auto owner exits.',
     ];
-    addItem({ type: MessageType.INFO, text: lines.join('\n') }, now + 1);
+    addItem({ type: MessageType.INFO, text: lines.join('\n') }, Date.now() + 1);
   }
 }

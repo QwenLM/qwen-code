@@ -19,6 +19,10 @@ import type {
   GoalSnapshotV2,
   GoalStateCause,
 } from '@qwen-code/qwen-code-core';
+import type {
+  SkillActivation,
+  SkillInvocation,
+} from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import type { PartListUnion } from '@google/genai';
 import type { ReactNode } from 'react';
 
@@ -87,6 +91,7 @@ export interface IndividualToolCallDisplay {
    * never carries args across the boundary; the args row is then skipped.
    */
   args?: Record<string, unknown>;
+  skillActivation?: SkillActivation;
   resultDisplay: ToolResultDisplay | string | undefined;
   visionBridgeNotice?: string;
   /**
@@ -137,6 +142,8 @@ export interface CompressionProps {
    */
   originalTokenCountIsEstimated?: boolean;
   newTokenCountIsEstimated?: boolean;
+  /** Allowlisted API error detail when compression failed due to an API error. */
+  apiErrorDetail?: string;
 }
 
 /**
@@ -225,6 +232,7 @@ export type HistoryItemUser = HistoryItemBase & {
    * ambiguous model-history behavior must set this explicitly.
    */
   sentToModel?: boolean;
+  skillActivation?: SkillActivation;
 };
 
 export type HistoryItemLlm = HistoryItemBase & {
@@ -1012,6 +1020,7 @@ export interface ConsoleMessageItem {
  * being submitted to the model.
  */
 export interface SubmitPromptResult {
+  skillInvocation?: SkillInvocation;
   type: 'submit_prompt';
   content: PartListUnion;
   /** Optional callback invoked after the agent turn completes successfully. */
@@ -1052,12 +1061,8 @@ export interface ConfirmationRequest {
   signal?: AbortSignal;
   isCurrent?: () => boolean;
   prompt: ReactNode;
+  allowHistoryScroll?: boolean;
   onConfirm: (confirm: boolean) => void;
-}
-
-export interface LoopDetectionConfirmationRequest {
-  cause?: string;
-  onComplete: (result: { userSelection: 'disable' | 'keep' }) => void;
 }
 
 export interface SettingInputRequest {

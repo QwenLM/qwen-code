@@ -164,15 +164,11 @@ class ProviderRuntimeTransportTest {
     }
 
     @Test
-    void workspaceContextDoesNotAcquireAProviderSession() {
-        result = Map.of("files", List.of(Map.of("name", "QWEN.md", "text", "rules")));
-        Map<String, Object> read = Map.of("kind", "workspace-context");
-        assertEquals(result, transport.control(lease, session, read).toCompletableFuture().join());
-        assertEquals(1, requests.size());
-        assertEquals(read, requests.getFirst().get("operation"));
+    void refusesTheRetiredWorkspaceContextControl() {
+        // Instructions are pinned in the Managed store; no turn reads them here.
         assertThrows(RuntimeBrokerException.class, () -> transport.control(lease, session,
-                Map.of("kind", "workspace-context", "path", "/etc/passwd")));
-        assertEquals(1, requests.size());
+                Map.of("kind", "workspace-context")));
+        assertEquals(0, requests.size());
     }
 
     @AfterEach
@@ -313,9 +309,7 @@ class ProviderRuntimeTransportTest {
             assertEquals(8 * 1024 * 1024, ProviderRuntimeProtocol.limit(kind), kind);
         }
         for (String kind : Set.of("acquire", "release", "manifest", "begin-turn", "prepare",
-                "confirmation", "confirm", "preflight", "execute", "status", "cancel",
-                // The TS per-file cap is sized against this tier.
-                "workspace-context")) {
+                "confirmation", "confirm", "preflight", "execute", "status", "cancel")) {
             assertEquals(1024 * 1024, ProviderRuntimeProtocol.limit(kind), kind);
         }
     }
@@ -590,6 +584,43 @@ class ProviderRuntimeTransportTest {
         assertEquals(Map.of("kind", "acquire"), requests.getFirst().get("operation"));
         result = false;
         assertThrows(CompletionException.class, () -> transport.release(lease, session).toCompletableFuture().join());
+    }
+
+    @Test
+    void forwardsDeliverableFileChunkStatelesslyAndValidatesBounds() {
+        Map<String, Object> chunkOp = Map.of(
+                "kind", "deliverable-file-chunk",
+                "path", "reports/summary.md",
+                "offset", 0,
+                "maxBytes", 65536,
+                "maxTotalBytes", 33554432);
+        result = Map.of(
+                "status", "ok",
+                "workspacePath", "reports/summary.md",
+                "sizeBytes", 4,
+                "offset", 0,
+                "bytesBase64", "dGVzdA==",
+                "eof", true,
+                "fingerprint", "1:2:4:10:10");
+        Object answer = transport.control(lease, session, chunkOp)
+                .toCompletableFuture().join();
+        assertEquals(result, answer);
+        assertEquals(1, requests.size());
+        assertEquals(chunkOp, requests.getFirst().get("operation"));
+
+        for (Map<String, Object> invalid : List.of(
+                Map.<String, Object>of("kind", "deliverable-file-chunk", "path", "a.md",
+                        "offset", -1, "maxBytes", 1024, "maxTotalBytes", 4096),
+                Map.<String, Object>of("kind", "deliverable-file-chunk", "path", "a.md",
+                        "offset", 0, "maxBytes", 512 * 1024 + 1, "maxTotalBytes", 4096),
+                Map.<String, Object>of("kind", "deliverable-file-chunk", "path", "a.md",
+                        "offset", 0, "maxBytes", 1024, "maxTotalBytes", 0),
+                Map.<String, Object>of("kind", "deliverable-file-chunk", "path", "a.md",
+                        "offset", 0, "maxBytes", 1024, "maxTotalBytes", 4096, "extra", true))) {
+            RuntimeBrokerException err = assertThrows(RuntimeBrokerException.class,
+                    () -> ProviderRuntimeProtocol.control(invalid, HARNESS, SESSION));
+            assertEquals("runtime_control_operation_invalid", err.getCode());
+        }
     }
 
     private static Map<String, Object> reference() {

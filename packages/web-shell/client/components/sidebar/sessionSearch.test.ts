@@ -90,6 +90,21 @@ describe('sessionMatchesGitQuery', () => {
 });
 
 describe('sessionMatchesSource', () => {
+  it('omits pending task rows from unfiltered and source-scoped lists', () => {
+    const row = session({
+      sourceType: 'scheduled_task',
+      scheduledTaskPending: true,
+    });
+    expect(sessionMatchesSource(row, undefined)).toBe(false);
+    expect(sessionMatchesSource(row, 'scheduled_task')).toBe(false);
+    expect(
+      sessionMatchesSource(
+        session({ sourceType: 'scheduled_task' }),
+        'scheduled_task',
+      ),
+    ).toBe(true);
+  });
+
   it('scopes the channel tab to channel-source sessions', () => {
     expect(
       sessionMatchesSource(session({ sourceType: 'channel' }), 'channel'),
@@ -108,6 +123,17 @@ describe('sessionMatchesSource', () => {
     expect(
       sessionMatchesSource(session({ sourceType: 'channel' }), 'default'),
     ).toBe(false);
+  });
+
+  it('keeps daemon-attributed sub-sessions in the default tab', () => {
+    for (const sourceType of ['sub_session', 'workspace_send']) {
+      expect(sessionMatchesSource(session({ sourceType }), 'default')).toBe(
+        true,
+      );
+      expect(sessionMatchesSource(session({ sourceType }), 'channel')).toBe(
+        false,
+      );
+    }
   });
 
   it('includes Qwen Live tasks without treating them as channels', () => {

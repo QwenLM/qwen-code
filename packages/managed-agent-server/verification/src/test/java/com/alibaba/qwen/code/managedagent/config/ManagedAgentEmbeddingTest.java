@@ -4,6 +4,7 @@ import com.alibaba.druid.pool.DruidDataSource;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHostedCleanupDebtStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -19,11 +20,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 import javax.sql.DataSource;
 
 import java.time.Clock;
+import java.util.Base64;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class ManagedAgentEmbeddingTest {
     private ApplicationContextRunner runner() {
@@ -33,7 +37,38 @@ class ManagedAgentEmbeddingTest {
     }
 
     @Test
-    void coreRejectsRemotePlaintextHarnessBeforeCreatingTheConnector() {
+    void externalWorkspaceFilesUseTheEmbeddedClientWithoutHttpProviderCredentials() {
+        var external = runner().withPropertyValues(
+                "qwen.managed-agent.datasource.url=" + url(),
+                "qwen.managed-agent.harness.enabled=true",
+                "qwen.managed-agent.harness.workspace-files-enabled=true",
+                "qwen.managed-agent.harness.token=test-harness-token",
+                "qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
+                "qwen.managed-agent.session-store.enabled=true",
+                "qwen.managed-agent.session-store.base-url=http://127.0.0.1:9",
+                "qwen.managed-agent.session-store.binding-key=" + "k".repeat(32),
+                "qwen.managed-agent.runtime-broker.enabled=true",
+                "qwen.managed-agent.runtime-broker.token=test-broker-token",
+                "qwen.managed-agent.runtime-broker.credential-key-id=test-key",
+                "qwen.managed-agent.runtime-broker.credential-key=" + Base64.getEncoder().encodeToString(new byte[32]),
+                "qwen.managed-agent.runtime-broker.provisioner=external-workspace",
+                "qwen.managed-agent.runtime-broker.workspace-id=workspace",
+                "qwen.managed-agent.runtime-broker.workspace-cwd=/worker/workspace",
+                "qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false");
+        var client = mock(ExternalRuntimeClient.class);
+        external.withBean(ExternalRuntimeClient.class, () -> client).run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(ManagedAgentProperties.class).isExternalWorkspaceFilesConfigured()).isTrue();
+            verifyNoInteractions(client);
+        });
+        external.run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).hasStackTraceContaining("External Runtime provider URL");
+        });
+    }
+
+    @Test
+    void coreRejectsHarnessWithoutSessionStoreBindingKeyBeforeCreatingTheConnector() {
         var connectorsCreated = new java.util.concurrent.atomic.AtomicInteger();
         runner().withInitializer(context -> context.getBeanFactory().addBeanPostProcessor(
                 new org.springframework.beans.factory.config.BeanPostProcessor() {
@@ -46,16 +81,14 @@ class ManagedAgentEmbeddingTest {
                     }
                 })).withPropertyValues("qwen.managed-agent.datasource.url=" + url(),
                         "qwen.managed-agent.harness.enabled=true",
-                        "qwen.managed-agent.harness.base-url=http://192.0.2.1:9",
                         "qwen.managed-agent.harness.token=test-harness-token",
                         "qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                         "qwen.managed-agent.session-store.enabled=true",
-                        "qwen.managed-agent.session-store.base-url=https://callbacks.example.invalid",
-                        "qwen.managed-agent.session-store.binding-key=" + "k".repeat(32))
+                        "qwen.managed-agent.session-store.base-url=https://callbacks.example.invalid")
                 .run(context -> {
                     assertThat(context).hasFailed();
                     assertThat(context.getStartupFailure()).hasStackTraceContaining(
-                            "qwen.managed-agent.harness.base-url uses plaintext http on a non-loopback host");
+                            "Hosted Harness requires an enabled Session Store and binding key");
                     assertThat(connectorsCreated).hasValue(0);
                 });
     }
@@ -77,6 +110,7 @@ class ManagedAgentEmbeddingTest {
         runner().withPropertyValues("qwen.managed-agent.datasource.url=" + url()).run(context -> {
             assertThat(context).hasNotFailed();
             assertThat(context.getBean(ManagedAgentService.class)).isNotNull();
+            assertThat(context.getBean(com.alibaba.qwen.code.managedagent.contracts.definitions.ManagedAgentDefinitionPreparation.class)).isNotNull();
             var host = context.getBean(HostDependencies.class);
             assertThat(host.source()).isSameAs(context.getBean("businessSource"));
             assertThat(host.jdbc()).isSameAs(context.getBean("businessJdbc"));
@@ -119,6 +153,42 @@ class ManagedAgentEmbeddingTest {
             assertThat(managed).contains("managedAgentScheduler", "sessionWorktreeScheduler",
                     "childRelayScheduler", "messageRelayScheduler", "messageMaterializerScheduler");
         });
+    }
+
+    @Test
+    void declaredManagedSchedulerAndExecutorBeansAreNotDefaultCandidates() {
+        var imported = ManagedAgentConfiguration.class.getAnnotation(org.springframework.context.annotation.Import.class);
+        assertThat(imported).isNotNull();
+        var checked = new java.util.ArrayList<String>();
+        for (Class<?> config : imported.value()) {
+            Class<?> target = config == ManagedAgentConfiguration.PersistenceImport.class
+                    ? ManagedAgentPersistenceConfiguration.class : config;
+            for (var method : target.getDeclaredMethods()) {
+                var bean = method.getAnnotation(Bean.class);
+                if (bean == null) {
+                    continue;
+                }
+                Class<?> returnType = method.getReturnType();
+                if (org.springframework.scheduling.TaskScheduler.class.isAssignableFrom(returnType)
+                        || org.springframework.core.task.TaskExecutor.class.isAssignableFrom(returnType)
+                        || ExecutorService.class.isAssignableFrom(returnType)) {
+                    assertThat(bean.defaultCandidate())
+                            .as("@Bean %s.%s must declare defaultCandidate = false",
+                                    target.getSimpleName(), method.getName())
+                            .isFalse();
+                    checked.add(method.getName());
+                }
+            }
+        }
+        assertThat(checked).contains(
+                "managedAgentExecutor",
+                "automationScannerExecutor",
+                "managedToolOutputScheduler",
+                "managedToolVerificationScheduler",
+                "eventTransportScheduler",
+                "runtimeRetentionScheduler",
+                "runtimeRecoveryScheduler",
+                "sessionWorktreeScheduler");
     }
 
     @Test

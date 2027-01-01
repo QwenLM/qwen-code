@@ -34,9 +34,9 @@ qwen mcp add \
   https://context.example.com/mcp
 ```
 
-The CLI does not currently expose an OAuth audience flag. If the provider
-requires an explicit audience, use the manifest/configuration JSON above or add
-`oauth.audiences` to the generated settings entry before authenticating.
+If the provider requires an explicit audience, add `--oauth-audience` to the
+`qwen mcp add` command above (comma-separated or repeated), or use the
+manifest/configuration JSON above with `oauth.audiences`.
 
 The service should use a shorter internal Provider timeout than this 8000ms MCP
 call budget so it can return the profile's stable, redacted error before the

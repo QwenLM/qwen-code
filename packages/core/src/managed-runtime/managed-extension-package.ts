@@ -10,7 +10,10 @@ import {
   type ManagedSessionDurableRef,
   type ManagedSessionJsonValue,
 } from './managed-session-records.js';
-import type { ManagedHookCatalogPin } from './managed-hook-protocol.js';
+import type {
+  ManagedHookCatalog,
+  ManagedHookCatalogPin,
+} from './managed-hook-protocol.js';
 import type { ManagedPackageContributions } from '../extension/managed-package.js';
 import type { OperationGrant } from './managed-extension-record.js';
 
@@ -18,6 +21,10 @@ import type { OperationGrant } from './managed-extension-record.js';
 // effective bundle - widest ids, revisions and digests, plus 32 package views,
 // 32 prepared pins and 16 base pins - stays inside the 64 KiB inline bound. The
 // bundle carries the retained array once, from independentMcpSelections.
+// Fully-optioned package pins (settingsRevision) plus per-package degradation
+// can push the synthetic worst case past the bound; the publish-time capacity
+// guard rejects that corner fail-closed, and the reachable content-only shape
+// (empty effective MCP list) stays inside - pinned by the byte-boundary test.
 export const MAX_MCP_SELECTION_ENTRIES = 96;
 
 export interface ManagedExtensionCommandControl {
@@ -70,10 +77,14 @@ export interface ManagedExtensionMcpChange {
   readonly servers: readonly ManagedExtensionMcpSelection[];
 }
 
+const DEGRADED_COMPONENTS = ['agents', 'mcp', 'hooks', 'workflows'] as const;
+export type ManagedDegradedComponent = (typeof DEGRADED_COMPONENTS)[number];
+
 export interface ManagedExtensionPackageView {
   readonly pin: ManagedExtensionPin;
   readonly assetRoot: string;
   readonly contributionsRef: ManagedSessionDurableRef;
+  readonly degradedComponents?: readonly ManagedDegradedComponent[];
 }
 
 export interface ManagedExtensionEffectiveBundle {
@@ -95,6 +106,7 @@ export interface ManagedExtensionPreparedPackage {
   readonly pin: ManagedExtensionPin;
   readonly assetRoot: string;
   readonly contributions: ManagedPackageContributions;
+  readonly degradedComponents?: readonly ManagedDegradedComponent[];
 }
 
 export interface ManagedExtensionPrepareResult {
@@ -106,6 +118,7 @@ export interface ManagedExtensionPrepareResult {
   readonly packages: readonly ManagedExtensionPreparedPackage[];
   readonly mcpServers: readonly ManagedExtensionMcpPin[];
   readonly hookCatalog: ManagedHookCatalogPin | null;
+  readonly hookCatalogSnapshot?: ManagedHookCatalog;
 }
 
 export type ManagedExtensionRuntimeControl =
@@ -185,7 +198,12 @@ export function parseManagedExtensionEffectiveBundle(
   const packages = bundle['packages'].map(
     (value): ManagedExtensionPackageView => {
       const entry = object(value, 'package view');
-      keys(entry, ['pin', 'assetRoot', 'contributionsRef'], [], 'package view');
+      keys(
+        entry,
+        ['pin', 'assetRoot', 'contributionsRef'],
+        ['degradedComponents'],
+        'package view',
+      );
       const pin = parseManagedExtensionPin(entry['pin']);
       if (entry['assetRoot'] !== `extension://${pin.extensionId}/`)
         invalid('package asset root');
@@ -198,7 +216,13 @@ export function parseManagedExtensionEffectiveBundle(
         contributionsRef.schemaVersion !== 1
       )
         invalid('package contributions');
-      return { pin, assetRoot: entry['assetRoot'] as string, contributionsRef };
+      const degraded = degradedComponents(entry['degradedComponents']);
+      return {
+        pin,
+        assetRoot: entry['assetRoot'] as string,
+        contributionsRef,
+        ...(degraded.length ? { degradedComponents: degraded } : {}),
+      };
     },
   );
   if (
@@ -400,6 +424,23 @@ function mcpChange(value: unknown): ManagedExtensionMcpChange {
     expectedRevision: change['expectedRevision'] as number,
     servers,
   };
+}
+
+function degradedComponents(
+  value: unknown,
+): readonly ManagedDegradedComponent[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) invalid('package degradation');
+  const declared = new Set<unknown>(value);
+  if (
+    declared.size !== value.length ||
+    [...declared].some(
+      (component) =>
+        !(DEGRADED_COMPONENTS as readonly unknown[]).includes(component),
+    )
+  )
+    invalid('package degradation');
+  return DEGRADED_COMPONENTS.filter((component) => declared.has(component));
 }
 
 function object(value: unknown, label: string): Record<string, unknown> {

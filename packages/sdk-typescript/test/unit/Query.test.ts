@@ -22,6 +22,8 @@ import { ControlRequestType } from '../../src/types/protocol.js';
 import { AbortError } from '../../src/types/errors.js';
 import { Stream } from '../../src/utils/Stream.js';
 import { SdkLogger } from '../../src/utils/logger.js';
+import { createSdkMcpServer } from '../../src/daemon-mcp/createSdkMcpServer.js';
+import { tool } from '../../src/daemon-mcp/tool.js';
 
 // Mock Transport implementation
 class MockTransport implements Transport {
@@ -266,13 +268,14 @@ function createControlCancel(requestId: string): ControlCancelRequest {
 async function respondToInitialize(
   transport: MockTransport,
   query: Query,
+  response: Record<string, unknown> = {},
 ): Promise<void> {
   await vi.waitFor(() => {
     expect(transport.writtenMessages.length).toBeGreaterThan(0);
   });
   const initRequest = transport.getLastWrittenMessage() as CLIControlRequest;
   transport.simulateMessage(
-    createControlResponse(initRequest.request_id, true, {}),
+    createControlResponse(initRequest.request_id, true, response),
   );
   await query.initialized;
 }
@@ -631,11 +634,14 @@ describe('Query', () => {
 
       expect(query.getSessionId()).toBe(resumeId);
 
-      await respondToInitialize(transport, query);
+      await respondToInitialize(transport, query, {
+        session_id: '234e5678-e89b-42d3-a456-426614174001',
+      });
+      expect(query.getSessionId()).toBe(resumeId);
       await query.close();
     });
 
-    it('should use new session ID when forkSession is true', async () => {
+    it('should use the CLI session ID after initializing a fork', async () => {
       const resumeId = '123e4567-e89b-12d3-a456-426614174000';
       const query = new Query(transport, {
         cwd: '/test',
@@ -648,11 +654,25 @@ describe('Query', () => {
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
       );
 
-      await respondToInitialize(transport, query);
+      const forkId = '234e5678-e89b-42d3-a456-426614174001';
+      await respondToInitialize(transport, query, { session_id: forkId });
+      expect(query.getSessionId()).toBe(forkId);
       await query.close();
     });
 
-    it('should use explicit sessionId when forkSession is true', async () => {
+    it('should keep the provisional fork ID when the CLI ID is invalid', async () => {
+      const query = new Query(transport, {
+        forkSession: true,
+        resume: '123e4567-e89b-12d3-a456-426614174000',
+      });
+      const provisionalId = query.getSessionId();
+
+      await respondToInitialize(transport, query, { session_id: 'not-a-uuid' });
+      expect(query.getSessionId()).toBe(provisionalId);
+      await query.close();
+    });
+
+    it('should use an explicit fork ID until the CLI returns its ID', async () => {
       const resumeId = '123e4567-e89b-12d3-a456-426614174000';
       const forkId = '234e5678-e89b-12d3-a456-426614174001';
       const query = new Query(transport, {
@@ -665,7 +685,9 @@ describe('Query', () => {
       expect(query.getSessionId()).toBe(forkId);
       expect(query.getSessionId()).not.toBe(resumeId);
 
-      await respondToInitialize(transport, query);
+      const cliId = '345e6789-e89b-42d3-a456-426614174002';
+      await respondToInitialize(transport, query, { session_id: cliId });
+      expect(query.getSessionId()).toBe(cliId);
       await query.close();
     });
 
@@ -1003,6 +1025,70 @@ describe('Query', () => {
       await query.close();
     });
 
+    it.each([
+      {
+        label: 'allow',
+        run: async () => ({ behavior: 'allow' as const, updatedInput: {} }),
+        response: { behavior: 'allow', updatedInput: {} },
+      },
+      {
+        label: 'deny',
+        run: async () => ({ behavior: 'deny' as const, message: 'Denied' }),
+        response: { behavior: 'deny', message: 'Denied' },
+      },
+      {
+        label: 'throw',
+        run: () => {
+          throw new Error('Callback error');
+        },
+        response: {
+          behavior: 'deny',
+          message: 'Permission check failed: Callback error',
+        },
+      },
+      {
+        label: 'reject',
+        run: () => Promise.reject(new Error('Callback error')),
+        response: {
+          behavior: 'deny',
+          message: 'Permission check failed: Callback error',
+        },
+      },
+    ])(
+      'arms and clears the default permission deadline on $label',
+      async ({ run, response: expectedResponse }) => {
+        const query = new Query(transport, {
+          cwd: '/test',
+          canUseTool: run,
+        });
+        await respondToInitialize(transport, query);
+        vi.useFakeTimers();
+        const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        try {
+          transport.simulateMessage(
+            createControlRequest('can_use_tool', 'deadline-permission'),
+          );
+          await vi.waitFor(() => {
+            const response = findControlResponse(
+              transport.getAllWrittenMessages(),
+              'deadline-permission',
+            );
+            expect(response?.response).toMatchObject({
+              subtype: 'success',
+              response: expectedResponse,
+            });
+          });
+          expect(timeoutSpy).toHaveBeenCalledWith(expect.any(Function), 60_000);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          await query.close();
+          vi.clearAllTimers();
+          timeoutSpy.mockRestore();
+          vi.useRealTimers();
+        }
+      },
+    );
+
     it('should handle PermissionResult format with updatedInput', async () => {
       const canUseTool = vi.fn().mockResolvedValue({
         behavior: 'allow',
@@ -1252,6 +1338,142 @@ describe('Query', () => {
   });
 
   describe('Lifecycle Management', () => {
+    it.each(['throw', 'reject'])(
+      'cleans pending requests when transport close fails by %s',
+      async (failure) => {
+        const query = new Query(transport, { cwd: '/test' });
+        await respondToInitialize(transport, query);
+        const pending = query.continueLastTurn().catch((error: Error) => error);
+        await vi.waitFor(() => {
+          expect(
+            findControlRequest(
+              transport.getAllWrittenMessages(),
+              ControlRequestType.CONTINUE_LAST_TURN,
+            ),
+          ).toBeDefined();
+        });
+        const closeError = new Error('transport teardown failed');
+        vi.spyOn(transport, 'close').mockImplementationOnce(() => {
+          if (failure === 'throw') throw closeError;
+          return Promise.reject(closeError);
+        });
+
+        await expect(query.close()).rejects.toBe(closeError);
+        expect(await pending).toEqual(new Error('Query is closed'));
+      },
+    );
+
+    it('passes the close-time exit snapshot to pending control requests', async () => {
+      const query = new Query(transport, { cwd: '/test' });
+      await respondToInitialize(transport, query);
+      const pending = query.continueLastTurn().catch((error: Error) => error);
+      await vi.waitFor(() => {
+        expect(
+          findControlRequest(
+            transport.getAllWrittenMessages(),
+            ControlRequestType.CONTINUE_LAST_TURN,
+          ),
+        ).toBeDefined();
+      });
+
+      const exitError = new Error('CLI process exited with code 1');
+      const originalClose = transport.close.bind(transport);
+      vi.spyOn(transport, 'close').mockImplementation(async () => {
+        transport.exitError = exitError;
+        await originalClose();
+      });
+
+      await query.close();
+      expect(await pending).toBe(exitError);
+    });
+
+    it('passes the close-time exit snapshot to pending SDK MCP requests', async () => {
+      let releaseTool = () => {};
+      const toolRelease = new Promise<void>((resolve) => {
+        releaseTool = resolve;
+      });
+      let toolStarted = false;
+      const server = createSdkMcpServer({
+        name: 'held-server',
+        tools: [
+          tool('held', 'Wait for shutdown', {}, async () => {
+            toolStarted = true;
+            await toolRelease;
+            return { content: [] };
+          }),
+        ],
+      });
+      const query = new Query(transport, {
+        cwd: '/test',
+        mcpServers: { 'held-server': server },
+      });
+      try {
+        await respondToInitialize(transport, query);
+        transport.simulateMessage({
+          type: 'control_request',
+          request_id: 'pending-mcp',
+          request: {
+            subtype: 'mcp_message',
+            server_name: 'held-server',
+            message: {
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/call',
+              params: { name: 'held', arguments: {} },
+            },
+          },
+        });
+        await vi.waitFor(() => expect(toolStarted).toBe(true));
+
+        const exitError = new Error('CLI process exited with code 1');
+        const originalClose = transport.close.bind(transport);
+        vi.spyOn(transport, 'close').mockImplementation(async () => {
+          transport.exitError = exitError;
+          await originalClose();
+        });
+        await query.close();
+        await vi.waitFor(() => {
+          expect(
+            findControlResponse(
+              transport.getAllWrittenMessages(),
+              'pending-mcp',
+            )?.response,
+          ).toEqual({
+            subtype: 'error',
+            request_id: 'pending-mcp',
+            error: exitError.message,
+          });
+        });
+      } finally {
+        releaseTool();
+        await query.close();
+      }
+    });
+
+    it('still awaits transport teardown after rejecting pending requests', async () => {
+      const query = new Query(transport, { cwd: '/test' });
+      await respondToInitialize(transport, query);
+      let releaseClose = () => {};
+      const closeRelease = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+      });
+      const originalClose = transport.close.bind(transport);
+      vi.spyOn(transport, 'close').mockImplementation(async () => {
+        await closeRelease;
+        await originalClose();
+      });
+      let settled = false;
+      const closing = query.close().then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      expect(transport.closed).toBe(false);
+      releaseClose();
+      await closing;
+      expect(transport.closed).toBe(true);
+    });
+
     it('should close transport on close()', async () => {
       const query = new Query(transport, { cwd: '/test' });
 

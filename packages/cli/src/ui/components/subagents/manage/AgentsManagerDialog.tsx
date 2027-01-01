@@ -326,7 +326,7 @@ export function AgentsManagerDialog({
     <Box flexDirection="column">
       {/* Main content wrapped in bounding box */}
       <Box
-        borderStyle="single"
+        borderStyle="round"
         borderColor={theme.border.default}
         flexDirection="column"
         padding={1}

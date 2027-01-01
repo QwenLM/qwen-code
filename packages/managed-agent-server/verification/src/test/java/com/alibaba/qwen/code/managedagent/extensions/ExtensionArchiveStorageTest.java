@@ -37,7 +37,7 @@ class ExtensionArchiveStorageTest {
         assertThat(archives.put("tenant", "workspace", digest, new ByteArrayInputStream(bytes))).isEqualTo(bytes.length);
         var leases = new java.util.ArrayList<com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.Archive>();
         try {
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < ManagedExtensionArchiveStore.DEFAULT_MAX_STAGING_PERMITS; i++) {
                 leases.add(archives.verify("tenant", "workspace", digest, bytes.length));
             }
             assertThat(storage.objects).hasSize(1);
@@ -68,10 +68,11 @@ class ExtensionArchiveStorageTest {
         archives.put("tenant", "workspace", digest, new ByteArrayInputStream(bytes));
         var leases = new java.util.ArrayList<com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionArchives.Archive>();
         try {
-            for (int i = 0; i < 4; i++) {
+            for (int i = 0; i < ManagedExtensionArchiveStore.DEFAULT_MAX_STAGING_PERMITS; i++) {
                 leases.add(archives.verify("tenant", "workspace", digest, bytes.length));
             }
             assertThatThrownBy(() -> archives.verify("tenant", "workspace", digest, bytes.length)).isInstanceOf(ManagedAgentException.class);
+            assertThat(archives.putVerified("tenant", "workspace", digest, bytes)).isEqualTo(bytes.length);
             var path = leases.getFirst().path();
             assertThat(Files.readAllBytes(path)).isEqualTo(bytes);
             leases.getFirst().close();
@@ -101,6 +102,12 @@ class ExtensionArchiveStorageTest {
         private final Map<Key, byte[]> objects = new ConcurrentHashMap<>();
         private boolean failAfterPut;
         public void validateConfiguration() { }
+        @Override
+        public java.util.Optional<Info> stat(Key key) {
+            return objects.containsKey(key) ? java.util.Optional.of(new Info(objects.get(key).length))
+                    : java.util.Optional.empty();
+        }
+
         public void putIfAbsent(Key key, long length, InputStream content) throws IOException {
             objects.putIfAbsent(key, content.readAllBytes());
             if (failAfterPut) {

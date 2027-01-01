@@ -6,7 +6,7 @@
 
 import type { SlashCommand, ExecutionMode } from '../ui/commands/types.js';
 import type { ICommandLoader } from './types.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   commandRestrictionNames,
   filterCommandsForMode,
@@ -116,6 +116,14 @@ export class CommandService {
         ...cmd,
         name: finalName,
       });
+    }
+
+    // A primary name stays reserved even when its command is unavailable in
+    // the current mode. An extension alias must not take over that spelling.
+    for (const cmd of commandMap.values()) {
+      if (cmd.source === 'plugin-command' && cmd.altNames) {
+        cmd.altNames = cmd.altNames.filter((alias) => !commandMap.has(alias));
+      }
     }
 
     if (disabledNames && disabledNames.size > 0) {

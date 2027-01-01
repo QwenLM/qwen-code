@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isTerminalTaskStatus } from '../../tasks-core/task-status';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type {
   ManagedAgentProvider,
@@ -8,7 +9,7 @@ import type {
 } from './managed-agent-provider';
 
 export function isManagedTaskTerminal(task: ManagedTask): boolean {
-  return ['completed', 'failed', 'cancelled'].includes(task.state);
+  return isTerminalTaskStatus(task.state);
 }
 
 function retainTerminalTask(

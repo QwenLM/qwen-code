@@ -18,7 +18,7 @@
  *    `/branch` are host actions (handleResume / handleBranch), never dialogs.
  *
  * 2. Command routes — one entry per built-in command module registered by
- *    services/BuiltinCommandLoader.ts (70 modules). Each entry lists the
+ *    services/BuiltinCommandLoader.ts. Each entry lists the
  *    action-result kinds the command can produce and the dialogs it opens,
  *    so the OpenTUI dispatcher covers every built-in command the ink TUI
  *    does. `commands-registry.test.ts` cross-checks names, aliases, and
@@ -52,6 +52,7 @@ export type OpenTuiDialogRequest =
   | { dialog: 'hooks' }
   | { dialog: 'mcp' }
   | { dialog: 'rewind' }
+  | { dialog: 'artifacts' }
   | { dialog: 'diff' }
   | { dialog: 'stats' }
   | { dialog: 'arena'; mode: 'start' | 'select' | 'stop' | 'status' }
@@ -124,6 +125,8 @@ export function routeDialogToOpenTui(
       return { dialog: 'mcp' };
     case 'rewind':
       return { dialog: 'rewind' };
+    case 'artifacts':
+      return { dialog: 'artifacts' };
     case 'diff':
       return { dialog: 'diff' };
     case 'stats':
@@ -174,10 +177,11 @@ export function routeDialogToOpenTui(
         mode: 'compaction',
         ...(result.persistScope ? { persistScope: result.persistScope } : {}),
       };
+    case 'video-model':
     case 'image-model':
       return {
         dialog: 'model',
-        mode: 'image',
+        mode: result.dialog === 'video-model' ? 'video' : 'image',
         ...(result.persistScope ? { persistScope: result.persistScope } : {}),
       };
     default: {
@@ -220,7 +224,7 @@ export interface CommandRouteSpec {
 }
 
 /**
- * All 71 built-in command modules, one entry each, in the registration order
+ * All built-in command modules, one entry each, in the registration order
  * of BuiltinCommandLoader.ts. `/status` is aboutCommand's canonical name
  * ('about' is the alias); names with subcommands list the union of the whole
  * command tree.
@@ -238,6 +242,7 @@ export const OPEN_TUI_COMMAND_ROUTES: readonly CommandRouteSpec[] = [
     results: ['dialog'],
     dialogs: ['subagent_create', 'subagent_list'],
   },
+  { name: 'artifacts', results: ['dialog'], dialogs: ['artifacts'] },
   { name: 'tasks', results: ['message'] },
   { name: 'workflows', results: ['message'], gatedBy: 'workflows-or-mode' },
   {
@@ -278,6 +283,7 @@ export const OPEN_TUI_COMMAND_ROUTES: readonly CommandRouteSpec[] = [
   { name: 'compress-fast', results: ['message', 'stream_messages'] },
   { name: 'config', results: ['message'] },
   { name: 'context', results: ['message'] },
+  { name: 'context-window', results: ['message'] },
   { name: 'curator', results: ['message'] },
   { name: 'copy', results: ['message'] },
   { name: 'diff', results: ['dialog', 'message'], dialogs: ['diff'] },
@@ -309,7 +315,7 @@ export const OPEN_TUI_COMMAND_ROUTES: readonly CommandRouteSpec[] = [
   },
   { name: 'forget', results: ['message'], gatedBy: 'managed-memory' },
   { name: 'goal', results: ['goal_control', 'message'] },
-  { name: 'memory', results: ['dialog'], dialogs: ['memory'] },
+  { name: 'memory', results: ['dialog', 'message'], dialogs: ['memory'] },
   {
     name: 'model',
     results: ['dialog', 'message', 'submit_prompt'],
@@ -320,6 +326,7 @@ export const OPEN_TUI_COMMAND_ROUTES: readonly CommandRouteSpec[] = [
       'vision-model',
       'compaction-model',
       'image-model',
+      'video-model',
     ],
   },
   {

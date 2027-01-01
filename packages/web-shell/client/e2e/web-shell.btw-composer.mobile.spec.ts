@@ -1,11 +1,11 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('mobile Add drawer prepares a side question and restores textarea focus @smoke', async ({
+test('mobile Add drawer prepares a side question and restores textarea focus', async ({
   page,
 }, testInfo) => {
   const answer = 'A mobile side answer.';
@@ -61,8 +61,14 @@ test('mobile Add drawer prepares a side question and restores textarea focus @sm
     ),
   ).toHaveLength(0);
   await page.getByTestId('composer-add-menu-trigger').tap();
-  await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+  await page.getByRole('button', { name: 'Run command', exact: true }).tap();
+  // The closed drawer releases pointer events at once, so this reopen lands
+  // during the exit animation — before onCloseAutoFocus would have run the
+  // chosen action. The mode switch must survive that ordering.
   await page.getByTestId('composer-add-menu-trigger').tap();
   await expect(page.locator('[data-web-shell-mobile-add-menu]')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Exit shell mode', exact: true }),
+  ).toBeVisible();
   await expect(page.getByTestId('composer-add-menu-btw')).toHaveCount(0);
 });

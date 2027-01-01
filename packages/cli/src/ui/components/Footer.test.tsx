@@ -5,7 +5,7 @@
  */
 
 import { render } from 'ink-testing-library';
-import { render as inkRender } from 'ink';
+import { Box, render as inkRender } from 'ink';
 import type { DOMElement } from 'ink';
 import stripAnsi from 'strip-ansi';
 import { EventEmitter } from 'node:events';
@@ -13,10 +13,8 @@ import { createRef, type RefObject } from 'react';
 import { act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Footer } from './Footer.js';
-import {
-  ApprovalMode,
-  type BackgroundApproval,
-} from '@qwen-code/qwen-code-core';
+import type { BackgroundApproval } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import * as useTerminalSize from '../hooks/useTerminalSize.js';
 import * as useStatusLineModule from '../hooks/use-ink-status-line.js';
 import * as useMCPHealthModule from '../hooks/useMCPHealth.js';
@@ -41,19 +39,6 @@ const useStatusLineMock = vi.mocked(useStatusLineModule.useStatusLine);
 
 vi.mock('../hooks/useMCPHealth.js');
 const useMCPHealthMock = vi.mocked(useMCPHealthModule.useMCPHealth);
-
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  const registry = {
-    list: vi.fn(() => []),
-    subscribe: vi.fn(() => () => {}),
-  };
-  return {
-    ...actual,
-    getManagedAutoMemoryDreamTaskRegistry: vi.fn(() => registry),
-  };
-});
 
 const defaultProps = {
   model: 'gemini-pro',
@@ -546,6 +531,36 @@ describe('<Footer />', () => {
     expect(frame).toContain('YOLO mode');
   });
 
+  it('keeps the cycle hint with the mode on an active VP input', () => {
+    const { lastFrame } = renderWithWidth(
+      120,
+      createMockUIState({
+        isInputActive: true,
+        useTerminalBuffer: true,
+        streamingState: StreamingState.Responding,
+        showAutoAcceptIndicator: ApprovalMode.YOLO,
+      }),
+    );
+    expect(lastFrame()).toContain('Enter to steer · Ctrl+Q to queue');
+    expect(lastFrame()).not.toContain('tab to cycle');
+    expect(lastFrame()).not.toContain('YOLO mode');
+  });
+
+  it.each([
+    { isInputActive: false, useTerminalBuffer: true },
+    { isInputActive: true, useTerminalBuffer: false },
+  ])('retains the mode when the input has no mode label: %j', (state) => {
+    const { lastFrame } = renderWithWidth(
+      120,
+      createMockUIState({
+        ...state,
+        showAutoAcceptIndicator: ApprovalMode.YOLO,
+      }),
+    );
+    expect(lastFrame()).toContain('YOLO mode');
+    expect(lastFrame()).toContain('tab to cycle');
+  });
+
   it('shows deferred IDE connection progress', () => {
     const { lastFrame } = renderWithWidth(
       120,
@@ -673,7 +688,7 @@ describe('<Footer />', () => {
       expect(frame).toContain('████░░░░ 34% context');
     });
 
-    it('wraps long status line output without growing past two lines', () => {
+    it('keeps a single long status line on one line without wrapping', () => {
       const longLine = [
         'visible-start',
         ...Array.from({ length: 40 }, (_, index) => `chunk-${index}`),
@@ -685,10 +700,33 @@ describe('<Footer />', () => {
         respectUserColors: false,
         hideContextIndicator: false,
       });
-      const { lastFrame } = renderWithWidth(16, createMockUIState());
+      useTerminalSizeMock.mockReturnValue({ columns: 24, rows: 24 });
+      const mockSettings = createMockSettings();
+      const { lastFrame } = render(
+        <Box width={24}>
+          <SettingsContext.Provider value={mockSettings}>
+            <ConfigContext.Provider value={createMockConfig() as never}>
+              <KeypressProvider kittyProtocolEnabled={false}>
+                <VimModeProvider settings={mockSettings}>
+                  <UIStateContext.Provider value={createMockUIState()}>
+                    <Footer />
+                  </UIStateContext.Provider>
+                </VimModeProvider>
+              </KeypressProvider>
+            </ConfigContext.Provider>
+          </SettingsContext.Provider>
+        </Box>,
+      );
       const frame = lastFrame()!;
+      const statusRows = frame
+        .split('\n')
+        .filter(
+          (line) => line.includes('visible-start') || line.includes('chunk-'),
+        );
+      expect(statusRows).toHaveLength(1);
+      expect(statusRows[0]).toContain('…');
       expect(frame).toContain('visible-start');
-      expect(frame).toContain('chunk-10');
+      expect(frame).not.toContain('chunk-5');
       expect(frame).not.toContain('hidden-tail');
       expect(frame).not.toContain('? for shortcuts');
     });
@@ -722,6 +760,39 @@ describe('<Footer />', () => {
       });
       const { lastFrame } = renderWithWidth(120, createMockUIState());
       expect(lastFrame()).not.toContain('? for shortcuts');
+    });
+
+    it('keeps footer height constant across Responding and Idle when status line is active in VP mode', () => {
+      useStatusLineMock.mockReturnValue({
+        lines: ['status info'],
+        useThemeColors: false,
+        respectUserColors: false,
+        hideContextIndicator: false,
+      });
+      const responding = renderWithWidth(
+        120,
+        createMockUIState({
+          isInputActive: true,
+          useTerminalBuffer: true,
+          streamingState: StreamingState.Responding,
+          showAutoAcceptIndicator: ApprovalMode.AUTO,
+        }),
+      );
+      const idle = renderWithWidth(
+        120,
+        createMockUIState({
+          isInputActive: true,
+          useTerminalBuffer: true,
+          streamingState: StreamingState.Idle,
+          showAutoAcceptIndicator: ApprovalMode.AUTO,
+        }),
+      );
+      expect(responding.lastFrame()!.split('\n').length).toBe(
+        idle.lastFrame()!.split('\n').length,
+      );
+      expect(responding.lastFrame()).not.toContain(
+        'Enter to steer · Ctrl+Q to queue',
+      );
     });
 
     it('renders status line with respectUserColors enabled', () => {

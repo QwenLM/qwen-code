@@ -9,15 +9,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useLoadingIndicator } from './useLoadingIndicator.js';
 import { StreamingState } from '../types.js';
-import { PHRASE_CHANGE_INTERVAL_MS } from './usePhraseCycler.js';
 import * as i18n from '../../i18n/index.js';
-
-const MOCK_WITTY_PHRASES = ['Phrase 1', 'Phrase 2', 'Phrase 3'];
 
 describe('useLoadingIndicator', () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.spyOn(i18n, 'ta').mockReturnValue(MOCK_WITTY_PHRASES);
     vi.spyOn(i18n, 't').mockImplementation((key) => key);
   });
 
@@ -32,24 +28,23 @@ describe('useLoadingIndicator', () => {
       useLoadingIndicator(StreamingState.Idle),
     );
     expect(result.current.elapsedTime).toBe(0);
-    expect(MOCK_WITTY_PHRASES).toContain(result.current.currentLoadingPhrase);
+    expect(result.current.currentLoadingPhrase).toBeUndefined();
   });
 
-  it('should reflect values when Responding', async () => {
+  it('should track elapsed time without witty phrases when Responding', async () => {
     const { result } = renderHook(() =>
       useLoadingIndicator(StreamingState.Responding),
     );
 
-    // Initial state before timers advance
     expect(result.current.elapsedTime).toBe(0);
-    expect(MOCK_WITTY_PHRASES).toContain(result.current.currentLoadingPhrase);
+    expect(result.current.currentLoadingPhrase).toBeUndefined();
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(PHRASE_CHANGE_INTERVAL_MS + 1);
+      await vi.advanceTimersByTimeAsync(15_001);
     });
 
-    // Phrase should cycle if PHRASE_CHANGE_INTERVAL_MS has passed
-    expect(MOCK_WITTY_PHRASES).toContain(result.current.currentLoadingPhrase);
+    expect(result.current.elapsedTime).toBe(15);
+    expect(result.current.currentLoadingPhrase).toBeUndefined();
   });
 
   it('should show waiting phrase and retain elapsedTime when WaitingForConfirmation', async () => {
@@ -79,7 +74,7 @@ describe('useLoadingIndicator', () => {
     expect(result.current.elapsedTime).toBe(60);
   });
 
-  it('should reset elapsedTime and use a witty phrase when transitioning from WaitingForConfirmation to Responding', async () => {
+  it('should reset elapsedTime and clear waiting phrase when transitioning from WaitingForConfirmation to Responding', async () => {
     const { result, rerender } = renderHook(
       ({ streamingState }) => useLoadingIndicator(streamingState),
       { initialProps: { streamingState: StreamingState.Responding } },
@@ -102,7 +97,7 @@ describe('useLoadingIndicator', () => {
       rerender({ streamingState: StreamingState.Responding });
     });
     expect(result.current.elapsedTime).toBe(0); // Should reset
-    expect(MOCK_WITTY_PHRASES).toContain(result.current.currentLoadingPhrase);
+    expect(result.current.currentLoadingPhrase).toBeUndefined();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
@@ -126,7 +121,7 @@ describe('useLoadingIndicator', () => {
     });
 
     expect(result.current.elapsedTime).toBe(0);
-    expect(MOCK_WITTY_PHRASES).toContain(result.current.currentLoadingPhrase);
+    expect(result.current.currentLoadingPhrase).toBeUndefined();
 
     // Timer should not advance
     await act(async () => {
@@ -138,13 +133,7 @@ describe('useLoadingIndicator', () => {
   it('should pause elapsedTime while a tool is executing', async () => {
     const { result, rerender } = renderHook(
       ({ isToolExecuting }) =>
-        useLoadingIndicator(
-          StreamingState.Responding,
-          undefined,
-          0,
-          0,
-          isToolExecuting,
-        ),
+        useLoadingIndicator(StreamingState.Responding, 0, 0, isToolExecuting),
       { initialProps: { isToolExecuting: false } },
     );
 
@@ -177,7 +166,6 @@ describe('useLoadingIndicator', () => {
       ({ currentCandidatesTokens, currentStreamingChars, isToolExecuting }) =>
         useLoadingIndicator(
           StreamingState.Responding,
-          undefined,
           currentCandidatesTokens,
           currentStreamingChars,
           isToolExecuting,
@@ -221,7 +209,6 @@ describe('useLoadingIndicator', () => {
       ({ currentCandidatesTokens, currentStreamingChars, isToolExecuting }) =>
         useLoadingIndicator(
           StreamingState.Responding,
-          undefined,
           currentCandidatesTokens,
           currentStreamingChars,
           isToolExecuting,
@@ -305,7 +292,6 @@ describe('useLoadingIndicator', () => {
         ({ streamingState, currentCandidatesTokens, currentStreamingChars }) =>
           useLoadingIndicator(
             streamingState,
-            undefined,
             currentCandidatesTokens,
             currentStreamingChars,
           ),
@@ -338,7 +324,6 @@ describe('useLoadingIndicator', () => {
         ({ streamingState, currentCandidatesTokens, currentStreamingChars }) =>
           useLoadingIndicator(
             streamingState,
-            undefined,
             currentCandidatesTokens,
             currentStreamingChars,
           ),
@@ -387,7 +372,6 @@ describe('useLoadingIndicator', () => {
         ({ streamingState, currentCandidatesTokens, currentStreamingChars }) =>
           useLoadingIndicator(
             streamingState,
-            undefined,
             currentCandidatesTokens,
             currentStreamingChars,
           ),

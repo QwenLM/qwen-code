@@ -15,7 +15,7 @@ import {
   getToolInvalidReasons,
 } from './utils.js';
 import type { MCPServerDisplayInfo } from './types.js';
-import { MCPServerStatus } from '@qwen-code/qwen-code-core';
+import { MCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 
 describe('MCP utils', () => {
   describe('groupServersBySource', () => {
@@ -105,9 +105,9 @@ describe('MCP utils', () => {
 
   describe('getStatusIcon', () => {
     it('should return correct icons for each status', () => {
-      expect(getStatusIcon(MCPServerStatus.CONNECTED)).toBe('✓');
+      expect(getStatusIcon(MCPServerStatus.CONNECTED)).toBe('●');
       expect(getStatusIcon(MCPServerStatus.CONNECTING)).toBe('…');
-      expect(getStatusIcon(MCPServerStatus.DISCONNECTED)).toBe('✗');
+      expect(getStatusIcon(MCPServerStatus.DISCONNECTED)).toBe('×');
       expect(getStatusIcon('unknown' as MCPServerStatus)).toBe('?');
     });
   });

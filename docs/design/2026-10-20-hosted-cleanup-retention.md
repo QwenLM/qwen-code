@@ -16,7 +16,10 @@ Retain the original binding through an authoritative cleanup-debt projection,
 rather than introduce release-success tombstones with an arbitrary lifetime.
 The projection is written in the same transaction as the native journal event.
 It protects the complete original binding family until every debt is confirmed.
-Retention stays disabled by default. No release authorization is relaxed.
+No release authorization is relaxed. Once end-to-end MySQL 8.4 acceptance
+landed in #19397 (with MariaDB excluded from ongoing database support per
+#15827), the separate `retention.enabled` toggle was removed so Runtime
+retention runs whenever the Runtime Broker is enabled.
 
 ## Projection
 
@@ -81,9 +84,11 @@ release that cannot be proven.
 ## Affected components
 
 Native journal commit, schema initialization and validation, Runtime retention
-guards, and permanently retired Session reference collection. The public API,
-Hosted descriptor format, Runtime release route and default deployment switches
-remain compatible.
+guards and scheduling configuration, and permanently retired Session reference
+collection. The public API, Hosted descriptor format and Runtime release route
+remain compatible; after #19397 completed acceptance, the separate
+`retention.enabled` switch was removed so retention activates with the Runtime
+Broker.
 
 ## Validation and acceptance
 
@@ -97,7 +102,10 @@ remain compatible.
 - Preserve legacy or stale-stamped journals and release their protection only
   after permanent journal collection.
 - Verify fresh and forward schema initialization on H2 and MySQL 8.4, including
-  independent standalone/Flyway inventories. Runtime retention stays off.
+  independent standalone/Flyway inventories and end-to-end replacement Harness
+  recovery (#19397). With acceptance complete on MySQL 8.4, the separate
+  `retention.enabled` switch is removed and Runtime retention activates with
+  the Runtime Broker.
 
 ## Open questions
 

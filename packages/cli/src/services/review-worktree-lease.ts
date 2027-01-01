@@ -22,7 +22,7 @@ import {
   relative,
   resolve,
 } from 'node:path';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import {
   LEASE_PREFIX,

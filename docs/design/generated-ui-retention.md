@@ -12,7 +12,9 @@ same-workspace navigation, New task, and main/split-view handoffs.
 Ordinary MCP Apps and manually installed extensions keep their existing
 lifecycle. Refresh, page closure, export, and session forks do not preserve or
 transfer live activations. No interaction snapshots are persisted, and there
-are no new daemon routes or protocol fields.
+are no new daemon routes or protocol fields. Values a card saves on purpose are
+a separate mechanism; see
+[generated-ui-view-state.md](generated-ui-view-state.md).
 
 ## Identity and ownership
 
@@ -67,9 +69,10 @@ but keeps identity records, so recovery cannot silently restart them. Deletion,
 rewind, epoch changes, eviction, expiry, and changed resources likewise preserve
 released records. Only actual scope retirement forgets its records.
 
-Released eligible cards offer **Reopen interactive view**. **Reopen and reset**
-also resets retained, stopped, or failed cards. Both create a fresh activation
-from the saved original content and display the interaction-loss notice.
+Released eligible cards offer **Reopen interactive view** with the
+interaction-loss notice. **Reset view**, in the card's own menu, also resets
+retained, stopped, or failed cards and carries the notice as its tooltip. Both
+create a fresh activation from the saved original content.
 
 ## Validation and acceptance
 

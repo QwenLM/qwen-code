@@ -5,13 +5,14 @@
  */
 
 import {
-  AuthType,
   buildLearnSkillPrompt,
   buildLearnVideoSkillRequest,
-  expandHomeDir,
   parseLearnVideoInput,
-  readPathFromWorkspace,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/memory/learn-skill-agent.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { readPathFromWorkspace } from '@qwen-code/qwen-code-core/utils/pathReader.js';
+import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { resolveProjectSkillsAnchorRoot } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
 import type { Part } from '@google/genai';
 import { t } from '../../i18n/index.js';
 import type {
@@ -55,7 +56,7 @@ export const learnCommand: SlashCommand = {
       };
     }
 
-    const projectRoot = config.getProjectRoot();
+    const projectRoot = resolveProjectSkillsAnchorRoot(config);
     const video = parseLearnVideoInput(rawInput);
 
     if (video) {

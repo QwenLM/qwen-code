@@ -21,18 +21,20 @@
 
 import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { modsWanted } from '../../services/display-translation-mod.js';
 import {
   createElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
 // Must evaluate before '@opentui/core': the asset-root side effect has to be
 // in place before @opentui/core's module evaluation resolves the native
-// library path (see opentui-assets.ts).
-import './opentui-assets.js';
+// library path.
+import './opentui-assets-init.js';
 import {
   createCliRenderer,
   type CliRenderer,
@@ -47,15 +49,16 @@ import {
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 import { modBandInput } from '../utils/mod-band-tree.js';
 import type { PartListUnion } from '@google/genai';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { registerSession } from '@qwen-code/qwen-code-core/services/session-registry.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   createDebugLogger,
-  initShellAstParser,
   isDebugLogFileEnabled,
-  registerSession,
-  SessionEndReason,
-  ToolConfirmationOutcome,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
+import { initParser as initShellAstParser } from '@qwen-code/qwen-code-core/utils/shellAstParser.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
   VimModeProvider,
@@ -87,6 +90,12 @@ import {
 } from '../types.js';
 import { useUpdateNoticeFlush } from './use-update-notice-flush.js';
 import { applyOpenTuiTheme } from './theme.js';
+import {
+  ScreenReaderOutputWriter,
+  resolveScreenReaderPolicy,
+  screenReaderRendererOptions,
+} from './a11y-screen-reader.js';
+import { ScreenReaderPresentation } from './screen-reader-presentation.js';
 import { getActiveOpenTuiTheme } from './theme-parity.js';
 import { useLogger } from '../hooks/useLogger.js';
 import { useVim, type VimBuffer } from '../hooks/vim.js';
@@ -94,6 +103,7 @@ import { createVimBuffer } from './vim-buffer.js';
 import { useAwaySummary } from '../hooks/useAwaySummary.js';
 import type { UpdateObject } from '../utils/updateCheck.js';
 import { OpenTuiApp } from './opentui-app-shell.js';
+import { useAgentApprovals } from './agent-approvals.js';
 import { useFollowupSuggestionGeneration } from './followup-generation.js';
 import { useTerminalFocus } from './focus-tracking.js';
 import type { OpenTuiDialogRequest } from './commands-registry.js';
@@ -107,7 +117,10 @@ import {
 } from './live-turn.js';
 import type { LiveHistoryItem } from './live-session-model.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
-import { ensureConfigInitialized } from './live-session.js';
+import {
+  ensureConfigInitialized,
+  type WaitingCallInfo,
+} from './live-session.js';
 import { consumeLastRenderError } from './opentui-error-boundary.js';
 import { createExitGuard, exitGuardHint } from './exit-guard.js';
 import { exitSession } from './exit-lifecycle.js';
@@ -143,6 +156,7 @@ interface OpenTuiEntryAppProps {
   capturedText: string;
   /** Boot-computed auth auto-open request (U-6); null when none. */
   initialDialog: OpenTuiDialogRequest | null;
+  screenReaderPresentation?: ScreenReaderPresentation;
 }
 
 function OpenTuiEntryApp({
@@ -154,6 +168,7 @@ function OpenTuiEntryApp({
   extensionRefreshState,
   capturedText,
   initialDialog,
+  screenReaderPresentation,
 }: OpenTuiEntryAppProps) {
   const { width, height } = useTerminalDimensions();
   const { toggleVimEnabled } = useVimModeActions();
@@ -183,10 +198,19 @@ function OpenTuiEntryApp({
     submit,
     interrupt,
     resetTranscript: resetLiveTranscript,
-    settleWaitingCall,
+    settleWaitingCall: settleLiveCall,
   } = live;
-  // The session the transcript belongs to, taken each time it is replaced:
-  // a session switch replaces it after the core adopted the new session.
+  const liveItemsRef = useRef(live.items);
+  liveItemsRef.current = live.items;
+  const appendTranscript = useCallback(
+    (event: OpenTuiStreamEvent) => {
+      const items = applyEvent(event);
+      if (items) liveItemsRef.current = items;
+      return items;
+    },
+    [applyEvent],
+  );
+  // The transcript changes sessions after the core adopts the new session.
   const [transcriptSessionId, setTranscriptSessionId] = useState(() =>
     config.getSessionId(),
   );
@@ -196,6 +220,30 @@ function OpenTuiEntryApp({
       setTranscriptSessionId(config.getSessionId());
     },
     [config, resetLiveTranscript],
+  );
+  const [foregroundShellFocused, setForegroundShellFocused] = useState(false);
+  const { agentCalls, settleAgentCall } = useAgentApprovals({
+    config,
+    sessionId: transcriptSessionId,
+    composer: composerHandle,
+    foregroundShellFocused,
+    notify: useCallback(
+      (text) => void applyEvent({ type: 'info', text }),
+      [applyEvent],
+    ),
+  });
+  const agentToolCall = agentCalls[0];
+  const liveToolCall = live.waitingCalls[0];
+  const visibleAgentToolCallRef = useRef<WaitingCallInfo | null>(null);
+  const onAgentToolCallVisible = useCallback((call: WaitingCallInfo | null) => {
+    visibleAgentToolCallRef.current = call;
+  }, []);
+  const settleWaitingCall = useCallback(
+    (callId: string) => {
+      settleLiveCall(callId);
+      settleAgentCall(callId);
+    },
+    [settleLiveCall, settleAgentCall],
   );
   // The Mods' band above the prompt. OpenTUI has no session survey.
   useEffect(() => {
@@ -301,15 +349,34 @@ function OpenTuiEntryApp({
 
   // --- startup warnings + resume replay --------------------------------------
   useEffect(() => {
+    let active = true;
+    const emitted = new Set(startupWarnings);
     if (startupHistory.length) {
       resetTranscript(projectHistoryToStreamEvents(startupHistory, { config }));
     }
     for (const warning of startupWarnings) {
       applyEvent({ type: 'warning', text: warning });
     }
-    return getInteractiveModSession(config)?.subscribe((text) => {
+    void ensureConfigInitialized(config).then(
+      () => {
+        if (!active) return;
+        const warnings =
+          typeof config.getWarnings === 'function' ? config.getWarnings() : [];
+        for (const warning of warnings) {
+          if (emitted.has(warning)) continue;
+          emitted.add(warning);
+          applyEvent({ type: 'warning', text: warning });
+        }
+      },
+      () => undefined,
+    );
+    const unsubscribe = getInteractiveModSession(config)?.subscribe((text) => {
       applyEvent({ type: 'info', text });
     });
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -348,10 +415,10 @@ function OpenTuiEntryApp({
   useEffect(() => {
     streamingRef.current = live.streaming;
   }, [live.streaming]);
-  const waitingCallsRef = useRef(live.waitingCalls);
-  useEffect(() => {
-    waitingCallsRef.current = live.waitingCalls;
-  }, [live.waitingCalls]);
+  const liveToolCallRef = useRef(liveToolCall);
+  useLayoutEffect(() => {
+    liveToolCallRef.current = liveToolCall;
+  }, [liveToolCall]);
   // ink AppContainer's ctrl+O / alt+T toggle: one app-wide flag that forces
   // every committed thought open. It lives here rather than in the transcript
   // so the keystroke still lands while a dialog or a confirmation owns the
@@ -371,7 +438,7 @@ function OpenTuiEntryApp({
     if (slashGateway.isCommitInProgress()) return;
     if (key.name === 'd' && composerHandle.current?.getText()) return;
     const guardKey = key.name === 'd' ? 'ctrl-d' : 'ctrl-c';
-    const parked = waitingCallsRef.current[0];
+    const parked = visibleAgentToolCallRef.current ?? liveToolCallRef.current;
     // Ink pre-arms C before cleanup; D only arms at an idle/confirmation boundary.
     if (key.name === 'c' || parked || !streamingRef.current) {
       if (exitGuard.press(guardKey) === 'exit') {
@@ -398,18 +465,28 @@ function OpenTuiEntryApp({
   });
 
   // --- seams handed to the shell ---------------------------------------------
-  // The main transcript's reply rows, which the Mods may draw.
+  const modsEnabled = modsWanted(settings);
   const modRows = useMemo(
-    () => ({ config, sessionId: transcriptSessionId }),
-    [config, transcriptSessionId],
+    () =>
+      modsEnabled ? { config, sessionId: transcriptSessionId } : undefined,
+    [config, modsEnabled, transcriptSessionId],
   );
-  const renderMain = useCallback(
-    (shell?: { owner: ForegroundShellOwner | null; focused: boolean }) => (
-      <box flexDirection="column">
+  // The quit summary shares this seam: the screen-reader reseed matches
+  // spoken rows by rendered text, so divergent display options would
+  // re-announce the whole window before exit.
+  const renderTranscript = useCallback(
+    (
+      items: readonly LiveHistoryItem[],
+      shell?: { owner: ForegroundShellOwner | null; focused: boolean },
+      awaitingCallId?: string,
+      onRunCommand?: (command: string) => void,
+    ) => (
+      <box id="screen-reader-history" flexDirection="column">
         {/* The transcript box carries two columns of margin on each side, so
             its content budget is 4 short of the terminal width. */}
         <OpenTuiTranscriptView
-          items={live.items}
+          screenReader={Boolean(screenReaderPresentation)}
+          items={items}
           modRows={modRows}
           availableWidth={Math.max(0, width - 4)}
           availableTerminalHeight={height}
@@ -420,21 +497,36 @@ function OpenTuiEntryApp({
             settings.merged.ui?.showToolCallDetails !== false
           }
           mouseTracking={settings.merged.ui?.mouseTracking !== false}
-          awaitingCallId={live.waitingCalls[0]?.callId}
+          awaitingCallId={awaitingCallId}
           activeShellCallId={shell?.owner?.callId}
           focusedShellCallId={shell?.focused ? shell.owner?.callId : undefined}
+          workingDirectory={config.getTargetDir()}
+          onRunCommand={onRunCommand}
+          bannerContextFiles={
+            !config.getScreenReader() && !settings.merged.ui?.hideBanner
+              ? (config.getContextFilePaths?.() ?? [])
+              : undefined
+          }
         />
       </box>
     ),
     [
-      live.items,
-      live.waitingCalls,
+      config,
       width,
       height,
       thoughtsExpanded,
       settings,
       modRows,
+      screenReaderPresentation,
     ],
+  );
+  const renderMain = useCallback(
+    (
+      shell?: { owner: ForegroundShellOwner | null; focused: boolean },
+      awaitingCallId = liveToolCall?.callId,
+      onRunCommand?: (command: string) => void,
+    ) => renderTranscript(live.items, shell, awaitingCallId, onRunCommand),
+    [renderTranscript, live.items, liveToolCall],
   );
 
   const handleRenderError = useCallback(
@@ -468,26 +560,55 @@ function OpenTuiEntryApp({
   const [quittingItems, setQuittingItems] = useState<
     readonly LiveHistoryItem[] | null
   >(null);
+  const screenReaderOwner = useMemo(
+    () => [config, transcriptSessionId],
+    [config, transcriptSessionId],
+  );
+  useLayoutEffect(() => {
+    screenReaderPresentation?.setHistory(
+      screenReaderOwner,
+      quittingItems ?? live.items,
+      quittingItems !== null,
+    );
+  }, [screenReaderPresentation, screenReaderOwner, live.items, quittingItems]);
+
   const quitRequested = useRef(false);
   const handleQuit = useCallback(
-    (messages: readonly HistoryItem[]) => {
+    (messages: readonly HistoryItem[], invocationItemId?: number) => {
       if (quitRequested.current) return;
       quitRequested.current = true;
       if (!messages.length) {
         void exitSession(config, 0);
         return;
       }
-      setQuittingItems(
-        foldBatch(
-          projectHistoryToStreamEvents(messages, {
-            config,
-            stats: getSessionStats(),
-          }),
-        ),
+      let items = foldBatch(
+        projectHistoryToStreamEvents(messages, {
+          config,
+          stats: getSessionStats(),
+        }),
       );
+      if (screenReaderPresentation && invocationItemId !== undefined) {
+        const invocation = liveItemsRef.current.find(
+          (item) =>
+            item.kind === 'user' &&
+            (item.canonicalHistoryItem?.id ?? item.historyId) ===
+              invocationItemId,
+        );
+        const closingUser = messages[0];
+        if (invocation && closingUser?.type === 'user') {
+          items = items.map((item) =>
+            item.kind === 'user' && item.historyId === closingUser.id
+              ? invocation
+              : item,
+          );
+        }
+      }
+      // The summary can unmount watchers before the delayed exitSession runs.
+      prepareFileWatchersForProcessExit();
+      setQuittingItems(items);
       config.getLlmClient()?.requestShutdown();
     },
-    [config, getSessionStats],
+    [config, getSessionStats, screenReaderPresentation],
   );
   useEffect(() => {
     if (quittingItems === null) return;
@@ -498,19 +619,16 @@ function OpenTuiEntryApp({
   }, [config, quittingItems]);
 
   if (quittingItems !== null) {
-    return (
-      <box flexDirection="column">
-        <OpenTuiTranscriptView
-          items={quittingItems}
-          availableWidth={Math.max(0, width - 4)}
-          availableTerminalHeight={height}
-        />
-      </box>
+    return renderTranscript(
+      quittingItems,
+      undefined,
+      visibleAgentToolCallRef.current?.callId ?? liveToolCall?.callId,
     );
   }
 
   return (
     <OpenTuiApp
+      screenReader={Boolean(screenReaderPresentation)}
       config={config}
       settings={settings}
       logger={logger}
@@ -531,7 +649,7 @@ function OpenTuiEntryApp({
       onToggleVim={toggleVimEnabled}
       vimMode={vimEnabled ? vimMode : undefined}
       onTranscriptReset={resetTranscript}
-      onTranscriptEvent={applyEvent}
+      onTranscriptEvent={appendTranscript}
       onStartNewSession={handleStartNewSession}
       updateNotice={updateNotice}
       exitHint={exitHint}
@@ -547,8 +665,11 @@ function OpenTuiEntryApp({
       messageQueue={live.messageQueue}
       onPopQueue={live.popQueue}
       foregroundShellControl={live}
+      onForegroundShellFocusChange={setForegroundShellFocused}
       waitingToolCalls={live.waitingCalls}
-      onToolCallSettled={live.settleWaitingCall}
+      agentToolCall={agentToolCall}
+      onAgentToolCallVisible={onAgentToolCallVisible}
+      onToolCallSettled={settleWaitingCall}
       onRenderError={handleRenderError}
       composerHandle={composerHandle}
       vim={{
@@ -588,6 +709,7 @@ export async function startOpenTuiUI(
     debugLogger.warn('Shell AST parser warm-up failed:', err);
   });
 
+  const screenReader = config.getScreenReader();
   let renderer: CliRenderer;
   try {
     renderer = await createCliRenderer({
@@ -605,7 +727,18 @@ export async function startOpenTuiUI(
       ],
       // ink's ui.mouseTracking gate: off means no SGR mouse mode, so the
       // terminal keeps native right-click menus and OSC 8 link clicks.
-      useMouse: settings.merged.ui?.mouseTracking !== false,
+      useMouse: !screenReader && settings.merged.ui?.mouseTracking !== false,
+      ...(screenReader
+        ? {
+            ...screenReaderRendererOptions(
+              resolveScreenReaderPolicy({ screenReader }),
+            ),
+            bufferedOutput: 'memory' as const,
+            externalOutputMode: 'passthrough' as const,
+            consoleMode: 'disabled' as const,
+            clearOnShutdown: false,
+          }
+        : {}),
     });
   } catch (err) {
     debugLogger.error('OpenTUI renderer initialization failed:', err);
@@ -624,6 +757,20 @@ export async function startOpenTuiUI(
   // to ink instead of crashing the process (B2).
   const root = createRoot(renderer);
   let runtime: OpenTuiRuntime | null = null;
+  const presentation = screenReader
+    ? new ScreenReaderPresentation(
+        new ScreenReaderOutputWriter(
+          (text) => {
+            process.stdout.write(text);
+          },
+          () => process.stdout.columns ?? 80,
+        ),
+      )
+    : undefined;
+  const detachScreenReader = presentation?.observeFrames(
+    renderer,
+    () => renderer.root,
+  );
   try {
     // Start the one shared initialization flight before anything can load
     // commands or submit; the turn path and the registry loader both await
@@ -631,6 +778,7 @@ export async function startOpenTuiUI(
     const initialization = ensureConfigInitialized(config);
     const version = await getCliVersion();
     if (
+      !screenReader &&
       !settings.merged.ui?.hideWindowTitle &&
       settings.merged.ui?.showStatusInTitle !== false
     ) {
@@ -684,6 +832,7 @@ export async function startOpenTuiUI(
               extensionRefreshState={options.extensionRefreshState}
               capturedText={capturedText}
               initialDialog={initialDialog}
+              screenReaderPresentation={presentation}
             />
           </VimModeProvider>
         ),
@@ -700,6 +849,8 @@ export async function startOpenTuiUI(
 
     registerCleanup(async () => {
       runtime!.dualOutputBridge?.finalizeAssistantMessage();
+      detachScreenReader?.();
+      presentation?.dispose();
       root.unmount();
       renderer.destroy();
       await runtime!.shutdown();
@@ -749,10 +900,12 @@ export async function startOpenTuiUI(
 
     // Announce this session only after the teardown cleanup above is armed
     // (ink startInteractiveUI ordering).
+    const storageProjectRoot = config.storage?.getProjectRoot?.();
     config.trackSessionRegistration(
       registerSession({
         sessionId: config.getSessionId(),
         cwd: config.getTargetDir(),
+        ...(storageProjectRoot ? { projectRoot: storageProjectRoot } : {}),
         qwenVersion: version,
         kind: 'tui',
       }),
@@ -767,6 +920,8 @@ export async function startOpenTuiUI(
     );
     try {
       runtime?.dualOutputBridge?.finalizeAssistantMessage();
+      detachScreenReader?.();
+      presentation?.dispose();
       root.unmount();
       renderer.destroy();
       if (runtime) await runtime.shutdown();

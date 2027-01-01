@@ -1,3 +1,8 @@
+import { runWithCodeModeFields } from '../code-mode/tool-call-runtime.js';
+import { assert } from 'vitest';
+import { CronDeleteTool } from './cron-delete.js';
+import { CronListTool } from './cron-list.js';
+import { LoopWakeupTool } from './loop-wakeup.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -6,7 +11,10 @@ import { CronCreateTool } from './cron-create.js';
 import { CronScheduler } from '../services/cronScheduler.js';
 import { readCronTasks } from '../services/cronTasksFile.js';
 import { Storage } from '../config/storage.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  todoWorkChainContext,
+} from '../utils/promptIdContext.js';
 import type { CurrentSessionScheduledTaskCreator } from '../config/config.js';
 
 let tmpDir: string;
@@ -48,6 +56,67 @@ describe('CronCreateTool', () => {
 
   it('has the correct name', () => {
     expect(tool.name).toBe('cron_create');
+  });
+
+  it('cancels scheduled jobs using only their Code Mode handles', async () => {
+    const signal = new AbortController().signal;
+    const cron = await runWithCodeModeFields(() =>
+      tool.build({ cron: '*/5 * * * *', prompt: 'check' }).execute(signal),
+    );
+    const prompt = 'x'.repeat(60) + ' omitted wakeup suffix';
+    const wakeup = await runWithCodeModeFields(() =>
+      new LoopWakeupTool(config)
+        .build({ delaySeconds: 90, prompt })
+        .execute(signal),
+    );
+    const listing = new CronListTool(config).build({});
+    const direct = await listing.execute(signal);
+    expect(direct.codeModeData).toBeUndefined();
+    const listed = await runWithCodeModeFields(() => listing.execute(signal));
+    expect(listed.llmContent).toEqual(direct.llmContent);
+    expect(listed.returnDisplay).toEqual(direct.returnDisplay);
+    const cronFields = cron.codeModeData;
+    const wakeupFields = wakeup.codeModeData;
+    assert(
+      cronFields &&
+        'fields' in cronFields &&
+        typeof cronFields.fields['id'] === 'string',
+    );
+    assert(
+      wakeupFields &&
+        'fields' in wakeupFields &&
+        typeof wakeupFields.fields['id'] === 'string',
+    );
+    expect(wakeupFields.fields).toMatchObject({
+      delay_seconds: 90,
+      scheduled_for: expect.any(String),
+    });
+    expect(listed.codeModeData).toEqual({
+      fields: {
+        jobs: expect.arrayContaining([
+          expect.objectContaining({
+            id: cronFields.fields['id'],
+            schedule: '*/5 * * * *',
+            prompt: 'check',
+          }),
+          expect.objectContaining({
+            id: wakeupFields.fields['id'],
+            scheduled_for: wakeupFields.fields['scheduled_for'],
+            prompt: 'x'.repeat(57) + '...',
+            prompt_truncated: true,
+          }),
+        ]),
+      },
+    });
+    const remove = new CronDeleteTool(config);
+    for (const id of [cronFields.fields['id'], wakeupFields.fields['id']]) {
+      expect(
+        (await remove.build({ id }).execute(signal)).error,
+      ).toBeUndefined();
+    }
+    expect(
+      (await runWithCodeModeFields(() => listing.execute(signal))).codeModeData,
+    ).toEqual({ fields: { jobs: [] } });
   });
 
   it('creates a recurring job by default', async () => {
@@ -153,6 +222,20 @@ describe('CronCreateTool', () => {
 
     const tasks = await readCronTasks(tmpDir);
     expect(tasks).toHaveLength(0);
+  });
+
+  it('records the creating work chain on session-only jobs', async () => {
+    const create = (durable: boolean) =>
+      todoWorkChainContext.run('chain-1', () =>
+        tool
+          .build({ cron: '*/5 * * * *', prompt: 'check the batch', durable })
+          .execute(new AbortController().signal),
+      );
+    await create(true);
+    expect(config._scheduler.hasWorkFromChain('chain-1')).toBe(false);
+
+    await create(false);
+    expect(config._scheduler.hasWorkFromChain('chain-1')).toBe(true);
   });
 
   it('creates a durable task in the current daemon session', async () => {

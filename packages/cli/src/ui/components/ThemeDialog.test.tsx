@@ -7,7 +7,7 @@
 import { render } from 'ink-testing-library';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ThemeDialog } from './ThemeDialog.js';
-import { LoadedSettings } from '../../config/settings.js';
+import { LoadedSettings, SettingScope } from '../../config/settings.js';
 import { KeypressProvider } from '../contexts/KeypressContext.js';
 import { SettingsContext } from '../contexts/SettingsContext.js';
 import { DEFAULT_THEME, themeManager } from '../themes/theme-manager.js';
@@ -72,6 +72,27 @@ describe('ThemeDialog Snapshots', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps the active theme visible in a short narrow dialog', () => {
+    const settings = createMockSettings({ ui: { theme: DEFAULT_THEME.name } });
+    const { lastFrame } = render(
+      <SettingsContext.Provider value={settings}>
+        <KeypressProvider kittyProtocolEnabled={false}>
+          <ThemeDialog
+            {...baseProps}
+            settings={settings}
+            terminalWidth={40}
+            availableTerminalHeight={11}
+          />
+        </KeypressProvider>
+      </SettingsContext.Provider>,
+    );
+    const frame = lastFrame()!;
+    expect(frame).toContain(DEFAULT_THEME.name);
+    expect(frame).toContain('Enter');
+    expect(frame).not.toContain('fibonacci');
+    expect(frame.split('\n').length).toBeLessThanOrEqual(11);
+  });
+
   it('should render correctly in theme selection mode', () => {
     const settings = createMockSettings();
     const { lastFrame } = render(
@@ -104,5 +125,27 @@ describe('ThemeDialog Snapshots', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
 
     expect(lastFrame()).toMatchSnapshot();
+  });
+
+  it('defaults to Workspace scope when workspace settings already override ui.theme', async () => {
+    const onSelect = vi.fn();
+    const settings = createMockSettings(
+      { ui: { theme: 'GitHub' } },
+      { ui: { theme: 'Qwen Dark' } },
+    );
+    const { stdin } = render(
+      <SettingsContext.Provider value={settings}>
+        <KeypressProvider kittyProtocolEnabled={false}>
+          <ThemeDialog {...baseProps} onSelect={onSelect} settings={settings} />
+        </KeypressProvider>
+      </SettingsContext.Provider>,
+    );
+
+    act(() => {
+      stdin.write('\r');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(onSelect).toHaveBeenCalledWith('Qwen Dark', SettingScope.Workspace);
   });
 });

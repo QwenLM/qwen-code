@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument } from 'yaml';
 
 import {
@@ -11,6 +19,8 @@ import {
   CI_PLUMBING_STEPS,
   GATE_FILES,
   TEXT_ACCEPT,
+  WORKFLOW_GATE_FILES,
+  detectTrialMergeBaseTip,
   extractLintGateSlice,
   findStaleGateFiles,
   ignoreLines,
@@ -59,6 +69,7 @@ test('pins the gate file list', () => {
     'scripts/lint.js',
     'scripts/lint-scope.js',
     'eslint.config.js',
+    '.oxlintrc.json',
     'eslint.legacy-filenames.mjs',
     'eslint.legacy-core-barrel-imports.mjs',
     '.prettierrc.json',
@@ -344,12 +355,17 @@ function prettierFetch(
     baseScope = {},
     headScope = {},
     truncated = false,
+    // Per-side flags: a single shared one cannot tell the two halves of
+    // `baseTree.truncated || headTree.truncated` apart, so each arm would
+    // survive its own removal. `truncated` stays as shorthand for both.
+    baseTruncated = truncated,
+    headTruncated = truncated,
     baseRef = BASE_REF,
   },
   calls = [],
 ) {
-  const treeFor = (scope, pi) => ({
-    truncated,
+  const treeFor = (scope, pi, isTruncated) => ({
+    truncated: isTruncated,
     tree: [
       { type: 'blob', path: '.prettierignore', sha: blob(ignoreFile(pi)) },
       ...Object.entries(scope).map(([path, text]) => ({
@@ -361,8 +377,8 @@ function prettierFetch(
     ],
   });
   const trees = {
-    [baseRef]: treeFor(baseScope, basePi),
-    [HEAD_SHA]: treeFor(headScope, headPi),
+    [baseRef]: treeFor(baseScope, basePi, baseTruncated),
+    [HEAD_SHA]: treeFor(headScope, headPi, headTruncated),
   };
   const piText = {
     [baseRef]: ignoreFile(basePi),
@@ -789,40 +805,196 @@ test('an ignore file added or removed on either side blocks the narrowing', asyn
   }
 });
 
-test('a truncated tree never narrows, and says so', async () => {
-  // Same principle as the extraction miss: a silent false would stop the
-  // narrowing with nothing in the log to explain the stale verdict.
-  const logged = [];
-  const original = console.log;
-  let stale;
-  console.log = (m) => logged.push(String(m));
-  try {
-    stale = await findStaleGateFiles({
-      ...PRETTIER_OPTS,
-      ...prettierFetch({
+// One case per side, not just both at once: the guard is
+// `baseTree.truncated || headTree.truncated`, and a shared flag lets either
+// arm be deleted with the suite still green. Each shape below is the sole
+// witness for its own arm.
+for (const [shape, flags] of [
+  ['both trees', { truncated: true }],
+  ['only the base tree', { baseTruncated: true }],
+  ['only the head tree', { headTruncated: true }],
+]) {
+  test(`a truncated tree never narrows, and says so (${shape})`, async () => {
+    // Same principle as the extraction miss: a silent false would stop the
+    // narrowing with nothing in the log to explain the stale verdict.
+    const logged = [];
+    const original = console.log;
+    let stale;
+    console.log = (m) => logged.push(String(m));
+    try {
+      stale = await findStaleGateFiles({
+        ...PRETTIER_OPTS,
+        ...prettierFetch({
+          basePi: ['node_modules', 'packages/live-host/'],
+          headPi: ['node_modules'],
+          ...flags,
+        }),
+      });
+    } finally {
+      console.log = original;
+    }
+    assert.equal(stale.length, 1);
+    assert.ok(
+      logged.some(
+        (m) =>
+          m.includes('could not narrow .prettierignore') &&
+          m.includes('truncated'),
+      ),
+      'a truncated tree must annotate why the verdict was kept',
+    );
+  });
+}
+
+test('a base ref containing a hash is URI-encoded in the tree path', async () => {
+  // This is the shape the encoder is actually for. '#' and '%' are legal in a
+  // git branch name, and an unencoded '#' starts the fragment and swallows
+  // '?recursive=1' with it, so the request answers for a DIFFERENT ref instead
+  // of failing. Measured live: git/trees/main#frag?recursive=1 -> 200 with 42
+  // top-level entries, git/trees/main%23frag?recursive=1 -> 404, and
+  // git/trees/main?recursive=1 -> 200 with 16226. Silent wrong-tree read, not a
+  // fail-closed refusal. BASE_REF is github.event.pull_request.base.ref, so a
+  // 'fix#1'-style base branch reaches this path verbatim.
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...PRETTIER_OPTS,
+    baseRef: 'fix#1',
+    ...prettierFetch(
+      {
         basePi: ['node_modules', 'packages/live-host/'],
         headPi: ['node_modules'],
-        truncated: true,
-      }),
-    });
-  } finally {
-    console.log = original;
-  }
-  assert.equal(stale.length, 1);
-  assert.ok(
-    logged.some(
-      (m) =>
-        m.includes('could not narrow .prettierignore') &&
-        m.includes('truncated'),
+        baseRef: 'fix#1',
+      },
+      calls,
     ),
-    'a truncated tree must annotate why the verdict was kept',
+  });
+  assert.deepEqual(stale, []);
+  assert.ok(
+    calls.some((c) => c.includes('/git/trees/fix%231?recursive=1')),
+    `expected an encoded tree ref, got ${JSON.stringify(calls)}`,
+  );
+  // On this path the base ref reaches three URLs, not just the tree one: the
+  // root `.prettierignore` contents `?ref=` read and the commits `&sha=` lookup
+  // interpolate it too. (Two encoders sit outside this path: the ci.yml
+  // narrowing's `?ref=` takes a branch name and is pinned by its own case
+  // below; `fetchGateFilePair`'s takes hex SHAs.) The tree assertion above says
+  // nothing about the other two, and the fixture decodes recorded paths and
+  // answers the commits lookup whatever `sha` it carries, so this sweep is what
+  // covers them. A raw '#' at the commits site cuts the ref VALUE at the '#',
+  // so this case's own `fix#1` is looked up as `fix`: measured live, that 404s
+  // (no such branch) and reaches main()'s fail-open, while `&sha=x6#frag`
+  // answers 200 with 28415ddff367 — the same commit as `&sha=x6`, a branch that
+  // is NOT the default one — and `&sha=x6%23frag` answers 404. Either a silent
+  // read of another branch or a false green, never a clean refusal.
+  assert.deepEqual(
+    calls.filter((c) => c.includes('fix#1')),
+    [],
+    'every URL embedding the base ref must encode it',
+  );
+});
+
+test('a base ref containing a percent is URI-encoded in the tree path', async () => {
+  // The server decodes '%' escapes, so the ref it looks up is the DECODED one.
+  // 'fix%201' is a legal ref; unencoded it is requested verbatim and the server
+  // decodes it to 'fix 1', which is NOT a legal ref, so the lookup 404s. What
+  // that costs depends on the site: inside the narrowing it fails closed and
+  // keeps a stuck stale verdict, but the commits lookup is awaited outside that
+  // try, so its 404 reaches main()'s fail-open and reports the branch fresh — a
+  // false green. This sample only 404s because its decoded form is illegal; a
+  // '%' escape that decodes to an existing ref does read that one (measured:
+  // &sha=mai%6E answers 200 with main's commit). The fixture keys trees by the
+  // raw ref, so pass 'fix%201' unencoded.
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...PRETTIER_OPTS,
+    baseRef: 'fix%201',
+    ...prettierFetch(
+      {
+        basePi: ['node_modules', 'packages/live-host/'],
+        headPi: ['node_modules'],
+        baseRef: 'fix%201',
+      },
+      calls,
+    ),
+  });
+  assert.deepEqual(stale, []);
+  assert.ok(
+    calls.some((c) => c.includes('/git/trees/fix%25201?recursive=1')),
+    `expected an encoded tree ref, got ${JSON.stringify(calls)}`,
+  );
+  // The all-hazards case below pins the encoded form at every ref-bearing site,
+  // so it already witnesses '%' at the commits `&sha=` encoder too. What this
+  // case adds is a sweep of every recorded URL for the raw ref, which catches a
+  // leak at a site no case pins by name. 'fix%25201' does not contain
+  // 'fix%201', so correct encoding cannot trip the sweep.
+  assert.deepEqual(
+    calls.filter((c) => c.includes('fix%201')),
+    [],
+    'every URL embedding the base ref must encode it',
+  );
+});
+
+// One sample carrying every URL-hazardous character that git still allows in a
+// ref ('&', '#', '%', '+', '=', ';', '@' — all pass git check-ref-format; '?'
+// and space do not), asserted per site. Adding a row per character is what kept
+// regenerating findings: '#' and '%' each got a case while '&' had none, so an
+// encoder narrowed to '%'/'#'/'/' passed the whole suite. Three of them can
+// name a DIFFERENT EXISTING ref, by three mechanisms: '&' starts another query
+// parameter (measured: contents/.prettierignore?ref=main&x answers 200 with
+// main's file, ?ref=main%26x answers 404), '#' cuts the value at the fragment
+// (measured: &sha=x6#frag reads branch x6), and '%' is decoded server-side
+// (measured: &sha=mai%6E reads main). The other four all 404 at that site
+// (measured: sha=main;x, main=x, main+x, main@x). A raw-ref scan cannot stand
+// in for these: once '#' and '%' are escaped the full raw needle is gone, and
+// the query-value sites are exactly where the meaning changes.
+const HAZARD_REF = 'a&b#c%d+e=f;g@h';
+const HAZARD_ENC = 'a%26b%23c%25d%2Be%3Df%3Bg%40h';
+
+test('every prettier-path URL encodes a ref carrying every hazardous character', async () => {
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...PRETTIER_OPTS,
+    baseRef: HAZARD_REF,
+    ...prettierFetch(
+      {
+        basePi: ['node_modules', 'packages/live-host/'],
+        headPi: ['node_modules'],
+        baseRef: HAZARD_REF,
+      },
+      calls,
+    ),
+  });
+  assert.deepEqual(stale, []);
+  for (const wire of [
+    `/git/trees/${HAZARD_ENC}?recursive=1`,
+    `/contents/.prettierignore?ref=${HAZARD_ENC}`,
+    `&sha=${HAZARD_ENC}&per_page=1`,
+  ]) {
+    assert.ok(
+      calls.some((c) => c.includes(wire)),
+      `expected ${wire}, got ${JSON.stringify(calls)}`,
+    );
+  }
+});
+
+test('the ci.yml URL encodes a ref carrying every hazardous character', async () => {
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...CI_OPTS,
+    baseRef: HAZARD_REF,
+    ...ciFetch(realCi, realCi, calls, MERGE_BASE_SHA, HAZARD_REF),
+  });
+  assert.deepEqual(stale, []);
+  assert.ok(
+    calls.some((c) => c.includes(`?ref=${HAZARD_ENC}`)),
+    `expected an encoded contents ref, got ${JSON.stringify(calls)}`,
   );
 });
 
 test('a base ref containing a slash is URI-encoded in the tree path', async () => {
-  // Without encodeURIComponent the request 404s for e.g. release/1.0, the
-  // narrowing throws into the fail-closed catch and the verdict is kept — a
-  // false red rather than a false green, but silent. Pin the encoded shape.
+  // A slash survives an unencoded path: measured against the live API,
+  // git/trees/agent/agent-view-commands?recursive=1 answers 200 with the same
+  // tree sha as the encoded form. So this case pins the encoded STRING; the
+  // shape that actually misbehaves without the encoder is the '#' case above.
   const calls = [];
   const stale = await findStaleGateFiles({
     ...PRETTIER_OPTS,
@@ -909,6 +1081,52 @@ test('the fail-closed catch leaves a diagnostic', () => {
   );
 });
 
+// Both wiring pins below read the same call, so its shape is checked here once.
+// Without these checks a hoisted options literal misdiagnoses intact wiring,
+// and a decoy call earlier in main() lets the real one encode its ref unseen
+// (measured: that pair passed 82/82 before the checks existed).
+function mainWiring() {
+  const source = readFileSync(
+    join(repoRoot, '.github/scripts/check-lint-gate-freshness.mjs'),
+    'utf8',
+  );
+  const at = source.indexOf('async function main()');
+  assert.ok(at > 0, 'main() not found');
+  const main = source.slice(at);
+  const anchor = 'await findStaleGateFiles({';
+  assert.equal(
+    main.split(anchor).length - 1,
+    1,
+    'main() must make exactly one verdict call for the pins to anchor to it',
+  );
+  // Bounded by the option-line shape, not by a `});` search: that substring
+  // also occurs inside main()'s own warning template (`(${error.message}); …`),
+  // so a missing closer widens the slice into the catch block instead of
+  // failing. Measured: 146 chars intact, 745 with the closer changed.
+  const call =
+    /await findStaleGateFiles\(\{\n(?:[ \t]+[\w$]+(?::[^,\n]*)?,\n)+[ \t]*\}\);/.exec(
+      main,
+    );
+  assert.ok(
+    call,
+    'the verdict call must be an options literal closed by `});`',
+  );
+  return { main, call: call[0] };
+}
+
+test('main() passes BASE_REF through verbatim', () => {
+  // Every other case injects baseRef directly, so nothing watches this wiring.
+  // For a ref carrying a hazardous character, encoding it here double-encodes
+  // at the request sites: the lookup 404s, the throw reaches main()'s fail-open,
+  // and the whole check reports fresh.
+  // Measured: wrapping it in encodeURIComponent leaves every other case green.
+  assert.match(
+    mainWiring().call,
+    /^\s*baseRef: BASE_REF,$/m,
+    'main() must hand BASE_REF to the verdict call unencoded',
+  );
+});
+
 test('the JSON media type is pinned alongside the raw one', () => {
   // The two Accept values sit side by side and read as interchangeable; only
   // the raw one had a pin. Swapping the JSON half would break every containment
@@ -928,19 +1146,11 @@ test('main() wires fetchText into the verdict call', () => {
   // Source-read pin, same style as the ci.yml wiring case above: deleting the
   // wiring leaves fetchText undefined, the narrowing throws into the
   // fail-closed catch, and every injected-fixture test still passes.
-  const source = readFileSync(
-    join(repoRoot, '.github/scripts/check-lint-gate-freshness.mjs'),
-    'utf8',
-  );
-  const main = source.slice(source.indexOf('async function main()'));
+  const { main, call } = mainWiring();
   assert.match(
     main,
     /const fetchText = \(path\) => curlText\(path, GITHUB_TOKEN\);/,
     'main() must build fetchText from curlText',
-  );
-  const call = main.slice(
-    main.indexOf('await findStaleGateFiles({'),
-    main.indexOf('});', main.indexOf('await findStaleGateFiles({')),
   );
   assert.match(
     call,
@@ -964,6 +1174,80 @@ test('a contained eslint verdict pays no content fetch', async () => {
   });
   assert.deepEqual(stale, []);
   assert.deepEqual(calls, []);
+});
+
+test('a squash must preserve the exact gate blob to pass', async () => {
+  const ciDifferentSlice = realCi.replace(
+    'npm run check:desktop-isolation',
+    'npm run check:desktop-isolation -- --changed',
+  );
+  for (const file of GATE_FILES) {
+    const mode = file === 'scripts/lint.js' ? '100755' : '100644';
+    const base = { path: file, mode, sha: blob(`gate:${file}`) };
+    const check = (head) =>
+      findStaleGateFiles({
+        ...BASE_OPTS,
+        gateFiles: [file],
+        fetchJson: async (path) => {
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${GATE_SHA}?recursive=1`
+          )
+            return { tree: [base] };
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${HEAD_SHA}?recursive=1`
+          )
+            return { tree: [head] };
+          if (
+            path === `/repos/QwenLM/qwen-code/git/trees/${BASE_REF}?recursive=1`
+          )
+            return {
+              tree: [
+                { path: '.gitignore', type: 'blob', sha: blob('base-gi') },
+              ],
+            };
+          if (
+            path === `/repos/QwenLM/qwen-code/compare/${GATE_SHA}...${HEAD_SHA}`
+          )
+            return {
+              status: 'diverged',
+              merge_base_commit: { sha: MERGE_BASE_SHA },
+            };
+          return divergedJson()(path);
+        },
+        fetchText: async (path) => {
+          if (file === 'eslint.config.js') return configWith(['!negated']);
+          if (file === '.github/workflows/ci.yml')
+            return path.endsWith(MERGE_BASE_SHA) ? ciDifferentSlice : realCi;
+          throw new Error(`unexpected content fetch: ${path}`);
+        },
+      });
+    assert.deepEqual(
+      await check(base),
+      [],
+      `identical blob should pass for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, sha: blob('changed') })).length,
+      1,
+      `different blob must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, mode: '120000' })).length,
+      1,
+      `non-regular mode must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, mode: mode === '100755' ? '100644' : '100755' }))
+        .length,
+      1,
+      `mode change must stay stale for ${file}`,
+    );
+    assert.equal(
+      (await check({ ...base, path: 'other' })).length,
+      1,
+      `missing entry must stay stale for ${file}`,
+    );
+  }
 });
 
 test('other gate files never reach the content fetch', async () => {
@@ -1050,7 +1334,13 @@ const realCi = readFileSync(join(repoRoot, CI_FILE), 'utf8');
 // is a bug, not a match. A second compare is refused: the narrowing must reuse
 // the containment compare, because a fresh `base...head` one is ~4 MB here and
 // timed out against the live API.
-function ciFetch(baseText, branchText, calls = [], mergeBase = MERGE_BASE_SHA) {
+function ciFetch(
+  baseText,
+  branchText,
+  calls = [],
+  mergeBase = MERGE_BASE_SHA,
+  baseRef = 'main',
+) {
   return {
     fetchJson: async (path) => {
       calls.push(path);
@@ -1066,8 +1356,8 @@ function ciFetch(baseText, branchText, calls = [], mergeBase = MERGE_BASE_SHA) {
     fetchText: async (path) => {
       calls.push(path);
       const prefix = `/repos/QwenLM/qwen-code/contents/${CI_FILE}?ref=`;
-      if (path === `${prefix}main`) return baseText;
-      if (path === `${prefix}${MERGE_BASE_SHA}`) return branchText;
+      if (path === `${prefix}${encodeURIComponent(baseRef)}`) return baseText;
+      if (path === `${prefix}${mergeBase}`) return branchText;
       throw new Error(`unexpected text path: ${path}`);
     },
   };
@@ -1292,10 +1582,10 @@ test('a base-side edit inside a non-gate job does not stale the branch', async (
   const { start, end } = jobSpan(realCi, 'test_build');
   const job = realCi.slice(start, end);
   const patched = job.replace(
-    'echo "key=$(node scripts/ci-build-cache.mjs key)"',
-    'echo "key=$(node scripts/ci-build-cache.mjs --key)"',
+    'node scripts/ci-build-cache.mjs build .qwen-build-cache',
+    'node scripts/ci-build-cache.mjs build .other-build-cache',
   );
-  assert.notEqual(patched, job, 'build-key anchor not found in test_build');
+  assert.notEqual(patched, job, 'build command not found in test_build');
   const stale = await findStaleGateFiles({
     ...CI_OPTS,
     ...ciFetch(realCi.slice(0, start) + patched + realCi.slice(end), realCi),
@@ -1354,8 +1644,8 @@ test('a base-side helper-test list change still stales the branch', async () => 
 
 test('a base-side profile classifier change still stales the branch', async () => {
   const base = realCi.replace(
-    '            docs_only|github_ci_only|full) ;;',
-    '            docs_only|github_ci_only|java_only|full) ;;',
+    '            docs_only|github_ci_only|ci_meta_only|full) ;;',
+    '            docs_only|github_ci_only|ci_meta_only|java_only|full) ;;',
   );
   assert.notEqual(base, realCi, 'classifier anchor not found');
   const stale = await findStaleGateFiles({
@@ -1385,6 +1675,51 @@ test('the gate is compared at the merge base, not at the head', async () => {
     ...ciFetch(realCi, realCi),
   });
   assert.deepEqual(stale, []);
+});
+
+test('the ci.yml branch side is read at the merge base it was given', async () => {
+  // A second, distinct merge base: with only one value the fixture could pin
+  // the branch side to a constant and still pass. ciFetch honours `mergeBase`
+  // in fetchJson, so its fetchText must honour the same value.
+  const other = 'c'.repeat(40);
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...CI_OPTS,
+    ...ciFetch(realCi, realCi, calls, other),
+  });
+  assert.deepEqual(stale, []);
+  assert.ok(
+    calls.some((c) => c.includes(`?ref=${other}`)),
+    `expected the branch side at ${other}, got ${JSON.stringify(calls)}`,
+  );
+  assert.ok(
+    !calls.some((c) => c.includes(`?ref=${MERGE_BASE_SHA}`)),
+    'the branch side must not fall back to the default merge base',
+  );
+});
+
+test('the ci.yml narrowing encodes a hash-bearing base ref too', async () => {
+  // narrowsToUnchangedLintSlice reads the base side at baseRef, so its `?ref=`
+  // takes a branch name just like the prettier path does. Before this case
+  // nothing drove that path with a ref needing encoding, so deleting its
+  // encoder left every case green. The all-hazards ci.yml case above now covers
+  // the whole character family here; this one keeps the '#' shape explicit.
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...CI_OPTS,
+    baseRef: 'fix#1',
+    ...ciFetch(realCi, realCi, calls, MERGE_BASE_SHA, 'fix#1'),
+  });
+  assert.deepEqual(stale, []);
+  assert.ok(
+    calls.some((c) => c.includes('?ref=fix%231')),
+    `expected an encoded contents ref, got ${JSON.stringify(calls)}`,
+  );
+  assert.deepEqual(
+    calls.filter((c) => c.includes('fix#1')),
+    [],
+    'every URL embedding the base ref must encode it',
+  );
 });
 
 test('a comment-only base-side edit does not stale the branch', () => {
@@ -1762,5 +2097,253 @@ test('a compare without a merge base keeps the verdict, and says so', async () =
   assert.ok(
     logged.some((m) => m.includes('no merge base commit')),
     'a missing merge base must annotate why the verdict was kept',
+  );
+});
+
+// --- trial-merge awareness -------------------------------------------------
+
+const TRIAL_TIP_SHA = 'e'.repeat(40);
+
+test('detectTrialMergeBaseTip recognizes a synthetic merge commit and rejects other shapes', async () => {
+  const synthHead = '9'.repeat(40);
+  const fakeGit = (output) => async () => output;
+
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(
+        `${synthHead}\n${HEAD_SHA} ${TRIAL_TIP_SHA}\nCI trial merge ${TRIAL_TIP_SHA} into ${HEAD_SHA}\n`,
+      ),
+    ),
+    TRIAL_TIP_SHA,
+  );
+  // Unmerged checkout: HEAD === headSha must return null even if subject matches.
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(
+        `${HEAD_SHA}\n${HEAD_SHA} ${TRIAL_TIP_SHA}\nCI trial merge ${TRIAL_TIP_SHA} into ${HEAD_SHA}\n`,
+      ),
+    ),
+    null,
+  );
+  // Ordinary merge commit with a different subject.
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(
+        `${synthHead}\n${HEAD_SHA} ${TRIAL_TIP_SHA}\nMerge branch 'main' into feat\n`,
+      ),
+    ),
+    null,
+  );
+  // First parent mismatch or non-merge commit.
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(
+        `${synthHead}\n${'1'.repeat(40)} ${TRIAL_TIP_SHA}\nCI trial merge ${TRIAL_TIP_SHA} into ${HEAD_SHA}\n`,
+      ),
+    ),
+    null,
+  );
+  assert.equal(
+    await detectTrialMergeBaseTip(
+      HEAD_SHA,
+      fakeGit(`${synthHead}\n${HEAD_SHA}\nnormal commit\n`),
+    ),
+    null,
+  );
+  // Git failure or malformed headSha fails closed to null.
+  assert.equal(
+    await detectTrialMergeBaseTip(HEAD_SHA, async () => {
+      throw new Error('not a git repo');
+    }),
+    null,
+  );
+  assert.equal(await detectTrialMergeBaseTip('not-a-sha'), null);
+});
+
+test('trial-merged base tip satisfies working-tree gate files including eslint.config.js', async () => {
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...BASE_OPTS,
+    gateFiles: [
+      'eslint.config.js',
+      'scripts/lint.js',
+      '.github/scripts/check-lint-gate-freshness.mjs',
+    ],
+    trialMergeBaseTipSha: TRIAL_TIP_SHA,
+    fetchJson: async (path) => {
+      calls.push(path);
+      if (path.includes('path=eslint.config.js'))
+        return commitsResponse(GATE_SHA);
+      if (path.includes('path=scripts%2Flint.js'))
+        return commitsResponse(TRIAL_TIP_SHA);
+      if (path.includes('check-lint-gate-freshness.mjs'))
+        return commitsResponse(GATE_SHA);
+      if (
+        path ===
+        `/repos/QwenLM/qwen-code/compare/${GATE_SHA}...${TRIAL_TIP_SHA}`
+      ) {
+        return { status: 'ahead' };
+      }
+      throw new Error(`unexpected json path: ${path}`);
+    },
+    fetchText: async (path) => {
+      throw new Error(`unexpected content fetch: ${path}`);
+    },
+  });
+  assert.deepEqual(stale, []);
+  // Exact-SHA match skips the compare call completely.
+  assert.equal(
+    calls.some((c) => c.includes(`compare/${TRIAL_TIP_SHA}...`)),
+    false,
+  );
+});
+
+test('trial-merged base tip never satisfies .github/workflows/ci.yml', async () => {
+  assert.ok(WORKFLOW_GATE_FILES.has(CI_FILE));
+  const baseWithGateEdit = withStepText(
+    'Run Prettier',
+    'node scripts/lint.js --prettier',
+    'node scripts/lint.js --prettier --write',
+  );
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...CI_OPTS,
+    trialMergeBaseTipSha: TRIAL_TIP_SHA,
+    ...ciFetch(baseWithGateEdit, realCi, calls),
+  });
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].file, CI_FILE);
+  assert.ok(
+    calls.some((c) => c.includes(`/compare/${GATE_SHA}...${HEAD_SHA}`)),
+    'ci.yml must still be compared against headSha',
+  );
+});
+
+test('working-tree gate change newer than trial-merged base tip fails closed without headSha narrowing', async () => {
+  const calls = [];
+  const stale = await findStaleGateFiles({
+    ...ESLINT_OPTS,
+    trialMergeBaseTipSha: TRIAL_TIP_SHA,
+    fetchJson: fakeFetch([
+      ['/repos/QwenLM/qwen-code/commits?', commitsResponse(GATE_SHA)],
+      [
+        `/repos/QwenLM/qwen-code/compare/${GATE_SHA}...${TRIAL_TIP_SHA}`,
+        { status: 'behind' },
+      ],
+    ]),
+    fetchText: async (path) => {
+      calls.push(path);
+      throw new Error(`must not narrow against headSha: ${path}`);
+    },
+  });
+  // The throwing fetchText alone cannot pin the guard: narrowing's catch-all
+  // keeps the verdict either way, so assert the narrowing never starts.
+  assert.deepEqual(calls, [], 'the fail-closed guard must not start narrowing');
+  assert.equal(stale.length, 1);
+  assert.equal(stale[0].file, 'eslint.config.js');
+});
+
+test('main() wires detectTrialMergeBaseTip into the verdict call', () => {
+  const { main, call } = mainWiring();
+  assert.match(
+    main,
+    /const trialMergeBaseTipSha = await detectTrialMergeBaseTip\(HEAD_SHA\);/,
+  );
+  assert.match(call, /^\s*trialMergeBaseTipSha,$/m);
+});
+
+test('detectTrialMergeBaseTip matches real commits created by merge-base-tip.sh', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'lint-freshness-trial-merge-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Test Author',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test Author',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const git = (cwd, ...args) =>
+    execFileSync(
+      'git',
+      ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', ...args],
+      { cwd, encoding: 'utf8', env: gitEnv },
+    ).trim();
+
+  const remote = join(dir, 'remote.git');
+  const work = join(dir, 'work');
+  const checkout = join(dir, 'checkout');
+  mkdirSync(remote);
+  mkdirSync(work);
+
+  git(remote, 'init', '--bare', '--initial-branch=main');
+  git(remote, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+
+  git(work, 'init', '--initial-branch=main');
+  writeFileSync(join(work, 'eslint.config.js'), 'export default [];\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'base');
+  const mergeBaseSha = git(work, 'rev-parse', 'HEAD');
+
+  git(work, 'checkout', '-b', 'pr');
+  writeFileSync(join(work, 'pr.ts'), 'export const x = 1;\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'pr change');
+  const headSha = git(work, 'rev-parse', 'HEAD');
+
+  git(work, 'checkout', 'main');
+  writeFileSync(join(work, 'eslint.config.js'), 'export default [{}];\n');
+  git(work, 'add', '.');
+  git(work, 'commit', '-m', 'update eslint config');
+  const baseTipSha = git(work, 'rev-parse', 'HEAD');
+
+  git(work, 'remote', 'add', 'origin', remote);
+  git(work, 'push', 'origin', 'main', 'pr');
+
+  git(
+    dir,
+    'clone',
+    '--no-tags',
+    '--depth=1',
+    '-b',
+    'pr',
+    pathToFileURL(remote).href,
+    checkout,
+  );
+
+  const runGitInCheckout = async (...args) => git(checkout, ...args);
+  assert.equal(
+    await detectTrialMergeBaseTip(headSha, runGitInCheckout),
+    null,
+    'unmerged checkout must return null',
+  );
+
+  const mergeRes = spawnSync(
+    'bash',
+    [join(repoRoot, '.github/scripts/ci/merge-base-tip.sh')],
+    {
+      cwd: checkout,
+      encoding: 'utf8',
+      env: {
+        ...gitEnv,
+        HEAD_SHA: headSha,
+        BASE_TIP_SHA: baseTipSha,
+        MERGE_BASE_SHA: mergeBaseSha,
+        BASE_REF: 'main',
+        MERGE_BASE_TIP_RETRY_DELAY_SECONDS: '0',
+      },
+    },
+  );
+  assert.equal(mergeRes.status, 0, mergeRes.stdout + mergeRes.stderr);
+
+  assert.equal(
+    await detectTrialMergeBaseTip(headSha, runGitInCheckout),
+    baseTipSha,
   );
 });

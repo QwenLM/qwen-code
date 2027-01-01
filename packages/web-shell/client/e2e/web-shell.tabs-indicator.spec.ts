@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -33,7 +33,7 @@ async function horizontalBox(locator: Locator) {
 }
 
 test.describe('session source switch sliding indicator', () => {
-  test('pill overlays the active trigger and slides on switch @smoke', async ({
+  test('pill overlays the active trigger and slides on switch', async ({
     page,
   }, testInfo) => {
     await openSidebarWithSourceSwitch(
@@ -45,6 +45,8 @@ test.describe('session source switch sliding indicator', () => {
     const channelsTab = page.getByRole('tab', { name: 'Channels' });
     const indicator = page.locator('[data-slot="tabs-list-indicator"]');
     await expect(indicator).toBeVisible();
+    // Let the first measurement finish arming transitions before the first switch.
+    await page.evaluate(() => new Promise(requestAnimationFrame));
 
     const expectOverlay = async (tab: Locator) => {
       const [tabBox, pillBox] = await Promise.all([
@@ -93,7 +95,7 @@ test.describe('session source switch sliding indicator', () => {
     expect(intermediate.length).toBeGreaterThan(0);
   });
 
-  test('snaps without a transition under prefers-reduced-motion @smoke', async ({
+  test('snaps without a transition under prefers-reduced-motion', async ({
     page,
   }, testInfo) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });

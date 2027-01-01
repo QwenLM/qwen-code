@@ -153,6 +153,24 @@ export function fakeServerHostOptions(): FakeOpenAIServerOptions | undefined {
     : undefined;
 }
 
+export function fakeModelOptions(baseUrl: string) {
+  const noProxy = IS_CONTAINER_SANDBOX
+    ? CONTAINER_SANDBOX_NO_PROXY
+    : '127.0.0.1,localhost';
+  return {
+    model: 'fake-model',
+    authType: 'openai' as const,
+    env: {
+      NO_PROXY: noProxy,
+      no_proxy: noProxy,
+      OPENAI_API_KEY: 'fake-key',
+      OPENAI_BASE_URL: baseUrl,
+      OPENAI_MODEL: 'fake-model',
+      QWEN_MODEL: 'fake-model',
+    },
+  };
+}
+
 // Sets NO_PROXY so a containerized CLI reaches the host-side fake server, and
 // returns a restorer for the previous values. No-op outside a container sandbox.
 export function applyContainerSandboxNoProxy(): () => void {
@@ -261,6 +279,11 @@ export class TestRig {
       optionsSettings['memory'] !== null
         ? (optionsSettings['memory'] as Record<string, unknown>)
         : {};
+    const privacySettings =
+      typeof optionsSettings['privacy'] === 'object' &&
+      optionsSettings['privacy'] !== null
+        ? (optionsSettings['privacy'] as Record<string, unknown>)
+        : {};
 
     const settings = {
       telemetry: {
@@ -273,6 +296,10 @@ export class TestRig {
       ...options.settings, // Allow tests to override/add settings
       // Per-key merge: a suite opting back into one flag keeps the other off.
       memory: { ...E2E_MEMORY_SETTINGS_DEFAULTS, ...memorySettings },
+      privacy: {
+        usageStatisticsEnabled: false,
+        ...privacySettings,
+      },
     };
     writeFileSync(
       join(qwenDir, 'settings.json'),
@@ -289,7 +316,13 @@ export class TestRig {
     if (!fs.existsSync(userSettingsPath)) {
       writeFileSync(
         userSettingsPath,
-        JSON.stringify({ security: { folderTrust: { enabled: true } } }),
+        JSON.stringify({
+          security: { folderTrust: { enabled: true } },
+          privacy: {
+            usageStatisticsEnabled: false,
+            ...privacySettings,
+          },
+        }),
       );
     }
     const trustStorePath = join(qwenHome, 'trustedFolders.json');
@@ -302,6 +335,11 @@ export class TestRig {
     vi.stubEnv('QWEN_HOME', qwenHome);
     vi.stubEnv('QWEN_RUNTIME_DIR', qwenHome);
     vi.stubEnv('QWEN_CODE_TRUSTED_FOLDERS_PATH', trustStorePath);
+    if (privacySettings['usageStatisticsEnabled'] === true) {
+      vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', undefined);
+    } else {
+      vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', 'false');
+    }
   }
 
   createFile(fileName: string, content: string) {
@@ -1059,18 +1097,21 @@ export class TestRig {
 
 export async function runForcedToolCallScenario(options: {
   rig: TestRig;
-  toolCall: FakeOpenAIToolCall;
+  toolCall?: FakeOpenAIToolCall;
+  toolCalls?: FakeOpenAIToolCall[];
   prompt: string;
   finalResponse: string;
 }): Promise<Array<Record<string, unknown>>> {
-  const { rig, toolCall, prompt, finalResponse } = options;
+  const { rig, toolCall, toolCalls, prompt, finalResponse } = options;
+  const sequence = toolCalls ?? (toolCall ? [toolCall] : []);
   let streamingRequestIndex = 0;
   const fakeServer = await startFakeOpenAIServer(({ body }) => {
     if (body['stream'] !== true) {
       return { content: '{"selected_memories":[]}' };
     }
-    if (streamingRequestIndex++ === 0) {
-      return { toolCalls: [toolCall] };
+    const nextCall = sequence[streamingRequestIndex++];
+    if (nextCall) {
+      return { toolCalls: [nextCall] };
     }
     return { content: finalResponse };
   }, fakeServerHostOptions());
@@ -1085,6 +1126,7 @@ export async function runForcedToolCallScenario(options: {
   vi.stubEnv('QWEN_HOME', join(rig.testDir!, '.qwen-home'));
   vi.stubEnv('QWEN_RUNTIME_DIR', join(rig.testDir!, '.qwen-home'));
   vi.stubEnv('QWEN_CODE_MODELS_DEV_REFRESH', 'off');
+  vi.stubEnv('QWEN_USAGE_STATISTICS_ENABLED', 'false');
   vi.stubEnv('NO_PROXY', noProxy);
   vi.stubEnv('no_proxy', noProxy);
 
@@ -1109,4 +1151,38 @@ export async function runForcedToolCallScenario(options: {
   } finally {
     await fakeServer.close();
   }
+}
+
+/**
+ * The debug-log line `runModelRound` writes for each round on the shared
+ * agent loop. The wording is distinct from the TUI surfaces' own "model round
+ * on the shared agent loop" marker so this count does not double-count the
+ * TUI parity's marker.
+ */
+export const SHARED_LOOP_ROUND_MARKER =
+  /runModelRound on the shared agent loop/g;
+
+/**
+ * Concatenates a runtime dir's debug logs, marker-agnostic. Skips `latest`,
+ * which points at the session's own log. Shared by every debug-marker probe so
+ * the scan exists once.
+ */
+export function readDebugLogs(runtimeDir: string): string {
+  const debugDir = join(runtimeDir, 'debug');
+  if (!fs.existsSync(debugDir)) return '';
+  return fs
+    .readdirSync(debugDir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name !== 'latest')
+    .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'))
+    .join('');
+}
+
+/**
+ * Counts the shared-loop round markers in a runtime dir's debug logs. Run the
+ * child with `QWEN_DEBUG_LOG_FILE=1` and `QWEN_RUNTIME_DIR` pointing at the
+ * returned dir. The count is process-wide: it sums the rounds of every surface
+ * in the run, a subagent's included.
+ */
+export function sharedLoopRoundCount(runtimeDir: string): number {
+  return readDebugLogs(runtimeDir).match(SHARED_LOOP_ROUND_MARKER)?.length ?? 0;
 }

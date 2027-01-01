@@ -80,6 +80,18 @@ describe('themeManager.loadCustomThemes', () => {
     Gray: '#888',
   };
 
+  it('preserves optional surfaces while leaving legacy themes transparent', () => {
+    const legacy = themeModule.createCustomTheme(baseTheme);
+    expect(legacy.semanticColors.background.surface).toBeUndefined();
+    expect(legacy.semanticColors.background.code).toBeUndefined();
+    const surfaced = themeModule.createCustomTheme({
+      ...baseTheme,
+      background: { surface: '#eeeeee', code: '#f5f5f5' },
+    });
+    expect(surfaced.semanticColors.background.surface).toBe('#eeeeee');
+    expect(surfaced.semanticColors.background.code).toBe('#f5f5f5');
+  });
+
   it('should use values from DEFAULT_THEME when DiffAdded and DiffRemoved are not provided', () => {
     const legacyTheme: Partial<CustomTheme> = { ...baseTheme };
     delete legacyTheme.DiffAdded;
@@ -89,8 +101,8 @@ describe('themeManager.loadCustomThemes', () => {
     const result = themeManager.getTheme('Legacy Custom Theme')!;
 
     // Should use DEFAULT_THEME (QwenDark) values for missing fields
-    expect(result.colors.DiffAdded).toBe('#AAD94C');
-    expect(result.colors.DiffRemoved).toBe('#F26D78');
+    expect(result.colors.DiffAdded).toBe('#182B1E');
+    expect(result.colors.DiffRemoved).toBe('#2F191C');
     expect(result.colors.AccentBlue).toBe(legacyTheme.AccentBlue);
     expect(result.name).toBe(legacyTheme.name);
   });

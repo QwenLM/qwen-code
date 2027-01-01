@@ -181,6 +181,26 @@ describe('modelConfigResolver', () => {
         expect(result.config.model).toBe('qwen-model');
         expect(result.sources['model'].envKey).toBe('QWEN_MODEL');
       });
+
+      it('reads QWEN_MODEL as fallback for OPENAI_MODEL under USE_OPENAI_RESPONSES', () => {
+        const fallback = resolve({
+          authType: AuthType.USE_OPENAI_RESPONSES,
+          env: { QWEN_MODEL: 'qwen3.8-omni-flash', OPENAI_API_KEY: 'key' },
+        });
+        expect(fallback.config.model).toBe('qwen3.8-omni-flash');
+        expect(fallback.sources['model'].envKey).toBe('QWEN_MODEL');
+
+        const preferred = resolve({
+          authType: AuthType.USE_OPENAI_RESPONSES,
+          env: {
+            OPENAI_MODEL: 'gpt-5',
+            QWEN_MODEL: 'qwen3.8-omni-flash',
+            OPENAI_API_KEY: 'key',
+          },
+        });
+        expect(preferred.config.model).toBe('gpt-5');
+        expect(preferred.sources['model'].envKey).toBe('OPENAI_MODEL');
+      });
     });
 
     describe('Qwen OAuth auth type', () => {
@@ -870,18 +890,20 @@ describe('Qwen Subscription model resolution', () => {
     },
   );
 
-  it('rejects a configured provider attempting to redirect the subscription token', () => {
-    vi.stubEnv('DEV', true);
-    process.env['DEV'] = 'true';
-    expect(() =>
-      resolve({
-        authType: AuthType.QWEN_SUBSCRIPTION,
-        modelProvider: {
-          id: QWEN_SUBSCRIPTION_MODEL,
-          baseUrl: 'https://another-gateway.example/v1',
-        },
-      }),
-    ).toThrow('does not support gateway overrides');
+  it.each([
+    'https://pre-api.qwen.ai/compatible-mode/v1',
+    'https://another-gateway.example/v1',
+    undefined,
+  ])('uses the current gateway for a saved provider URL %s', (baseUrl) => {
+    const result = resolve({
+      authType: AuthType.QWEN_SUBSCRIPTION,
+      modelProvider: { id: 'saved-chat', baseUrl },
+    });
+    expect(result.config).toMatchObject({
+      model: 'saved-chat',
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+      apiKey: QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
+    });
   });
 
   it('retains the existing environment timeout override', () => {
@@ -894,5 +916,32 @@ describe('Qwen Subscription model resolution', () => {
     });
     expect(result.config.timeout).toBe(45000);
     expect(result.sources['timeout'].envKey).toBe('QWEN_CODE_API_TIMEOUT_MS');
+  });
+});
+
+describe('resolveModelConfig baseUrl context window gating (#13415)', () => {
+  it('uses the 256K Qwen family window instead of commercial 1M for local OpenAI-compatible endpoints', () => {
+    const localResult = resolveModelConfig({
+      authType: AuthType.USE_OPENAI,
+      cli: {
+        model: 'Qwen/Qwen3.6-35B-A3B-Q4_K_M',
+        baseUrl: 'http://127.0.0.1:8080/v1',
+        apiKey: 'local-key',
+      },
+      env: {},
+    });
+    expect(localResult.config.contextWindowSize).toBe(262_144);
+    expect(localResult.sources['contextWindowSize'].kind).toBe('computed');
+
+    const dashscopeResult = resolveModelConfig({
+      authType: AuthType.USE_OPENAI,
+      cli: {
+        model: 'qwen3.7-plus',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        apiKey: 'dashscope-key',
+      },
+      env: {},
+    });
+    expect(dashscopeResult.config.contextWindowSize).toBe(1_000_000);
   });
 });

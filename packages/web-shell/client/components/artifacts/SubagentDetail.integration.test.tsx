@@ -16,6 +16,9 @@ const {
   animationFrameBlocks,
   connection,
   messagesFromBlocks,
+  registrationActions,
+  registrationOwnerGuard,
+  sessionArtifactsState,
   workspaceActions,
   workspaceClient,
   latestMessageListProps,
@@ -39,8 +42,21 @@ const {
     workspaceCwd: '/work/project',
     loadingTranscript: false,
     catchingUp: true,
+    capabilities: undefined as { features: string[] } | undefined,
   },
   messagesFromBlocks: vi.fn(),
+  registrationActions: {
+    addArtifact: vi.fn(async () => ({})),
+    getTasks: vi.fn(),
+  },
+  registrationOwnerGuard: {
+    capture: () => ({ isCurrent: () => true }),
+  },
+  sessionArtifactsState: {
+    artifacts: [] as unknown[],
+    hydrated: false,
+    refresh: async () => {},
+  },
   workspaceActions: {
     readFile: vi.fn(),
     stat: vi.fn().mockResolvedValue({ type: 'file' }),
@@ -77,9 +93,22 @@ const {
   ] as Message[],
 }));
 
+registrationActions.getTasks.mockImplementation(async () => ({
+  sessionId: connection.sessionId,
+  tasks: [],
+}));
+
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  DaemonSessionProvider: ({ children }: { children: ReactNode }) => children,
+  DaemonSessionProvider: ({
+    children,
+    clientId,
+  }: {
+    children: ReactNode;
+    clientId: string;
+  }) => <div data-client={clientId}>{children}</div>,
   useConnection: () => connection,
+  useActions: () => registrationActions,
+  useDaemonSessionOwnerGuard: () => registrationOwnerGuard,
   useWorkspace: () => ({
     client: workspaceClient,
     status: 'connected',
@@ -102,7 +131,7 @@ vi.mock('../../hooks/useAnimationFrameTranscriptBlocks', () => ({
 }));
 
 vi.mock('../../hooks/useSessionArtifacts', () => ({
-  useSessionArtifacts: () => ({ artifacts: [] }),
+  useSessionArtifacts: () => sessionArtifactsState,
 }));
 
 vi.mock('../../WebShellContexts', async () => {
@@ -114,6 +143,9 @@ vi.mock('../MessageList', async () => {
   const React = await import('react');
   const { ToolFilePreviewButton } = await import(
     '../messages/ToolFilePreviewButton'
+  );
+  const { WorkspaceRuntimeContext } = await import(
+    '../../utils/workspace-context.js'
   );
   const { CompactModeContext } = await import('../../WebShellContexts');
   const { useSubagentDetails } = await import('../../subagentDetailsContext');
@@ -129,18 +161,29 @@ vi.mock('../MessageList', async () => {
           'data-compact-mode': String(compactMode),
         },
         previewTest.enabled
-          ? React.createElement(ToolFilePreviewButton, {
-              tool: {
-                callId: 'read-1',
-                toolName: 'read_file',
-                status: 'completed',
-                args: { file_path: '/work/project/note.txt' },
+          ? React.createElement(
+              WorkspaceRuntimeContext.Provider,
+              {
+                value: {
+                  client: workspaceClient,
+                  status: 'connected',
+                  capabilities: previewCapabilities,
+                  actions: workspaceActions,
+                } as never,
               },
-              workspaceCwd: props['workspaceCwd'] as string,
-              onOpen: props['onTurnOutputOpen'] as Parameters<
-                typeof ToolFilePreviewButton
-              >[0]['onOpen'],
-            })
+              React.createElement(ToolFilePreviewButton, {
+                tool: {
+                  callId: 'read-1',
+                  toolName: 'read_file',
+                  status: 'completed',
+                  args: { file_path: '/work/project/note.txt' },
+                },
+                workspaceCwd: props['workspaceCwd'] as string,
+                onOpen: props['onTurnOutputOpen'] as Parameters<
+                  typeof ToolFilePreviewButton
+                >[0]['onOpen'],
+              }),
+            )
           : null,
       );
     },
@@ -172,6 +215,11 @@ afterEach(() => {
   workspaceClient.workspaceByCwd.mockReset();
   previewCapabilities.features = [];
   messages.splice(1);
+  connection.catchingUp = true;
+  connection.capabilities = undefined;
+  sessionArtifactsState.hydrated = false;
+  animationFrameBlocks.splice(1);
+  registrationActions.addArtifact.mockClear();
   vi.useRealTimers();
 });
 
@@ -271,6 +319,59 @@ async function mountRecoveringDetail(
   });
   return container;
 }
+
+it.each([
+  ['codex', undefined, true],
+  ['explore', undefined, false],
+  ['reviewer', 'codex', true],
+  ['codex', 'acp', false],
+  ['codex', 'in-process', false],
+] as const)(
+  'refreshes only the Codex detail snapshot on completion: %s (%s)',
+  async (name, executor, refreshes) => {
+    vi.useFakeTimers();
+    const { server, availability } = offlineDaemon();
+    const tool = (messages[0] as Extract<Message, { role: 'tool_group' }>)
+      .tools[0];
+    const original = tool.args;
+    tool.args = { ...original, subagent_type: name };
+    const originalOutput = tool.rawOutput;
+    tool.rawOutput = {
+      type: 'task_execution',
+      ...(executor !== undefined ? { executor } : {}),
+    };
+    const sessionId = 'subagent-session';
+    workspaceClient.resolveSubagentSession
+      .mockResolvedValueOnce({ sessionId, status: 'running' })
+      .mockResolvedValueOnce({ sessionId, status: 'running' })
+      .mockResolvedValue({ sessionId, status: 'completed' });
+    try {
+      const node = await mountRecoveringDetail(availability);
+      server.healthy = true;
+      await act(async () => {
+        await availability.check(true);
+        await availability.check(true);
+      });
+      const provider = node.querySelector('[data-client]');
+      expect(provider).not.toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(node.querySelector('[data-client]')).toBe(provider);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(node.querySelector('[data-client]') === provider).toBe(!refreshes);
+      expect(
+        node.querySelector('[data-testid="subagent-transcript"]'),
+      ).not.toBeNull();
+    } finally {
+      tool.args = original;
+      tool.rawOutput = originalOutput;
+      act(() => availability.dispose());
+    }
+  },
+);
 
 it('keeps the transcript while paused and refreshes after an in-flight request crosses recovery', async () => {
   vi.useFakeTimers();
@@ -386,6 +487,7 @@ it('opens subagent and fork transcript outputs in source-scoped panel tabs', asy
   expect(latestMessageListProps.current).toMatchObject({
     activeTurnStartedAt: 40_000,
     catchingUp: true,
+    isChildSession: true,
     turnFileChanges: expect.any(Map),
     turnArtifacts: expect.any(Map),
   });
@@ -698,3 +800,56 @@ it.each([true, false])(
     }
   },
 );
+
+it('registers reported artifacts for the subagent session (R6-1)', async () => {
+  // The detail view runs under its own DaemonSessionProvider for the
+  // subagent session; App's registration mount only covers the main session.
+  connection.catchingUp = false;
+  connection.capabilities = { features: ['session_artifacts'] };
+  sessionArtifactsState.hydrated = true;
+  animationFrameBlocks.push({
+    kind: 'assistant',
+    meta: {
+      source: 'slash_command',
+      sessionArtifacts: [
+        {
+          title: 'report',
+          workspacePath: 'report.html',
+          kind: 'html',
+          storage: 'workspace',
+        },
+      ],
+    },
+  });
+  workspaceClient.resolveSubagentSession.mockResolvedValue({
+    sessionId: 'subagent-session',
+    status: 'completed',
+  });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(
+      <I18nProvider language="en">
+        <SubagentDetail
+          sessionId="parent-session"
+          rootToolCallId="agent-1"
+          initialRootTool={
+            (messages[0] as Extract<Message, { role: 'tool_group' }>).tools[0]
+          }
+          workspaceCwd="/work/project"
+        />
+      </I18nProvider>,
+    );
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(registrationActions.addArtifact).toHaveBeenCalledTimes(1);
+  expect(registrationActions.addArtifact).toHaveBeenCalledWith({
+    title: 'report',
+    workspacePath: 'report.html',
+    kind: 'html',
+    storage: 'workspace',
+  });
+});

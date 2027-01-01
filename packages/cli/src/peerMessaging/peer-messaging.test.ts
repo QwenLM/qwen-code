@@ -15,30 +15,40 @@ import * as fs from 'node:fs/promises';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+  InboundPolicy,
+  PolicyScope,
+  PeerControlFrame,
+  PeerFrame,
+  PeerInbox,
+} from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
-  addPeerController,
-  ApprovalMode,
-  buildDeliveryStatusFrame,
-  buildUserFrame,
   MAX_HELD_MESSAGES,
   MAX_SETTLED_IDS,
-  parsePeerFrame,
+} from '@qwen-code/qwen-code-core/ipc/inbound-gate.js';
+import {
   PEER_ADMISSION_LIMITS,
   PeerAdmission,
-  setSendPacerClockForTest,
+} from '@qwen-code/qwen-code-core/ipc/peer-admission.js';
+import {
+  addPeerController,
   removePeerController,
   resetPeerControllerRegistryPathForTest,
+} from '@qwen-code/qwen-code-core/ipc/peer-controllers.js';
+import {
+  buildDeliveryStatusFrame,
+  buildUserFrame,
+  parsePeerFrame,
+} from '@qwen-code/qwen-code-core/ipc/peer-frames.js';
+import {
+  setSendPacerClockForTest,
   resetSendPacerForTest,
   resetSentPeerMessagesForTest,
-  sendPeerFrame,
-  startPeerInbox,
   trackSentPeerMessageForTest,
-  type InboundPolicy,
-  type PolicyScope,
-  type PeerControlFrame,
-  type PeerFrame,
-  type PeerInbox,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/ipc/peer-send.js';
+import { sendPeerFrame } from '@qwen-code/qwen-code-core/ipc/uds-client.js';
+import { startPeerInbox } from '@qwen-code/qwen-code-core/ipc/uds-inbox.js';
 import {
   MAX_ACCEPTED_BACKLOG,
   MESSAGING_SOCKET_ENV,
@@ -510,6 +520,8 @@ describe.skipIf(isWindows)('PeerMessaging', () => {
     const { messaging: m, submitted } = await start(ApprovalMode.DEFAULT, {
       ownsSessionId: (id) => hosted.has(id),
     });
+    expect(process.env[MESSAGING_SOCKET_ENV]).toBeUndefined();
+    expect(process.env[MESSAGING_TOKEN_ENV]).toBeUndefined();
 
     const mine = peerFrame({
       content: 'for session-b',
@@ -833,6 +845,92 @@ describe.skipIf(isWindows)('PeerMessaging', () => {
     );
     expect(m.drainQueuedFrame({ msgId: 'm2' })).toBe(true);
     expect(m.drainQueuedFrame(undefined)).toBe(true);
+  });
+
+  it('serves a host of several sessions: routes accepts, refuses holds, expires what was never read', async () => {
+    const sender = await startSenderInbox();
+    const queued: PeerQueuedDelivery[] = [];
+    const started = await PeerMessaging.start({
+      socketPath: path.join(tmpDir, 'socks', 'self.sock'),
+      getApprovalMode: () => ApprovalMode.DEFAULT,
+      getPolicySetting: () => undefined,
+      updateSessionRegistryIpcPath: async () => {},
+      ipcToken: TEST_TOKEN,
+      ownsSessionId: (id) => id === 'session-a',
+      presentsHolds: false,
+      // A real meter: the repeat window is what the correction has to
+      // give back.
+      admission: new PeerAdmission(),
+      submit: (_modelText, _displayText, delivery) => {
+        if (delivery) queued.push(delivery);
+        return true;
+      },
+    });
+    if (!started) throw new Error('peer messaging failed to start');
+    messaging = started;
+    const statusesOf = (msgId: string) =>
+      receipts
+        .filter((receipt) => receipt.type === 'control')
+        .filter((receipt) => receipt.origMsgId === msgId)
+        .map((receipt) => receipt.status);
+
+    const accepted = peerFrame({
+      content: 'build finished',
+      from: sender.socketPath,
+      toSessionId: 'session-a',
+    });
+    // No review class asserted: a host that can show holds would park it.
+    const wouldHold = buildUserFrame({
+      content: 'unclassed',
+      from: sender.socketPath,
+      toSessionId: 'session-a',
+    });
+    await send(started.socketPath!, accepted);
+    await send(started.socketPath!, wouldHold);
+    await settle();
+    expect(queued.map((delivery) => delivery.msgId)).toEqual([accepted.msgId]);
+    expect(queued[0]!.toSessionId).toBe('session-a');
+    expect(started.getHeld()).toEqual([]);
+    expect(statusesOf(wouldHold.msgId)).toEqual(['refused']);
+
+    await started.expireQueued(queued);
+    await settle();
+    expect(statusesOf(accepted.msgId)).toEqual(['delivered', 'expired']);
+
+    // The same words again, under a fresh id, land rather than being
+    // turned away as a repeat of a message nobody read.
+    const again = peerFrame({
+      content: 'build finished',
+      from: sender.socketPath,
+      toSessionId: 'session-a',
+    });
+    await send(started.socketPath!, again);
+    await settle();
+    expect(statusesOf(again.msgId)).toEqual(['delivered']);
+    expect(queued).toHaveLength(2);
+
+    await started.close([queued[1]!]);
+    await settle();
+    expect(statusesOf(again.msgId)).toEqual(['delivered', 'expired']);
+  });
+
+  it('sends an independent expiry while a previous receiver is slow', async () => {
+    const slow = await startSlowSenderInbox(800);
+    const sender = await startSenderInbox();
+    const { messaging: m } = await start(ApprovalMode.DEFAULT);
+    const slowDone = vi.fn();
+    const first = m
+      .expireQueued([{ msgId: 'slow', from: slow.socketPath }])
+      .then(slowDone);
+    try {
+      await m.expireQueued([{ msgId: 'ready', from: sender.socketPath }]);
+      expect(receipts).toContainEqual(
+        expect.objectContaining({ status: 'expired', origMsgId: 'ready' }),
+      );
+      expect(slowDone).not.toHaveBeenCalled();
+    } finally {
+      await first;
+    }
   });
 
   it('holds a message when the receiver bypasses prompts and the sender says nothing', async () => {

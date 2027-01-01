@@ -65,8 +65,9 @@ export type ChannelEditorValidationCode =
   | 'number'
   | 'outOfRange'
   | 'policy'
-  | 'requiresBoundDelivery'
-  | 'requiresBoundDeliveryForWatchGate';
+  | 'requiresBoundDeliveryForWatchGate'
+  | 'requiresBoundDeliveryForActions'
+  | 'requiresUserScope';
 
 export type ChannelEditorValidationErrors = Record<
   string,
@@ -591,7 +592,9 @@ export function validateChannelEditorDraft(
         errors[field.key] = 'outOfRange';
       }
     } else if (field.kind === 'string-list' && field.options) {
-      if (typeof draftValue === 'string') {
+      // prWatchEvents is deprecated: the daemon accepts any value and warns at
+      // connect, so the editor must not block a save the daemon will take.
+      if (field.key !== 'prWatchEvents' && typeof draftValue === 'string') {
         const allowed = new Set(field.options.map((option) => option.value));
         const invalid = draftValue
           .split(',')
@@ -604,29 +607,36 @@ export function validateChannelEditorDraft(
       }
     }
   }
+  if (
+    draft.values['multiSession'] === true &&
+    draft.values['sessionScope'] &&
+    draft.values['sessionScope'] !== 'user'
+  ) {
+    errors['sessionScope'] = 'requiresUserScope';
+  }
   if (descriptor.type === 'github') {
     const tokenField = descriptor.fields.find((f) => f.key === 'token');
     const hasToken = tokenField ? !isMissingField(tokenField, draft) : false;
     if (!hasToken && draft.values['useLocalGh'] !== true) {
       errors['token'] = 'credential';
     }
-    // Mirror validateBoundSessionConfig so the dependency is named at the
-    // field instead of surfacing as a raw daemon rejection after submit.
-    // invalidOption wins, the same order the runtime validates in.
-    if (
-      !errors['prWatchEvents'] &&
-      toList(String(draft.values['prWatchEvents'] ?? '')).length > 0 &&
-      draft.values['deliverToBoundSessions'] !== true
-    ) {
-      errors['prWatchEvents'] = 'requiresBoundDelivery';
-    }
+    // Mirror validateBoundSessionConfig's dependencies. prWatchEvents
+    // is deprecated and accepted without bound delivery, so it has no check.
     if (
       draft.values['requireBoundWatch'] === true &&
       draft.values['deliverToBoundSessions'] !== true
     ) {
-      // Its own code: the shared requiresBoundDelivery message names "the
-      // selected watch events", a control this field's operator never touched.
+      // Own code: the copy names the watch gate, not the watch events, so a
+      // shared message would point at a control this operator never touched.
       errors['requireBoundWatch'] = 'requiresBoundDeliveryForWatchGate';
+    }
+    const actions = draft.values['boundSessionActions'];
+    if (
+      draft.values['deliverToBoundSessions'] !== true &&
+      typeof actions === 'string' &&
+      recordHasRoute(actions)
+    ) {
+      errors['deliverToBoundSessions'] = 'requiresBoundDeliveryForActions';
     }
     // Mirror validateRepoFilterConfig: an active mode needs a non-empty list
     // of owner/repo entries. While the mode is off the list is ignored (and

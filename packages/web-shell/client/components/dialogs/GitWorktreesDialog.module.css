@@ -6,9 +6,42 @@
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 0 0 8px;
+}
+
+.scopeToggle {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.scopeBtn {
+  padding: 4px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  font: inherit;
+  font-size: calc(11.5px * var(--web-shell-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.scopeBtn:hover {
+  color: var(--foreground);
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
+}
+
+.scopeBtnActive {
+  background: color-mix(in srgb, var(--primary) 12%, var(--background));
+  color: var(--foreground);
+  font-weight: 500;
 }
 
 .filter {
@@ -35,7 +68,7 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   outline: none;
 }
 
@@ -51,7 +84,7 @@
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   white-space: nowrap;
 }
 
@@ -65,13 +98,100 @@
   color: var(--muted-foreground);
 }
 
+.releasePanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 32%, var(--background));
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.releaseHeader,
+.releaseActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.releaseHeader {
+  justify-content: space-between;
+}
+
+.releaseTitle {
+  margin: 0;
+  font-size: var(--web-shell-text-sm, 13px);
+}
+
+.releasePaths {
+  min-width: 0;
+}
+
+.releasePaths ul {
+  max-height: 120px;
+  margin: 4px 0 0;
+  padding: 0 0 0 18px;
+  overflow: auto;
+}
+
+.releasePath {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, monospace);
+  color: var(--muted-foreground);
+}
+
+.releaseEmpty,
+.releaseMeta,
+.releaseStatus {
+  color: var(--muted-foreground);
+}
+
+.releaseMeta,
+.releaseBlocked,
+.releaseError,
+.releaseSuccess,
+.releaseConfirm p {
+  margin: 0;
+}
+
+.releaseBlocked,
+.releaseError {
+  color: var(--error-color, var(--destructive));
+}
+
+.releaseSuccess {
+  color: var(--success-color);
+}
+
+.releaseConfirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+}
+
+.releaseStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .notice {
   margin: 0 0 8px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .list {
@@ -85,6 +205,8 @@
   gap: 2px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }
 
 .row:hover {
@@ -111,7 +233,7 @@
   border-radius: 4px;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 10px;
+  font-size: var(--web-shell-text-3xs, 10px);
   line-height: 16px;
   white-space: nowrap;
 }
@@ -135,14 +257,14 @@
   overflow: hidden;
   white-space: nowrap;
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
   color: var(--muted-foreground);
 }
 
 .meta {
   flex-shrink: 0;
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
 }
 
@@ -156,7 +278,7 @@
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -167,6 +289,27 @@
 
 .spacer {
   flex: 1 1 auto;
+}
+
+.releaseBtn {
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--web-shell-text-2xs, 11px);
+}
+
+.releaseBtn:hover:not(:disabled) {
+  background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
+}
+
+.releaseBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .removeBtn {
@@ -198,7 +341,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   color: var(--muted-foreground);
 }
 
@@ -219,7 +362,7 @@
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--web-shell-text-2xs, 11px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -236,6 +379,18 @@
   border-color: var(--success-color);
 }
 
+.sessionMeta {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: calc(10.5px * var(--web-shell-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .confirm {
   display: flex;
   flex-wrap: wrap;
@@ -247,7 +402,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--subtle-bg, rgba(128, 128, 128, 0.06));
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .confirmText {
@@ -276,7 +431,7 @@
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--web-shell-text-xs, 12px);
 }
 
 .btn:hover:not(:disabled) {
@@ -304,6 +459,139 @@
 @keyframes gitWorktreesSpin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+/* Touch devices have no hover, so the row remove action must stay visible
+   and tappable instead of appearing only on hover. */
+@media (hover: none), (pointer: coarse) {
+  .removeBtn {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    opacity: 1;
+  }
+
+  .filter {
+    min-height: 44px;
+  }
+
+  .newButton,
+  .btn,
+  .releaseBtn,
+  .sessionChip {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 640px) {
+  .toolbar {
+    flex-wrap: wrap;
+  }
+
+  .filter {
+    flex: 1 1 160px;
+  }
+
+  /* Dissolve the single-line row body into the row so both structured lines
+     share one wrapping context with the path line. */
+  .row {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 6px;
+    row-gap: 2px;
+  }
+
+  .rowMain {
+    display: contents;
+  }
+
+  .row::before {
+    content: '';
+    order: 6;
+    flex: 0 0 100%;
+    height: 0;
+  }
+
+  .name {
+    order: 2;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .badge {
+    order: 7;
+  }
+
+  .branch {
+    order: 3;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .meta {
+    order: 8;
+  }
+
+  .status {
+    order: 8;
+  }
+
+  .spacer {
+    display: none;
+  }
+
+  .releaseBtn {
+    order: 4;
+  }
+
+  .removeBtn {
+    order: 5;
+    margin-inline-start: auto;
+  }
+
+  .path {
+    order: 9;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .sessions {
+    order: 10;
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  .confirm {
+    order: 11;
+    flex: 1 0 100%;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .confirmActions {
+    flex-shrink: 1;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .confirmActions .btn,
+  .releaseActions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  .releasePanel {
+    max-width: 100%;
   }
 }
 

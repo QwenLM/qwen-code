@@ -25,7 +25,7 @@ public final class RuntimeSessionRecord {
         if (session == null) {
             throw new IllegalArgumentException("session is required");
         }
-        this.bindingId = BrokerValues.requireId(bindingId, "bindingId");
+        this.bindingId = BrokerValues.requireBindingId(bindingId, "bindingId");
         if (runtimeGeneration <= 0) {
             throw new IllegalArgumentException(
                     "runtimeGeneration must be positive");
@@ -86,6 +86,11 @@ public final class RuntimeSessionRecord {
             Instant activeAt) {
         return new RuntimeSessionRecord(session, bindingId,
                 runtimeGeneration, nextState, version, activeAt);
+    }
+
+    public RuntimeSessionRecord withMountOperation(String operationId) {
+        return new RuntimeSessionRecord(session.withMountOperation(operationId), bindingId, runtimeGeneration,
+                state, version, lastActiveAt);
     }
 
     public RuntimeSessionRecord withVersion(long nextVersion) {

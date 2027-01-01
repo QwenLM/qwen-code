@@ -30,7 +30,6 @@ import {
   DialogFrame,
   DialogSelect,
   dialogContentWidth,
-  FooterHint,
   useDialogFrameKeys,
   useDialogSelect,
 } from './dialogs-shared.js';
@@ -46,7 +45,7 @@ import {
   truncateToWidth,
 } from '../utils/textUtils.js';
 
-export const THEME_DIALOG_MAX_ITEMS_TO_SHOW = 12;
+export const THEME_DIALOG_MAX_ITEMS_TO_SHOW = 18;
 
 /** The preview pane's code sample — byte-for-byte the ink original. */
 export const THEME_PREVIEW_CODE = `# function
@@ -80,6 +79,16 @@ export interface OpenTuiThemeItem extends DialogListItem<string> {
   themeTypeDisplay: string;
 }
 
+export function formatThemeTypeSuffix(name: string, type: string): string {
+  const label = capitalizeThemeType(type);
+  const lowerName = name.toLowerCase();
+  const lowerType = label.toLowerCase();
+  if (lowerName === lowerType || lowerName.endsWith(` ${lowerType}`)) {
+    return '';
+  }
+  return label;
+}
+
 /**
  * Parity of ThemeDialog's `themeItems`: Auto first, then built-in themes
  * (type !== 'custom'), then the scope-local custom theme names.
@@ -93,14 +102,14 @@ export function buildThemeItems(
       label: t('Auto (detect terminal theme)'),
       value: AUTO_THEME_NAME,
       themeNameDisplay: t('Auto'),
-      themeTypeDisplay: t('Auto'),
+      themeTypeDisplay: '',
       key: AUTO_THEME_NAME,
     },
     ...builtInThemes.map((theme) => ({
       label: theme.name,
       value: theme.name,
       themeNameDisplay: theme.name,
-      themeTypeDisplay: capitalizeThemeType(theme.type),
+      themeTypeDisplay: formatThemeTypeSuffix(theme.name, theme.type),
       key: theme.name,
     })),
     ...customThemeNames.map((name) => ({
@@ -192,14 +201,19 @@ export interface OpenTuiThemeDialogProps {
 export function OpenTuiThemeDialog(props: OpenTuiThemeDialogProps) {
   const { onSelect, onHighlight, settings, availableTerminalHeight } = props;
 
-  const [selectedScope, setSelectedScope] = useState<SettingScope>(
-    SettingScope.User,
+  const [selectedScope, setSelectedScope] = useState<SettingScope>(() =>
+    settings.workspaceSettingsActive !== false &&
+    settings.workspace?.settings?.ui?.theme !== undefined
+      ? SettingScope.Workspace
+      : SettingScope.User,
   );
   // An unset theme means auto-detection is in effect — highlight Auto.
   const [highlightedThemeName, setHighlightedThemeName] = useState<
     string | undefined
   >(settings.merged.ui?.theme || AUTO_THEME_NAME);
   const [mode, setMode] = useState<'theme' | 'scope'>('theme');
+  const [footerHovered, setFooterHovered] = useState(false);
+  const [closeHovered, setCloseHovered] = useState(false);
 
   const customThemes =
     selectedScope === SettingScope.User
@@ -359,19 +373,28 @@ export function OpenTuiThemeDialog(props: OpenTuiThemeDialogProps) {
                   1,
                   titleColumnWidth - 4 - String(themeItems.length).length,
                 );
+                const displayLabel =
+                  item.themeTypeDisplay === '' && item.value === AUTO_THEME_NAME
+                    ? item.label
+                    : item.themeNameDisplay;
                 const nameRun = clipToWidth(
-                  `${item.themeNameDisplay} `,
+                  item.themeTypeDisplay ? `${displayLabel} ` : displayLabel,
                   labelWidth,
                 );
                 return (
                   <box flexDirection="row">
                     <text fg={titleColor}>{nameRun}</text>
-                    <text fg={C.dim}>
-                      {clipToWidth(
-                        item.themeTypeDisplay,
-                        Math.max(0, labelWidth - getCachedStringWidth(nameRun)),
-                      )}
-                    </text>
+                    {item.themeTypeDisplay ? (
+                      <text fg={C.dim}>
+                        {clipToWidth(
+                          item.themeTypeDisplay,
+                          Math.max(
+                            0,
+                            labelWidth - getCachedStringWidth(nameRun),
+                          ),
+                        )}
+                      </text>
+                    ) : null}
                   </box>
                 );
               }}
@@ -385,8 +408,8 @@ export function OpenTuiThemeDialog(props: OpenTuiThemeDialogProps) {
               </text>
               <box
                 flexDirection="column"
-                borderStyle="single"
-                borderColor={C.dim}
+                borderStyle="rounded"
+                borderColor={C.borderDefault}
                 paddingX={1}
                 paddingY={layout.includePadding ? 1 : 0}
                 marginTop={1}
@@ -395,7 +418,7 @@ export function OpenTuiThemeDialog(props: OpenTuiThemeDialogProps) {
                   content={THEME_PREVIEW_CODE}
                   filetype="python"
                   syntaxStyle={SYNTAX}
-                  fg={C.text}
+                  fg={C.markdownFg}
                   height={layout.codeBlockHeight}
                 />
                 <box marginTop={1}>
@@ -450,7 +473,35 @@ export function OpenTuiThemeDialog(props: OpenTuiThemeDialogProps) {
           />
         </box>
       )}
-      <FooterHint text={mode === 'theme' ? themeFooterText : scopeFooterText} />
+      <box marginTop={1} flexDirection="row">
+        <box
+          onMouseOver={() => setFooterHovered(true)}
+          onMouseOut={() => setFooterHovered(false)}
+          onMouseUp={() =>
+            setMode((prev) => (prev === 'theme' ? 'scope' : 'theme'))
+          }
+        >
+          <text
+            fg={footerHovered ? C.text : C.dim}
+            attributes={footerHovered ? 8 : undefined}
+          >
+            {mode === 'theme' ? themeFooterText : scopeFooterText}
+          </text>
+        </box>
+        <text fg={C.dim}>{'  ·  '}</text>
+        <box
+          onMouseOver={() => setCloseHovered(true)}
+          onMouseOut={() => setCloseHovered(false)}
+          onMouseUp={() => onSelect(undefined, selectedScope)}
+        >
+          <text
+            fg={closeHovered ? C.text : C.dim}
+            attributes={closeHovered ? 8 : undefined}
+          >
+            Esc close
+          </text>
+        </box>
+      </box>
     </DialogFrame>
   );
 }

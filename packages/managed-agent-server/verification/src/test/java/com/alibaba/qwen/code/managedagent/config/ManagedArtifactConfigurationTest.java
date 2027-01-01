@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -64,6 +65,8 @@ class ManagedArtifactConfigurationTest {
         try {
             assertThat(executor.getCorePoolSize()).isEqualTo(3);
             assertThat(executor.getMaxPoolSize()).isEqualTo(3);
+            assertThat(executor.getThreadPoolExecutor().getQueue().remainingCapacity())
+                    .isEqualTo(100);
             assertThat(executor.getThreadNamePrefix())
                     .isEqualTo("automation-scan-");
             CountDownLatch started = new CountDownLatch(1);
@@ -94,15 +97,32 @@ class ManagedArtifactConfigurationTest {
     }
 
     @Test
+    void eachRelayWorksFourFamiliesAtOnceOnItsOwnPool() {
+        var configuration = new ManagedArtifactConfiguration();
+        for (var executor : List.of(configuration.childRelayExecutor(), configuration.messageRelayExecutor())) {
+            assertThat(executor.getCorePoolSize()).isEqualTo(4);
+            assertThat(executor.getMaxPoolSize()).isEqualTo(4);
+        }
+    }
+
+    @Test
     void theScannerRowPoolStillBootsWithAnUnvalidatedSizeWhileAutomationIsOff() {
         // Automation-off skips the positive-count validation, and the pool
         // is unused while the scanner is off, so a dormant 0 must not crash
         // the context that used to boot fine.
         var properties = new ManagedAgentProperties();
         properties.getAutomation().setScannerThreads(0);
+        properties.getAutomation().setScannerQueueCapacity(0);
         var executor = new ManagedArtifactConfiguration()
                 .automationScannerExecutor(properties);
-        assertThat(executor.getCorePoolSize()).isEqualTo(1);
-        assertThat(executor.getMaxPoolSize()).isEqualTo(1);
+        executor.afterPropertiesSet();
+        try {
+            assertThat(executor.getCorePoolSize()).isEqualTo(1);
+            assertThat(executor.getMaxPoolSize()).isEqualTo(1);
+            assertThat(executor.getThreadPoolExecutor().getQueue()
+                    .remainingCapacity()).isEqualTo(1);
+        } finally {
+            executor.destroy();
+        }
     }
 }

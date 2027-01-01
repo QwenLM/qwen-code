@@ -21,18 +21,22 @@ checkout and keeps all branches; it does not merge changes into the source.
 
 Deployments enable `qwen.managed-agent.runtime-broker.session-worktrees-enabled`.
 It defaults off; `qwen serve --managed` enables eligible local hosts. This version
-supports LOCAL macOS/Linux storage, Session-isolated durable local-process
-workers and Git 2.40 or later. The repository and its Git common directory must
-be inside the registered storage root. For an existing linked checkout with Git
-metadata elsewhere, select the original checkout or ask the administrator to
-register a root containing both. SSH and CSI are not supported in this version.
+supports LOCAL macOS/Linux storage with Session-isolated durable local-process
+workers, `SSH_LOCAL` storage on configured Linux/macOS SSH nodes with
+Session-isolated `local-process` or `ssh-process` workers, and Git 2.40 or later.
+The repository and its Git common directory must be inside the registered storage
+root. For an existing linked checkout with Git metadata elsewhere, select the
+original checkout or ask the administrator to register a root containing both.
+CSI is not supported in this version.
 
 Restarting a ready Session reuses its original checkout. Missing or replaced
 directories block execution. If the server is killed while Git is creating or
 removing a worktree, an unverified original Git process leaves the operation
 blocked and its maintenance hold intact. Rechecking does not force recovery;
 macOS automatic recovery for this case is outside this version. Preserve the
-directory and branch until the original execution can be reconciled.
+directory and branch until the original execution can be reconciled. On SSH
+storage the offline `maintenance-recovery ssh-reconcile` command fetches a bound
+stop proof from the registered remote node before the hold can be released.
 
 The public Session creation request adds `worktree: {"base_ref":"main"}`;
 `worktree: {}` selects HEAD and omission uses the current directory. Send an

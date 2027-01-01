@@ -11,7 +11,7 @@ import java.util.concurrent.CompletionStage;
  * Session identity.
  */
 public interface HarnessSessionResolver {
-    public record WorkspaceContext(String cwdRelative, String contextRevision) { }
+    public record WorkspaceContext(String cwdRelative, String contextRevision, String projectRelative) { }
     public record Capabilities(RuntimeScope scope, WorkspaceContext workspaceContext) { }
 
     public default CompletionStage<Capabilities> resolveCapabilities(String harnessSessionId, RuntimeLifecycleAuthority authority) {
@@ -54,5 +54,17 @@ public interface HarnessSessionResolver {
 
     public default CompletionStage<String> resolveTenant(String harnessSessionId) {
         return resolve(harnessSessionId).thenApply(RuntimeScope::getTenantId);
+    }
+
+    /**
+     * Resolves and authorizes a shared external Workspace scope without an
+     * owning Harness Session. Only a Workspace-aware control plane can verify
+     * ownership, grants and storage registration, so the default refuses.
+     */
+    public default CompletionStage<RuntimeScope> resolveExternalWorkspaceAdmission(
+            String tenantId, String workspaceId, long workspaceGeneration, String actorId) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(
+                409, "workspace_unavailable",
+                "External Workspace admission is unavailable.", false));
     }
 }

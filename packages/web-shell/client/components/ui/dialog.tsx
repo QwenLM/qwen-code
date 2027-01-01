@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { Button } from './button';
 import { XIcon } from 'lucide-react';
 import { useWebShellPortalRoot } from '../../portalRoot';
+import { useI18n } from '../../i18n';
 
 function Dialog({
   ...props
@@ -65,6 +66,7 @@ type DialogContentProps = React.ComponentProps<
   typeof DialogPrimitive.Content
 > & {
   showCloseButton?: boolean;
+  closeLabel?: string;
   overlayProps?: React.ComponentProps<typeof DialogPrimitive.Overlay>;
 };
 
@@ -72,9 +74,17 @@ const DialogContent = React.forwardRef<
   React.ComponentRef<typeof DialogPrimitive.Content>,
   DialogContentProps
 >(function DialogContent(
-  { className, children, showCloseButton = true, overlayProps, ...props },
+  {
+    className,
+    children,
+    showCloseButton = true,
+    closeLabel,
+    overlayProps,
+    ...props
+  },
   ref,
 ) {
+  const { t } = useI18n();
   return (
     <DialogPortal>
       <DialogOverlay {...overlayProps} />
@@ -82,7 +92,15 @@ const DialogContent = React.forwardRef<
         ref={ref}
         data-slot="dialog-content"
         className={cn(
-          'fixed top-1/2 left-1/2 z-[var(--web-shell-dialog-backdrop-z-index,50)] grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+          // Center within the visible region above the software keyboard:
+          // iOS overlays the keyboard without resizing the layout viewport,
+          // and the app root syncs the visual-viewport inset to this portal.
+          // With a 0 inset the expression degenerates to top-1/2. The max-h
+          // keeps every dialog inside that band — without it, a dialog taller
+          // than the band would center its header above the top of the screen.
+          // Consumers override max-h via className (twMerge); those caps must
+          // subtract the inset too (pinned in dialog-keyboard-centering.test).
+          'fixed top-[calc(50%_-_var(--web-shell-visual-viewport-inset-bottom,0px)/2)] left-1/2 z-[var(--web-shell-dialog-backdrop-z-index,50)] grid max-h-[calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_16px)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
           className,
         )}
         {...props}
@@ -92,11 +110,11 @@ const DialogContent = React.forwardRef<
           <DialogPrimitive.Close data-slot="dialog-close" asChild>
             <Button
               variant="ghost"
-              className="absolute top-2 right-2"
+              className="absolute top-2 end-2"
               size="icon-sm"
             >
               <XIcon />
-              <span className="sr-only">Close</span>
+              <span className="sr-only">{closeLabel ?? t('dialog.close')}</span>
             </Button>
           </DialogPrimitive.Close>
         )}
@@ -123,6 +141,7 @@ function DialogFooter({
 }: React.ComponentProps<'div'> & {
   showCloseButton?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div
       data-slot="dialog-footer"
@@ -135,7 +154,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="outline">Close</Button>
+          <Button variant="outline">{t('dialog.close')}</Button>
         </DialogPrimitive.Close>
       )}
     </div>

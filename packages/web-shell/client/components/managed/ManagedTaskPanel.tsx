@@ -10,13 +10,20 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import { sanitizeControlChars } from '../messages/toolFormatting';
+import { TaskStatusBadge } from '../../tasks-core/TaskStatusBadge';
+import { TaskDetailField } from '../../tasks-core/TaskDetailField';
+import { isTerminalTaskStatus } from '../../tasks-core/task-status';
 import { ManagedArtifactContent } from './ManagedToolResultPanel';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import type {
   ManagedArtifact,
   ManagedToolResultReader,
 } from './managed-tool-result-types';
-import type { ManagedTask } from './managed-agent-provider';
+import type {
+  ManagedAgentSessionSummary,
+  ManagedTask,
+} from './managed-agent-provider';
+import { ManagedWorkerEnvironment } from './ManagedWorkerEnvironment';
 import type { useManagedTasks } from './use-managed-tasks';
 import type {
   ManagedTaskCancelState,
@@ -61,6 +68,7 @@ const TASK_KINDS = new Set<ManagedTask['kind']>([
   'monitor',
   'automation_run',
   'channel_delivery',
+  'session_delegation',
 ]);
 
 function taskKindKey(kind: ManagedTask['kind']): string {
@@ -69,6 +77,8 @@ function taskKindKey(kind: ManagedTask['kind']): string {
 
 export function ManagedTaskPanel({
   wide,
+  workerEnvironment,
+  tasksAvailable = true,
   tasks,
   cancel,
   canCancel,
@@ -79,8 +89,11 @@ export function ManagedTaskPanel({
   restoreFocus,
   waitingSessions,
   onOpenChild,
+  onOpenTarget,
 }: {
   wide: boolean;
+  workerEnvironment?: ManagedAgentSessionSummary['workerEnvironment'];
+  tasksAvailable?: boolean;
   tasks: ReturnType<typeof useManagedTasks>;
   cancel: ReturnType<typeof useManagedTaskCancel>;
   canCancel: boolean;
@@ -91,6 +104,8 @@ export function ManagedTaskPanel({
   restoreFocus: () => void;
   waitingSessions?: ReadonlySet<string>;
   onOpenChild?: (sessionId: string) => void;
+  /** Leaves this Session for the one a Workspace delegation runs in. */
+  onOpenTarget?: (sessionId: string, workspaceId: string) => void;
 }) {
   const { t, language } = useI18n();
   const heading = useId();
@@ -195,10 +210,9 @@ export function ManagedTaskPanel({
       {task.childSessionId && waitingSessions?.has(task.childSessionId) && (
         <Badge variant="outline">{t('managed.tasks.awaitingApproval')}</Badge>
       )}
-      {task.stopRequested &&
-        !['completed', 'failed', 'cancelled'].includes(task.state) && (
-          <p role="status">{t('managed.tasks.cancel.stopping')}</p>
-        )}
+      {task.stopRequested && !isTerminalTaskStatus(task.state) && (
+        <p role="status">{t('managed.tasks.cancel.stopping')}</p>
+      )}
       {task.approvalMode && (
         <p>
           {t('managed.tasks.approvalMode')}: {task.approvalMode}
@@ -207,7 +221,28 @@ export function ManagedTaskPanel({
     </>
   );
 
-  const body = (
+  const title = t(
+    workerEnvironment || !tasksAvailable
+      ? 'environment.title'
+      : 'managed.tasks.title',
+  );
+  const facts = workerEnvironment && (
+    <ManagedWorkerEnvironment environment={workerEnvironment} />
+  );
+  const body = !tasksAvailable ? (
+    <div
+      ref={bodyRef}
+      tabIndex={-1}
+      className="flex min-h-0 flex-col gap-3 outline-none"
+    >
+      <Button className="self-start" variant="ghost" size="sm" onClick={close}>
+        {t('common.close')}
+      </Button>
+      <div className="min-h-0 overflow-y-auto">
+        {facts ?? <p role="status">{t('environment.unavailable')}</p>}
+      </div>
+    </div>
+  ) : (
     <div
       ref={bodyRef}
       tabIndex={-1}
@@ -258,19 +293,22 @@ export function ManagedTaskPanel({
             scroll.current = event.currentTarget.scrollTop;
           }}
         >
+          {facts}
+          {facts && <h3 className="font-medium">{t('managed.tasks.title')}</h3>}
           {tasks.page.data.map((task) => (
             <div key={task.taskId} className="space-y-2 rounded-md border p-3">
               <Button
                 variant="ghost"
-                className="h-auto w-full justify-start whitespace-normal text-left"
+                className="h-auto w-full justify-start whitespace-normal text-start"
                 onClick={() => tasks.select(task.taskId)}
               >
                 {t(taskKindKey(task.kind))} ·{' '}
                 {task.taskId.replace(/^task_/, '').slice(0, 8)}
               </Button>
-              <Badge variant="secondary">
-                {t(`managed.tasks.state.${task.state}`)}
-              </Badge>
+              <TaskStatusBadge
+                status={task.state}
+                label={t(`managed.tasks.state.${task.state}`)}
+              />
               {childStatus(task)}
               <p className="text-muted-foreground">{time(task.createdAt)}</p>
               {cancelControl(task)}
@@ -323,9 +361,10 @@ export function ManagedTaskPanel({
             <>
               <p className="font-medium">{t(taskKindKey(task.kind))}</p>
               <p className="break-all">{task.taskId}</p>
-              <Badge variant="secondary">
-                {t(`managed.tasks.state.${task.state}`)}
-              </Badge>
+              <TaskStatusBadge
+                status={task.state}
+                label={t(`managed.tasks.state.${task.state}`)}
+              />
               {childStatus(task)}
               {task.childSessionId && onOpenChild && (
                 <Button
@@ -336,40 +375,66 @@ export function ManagedTaskPanel({
                   {t('managed.tasks.viewChild')}
                 </Button>
               )}
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 [&>dt]:text-muted-foreground [&>dd]:break-all">
-                <dt>{t('managed.tasks.created')}</dt>
-                <dd>{time(task.createdAt)}</dd>
-                <dt>{t('managed.tasks.started')}</dt>
-                <dd>{time(task.startedAt)}</dd>
-                <dt>{t('managed.tasks.settled')}</dt>
-                <dd>
-                  {task.settledAt
-                    ? time(task.settledAt)
-                    : t('managed.tasks.unsettled')}
-                </dd>
+              {task.targetWorkspaceId && (
+                <TaskDetailField
+                  label={t('managed.tasks.targetWorkspace')}
+                  value={task.targetWorkspaceId}
+                />
+              )}
+              {task.targetSessionId &&
+                task.targetWorkspaceId &&
+                onOpenTarget && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      onOpenTarget(
+                        task.targetSessionId!,
+                        task.targetWorkspaceId!,
+                      )
+                    }
+                  >
+                    {t('managed.tasks.viewTarget')}
+                  </Button>
+                )}
+              <div className="space-y-1">
+                <TaskDetailField
+                  label={t('managed.tasks.created')}
+                  value={time(task.createdAt)}
+                />
+                <TaskDetailField
+                  label={t('managed.tasks.started')}
+                  value={time(task.startedAt)}
+                />
+                <TaskDetailField
+                  label={t('managed.tasks.settled')}
+                  value={
+                    task.settledAt
+                      ? time(task.settledAt)
+                      : t('managed.tasks.unsettled')
+                  }
+                />
                 {task.startedAt !== undefined && (
-                  <>
-                    <dt>{t('managed.tasks.elapsed')}</dt>
-                    <dd>
-                      {t('managed.tasks.seconds', {
-                        seconds: Math.max(
-                          0,
-                          Math.floor(
-                            ((task.settledAt ?? Date.now()) - task.startedAt) /
-                              1000,
-                          ),
+                  <TaskDetailField
+                    label={t('managed.tasks.elapsed')}
+                    value={t('managed.tasks.seconds', {
+                      seconds: Math.max(
+                        0,
+                        Math.floor(
+                          ((task.settledAt ?? Date.now()) - task.startedAt) /
+                            1000,
                         ),
-                      })}
-                    </dd>
-                  </>
+                      ),
+                    })}
+                  />
                 )}
                 {task.runtimeState && (
-                  <>
-                    <dt>{t('managed.runtime')}</dt>
-                    <dd>{t(`managed.tasks.runtime.${task.runtimeState}`)}</dd>
-                  </>
+                  <TaskDetailField
+                    label={t('managed.runtime')}
+                    value={t(`managed.tasks.runtime.${task.runtimeState}`)}
+                  />
                 )}
-              </dl>
+              </div>
               {cancelControl(task)}
             </>
           )}
@@ -465,7 +530,7 @@ export function ManagedTaskPanel({
         data-managed-task-panel="side"
       >
         <h2 id={heading} className="font-medium">
-          {t('managed.tasks.title')}
+          {title}
         </h2>
         {body}
       </aside>
@@ -480,16 +545,19 @@ export function ManagedTaskPanel({
       <DialogContent
         className="flex h-[90vh] flex-col sm:max-w-lg"
         showCloseButton={false}
+        {...(!tasksAvailable && { 'aria-describedby': undefined })}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           restoreFocus();
         }}
       >
         <DialogHeader>
-          <DialogTitle>{t('managed.tasks.title')}</DialogTitle>
-          <DialogDescription>
-            {t('managed.tasks.description')}
-          </DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          {tasksAvailable && (
+            <DialogDescription>
+              {t('managed.tasks.description')}
+            </DialogDescription>
+          )}
         </DialogHeader>
         <div
           className="flex min-h-0 flex-1 flex-col"

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type { Config } from '../config/config.js';
 import { peerMessagingOffReason } from '../ipc/peer-messaging-guidance.js';
 import {
@@ -137,7 +138,15 @@ class ListAgentsInvocation extends BaseToolInvocation<
         'delivered automatically through team messaging, so do not use ' +
         'list_agents to wait for a teammate.' +
         (self ? ` This session is named "${self.name}".` : '');
-      return { llmContent: message, returnDisplay: message };
+      return {
+        ...codeModeFields(() => ({
+          agents,
+          sessions,
+          ...(self ? { self: { name: self.name } } : {}),
+        })),
+        llmContent: message,
+        returnDisplay: message,
+      };
     }
 
     const counts: string[] = [];
@@ -152,15 +161,17 @@ class ListAgentsInvocation extends BaseToolInvocation<
       );
     }
 
+    const listing = {
+      agents,
+      // This session's own handle, so a model that sees its own name in
+      // a peer's message — or is told "reply to X" — can recognise it
+      // instead of trying to message itself.
+      ...(self ? { self: { name: self.name, ref: self.ref } } : {}),
+      ...(sessions.length > 0 ? { sessions } : {}),
+    };
     return {
-      llmContent: JSON.stringify({
-        agents,
-        // This session's own handle, so a model that sees its own name in
-        // a peer's message — or is told "reply to X" — can recognise it
-        // instead of trying to message itself.
-        ...(self ? { self: { name: self.name, ref: self.ref } } : {}),
-        ...(sessions.length > 0 ? { sessions } : {}),
-      }),
+      ...codeModeFields(() => listing),
+      llmContent: JSON.stringify(listing),
       returnDisplay: `Listed ${counts.join(' and ')}.`,
     };
   }
@@ -170,6 +181,8 @@ export class ListAgentsTool extends BaseDeclarativeTool<
   ListAgentsParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'agents?: Array<{ task_id: string; subagent_type?: string; description: string; status: string; can_message: boolean; resume_blocked_reason?: string }>; sessions?: Array<{ to: string; name: string; ref: string; cwd: string; kind: string; started_at?: string }>; self?: { name: string; ref?: string }; truncated?: boolean';
   static readonly Name = ToolNames.LIST_AGENTS;
 
   constructor(private readonly config: Config) {

@@ -14,7 +14,9 @@ import {
   OMNI_TRANSCRIBE_AUDIO_TOOL_NAME,
   OmniTranscribeAudioTool,
   TRANSCRIBE_AUDIO_DEFAULTS,
+  TRUNCATED_OUTPUT_ERROR,
   collapseRepetitionDegeneration,
+  parseSseCompletion,
   parseSseTranscript,
 } from './transcribe-audio.js';
 
@@ -72,6 +74,15 @@ describe('parseSseTranscript', () => {
 
   it('returns empty string for a body with no content frames', () => {
     expect(parseSseTranscript('data: [DONE]\n')).toBe('');
+  });
+
+  it('keeps the last finish_reason so a length stop is detectable', () => {
+    const body =
+      'data: {"choices":[{"delta":{"content":"你好"},"finish_reason":null}]}\n' +
+      'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n' +
+      'data: {"choices":[],"usage":{"total_tokens":7}}\n' +
+      'data: [DONE]\n';
+    expect(parseSseCompletion(body).finishReason).toBe('length');
   });
 });
 
@@ -361,6 +372,21 @@ describe('OmniTranscribeAudioTool', () => {
     fetchMock.mockResolvedValue(httpResponse(200, 'data: [DONE]\n'));
     const { result } = await run();
     expect(result.error?.message).toBe('transcription returned empty text');
+  });
+
+  it('fails instead of saving a transcript cut off at the output limit', async () => {
+    fetchMock.mockResolvedValue(
+      httpResponse(
+        200,
+        'data: {"choices":[{"delta":{"content":"你好"},"finish_reason":"length"}]}\n' +
+          'data: [DONE]\n',
+      ),
+    );
+    const { result } = await run();
+    expect(result.error?.message).toBe(
+      `transcription request failed: ${TRUNCATED_OUTPUT_ERROR}`,
+    );
+    await expect(readTranscript()).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('refuses input whose bytes are not audio', async () => {

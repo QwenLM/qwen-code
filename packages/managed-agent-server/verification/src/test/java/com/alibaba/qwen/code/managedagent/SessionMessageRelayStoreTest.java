@@ -3,10 +3,10 @@ package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionMessageRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.JournalTurns;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.MessageRow;
 import com.alibaba.qwen.code.managedagent.repository.SessionMessageRelayStore.PendingMessage;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 /** H4d-b: the message relay's ledger and the journal reads behind the
  * child relay's completion rule, over H2 in MySQL mode. */
@@ -47,6 +48,14 @@ class SessionMessageRelayStoreTest {
     @Qualifier("managedJdbcTemplate")
     private JdbcTemplate jdbc;
 
+    /** Ages a sender's deadlines as if that much database time had passed. */
+    private void elapse(String sender, long millis) {
+        jdbc.update("UPDATE ma_delivery SET claim_until = claim_until - ?,"
+                        + " available_at = GREATEST(available_at, ?) - ?"
+                        + " WHERE tenant_id = ? AND source_session_id = ?",
+                millis, millis, millis, TENANT, sender);
+    }
+
     private void message(String sessionId, String messageId, String state,
             String body) {
         extension("session_message", sessionId, messageId, state, body);
@@ -66,15 +75,14 @@ class SessionMessageRelayStoreTest {
         // as a Session's commits do.
         long sequence = IDS.incrementAndGet();
         jdbc.update("INSERT INTO ma_session_record"
-                        + " (session_scope_key, record_key, tenant_id,"
+                        + " (tenant_id,"
                         + " workspace_id, session_id, domain, record_id,"
-                        + " operation_hash, revision, record_resource_id,"
+                        + " operation_id, revision, record_resource_id,"
                         + " delivery_target, delivery_state, gmt_create,"
                         + " first_sequence)"
-                        + " VALUES (?, ?, ?, 'workspace', ?, ?, ?,"
+                        + " VALUES (?, 'workspace', ?, ?, ?,"
                         + " 'h', 1, ?, 'session', ?, ?, ?)",
-                ManagedSessionStore.sessionScopeKey(TENANT, sessionId),
-                com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.recordKey(sessionId, domain, recordId), TENANT, sessionId, domain,
+                TENANT, sessionId, domain,
                 recordId, resource, state, sequence, sequence);
     }
 
@@ -90,18 +98,13 @@ class SessionMessageRelayStoreTest {
     }
 
     private void session(String sessionId, String status) {
-        String scope = ManagedSessionStore.sessionScopeKey(TENANT, sessionId);
-        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, tenant_key, session_key, session_scope_key, agent_id, status,"
-                        + " gmt_create, gmt_modified) VALUES (?, ?, ?, ?, ?, 'qwen-code', ?, 0, 0)"
-                        + " ON DUPLICATE KEY UPDATE status = VALUES(status)", TENANT, sessionId,
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(TENANT),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(sessionId), scope, status);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status,"
+                        + " gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', ?, 0, 0)"
+                        + " ON DUPLICATE KEY UPDATE status = VALUES(status)", TENANT, sessionId, status);
     }
 
     private void resource(String sessionId, String resourceId, byte[] bytes) {
-        String scope = ManagedSessionStore.sessionScopeKey(TENANT, sessionId);
-        jdbc.update("INSERT INTO ma_resource (resource_key, session_scope_key, tenant_id, workspace_id, session_id, resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, publish_command_id, state, gmt_create) VALUES (?, ?, ?, 'workspace', ?, ?, 'managed-message', 1, ?, ?, 'MYSQL_INLINE', ?, 'command', 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ")",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(scope, resourceId), scope,
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, publish_command_id, state, gmt_create) VALUES (?, 'workspace', ?, ?, 'managed-message', 1, ?, ?, 'MYSQL_INLINE', ?, 'command', 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ")",
                 TENANT, sessionId, resourceId, bytes.length, "a".repeat(64), bytes);
     }
 
@@ -113,20 +116,10 @@ class SessionMessageRelayStoreTest {
                     + "\"managedSession\":").append(event).append("}\n");
         }
         byte[] bytes = lines.toString().getBytes(StandardCharsets.UTF_8);
-        jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision, command_key_hash, transaction_id, operation, command_id, content_digest, first_sequence, last_sequence, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length, record_digest, gmt_create) VALUES (?, 'workspace', ?, ?, ?, 'tx', 'op', 'command', ?, 1, 1, ?, 1, 'writer', ?, 1, 'jsonl', ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
-                TENANT, sessionId, revision, hash(sessionId + revision),
-                "c".repeat(64), events.length, "t".repeat(64), bytes,
+        jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision, command_ref, transaction_id, operation, command_id, content_digest, first_sequence, last_sequence, event_count, writer_generation, writer_id, writer_token_hash, activation_epoch, record_encoding, record_bytes, byte_length, record_digest, gmt_create) VALUES (?, 'workspace', ?, ?, ?, 'tx', 'op', ?, ?, 1, 1, ?, 1, 'writer', ?, 1, 'jsonl', ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
+                TENANT, sessionId, revision, ManagedIdentityRefs.commandRef("op", "command-" + revision),
+                "command-" + revision, "c".repeat(64), events.length, "t".repeat(64), bytes,
                 bytes.length, "d".repeat(64));
-    }
-
-    private static String hash(String text) {
-        try {
-            return java.util.HexFormat.of().formatHex(
-                    java.security.MessageDigest.getInstance("SHA-256")
-                            .digest(text.getBytes(StandardCharsets.UTF_8)));
-        } catch (java.security.NoSuchAlgorithmException error) {
-            throw new IllegalStateException(error);
-        }
     }
 
     private static String input(String turnId, String source) {
@@ -164,13 +157,13 @@ class SessionMessageRelayStoreTest {
         message(sender, "msg_given_up", "planned", outbound("to_child", "r"));
         message(target, "msg_receipt", "accepted", "{}");
         MessageRow waiting = store.claim(TENANT, sender, "msg_waiting",
-                "owner-a", 31_000, 1_000);
-        store.advance(waiting, "owner-a", "delivered", target, 0, 31_000,
+                "owner-a", 30_000, 1_000);
+        store.advance(waiting, "owner-a", "delivered", target, 0, 30_000,
                 1_000);
         MessageRow givenUp = store.claim(TENANT, sender, "msg_given_up",
-                "owner-a", 31_000, 1_000);
+                "owner-a", 30_000, 1_000);
         store.classify(givenUp, "owner-a", "unknown", "gave up", 1_000);
-        List<String> page = store.findPendingMessages("owner-a", 1_000, 50)
+        List<String> page = store.findPendingMessages("owner-a", 50)
                 .stream().filter(entry -> entry.tenantId().equals(TENANT)
                         && (entry.senderSessionId().equals(sender)
                                 || entry.senderSessionId().equals(target)))
@@ -178,7 +171,7 @@ class SessionMessageRelayStoreTest {
         assertThat(page).containsExactlyInAnyOrder("msg_planned",
                 "msg_waiting");
         // Another worker's live lease hides the rows from it.
-        assertThat(store.findPendingMessages("owner-b", 1_000, 50).stream()
+        assertThat(store.findPendingMessages("owner-b", 50).stream()
                 .map(PendingMessage::messageId))
                 .doesNotContain("msg_waiting");
         assertThat(
@@ -198,9 +191,13 @@ class SessionMessageRelayStoreTest {
                 "{\"route\":\"to_parent\"}");
         command(sender, "cmd_finished", "consumed",
                 "{\"route\":\"to_parent\"}");
+        for (String state : List.of("accepted", "consumed", "cancelled", "rejected")) {
+            command(sender, "cmd_" + state, state, outbound("to_parent", "r"));
+            store.claim(TENANT, sender, "cmd_" + state, "owner-a", 30_000, 1_000);
+        }
         Map<String, String> page = new java.util.HashMap<>();
         for (PendingMessage entry : store.findPendingMessages("owner-a",
-                1_000, 50)) {
+                50)) {
             if (entry.tenantId().equals(TENANT)
                     && entry.senderSessionId().equals(sender)) {
                 page.put(entry.messageId(), entry.domain());
@@ -209,14 +206,15 @@ class SessionMessageRelayStoreTest {
         assertThat(page).containsExactlyInAnyOrderEntriesOf(Map.of(
                 "msg_planned", "session_message",
                 "cmd_handover", "session_command",
-                "cmd_executing", "session_command"));
+                "cmd_executing", "session_command",
+                "cmd_accepted", "session_command", "cmd_consumed", "session_command",
+                "cmd_cancelled", "session_command", "cmd_rejected", "session_command"));
     }
 
     // One sender's commands pass strictly in order — but only across the
     // open window: an unclassified row over a planned/accepting record.
-    // A cancelled entry's leftover relaying row never gets another scan
-    // (HANDOVER_SQL no longer sees the record), so it must not hold the
-    // younger command behind it; a classified row never holds either.
+    // A cancelled command awaiting ledger classification does not hold
+    // a younger command behind it.
     @Test
     void ordersCommandsByTheirOpenWindowOnly() {
         String sender = UUID.randomUUID().toString();
@@ -225,11 +223,11 @@ class SessionMessageRelayStoreTest {
         command(sender, "cmd_2_open", "accepting",
                 "{\"route\":\"to_parent\"}");
         command(sender, "cmd_3_new", "planned", "{\"route\":\"to_parent\"}");
-        store.claim(TENANT, sender, "cmd_1_cancelled", "owner-a", 31_000,
+        store.claim(TENANT, sender, "cmd_1_cancelled", "owner-a", 30_000,
                 1_000);
         assertThat(store.olderOpenCommand(TENANT, sender, "cmd_2_open"))
                 .isFalse();
-        store.claim(TENANT, sender, "cmd_2_open", "owner-a", 31_000, 1_000);
+        store.claim(TENANT, sender, "cmd_2_open", "owner-a", 30_000, 1_000);
         assertThat(store.olderOpenCommand(TENANT, sender, "cmd_3_new"))
                 .isTrue();
         store.classify(store.find(TENANT, sender, "cmd_2_open"), "owner-a",
@@ -252,7 +250,7 @@ class SessionMessageRelayStoreTest {
                 .isTrue();
         assertThat(store.olderOpenCommand(TENANT, sender, "cmd_z_first"))
                 .isFalse();
-        store.claim(TENANT, sender, "cmd_z_first", "owner-a", 31_000, 1_000);
+        store.claim(TENANT, sender, "cmd_z_first", "owner-a", 30_000, 1_000);
         assertThat(store.olderOpenCommand(TENANT, sender, "cmd_a_second"))
                 .isTrue();
         store.classify(store.find(TENANT, sender, "cmd_z_first"), "owner-a",
@@ -294,15 +292,15 @@ class SessionMessageRelayStoreTest {
         command(sender, "cmd_open", "planned", "{\"route\":\"to_parent\"}");
         message(sender, "msg_b_planned", "planned", owed("msg_b_planned"));
         message(sender, "msg_a_new", "planned", owed("msg_a_new"));
-        store.claim(TENANT, sender, "msg_y_accepting", "owner-a", 31_000,
+        store.claim(TENANT, sender, "msg_y_accepting", "owner-a", 30_000,
                 1_000);
         store.classify(store.claim(TENANT, sender, "msg_x_given_up",
-                "owner-a", 31_000, 1_000), "owner-a", "unknown", "gave up",
+                "owner-a", 30_000, 1_000), "owner-a", "unknown", "gave up",
                 1_000);
         store.classify(store.claim(TENANT, sender, "msg_v_done", "owner-a",
-                31_000, 1_000), "owner-a", "done", "target closed", 1_000);
+                30_000, 1_000), "owner-a", "done", "target closed", 1_000);
         store.classify(store.claim(TENANT, sender, "msg_u_orphaned",
-                "owner-a", 31_000, 1_000), "owner-a", "orphaned",
+                "owner-a", 30_000, 1_000), "owner-a", "orphaned",
                 "sender closed", 1_000);
         assertThat(olderOwed(sender, "msg_a_new")).containsExactlyInAnyOrder(
                 "msg_y_accepting", "msg_w_unknown", "msg_b_planned");
@@ -333,9 +331,9 @@ class SessionMessageRelayStoreTest {
         message(sender, "msg_z_first", "planned", outbound("to_child", "r"));
         message(sender, "msg_a_second", "planned", outbound("to_child", "r"));
         jdbc.update("UPDATE ma_session_record SET gmt_create = 5"
-                + " WHERE session_scope_key = ?",
-                ManagedSessionStore.sessionScopeKey(TENANT, sender));
-        assertThat(store.findPendingMessages("owner-a", 1_000, 50).stream()
+                + " WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sender);
+        assertThat(store.findPendingMessages("owner-a", 50).stream()
                 .filter(entry -> entry.senderSessionId().equals(sender))
                 .map(PendingMessage::messageId))
                 .containsExactly("msg_z_first", "msg_a_second");
@@ -345,25 +343,30 @@ class SessionMessageRelayStoreTest {
     void leasesAdvancesDefersAndClassifiesOnlyForTheClaimant() {
         String sender = UUID.randomUUID().toString();
         MessageRow claimed = store.claim(TENANT, sender, "msg_1", "owner-a",
-                31_000, 1_000);
+                30_000, 1_000);
         assertThat(claimed.state()).isEqualTo("relaying");
-        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 31_000,
+        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 30_000,
                 1_000)).isNull();
-        store.defer(claimed, "owner-a", 5_000, "flap", 31_000, 1_000);
+        store.defer(claimed, "owner-a", 5_000, "flap", 30_000, 1_000);
         assertThat(store.find(TENANT, sender, "msg_1").attempts())
                 .isEqualTo(1);
         store.classify(claimed, "owner-b", "orphaned", "fake", 1_000);
         assertThat(store.find(TENANT, sender, "msg_1").state())
                 .isEqualTo("relaying");
         store.advance(store.find(TENANT, sender, "msg_1"), "owner-a",
-                "delivered", "target-1", 2_000, 31_000, 1_000);
+                "delivered", "target-1", 2_000, 30_000, 1_000);
         MessageRow advanced = store.find(TENANT, sender, "msg_1");
         assertThat(advanced.state()).isEqualTo("delivered");
         assertThat(advanced.targetSessionId()).isEqualTo("target-1");
         // A forward step keeps the failures it was preceded by counted.
         assertThat(advanced.attempts()).isEqualTo(1);
-        // An expired lease yields the row to the next worker.
-        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 64_000,
+        // A due row under a live lease still waits; an expired lease yields
+        // it to the next worker.
+        elapse(sender, 2_000);
+        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 30_000,
+                3_000)).isNull();
+        elapse(sender, 29_000);
+        assertThat(store.claim(TENANT, sender, "msg_1", "owner-b", 30_000,
                 40_000)).isNotNull();
     }
 
@@ -373,10 +376,11 @@ class SessionMessageRelayStoreTest {
     @Test
     void anExpiredLeaseIsWonByOneOfTwoWorkersThatReadIt() {
         String sender = UUID.randomUUID().toString();
-        store.claim(TENANT, sender, "msg_race", "owner-a", 31_000, 1_000);
+        store.claim(TENANT, sender, "msg_race", "owner-a", 30_000, 1_000);
+        elapse(sender, 31_000);
         MessageRow stale = store.find(TENANT, sender, "msg_race");
         assertThat(store.claim(TENANT, sender, "msg_race", "owner-a",
-                70_000, 40_000)).isNotNull();
+                30_000, 40_000)).isNotNull();
         JdbcSessionMessageRelayStore staleReader = new JdbcSessionMessageRelayStore(
                 jdbc) {
             @Override
@@ -386,9 +390,36 @@ class SessionMessageRelayStoreTest {
             }
         };
         assertThat(staleReader.claim(TENANT, sender, "msg_race", "owner-b",
-                70_000, 40_000)).isNull();
+                30_000, 40_000)).isNull();
         assertThat(store.find(TENANT, sender, "msg_race").claimedBy())
                 .isEqualTo("owner-a");
+    }
+
+    // Both ends of an edge name one tree at any depth, so the relay works
+    // them in one task.
+    @Test
+    void namesTheRootOfEachSendersTree() {
+        String root = UUID.randomUUID().toString();
+        String parent = UUID.randomUUID().toString();
+        String child = UUID.randomUUID().toString();
+        session(root, "ACTIVE");
+        session(parent, "ACTIVE");
+        session(child, "ACTIVE");
+        jdbc.update("UPDATE ma_session SET parent_session_id = ?, root_session_id = ?,"
+                + " parent_child_run_id = 'run-1', child_depth = 1 WHERE session_id = ?", root, root, parent);
+        jdbc.update("UPDATE ma_session SET parent_session_id = ?, root_session_id = ?,"
+                + " parent_child_run_id = 'run-2', child_depth = 2 WHERE session_id = ?", parent, root, child);
+        message(root, "msg_root", "planned", outbound("to_child", "run-1"));
+        message(parent, "msg_parent", "planned", outbound("to_child", "run-2"));
+        command(child, "cmd_child", "planned", outbound("to_parent", "run-2"));
+        // An open ledger row past its handover comes from the other query.
+        message(child, "msg_open", "accepted", outbound("to_parent", "run-2"));
+        store.claim(TENANT, child, "msg_open", "owner-a", 30_000, 1_000);
+        assertThat(store.findPendingMessages("owner-a", 1_000)).filteredOn(
+                        entry -> List.of(root, parent, child).contains(entry.senderSessionId()))
+                .extracting(PendingMessage::messageId, PendingMessage::rootSessionId)
+                .containsExactlyInAnyOrder(tuple("msg_root", root), tuple("msg_parent", root),
+                        tuple("cmd_child", root), tuple("msg_open", root));
     }
 
     @Test
@@ -436,24 +467,24 @@ class SessionMessageRelayStoreTest {
         // An entry the message relay gave up on holds nothing, even when
         // the give-up's own sender step never landed (a child that takes no
         // further revision): past the bound, then classified.
-        store.claim(TENANT, child, "msg_e", "owner-a", 31_000, 1_000);
+        store.claim(TENANT, child, "msg_e", "owner-a", 30_000, 1_000);
         jdbc.update("UPDATE ma_delivery SET attempt_count"
-                + " = ? WHERE source_session_id = ? AND delivery_id = X'6d73675f65'",
+                + " = ? WHERE source_session_id = ? AND delivery_id = 'msg_e'",
                 JdbcSessionMessageRelayStore.MAX_ATTEMPTS - 1, child);
         assertThat(records.childOwesHandover(TENANT, child)).isTrue();
         jdbc.update("UPDATE ma_delivery SET attempt_count"
-                + " = ? WHERE source_session_id = ? AND delivery_id = X'6d73675f65'",
+                + " = ? WHERE source_session_id = ? AND delivery_id = 'msg_e'",
                 JdbcSessionMessageRelayStore.MAX_ATTEMPTS, child);
         assertThat(records.childOwesHandover(TENANT, child)).isFalse();
         assertThat(records.edgeMessages(TENANT, parent, "run-1", child)
                 .undelivered()).isEqualTo(1);
         jdbc.update("UPDATE ma_delivery SET attempt_count"
                 + " = 0, transport_state = 'orphaned' WHERE source_session_id = ?"
-                + " AND delivery_id = X'6d73675f65'", child);
+                + " AND delivery_id = 'msg_e'", child);
         assertThat(records.childOwesHandover(TENANT, child)).isFalse();
         jdbc.update("UPDATE ma_delivery SET transport_state ="
                 + " 'relaying' WHERE source_session_id = ?"
-                + " AND delivery_id = X'6d73675f65'", child);
+                + " AND delivery_id = 'msg_e'", child);
         assertThat(records.childOwesHandover(TENANT, child)).isTrue();
         // A closed child's outbox is orphaned and never moves again: it
         // holds neither the settlement nor the close.
@@ -470,15 +501,14 @@ class SessionMessageRelayStoreTest {
     void refusesToCountAnEdgeOverAnUnreadableBody() {
         String parent = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO ma_session_record"
-                        + " (session_scope_key, record_key, tenant_id,"
+                        + " (tenant_id,"
                         + " workspace_id, session_id, domain, record_id,"
-                        + " operation_hash, revision, record_resource_id,"
+                        + " operation_id, revision, record_resource_id,"
                         + " delivery_target, delivery_state, gmt_create)"
-                        + " VALUES (?, ?, ?, 'workspace', ?,"
+                        + " VALUES (?, 'workspace', ?,"
                         + " 'session_message', 'msg_x', 'h', 1, 'missing',"
                         + " 'session', 'planned', 1)",
-                ManagedSessionStore.sessionScopeKey(TENANT, parent),
-                com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.recordKey(parent, "session_message", "msg_x"), TENANT, parent);
+                TENANT, parent);
         assertThatThrownBy(() -> records.edgeMessages(TENANT, parent,
                 "run-1", UUID.randomUUID().toString()))
                 .isInstanceOf(IllegalStateException.class);
@@ -490,8 +520,8 @@ class SessionMessageRelayStoreTest {
     void pagesAnAcceptedEntryWhoseLedgerAdvanceWasLost() {
         String sender = UUID.randomUUID().toString();
         message(sender, "msg_lost", "accepted", outbound("to_child", "r"));
-        store.claim(TENANT, sender, "msg_lost", "owner-a", 31_000, 1_000);
-        assertThat(store.findPendingMessages("owner-a", 1_000, 50).stream()
+        store.claim(TENANT, sender, "msg_lost", "owner-a", 30_000, 1_000);
+        assertThat(store.findPendingMessages("owner-a", 50).stream()
                 .map(PendingMessage::messageId)).contains("msg_lost");
     }
 
@@ -583,9 +613,7 @@ class SessionMessageRelayStoreTest {
     void refusesToProveTurnsFromACompactedJournal() {
         String child = UUID.randomUUID().toString();
         journal(child, 1, input("turn-api", "hosted-harness"));
-        jdbc.update("INSERT INTO ma_session_head (head_kind, tenant_key, harness_key, harness_session_id, tenant_id, workspace_id, session_id, storage_version, state, writer_generation, journal_revision, committed_sequence, activation_epoch, compacted_through_revision, recovery_status, gmt_create, gmt_modified) VALUES ('MANAGED_SESSION', ?, ?, ?, ?, 'workspace', ?, 1, 'ACTIVE', 1, 1, 1, 1, 1, 'NONE', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(TENANT),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(child), child, TENANT, child);
+        jdbc.update("INSERT INTO ma_session_head (head_kind, harness_session_id, tenant_id, workspace_id, session_id, state, writer_generation, journal_revision, committed_sequence, activation_epoch, compacted_through_revision, recovery_status, gmt_create, gmt_modified) VALUES ('MANAGED_SESSION', ?, ?, 'workspace', ?, 'ACTIVE', 1, 1, 1, 1, 1, 'NONE', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")", child, TENANT, child);
         assertThatThrownBy(() -> records.journalTurns(TENANT, child))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("compacted");

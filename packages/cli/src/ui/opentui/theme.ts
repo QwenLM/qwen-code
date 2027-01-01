@@ -14,12 +14,14 @@
  * `applyOpenTuiTheme`, which maps one of the ink themes (via theme-parity)
  * onto the mutable `C` palette and `SYNTAX` token map.
  */
-import { SyntaxStyle, type StyleDefinitionInput } from '@opentui/core';
+import { RGBA, SyntaxStyle, type StyleDefinitionInput } from '@opentui/core';
 import type { OpenTuiThemeDefinition } from './theme-parity.js';
 import { toHex } from '../themes/color-utils.js';
 
 export interface Palette {
   text: string;
+  /** Secondary text tier (subtitles, summaries, lower logo shade). */
+  secondary?: string;
   dim: string;
   accent: string;
   green: string;
@@ -35,59 +37,82 @@ export interface Palette {
   borderFocused: string;
   borderDefault: string;
   hover: string;
+  surface?: string;
   /** Mode background; lets selection colors keep contrast on light themes. */
   bg?: string;
   selectionBg?: string;
   selectionFg?: string;
 }
 
-// Hex values mirror the original qwen-code default themes (themes/theme.ts):
-// dark = Catppuccin-like, light = original light palette.
+// Quiet-luxury dark/light palettes — pure neutral charcoal grays aligned with
+// Qwen Dark / Qwen Light. Main background stays transparent; subtle neutral
+// `hover` tints support interactive focus without cool blue-gray seams.
 const DARK: Palette = {
-  text: '#CDD6F4',
-  dim: '#6C7086',
-  accent: '#CBA6F7',
-  green: '#A6E3A1',
-  red: '#F38BA8',
-  yellow: '#F9E2AF',
-  warningDim: '#8B7530',
-  errorDim: '#8B3A4A',
-  purple: '#89B4FA',
-  symbol: '#89DCEB',
-  borderFocused: '#89B4FA',
-  borderDefault: '#6C7086',
-  hover: '#313244',
-  // No bg on dark: the default invert selection (bg=text fg, fg=black) is
-  // readable on dark terminals, and leaving bg unset keeps transparency.
-  selectionBg: '#264F78',
+  text: '#ECECEF',
+  secondary: '#A0A0A6',
+  dim: '#71717A',
+  accent: '#8B7CF6',
+  green: '#5FA870',
+  red: '#CF6670',
+  yellow: '#C9A24B',
+  warningDim: '#8A7238',
+  errorDim: '#8A454C',
+  purple: '#8B7CF6',
+  symbol: '#71717A',
+  borderFocused: '#8B7CF6',
+  borderDefault: '#3A3A3F',
+  hover: '#242428',
+  surface: '#242428',
+  // No bg on dark: keeps terminal background transparency.
+  selectionBg: '#3A3A40',
   selectionFg: '#FFFFFF',
 };
 
 const LIGHT: Palette = {
-  text: '#1F2328',
-  dim: '#97a0b0',
-  accent: '#8B5CF6',
-  green: '#3CA84B',
-  red: '#DD4C4C',
-  yellow: '#D5A40A',
-  warningDim: '#8B7000',
-  errorDim: '#993333',
-  purple: '#3B82F6',
-  symbol: '#06B6D4',
-  borderFocused: '#3B82F6',
-  borderDefault: '#97a0b0',
-  hover: '#E6E9EF',
-  // Light: paint the markdown block with the original light theme's
-  // Background so opentui's invert-selection (fg→bg swap) stays readable —
-  // with an undefined cell bg the fallback selection fg is black-on-black.
+  text: '#18181B',
+  secondary: '#52525B',
+  dim: '#71717A',
+  accent: '#6351D4',
+  green: '#2F7D4A',
+  red: '#B83B46',
+  yellow: '#9A6B16',
+  warningDim: '#7A5612',
+  errorDim: '#8C323B',
+  purple: '#6351D4',
+  symbol: '#71717A',
+  borderFocused: '#6351D4',
+  borderDefault: '#D4D4D8',
+  hover: '#EFEFF2',
+  surface: '#EFEFF2',
+  // Light: paint the markdown block with the light theme's Background so
+  // opentui's invert-selection (fg→bg swap) stays readable.
   bg: '#FAFAFA',
-  selectionBg: '#ADD6FF',
-  selectionFg: '#1F2328',
+  selectionBg: '#D4D4D8',
+  selectionFg: '#18181B',
 };
 
 /** Mutable palette object — components read `C.x` at render time;
  *  `applyThemeMode` mutates it and a React re-render picks it up. */
-export const C: Palette = { ...DARK };
+export const C: Palette & { markdownFg?: StyleDefinitionInput['fg'] } = {
+  ...DARK,
+};
+
+/**
+ * Opaque background for floating modal overlays: uses the active light
+ * surface when set, otherwise `@opentui/core`'s native terminal-default
+ * background (`\x1b[49m`) so the modal occludes underlying cells cleanly
+ * without a color seam against any terminal theme.
+ */
+export function getModalBackground(): string | RGBA | undefined {
+  if (C.bg) return C.bg;
+  try {
+    return typeof RGBA?.defaultBackground === 'function'
+      ? RGBA.defaultBackground()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function buildSyntax(
   mode: 'dark' | 'light',
@@ -95,38 +120,36 @@ function buildSyntax(
   const styles =
     mode === 'light'
       ? {
-          // `default` colors unstyled markdown chunks (table cells, plain
-          // inline text); without it TextTable falls back to #FFFFFF.
-          default: { fg: '#1f2328' },
-          keyword: { fg: '#cf222e', bold: true },
-          string: { fg: '#0a3069' },
-          comment: { fg: '#59636e', italic: true },
-          function: { fg: '#8250df' },
-          type: { fg: '#953800' },
-          number: { fg: '#0550ae' },
-          operator: { fg: '#0550ae' },
-          variable: { fg: '#1f2328' },
-          heading: { fg: '#0550ae', bold: true },
+          default: { fg: '#18181B' },
+          keyword: { fg: '#6351D4', bold: true },
+          string: { fg: '#2F7D4A' },
+          comment: { fg: '#71717A', italic: true },
+          function: { fg: '#1D4ED8', bold: true },
+          type: { fg: '#0E7490' },
+          number: { fg: '#B45309' },
+          operator: { fg: '#52525B' },
+          variable: { fg: '#18181B' },
+          heading: { fg: '#3B4FC4', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
-          link: { fg: '#0969da' },
-          code: { fg: '#0a3069' },
+          link: { fg: '#6351D4' },
+          code: { fg: '#0E7490' },
         }
       : {
-          default: { fg: '#e6edf3' },
-          keyword: { fg: '#bb9af7', bold: true },
-          string: { fg: '#9ece6a' },
-          comment: { fg: '#565f89', italic: true },
-          function: { fg: '#7aa2f7' },
-          type: { fg: '#e0af68' },
-          number: { fg: '#ff9e64' },
-          operator: { fg: '#89ddff' },
-          variable: { fg: '#e6edf3' },
-          heading: { fg: '#7aa2f7', bold: true },
+          default: { fg: '#ECECEF' },
+          keyword: { fg: '#B49DF8', bold: true },
+          string: { fg: '#5FA870' },
+          comment: { fg: '#71717A', italic: true },
+          function: { fg: '#82AAFF', bold: true },
+          type: { fg: '#67C5D2' },
+          number: { fg: '#E5B887' },
+          operator: { fg: '#A0A0A6' },
+          variable: { fg: '#ECECEF' },
+          heading: { fg: '#A5B4FC', bold: true },
           emphasis: { italic: true },
           strong: { bold: true },
-          link: { fg: '#7aa2f7' },
-          code: { fg: '#9ece6a' },
+          link: { fg: '#8B7CF6' },
+          code: { fg: '#7CC4FA' },
         };
   return {
     ...styles,
@@ -145,25 +168,28 @@ function buildSyntax(
  */
 export function markdownMarkupTokens(
   mode: 'dark' | 'light',
+  textFg?: string,
 ): Record<
   string,
   { fg?: string; bold?: boolean; italic?: boolean; underline?: boolean }
 > {
-  const heading = mode === 'light' ? '#0550ae' : '#7aa2f7';
-  const inlineCode = mode === 'light' ? '#0a3069' : '#9ece6a';
-  const link = mode === 'light' ? '#0969da' : '#7aa2f7';
-  const headingStyle = { fg: heading, bold: true };
+  const text = textFg || (mode === 'light' ? '#18181B' : '#ECECEF');
+  const link = mode === 'light' ? '#6351D4' : '#8B7CF6';
+  const inlineCode = mode === 'light' ? '#0E7490' : '#7CC4FA';
+  const h1 = mode === 'light' ? '#3B4FC4' : '#A5B4FC';
+  const h2 = mode === 'light' ? '#1D4ED8' : '#93C5FD';
+  const h3 = mode === 'light' ? '#27272A' : '#E4E4E7';
   return {
-    'markup.heading': headingStyle,
-    'markup.heading.1': headingStyle,
-    'markup.heading.2': headingStyle,
-    'markup.heading.3': headingStyle,
-    'markup.heading.4': headingStyle,
-    'markup.heading.5': headingStyle,
-    'markup.heading.6': headingStyle,
+    'markup.heading': { fg: h1, bold: true },
+    'markup.heading.1': { fg: h1, bold: true },
+    'markup.heading.2': { fg: h2, bold: true },
+    'markup.heading.3': { fg: h3, bold: true },
+    'markup.heading.4': { fg: text, italic: true },
+    'markup.heading.5': { fg: text, italic: true },
+    'markup.heading.6': { fg: text, italic: true },
     'markup.raw': { fg: inlineCode },
-    'markup.italic': { italic: true },
-    'markup.strong': { bold: true },
+    'markup.italic': { fg: text, italic: true },
+    'markup.strong': { fg: text, bold: true },
     'markup.link': { fg: link },
     'markup.link.label': { fg: link },
     'markup.link.url': { fg: link, underline: true },
@@ -188,7 +214,12 @@ function dimThoughtTokens(
 ): Record<string, StyleDefinitionInput> {
   const dimmed = { ...styles };
   for (const token of Object.keys(dimmed)) {
-    if (token === 'default' || token.startsWith('markup.heading')) {
+    if (
+      token === 'default' ||
+      token === 'markup.strong' ||
+      token === 'markup.italic' ||
+      token.startsWith('markup.heading')
+    ) {
       dimmed[token] = { ...dimmed[token], fg: C.dim };
     }
   }
@@ -196,6 +227,8 @@ function dimThoughtTokens(
 }
 
 function setSyntax(styles: Record<string, StyleDefinitionInput>): void {
+  // Fenced code inherits the markdown element's fg, ignoring the default token.
+  C.markdownFg = styles['default']?.fg;
   SYNTAX = SyntaxStyle.fromStyles(styles);
   SYNTAX_DIM = SyntaxStyle.fromStyles(dimThoughtTokens(styles));
 }
@@ -208,9 +241,10 @@ setSyntax(buildSyntax('dark'));
  * no two usable stops. Seeded with the built-in themes' `GradientColors` so
  * the first paint, before any theme is applied, already matches ink.
  */
-const DEFAULT_GRADIENT = ['#4796E4', '#847ACE', '#C3677F'];
+const DEFAULT_DARK_GRADIENT = ['#a594e8', '#c4b5fd'];
+const DEFAULT_LIGHT_GRADIENT = ['#7657aa', '#9771cf'];
 
-export let GRADIENT: string[] = DEFAULT_GRADIENT;
+export let GRADIENT: string[] = DEFAULT_DARK_GRADIENT;
 
 /**
  * Bumped on every repaint of the mutable palette. `C` is mutated in place and
@@ -229,7 +263,8 @@ export function applyThemeMode(
   // The dark surface has no `bg` (terminal transparency); Object.assign
   // never deletes keys, so a previous light `bg` must be cleared explicitly.
   C.bg = surface.bg;
-  GRADIENT = DEFAULT_GRADIENT;
+  C.surface = undefined;
+  GRADIENT = m === 'light' ? DEFAULT_LIGHT_GRADIENT : DEFAULT_DARK_GRADIENT;
   setSyntax(buildSyntax(m));
 }
 
@@ -249,17 +284,20 @@ export function applyOpenTuiTheme(definition: OpenTuiThemeDefinition): void {
   THEME_REVISION++;
   const light = definition.type === 'light';
   const surface = light ? LIGHT : DARK;
-  // Empty-string palette values mean "no color" in ink themes (the NoColor
-  // theme is all empty strings) and must stay unset like unresolvable ones.
+  // Missing and empty palette values stay unset like unresolvable colors.
   const palette = Object.fromEntries(
     Object.entries(definition.palette)
-      .map(([key, value]) => [key, value === '' ? undefined : toHex(value)])
+      .map(([key, value]) => [
+        key,
+        typeof value === 'string' && value !== '' ? toHex(value) : undefined,
+      ])
       .filter(([, hex]) => hex !== undefined),
   ) as Partial<Palette>;
   Object.assign(C, surface, palette);
   // The dark surface intentionally has no `bg` (keeps terminal transparency);
   // Object.assign never clears keys, so reset it explicitly.
   C.bg = surface.bg;
+  C.surface = palette.surface;
   // Same parseColor reason as the palette: resolve the stops to #rrggbb.
   // Fewer than two survivors means no ramp at all — ink renders the logo
   // uncolored in that case rather than painting a single stop.
@@ -280,13 +318,17 @@ export function applyOpenTuiTheme(definition: OpenTuiThemeDefinition): void {
     }
     syntaxStyles[token] = resolved;
   }
+  // TextTable otherwise defaults to white. Honor Ink's native foreground
+  // with the mode's text as a snapshot, leaving NO_COLOR entirely unset.
+  const foreground =
+    definition.palette.text === '' && palette.accent
+      ? RGBA.defaultForeground(C.text)
+      : palette.text;
   setSyntax({
-    // `default` colors unstyled markdown chunks (table cells, plain inline
-    // text); anchor it on the theme's own foreground when it resolved.
-    ...(palette.text ? { default: { fg: palette.text } } : {}),
+    ...(foreground ? { default: { fg: foreground } } : {}),
     ...syntaxStyles,
     // Markdown structure tokens are not part of the ink hljs maps; keep
     // headings/inline styling alive on the theme's dark/light family.
-    ...markdownMarkupTokens(light ? 'light' : 'dark'),
+    ...markdownMarkupTokens(light ? 'light' : 'dark', palette.text),
   });
 }

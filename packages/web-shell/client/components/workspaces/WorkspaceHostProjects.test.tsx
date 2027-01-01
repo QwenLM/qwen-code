@@ -64,6 +64,7 @@ vi.mock('../../config/workspace-hosts', async () => {
 
 import { DaemonClient } from '@qwen-code/sdk/daemon';
 import { DaemonTargetProvider } from '../../config/daemon-target';
+import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { rememberRemoteConnection } from '../../config/remote-connections';
 import {
   readWorkspaceHosts,
@@ -357,6 +358,101 @@ describe('WorkspaceHostHeading / OtherHostProjects', () => {
     expect(row!.getAttribute('title')).toContain('nameless');
   });
 
+  it('splits a desktop fanout title suffix', async () => {
+    rememberWorkspaceHost('https://host-s.example', []);
+    registerHost('https://host-s.example', {
+      workspaces: [
+        { id: 'ws', cwd: '/srv/repo-s', primary: true, trusted: true },
+      ],
+      sessions: {
+        '/srv/repo-s': [
+          {
+            sessionId: 's1',
+            workspaceCwd: '/srv/repo-s',
+            displayName: '修复工作区切换后会话列表丢失的问题 · 桌面端',
+          },
+        ],
+      },
+    });
+    const container = renderWithHosts(
+      <OtherHostProjects onOpenHostSession={vi.fn()} />,
+    );
+    await settle();
+
+    const row = sessionRow(
+      container,
+      '修复工作区切换后会话列表丢失的问题 · 桌面端',
+    );
+    expect(row).not.toBeNull();
+    const inner = row!.querySelector<HTMLElement>('[data-desktop-title]')!;
+    expect(inner.hasAttribute('data-title-suffix')).toBe(true);
+    expect(inner.firstElementChild?.textContent).toBe(
+      '修复工作区切换后会话列表丢失的问题',
+    );
+    expect(inner.lastElementChild?.textContent).toBe(' · 桌面端');
+  });
+
+  it('keeps scheduled run titles and their sub-sessions accessible', async () => {
+    rememberWorkspaceHost('https://host-t.example', []);
+    registerHost('https://host-t.example', {
+      workspaces: [
+        { id: 'wt', cwd: '/srv/repo-t', primary: true, trusted: true },
+      ],
+      sessions: {
+        '/srv/repo-t': [
+          {
+            sessionId: 'run',
+            workspaceCwd: '/srv/repo-t',
+            displayName: 'Nightly · 08-31 09:30',
+            sourceType: 'default',
+            sourceId: 'scheduled_task_run:task-1',
+            parentSessionId: 'controller',
+          },
+          {
+            sessionId: 'child',
+            workspaceCwd: '/srv/repo-t',
+            displayName: 'Review one PR',
+            sourceType: 'workspace_send',
+            parentSessionId: 'run',
+          },
+        ],
+      },
+    });
+    const openSession = vi.fn();
+    const container = renderWithHosts(
+      <>
+        <WorkspaceHostHeading />
+        <OtherHostProjects onOpenHostSession={openSession} />
+      </>,
+    );
+    await settle();
+
+    const task = container.querySelector('section[aria-label="Nightly"]')!;
+    act(() => task.querySelector('button')!.click());
+    const row = task.querySelector('[title="Nightly · 08-31 09:30"]')!;
+    expect(
+      row.querySelector('[data-web-shell-session-title]')?.textContent,
+    ).toBe('Nightly · 08-31 09:30');
+    expect(row.querySelector('.sr-only')?.textContent).toBe('Nightly · ');
+    expect(task.querySelector('[title="Review one PR"]')).toBeNull();
+
+    act(() => row.querySelector('button[aria-expanded="false"]')!.click());
+    expect(openSession).not.toHaveBeenCalled();
+    const child = task.querySelector<HTMLElement>('[title="Review one PR"]')!;
+    expect(child.getAttribute('data-session-tree-depth')).toBe('1');
+    // Same geometry as the focused host: the toggle sits in the run's gutter
+    // and the child's title lines up with the run's.
+    for (const treeRow of [row, child]) {
+      expect(treeRow.classList).toContain(sidebarStyles.compactTreeRow);
+    }
+    act(() => child.click());
+    expect(openSession).toHaveBeenCalledWith(
+      'https://host-t.example',
+      'child',
+      '/srv/repo-t',
+    );
+  });
+
   it('falls back to the legacy navigation when no in-app opener is wired', async () => {
     rememberWorkspaceHost('https://host-c.example', []);
     registerHost('https://host-c.example', {
@@ -610,5 +706,51 @@ describe('WorkspaceSection storageKey', () => {
     ]);
     expect(localStorage.getItem(stored[0] ?? '')).toBe('false');
     expect(toggles[1]?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('R5-4: uses the touch bottom sheet for a fanout workspace menu under a coarse pointer', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === '(pointer: coarse)',
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      rememberWorkspaceHost('https://host-touch.example', []);
+      registerHost('https://host-touch.example', {
+        workspaces: [
+          {
+            id: 'wt',
+            cwd: '/srv/repo-touch',
+            primary: false,
+            trusted: true,
+            removable: true,
+          },
+        ],
+        sessions: { '/srv/repo-touch': [] },
+      });
+      const container = renderWithHosts(<OtherHostProjects />);
+      await settle();
+      const trigger = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).find(
+        (button) => button.getAttribute('aria-label') === 'Workspace actions',
+      );
+      expect(trigger).toBeDefined();
+      await act(async () => {
+        trigger!.click();
+      });
+      await settle();
+      expect(
+        document.querySelector('[data-web-shell-workspace-menu-sheet]'),
+      ).not.toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

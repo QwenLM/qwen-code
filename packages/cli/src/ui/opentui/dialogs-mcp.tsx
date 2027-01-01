@@ -28,11 +28,13 @@ import {
   DialogFrame,
   FooterHint,
   dialogContentWidth,
+  useWheelHoverGuard,
 } from './dialogs-shared.js';
 import {
   chromeRows,
   clipToRows,
   findNextEnabledIndex,
+  findNextEnabledIndexClamped,
   followScrollOffset,
   wrappedRows,
 } from './dialogs-core.js';
@@ -113,11 +115,11 @@ export interface McpResourceInfo {
 export function mcpStatusIcon(status: string): string {
   switch (status) {
     case 'connected':
-      return '✓';
+      return '●';
     case 'connecting':
       return '…';
     case 'disconnected':
-      return '✗';
+      return '×';
     default:
       return '?';
   }
@@ -440,6 +442,7 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
     cursorRef: resourceCursorRef,
     setCursor: setResourceCursor,
   } = useBatchSafeCursor();
+  const mcpHoverGuard = useWheelHoverGuard();
 
   const regionHeight = clampDialogHeight(props.availableTerminalHeight);
   const { width } = useTerminalDimensions();
@@ -970,7 +973,22 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
       serverListOffset + serverWindowRows,
     );
     return (
-      <box flexDirection="column">
+      <box
+        flexDirection="column"
+        onMouseScroll={(e) => {
+          const direction = e.scroll?.direction;
+          if (direction !== 'up' && direction !== 'down') return;
+          e.stopPropagation?.();
+          mcpHoverGuard.recordWheel(e);
+          setServerCursor(
+            clampNavIndex(
+              serverCursorRef.current,
+              flatServers.length,
+              direction,
+            ),
+          );
+        }}
+      >
         {visibleRows.map((row) => {
           if (row.kind === 'gap') {
             return <box key={row.key} height={1} />;
@@ -1017,7 +1035,10 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
             <box
               key={row.key}
               flexDirection="row"
-              onMouseOver={() => setServerCursor(row.flatIndex)}
+              onMouseOver={(e) => {
+                if (mcpHoverGuard.shouldIgnoreHover(e)) return;
+                setServerCursor(row.flatIndex);
+              }}
               onMouseUp={() => {
                 setServerCursor(row.flatIndex);
                 setSelectedServerName(server.name);
@@ -1125,7 +1146,21 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
           start + chargedRows <= detailOffset + detailWindowRows,
       );
     return (
-      <box flexDirection="column">
+      <box
+        flexDirection="column"
+        onMouseScroll={(e) => {
+          const direction = e.scroll?.direction;
+          if (direction !== 'up' && direction !== 'down') return;
+          e.stopPropagation?.();
+          mcpHoverGuard.recordWheel(e);
+          const next = findNextEnabledIndexClamped(
+            detailActions,
+            actionIndexFor(actionKeyRef.current),
+            direction,
+          );
+          setActionKey(detailActions[next]?.key ?? null);
+        }}
+      >
         {visibleRows.map(({ row, chargedRows }) => {
           if (row.kind === 'spacer') {
             return <box key={row.key} height={1} />;
@@ -1152,7 +1187,10 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
             <box
               key={row.key}
               flexDirection="row"
-              onMouseOver={() => setActionKey(action.key)}
+              onMouseOver={(e) => {
+                if (mcpHoverGuard.shouldIgnoreHover(e)) return;
+                setActionKey(action.key);
+              }}
               onMouseUp={() => {
                 setActionKey(action.key);
                 if (!selectedServer) return;
@@ -1196,7 +1234,18 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
     const offset = toolScrollOffset;
     const visibleTools = serverTools.slice(offset, offset + listWindowRows);
     return (
-      <box flexDirection="column">
+      <box
+        flexDirection="column"
+        onMouseScroll={(e) => {
+          const direction = e.scroll?.direction;
+          if (direction !== 'up' && direction !== 'down') return;
+          e.stopPropagation?.();
+          mcpHoverGuard.recordWheel(e);
+          setToolCursor(
+            clampNavIndex(toolCursorRef.current, serverTools.length, direction),
+          );
+        }}
+      >
         {visibleTools.map((tool, visibleIndex) => {
           const index = offset + visibleIndex;
           const isSelected = index === toolCursor;
@@ -1209,7 +1258,10 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
             <box
               key={tool.name}
               flexDirection="row"
-              onMouseOver={() => setToolCursor(index)}
+              onMouseOver={(e) => {
+                if (mcpHoverGuard.shouldIgnoreHover(e)) return;
+                setToolCursor(index);
+              }}
               onMouseUp={() => {
                 setToolCursor(index);
                 setSelectedTool(tool);
@@ -1274,7 +1326,22 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
       offset + listWindowRows,
     );
     return (
-      <box flexDirection="column">
+      <box
+        flexDirection="column"
+        onMouseScroll={(e) => {
+          const direction = e.scroll?.direction;
+          if (direction !== 'up' && direction !== 'down') return;
+          e.stopPropagation?.();
+          mcpHoverGuard.recordWheel(e);
+          setResourceCursor(
+            clampNavIndex(
+              resourceCursorRef.current,
+              serverResources.length,
+              direction,
+            ),
+          );
+        }}
+      >
         {visibleResources.map((resource, visibleIndex) => {
           const index = offset + visibleIndex;
           const isSelected = index === resourceCursor;
@@ -1301,7 +1368,10 @@ export function OpenTuiMcpDialog(props: OpenTuiMcpDialogProps) {
             <box
               key={resource.uri}
               flexDirection="row"
-              onMouseOver={() => setResourceCursor(index)}
+              onMouseOver={(e) => {
+                if (mcpHoverGuard.shouldIgnoreHover(e)) return;
+                setResourceCursor(index);
+              }}
               onMouseUp={() => {
                 setResourceCursor(index);
                 setSelectedResource(resource);

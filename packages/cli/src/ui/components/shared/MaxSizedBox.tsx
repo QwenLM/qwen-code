@@ -6,11 +6,10 @@
 
 import React, { Fragment, useEffect, useId } from 'react';
 import { Box, Text } from 'ink';
-import stringWidth from 'string-width';
 import { theme } from '../../semantic-colors.js';
-import { toCodePoints } from '../../utils/textUtils.js';
+import { getCachedStringWidth, toCodePoints } from '../../utils/textUtils.js';
 import { useOverflowActions } from '../../contexts/OverflowContext.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 let enableDebugLog = false;
 const debugLogger = createDebugLogger('MAX_SIZED_BOX');
@@ -470,7 +469,7 @@ function layoutInkElementAsStyledText(
   // First, lay out the non-wrapping segments
   row.noWrapSegments.forEach((segment) => {
     nonWrappingContent.push(segment);
-    noWrappingWidth += stringWidth(segment.text);
+    noWrappingWidth += getCachedStringWidth(segment.text);
   });
 
   if (row.segments.length === 0) {
@@ -525,17 +524,17 @@ function layoutInkElementAsStyledText(
         }
 
         if (text) {
-          const textWidth = stringWidth(text);
+          const textWidth = getCachedStringWidth(text);
 
           // When there's no room for wrapping content, be very conservative
           // For lines after the first line break, show only ellipsis if the text would be truncated
           if (index > 0 && textWidth > 0) {
             // This is content after a line break - just show ellipsis to indicate truncation
             currentLine.push({ text: '…', props: {} });
-            currentLineWidth = stringWidth('…');
+            currentLineWidth = 1;
           } else {
             // This is the first line or a continuation, try to fit what we can
-            const maxContentWidth = Math.max(0, maxWidth - stringWidth('…'));
+            const maxContentWidth = Math.max(0, maxWidth - 1);
 
             if (textWidth <= maxContentWidth && currentLineWidth === 0) {
               // Text fits completely on this line
@@ -548,7 +547,7 @@ function layoutInkElementAsStyledText(
               let sliceEndIndex = 0;
 
               for (const char of codePoints) {
-                const charWidth = stringWidth(char);
+                const charWidth = getCachedStringWidth(char);
                 if (truncatedWidth + charWidth > maxContentWidth) {
                   break;
                 }
@@ -561,7 +560,7 @@ function layoutInkElementAsStyledText(
                 currentLine.push({ text: slice, props: segment.props });
               }
               currentLine.push({ text: '…', props: {} });
-              currentLineWidth = truncatedWidth + stringWidth('…');
+              currentLineWidth = truncatedWidth + 1;
             }
           }
         }
@@ -644,7 +643,7 @@ function layoutInkElementAsStyledText(
 
       words.forEach((word) => {
         if (!word) return;
-        const wordWidth = stringWidth(word);
+        const wordWidth = getCachedStringWidth(word);
 
         if (
           wrappingPartWidth + wordWidth > availableWidth &&
@@ -657,14 +656,15 @@ function layoutInkElementAsStyledText(
         }
 
         if (wordWidth > availableWidth) {
-          // Word is too long, needs to be split across lines
+          // Word is too long, needs to be split across lines. Advance an index
+          // cursor instead of repeatedly slicing the remaining code-point array.
           const wordAsCodePoints = toCodePoints(word);
-          let remainingWordAsCodePoints = wordAsCodePoints;
-          while (remainingWordAsCodePoints.length > 0) {
-            let splitIndex = 0;
+          let cursor = 0;
+          while (cursor < wordAsCodePoints.length) {
+            let end = cursor;
             let currentSplitWidth = 0;
-            for (const char of remainingWordAsCodePoints) {
-              const charWidth = stringWidth(char);
+            while (end < wordAsCodePoints.length) {
+              const charWidth = getCachedStringWidth(wordAsCodePoints[end]!);
               if (
                 wrappingPartWidth + currentSplitWidth + charWidth >
                 availableWidth
@@ -672,20 +672,22 @@ function layoutInkElementAsStyledText(
                 break;
               }
               currentSplitWidth += charWidth;
-              splitIndex++;
+              end++;
             }
 
-            if (splitIndex > 0) {
-              const part = remainingWordAsCodePoints
-                .slice(0, splitIndex)
-                .join('');
+            if (end > cursor) {
+              const part = wordAsCodePoints.slice(cursor, end).join('');
               addToWrappingPart(part, segment.props);
-              wrappingPartWidth += stringWidth(part);
-              remainingWordAsCodePoints =
-                remainingWordAsCodePoints.slice(splitIndex);
+              wrappingPartWidth += currentSplitWidth;
+              cursor = end;
+            } else if (wrappingPartWidth === 0) {
+              // This grapheme cannot fit even on an empty row.
+              addToWrappingPart('…', segment.props);
+              wrappingPartWidth = 1;
+              cursor += 1;
             }
 
-            if (remainingWordAsCodePoints.length > 0) {
+            if (cursor < wordAsCodePoints.length) {
               addWrappingPartToLines('soft', '');
             }
           }
