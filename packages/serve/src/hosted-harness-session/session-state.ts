@@ -231,6 +231,7 @@ export interface HostedSession {
    * Workspace. Every create or load restates it and nothing persists it.
    */
   crossWorkspaceDelegation?: boolean;
+  sameWorkspaceWorktreeDelegation?: boolean;
   /** Depth of this Session in its child tree; absent or 0 is the root. */
   childDepth?: number;
   /** Tool-arm results answered by a turn; flushed at that turn's settle. */
