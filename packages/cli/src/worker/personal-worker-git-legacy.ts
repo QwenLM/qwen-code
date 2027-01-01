@@ -15,7 +15,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { openNoFollowWithParentIdentity } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { parseStatusBranchLine } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
@@ -27,6 +27,13 @@ import {
   linkPrivateEntry,
 } from '@qwen-code/serve/workspace-git-read.js';
 import type { RelayedWorkerRequest } from './personal-worker-agent.js';
+import {
+  lstatOptional,
+  resolvePersonalWorkerGitLayout,
+  sanitizedGitEnv,
+  scanPersonalWorkerGitConfig,
+} from './personal-worker-git-layout.js';
+import { evaluateDirectoryAccess } from './personal-worker-policy.js';
 
 // Legacy protocol support for the Serve-managed worker Git endpoint
 // (`/v1/personal-workers/workspaces/:id/git`). New callers use the
@@ -39,28 +46,6 @@ export const EXCLUDE_PATHSPECS = [
   `:(top,exclude,icase,glob)**/${name}`,
   `:(top,exclude,icase,glob)**/${name}/**`,
 ]);
-
-function gitReaderEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  return {
-    PATH: process.env['PATH'],
-    ...(process.env['SYSTEMROOT']
-      ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
-      : {}),
-    LC_ALL: 'C',
-    HOME: devNull,
-    XDG_CONFIG_HOME: devNull,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
-    GIT_ATTR_NOSYSTEM: '1',
-    GIT_OPTIONAL_LOCKS: '0',
-    GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_NO_LAZY_FETCH: '1',
-    GIT_TERMINAL_PROMPT: '0',
-    GIT_ALLOW_PROTOCOL: '',
-    ...extra,
-  };
-}
-import { evaluateDirectoryAccess } from './personal-worker-policy.js';
 
 const MAX_BYTES = 256 * 1024;
 const MAX_STATUS_STDOUT_BYTES = 16 * 1024 * 1024;
@@ -98,7 +83,7 @@ function listUntrackedPaths(
       ],
       {
         cwd: root,
-        env: gitReaderEnv({ GIT_INDEX_FILE: index }),
+        env: sanitizedGitEnv({ GIT_INDEX_FILE: index, GIT_COMMON_DIR: gitDir }),
         windowsHide: true,
         detached,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -165,91 +150,19 @@ function listUntrackedPaths(
   });
 }
 
-async function lstatOptional(target: string) {
-  try {
-    return await lstat(target, { bigint: true });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-}
-
 async function checkedPersonalGitDir(
   root: string,
+  allowedRoots: readonly string[],
   deadline: number,
   signal: AbortSignal,
 ) {
-  const dir = join(root, '.git');
-  const dirInfo = await lstat(dir, { bigint: true });
-  if (!dirInfo.isDirectory() || (await realpath(dir)) !== dir)
-    throw new Error();
-  for (const rel of ['objects', 'refs']) {
-    const info = await lstat(join(dir, rel), { bigint: true });
-    if (!info.isDirectory()) throw new Error();
-  }
-  const headInfo = await lstat(join(dir, 'HEAD'), { bigint: true });
-  if (!headInfo.isFile()) throw new Error();
-  const reftable = await lstatOptional(join(dir, 'reftable'));
-  if (reftable && !reftable.isDirectory()) throw new Error();
-  for (const rel of ['objects/info', 'objects/pack']) {
-    const info = await lstatOptional(join(dir, rel));
-    if (info && !info.isDirectory()) throw new Error();
-  }
-  // A reftable repository keeps placeholder files at refs/heads and refs/tags.
-  if (!reftable) {
-    for (const rel of ['refs/heads', 'refs/tags']) {
-      const info = await lstatOptional(join(dir, rel));
-      if (info && !info.isDirectory()) throw new Error();
-    }
-  }
-  for (const rel of ['config', 'config.worktree', 'index', 'packed-refs']) {
-    const info = await lstatOptional(join(dir, rel));
-    if (info && !info.isFile()) throw new Error();
-  }
-  for (const forbidden of [
-    'commondir',
-    'objects/info/alternates',
-    'objects/info/http-alternates',
-  ]) {
-    if (await lstatOptional(join(dir, forbidden))) throw new Error();
-  }
-  const scanOut = new TextDecoder('utf8', { fatal: true }).decode(
-    await execGit(
-      [
-        '--git-dir=.git',
-        '--work-tree=.',
-        '--no-pager',
-        '--no-optional-locks',
-        'config',
-        '--no-includes',
-        '--name-only',
-        '--list',
-        '-z',
-      ],
-      {
-        cwd: root,
-        maxBytes: MAX_BYTES,
-        timeout: deadline - Date.now(),
-        signal,
-        env: gitReaderEnv(),
-      },
-    ),
+  const layout = await resolvePersonalWorkerGitLayout(
+    root,
+    allowedRoots,
+    deadline,
   );
-  if (scanOut) {
-    if (!scanOut.endsWith('\0')) throw new Error();
-    for (const key of scanOut.slice(0, -1).split('\0')) {
-      if (
-        /^(filter|include|includeif)\./i.test(key) ||
-        /^core\.(worktree|attributesfile|excludesfile|fsmonitor|sshcommand|pager|askpass|gitproxy)$/i.test(
-          key,
-        ) ||
-        /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
-        /^merge\..*\.driver$/is.test(key)
-      )
-        throw new Error();
-    }
-  }
-  const resolved = new TextDecoder('utf8', { fatal: true })
+  await scanPersonalWorkerGitConfig(layout, deadline, signal);
+  const resolvedLines = new TextDecoder('utf8', { fatal: true })
     .decode(
       await execGit(
         [
@@ -262,23 +175,27 @@ async function checkedPersonalGitDir(
           `core.hooksPath=${devNull}`,
           'rev-parse',
           '--absolute-git-dir',
+          '--git-common-dir',
         ],
         {
           cwd: root,
           maxBytes: 8192,
           timeout: deadline - Date.now(),
           signal,
-          env: gitReaderEnv(),
+          env: sanitizedGitEnv(),
         },
       ),
     )
-    .trimEnd();
-  if ((await realpath(resolved)) !== dir) throw new Error();
-  return {
-    dir,
-    gitSig: `${dirInfo.dev}:${dirInfo.ino}:${dirInfo.birthtimeNs}`,
-    reftable: Boolean(reftable),
-  };
+    .trimEnd()
+    .split(/\r?\n/);
+  if (
+    resolvedLines.length !== 2 ||
+    (await realpath(resolvedLines[0])) !== layout.gitDir ||
+    (await realpath(resolve(root, resolvedLines[1]))) !== layout.commonDir
+  ) {
+    throw new Error();
+  }
+  return layout;
 }
 
 export async function workspaceIdentity(root: string) {
@@ -370,53 +287,87 @@ async function readSmallFileSafe(
 
 async function inspect(
   root: string,
+  allowedRoots: readonly string[],
   identity: Awaited<ReturnType<typeof workspaceIdentity>>,
   operation: 'status' | 'diff',
   deadline: number,
 ) {
   const signal = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
-  const { dir, gitSig, reftable } = await checkedPersonalGitDir(
+  const layout = await checkedPersonalGitDir(
     root,
+    allowedRoots,
     deadline,
     signal,
   );
   const temp = await mkdtemp(join(tmpdir(), 'qwen-worker-git-'));
   try {
     const index = join(temp, 'index');
-    await copyIndex(dir, index, signal);
+    await copyIndex(layout.gitDir, index, signal);
     // Read Git state through a private git-dir overlay so swapped `.git/config`
     // files or worktree `.gitattributes` can never load filter drivers mid-run.
     const gitDir = join(temp, 'git');
     await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
     await linkPrivateEntry(
-      join(dir, 'objects'),
+      join(layout.commonDir, 'objects'),
       join(gitDir, 'objects'),
       'dir',
     );
-    await linkPrivateEntry(join(dir, 'refs'), join(gitDir, 'refs'), 'dir');
+    await linkPrivateEntry(
+      join(layout.commonDir, 'refs'),
+      join(gitDir, 'refs'),
+      'dir',
+    );
     for (const optional of [
       'packed-refs',
       'shallow',
       'info/exclude',
     ] as const) {
-      if (await lstatOptional(join(dir, optional))) {
+      if (await lstatOptional(join(layout.commonDir, optional))) {
         await linkPrivateEntry(
-          join(dir, optional),
+          join(layout.commonDir, optional),
           join(gitDir, optional),
           'file',
         );
       }
     }
-    if (reftable) {
+    if (layout.reftableDir) {
       await linkPrivateEntry(
-        join(dir, 'reftable'),
+        layout.reftableDir,
         join(gitDir, 'reftable'),
         'dir',
       );
     }
-    const head = await readSmallFileSafe(join(dir, 'HEAD'), 4096, signal);
+    const head = await readSmallFileSafe(
+      join(layout.gitDir, 'HEAD'),
+      4096,
+      signal,
+    );
     if (!head) throw new Error();
     await writeFile(join(gitDir, 'HEAD'), head, { mode: 0o600 });
+    const readConfig = async (args: string[], maxBytes: number) =>
+      new TextDecoder('utf8', { fatal: true })
+        .decode(
+          await execGit(
+            [
+              `--git-dir=${layout.gitDir}`,
+              '--work-tree=.',
+              '--no-pager',
+              '--no-optional-locks',
+              'config',
+              '--no-includes',
+              ...args,
+            ],
+            {
+              cwd: root,
+              maxBytes,
+              timeout: deadline - Date.now(),
+              signal,
+              env: sanitizedGitEnv(),
+            },
+          ),
+        )
+        .trim()
+        .toLowerCase();
     const carried: string[] = [];
     for (const key of [
       'core.filemode',
@@ -426,31 +377,10 @@ async function inspect(
       'core.autocrlf',
     ]) {
       try {
-        const value = new TextDecoder('utf8', { fatal: true })
-          .decode(
-            await execGit(
-              [
-                '--git-dir=.git',
-                '--work-tree=.',
-                '--no-pager',
-                '--no-optional-locks',
-                'config',
-                '--no-includes',
-                '--type=bool-or-str',
-                '--get',
-                key,
-              ],
-              {
-                cwd: root,
-                maxBytes: 32,
-                timeout: deadline - Date.now(),
-                signal,
-                env: gitReaderEnv(),
-              },
-            ),
-          )
-          .trim()
-          .toLowerCase();
+        const value = await readConfig(
+          ['--type=bool-or-str', '--get', key],
+          32,
+        );
         if (
           value === 'true' ||
           value === 'false' ||
@@ -463,37 +393,13 @@ async function inspect(
       }
     }
     const extensions: string[] = [];
-    const extensionKeys: Array<[string, string[]]> = [
+    for (const [key, allowed] of [
       ['extensions.objectformat', ['sha1', 'sha256']],
       ['extensions.refstorage', ['files', 'reftable']],
-    ];
-    for (const [key, allowed] of extensionKeys) {
+    ] as const) {
       try {
-        const value = new TextDecoder('utf8', { fatal: true })
-          .decode(
-            await execGit(
-              [
-                '--git-dir=.git',
-                '--work-tree=.',
-                '--no-pager',
-                '--no-optional-locks',
-                'config',
-                '--no-includes',
-                '--get',
-                key,
-              ],
-              {
-                cwd: root,
-                maxBytes: 64,
-                timeout: deadline - Date.now(),
-                signal,
-                env: gitReaderEnv(),
-              },
-            ),
-          )
-          .trim()
-          .toLowerCase();
-        if (allowed.includes(value)) {
+        const value = await readConfig(['--get', key], 64);
+        if ((allowed as readonly string[]).includes(value)) {
           extensions.push(`\t${key.slice('extensions.'.length)} = ${value}`);
         }
       } catch {
@@ -509,7 +415,7 @@ async function inspect(
       { mode: 0o600 },
     );
     const infoAttributes = await readSmallFileSafe(
-      join(dir, 'info', 'attributes'),
+      join(layout.commonDir, 'info', 'attributes'),
       64 * 1024,
       signal,
     );
@@ -547,7 +453,10 @@ async function inspect(
           maxBytes,
           timeout: deadline - Date.now(),
           signal,
-          env: gitReaderEnv({ GIT_INDEX_FILE: index }),
+          env: sanitizedGitEnv({
+            GIT_INDEX_FILE: index,
+            GIT_COMMON_DIR: gitDir,
+          }),
         },
       );
     const runGit = async (maxBytes: number, ...args: string[]) =>
@@ -569,7 +478,7 @@ async function inspect(
         maxBytes: MAX_STATUS_STDOUT_BYTES,
         timeout: deadline - Date.now(),
         signal,
-        env: gitReaderEnv({ GIT_INDEX_FILE: index }),
+        env: sanitizedGitEnv({ GIT_INDEX_FILE: index, GIT_COMMON_DIR: gitDir }),
       },
     );
     const cachedPaths = cachedBytes.toString('utf8').split('\0');
@@ -685,13 +594,15 @@ async function inspect(
     if (Buffer.byteLength(JSON.stringify(payload)) > MAX_BYTES)
       throw new Error();
     const afterRoot = await workspaceIdentity(root);
-    const afterDir = await lstat(dir, { bigint: true });
+    const afterLayout = await resolvePersonalWorkerGitLayout(
+      root,
+      allowedRoots,
+      deadline,
+    );
     if (
       signal.aborted ||
       afterRoot.markerId !== identity.markerId ||
-      !afterDir.isDirectory() ||
-      (await realpath(dir)) !== dir ||
-      `${afterDir.dev}:${afterDir.ino}:${afterDir.birthtimeNs}` !== gitSig
+      afterLayout.identity !== layout.identity
     ) {
       throw new Error();
     }
@@ -742,7 +653,13 @@ export async function handleWorkspaceGit(
       return fail(403, 'local_policy_denied');
     return {
       status: 200,
-      body: await inspect(body.path, identity, body.operation, deadline),
+      body: await inspect(
+        body.path,
+        allowedRoots,
+        identity,
+        body.operation,
+        deadline,
+      ),
       errorCode: undefined,
     };
   } catch {

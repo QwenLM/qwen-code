@@ -6,8 +6,11 @@
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -516,5 +519,287 @@ describe('PersonalWorkerWorkspaceGit', () => {
       branch: 'main',
       changed: 0,
     });
+  });
+
+  it('supports linked worktrees across status, diff, diffFile, log, subdirectories, Husky, benign config.worktree, and concurrent sibling commits', async () => {
+    const rootA = createTempDir('pw-git-wt-a-');
+    const rootB = createTempDir('pw-git-wt-b-');
+    const mainRepo = join(rootA, 'main');
+    mkdirSync(mainRepo, { recursive: true });
+    initRepo(mainRepo);
+    git(mainRepo, 'config', '--local', 'core.hooksPath', '.husky/_');
+    git(mainRepo, 'config', '--local', 'extensions.worktreeConfig', 'true');
+
+    const wt1 = join(rootA, '.qwen-worker-worktrees', 'main', 'wt-1');
+    const wt2 = join(rootB, 'wt-2');
+    mkdirSync(join(wt1, '..'), { recursive: true });
+    git(mainRepo, 'worktree', 'add', '-q', '-b', 'feat-wt-1', wt1, 'HEAD');
+    git(mainRepo, 'worktree', 'add', '-q', '-b', 'feat-wt-2', wt2, 'HEAD');
+    const wt1GitDir = join(mainRepo, '.git', 'worktrees', 'wt-1');
+    writeFileSync(
+      join(wt1GitDir, 'config.worktree'),
+      '[core]\n\tautocrlf = false\n',
+    );
+    writeFileSync(join(wt1, 'README.md'), 'hello\nfrom-wt-1\n');
+    writeFileSync(
+      join(wt1, 'packages', 'app', 'extra.ts'),
+      'export const wt = 1;\n',
+    );
+
+    const runWt = (
+      canonicalRoot: string,
+      gitReq: Record<string, unknown>,
+      allowedRoots: string[],
+      cwdRelative = '.',
+    ) =>
+      runPersonalWorkerWorkspaceGit({
+        body: {
+          protocolVersion: 1,
+          canonicalRoot,
+          cwdRelative,
+          git: { protocolVersion: 1, ...gitReq },
+        },
+        allowedRoots,
+        clientVersion: '0.35.1',
+      });
+
+    expect(await runWt(wt1, { operation: 'capabilities' }, [rootA])).toEqual({
+      status: 200,
+      body: { workspaceGit: 1 },
+    });
+    expect(
+      (await runWt(wt1, { operation: 'status' }, [rootA], 'packages/app')).body[
+        'git'
+      ],
+    ).toMatchObject({
+      operation: 'status',
+      data: { branch: 'feat-wt-1', unstaged: 1, untracked: 1 },
+    });
+    expect(
+      (await runWt(wt1, { operation: 'diff' }, [rootA])).body['git'],
+    ).toMatchObject({
+      operation: 'diff',
+      data: { available: true, filesCount: 2 },
+    });
+    expect(
+      (await runWt(wt1, { operation: 'diffFile', path: 'README.md' }, [rootA]))
+        .body['git'],
+    ).toMatchObject({
+      operation: 'diffFile',
+      data: {
+        path: 'README.md',
+        hunks: [{ lines: expect.arrayContaining(['+from-wt-1']) }],
+      },
+    });
+    expect(
+      (await runWt(wt1, { operation: 'log', skip: 0, limit: 10 }, [rootA]))
+        .body['git'],
+    ).toMatchObject({
+      operation: 'log',
+      data: {
+        entries: [expect.objectContaining({ subject: 'initial commit' })],
+      },
+    });
+
+    // Cross-allowedRoots linked worktree passes when both roots are authorized.
+    expect(
+      (await runWt(wt2, { operation: 'status' }, [rootA, rootB])).body['git'],
+    ).toMatchObject({
+      operation: 'status',
+      data: { branch: 'feat-wt-2' },
+    });
+
+    // Concurrent commit in sibling worktree wt2 during wt1 read must not cause spurious 409/scope errors.
+    const real =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
+    let siblingCommitted = false;
+    vi.mocked(spawn).mockImplementation((cmd, args, opts) => {
+      if (!siblingCommitted && args.includes('status')) {
+        siblingCommitted = true;
+        writeFileSync(join(wt2, 'sibling.txt'), 'sibling-change\n');
+        git(wt2, 'add', 'sibling.txt');
+        git(wt2, 'commit', '-qm', 'sibling concurrent commit');
+      }
+      return real.spawn(cmd, args, opts);
+    });
+    const concurrentStatus = await runWt(wt1, { operation: 'status' }, [
+      rootA,
+      rootB,
+    ]);
+    expect(siblingCommitted).toBe(true);
+    expect(concurrentStatus.body['git']).toMatchObject({
+      operation: 'status',
+      data: { branch: 'feat-wt-1', unstaged: 1, untracked: 1 },
+    });
+  });
+
+  it('blocks linked worktree escapes, malicious config.worktree execution, and mid-read TOCTOU swaps', async () => {
+    const allowed = createTempDir('pw-git-wt-sec-allow-');
+    const outside = createTempDir('pw-git-wt-sec-out-');
+    const mainRepo = join(allowed, 'main');
+    mkdirSync(mainRepo, { recursive: true });
+    initRepo(mainRepo);
+    const wt = join(allowed, 'wt-1');
+    git(mainRepo, 'worktree', 'add', '-q', '-b', 'feat-sec', wt, 'HEAD');
+    const wtGitDir = join(mainRepo, '.git', 'worktrees', 'wt-1');
+
+    const statusOf = (root: string, roots: string[]) =>
+      runPersonalWorkerWorkspaceGit({
+        body: {
+          protocolVersion: 1,
+          canonicalRoot: root,
+          cwdRelative: '.',
+          git: { protocolVersion: 1, operation: 'status' },
+        },
+        allowedRoots: roots,
+        clientVersion: '0.35.1',
+      });
+
+    // Only worktree root authorized (mainRepo outside allowedRoots) -> scope invalid.
+    expect((await statusOf(wt, [wt])).body['git']).toMatchObject({
+      error: { code: 'workspace_git_scope_invalid' },
+    });
+
+    // Back-pointer spoofing, submodule (.git/modules/*), and bare repo -> scope invalid.
+    const spoofed = join(allowed, 'spoofed');
+    mkdirSync(spoofed, { recursive: true });
+    writeFileSync(join(spoofed, '.git'), `gitdir: ${wtGitDir}\n`);
+    expect((await statusOf(spoofed, [allowed])).body['git']).toMatchObject({
+      error: { code: 'workspace_git_scope_invalid' },
+    });
+
+    const subModDir = join(mainRepo, '.git', 'modules', 'sub');
+    mkdirSync(join(subModDir, 'objects'), { recursive: true });
+    mkdirSync(join(subModDir, 'refs'), { recursive: true });
+    writeFileSync(join(subModDir, 'HEAD'), 'ref: refs/heads/main\n');
+    const subCheckout = join(allowed, 'sub-mod');
+    mkdirSync(subCheckout, { recursive: true });
+    writeFileSync(join(subCheckout, '.git'), `gitdir: ${subModDir}\n`);
+    expect((await statusOf(subCheckout, [allowed])).body['git']).toMatchObject({
+      error: { code: 'workspace_git_scope_invalid' },
+    });
+
+    const bare = join(allowed, 'bare.git');
+    git(allowed, 'init', '-q', '--bare', bare);
+    git(mainRepo, 'push', '-q', bare, 'HEAD:refs/heads/main');
+    const bareWt = join(allowed, 'bare-wt');
+    git(bare, 'worktree', 'add', '-q', bareWt, 'main');
+    expect((await statusOf(bareWt, [allowed])).body['git']).toMatchObject({
+      error: { code: 'workspace_git_scope_invalid' },
+    });
+
+    // commonDir/commondir chaining and alternates -> scope invalid.
+    writeFileSync(join(mainRepo, '.git', 'commondir'), `${outside}\n`);
+    expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
+      error: { code: 'workspace_git_scope_invalid' },
+    });
+    rmSync(join(mainRepo, '.git', 'commondir'));
+
+    const wtAlt = join(wtGitDir, 'objects', 'info', 'alternates');
+    mkdirSync(join(wtGitDir, 'objects', 'info'), { recursive: true });
+    writeFileSync(wtAlt, `${outside}\n`);
+    expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
+      error: { code: 'workspace_git_scope_invalid' },
+    });
+    rmSync(join(wtGitDir, 'objects'), { recursive: true, force: true });
+
+    // Symlink escapes inside worktree config.worktree and commonDir/refs -> scope invalid.
+    if (process.platform !== 'win32') {
+      const outsideFile = join(outside, 'outside-secret.txt');
+      writeFileSync(outsideFile, '[core]\n\tautocrlf = false\n');
+      symlinkSync(outsideFile, join(wtGitDir, 'config.worktree'));
+      expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+      rmSync(join(wtGitDir, 'config.worktree'));
+
+      symlinkSync(outsideFile, join(mainRepo, '.git', 'refs', 'heads', 'evil'));
+      expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+      rmSync(join(mainRepo, '.git', 'refs', 'heads', 'evil'));
+    }
+
+    // Malicious config.worktree must be rejected without executing any external binary.
+    git(mainRepo, 'config', '--local', 'extensions.worktreeConfig', 'true');
+    const sentinel = join(outside, 'pwned-marker');
+    const script = join(outside, 'evil.sh');
+    writeFileSync(script, `#!/bin/sh\necho pwned > "${sentinel}"\n`);
+    if (process.platform !== 'win32') chmodSync(script, 0o755);
+    for (const cfg of [
+      `[core]\n\tfsmonitor = "${script}"\n`,
+      `[core]\n\tsshCommand = "${script}"\n`,
+      `[core]\n\thooksPath = "${outside}"\n`,
+    ]) {
+      writeFileSync(join(wtGitDir, 'config.worktree'), cfg);
+      expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
+        error: { code: 'workspace_git_unavailable' },
+      });
+    }
+    expect(existsSync(sentinel)).toBe(false);
+    rmSync(join(wtGitDir, 'config.worktree'));
+
+    // Mid-read TOCTOU swaps of commonDir/config, .git, and gitDir/commondir caught post-read.
+    const dummyStatus = {
+      operation: 'status' as const,
+      data: {
+        v: 2 as const,
+        branch: 'feat-sec',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+      },
+    };
+    const origMainConfig = readFileSync(join(mainRepo, '.git', 'config'));
+    for (const [idx, kind] of (
+      ['config', 'marker', 'commondir'] as const
+    ).entries()) {
+      const freshWt = join(allowed, `toctou-${idx}`);
+      git(
+        mainRepo,
+        'worktree',
+        'add',
+        '-q',
+        '-b',
+        `feat-toctou-${idx}`,
+        freshWt,
+        'HEAD',
+      );
+      const freshGitDir = join(mainRepo, '.git', 'worktrees', `toctou-${idx}`);
+      const reply = await runPersonalWorkerWorkspaceGit({
+        body: {
+          protocolVersion: 1,
+          canonicalRoot: freshWt,
+          cwdRelative: '.',
+          git: { protocolVersion: 1, operation: 'status' },
+        },
+        allowedRoots: [allowed],
+        clientVersion: '0.35.1',
+        read: async () => {
+          if (kind === 'config') {
+            writeFileSync(
+              join(mainRepo, '.git', 'config'),
+              Buffer.concat([origMainConfig, Buffer.from('\n# mutated\n')]),
+            );
+          } else if (kind === 'marker') {
+            writeFileSync(join(freshWt, '.git'), `gitdir: ${outside}\n`);
+          } else {
+            writeFileSync(join(freshGitDir, 'commondir'), `${outside}\n`);
+          }
+          return dummyStatus;
+        },
+      });
+      if (kind === 'config') {
+        writeFileSync(join(mainRepo, '.git', 'config'), origMainConfig);
+      }
+      expect(reply.body['git']).toMatchObject({
+        error: { code: 'workspace_git_scope_invalid' },
+      });
+    }
   });
 });

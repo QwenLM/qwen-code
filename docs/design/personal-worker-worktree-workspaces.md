@@ -2,7 +2,7 @@
 
 [English](personal-worker-worktree-workspaces.md) | [简体中文](personal-worker-worktree-workspaces.zh-CN.md)
 
-- **Status**: Proposed
+- **Status**: In Progress (Slice 1 Implemented)
 - **Baseline HEAD**: `d31941359f294514cd119f197ce2d6aedbca1c34`
 - **Date**: 2027-01-01
 - **Related Designs**: [Managed External Workspace Read-Only Git](managed-external-workspace-git.md), [Personal Worker Workspace Menu](worker-workspace-menu.md)
@@ -101,17 +101,18 @@ Any layout that fails any rule above is rejected fail-closed (`workspace_git_sco
 ### 3.3 Path A & Path B Integration Details
 
 - **Path A (`packages/cli/src/worker/personal-worker-git.ts`)**:
-  - Replace inline `checkoutIdentity(repoRoot)` (`lines 151-210`) and `verifyReftable(gitDir)` (`lines 100-131`) with `resolvePersonalWorkerGitLayout(repoRoot, allowedRoots, deadline)`.
-  - Pass `allowedRoots` to `resolvePersonalWorkerGitLayout` both before (`line 460`) and after (`line 515`) `readWorkspaceGit`.
-  - No changes required in `packages/serve/src/workspace-git-read.ts`: `checkedGitDirectory` (`lines 942-959`) already accepts `.git` files, `buildReadOverlay` (`lines 871-940`) already copies `HEAD`/`config.worktree` from `realGitDir` and links `objects`/`refs`/`packed-refs`/`shallow`/`info/exclude`/`config`/`info/attributes` from `commonDir`, and `reader()` (`line 307`) pins `GIT_COMMON_DIR` to the temp overlay.
-  - Add an explicit `--file` config key check on `gitDir/config.worktree` inside `resolvePersonalWorkerGitLayout` (using the same unsafe-key rules as `workspace-git-read.ts:815-828`) so a linked worktree with `extensions.worktreeConfig` disabled or misconfigured still cannot smuggle unsafe keys.
+  - Replace inline `checkoutIdentity(repoRoot)` and `verifyReftable(gitDir)` with `resolvePersonalWorkerGitLayout(repoRoot, allowedRoots, deadline)` and reuse `sanitizedGitEnv()` from `personal-worker-git-layout.ts`.
+  - Pass `allowedRoots` to `resolvePersonalWorkerGitLayout` both before and after `readWorkspaceGit`, and call `scanPersonalWorkerGitConfig(beforeLayout, deadline)` before `readWorkspaceGit`.
+  - No changes required in `packages/serve/src/workspace-git-read.ts`: `checkedGitDirectory` already accepts `.git` files, `buildReadOverlay` already copies `HEAD`/`config.worktree` from `realGitDir` and links `objects`/`refs`/`packed-refs`/`shallow`/`info/exclude`/`config`/`info/attributes` from `commonDir`, and `reader()` pins `GIT_COMMON_DIR` to the temp overlay.
+  - `scanPersonalWorkerGitConfig` scans `commonDir/config` (allowing Husky `core.hooksPath` and offline partial-clone settings while rejecting `core.fsmonitor`, `core.sshCommand`, `core.pager`, `core.askPass`, `core.gitProxy`, `core.worktree`, `core.attributesfile`, `core.excludesfile`, `filter.*`, `include.*`, `includeIf.*`, `diff.external`, `diff.orderfile`, `diff.*.command`, `diff.*.textconv`, `merge.*.driver`) and explicitly scans `gitDir/config.worktree` (and `gitDir/config` if present) with `allowOverriddenHooksPath: false` via `openNoFollow(..., { nonBlocking: true })` + `git config --file=... --no-includes --name-only --list -z`, so a linked worktree cannot smuggle unsafe keys even if `extensions.worktreeConfig` is disabled. Pointer and reftable reads similarly use `openNoFollow(..., { nonBlocking: true })` from `@qwen-code/qwen-code-core/noFollowOpen` for cross-platform `O_NOFOLLOW | O_NONBLOCK` safety (with Windows `lstat -> open -> fstat` identity compensation).
 - **Path B (`packages/cli/src/worker/personal-worker-git-legacy.ts`)**:
-  - Replace `checkedPersonalGitDir` (`lines 177-282`) with `resolvePersonalWorkerGitLayout(root, allowedRoots, deadline)` + config scan on `commonDir/config` (and `gitDir/config.worktree` if present) + `rev-parse --absolute-git-dir` verifying `realpath(resolved) === layout.gitDir`.
-  - Update `inspect()` (`lines 371-540`) overlay construction:
+  - Replace `checkedPersonalGitDir` with `resolvePersonalWorkerGitLayout(root, allowedRoots, deadline)` + `scanPersonalWorkerGitConfig(layout, deadline, signal)` + `rev-parse --absolute-git-dir --git-common-dir` verifying both `realpath(resolvedGitDir) === layout.gitDir` and `realpath(resolve(root, resolvedCommonDir)) === layout.commonDir`.
+  - Update `inspect()` overlay construction:
     - Link `objects`, `refs`, `packed-refs`, `shallow`, `info/exclude` from `layout.commonDir`.
-    - Link `reftable` from `layout.gitDir/reftable` if present, else `layout.commonDir/reftable`.
+    - Link `reftable` from `layout.reftableDir` (`gitDir/reftable` if present, else `commonDir/reftable`; `verifyReftable` validates both sides when present).
     - Read `HEAD` and copy `index` from `layout.gitDir`.
     - Read `info/attributes` from `layout.commonDir` and append `* -filter\n`.
+    - Pin `GIT_COMMON_DIR` to the private overlay directory (`gitDir`) in `sanitizedGitEnv(...)` for all `ls-files`/`status`/`diff` invocations.
     - Carry allowlisted `core.*` and `extensions.*` values by querying `--git-dir=${layout.gitDir}` (not `--git-dir=.git`) so Git reads both `commonDir/config` and `gitDir/config.worktree` consistently without re-parsing `.git`.
     - Post-read check verifies `afterRoot.markerId === identity.markerId` and `(await resolvePersonalWorkerGitLayout(root, allowedRoots, deadline)).identity === layout.identity`.
 
@@ -284,11 +285,11 @@ Following `packages/web-shell/AGENTS.md` (Simplicity First, hover-free touch rea
 
 ### 6.1 Three-Slice Delivery Plan
 
-| Slice       | Scope                                                                          | Packages Touched                                            | Java / OpenAPI Changes                    | Primary Deliverable                                                                                                                                                                                                                                                   |
-| ----------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Slice 1** | Linked worktree read-only Git security fence + negative escape test suite      | `packages/cli` only                                         | None                                      | Shared `personal-worker-git-layout.ts` wired into both `personal-worker-git.ts` (Path A) and `personal-worker-git-legacy.ts` (Path B); zero wire schema changes; both `#23359` and `#23608` immediately work on linked worktrees                                      |
-| **Slice 2** | Controlled `worktree:*` protocol + auto-binding `pw_*` + 4-step fenced cleanup | `packages/cli`, `packages/worker-gateway`, `packages/serve` | None (reuses existing internal endpoints) | `workspace/worktree/1` capability, `personal-worker-worktree.ts`, `WORKSPACE_WORKTREE` relay, `POST /v1/personal-workers/workspaces/:id/worktree`, optional `source_workspace_id` SQLite column, optional `isWorktree` status boolean, full unit & loopback E2E tests |
-| **Slice 3** | Web Shell Create & Delete Worktree UI + 6-language copy + real-environment E2E | `packages/web-shell` only                                   | None                                      | `PersonalWorkerWorktreeCreateDialog.tsx`, `PersonalWorkerWorktreeRemoveDialog.tsx`, menu integration in `PersonalWorkerWorkspaceMenu.tsx`, `0` lines in `ManagedSessionsPage.tsx`, component tests + real browser/worker E2E with desktop/mobile light/dark evidence  |
+| Slice                     | Scope                                                                          | Packages Touched                                            | Java / OpenAPI Changes                    | Primary Deliverable                                                                                                                                                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Slice 1** (Implemented) | Linked worktree read-only Git security fence + negative escape test suite      | `packages/cli` only                                         | None                                      | Shared `personal-worker-git-layout.ts` wired into both `personal-worker-git.ts` (Path A) and `personal-worker-git-legacy.ts` (Path B); zero wire schema changes; both `#23359` and `#23608` immediately work on linked worktrees                                      |
+| **Slice 2**               | Controlled `worktree:*` protocol + auto-binding `pw_*` + 4-step fenced cleanup | `packages/cli`, `packages/worker-gateway`, `packages/serve` | None (reuses existing internal endpoints) | `workspace/worktree/1` capability, `personal-worker-worktree.ts`, `WORKSPACE_WORKTREE` relay, `POST /v1/personal-workers/workspaces/:id/worktree`, optional `source_workspace_id` SQLite column, optional `isWorktree` status boolean, full unit & loopback E2E tests |
+| **Slice 3**               | Web Shell Create & Delete Worktree UI + 6-language copy + real-environment E2E | `packages/web-shell` only                                   | None                                      | `PersonalWorkerWorktreeCreateDialog.tsx`, `PersonalWorkerWorktreeRemoveDialog.tsx`, menu integration in `PersonalWorkerWorkspaceMenu.tsx`, `0` lines in `ManagedSessionsPage.tsx`, component tests + real browser/worker E2E with desktop/mobile light/dark evidence  |
 
 ### 6.2 Slice 1 Exact File List & Line Estimates
 

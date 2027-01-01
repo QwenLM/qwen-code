@@ -2,7 +2,7 @@
 
 [English](personal-worker-worktree-workspaces.md) | [简体中文](personal-worker-worktree-workspaces.zh-CN.md)
 
-- **状态**：提议（Proposed）
+- **状态**：进行中（切片 1 已实现）
 - **基线 HEAD**：`d31941359f294514cd119f197ce2d6aedbca1c34`
 - **日期**：2027-01-01
 - **关联设计**：[托管 EXTERNAL 工作区只读 Git 能力支持](managed-external-workspace-git.zh-CN.md)、[Personal Worker 工作区菜单](worker-workspace-menu.zh-CN.md)
@@ -101,17 +101,18 @@
 ### 3.3 路径 A 与路径 B 的集成细节
 
 - **路径 A（`packages/cli/src/worker/personal-worker-git.ts`）**：
-  - 将内联 `checkoutIdentity(repoRoot)`（第 151–210 行）与 `verifyReftable(gitDir)`（第 100–131 行）替换为共享函数 `resolvePersonalWorkerGitLayout(repoRoot, allowedRoots, deadline)`。
-  - 在调用 `readWorkspaceGit` 前（第 460 行）和后（第 515 行）传入 `allowedRoots` 进行双向拓扑和身份校验。
-  - `packages/serve/src/workspace-git-read.ts` **无需修改**：其 `checkedGitDirectory`（第 942–959 行）已接受 `.git` 文件，`buildReadOverlay`（第 871–940 行）已从 `realGitDir` 复制 `HEAD`/`config.worktree` 并从 `commonDir` 链接 `objects`/`refs`/`packed-refs`/`shallow`/`info/exclude`/`config`/`info/attributes`，且 `reader()`（第 307 行）将 `GIT_COMMON_DIR` 锁定到临时 overlay。
-  - 在 `resolvePersonalWorkerGitLayout` 中对 `gitDir/config.worktree` 显式执行 `--file` 键名扫描（沿用 `workspace-git-read.ts:815-828` 的危险键规则），确保即使 `extensions.worktreeConfig` 未开启或被篡改也无法藏匿危险配置。
+  - 将内联 `checkoutIdentity(repoRoot)` 与 `verifyReftable(gitDir)` 替换为共享函数 `resolvePersonalWorkerGitLayout(repoRoot, allowedRoots, deadline)`，并复用 `personal-worker-git-layout.ts` 导出的 `sanitizedGitEnv()`。
+  - 在调用 `readWorkspaceGit` 前后传入 `allowedRoots` 进行双向拓扑和身份校验，并在调用 `readWorkspaceGit` 前先执行 `scanPersonalWorkerGitConfig(beforeLayout, deadline)`。
+  - `packages/serve/src/workspace-git-read.ts` **无需修改**：其 `checkedGitDirectory` 已接受 `.git` 文件，`buildReadOverlay` 已从 `realGitDir` 复制 `HEAD`/`config.worktree` 并从 `commonDir` 链接 `objects`/`refs`/`packed-refs`/`shallow`/`info/exclude`/`config`/`info/attributes`，且 `reader()` 将 `GIT_COMMON_DIR` 锁定到临时 overlay。
+  - `scanPersonalWorkerGitConfig` 通过 `openNoFollow(..., { nonBlocking: true })` + `git config --file=... --no-includes --name-only --list -z` 显式扫描 `commonDir/config`（允许 Husky `core.hooksPath` 与离线 partial clone，拒绝 `core.fsmonitor`/`core.sshCommand`/`core.pager`/`core.askPass`/`core.gitProxy`/`core.worktree`/`core.attributesfile`/`core.excludesfile`/`filter.*`/`include.*`/`includeIf.*`/`diff.external`/`diff.orderfile`/`diff.*.command`/`diff.*.textconv`/`merge.*.driver`），并对 `gitDir/config.worktree`（以及存在的 `gitDir/config`）以 `allowOverriddenHooksPath: false` 扫描，确保即使 `extensions.worktreeConfig` 未开启也无法藏匿危险配置。所有指针与 reftable 文件读取均经由 `@qwen-code/qwen-code-core/noFollowOpen` 的 `openNoFollow(..., { nonBlocking: true })` 实现跨平台 `O_NOFOLLOW | O_NONBLOCK` 保障（Windows 下自动降级为 `lstat -> open -> fstat` 身份补偿）。
 - **路径 B（`packages/cli/src/worker/personal-worker-git-legacy.ts`）**：
-  - 将 `checkedPersonalGitDir`（第 177–282 行）替换为 `resolvePersonalWorkerGitLayout(root, allowedRoots, deadline)` + 对 `commonDir/config`（及存在的 `gitDir/config.worktree`）的危险键扫描 + `rev-parse --absolute-git-dir` 校验 `realpath(resolved) === layout.gitDir`。
-  - 调整 `inspect()`（第 371–540 行）的临时 overlay 构建：
+  - 将 `checkedPersonalGitDir` 替换为 `resolvePersonalWorkerGitLayout(root, allowedRoots, deadline)` + `scanPersonalWorkerGitConfig(layout, deadline, signal)` + `rev-parse --absolute-git-dir --git-common-dir`，同时校验 `realpath(resolvedGitDir) === layout.gitDir` 与 `realpath(resolve(root, resolvedCommonDir)) === layout.commonDir`。
+  - 调整 `inspect()` 的临时 overlay 构建：
     - 从 `layout.commonDir` 链接 `objects`、`refs`、`packed-refs`、`shallow`、`info/exclude`。
-    - 若 `layout.gitDir/reftable` 存在则链接它，否则链接 `layout.commonDir/reftable`。
+    - 链接 `layout.reftableDir`（若 `gitDir/reftable` 存在则链接它，否则链接 `commonDir/reftable`；两侧存在时均由 `verifyReftable` 校验 `tables.list`）。
     - 从 `layout.gitDir` 读取 `HEAD` 并复制 `index`。
     - 从 `layout.commonDir` 读取 `info/attributes` 并追加 `* -filter\n`。
+    - 在所有 `ls-files`/`status`/`diff` 调用的 `sanitizedGitEnv(...)` 中显式将 `GIT_COMMON_DIR` 固定指向临时 overlay 目录（`gitDir`）。
     - 透传白名单 `core.*` / `extensions.*` 时使用 `--git-dir=${layout.gitDir}`（而非 `--git-dir=.git`），避免重复解析 `.git` 并统一读取 `commonDir/config` 与 `gitDir/config.worktree`。
     - 读后校验 `afterRoot.markerId === identity.markerId` 以及 `(await resolvePersonalWorkerGitLayout(root, allowedRoots, deadline)).identity === layout.identity`。
 
@@ -283,11 +284,11 @@ Personal Worker Agent（personal-worker-agent.ts -> personal-worker-worktree.ts�
 
 ### 6.1 三切片落地路线
 
-| 切片       | 范围                                                           | 涉及包                                                      | Java / OpenAPI 改动    | 核心交付                                                                                                                                                                                                                                     |
-| ---------- | -------------------------------------------------------------- | ----------------------------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **切片 1** | Linked worktree 只读 Git 安全围栏 + 全负向逃逸单测             | 仅 `packages/cli`                                           | 无                     | 抽离共享 `personal-worker-git-layout.ts`，同时接入 `personal-worker-git.ts`（路径 A）与 `personal-worker-git-legacy.ts`（路径 B）；零线缆协议变更；`#23359` 与 `#23608` 立刻兼容 linked worktree                                             |
-| **切片 2** | 受控 `worktree:*` 协议 + 自动绑定 `pw_*` + 四步围栏清理        | `packages/cli`、`packages/worker-gateway`、`packages/serve` | 无（复用既有内部接口） | `workspace/worktree/1` 能力、`personal-worker-worktree.ts`、`WORKSPACE_WORKTREE` 中继、`POST /v1/personal-workers/workspaces/:id/worktree`、SQLite 增量 `source_workspace_id`、`status` 可选 `isWorktree` 布尔字段、完整单测与回环集成测试   |
-| **切片 3** | Web Shell 创建/清理 Worktree 工作区 UI + 六语言 + 真实环境 E2E | 仅 `packages/web-shell`                                     | 无                     | `PersonalWorkerWorktreeCreateDialog.tsx`、`PersonalWorkerWorktreeRemoveDialog.tsx`、`PersonalWorkerWorkspaceMenu.tsx` 入口接入、`ManagedSessionsPage.tsx` 0 行改动、组件测试与真实浏览器/Worker 端到端验证（含桌面/移动端与浅/深色截图证据） |
+| 切片                 | 范围                                                           | 涉及包                                                      | Java / OpenAPI 改动    | 核心交付                                                                                                                                                                                                                                     |
+| -------------------- | -------------------------------------------------------------- | ----------------------------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **切片 1**（已实现） | Linked worktree 只读 Git 安全围栏 + 全负向逃逸单测             | 仅 `packages/cli`                                           | 无                     | 抽离共享 `personal-worker-git-layout.ts`，同时接入 `personal-worker-git.ts`（路径 A）与 `personal-worker-git-legacy.ts`（路径 B）；零线缆协议变更；`#23359` 与 `#23608` 立刻兼容 linked worktree                                             |
+| **切片 2**           | 受控 `worktree:*` 协议 + 自动绑定 `pw_*` + 四步围栏清理        | `packages/cli`、`packages/worker-gateway`、`packages/serve` | 无（复用既有内部接口） | `workspace/worktree/1` 能力、`personal-worker-worktree.ts`、`WORKSPACE_WORKTREE` 中继、`POST /v1/personal-workers/workspaces/:id/worktree`、SQLite 增量 `source_workspace_id`、`status` 可选 `isWorktree` 布尔字段、完整单测与回环集成测试   |
+| **切片 3**           | Web Shell 创建/清理 Worktree 工作区 UI + 六语言 + 真实环境 E2E | 仅 `packages/web-shell`                                     | 无                     | `PersonalWorkerWorktreeCreateDialog.tsx`、`PersonalWorkerWorktreeRemoveDialog.tsx`、`PersonalWorkerWorkspaceMenu.tsx` 入口接入、`ManagedSessionsPage.tsx` 0 行改动、组件测试与真实浏览器/Worker 端到端验证（含桌面/移动端与浅/深色截图证据） |
 
 ### 6.2 切片 1 精确文件清单与估算行数
 
