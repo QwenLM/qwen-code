@@ -606,10 +606,11 @@ describe('WebShellSidebar session menu P0', () => {
     expect(
       readGroupOrder(remoteMenu, '[role="menuitem"]').flat(),
     ).not.toContain('Copy session link');
+  });
 
+  it('keeps copyLink scoped to the locked workspace and uses unscoped links without a workspace catalog', async () => {
     // Locked workspace rejects cross-context live and other-workspace copyLink
     // while keeping locked-workspace copyLink; unlocked allows both.
-    workspace.baseUrl = window.location.origin;
     const lockedTestCaps = {
       qwenCodeVersion: '1.2.3',
       workspaceCwd: '/tmp/project',
