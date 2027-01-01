@@ -1440,11 +1440,14 @@ function WarningRow({
   }
 
   if (presentation !== 'startup-warning') {
+    const body = sanitizeTerminalText(text);
     return (
       <box flexDirection="row">
-        <text fg={C.yellow} flexShrink={0}>{`${ICON.TRIANGLE} `}</text>
+        {body.startsWith('✕') ? null : (
+          <text fg={C.yellow} flexShrink={0}>{`${ICON.TRIANGLE} `}</text>
+        )}
         <text fg={C.yellow} {...selectionProps()}>
-          {sanitizeTerminalText(text)}
+          {body}
         </text>
       </box>
     );

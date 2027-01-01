@@ -694,6 +694,14 @@ describe('foldLiveEvent status rows (ink StatusMessage parity)', () => {
       text: 'Warning: Loaded always-on context',
       presentation: 'startup-warning',
     });
+    expect(snapshotCanonicalHistory(items)).toEqual([
+      {
+        id: expect.any(Number),
+        type: 'warning',
+        text: 'Warning: Loaded always-on context',
+        presentation: 'startup-warning',
+      },
+    ]);
   });
 
   it('restarts the countdown in place on a second retry event', () => {

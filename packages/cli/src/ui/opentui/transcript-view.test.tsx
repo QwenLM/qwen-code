@@ -857,29 +857,27 @@ describe('OpenTuiTranscriptView', () => {
     const { container } = render(
       <OpenTuiTranscriptView
         items={[
-          {
-            kind: 'warning',
-            id: 'w1',
-            text: '✕ UserPromptSubmit operation blocked by hook:\nnot today',
-          },
-        ]}
-      />,
-    );
-    expect(container.textContent).toContain('not today');
-    const notice = render(
-      <OpenTuiTranscriptView
-        items={[
+          { kind: 'warning', id: 'w1', text: '✕ blocked\nnot today' },
           {
             kind: 'warning',
             id: 'w2',
-            text: 'Warning: Loaded always-on context uses about 14,299 tokens, more than 10,000 tokens.',
+            text: 'startup notice\ndetail',
             presentation: 'startup-warning',
           },
         ]}
       />,
     );
-    expect(notice.container.textContent).toContain('Always-on context');
-    expect(notice.container.textContent).toContain('▸');
+    expect(container.textContent).toContain('not today');
+    expect(container.textContent).toContain('startup notice');
+    expect(container.textContent).toContain('▸');
+    expect(container.textContent).not.toContain('detail');
+    expect(container.textContent).not.toContain('△');
+    const generic = render(
+      <OpenTuiTranscriptView
+        items={[{ kind: 'warning', id: 'w3', text: 'generic' }]}
+      />,
+    );
+    expect(generic.container.textContent).toContain('△');
   });
 
   it.each([
