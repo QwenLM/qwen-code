@@ -364,7 +364,11 @@ describe('Managed session Files contribution', () => {
       container.querySelector('[role="tab"][aria-selected="true"]')
         ?.textContent,
     ).toBe('Files');
-    expect(container.textContent).toContain('External · Files only');
+    const badge = container.querySelector<HTMLElement>(
+      '[data-managed-session-execution-mode="external-files"]',
+    );
+    expect(badge?.textContent).toBe('External · Agent files only');
+    expect(badge?.title).toContain('read-only file preview');
     await act(async () => {
       await actions.listDirectory('.');
     });
@@ -373,6 +377,28 @@ describe('Managed session Files contribution', () => {
       expect.anything(),
     );
     expect(provider.workspaceFiles?.query).toHaveBeenCalledTimes(1);
+  });
+  it('does not advertise preview when the host has no file API', async () => {
+    const external = makeManagedSessionSummary('s1', {
+      workspace: {
+        ...workspace,
+        filesSupported: false,
+        filePreviewSupported: true,
+      },
+      capabilities,
+    });
+    await render(
+      { ...makeProvider(external), workspaceFiles: undefined },
+      true,
+    );
+    expect(folder()).toBeNull();
+    expect(
+      container.querySelector<HTMLElement>(
+        '[data-managed-session-execution-mode]',
+      )?.title,
+    ).toContain(
+      'file browser, interactive terminal, and direct shell commands are unavailable',
+    );
   });
   it('hides Files for workspaces whose storage does not support files', async () => {
     const external = makeManagedSessionSummary('s1', {

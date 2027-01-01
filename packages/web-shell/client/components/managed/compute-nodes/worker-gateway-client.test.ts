@@ -484,6 +484,23 @@ describe('worker-gateway-client', () => {
     ).toContain(zh);
   });
 
+  it.each([
+    ['en', 'read-only file preview', 'file browser is unavailable'],
+    ['zh-CN', '只读预览', '不支持文件浏览'],
+    ['zh-TW', '唯讀預覽', '不支援檔案瀏覽'],
+    ['ja', '読み取り専用', 'ファイルは閲覧できません'],
+    ['ru', 'только для чтения', 'просмотр файлов недоступен'],
+    ['ar', 'للقراءة فقط', 'تصفح الملفات غير متاح'],
+  ] as const)('localizes preview availability in %s', (language, on, off) => {
+    const controls =
+      getComputeNodesMessages(language).sessionModeExternalUserControls;
+    for (const filePreview of [true, false]) {
+      const title = controls({ terminal: true, userShell: true, filePreview });
+      expect(title).toContain(filePreview ? on : off);
+      expect(title).not.toContain(filePreview ? off : on);
+    }
+  });
+
   it('keeps EN and ZH message catalogs symmetric and formats helper outputs', () => {
     expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH).sort()).toEqual(
       Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),
