@@ -63,6 +63,53 @@ function fixture(options: { baseURI?: string; fetchValue?: unknown } = {}) {
   return { page, port, original, enable, response, handlers };
 }
 
+it('normalizes bare Firefox/WebKit error stacks before reporting diagnostics', () => {
+  const origin = 'http://localhost:55123';
+  const parent = { postMessage: vi.fn() };
+  const handlers = new Map<string, (e: unknown) => void>();
+  const page = {
+    self: {},
+    top: {},
+    parent,
+    location: { origin },
+    addEventListener: handlers.set.bind(handlers),
+    removeEventListener: handlers.delete.bind(handlers),
+  };
+  const consoleObj = { error: vi.fn(), warn: vi.fn() };
+  new Function(
+    'window',
+    'location',
+    'document',
+    'console',
+    'history',
+    buildPreviewBridgeScript('http://localhost:3000', 'test'),
+  )(page, page.location, { baseURI: origin }, consoleObj, {});
+
+  const firefox = new Error('A');
+  firefox.stack =
+    '@moz-nullprincipal:{uuid}:2:39\n@moz-nullprincipal:{uuid}:3:8';
+  const webkit = new Error('B');
+  webkit.stack =
+    'render@http://localhost:3000/app.js:4:13\n@http://localhost:3000/app.js:5:2';
+  const v8 = new Error('C');
+  v8.stack = 'Error: C\n    at http://localhost:3000/app.js:6:3';
+  consoleObj.error(firefox);
+  consoleObj.error(webkit);
+  consoleObj.error(v8);
+
+  const events = parent.postMessage.mock.calls
+    .map((call) => call[0] as { type: string; payload: unknown })
+    .filter((message) => message.type === 'diagnostic-event')
+    .map((message) => message.payload as { message: string; stack?: string });
+  expect(events).toHaveLength(3);
+  expect(events[0]!.message).toContain('Error: A');
+  expect(events[0]!.stack).toContain('Error: A\n@moz-nullprincipal');
+  expect(events[1]!.message).toContain('Error: B');
+  expect(events[1]!.stack).toContain('Error: B\nrender@');
+  expect(events[2]!.message).toBe(v8.stack);
+  expect(events[1]!.message).not.toBe(events[0]!.message);
+});
+
 it('requires host opt-in and reports only masked direct HTTP failures', async () => {
   const { page, port, original, enable, response } = fixture();
   enable('wrong');

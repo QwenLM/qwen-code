@@ -39,6 +39,7 @@ final class RuntimeExecutionRecovery {
     private final RuntimeSessionRepository sessionRepository;
     private final RuntimeTransport transport;
     private final RuntimeExecutionReconciler executionReconciler;
+    private final ExternalBackgroundRuns externalRuns;
     private final AtomicBoolean closed;
     private final RuntimeProvisionTracing tracing;
     private volatile BiFunction<String, String, CompletionStage<SessionContext>> adoptedSessions;
@@ -54,17 +55,7 @@ final class RuntimeExecutionRecovery {
             RuntimeSessionRepository sessionRepository,
             RuntimeTransport transport,
             RuntimeExecutionReconciler executionReconciler,
-            AtomicBoolean closed) {
-        this(bindingRegistry, executionState, executionRepository, sessionRepository, transport,
-                executionReconciler, closed, new RuntimeProvisionTracing());
-    }
-
-    RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
-            RuntimeExecutionState executionState,
-            ToolExecutionRepository executionRepository,
-            RuntimeSessionRepository sessionRepository,
-            RuntimeTransport transport,
-            RuntimeExecutionReconciler executionReconciler,
+            ExternalBackgroundRuns externalRuns,
             AtomicBoolean closed,
             RuntimeProvisionTracing tracing) {
         this.bindingRegistry = bindingRegistry;
@@ -73,6 +64,7 @@ final class RuntimeExecutionRecovery {
         this.sessionRepository = sessionRepository;
         this.transport = transport;
         this.executionReconciler = executionReconciler;
+        this.externalRuns = externalRuns;
         this.closed = closed;
         this.tracing = tracing;
         this.adoptedSessions = bindingRegistry::requireReadySession;
@@ -354,15 +346,18 @@ final class RuntimeExecutionRecovery {
             return bindingRegistry.dispatchControl(context.binding(),
                     () -> transport.control(context.lease(), context.session(), operation));
         }), "runtime_shell_status_failed", "Shell status lookup failed")
-            .thenApply(view -> {
+            .thenCompose(view -> {
                 if (!(view instanceof Map<?, ?> answer)
                         || !"exited".equals(answer.get("state"))) {
-                    return process;
+                    return CompletableFuture.completedFuture(process);
+                }
+                if (ExternalBackgroundRuns.owns(context.binding(), process)) {
+                    return externalRuns.awaitLastEntry(process);
                 }
                 executionState.settleBackgroundProcess(process, (Map<String, Object>) view);
                 ToolExecutionRecord current = executionRepository
                         .findByExecutionCallId(process.getExecutionCallId());
-                return current == null ? process : current;
+                return CompletableFuture.completedFuture(current == null ? process : current);
             })
             .whenComplete((ignored, error) -> {
                 if (fenced) {
@@ -420,23 +415,47 @@ final class RuntimeExecutionRecovery {
             } catch (RuntimeException notOurs) {
                 continue;
             }
+            ToolExecutionRecord resolved = invocation;
+            if (resolved.getState() == ToolExecutionRecord.State.PREPARED
+                    && resolved.getDispatchOwner() == null) {
+                ToolExecutionRecord settled = executionState.settleStrandedPrepared(resolved);
+                if (settled != null) {
+                    resolved = settled;
+                }
+            }
+            final ToolExecutionRecord parent = resolved;
+            if (parent.isTerminal()) {
+                executionState.settleUnstartedBackgroundSiblings(
+                        parent.getExecutionCallId(), parent.getResult());
+                ToolExecutionRecord repaired = executionRepository
+                        .findByExecutionCallId(processId);
+                if (repaired == null || repaired.isTerminal()) {
+                    context.lock();
+                    try {
+                        context.backgroundProcesses().remove(processId);
+                    } finally {
+                        context.unlock();
+                    }
+                    continue;
+                }
+            }
             // Status first. A drain gives a row the owner still counts
             // running one stop it must prove — an unproven stop keeps the
             // hold, and the busy answer behind it stays accurate. A routine
             // release stops nothing: the run holds its Runtime for as long
             // as it needs it, and the release answers held instead.
             chain = chain.thenCompose(ignored -> observeProcessRow(
-                    context, invocation, row)
+                    context, parent, row)
                     .thenCompose(current -> {
                         if (!drain || current.isTerminal()) {
                             return CompletableFuture.completedFuture(current);
                         }
                         verify.run();
-                        return controlProcessRow(context, invocation, current, stopKind(current));
+                        return controlProcessRow(context, parent, current, stopKind(current));
                     })
                     .thenCompose(current -> !drain || current.isTerminal()
                             ? CompletableFuture.completedFuture(current)
-                            : observeProcessRow(context, invocation, current))
+                            : observeProcessRow(context, parent, current))
                     .thenApply(current -> {
                         if (current.isTerminal()) {
                             context.lock();

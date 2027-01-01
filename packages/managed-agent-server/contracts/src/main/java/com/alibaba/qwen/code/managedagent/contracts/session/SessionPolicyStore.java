@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeRes
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
+import com.alibaba.qwen.code.managedagent.model.DirectModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
@@ -38,7 +39,7 @@ public interface SessionPolicyStore {
     }
 
     public default List<WebShellModelOption> modelOptions(
-            String tenantId, String actorId, boolean hostModelCatalogSupported) {
+            String tenantId, String actorId, boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
         return modelOptions(tenantId, actorId);
     }
 
@@ -53,19 +54,19 @@ public interface SessionPolicyStore {
 
     public default WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
             String sessionId, String key, String digest, String modelId, long expectedRevision,
-            boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
+            boolean supported, String reasoningEffort, boolean reasoningEffortSupported,
+            boolean hostModelCatalogSupported, boolean modelReasoningSupported) {
         if (reasoningEffort != null) {
             throw new UnsupportedOperationException("Reasoning effort selection is unavailable");
         }
         return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported);
     }
 
-    public default WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
-            String sessionId, String key, String digest, String modelId, long expectedRevision,
-            boolean supported, String reasoningEffort, boolean reasoningEffortSupported,
-            boolean hostModelCatalogSupported) {
-        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision,
-                supported, reasoningEffort, reasoningEffortSupported);
+    /** Applies a selection that the embedding host made for {@code actorId}, without a catalog check. */
+    public default WebShellModelChangeResult changeSessionModelDirectly(String tenantId, String actorId,
+            String sessionId, String key, String digest, DirectModelSelection selection, long expectedRevision,
+            boolean supported) {
+        throw new UnsupportedOperationException("Direct model selection is unavailable");
     }
 
     public default Map<String, WebShellApprovalSelection> findApprovalSelections(

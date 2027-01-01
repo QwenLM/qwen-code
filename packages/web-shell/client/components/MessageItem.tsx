@@ -819,6 +819,9 @@ function areToolCallsEqual(
     prev.kind === next.kind &&
     prev.startTime === next.startTime &&
     prev.endTime === next.endTime &&
+    prev.durationMs === next.durationMs &&
+    prev.subToolTimestamp === next.subToolTimestamp &&
+    prev.executionMode === next.executionMode &&
     prev.answerTimestamp === next.answerTimestamp &&
     prev.subContent === next.subContent &&
     stableJson(prev.args) === stableJson(next.args) &&

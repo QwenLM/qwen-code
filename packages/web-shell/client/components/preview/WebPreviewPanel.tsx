@@ -23,6 +23,9 @@ import {
   samePreviewSelection,
   type PreviewSelectionAddReason,
 } from '../../utils/preview-selection-tag';
+import { isImeComposingEscape } from '../overlays/overlay-stack';
+import { useWebShellPortalRoot } from '../../portalRoot';
+import { hasOpenOverlaySurface } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
@@ -200,13 +203,8 @@ export function WebPreviewPanel({
     setDirectLoaded(false);
     if (bridgeEnabled) {
       const route = history.routes[index];
-      if (bridgeReady) {
-        setHistory({
-          ...history,
-          index: route !== undefined ? index : history.index,
-        });
-      }
       if (route !== undefined) {
+        setHistory({ ...history, index });
         setReplayHref(route);
         if (route !== currentRouteHref) {
           setDiagnostics({ current: [] });
@@ -348,17 +346,36 @@ export function WebPreviewPanel({
   // The frame's own Escape handler only fires while the frame holds focus, and
   // focus leaves it on every pick and on a toolbar click, so the host cancels
   // here too; the effect above re-syncs the frame.
+  const portalRoot = useWebShellPortalRoot();
   useEffect(() => {
     if (!inspecting) return undefined;
+    const escapeTarget = (event: KeyboardEvent) =>
+      event.composedPath?.()[0] ?? event.target;
+    const isEditable = (target: EventTarget | null) =>
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement;
     const onKeyDown = (event: KeyboardEvent) => {
+      const target = escapeTarget(event);
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
-        event.target instanceof HTMLInputElement ||
-        event.target instanceof HTMLTextAreaElement ||
-        (event.target instanceof Element &&
-          event.target.closest('[data-slot="popover-content"]')) ||
-        document.querySelector('[data-slot="popover-content"]')
+        isEditable(target) ||
+        isImeComposingEscape(event) ||
+        hasOpenOverlaySurface(portalRoot, target)
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setInspecting(false);
+    };
+    const onBubbleKeyDown = (event: KeyboardEvent) => {
+      const target = escapeTarget(event);
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        !isEditable(target) ||
+        isImeComposingEscape(event) ||
+        hasOpenOverlaySurface(portalRoot, target)
       ) {
         return;
       }
@@ -366,8 +383,12 @@ export function WebPreviewPanel({
       setInspecting(false);
     };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [inspecting]);
+    window.addEventListener('keydown', onBubbleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onBubbleKeyDown);
+    };
+  }, [inspecting, portalRoot]);
 
   useEffect(() => {
     if (!bridgeSession || !targetOrigin) return;
@@ -509,7 +530,7 @@ export function WebPreviewPanel({
         }}
       />
       <div className="flex shrink-0 flex-wrap items-center gap-1">
-        {bridgeReady && history.routes.length > 1 && (
+        {bridgeEnabled && history.routes.length > 1 && (
           <PreviewHistory
             index={history.index}
             count={history.routes.length}

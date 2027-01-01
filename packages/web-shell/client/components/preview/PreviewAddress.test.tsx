@@ -100,8 +100,67 @@ describe('PreviewAddress', () => {
           .click();
       });
       expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(input.value).toBe(address);
+      expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+        'without login credentials',
+      );
     }
     expect(onOpen).toHaveBeenCalledTimes(callsBefore);
+  });
+
+  it('explains an untracked initial address and clears the alert once edited', async () => {
+    const { input } = await mountAddress({ href: '' });
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(container!.querySelector('[role="alert"]')?.textContent).toContain(
+      'without login credentials',
+    );
+    await typeAddress(input, 'localhost:5000');
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('keeps drafts through IME Escape and resets them on a plain Escape', async () => {
+    const href = 'http://localhost:4000/settings';
+    const { input } = await mountAddress({ href });
+    await typeAddress(input, 'localhost:5000');
+    for (const keyCode of [undefined, 229]) {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        isComposing: keyCode === undefined,
+        bubbles: true,
+        cancelable: true,
+      });
+      if (keyCode !== undefined) {
+        Object.defineProperty(event, 'keyCode', { value: keyCode });
+      }
+      await act(async () => {
+        input.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(input.value).toBe('localhost:5000');
+    }
+    const plain = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(plain);
+    });
+    expect(plain.defaultPrevented).toBe(true);
+    expect(input.value).toBe(href);
+  });
+
+  it('cancels native submission so the host page never navigates', async () => {
+    const onOpen = vi.fn();
+    await mountAddress({ onOpen });
+    const form = container!.querySelector('form')!;
+    const submit = new Event('submit', { bubbles: true, cancelable: true });
+    await act(async () => {
+      form.dispatchEvent(submit);
+    });
+    expect(submit.defaultPrevented).toBe(true);
+    expect(onOpen).toHaveBeenCalledWith('http://localhost:4000/');
   });
 
   it('copies the tracked route, never the draft, and reports both outcomes in a pre-mounted status region', async () => {

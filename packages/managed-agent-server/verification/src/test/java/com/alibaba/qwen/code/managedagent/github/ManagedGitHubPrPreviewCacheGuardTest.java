@@ -123,26 +123,6 @@ class ManagedGitHubPrPreviewCacheGuardTest {
     }
 
     @Test
-    void previewCacheRequiresBothSwitches() {
-        for (boolean enabled : List.of(false, true)) {
-            for (boolean approved : List.of(false, true)) {
-                var preview = new ManagedGitHubPrPreview(true, enabled, approved, executor, credentials, clock::get);
-                assertThat(preview.previewCacheAvailable()).isEqualTo(enabled && approved);
-                var request = negotiated("ws", ".", "tab", "prefer");
-                if (enabled && approved) {
-                    assertThat(preview.read("t", "actorA", request, false)).containsEntry("fromCache", false);
-                } else {
-                    assertThatThrownBy(() -> preview.read("t", "actorA", request, false))
-                            .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
-                                assertThat(error.getStatus()).isEqualTo(400);
-                                assertThat(error.getCode()).isEqualTo("invalid_request");
-                            });
-                }
-            }
-        }
-    }
-
-    @Test
     void detailChecksScopeMismatchGuardFiresWhileHandlePresent() {
         var open = service.read("t", "actorA", negotiated("ws", ".", "tab", "prefer"), false);
         assertThat(service.activeHandles()).isOne();

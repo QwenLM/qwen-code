@@ -437,6 +437,26 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/managed-local-recovery.ts',
+    {
+      reason:
+        'The adoption marker lock verifies the owner process start time with ps under the inherited environment with C locale overrides.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/managed-local-update.ts',
+    {
+      reason:
+        'The Managed update planner reads the deployment-scoped QWEN_MANAGED_LOCAL_RUNTIME_DIR override to validate explicit runtime ownership and bind adoption-consent markers to the operator path.',
+      accesses: {
+        'key:QWEN_MANAGED_LOCAL_RUNTIME_DIR': 1,
+      },
+    },
+  ],
+  [
     'packages/serve/src/managed-local-runtime.ts',
     {
       reason:
@@ -464,15 +484,15 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments. At startup it also reads QWEN_MANAGED_AGENT_SECURITY_PROFILE and enumerates process.env keys to reject non-canonical spellings and shared security profiles. Before opening state, the launcher reads QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB for operator consent to use the shared MySQL catalog with a development or unpinned custom runtime.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown. The launcher also resolves the opt-in worker-gateway deployment configuration from that same environment before any destructive local-storage reset and again after opening state, and scrubs worker-gateway variables from child-process environments. At startup it also reads QWEN_MANAGED_AGENT_SECURITY_PROFILE and enumerates process.env keys to reject non-canonical spellings and shared security profiles. Before opening state, the launcher reads QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB for operator consent to use the shared MySQL catalog with a development or unpinned custom runtime. It also consumes the one-shot QWEN_MANAGED_UPDATE_RECOVERY handoff before preflight and copies the remaining process environment when relaunching the previous installation after a preflight failure.',
       accesses: {
         'computed:name': 3,
-        'computed:profileKey': 1,
         'key:OTEL_SERVICE_NAME': 2,
         'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
         'key:QWEN_MANAGED_LOCAL_ALLOW_SHARED_DB': 1,
+        'key:QWEN_MANAGED_UPDATE_RECOVERY': 2,
         'key:QWEN_SERVER_TOKEN': 1,
-        whole: 6,
+        whole: 7,
       },
     },
   ],
@@ -838,10 +858,18 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/serve/src/routes/session-swarm.ts',
+    'packages/serve/src/swarm/swarm-settings.ts',
     {
       reason:
-        'Per-request experimental.swarm reads each runtime effective environment, bypassing loadSettings so no workspace .env is exported into the daemon; only a runtime declared parent-process falls back to the daemon process environment.',
+        'Per-request experimental.swarm and post-Swarm Dream gate reads each runtime effective environment, bypassing loadSettings so no workspace .env is exported into the daemon; only a runtime declared parent-process falls back to the daemon process environment, and the read never mutates it.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/swarm/swarm-workflow-bridge.ts',
+    {
+      reason:
+        'The default headless Swarm workflow dispatch reads each runtime effective environment for readSettingsSnapshot, bypassing loadSettings so no workspace .env is exported into the daemon; only a runtime declared parent-process falls back to the daemon process environment, and the read never mutates it.',
       accesses: { whole: 1 },
     },
   ],

@@ -10,6 +10,12 @@ const OPEN_MODAL_SURFACE_SELECTOR =
   '[data-slot="alert-dialog-content"][data-state="open"], ' +
   '[data-slot="drawer-content"][data-state="open"]';
 
+const OPEN_OVERLAY_SURFACE_SELECTOR =
+  '[data-slot="popover-content"][data-state="open"], ' +
+  '[data-slot="select-content"][data-state="open"], ' +
+  '[data-slot="dropdown-menu-content"][data-state="open"], ' +
+  OPEN_MODAL_SURFACE_SELECTOR;
+
 // Modal confirms owned by a component (the Session Overview archive/delete
 // AlertDialog) are not in the shell's own dialog state. They portal into
 // the shell portal root, which a shadowDom `portals` embedding places inside
@@ -18,6 +24,22 @@ export function hasOpenModalSurface(portalRoot: ParentNode | null): boolean {
   return (
     document.querySelector(OPEN_MODAL_SURFACE_SELECTOR) !== null ||
     (portalRoot?.querySelector(OPEN_MODAL_SURFACE_SELECTOR) ?? null) !== null
+  );
+}
+
+export function hasOpenOverlaySurface(
+  portalRoot: ParentNode | null,
+  target?: EventTarget | null,
+): boolean {
+  if (
+    target instanceof Element &&
+    target.closest(OPEN_OVERLAY_SURFACE_SELECTOR) !== null
+  ) {
+    return true;
+  }
+  return (
+    document.querySelector(OPEN_OVERLAY_SURFACE_SELECTOR) !== null ||
+    (portalRoot?.querySelector(OPEN_OVERLAY_SURFACE_SELECTOR) ?? null) !== null
   );
 }
 

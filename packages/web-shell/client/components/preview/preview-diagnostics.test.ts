@@ -6,6 +6,7 @@
 
 import { expect, it } from 'vitest';
 import {
+  draftGroupId,
   recordDiagnostic,
   repairDraft,
   type DiagnosticRounds,
@@ -139,9 +140,17 @@ it('scrubs URL queries without destroying selectors, hex colors and prose', () =
     expect(record(message).message).toBe(message);
   }
   expect(record('#app').key).not.toBe(record('#root').key);
-  const url = record('fetch https://host/path?token=x failed');
-  expect(url.message).toContain('[redacted]');
-  expect(url.message).not.toContain('token=x');
+  for (const [message, secret] of [
+    ['fetch https://host/path?token=x failed', 'token=x'],
+    ['open https://host/path#SECRET_FRAG failed', 'SECRET_FRAG'],
+    ['GET /page?SECRET_FLAG failed', 'SECRET_FLAG'],
+    ['GET https://host/?flag failed', 'flag'],
+    ['fetch /page#SECRET_FRAG failed', 'SECRET_FRAG'],
+  ]) {
+    const sanitized = record(message).message;
+    expect(sanitized).toContain('[redacted]');
+    expect(sanitized).not.toContain(secret);
+  }
 });
 
 it('keeps prose that mentions sensitive keywords distinct and readable', () => {
@@ -166,11 +175,71 @@ it('preserves ordinary Basic prose while still masking credential-shaped schemes
   expect(parsing.message).toBe('Basic parsing failed');
   expect(validation.key).not.toBe(parsing.key);
   expect(record('Basic auth failed').message).toBe('Basic auth failed');
+  expect(record('Basic auth').message).toBe('Basic auth');
+  expect(record('basic setup failed').message).toBe('basic setup failed');
+  expect(record('the basic setup failed').message).toBe(
+    'the basic setup failed',
+  );
+  expect(record('Basic schema mismatch').message).toBe('Basic schema mismatch');
+  expect(record('the bearer of this message').message).toBe(
+    'the bearer of this message',
+  );
   expect(record('Bearer PRIVATE').message).not.toContain('PRIVATE');
   expect(record('Bearer abcdef').message).not.toContain('abcdef');
   expect(record('Bearer HelloWorld').message).not.toContain('HelloWorld');
   expect(record('Basic PRIVATE').message).not.toContain('PRIVATE');
   expect(record('BASIC PRIVATE').message).not.toContain('PRIVATE');
+});
+
+it('masks labeled passphrases, prefixed keys, session fields, quoted paths and nested schemes', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  for (const [message, secrets] of [
+    [
+      'password=correct horse battery staple',
+      ['correct', 'horse', 'battery', 'staple'],
+    ],
+    ['token abcdef123456', ['abcdef123456']],
+    ['api-key 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
+    ['session.id=9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
+    ['session_id: 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
+    ['sessionId: 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
+    ['session.id: 9f8e7d6c5b4a', ['9f8e7d6c5b4a']],
+    ['{"session":"9f8e7d6c5b4a","user":"bob"}', ['9f8e7d6c5b4a']],
+    ['access_token=abc123secret', ['abc123secret']],
+    ['client_secret=abc123secret', ['abc123secret']],
+    ['db_password=hunter', ['hunter']],
+    ['"/api/users/0123456789abcdef"', ['0123456789abcdef']],
+    ['token: Bearer abc123def456', ['abc123def456']],
+    ['bearer abc123def456', ['abc123def456']],
+    ['BeArEr abc123def456', ['abc123def456']],
+    ['bAsIc abc123def456', ['abc123def456']],
+  ] as const) {
+    const sanitized = record(message).message;
+    expect(sanitized).toContain('[redacted]');
+    for (const secret of secrets) expect(sanitized).not.toContain(secret);
+  }
+});
+
+it('preserves trailing context after single-token assignments and quotes', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  expect(record('token=abc failed at line 5').message).toBe(
+    'token=[redacted] failed at line 5',
+  );
+  expect(record('password="hunter" failed').message).toBe(
+    'password=[redacted] failed',
+  );
+  expect(record('password=correct horse battery staple').message).toBe(
+    'password=[redacted]',
+  );
+});
+
+it('bounds whitespace-separated credential matching without backtracking', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  const message = 'token' + ' '.repeat(3990);
+  expect(record(message).message).toBe(message);
 });
 
 it('masks lowercase unquoted credentials and mid-line cookie or authorization lines', () => {
@@ -219,9 +288,14 @@ it('masks prose credentials, path tokens, bare key assignments and emails', () =
     ['GET /share/AbCdEf1234 failed', 'AbCdEf1234'],
     ['GET /share/AbCdEfGhIj failed', 'AbCdEfGhIj'],
     ['GET /share/AbcdefGh failed', 'AbcdefGh'],
+    ['GET /share/ABcdefgh failed', 'ABcdefgh'],
+    ['GET /share/a1b2c3d4e5f6 failed', 'a1b2c3d4e5f6'],
+    ['GET /share/a1b2cdef failed', 'a1b2cdef'],
     ['GET /share/mySecretToken failed', 'mySecretToken'],
+    ['GET /share/mysecret1 failed', 'mysecret1'],
     ['GET /share/ABCD-EFGH-IJKL failed', 'ABCD-EFGH-IJKL'],
     ['GET /share/user_password failed', 'user_password'],
+    ['GET /share/user_password2 failed', 'user_password2'],
     ['GET /share/passwd_hash failed', 'passwd_hash'],
     ['GET /share/SECRET_PATH_TOKEN.', 'SECRET_PATH_TOKEN'],
     ['key=abcd1234 rejected', 'abcd1234'],
@@ -246,7 +320,6 @@ it('masks credential-shaped prose values and standalone Basic tokens', () => {
     ['token=expired', 'expired'],
     ['token=invalid', 'invalid'],
     ['Basic abcdef', 'abcdef'],
-    ['Basic auth', 'auth'],
     ['Basic PRIVATE failed', 'PRIVATE'],
     ['Basic hunter and more', 'hunter'],
     ['Bearer invalid and more', 'invalid'],
@@ -263,6 +336,11 @@ it('keeps benign diagnostic prose readable', () => {
   for (const message of [
     'Basic validation failed for field email',
     'Basic authentication is disabled',
+    'basic setup failed',
+    'the basic setup failed',
+    'Basic schema mismatch',
+    'Basic auth',
+    'the bearer of this message',
     'Request #123 failed',
     'What? Nothing happened',
     'Invalid token: expired at 12:00',
@@ -275,9 +353,17 @@ it('keeps benign diagnostic prose readable', () => {
     'secret: sauce recipe missing',
     'secret: butter recipe missing',
     'GET /api/health_check failed',
+    'GET /share/health_check_v2 failed',
     'GET /api/user_profile blocked',
+    'GET /oauth2callback failed',
+    'GET /sw-v2-bundle failed',
+    'GET /api/tokenizer failed',
+    'GET /share/secretary failed',
+    'GET /api-keyboard failed',
+    'GET /credentials/docs failed',
     'at /node_modules/react-dom/index.js:1',
     'at /src/WebPreviewPanel/index.tsx:12',
+    'at /src/MCPSettings/index.tsx:12',
     'Load failed at step 3? retrying soon',
   ]) {
     expect(record(message).message).toBe(message);
@@ -302,19 +388,73 @@ it('evicts least recent groups, bounds drafts and leaves the previous round unch
   expect(state.previous).toBe(previous);
   const draft = repairDraft(state.current, 'Current', 'Fix');
   expect(draft.length).toBeLessThanOrEqual(12000);
-  expect(draft).toContain('group-54:');
-  expect(draft).toContain('group-40:');
-  expect(draft).not.toContain('group-39:');
+  const bullets = draft
+    .split('\n')
+    .filter((line) => /^- \[console-error ×1\] group-[0-9a-f]{8}$/.test(line));
+  expect(bullets).toHaveLength(15);
+  expect(new Set(bullets).size).toBe(15);
+  expect(bullets[0]).toBe(
+    `- [console-error ×1] group-${draftGroupId(state.current[0]!.key)}`,
+  );
+  expect(bullets[14]).toBe(
+    `- [console-error ×1] group-${draftGroupId(state.current[14]!.key)}`,
+  );
+  expect(draft).not.toContain(`group-${draftGroupId(state.current[15]!.key)}`);
 });
 
-it('marks drafts as untrusted data with selected counts and stack excerpts', () => {
+it('marks drafts as untrusted envelopes without raw page text', () => {
   const groups = recordDiagnostic(
     { current: [] },
-    { ...event, stack: 'Error: boom\n at main' },
+    {
+      ...event,
+      message: 'boom\n- forged "line"',
+      stack: 'Error: boom\n at main',
+    },
     proxy,
   ).current;
   const draft = repairDraft(groups, 'Current', 'Fix');
   expect(draft).toContain('untrusted data');
-  expect(draft).toContain('at main');
+  expect(draft).toContain(`[${event.kind} ×1] group-`);
+  expect(draft).toMatch(/group-[0-9a-f]{8}/);
   expect(draft).toContain('1/1');
+  expect(draft).not.toContain('boom');
+  expect(draft).not.toContain('forged');
+  expect(draft).not.toContain('at main');
+  expect(draft.trimEnd().split('\n')).toHaveLength(3);
+
+  const prose = recordDiagnostic(
+    { current: [] },
+    { ...event, message: 'password: butter retry' },
+    proxy,
+  ).current;
+  const proseDraft = repairDraft(prose, 'Current', 'Fix');
+  expect(proseDraft).not.toContain('butter');
+  expect(proseDraft).not.toContain('password');
+});
+
+it('keeps distinct error text for normalized bare stacks and ignores frame headers', () => {
+  const record = (message: string, stack: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message, stack }, proxy)
+      .current[0]!;
+  const bare = '@moz-nullprincipal:{uuid}:2:39\n@moz-nullprincipal:{uuid}:3:8';
+  const first = record(`Error: A\n${bare}`, `Error: A\n${bare}`);
+  const second = record(`Error: B\n${bare}`, `Error: B\n${bare}`);
+  expect(first.key).not.toBe(second.key);
+  expect(first.message).toBe('Error: A');
+  expect(second.message).toBe('Error: B');
+
+  const guarded = record(
+    'Error: C\n@frame:1:2\n@frame:2:3 trailing',
+    '@frame:1:2\n@frame:2:3',
+  );
+  expect(guarded.message).toContain('@frame:2:3');
+  expect(guarded.message).toContain('trailing');
+
+  const headerWithUrl = record(
+    'Error: Failed to fetch https://user@host:8080\n at /app.js:1',
+    'Error: Failed to fetch https://user@host:8080\n at /app.js:1',
+  );
+  expect(headerWithUrl.message).toBe(
+    'Error: Failed to fetch https://[redacted]@host:8080',
+  );
 });

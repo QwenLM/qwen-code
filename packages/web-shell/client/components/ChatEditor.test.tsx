@@ -1086,11 +1086,6 @@ describe('ChatEditor simple composer', () => {
       configurable: true,
     });
     await act(async () => {
-      menu
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(composerCoreState.ingestFiles).toHaveBeenCalledWith([file]);
@@ -1382,19 +1377,16 @@ describe('ChatEditor add menu (+)', () => {
       workspaceFeaturesEnabled: false,
       attachmentsEnabled: true,
     });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-
-    expect(
-      portalRoot.querySelector('[data-testid="composer-add-menu-file-attach"]'),
-    ).not.toBeNull();
-    expect(
-      portalRoot.querySelector(
-        '[data-testid="composer-add-menu-file-upload"]:not([data-disabled])',
-      ),
-    ).toBeNull();
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click');
+    try {
+      const portal = await openAddSubmenu(container, 'composer-add-menu-file');
+      expect(click).toHaveBeenCalledOnce();
+      expect(
+        portal.querySelector('[data-testid="composer-add-menu-file-attach"]'),
+      ).toBeNull();
+    } finally {
+      click.mockRestore();
+    }
   });
 
   it('stays off by default when the host passes no toolbar list', () => {
@@ -1443,17 +1435,7 @@ describe('ChatEditor add menu (+)', () => {
       visibleToolbarActions: ['addMenu'],
       sessionId: 'session-a',
     });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-    await act(async () => {
-      portalRoot
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
+    await openAddSubmenu(container, 'composer-add-menu-file');
     const staleInput = container.querySelector<HTMLInputElement>(
       'input[type="file"]:not([data-web-shell-upload-input])',
     )!;
@@ -1479,17 +1461,7 @@ describe('ChatEditor add menu (+)', () => {
       visibleToolbarActions: ['addMenu'],
       customization: { fileUploadEnabled: true },
     });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-    await act(async () => {
-      portalRoot
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
+    await openAddSubmenu(container, 'composer-add-menu-file');
     const staleInput = container.querySelector<HTMLInputElement>(
       'input[type="file"]:not([data-web-shell-upload-input])',
     )!;
@@ -1593,17 +1565,7 @@ describe('ChatEditor add menu (+)', () => {
 
   it('routes add-menu attachments through the composer file lane', async () => {
     const container = renderChatEditor({ visibleToolbarActions: ['addMenu'] });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-    await act(async () => {
-      portalRoot
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
+    await openAddSubmenu(container, 'composer-add-menu-file');
     const file = new File(['hello'], 'note.txt', { type: 'text/plain' });
     const input =
       container.querySelector<HTMLInputElement>('input[type=file]')!;
@@ -1621,17 +1583,7 @@ describe('ChatEditor add menu (+)', () => {
 
   it('refocuses the composer when the add-menu file picker is canceled', async () => {
     const container = renderChatEditor({ visibleToolbarActions: ['addMenu'] });
-    const portalRoot = await openAddSubmenu(
-      container,
-      'composer-add-menu-file',
-    );
-    await act(async () => {
-      portalRoot
-        .querySelector<HTMLElement>(
-          '[data-testid="composer-add-menu-file-attach"]',
-        )!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    });
+    await openAddSubmenu(container, 'composer-add-menu-file');
     const input =
       container.querySelector<HTMLInputElement>('input[type=file]')!;
     composerCoreState.focus.mockClear();
@@ -1662,7 +1614,10 @@ describe('ChatEditor add menu (+)', () => {
     composerCoreState.workspaceActionsRef.current = {
       globWorkspace: vi.fn().mockResolvedValue({ matches: ['src/index.ts'] }),
     };
-    const container = renderChatEditor({ visibleToolbarActions: ['addMenu'] });
+    const container = renderChatEditor({
+      visibleToolbarActions: ['addMenu'],
+      managedFileMenu: true,
+    });
     const portalRoot = await openAddSubmenu(
       container,
       'composer-add-menu-reference-file',
@@ -8852,6 +8807,7 @@ describe('ChatEditor at mention context fallback', () => {
 });
 
 describe('ChatEditor file upload gating', () => {
+  const uploadOnDrop = { customization: { fileDropAction: 'upload' } } as const;
   const makeWorkspace = (
     features: string[],
     trusted = true,
@@ -9128,7 +9084,7 @@ describe('ChatEditor file upload gating', () => {
   ])('closes a pending choice when routing changes: %j', (props) => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     dispatchDrag(
       container.querySelector('[data-web-shell-composer-editor]')!,
       'drop',
@@ -9138,7 +9094,7 @@ describe('ChatEditor file upload gating', () => {
     expect(
       document.querySelector('[data-web-shell-drop-choice-dialog]'),
     ).not.toBeNull();
-    rerenderChatEditor(container, props);
+    rerenderChatEditor(container, { ...props, managedFileMenu: true });
     expect(
       document.querySelector('[data-web-shell-drop-choice-dialog]'),
     ).toBeNull();
@@ -9146,10 +9102,10 @@ describe('ChatEditor file upload gating', () => {
     expect(workspace.client.uploadWorkspaceFile).not.toHaveBeenCalled();
   });
 
-  it('asks whether dropped files should be referenced or uploaded', () => {
+  it('keeps the drop choice in Managed', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const files = [new File(['png'], 'photo.png', { type: 'image/png' })];
 
@@ -9169,7 +9125,7 @@ describe('ChatEditor file upload gating', () => {
   it('keeps the first drop while its choice dialog is open', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const firstFiles = [new File(['a'], 'first.txt')];
 
@@ -9184,7 +9140,7 @@ describe('ChatEditor file upload gating', () => {
   it('cancels a dropped-file choice without ingesting or uploading', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['x'], 'notes.txt')]);
@@ -9197,7 +9153,10 @@ describe('ChatEditor file upload gating', () => {
   it('closes a dropped-file choice when the session target changes', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({ sessionId: 'session-a' });
+    const container = renderChatEditor({
+      managedFileMenu: true,
+      sessionId: 'session-a',
+    });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['x'], 'notes.txt')]);
@@ -9223,7 +9182,7 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'a'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(
@@ -9246,7 +9205,7 @@ describe('ChatEditor file upload gating', () => {
   it('lets the attachment ingestion path decide whether a large file can be referenced', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const files = [
       new File([new Uint8Array(512 * 1024 + 1)], 'large.txt', {
@@ -9277,11 +9236,13 @@ describe('ChatEditor file upload gating', () => {
     });
     uploadWorkspaceState.current = workspace;
     const container = renderChatEditor({
-      customization: { fileUploadDirectory: 'uploads' },
+      customization: {
+        fileDropAction: 'upload',
+        fileUploadDirectory: 'uploads',
+      },
     });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'notes.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
 
     expect(workspace.client.uploadWorkspaceFile).toHaveBeenCalledTimes(1);
@@ -9301,7 +9262,7 @@ describe('ChatEditor file upload gating', () => {
     );
   });
 
-  it('uploads dropped files to the workspace root by default', async () => {
+  it('uploads dropped files to the workspace root when selected in Managed', async () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     workspace.client.uploadWorkspaceFile.mockResolvedValue({
       kind: 'file_upload',
@@ -9310,7 +9271,7 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'d'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'notes.txt')]);
     chooseDropAction('upload');
@@ -9362,7 +9323,7 @@ describe('ChatEditor file upload gating', () => {
 
   it('clears the file-drop overlay when dragleave omits data-transfer types', () => {
     uploadWorkspaceState.current = makeWorkspace(['workspace_file_upload']);
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9379,7 +9340,7 @@ describe('ChatEditor file upload gating', () => {
 
   it('keeps the overlay until nested dragenter depth fully drains', () => {
     uploadWorkspaceState.current = makeWorkspace(['workspace_file_upload']);
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9397,7 +9358,7 @@ describe('ChatEditor file upload gating', () => {
 
   it('clears the upload drag state on window dragend and blur', () => {
     uploadWorkspaceState.current = makeWorkspace(['workspace_file_upload']);
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9418,7 +9379,7 @@ describe('ChatEditor file upload gating', () => {
   it('suppresses the image-drag highlight while an upload drag is active', () => {
     uploadWorkspaceState.current = makeWorkspace(['workspace_file_upload']);
     composerCoreState.imageDragActive = true;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9436,7 +9397,7 @@ describe('ChatEditor file upload gating', () => {
   it('ignores file drag-and-drop while the composer is disabled', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({ disabled: true });
+    const container = renderChatEditor({ ...uploadOnDrop, disabled: true });
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9483,7 +9444,7 @@ describe('ChatEditor file upload gating', () => {
     expect(container.querySelector('[data-web-shell-upload-strip]')).toBeNull();
   });
 
-  it('lets every file in a mixed batch be referenced', () => {
+  it('attaches mixed drops directly by default', () => {
     const workspace = makeWorkspace(['workspace_file_upload']);
     uploadWorkspaceState.current = workspace;
     const container = renderChatEditor({});
@@ -9502,8 +9463,7 @@ describe('ChatEditor file upload gating', () => {
     expect(composerCoreState.imageDropCapture).not.toHaveBeenCalled();
     expect(
       document.querySelector('[data-web-shell-drop-choice-dialog]'),
-    ).not.toBeNull();
-    chooseDropAction('reference');
+    ).toBeNull();
     expect(composerCoreState.ingestFiles).toHaveBeenCalledWith([
       expect.objectContaining({ name: 'photo.png' }),
       expect.objectContaining({ name: 'data.csv' }),
@@ -9515,7 +9475,7 @@ describe('ChatEditor file upload gating', () => {
   it('intercepts file drops before the editor and renders status above it', () => {
     const workspace = makeWorkspace(['workspace_file_upload'], true, 1);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const surface = container.querySelector(
       '[data-web-shell-composer-surface]',
     )!;
@@ -9528,7 +9488,6 @@ describe('ChatEditor file upload gating', () => {
       ['Files'],
       [new File(['xx'], 'large.txt')],
     );
-    chooseDropAction('upload');
 
     const strip = container.querySelector('[data-web-shell-upload-strip]');
     expect(drop.defaultPrevented).toBe(true);
@@ -9549,10 +9508,9 @@ describe('ChatEditor file upload gating', () => {
     // the strip — which renders outside the drop-handling surface — exists.
     const workspace = makeWorkspace(['workspace_file_upload'], true, 1);
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     dispatchDrag(editor, 'drop', ['Files'], [new File(['xx'], 'large.txt')]);
-    chooseDropAction('upload');
     const strip = container.querySelector('[data-web-shell-upload-strip]')!;
     expect(strip).not.toBeNull();
 
@@ -9739,7 +9697,7 @@ describe('ChatEditor file upload gating', () => {
       event.preventDefault();
       event.stopPropagation();
     });
-    const container = renderChatEditor({});
+    const container = renderChatEditor({ managedFileMenu: true });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const drop = dispatchDrag(
       editor,
@@ -9765,11 +9723,10 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'c'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'report.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
 
     expect(composerCoreState.addTags).toHaveBeenCalledWith(
@@ -9802,11 +9759,10 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'e'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'report.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
 
     const row = container.querySelector(
@@ -9831,7 +9787,7 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'a'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     const oversized = new File(['x'], 'big.bin');
@@ -9844,7 +9800,6 @@ describe('ChatEditor file upload gating', () => {
       ['Files'],
       [oversized, new File(['ok'], 'small.txt')],
     );
-    chooseDropAction('upload');
     await act(async () => {});
 
     const strip = container.querySelector('[data-web-shell-upload-strip]');
@@ -9866,7 +9821,7 @@ describe('ChatEditor file upload gating', () => {
       hash: `sha256:${'a'.repeat(64)}`,
     });
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     const folder = new File([], 'myfolder');
     const file = new File(['csv'], 'data.csv', { type: 'text/csv' });
@@ -9877,7 +9832,6 @@ describe('ChatEditor file upload gating', () => {
       [folder, file],
       [{ file: folder, isDirectory: true }, { file }],
     );
-    chooseDropAction('upload');
     await act(async () => {});
 
     expect(drop.defaultPrevented).toBe(true);
@@ -9917,12 +9871,11 @@ describe('ChatEditor file upload gating', () => {
       }),
     );
     uploadWorkspaceState.current = workspace;
-    const container = renderChatEditor({});
+    const container = renderChatEditor(uploadOnDrop);
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
     expect(composerCoreState.workspaceUploadBusy).toBe(false);
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'notes.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
     expect(workspace.client.uploadWorkspaceFile).toHaveBeenCalledTimes(1);
     expect(composerCoreState.workspaceUploadBusy).toBe(true);
@@ -9947,11 +9900,13 @@ describe('ChatEditor file upload gating', () => {
     });
     uploadWorkspaceState.current = workspace;
     composerCoreState.addTags.mockClear();
-    const container = renderChatEditor({ sessionId: 'session-a' });
+    const container = renderChatEditor({
+      ...uploadOnDrop,
+      sessionId: 'session-a',
+    });
     const editor = container.querySelector('[data-web-shell-composer-editor]')!;
 
     dispatchDrag(editor, 'drop', ['Files'], [new File(['abc'], 'notes.txt')]);
-    chooseDropAction('upload');
     await act(async () => {});
     expect(workspace.client.uploadWorkspaceFile).toHaveBeenCalledTimes(1);
     expect(
@@ -10068,7 +10023,10 @@ describe('ChatEditor file upload gating', () => {
       const { workspace, qualifiedClient, workspaceByCwd } =
         makeQualifiedWorkspace(qualifiedFeatures, primaryAndSecondary);
       uploadWorkspaceState.current = workspace;
-      const container = renderChatEditor({ atWorkspaceCwd: '/secondary' });
+      const container = renderChatEditor({
+        ...uploadOnDrop,
+        atWorkspaceCwd: '/secondary',
+      });
       expect(
         container.querySelector('[data-web-shell-upload-input]'),
       ).not.toBeNull();
@@ -10082,7 +10040,6 @@ describe('ChatEditor file upload gating', () => {
         ['Files'],
         [new File(['abc'], 'report.txt')],
       );
-      chooseDropAction('upload');
       await act(async () => {});
 
       expect(workspaceByCwd).toHaveBeenCalledWith('/secondary');

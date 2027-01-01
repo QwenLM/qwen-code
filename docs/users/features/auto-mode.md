@@ -51,8 +51,11 @@ the classifier.
    `git clean -f`, `git stash drop`, `terraform`/`pulumi`/`cdk destroy`) and
    `git commit --amend` on executable command heads (ignoring inert text in
    quotes, comments, and data heredocs when the shell can be resolved).
-   Recognized read-only commands can run in other local directories. Other
-   external working directories still require confirmation without a grant.
+   The default checks for Shell and Monitor allow recognized read-only
+   commands on paths that `read_file` allows by default. In Auto Mode, Shell
+   can also run recognized read-only commands in other local directories
+   after risk screening. Other external working directories still require
+   confirmation without a grant.
    In a trusted workspace, a specific allow rule can also cover a simple
    metadata lookup, help or status command, such as `Bash(catalog table get)`
    for `catalog table get orders`. A generic allow rule or a query-like name
@@ -277,14 +280,33 @@ Auto Mode protects you from getting stuck:
   falls back to the standard manual-approval prompt. This catches the case
   where the agent keeps trying minor variants of a forbidden command, or keeps
   re-issuing a command the destructive guard refuses.
-- After **2 consecutive unavailable** results (classifier API failures),
-  later calls skip the known-broken classifier and go directly to manual
-  approval. The first unavailable result already asks; the threshold avoids
-  repeatedly waiting for classifier retries.
+- After **two consecutive classifier service failures**, actions that need the
+  classifier go straight to manual approval for **30 seconds**, even if you
+  choose **Allow once** each time. Cancellation, oversized conversations and
+  local prompt errors don't count as service failures. If reviews overlap,
+  opening the pause freezes its state: any review still in flight no longer
+  affects the pause; while no pause is open, a success only clears failures
+  that started before it.
+- After the pause, the next eligible action uses the normal classifier unless
+  an existing denial limit is active, including the 2-consecutive-unavailable
+  guard below. Other actions needing classification still ask while that review
+  runs. A valid decision (including a block) restores normal reviews. Another
+  service failure doubles the pause up to five minutes. There are no background
+  checks.
+- Separately, after **2 consecutive unavailable** results (classifier API
+  failures, an oversized transcript, or a failed prompt build), later calls skip
+  the known-broken classifier and go directly to manual approval, even after the
+  30-second pause. The first unavailable result already asks; the threshold
+  avoids repeatedly waiting for classifier retries. Rejecting the prompt leaves
+  this guard active; approving a fallback, allowing an action, or switching
+  modes clears the consecutive counters.
 
-The session stays in Auto Mode unless you explicitly select the switch option.
-Only the fallback call goes through manual approval. The counters reset when
-you approve the fallback call or switch modes.
+The pause applies to Auto Mode classifier reviews in the CLI and ACP scheduler
+paths, for the current session and model configuration; hosted `qwen serve`
+AUTO classification calls the classifier directly and is not covered yet. An
+unchanged model route keeps the pause across authentication refreshes.
+Switching approval modes resets it. Existing manual approval rules and denial
+limits still apply; the pause never authorizes an action.
 
 If you find yourself constantly hitting fallback, the most likely causes
 are an outage on the classifier API or hints that need tuning. Switch to
@@ -326,9 +348,10 @@ While diagnosing, switch back to Default Mode: `/approval-mode default`.
 
 **"Falling back to manual approval"**
 
-You've hit either the 3-consecutive-block or 2-consecutive-unavailable
-guard. Approve or reject the prompt as you normally would. After one
-approved fallback the consecutive counter resets.
+Common causes are the **3-consecutive-block** or **2-consecutive-unavailable**
+guard, or the 30-second classifier service pause. Approve or reject the prompt
+as you normally would. Approving a fallback resets the consecutive denial
+counters, but doesn't end a service pause.
 
 **The classifier sees sensitive data in my prompts**
 
