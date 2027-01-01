@@ -634,6 +634,105 @@ describe('diagnoseAutoModeConfig', () => {
     expect(notice?.message).not.toContain('(stage1), ');
   });
 
+  it('separates shared-identity labels when stages differ by authType', () => {
+    const mainUrl = 'https://gw.corp/compatible-mode/v1';
+    const sharedUrl = 'https://gw.corp/beta/v1';
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: mainUrl,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: mainUrl,
+          },
+          {
+            id: 'qwen-pro',
+            label: 'Qwen Pro',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: sharedUrl,
+          },
+          {
+            id: 'claude-pro',
+            label: 'Claude Pro',
+            authType: AuthType.USE_ANTHROPIC,
+            baseUrl: sharedUrl,
+          },
+        ],
+        autoMode: {
+          classifier: {
+            stage1Model: 'openai:qwen-pro',
+            stage2Model: 'anthropic:claude-pro',
+          },
+        },
+      }),
+    );
+
+    const notice = report.findings.find(
+      (f) => f.code === 'cross_provider_data_flow',
+    );
+    expect(notice?.message).toContain('openai @ https://gw.corp (stage1)');
+    expect(notice?.message).toContain('anthropic @ https://gw.corp (stage2)');
+    expect(notice?.message).not.toContain('(stage1, stage2)');
+  });
+
+  it('separates shared-identity labels when stages differ by provider id', () => {
+    const mainUrl = 'https://gw.corp/compatible-mode/v1';
+    const sharedUrl = 'https://gw.corp/beta/v1';
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: mainUrl,
+        configuredModels: [
+          {
+            id: 'qwen-max',
+            label: 'Qwen Max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: mainUrl,
+          },
+          {
+            id: 'model-a',
+            label: 'Model A',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: sharedUrl,
+          },
+          {
+            id: 'model-b',
+            label: 'Model B',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: sharedUrl,
+          },
+        ],
+        modelProviders: {
+          providerA: [{ id: 'model-a', baseUrl: sharedUrl }],
+          providerB: [{ id: 'model-b', baseUrl: sharedUrl }],
+        },
+        providerProtocol: { providerA: 'openai', providerB: 'openai' },
+        autoMode: {
+          classifier: {
+            stage1Model: 'openai:model-a',
+            stage2Model: 'openai:model-b',
+          },
+        },
+      }),
+    );
+
+    const notice = report.findings.find(
+      (f) => f.code === 'cross_provider_data_flow',
+    );
+    expect(notice?.message).toContain(
+      'providerA/openai @ https://gw.corp (stage1)',
+    );
+    expect(notice?.message).toContain(
+      'providerB/openai @ https://gw.corp (stage2)',
+    );
+    expect(notice?.message).not.toContain('(stage1, stage2)');
+  });
+
   it('preserves origins for non-allowlisted preset paths and still detects distinct endpoints', () => {
     const dashscope = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
     const qwenCloud = 'https://maas.qianwenaiapi.com/compatible-mode/v1';

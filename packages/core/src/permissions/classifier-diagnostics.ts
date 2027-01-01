@@ -310,9 +310,11 @@ export function diagnoseAutoModeConfig(
       ) {
         continue;
       }
-      const key =
-        route.endpointIdentity ??
-        `unknown:${stage}:${route.summary.authType ?? ''}`;
+      const key = JSON.stringify([
+        route.endpointIdentity ?? `unknown:${stage}`,
+        route.summary.authType ?? null,
+        route.summary.provider ?? null,
+      ]);
       const existing = distinctEndpointEntries.get(key);
       if (existing) {
         existing.stages.push(stage);
