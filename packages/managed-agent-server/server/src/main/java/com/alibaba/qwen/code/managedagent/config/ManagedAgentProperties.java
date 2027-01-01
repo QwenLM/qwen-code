@@ -77,6 +77,7 @@ public class ManagedAgentProperties
     private final Memory memory = new Memory();
     private final ToolPublication toolPublication = new ToolPublication();
     private final SessionResources sessionResources = new SessionResources();
+    private final SessionImport sessionImport = new SessionImport();
     private final SessionResourceGc sessionResourceGc = new SessionResourceGc();
     private final ObjectStorage objectStorage = new ObjectStorage();
     private final Artifacts artifacts = new Artifacts();
@@ -465,6 +466,11 @@ public class ManagedAgentProperties
         runtimeBroker.getMcpParking().validate();
         extensions.validate();
         telemetry.validate();
+        sessionImport.validate();
+        if (sessionImport.isEnabled() && !sessionStore.isEnabled()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.session-import.enabled requires qwen.managed-agent.session-store.enabled");
+        }
         Duration deltaDelay = events.getDeltaMaterializeDelay();
         if (deltaDelay == null || deltaDelay.isNegative()) {
             throw new IllegalStateException(
@@ -489,8 +495,10 @@ public class ManagedAgentProperties
                     + " and default or auto-edit approval mode");
         }
         // External foreground Shell (#15512 slice C) is its own switch on top
-        // of external files: it never enables the local Shell surface, and it
-        // cannot run under yolo because every command must reach approval.
+        // of external files: it never enables the local Shell surface. The
+        // deployment default must stay asking; a Session owner may select
+        // classifier auto or Full Access afterwards only when the Harness
+        // advertises external-shell-approval-selection/1.
         if (harness.isExternalWorkspaceShellEnabled()
                 && (!isExternalWorkspaceFilesConfigured()
                         || !toolPublication.isEnabled()
@@ -895,6 +903,114 @@ public class ManagedAgentProperties
         // carries the default into the generated reference page.
         private int maxPayloadBytes = 61440;
         private String relayUrl = "";
+    }
+
+    @Getter
+    @Setter
+    public static class SessionImport
+            implements ManagedAgentSettings.SessionImport {
+        private boolean enabled;
+        private long maxImportBytes = 1073741824L;
+        private long singlePutMaxBytes = 67108864L;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration uploadTtl = Duration.ofHours(1);
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration presignTtl = Duration.ofMinutes(15);
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration sourcePresignTtl = Duration.ofMinutes(5);
+        private int partSizeBytes = 16777216;
+        private int hotJournalMaxBytes = 16777216;
+        private int hotJournalMaxTurns = 200;
+        private int maxRecords = 500000;
+        private int maxLineBytes = 16777216;
+        private int maxConcurrentPerTenant = 2;
+        private int maxAttempts = 3;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration leaseDuration = Duration.ofSeconds(60);
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration retryDelay = Duration.ofSeconds(5);
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration stagingGcInterval = Duration.ofMinutes(5);
+        private String ossKeyPrefix = "session-imports/";
+
+        void validate() {
+            if (!enabled) {
+                return;
+            }
+            if (maxImportBytes < 1L || maxImportBytes > MAX_IMPORT_BYTES_CAP) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.max-import-bytes must be between 1 and "
+                                + MAX_IMPORT_BYTES_CAP);
+            }
+            if (singlePutMaxBytes < 1L || singlePutMaxBytes > maxImportBytes) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.single-put-max-bytes must be between 1 and max-import-bytes");
+            }
+            if (partSizeBytes < 1024 || partSizeBytes > 67108864) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.part-size-bytes must be between 1024 and 67108864");
+            }
+            if ((maxImportBytes + partSizeBytes - 1L) / partSizeBytes > 10_000L) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import part count for max-import-bytes exceeds 10000");
+            }
+            if (uploadTtl == null || uploadTtl.isZero() || uploadTtl.isNegative()) {
+                throw new IllegalStateException("qwen.managed-agent.session-import.upload-ttl must be positive");
+            }
+            if (presignTtl == null || presignTtl.isZero() || presignTtl.isNegative()) {
+                throw new IllegalStateException("qwen.managed-agent.session-import.presign-ttl must be positive");
+            }
+            if (sourcePresignTtl == null || sourcePresignTtl.isZero() || sourcePresignTtl.isNegative()) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.source-presign-ttl must be positive");
+            }
+            if (hotJournalMaxBytes < 1 || hotJournalMaxBytes > MAX_HOT_JOURNAL_BYTES_CAP) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.hot-journal-max-bytes must be between 1 and "
+                                + MAX_HOT_JOURNAL_BYTES_CAP);
+            }
+            if (hotJournalMaxTurns < 1 || hotJournalMaxTurns > MAX_HOT_JOURNAL_TURNS_CAP) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.hot-journal-max-turns must be between 1 and "
+                                + MAX_HOT_JOURNAL_TURNS_CAP);
+            }
+            if (maxRecords < 1 || maxRecords > MAX_RECORDS_CAP) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.max-records must be between 1 and " + MAX_RECORDS_CAP);
+            }
+            if (maxLineBytes < 1 || maxLineBytes > MAX_LINE_BYTES_CAP) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.max-line-bytes must be between 1 and "
+                                + MAX_LINE_BYTES_CAP);
+            }
+            if (maxConcurrentPerTenant < 1 || maxConcurrentPerTenant > 100) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.max-concurrent-per-tenant must be between 1 and 100");
+            }
+            if (maxAttempts < 1 || maxAttempts > 20) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.max-attempts must be between 1 and 20");
+            }
+            if (leaseDuration == null || leaseDuration.toMillis() < 1000L
+                    || leaseDuration.compareTo(Duration.ofMinutes(15)) > 0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.lease-duration must be between 1s and 15m");
+            }
+            if (retryDelay == null || retryDelay.isNegative()
+                    || retryDelay.compareTo(Duration.ofMinutes(15)) > 0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.retry-delay must be between 0s and 15m");
+            }
+            if (stagingGcInterval == null || stagingGcInterval.toMillis() < 1000L
+                    || stagingGcInterval.compareTo(Duration.ofHours(24)) > 0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.staging-gc-interval must be between 1s and 24h");
+            }
+            if (StringUtils.isBlank(ossKeyPrefix) || ossKeyPrefix.contains("..")) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-import.oss-key-prefix must be a non-blank safe prefix");
+            }
+        }
     }
 
     @Getter
