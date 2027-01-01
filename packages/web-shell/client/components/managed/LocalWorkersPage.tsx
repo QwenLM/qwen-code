@@ -339,7 +339,7 @@ function Workers({
     else live.set(item.pid, [item]);
   }
   const renderRecords = (group: typeof items, showPid: boolean) => (
-    <ul className="divide-y divide-border">
+    <ul className={`divide-y divide-border ${showPid ? 'px-3' : ''}`}>
       {group.map((item, index) => (
         <li
           key={`${item.id}-${index}`}
@@ -462,20 +462,19 @@ function Workers({
             <p role="status">{L.empty}</p>
           ) : null}
         </div>
-        {diagnosticsFailed && (
+        {diagnosticsFailed ? (
           <p role="alert" className="text-destructive">
             {t('managedLocalOps.loadFailed')}
           </p>
-        )}
-        <details className="space-y-4 border-t border-border pt-4">
-          <summary className="cursor-pointer font-semibold">
-            {L.local}
-            {pendingItems.length > 0
-              ? ` · ${L.pending} ${pendingItems.length}`
-              : ''}
-          </summary>
-          {!diagnosticsFailed &&
-            (!workers ? (
+        ) : (
+          <details className="space-y-4 border-t border-border pt-4">
+            <summary className="cursor-pointer font-semibold">
+              {L.local}
+              {pendingItems.length > 0
+                ? ` · ${L.pending} ${pendingItems.length}`
+                : ''}
+            </summary>
+            {!workers ? (
               <p role="status">{t('managedLocalOps.refreshing')}</p>
             ) : (
               <>
@@ -571,8 +570,9 @@ function Workers({
                     ),
                 )}
               </>
-            ))}
-        </details>
+            )}
+          </details>
+        )}
       </div>
     </section>
   );

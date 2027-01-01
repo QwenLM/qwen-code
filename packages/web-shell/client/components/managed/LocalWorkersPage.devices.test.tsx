@@ -230,7 +230,7 @@ it('surfaces a diagnostics failure outside collapsed details without expanding i
   const alert = host.querySelector('[role="alert"]');
   expect(alert).not.toBeNull();
   expect(alert!.closest('details')).toBeNull();
-  expect(host.querySelector('details')?.open).toBe(false);
+  expect(host.querySelector('details')).toBeNull();
 });
 
 it('shows the pending count in the collapsed diagnostics summary', async () => {
@@ -353,10 +353,12 @@ it('uses Japanese localized status labels for devices and history', async () => 
     'ja',
   );
   const listItem = host.querySelector('ul li')!;
+  expect(listItem.textContent).toContain('オンライン');
   expect(listItem.textContent).not.toContain('Online');
   const summaries = [...host.querySelectorAll('summary')].map(
     (s) => s.textContent ?? '',
   );
+  expect(summaries.some((s) => s.includes('終了済み'))).toBe(true);
   expect(summaries.some((s) => s.includes('RETIRED'))).toBe(false);
   expect(summaries.some((s) => s.includes('REGISTERED'))).toBe(false);
 });

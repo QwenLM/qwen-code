@@ -519,7 +519,12 @@ for (const managedOnly of [false, true]) {
       view.getByRole('heading', { name: 'My Workers' }),
     ).toBeVisible();
     await expect(view.getByText('PID 42')).toBeHidden();
-    await view.getByText('Local Worker diagnostics').click();
+    await view
+      .locator('summary')
+      .filter({ hasText: 'Local Worker diagnostics' })
+      .evaluate((el: HTMLDetailsElement) => {
+        if (!el.parentElement?.open) (el as HTMLElement).click();
+      });
     await expect(view.getByRole('heading', { name: 'PID 42' })).toBeVisible();
     await expect(view.getByRole('article')).toHaveCount(1);
     await expect(view.getByText('PID 42')).toBeVisible();
@@ -541,7 +546,12 @@ for (const managedOnly of [false, true]) {
             .click();
         }
         await entry.click();
-        await view.getByText('Local Worker diagnostics').click();
+        await view
+          .locator('summary')
+          .filter({ hasText: 'Local Worker diagnostics' })
+          .evaluate((el: HTMLDetailsElement) => {
+            if (!el.parentElement?.open) (el as HTMLElement).click();
+          });
         await view.getByText('PID 42').click();
         await expect(view.getByText('binding-8')).toBeVisible();
       };
@@ -594,6 +604,12 @@ for (const managedOnly of [false, true]) {
     fail = false;
     items.length = 0;
     await refresh.click();
+    await view
+      .locator('summary')
+      .filter({ hasText: 'Local Worker diagnostics' })
+      .evaluate((el: HTMLDetailsElement) => {
+        if (!el.parentElement?.open) (el as HTMLElement).click();
+      });
     await expect(
       view.getByText('No persisted durable workers recorded yet.'),
     ).toBeVisible();
