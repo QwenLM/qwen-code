@@ -74,6 +74,7 @@ const placeholderValues = new Set([
 // The bridge joins separate console arguments with a space. Recognize the
 // same field names there as in assignments and JSON.
 const secretKeySource =
+  `(?!(?:tokenizer|secretary|passwordless|tokenless)["' \\t:=])` +
   '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)|api[._-]?key)([A-Za-z0-9_.-]{0,64})';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
@@ -114,9 +115,14 @@ function isDiagnosticText(
   // A plural can name a collection of credentials or a numeric counter.
   if (/^s$/i.test(suffix))
     return /^["']?(?:tokens|sessions)\b/i.test(prefix) && /^\d+$/.test(value);
-  if (/^\d+$/.test(value)) return /^(?:storage|timeout)$/i.test(suffix);
-  // A word continuation such as "tokenizer" or "sessionStorage" can
-  // introduce ordinary prose. Compound field names need a status value.
+  if (
+    /^(?:storage|timeout|limit|budget)$/i.test(suffix) &&
+    /^\d+(?:\.\d+)?(?:ms|s|min|h|[kmgt]?i?b)?$/i.test(value)
+  )
+    return true;
+  if (/^(?:true|false|[A-Z][a-zA-Z]*(?:Error|Exception))$/.test(value))
+    return true;
+  // Ordinary words can introduce prose. Compound field names need a status.
   if (
     /^storage$/i.test(suffix) ||
     (/^[a-z]+$/.test(suffix) && !/(?:reset|expiry|policy)$/.test(suffix))
