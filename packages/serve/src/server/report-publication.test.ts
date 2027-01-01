@@ -168,6 +168,8 @@ describe('report publication preflight', () => {
     'Cost per token: $0.0001',
     'input_token: 1920',
     'Output token: 1.2M',
+    'token_count: 128',
+    'Token usage: 128',
     'password: rotate quarterly in the admin console',
     'password: change every 90 days',
     'password: reset in the admin console',
@@ -311,6 +313,7 @@ describe('report publication preflight', () => {
     { description: 'private_key_id: fixture' },
     { description: 'auth_key: fixture' },
     { description: 'password1: fixture' },
+    { description: 'DB_PASSWORD_NEW: hunter two' },
     { description: 'SESSION_KEY=fixture' },
     { description: 'BASIC_AUTH=dXNlcjpwYXNz' },
     { description: 'dsn: host=db' },
@@ -485,6 +488,8 @@ describe('report publication preflight', () => {
     ['user_password', 'Value'],
     ['auth_key', 'Value'],
     ['password1', 'Value'],
+    ['c', 'C · 用户密码'],
+    ['d', 'D · userpassword'],
     ['B', 'B · API Key'],
     ['openaiApiKey', 'Key'],
     ['access_key', 'Access Key'],
@@ -517,13 +522,25 @@ describe('report publication preflight', () => {
   });
 
   it('keeps long literal backslash runs intact when preparing a table', () => {
-    const rows = Array.from({ length: 32 }, () => ['\\'.repeat(4000), 0]);
+    const columns = Array.from({ length: 20 }, (_, index) => ({
+      key: `k${index}`,
+      label: `C${index}`,
+    }));
+    const rows = Array.from({ length: 32 }, () =>
+      Array.from({ length: 20 }, () => '\\'.repeat(4000)),
+    );
     const doc = {
       ...report,
       blocks: [
         {
           ...table,
-          scope: { ...table.scope, actualRows: rows.length },
+          scope: {
+            ...table.scope,
+            actualColumns: columns.length,
+            actualRows: rows.length,
+            availableColumns: null,
+          },
+          columns,
           rows,
         },
       ],
@@ -531,7 +548,7 @@ describe('report publication preflight', () => {
     const html = renderReportHtml(doc);
     const started = performance.now();
     const preview = new ReportPublicationPreflight().prepare(local, doc);
-    expect(performance.now() - started).toBeLessThan(500);
+    expect(performance.now() - started).toBeLessThan(1000);
     expect(preview.html).toBe(html);
   });
 
