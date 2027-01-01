@@ -11,6 +11,10 @@ public interface ManagedAgentSettings {
         return false;
     }
 
+    public default boolean defaultWorkspaceSessionsToPrivate() {
+        return false;
+    }
+
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();
@@ -385,6 +389,7 @@ public interface ManagedAgentSettings {
         public int getScannerThreads();
         public int getScannerQueueCapacity();
         public int getScannerPagesPerScan();
+        public boolean isShardingEnabled();
     }
     public interface Channels {
         public boolean isEnabled();

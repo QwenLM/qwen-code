@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
@@ -723,7 +724,13 @@ class RuntimeExternalWorkspaceDrainTest {
 
     @Test
     void idleExternalReleasePreservesSessionAndAllowsReacquisition() {
-        verifyExternalRelease(newDataSource(), false, false, true);
+        verifyIdleRelease(newDataSource(), WorkspaceExecutionProfile.CAPABILITY_DIGEST, "normal");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"normal", "successor"})
+    void individualShellReleaseProtectsTheCurrentHolder(String fault) {
+        verifyIdleRelease(newDataSource(), WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, fault);
     }
 
     @Test
@@ -732,33 +739,33 @@ class RuntimeExternalWorkspaceDrainTest {
     }
 
     static void verifyDeniedAcquisitionRelease(DataSource source) {
-        verifyExternalRelease(source, false, false, false);
+        verifyExternalRelease(source, WorkspaceExecutionProfile.CAPABILITY_DIGEST, false, false, "normal");
     }
 
     static void verifySharedExternalRetirementWithDeletedSession(DataSource source, boolean extensionProfile) {
-        verifyExternalRelease(source, extensionProfile, true, false);
+        String digest = extensionProfile ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
+        verifyExternalRelease(source, digest, true, false, "normal");
     }
 
-    static void verifyExternalRelease(DataSource source, boolean extensionProfile, boolean shared, boolean idleRelease) {
-        verifyExternalRelease(source, extensionProfile, shared, idleRelease, "normal");
+    static void verifyIdleRelease(DataSource source, String digest, String fault) {
+        verifyExternalRelease(source, digest, false, true, fault);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"expired", "empty", "successor", "receipt"})
     void interruptedIdleRelease(String fault) {
-        verifyExternalRelease(newDataSource(), false, false, true, fault);
+        verifyIdleRelease(newDataSource(), WorkspaceExecutionProfile.CAPABILITY_DIGEST, fault);
     }
 
-    static void verifyExternalRelease(DataSource source, boolean extensionProfile, boolean shared,
+    private static void verifyExternalRelease(DataSource source, String digest, boolean shared,
             boolean idleRelease, String fault) {
         var stopAttempts = new java.util.concurrent.atomic.AtomicInteger();
         var confirmed = new AtomicReference<RuntimeDrainReceipt>();
-        String digest = extensionProfile
-                ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
-                : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
-        String toolProfile = extensionProfile
-                ? com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.SHELL
-                : com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.EXTERNAL_FILES;
+        boolean extensionProfile = ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
+        boolean shell = WorkspaceExecutionProfile.isExternalShell(digest);
+        String toolProfile = extensionProfile ? WorkspaceToolProfiles.SHELL
+                : shell ? WorkspaceToolProfiles.EXTERNAL_SHELL : WorkspaceToolProfiles.EXTERNAL_FILES;
         var clock = new MutableClock();
         ManagedSchema.initialize(source);
         DataSource clocked = fakeClockDataSource(source, clock);
@@ -916,6 +923,7 @@ class RuntimeExternalWorkspaceDrainTest {
                 }
                 @Override
                 public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+                    assertFalse(shell, "Shell requires the original Worker stop, never Files receipt replay");
                     return CompletableFuture.completedFuture(confirmed.get());
                 }
                 public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
@@ -949,6 +957,7 @@ class RuntimeExternalWorkspaceDrainTest {
                     String id = binding.getBindingId();
                     long generation = binding.getGeneration();
                     assertFalse(service.isIdleBinding("tenant", id, generation));
+                    assertFalse(service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());
                     String argsDigest = "sha256:" + DigestUtils.sha256Hex("write_file");
                     var execution = bindings.admitExecution(sessions, executions, ToolExecutionRecord.prepared(
                             "exec-write", "key-write", id, generation, "s1", "rs-1", "turn-1", "call-write", argsDigest,
@@ -961,6 +970,8 @@ class RuntimeExternalWorkspaceDrainTest {
                     assertTrue(service.release("s1", "rs-1").toCompletableFuture().join());
                     if (fault.equals("successor")) {
                         assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-next", "bootstrap")));
+                    } else if (shell) {
+                        assertEquals("workspace_busy", retryFailure(service.acquire("s2", "rs-2", "bootstrap")));
                     }
                     assertTrue(ownership.hasHolder(binding));
                     assertFalse(service.isIdleBinding("other", id, generation));
@@ -973,6 +984,10 @@ class RuntimeExternalWorkspaceDrainTest {
                     jdbc.update("UPDATE ma_runtime_session SET is_rewind_pending=FALSE WHERE runtime_session_id='rs-1'");
                     assertEquals(0, stopAttempts.get());
                     assertTrue(service.isIdleBinding("tenant", id, generation));
+                    if (shell) {
+                        assertFalse(service.drainPersonalFiles("tenant", "workspace", binding.getLease().getLeaseId(),
+                                binding.getLease().getRuntimeInstanceId()).toCompletableFuture().join());
+                    }
                     assertFalse(service.releaseIdleBinding("tenant", id, generation).toCompletableFuture().join());
                     assertThrows(java.util.concurrent.CompletionException.class, () ->
                             service.releaseIdleBinding("tenant", "external/" + id, generation).toCompletableFuture().join());

@@ -287,8 +287,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.searchTruncated': '僅顯示最先命中的結果，請輸入更具體的關鍵字。',
   'managed.prompt': '向託管 Agent 傳送訊息',
   'managed.queue.title': '待發訊息',
+  'managed.queue.pausedTitle': '訊息佇列 · 已暫停',
+  'managed.queue.emptyPausedNotice':
+    '目前沒有排隊訊息。恢復佇列前，新傳送的訊息會先暫存並保持暫停。',
   'managed.queue.paused': '已暫停',
   'managed.queue.resume': '繼續傳送',
+  'managed.queue.resumeEmpty': '恢復佇列',
   'managed.queue.edit': '編輯',
   'managed.queue.withdraw': '撤回',
   'managed.queue.discard': '從佇列丟棄',
@@ -2169,6 +2173,31 @@ export const ZH_TW: Record<string, MessageValue> = {
   'scheduledTasks.session.currentUnsupported':
     '當前 daemon 不支援繫結當前會話。',
   'scheduledTasks.session.currentUnavailable': '請先開啟一個已有會話。',
+  'scheduledTasks.session.currentManagedUnsupported':
+    '不適用於 Managed 會話。定時任務僅在本地 daemon 會話中執行。',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `定時任務在本地 daemon 執行，不會在 Managed 工作區 ${v?.workspace ?? ''} 中執行。建立任務前請選擇本地 daemon 工作區。`,
+  'scheduledTasks.scope.managedSessionNotice':
+    '定時任務在本地 daemon 執行，不會在目前 Managed 會話中執行。建立任務前請選擇本地 daemon 工作區。',
+  'scheduledTasks.workspace.chooseLocal': '請選擇本地 daemon 工作區…',
+  'scheduledTasks.workspace.notSelected': '未選擇（請選擇本地 daemon 工作區）',
+  'scheduledTasks.workspace.localDaemonHint':
+    '將在本地 daemon 中執行，而非目前 Managed 工作區。',
+  'scheduledTasks.error.workspaceRequired':
+    '建立定時任務前請先選擇一個本地 daemon 工作區。',
+  'workspaceTools.service.localDaemon': '本地 daemon',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': '僅本地 daemon',
+  'workspaceTools.scope.service': '服務',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR 監視在本地 daemon（${v?.targets ?? ''}）中檢查與執行，不針對 Managed 工作區 ${v?.workspace ?? ''}。`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR 監視在本地 daemon（${v?.targets ?? ''}）中檢查與執行，不針對目前 Managed 會話。`,
+  'autofixPr.dialog.chooseLocalWorkspace': '請選擇本地 daemon 工作區…',
+  'autofixPr.dialog.workspaceRequired':
+    '啟動 PR 監視前請先選擇一個本地 daemon 工作區。',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR 監視將在本地 daemon 執行，而非目前 Managed 工作區。請選擇目標本地工作區。',
   'scheduledTasks.session.currentBusy': '請等待當前執行或待處理互動結束。',
   'scheduledTasks.session.currentIneligible': '此類會話不能繫結定時任務。',
   'scheduledTasks.session.currentWorkspaceMismatch':
@@ -3737,6 +3766,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'shell.result.empty': '無輸出',
   'shell.result.unavailable': '無法獲取此工具呼叫的輸出。',
   'shell.result.exited': (v) => `退出碼 ${v?.code}`,
+  'shell.wait.title': '定時等待',
+  'shell.wait.planned': '計畫時長',
+  'shell.wait.actual': '實際耗時',
   'shell.card.aborted': '已中止',
   'shell.card.timedOut': '已逾時',
   'shell.card.failed': '失敗',
@@ -5689,6 +5721,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     v?.compact
       ? `詢問 ${v.count ?? 0} 個問題`
       : `已詢問 ${v?.count ?? 0} 個問題`,
+  'toolGroup.summary.waited': (v) =>
+    `${v?.compact ? '' : '已'}等待 ${v?.count ?? 0} 次`,
   'toolGroup.summary.otherTools': (v) =>
     v?.compact
       ? `其他工具 ${v.count ?? 0} 次`
@@ -7706,6 +7740,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.artifactLibrary.description':
     '此工作區各會話產出的產物，按最新優先排列。',
   'managed.artifactLibrary.empty': '此工作區還沒有產出產物。',
+  'managed.artifactLibrary.emptyInWorkspace': (v) =>
+    `${v?.workspace ?? ''} 還沒有產出產物。`,
   'managed.artifactLibrary.unavailable': '此伺服器不支援產物庫。',
   'managed.artifactLibrary.workspaceGone': '此工作區已不再對你的帳戶可用。',
   'managed.artifactLibrary.loadFailed': '無法載入產物庫：',
@@ -7723,6 +7759,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceArtifactLibrary.partialBanner':
     '掃描在完成前結束；目前顯示部分結果。',
   'workspaceArtifactLibrary.empty': '此工作區還沒有產出產物。',
+  'workspaceArtifactLibrary.emptyInWorkspace': (v) =>
+    `${v?.workspace ?? ''} 還沒有產出產物。`,
+  'workspaceArtifactLibrary.managedFallbackNotice': (v) =>
+    `Managed 工作區 ${v?.managedWorkspace ?? ''} 暫不支援產物庫，目前顯示本地 daemon 工作區 ${v?.daemonWorkspace ?? ''} 的產物。`,
+  'workspaceArtifactLibrary.managedUnboundNotice': (v) =>
+    `目前 Managed 會話未繫結工作區，目前顯示本地 daemon 工作區 ${v?.daemonWorkspace ?? ''} 的產物。`,
   'workspaceArtifactLibrary.filterEmpty': '沒有符合目前過濾條件的產物。',
   'workspaceArtifactLibrary.persistenceUnavailable':
     '此 daemon 未開啟產物持久化。',
@@ -7891,9 +7933,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.exportChanged': '匯出快照已不可用，請重新發起匯出。',
   'managed.sessionState.active': '活動',
   'managed.sessionState.closing': '關閉中',
+  'managed.sessionState.close_failed': '關閉失敗',
   'managed.sessionState.closed': '已關閉 · 只讀',
   'managed.sessionState.archived': '已歸檔 · 只讀',
   'managed.sessionState.deleting': '刪除中',
+  'managed.sessionState.delete_failed': '刪除失敗',
   'managed.sessionState.deleted': '已刪除',
   'managed.lifecycle.close': '關閉會話',
   'managed.lifecycle.close_archive': '關閉並歸檔',
@@ -7917,6 +7961,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.lifecycle.stopFirst': '請先停止正在執行的任務，再重試。',
   'managed.lifecycle.storageUnavailable':
     '瀏覽器儲存不可用，無法可靠儲存本次操作。',
+  'managed.lifecycle.closingInProgress':
+    '正在關閉此會話… 在確認關閉完成前暫不可傳送新訊息。',
+  'managed.lifecycle.deletingInProgress':
+    '正在刪除此會話… 在確認刪除完成前暫不可傳送新訊息。',
+  'managed.lifecycle.closeFailed': '關閉此會話失敗，會話尚未關閉。',
+  'managed.lifecycle.deleteFailed': '刪除此會話失敗，會話尚未刪除。',
+  'managed.lifecycle.workspaceBusy':
+    '工作空間仍處於忙碌狀態，請等待進行中的操作結束後重試。',
   'managed.remoteWorkspaceAdd': '新增工作空間',
   'managed.remoteWorkspaceDescription':
     '選擇機器和已有目錄，將其加入工作空間列表。',

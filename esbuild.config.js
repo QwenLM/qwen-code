@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { wasmLoader } from 'esbuild-plugin-wasm';
+import { buildQwenNextBundle } from './scripts/build-qwen-next-bundle.mjs';
 import { isStubbedSdkNodeExporterImport } from './scripts/sdk-node-exporter-stub.js';
 
 let esbuild;
@@ -245,6 +246,22 @@ const BUNDLE_CHUNK_DIR = 'chunks';
 // Tool dispatch and error handling inspect constructor names at runtime.
 const minification = { minify: true, keepNames: true };
 
+const cliPlugins = [
+  sdkNodeExporterStubPlugin,
+  syncFileEncodingTreeShakePlugin,
+  managedToolsetTreeShakePlugin,
+  wasmBinaryPlugin,
+  openccLicensePlugin,
+  wasmLoader({ mode: 'embedded' }),
+];
+
+const withNextBundle =
+  process.argv.includes('--with-next') || process.env.QWEN_BUNDLE_NEXT === '1';
+const bundleVersion =
+  withNextBundle && process.env.QWEN_NEXT_VERSION
+    ? process.env.QWEN_NEXT_VERSION
+    : pkg.version;
+
 const mainBuild = esbuild.build({
   entryPoints: {
     cli: 'packages/cli/src/cli.ts',
@@ -276,7 +293,7 @@ const mainBuild = esbuild.build({
     punycode: require.resolve('punycode/'),
   },
   define: {
-    'process.env.CLI_VERSION': JSON.stringify(pkg.version),
+    'process.env.CLI_VERSION': JSON.stringify(bundleVersion),
     __QWEN_GITHUB_IDENTITY_WORKER__: 'true',
     'process.env.CLI_SANDBOX_IMAGE_URI': JSON.stringify(
       pkg.config.sandboxImageUri,
@@ -313,14 +330,7 @@ const mainBuild = esbuild.build({
     __filename: '__qwen_filename',
   },
   loader: { '.node': 'file' },
-  plugins: [
-    sdkNodeExporterStubPlugin,
-    syncFileEncodingTreeShakePlugin,
-    managedToolsetTreeShakePlugin,
-    wasmBinaryPlugin,
-    openccLicensePlugin,
-    wasmLoader({ mode: 'embedded' }),
-  ],
+  plugins: cliPlugins,
   metafile: true,
   write: true,
   ...minification,
@@ -444,6 +454,18 @@ Promise.all([
   githubIdentityBuild,
   mem0Build,
   workerGatewayBuild,
+  ...(withNextBundle
+    ? [
+        buildQwenNextBundle({
+          esbuild,
+          rootDir: __dirname,
+          external,
+          plugins: cliPlugins,
+          wasmBinaryPlugin,
+          version: bundleVersion,
+        }),
+      ]
+    : []),
 ])
   .then(([{ metafile }]) => {
     if (process.env.DEV === 'true') {
