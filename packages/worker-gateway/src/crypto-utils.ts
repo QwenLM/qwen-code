@@ -69,8 +69,15 @@ export function newWorkspaceId(): string {
  * `tenantWorkspaceId`, `mountRoot`, and default idempotency key instead of
  * triggering a permanent `409 alias_conflict` on `ma_storage_owner`.
  */
-export function deriveWorkspaceId(physicalKey: string): string {
-  return `pw_${sha256Hex(`personal-worker-workspace/1\0${physicalKey}`).slice(0, 16)}`;
+export function deriveWorkspaceId(
+  physicalKey: string,
+  registrationRevision = 1,
+): string {
+  const key =
+    registrationRevision === 1
+      ? `personal-worker-workspace/1\0${physicalKey}`
+      : `personal-worker-workspace/2\0${physicalKey}\0${registrationRevision}`;
+  return `pw_${sha256Hex(key).slice(0, 16)}`;
 }
 
 export function newHandleId(): string {

@@ -273,6 +273,7 @@ export function getCustomSystemPrompt(
 export interface PromptToolSurface {
   declaredTools?: ReadonlySet<string>;
   agentReachable?: boolean;
+  localSubSessionReachable?: boolean;
   goalStagesEnabled?: boolean;
   executionSandboxFilesystem?: 'read-only' | 'workspace-write';
   executionSandboxBackend?: 'bwrap' | 'landlock';
@@ -471,9 +472,24 @@ ${taskManagementToolGuidance}${goalStagesToolGuidance}- **File Paths:** Always u
   // CodeModeOnly is deliberately not gated above: there the declared surface is
   // `exec` plus a few direct controls, while the tools this section names are
   // reached as `tools.<jsName>` inside `exec` and are not declarations at all.
+  const orchestration = surface?.mainSession
+    ? surface.localSubSessionReachable
+      ? `- **Task Orchestration:** When ${ToolNames.CREATE_SUB_SESSION} is available:\n` +
+        `  - Prefer ${ToolNames.CREATE_SUB_SESSION} for independent features, fixes, and PRs.\n` +
+        '  - Prefer isolation: "worktree" over manually creating Git worktrees for delegated development.\n' +
+        '  - Use completion: "sent" with notifyOnCompletion: true for independent asynchronous work.\n' +
+        '  - For dependent changes, verify the upstream commit first, then use baseSessionId or baseRef.\n' +
+        '  - Do not substitute parallel file edits or manual Git worktrees for independent delegation.\n' +
+        '  - Keep small, tightly coupled, or explicitly solo work local.\n'
+      : surface.agentReachable ||
+          surface.declaredTools?.has(ToolNames.AGENT) ||
+          surface.declaredTools?.has(ToolNames.CREATE_SUB_SESSION)
+        ? `- **Task Orchestration:** Proactively parallelize substantial independent tasks within tool and user limits. Keep small, coupled or solo tasks local. Assign disjoint edits and verify results. Prefer persistent sessions for separate owners where supported.\n`
+        : ''
+    : '';
   const directGuidance = `
 ## Using Your Tools
-- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.
+${orchestration}- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.
 - **Tool Fallback:** If a tool returns empty, unhelpful, or unexpected results, try an alternative tool that can accomplish the same goal before telling the user it cannot be done. Never give up after a single tool failure.
 ${taskManagementToolGuidance}${goalStagesToolGuidance}- **Parallel Tool Calls:** Call independent tools in parallel; run dependent calls sequentially, using earlier results to supply later arguments.
 - **File Paths:** Always use absolute paths when referring to files with tools like '${ToolNames.READ_FILE}' or '${ToolNames.WRITE_FILE}'. Relative paths are not supported.

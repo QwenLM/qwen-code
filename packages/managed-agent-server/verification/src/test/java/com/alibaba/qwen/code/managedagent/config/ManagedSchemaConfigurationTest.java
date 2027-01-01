@@ -41,7 +41,7 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         ManagedSchema.initialize(source);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(28);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(29);
         assertScanIndexes(source);
         assertThat(jdbc.queryForMap("SELECT " + ManagedSchemaProjection.SESSION.columns() + " FROM ma_session"))
                 .isEqualTo(session)
@@ -59,7 +59,7 @@ class ManagedSchemaConfigurationTest {
         assertThat(jdbc.queryForList("SELECT * FROM \"flyway_schema_history\" ORDER BY \"installed_rank\""))
                 .isEqualTo(history);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28");
+                + " WHERE \"version\" IS NOT NULL ORDER BY \"installed_rank\"", String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "25", "26", "27", "28", "29");
     }
 
     @Test
@@ -75,8 +75,8 @@ class ManagedSchemaConfigurationTest {
         strategy.migrate(flyway);
         strategy.migrate(flyway);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""
-                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("28");
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(28);
+                + " WHERE \"type\" = 'BASELINE'", String.class)).containsExactly("29");
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(29);
         assertScanIndexes(source);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session", Integer.class)).isEqualTo(1);
     }
@@ -208,7 +208,7 @@ class ManagedSchemaConfigurationTest {
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flywayLatest);
 
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(28);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(29);
         String expected = com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(
                 "external-storage-alias-path/1", "/aliases/legacy-v2");
         assertThat(jdbc.queryForObject(

@@ -98,6 +98,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     static final String V3_CANCEL_PATH = "/internal/managed-runtime/v3/cancel";
     static final String V3_ACKNOWLEDGE_PATH = "/internal/managed-runtime/v3/acknowledge";
     static final String PUBLICATION_INSTALL_PATH = "/internal/managed-runtime/v3/publications:install";
+    static final String EXTERNAL_RECEIPT_PATH = "/internal/managed-runtime/v2/publication:drain-receipt";
     static final String EXTERNAL_STOP_PATH = "/internal/managed-runtime/v2/publication:stop-drained";
     static final String EXTERNAL_PUBLICATION_BEGIN_PATH = "/internal/managed-runtime/v2/publication:begin";
     static final String EXTERNAL_PUBLICATION_READ_PATH = "/internal/managed-runtime/v2/publication:read";
@@ -572,6 +573,21 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         return returned;
     }
 
+    @Override
+    public CompletionStage<Boolean> recoverExternalFileDrain(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
+        if (!WorkspaceExecutionProfile.isSessionFilesRequest(request)) {
+            throw new IllegalArgumentException("A session-isolated external file Runtime is required.");
+        }
+        HttpRequest receipt = externalPublicationRequest(lease, request, seed, registrationRevision,
+                EXTERNAL_RECEIPT_PATH, encodeToolRequest(
+                        Map.of("protocolVersion", 2, "channel", "all"), EXTERNAL_STOP_LIMIT));
+        return externalExchange(lease, request, seed, receipt, EXTERNAL_STOP_LIMIT, true, bytes -> {
+            validateExternalDrain(bytes, true);
+            return true;
+        }).thenApply(Boolean.TRUE::equals);
+    }
+
     /** Attests and retires only the saved external worker; the private proof bytes are not fetched. */
     @Override
     public CompletionStage<Void> stopExternalWorkspaceDrained(RuntimeLease lease,
@@ -580,7 +596,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 EXTERNAL_STOP_PATH, encodeToolRequest(
                         Map.of("protocolVersion", 2, "channel", "all"), EXTERNAL_STOP_LIMIT));
         return externalExchange(lease, request, seed, stop, EXTERNAL_STOP_LIMIT, true, bytes -> {
-            validateExternalDrain(bytes);
+            validateExternalDrain(bytes, false);
             return null;
         });
     }
@@ -922,12 +938,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             }
         });
         Executor inCaller = tracer.inCurrentContext();
-        Runnable sendExchange = () -> {
+        java.util.function.Consumer<HttpRequest> sendExchange = target -> {
             if (result.isDone()) {
                 return;
             }
             try {
-                var exchange = adapter.sendAsync(exchangeRequest, responseLimit,
+                var exchange = adapter.sendAsync(target, responseLimit,
                         WorkerHttpAdapter.PhaseObserver.NOOP);
                 active.set(exchange);
                 if (result.isDone()) {
@@ -972,7 +988,11 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             if (managedExtensionCacheDirectory != null) {
                 pinned.withManagedExtensionCacheDirectory(managedExtensionCacheDirectory, managedExtensionCgroupRoot);
             }
-            pinned.shareAttestationCacheFrom(this);
+            boolean receiptOnly = EXTERNAL_RECEIPT_PATH.equals(exchangeRequest.uri().getPath());
+            boolean stop = EXTERNAL_STOP_PATH.equals(exchangeRequest.uri().getPath());
+            if (!stop && !receiptOnly) {
+                pinned.shareAttestationCacheFrom(this);
+            }
             var attestation = pinned.attest(lease, request, seed, true)
                     .toCompletableFuture();
             active.set(attestation);
@@ -980,14 +1000,27 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 if (result.isDone()) {
                     return;
                 }
-                if (error != null) {
+                if (error == null && receiptOnly) {
+                    // A live worker still needs all file results acknowledged before a stop.
+                    result.complete(null);
+                } else if (error == null) {
+                    sendExchange.accept(exchangeRequest);
+                } else if ((stop || receiptOnly) && WorkspaceExecutionProfile.isSessionFilesRequest(request)
+                        && unwrap(error) instanceof RuntimeBrokerException failure
+                        && "drain_receipt_available".equals(failure.getCode())) {
+                    try {
+                        sendExchange.accept(HttpRequest.newBuilder(exchangeRequest, (name, header) -> true)
+                                .uri(lease.getEndpoint().resolve(EXTERNAL_RECEIPT_PATH))
+                                .build());
+                    } catch (RuntimeException invalid) {
+                        result.completeExceptionally(invalid);
+                    }
+                } else {
                     result.completeExceptionally(unwrap(error));
-                    return;
                 }
-                sendExchange.run();
             });
         } else {
-            sendExchange.run();
+            sendExchange.accept(exchangeRequest);
         }
         return result;
     }
@@ -1009,7 +1042,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         }
     }
 
-    private static void validateExternalDrain(byte[] bytes) {
+    private static void validateExternalDrain(byte[] bytes, boolean receiptOnly) {
         Map<String, Object> response = parseExternalPublication(bytes);
         if ("unknown".equals(response.get("state"))
                 && response.keySet().equals(Set.of("protocolVersion", "state"))) {
@@ -1024,7 +1057,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         }
         if (!response.keySet().equals(Set.of("protocolVersion", "state", "proof", "receipts"))
                 || !"drained".equals(response.get("state"))
-                || !(response.get("receipts") instanceof List<?> receipts)) {
+                || !(response.get("receipts") instanceof List<?> receipts)
+                || receiptOnly && !receipts.isEmpty()) {
             throw protocol("External Workspace drain was not confirmed.");
         }
         validateExternalDrainReference(response.get("proof"));
@@ -2887,6 +2921,10 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
 
     private static RuntimeBrokerException contextFailure(
             HttpResponse<BoundedBody> response, BoundedBody body, String path) {
+        if (response.statusCode() == 403 && ManagedContextProtocol.ATTEST_PATH.equals(path)
+                && response.headers().allValues("X-Qwen-Drain-Receipt").equals(List.of("available"))) {
+            return error(403, "drain_receipt_available", "Runtime is stopped.", false);
+        }
         if (response.statusCode() == 501 && path.startsWith("/internal/managed-runtime/v4/")) {
             return error(501, "runtime_tool_v4_unsupported",
                     "Managed Runtime does not support Tool v4.", false);

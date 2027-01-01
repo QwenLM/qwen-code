@@ -55,10 +55,14 @@ export interface OtherWorkspaceSessionsResult {
    * is scheduled the moment the store becomes active again.
    */
   notReadyCwds: string[];
-  /** The subset of `queriedCwds` whose last catalog fetch settled with an error. */
+  /** Workspaces with an error still needing a catalog notice. */
   erroredCwds: string[];
   stale: boolean;
-  reload: () => Promise<void>;
+  /** During restore, only the target workspace determines completion and failure. */
+  reload: (options?: {
+    interactive?: boolean;
+    restoreCwd?: string;
+  }) => Promise<void>;
 }
 
 const EMPTY: DaemonSessionSummary[] = [];
@@ -70,6 +74,7 @@ export function useOtherWorkspaceSessions(
   pollIntervalMs?: number,
   shouldPollWorkspace?: (workspaceCwd: string) => boolean,
   sourceType: string = WEB_SHELL_SESSION_SOURCE_TYPE,
+  reportedCwd?: string,
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
@@ -201,12 +206,19 @@ export function useOtherWorkspaceSessions(
     const errored: string[] = [];
     snapshots.forEach((snapshot, index) => {
       const cwd = queries[index]?.workspaceCwd;
-      if (cwd && (snapshot.error !== undefined || liveStateErrors.has(cwd))) {
-        errored.push(cwd);
-      }
+      if (!cwd) return;
+      const liveError = liveStateErrors.get(cwd);
+      // Live-state reconciliation may retain an earlier copy of the same error.
+      if (
+        cwd === reportedCwd &&
+        snapshot.error &&
+        (!liveError || liveError.message === snapshot.error.message)
+      )
+        return;
+      if (snapshot.error || liveError) errored.push(cwd);
     });
     return errored;
-  }, [enabled, liveStateErrors, queries, snapshots]);
+  }, [enabled, liveStateErrors, queries, reportedCwd, snapshots]);
   const stale = useMemo(
     () =>
       enabled &&
@@ -218,10 +230,24 @@ export function useOtherWorkspaceSessions(
       ),
     [enabled, snapshots],
   );
-  const reload = useCallback(async () => {
-    if (queries.length === 0) return;
-    await Promise.allSettled(queries.map((query) => store.refresh(query)));
-  }, [queries, store]);
+  const reload = useCallback<OtherWorkspaceSessionsResult['reload']>(
+    async ({ interactive, restoreCwd } = {}) => {
+      await Promise.all(
+        queries.map((query) => {
+          const request = store.refresh(query, {
+            interactive:
+              restoreCwd !== undefined
+                ? query.workspaceCwd === restoreCwd && interactive
+                : interactive,
+          });
+          if (query.workspaceCwd === restoreCwd) return request;
+          const settled = request.catch(() => undefined);
+          return restoreCwd ? undefined : settled;
+        }),
+      );
+    },
+    [queries, store],
+  );
 
   return {
     sessions,
