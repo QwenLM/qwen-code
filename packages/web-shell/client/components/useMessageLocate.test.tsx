@@ -205,11 +205,7 @@ describe('useMessageLocate', () => {
     gap.dataset.selectionCopyIgnore = 'true';
     const text = ['First copy of retry backoff.', TARGET.searchMatch!.snippet];
     cell.textContent = text[0]!;
-    const reveal = vi.fn((index: number) => {
-      if (reveal.mock.calls.length === 1) return;
-      gap.remove();
-      cell.textContent = text[index]!;
-    });
+    const reveal = vi.fn();
     tableWindows.set(box, {
       text: () => text,
       reveal,
@@ -217,9 +213,13 @@ describe('useMessageLocate', () => {
       takeSnapshot: () => [],
     });
     h.flash();
-    tick(150);
+    tick(60);
     expect(reveal).toHaveBeenCalledWith(1);
     expect(reveal).toHaveBeenCalledTimes(2);
+    expect(highlights.size).toBe(0);
+    gap.remove();
+    cell.textContent = text[1]!;
+    tick(100);
     const active = highlights.get('qwen-conversation-search')!;
     expect(active.size).toBe(1);
     expect([...active.ranges][0]?.startContainer.textContent).toBe(text[1]);
