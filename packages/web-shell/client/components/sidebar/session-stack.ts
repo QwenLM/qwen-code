@@ -36,8 +36,11 @@ export function stackDeliveriesNewestFirst(
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i];
     if (!isDelivery(pr)) continue;
-    // A mismatched number must not displace a valid binding for the same URL.
-    const key = `${pr.number}:${canonicalSessionPrUrl(pr.url)}`;
+    // PR subpages share one snapshot; unrecognized URLs must stay distinct.
+    const repo = prRepoKey(pr);
+    const key = repo
+      ? `${pr.number}:repo:${repo}`
+      : `${pr.number}:url:${canonicalSessionPrUrl(pr.url)}`;
     if (seen.has(key)) continue;
     seen.add(key);
     deliveries.push(pr);
@@ -271,13 +274,17 @@ interface StackEdge {
 export function stackDeliveryUrl({ url, number }: DaemonSessionPrInfo): string {
   if (typeof url !== 'string') return '';
   const match =
-    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([/?#].*)?$/i.exec(
+    /^(https?:\/\/[^/?#@\s]+\/[\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,9})([./?#].*)?$/i.exec(
       url.trim(),
     );
   if (!match || Number(match[2]) !== number) return url;
   const parent = `${match[1]}/pull/${number}`;
   const suffix = match[3] ?? '';
-  return /^\/checks\/?(?:[?#]|$)/i.test(suffix) ? parent : parent + suffix;
+  if (/^(?:\/checks|\.(?:diff|patch))\/*(?:[?#]|$)/i.test(suffix))
+    return parent;
+  return (
+    parent + suffix.replace(/^(\/(?:files|commits))?\/{2,}(?=[?#]|$)/i, '$1')
+  );
 }
 
 /** `host/owner/repo` of a PR url, shared by stack derivation and lifecycle matching. */

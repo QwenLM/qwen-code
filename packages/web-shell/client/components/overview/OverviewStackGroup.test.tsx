@@ -551,6 +551,33 @@ describe('OverviewStackGroup', () => {
     ]);
   });
 
+  it.each([
+    '/checks',
+    '/files',
+    '/commits',
+    '.patch',
+    '.diff',
+    '/files//',
+    '.patch//',
+    '//',
+  ])('keeps one clickable delivery for a newer %s snapshot', (suffix) => {
+    const card = member('base', [], []);
+    const url = 'https://github.com/org/one/pull/42';
+    const latest = {
+      number: 42,
+      url: url + suffix,
+      state: 'merged' as const,
+    };
+    card.prs = [{ number: 42, url, state: 'open' }, latest];
+    const onOpenPr = vi.fn();
+    render({ ...props, members: [card], onOpenPr });
+    const buttons = host.querySelectorAll('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.getAttribute('aria-label')).toBe('Open PR #42 · Merged');
+    buttons[0]!.click();
+    expect(onOpenPr).toHaveBeenCalledWith(card, latest);
+  });
+
   it('keeps a saved checks binding without exposing URL details or accepting a wrong number', () => {
     const card = member('base', [], []);
     const url = 'https://github.com/org/one/pull/43/checks?tab=private#details';

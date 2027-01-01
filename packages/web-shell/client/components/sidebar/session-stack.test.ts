@@ -78,6 +78,12 @@ describe('stackDeliveryUrl', () => {
     ['Pull/42/CHECKS/?tab=ci#summary', 'pull/42'],
     ['pull/42/files?diff=split#file', 'pull/42/files?diff=split#file'],
     ['pull/42/commits', 'pull/42/commits'],
+    ['pull/42.patch?download=1', 'pull/42'],
+    ['pull/42/files//?view=1', 'pull/42/files?view=1'],
+    ['pull/42/checks//', 'pull/42'],
+    ['pull/42.DIFF#top', 'pull/42'],
+    ['pull/43.patch', 'pull/43.patch'],
+    ['pull/42.patch/extra', 'pull/42.patch/extra'],
     ['pull/42/checks/123', 'pull/42/checks/123'],
     ['pull/43/checks', 'pull/43/checks'],
   ])('opens %s as %s', (path, expected) => {
@@ -884,6 +890,24 @@ describe('sessionStackEntryLabel', () => {
     const mismatched = { ...merged, number: 602 };
     expect(selectStackMemberDeliveryPr([stale, mismatched])).toBe(stale);
   });
+
+  it.each(['/checks', '/files', '/commits', '.patch', '.diff'])(
+    'ranks only the latest delivery across the %s and base URLs',
+    (suffix) => {
+      const base = pr(601);
+      const alias = { ...base, url: base.url + suffix };
+      for (const [older, newer] of [
+        [base, alias],
+        [alias, base],
+      ] as const) {
+        const merged = { ...newer, state: 'merged' as const };
+        const stale = { ...older, state: 'open' as const };
+        expect(selectStackMemberDeliveryPr([stale, merged])).toBe(merged);
+        const other = pr(601, { repo: 'https://enterprise.example/o/r' });
+        expect(selectStackMemberDeliveryPr([other, stale, merged])).toBe(other);
+      }
+    },
+  );
 
   it.each([
     { role: 'verify' },
