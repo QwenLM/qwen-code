@@ -258,6 +258,10 @@ it.each([
   'password1',
   'tokenCount',
   'secretName',
+  'clientSecretHash',
+  'sessionKey',
+  'sessionStorageKey',
+  'apiKeyHash',
 ])('masks labeled %s values before retaining a diagnostic', (key) => {
   for (const message of [
     `${key}=SAMPLE42`,
@@ -656,6 +660,23 @@ it.each(['global code', 'module code'])(
     );
   },
 );
+
+it.each([
+  'at Object.realName [as m] (/app.js:3:49)',
+  'at inner (eval at evalFrame (/app.js:7:5), <anonymous>:1:25)',
+])('keeps the V8 throw site instead of the caller for %s', (frame) => {
+  const cached = frame.replace('/app.js', '/app.js?import');
+  const stack = `Error: boom\n    ${cached}\n    at caller (/app.js:8:5)`;
+  const { current } = recordDiagnostic(
+    { current: [] },
+    { ...event, stack, message: stack },
+    proxy,
+  );
+  expect(current[0]!.message).toBe('Error: boom');
+  expect(repairDraft(current, 'Current', 'Fix')).toContain(
+    frame.replace('/app.js', '/app.js[redacted]'),
+  );
+});
 
 it('masks flag-only queries on proxy frames and drops query values in ordinary logs', () => {
   const { current } = recordDiagnostic(

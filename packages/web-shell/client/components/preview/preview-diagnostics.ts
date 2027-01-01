@@ -71,11 +71,11 @@ const placeholderValues = new Set([
   'false',
 ]);
 
-// Only explicit key/value pairs allow suffixes. In prose, "tokenizer crashed"
-// and browser APIs like sessionStorage are ordinary diagnostics.
-const keySource = (suffix: string) =>
-  `(?:[A-Za-z0-9_.-]{0,64}(?:(?:password|passwd|secret|token)${suffix}|session)(?:[._-]?id)?|api[._-]?key)`;
-const secretKeySource = keySource('[A-Za-z0-9_-]{0,64}');
+// Words like "tokenizer" and "sessionStorage" are common in prose.
+// Match additional suffixes only when a separator marks an explicit value.
+const bareKeySource =
+  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)(?:[._-]?id)?|api[._-]?key)';
+const secretKeySource = `${bareKeySource}[A-Za-z0-9_-]{0,64}`;
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
   `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -90,11 +90,11 @@ const assignmentKeys = new RegExp(
   'gi',
 );
 const punctuationKeys = new RegExp(
-  `(\\b${secretKeySource}["']?[ \\t]*([:=])[ \\t]*)([^\\s;}]+)`,
+  `(\\b${secretKeySource}["']?[ \\t]*([:=])[ \\t]*)(?!(?:access|permission) (?:is )?denied\\b)([^\\s;}]+)`,
   'gi',
 );
 const whitespaceKeys = new RegExp(
-  `(\\b${keySource('')}["']?([ \\t]+))([^\\s,;}]+)`,
+  `(\\b${bareKeySource}["']?([ \\t]+))([^\\s,;}]+)`,
   'gi',
 );
 
@@ -160,7 +160,12 @@ export function draftGroupId(key: string) {
 function isStackFrame(line: string) {
   const frame = line.trim();
   return (
-    /^at (?:async )?(?:new )?(?:[^\s()]+ \()?[^\s()]+:\d+\)?$/.test(frame) ||
+    /^at (?:async )?(?:new )?(?:[^\s()]+(?: \[as \S+\])? \()?[^\s()]+:\d+\)?$/.test(
+      frame,
+    ) ||
+    /^at [^\s()]+ \(eval at [^\s()]+ \([^\s()]+:\d+:\d+\), <anonymous>:\d+:\d+\)$/.test(
+      frame,
+    ) ||
     /^(?:[^@\s]*|(?:global|module) code)@[^@\s]+:\d+$/.test(frame)
   );
 }
@@ -179,7 +184,7 @@ function sanitize(value: string, proxyOrigin: string) {
   return value
     .replace(/^.*[?#].*$/gm, (line) =>
       isStackFrame(line)
-        ? line.replace(/[?#]\S*(:\d+:\d+\)?)$/, '[redacted]$1')
+        ? line.replace(/[?#]\S*(:\d+:\d+\)?)(?=, |$)/, '[redacted]$1')
         : line,
     )
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, '$1[redacted]@')
