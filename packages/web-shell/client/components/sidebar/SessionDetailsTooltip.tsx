@@ -91,8 +91,10 @@ import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
 import { SessionPrStackHint } from './SessionPrStackHint';
 import {
+  STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL,
   deriveSessionPrStackRetargetContext,
   hasStackRelationship,
+  isFallbackFeatureBranchName,
   useStackCatalogSessions,
   useStackSyncFollowUpHandler,
   type SessionPrStackRetargetContext,
@@ -760,9 +762,14 @@ export function SessionDetailsContent({
         effectiveStackSessions,
         session,
         candidate,
-        { defaultBranch: '__qwen_unresolved_default__' },
+        { defaultBranch: STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL },
       );
-      if (!hasStackRelationship(context)) continue;
+      if (
+        !hasStackRelationship(context) &&
+        !isFallbackFeatureBranchName(candidate.baseRefName)
+      ) {
+        continue;
+      }
       let promise: Promise<DaemonSessionPrRetargetInfo> | undefined;
       if (retargetGetter) {
         promise = Promise.resolve(retargetGetter(candidate));

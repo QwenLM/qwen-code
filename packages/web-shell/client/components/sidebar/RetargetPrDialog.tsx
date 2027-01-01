@@ -123,10 +123,13 @@ export function RetargetPrDialog({
   canDirectApiRef.current = canDirectApi;
   const initialModeRef = useRef(initialMode);
   initialModeRef.current = initialMode;
-  const hadStackedTargetRef = useRef(
-    Boolean(stackContextProp?.isStackedTarget),
+  const hasConcreteStackTarget = Boolean(
+    stackContextProp?.needsRetargetAfterUpstreamMerge ||
+      stackContextProp?.targetsOpenUpstreamPr ||
+      stackContextProp?.upstreamPr,
   );
-  if (stackContextProp?.isStackedTarget) {
+  const hadStackedTargetRef = useRef(hasConcreteStackTarget);
+  if (hasConcreteStackTarget) {
     hadStackedTargetRef.current = true;
   }
 
@@ -305,7 +308,7 @@ export function RetargetPrDialog({
 
   const syncApplicable = stackContext?.needsRetargetAfterUpstreamMerge === true;
   const stackDiscoveryFailed =
-    hadStackedTargetRef.current && !stackContextProp?.isStackedTarget;
+    hadStackedTargetRef.current && !hasConcreteStackTarget;
   const syncTargetMissing =
     stackDiscoveryFailed ||
     (syncApplicable && (!stackContext.upstreamPr || !syncTargetBranch));

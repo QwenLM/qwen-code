@@ -614,6 +614,40 @@ export function MergePrDialog({
                 </div>
               )}
 
+            {stackContext?.targetsNonDefaultBranch &&
+              stackContext.baseRefName &&
+              isSameStackBranchRef(
+                data.baseRefName ?? stackContext.baseRefName,
+                stackContext.baseRefName,
+              ) && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
+                  data-web-shell-merge-pr-stack-warning="non-default-base"
+                >
+                  <span className="[overflow-wrap:anywhere]">
+                    {t('sidebar.sessionPrMergeNonDefaultBaseWarn', {
+                      base: data.baseRefName ?? stackContext.baseRefName,
+                    })}
+                  </span>
+                  {onOpenRetarget && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 shrink-0 px-2 text-xs max-md:min-h-11"
+                      data-web-shell-merge-pr-open-retarget=""
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        onOpenChange(false);
+                        onOpenRetarget();
+                      }}
+                    >
+                      {t('sidebar.sessionPrRetarget')}
+                    </Button>
+                  )}
+                </div>
+              )}
+
             {data.autoMergeRequest && (
               <div
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-800 dark:text-emerald-300"

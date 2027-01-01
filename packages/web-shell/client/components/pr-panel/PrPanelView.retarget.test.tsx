@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -24,7 +23,6 @@ import {
   makePromotionPrSessions,
   makeStackedPrSessions,
 } from '../../test/pr-panel-fixtures';
-
 const workspaceGitHubPullRequestFiles = vi.fn();
 const workspaceJsonRequest = vi.fn();
 const workspaceMockState = {
@@ -38,37 +36,30 @@ const mockClient = {
   workspaceByCwd: () => ({ workspaceGitHubPullRequestFiles }),
   workspaceJsonRequest,
 };
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({
     client: mockClient,
     capabilities: { features: workspaceMockState.features },
   }),
 }));
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 let container: HTMLDivElement;
 let root: Root;
-
 const flush = () =>
   act(async () => {
     await Promise.resolve();
     await Promise.resolve();
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
-
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);
 const qd = (sel: string) => document.body.querySelector(sel);
 const qdBtn = (sel: string) =>
   document.body.querySelector<HTMLButtonElement>(sel);
-
 const filesPayloadWith = (filePath: string) =>
   makeSampleFilesPayload({
     files: [{ path: filePath, additions: 1, deletions: 0 }],
   });
-
 const retargetInfoResponse = (
   defaultBranch = 'main',
   baseRefName = 'feat/parent',
@@ -83,7 +74,6 @@ const retargetInfoResponse = (
   viewerLogin: 'wenshao',
   viewerCanUpdate: true,
 });
-
 function mount(stackSessions?: readonly DaemonSessionSummary[]) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -117,7 +107,6 @@ function mount(stackSessions?: readonly DaemonSessionSummary[]) {
     );
   });
 }
-
 async function openOverflowMenu() {
   const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;
   await act(async () => {
@@ -128,7 +117,6 @@ async function openOverflowMenu() {
   });
   await flush();
 }
-
 function stubRetargetRoutes(
   options: {
     baseRefName?: string;
@@ -191,7 +179,6 @@ function stubRetargetRoutes(
     },
   );
 }
-
 afterEach(async () => {
   await act(async () => {
     root?.unmount();
@@ -207,13 +194,11 @@ afterEach(async () => {
   ];
   vi.restoreAllMocks();
 });
-
 describe('PrPanelView retarget support', () => {
   async function openStackedMerge() {
     stubRetargetRoutes();
     mount(makeStackedPrSessions());
     await flush();
-
     await act(async () => byId('pr-panel-merge-btn')!.click());
     await flush();
     const warning = qd(
@@ -222,7 +207,6 @@ describe('PrPanelView retarget support', () => {
     expect(warning?.textContent).toContain('#101');
     expect(warning?.textContent).toContain('feat/parent');
   }
-
   it('derives the merge guardrail from the catalog when retarget capability is absent', async () => {
     workspaceMockState.features = [
       'workspace_github_pr_decision',
@@ -230,7 +214,6 @@ describe('PrPanelView retarget support', () => {
     ];
     await openStackedMerge();
   });
-
   it.each(['feat/parent', 'main'])(
     'reports the open downstream PR after merging into %s',
     async (base) => {
@@ -246,7 +229,6 @@ describe('PrPanelView retarget support', () => {
       expect(container.textContent).toContain('#109');
     },
   );
-
   it('opens retarget from the upstream warning', async () => {
     await openStackedMerge();
     const shortcut = qdBtn('[data-web-shell-merge-pr-open-retarget]');
@@ -255,17 +237,14 @@ describe('PrPanelView retarget support', () => {
     await flush();
     expect(qd('[data-web-shell-retarget-pr-dialog="108"]')).not.toBeNull();
   });
-
   it('hides all overflow actions including Change base for read-only viewers', async () => {
     workspaceJsonRequest.mockResolvedValue(
       makeSampleDecisionResponse({}, { viewerPermission: 'read' }),
     );
     mount();
     await flush();
-
     expect(byId('pr-panel-overflow-trigger')).toBeNull();
   });
-
   it('hides the retarget menu item when workspace_github_pr_retarget is not advertised', async () => {
     workspaceMockState.features = [
       'workspace_github_pr_decision',
@@ -277,7 +256,6 @@ describe('PrPanelView retarget support', () => {
     await openOverflowMenu();
     expect(qd('[data-testid="pr-panel-menu-retarget"]')).toBeNull();
   });
-
   it('reloads loaded files after a successful retarget', async () => {
     stubRetargetRoutes();
     workspaceGitHubPullRequestFiles
@@ -293,7 +271,6 @@ describe('PrPanelView retarget support', () => {
     await flush();
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain('old-base-file.ts');
-
     await openOverflowMenu();
     await act(async () =>
       document.body
@@ -305,12 +282,10 @@ describe('PrPanelView retarget support', () => {
     expect(submit?.disabled).toBe(false);
     await act(async () => submit?.click());
     await flush();
-
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain('new-base-file.ts');
     expect(container.textContent).not.toContain('old-base-file.ts');
   });
-
   it('discards an in-flight files request and reloads after retarget', async () => {
     stubRetargetRoutes();
     let resolveOld!: (value: DaemonGitHubPullRequestFiles) => void;
@@ -333,7 +308,6 @@ describe('PrPanelView retarget support', () => {
     await act(async () => byId('pr-panel-tab-changes')!.click());
     await flush();
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
-
     await openOverflowMenu();
     await act(async () =>
       document.body
@@ -345,7 +319,6 @@ describe('PrPanelView retarget support', () => {
     await act(async () => submit?.click());
     await flush();
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
-
     await act(async () => {
       resolveNew(filesPayloadWith('packages/web-shell/new-base-file.ts'));
     });
@@ -354,11 +327,9 @@ describe('PrPanelView retarget support', () => {
       resolveOld(filesPayloadWith('packages/web-shell/old-base-file.ts'));
     });
     await flush();
-
     expect(container.textContent).toContain('new-base-file.ts');
     expect(container.textContent).not.toContain('old-base-file.ts');
   });
-
   it('clears the stack warning when retarget-info reports the base is the default branch', async () => {
     stubRetargetRoutes({ baseRefName: 'stable', defaultBranch: 'stable' });
     mount(makePromotionPrSessions());
@@ -368,7 +339,6 @@ describe('PrPanelView retarget support', () => {
     await flush();
     expect(qd('[data-web-shell-merge-pr-stack-warning]')).toBeNull();
   });
-
   it('hides the open-upstream warning until fallback retarget-info resolves', async () => {
     let resolveInfo!: (value: unknown) => void;
     stubRetargetRoutes({
@@ -389,7 +359,6 @@ describe('PrPanelView retarget support', () => {
         ?.textContent,
     ).toContain('#101');
   });
-
   it('masks unknown-default merged stack warnings on old daemons', async () => {
     workspaceMockState.features = [
       'workspace_github_pr_decision',

@@ -47,6 +47,8 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
     `Upstream PR #${v?.['number'] ?? ''} merged · still targets ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
     `Targets open upstream PR #${v?.['number'] ?? ''} (${v?.['base'] ?? ''})`,
+  'sidebar.sessionPrStackNonDefaultBaseHint': (v) =>
+    `Targets non-default branch ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrRetarget': 'Retarget…',
   'sidebar.sessionPrRetargetFor': (v) => `Retarget PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRetargetTitle': (v) =>
@@ -100,6 +102,8 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
     `This PR targets ${v?.['base'] ?? ''} (open upstream PR #${v?.['number'] ?? ''}), not the default branch. Merging lands changes into that feature branch.`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `Upstream PR #${v?.['number'] ?? ''} already merged while this PR still targets ${v?.['base'] ?? ''}. Retarget or sync before merging.`,
+  'sidebar.sessionPrMergeNonDefaultBaseWarn': (v) =>
+    `This PR targets ${v?.['base'] ?? ''}, which is not the default branch. Retarget before merging if this is unintended.`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>
     `Downstream PRs still targeting this branch: ${v?.['prs'] ?? ''}. Review and retarget them when ready.`,
   'prDecision.actions.changeBase': 'Change base…',
@@ -147,6 +151,8 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
     `上流 PR #${v?.['number'] ?? ''} マージ済み · 現在の対象: ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
     `未マージの上流 PR #${v?.['number'] ?? ''} (${v?.['base'] ?? ''}) を対象にしています`,
+  'sidebar.sessionPrStackNonDefaultBaseHint': (v) =>
+    `デフォルト以外のブランチ ${v?.['base'] ?? ''} を対象にしています`,
   'sidebar.sessionPrRetarget': 'ベース変更…',
   'sidebar.sessionPrRetargetFor': (v) =>
     `PR #${v?.['number'] ?? ''} のベース変更`,
@@ -201,6 +207,8 @@ export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
     `この PR のマージ先はデフォルトブランチではなく、未マージの上流 PR #${v?.['number'] ?? ''} (${v?.['base'] ?? ''}) です。マージすると変更はそのフィーチャーブランチに入ります。`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `上流 PR #${v?.['number'] ?? ''} は既にマージ済みですが、この PR はまだ ${v?.['base'] ?? ''} を対象にしています。マージ前にベース変更または同期してください。`,
+  'sidebar.sessionPrMergeNonDefaultBaseWarn': (v) =>
+    `この PR のベースはデフォルトブランチではない ${v?.['base'] ?? ''} です。意図しない場合はマージ前にベースを変更してください。`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>
     `このブランチを対象にした下流 PR があります: ${v?.['prs'] ?? ''}。準備ができたらベースを変更してください。`,
   'prDecision.actions.changeBase': 'ベース変更…',
@@ -245,6 +253,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
     `上游 PR #${v?.['number'] ?? ''} 已合入 · 当前仍指向 ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
     `目标为未合并的上游 PR #${v?.['number'] ?? ''}（${v?.['base'] ?? ''}）`,
+  'sidebar.sessionPrStackNonDefaultBaseHint': (v) =>
+    `目标分支为非默认分支 ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrRetarget': '改目标分支…',
   'sidebar.sessionPrRetargetFor': (v) =>
     `修改 PR #${v?.['number'] ?? ''} 的目标分支`,
@@ -297,6 +307,8 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
     `此 PR 的目标分支是 ${v?.['base'] ?? ''}（未合并的上游 PR #${v?.['number'] ?? ''}），并非默认分支。合并将把改动合入该特性分支。`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `上游 PR #${v?.['number'] ?? ''} 已合入，但此 PR 仍以 ${v?.['base'] ?? ''} 为目标分支。建议先同步并改目标分支后再合并。`,
+  'sidebar.sessionPrMergeNonDefaultBaseWarn': (v) =>
+    `此 PR 的目标分支是非默认分支 ${v?.['base'] ?? ''}。若非有意，请先修改目标分支再合并。`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>
     `仍有下游 PR 以此分支为目标：${v?.['prs'] ?? ''}。就绪后请检查并调整它们的目标分支。`,
   'prDecision.actions.changeBase': '改目标分支…',
@@ -341,6 +353,8 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `上游 PR #${v?.['number'] ?? ''} 已合併 · 目前仍指向 ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
     `目標為未合併的上游 PR #${v?.['number'] ?? ''}（${v?.['base'] ?? ''}）`,
+  'sidebar.sessionPrStackNonDefaultBaseHint': (v) =>
+    `目標分支為非預設分支 ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrRetarget': '改目標分支…',
   'sidebar.sessionPrRetargetFor': (v) =>
     `修改 PR #${v?.['number'] ?? ''} 的目標分支`,
@@ -394,6 +408,8 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `此 PR 的目標分支是 ${v?.['base'] ?? ''}（未合併的上游 PR #${v?.['number'] ?? ''}），並非預設分支。合併將把改動合入該特性分支。`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `上游 PR #${v?.['number'] ?? ''} 已合併，但此 PR 仍以 ${v?.['base'] ?? ''} 為目標分支。建議先同步並改目標分支後再合併。`,
+  'sidebar.sessionPrMergeNonDefaultBaseWarn': (v) =>
+    `此 PR 的目標分支是非預設分支 ${v?.['base'] ?? ''}。若非有意，請先修改目標分支再合併。`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>
     `仍有下游 PR 以此分支為目標：${v?.['prs'] ?? ''}。就緒後請檢查並調整它們的目標分支。`,
   'prDecision.actions.changeBase': '改目標分支…',
@@ -440,6 +456,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
     `Верхний PR #${v?.['number'] ?? ''} слит · текущая база ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
     `Нацелен на открытый верхний PR #${v?.['number'] ?? ''} (${v?.['base'] ?? ''})`,
+  'sidebar.sessionPrStackNonDefaultBaseHint': (v) =>
+    `Нацелен на ветку не по умолчанию ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrRetarget': 'Сменить базу…',
   'sidebar.sessionPrRetargetFor': (v) =>
     `Сменить базу для PR #${v?.['number'] ?? ''}`,
@@ -496,6 +514,8 @@ export const SESSION_STACK_MESSAGES_RU: Record<string, MessageEntry> = {
     `Этот PR нацелен на ${v?.['base'] ?? ''} (открытый верхний PR #${v?.['number'] ?? ''}), а не на ветку по умолчанию. Слияние внесёт изменения в эту ветку.`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `Верхний PR #${v?.['number'] ?? ''} уже слит, но этот PR всё ещё нацелен на ${v?.['base'] ?? ''}. Сначала смените базу или синхронизируйте ветку.`,
+  'sidebar.sessionPrMergeNonDefaultBaseWarn': (v) =>
+    `Этот PR нацелен на ${v?.['base'] ?? ''}, а не на ветку по умолчанию. Если это не задумано, смените базу перед слиянием.`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>
     `Нижние PR всё ещё нацелены на эту ветку: ${v?.['prs'] ?? ''}. Проверьте и перенацельте их при готовности.`,
   'prDecision.actions.changeBase': 'Сменить базу…',
@@ -541,6 +561,8 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
     `تم دمج PR المنبع #${v?.['number'] ?? ''} · ما زال يستهدف ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrStackTargetsOpenUpstream': (v) =>
     `يستهدف PR منبع مفتوح #${v?.['number'] ?? ''} (${v?.['base'] ?? ''})`,
+  'sidebar.sessionPrStackNonDefaultBaseHint': (v) =>
+    `يستهدف فرعًا غير الفرع الافتراضي ${v?.['base'] ?? ''}`,
   'sidebar.sessionPrRetarget': 'تغيير الأساس…',
   'sidebar.sessionPrRetargetFor': (v) =>
     `تغيير فرع الأساس لـ PR #${v?.['number'] ?? ''}`,
@@ -595,6 +617,8 @@ export const SESSION_STACK_MESSAGES_AR: Record<string, MessageEntry> = {
     `يستهدف طلب السحب هذا ${v?.['base'] ?? ''} (PR منبع مفتوح #${v?.['number'] ?? ''}) وليس الفرع الافتراضي. ستُدمج التغييرات في فرع الميزة هذا.`,
   'sidebar.sessionPrMergeUpstreamMergedWarn': (v) =>
     `تم دمج PR المنبع #${v?.['number'] ?? ''} بالفعل بينما ما زال هذا الطلب يستهدف ${v?.['base'] ?? ''}. غيّر الأساس أو زامن قبل الدمج.`,
+  'sidebar.sessionPrMergeNonDefaultBaseWarn': (v) =>
+    `يستهدف طلب السحب هذا ${v?.['base'] ?? ''} وليس الفرع الافتراضي. غيّر الأساس قبل الدمج إن لم يكن ذلك مقصودًا.`,
   'sidebar.sessionPrMergeDownstreamHint': (v) =>
     `طلبات سحب مصب ما زالت تستهدف هذا الفرع: ${v?.['prs'] ?? ''}. راجعها وغيّر أساسها عند الجاهزية.`,
   'prDecision.actions.changeBase': 'تغيير الأساس…',

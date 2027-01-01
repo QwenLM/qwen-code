@@ -201,6 +201,27 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       qh(`[data-web-shell-session-pr-retarget="${childPr.url}"]`),
     ).toBeNull();
   });
+  it('renders generic non-default-base hint without upstream and hides production fallback', async () => {
+    const { parent, child } = stackPair(
+      { headRefName: 'production', baseRefName: 'main' },
+      { baseRefName: 'production' },
+    );
+    await renderStacked(parent, child, { onSendSyncFollowUp: vi.fn() });
+    await flushMicrotasks();
+    expect(hint()).toBeNull();
+    const cold = stackPair();
+    const getRetargetInfo = vi.fn(async () => makeRetargetInfo());
+    await renderDetails({
+      session: cold.child,
+      label: 'Cold child',
+      stackSessions: [cold.child],
+      prActions: { retarget: { getRetargetInfo, retarget: vi.fn() } },
+    });
+    await flushMicrotasks();
+    expect(
+      qh('[data-web-shell-session-pr-stack-hint="non-default-base"]'),
+    ).not.toBeNull();
+  });
   it('resolves default branch via workspace retarget-info only with capability', async () => {
     const { parent, child } = stackPair(
       { headRefName: 'stable', baseRefName: 'production' },

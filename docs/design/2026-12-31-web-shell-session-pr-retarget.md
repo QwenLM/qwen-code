@@ -148,13 +148,20 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     `session_pr_retarget` is advertised (read-only GETs also run for read-only
     and archived views), and suppress cues while the request is pending or
     after it fails. Daemons without `session_pr_retarget` keep the degraded
-    session-sync path by falling back to the shared trunk-name heuristic. The
-    decision console and right panel use `decision.defaultBranch` with a
-    `retarget-info` fallback under the same gate, and suppress merged-upstream
-    guardrails derived from branch-name fallback when the default branch is
-    unknown. Console/panel derivation remembers recently observed workspace
-    sessions so an archived or evicted upstream session still contributes its
-    PR edge instead of silently dropping the merge guardrail.
+    session-sync path by falling back to shared trunk safety plus name-based
+    inference only for conventional feature branches (`feat/`, `fix/`, etc.),
+    so custom default branches such as `stable`, `production`, or `release/1.0`
+    are not misclassified as stack layers. When the resolved default branch is
+    known and a PR targets a different branch without any local upstream
+    session (cold catalog), derivation still emits a generic
+    `targetsNonDefaultBranch` relationship so the merge guardrail and popover
+    hint remain available. The decision console and right panel use
+    `decision.defaultBranch` with a `retarget-info` fallback under the same
+    gate, and suppress merged-upstream guardrails derived from branch-name
+    fallback when the default branch is unknown. Console/panel derivation
+    remembers recently observed workspace sessions (bounded LRU that ignores
+    PR-less entries) so an archived or evicted upstream session still
+    contributes its PR edge instead of silently dropping the merge guardrail.
   - `sendStackSyncFollowUp` locates the target by workspace and session ID: the
     active session submits through the normal prompt flow, while other sessions
     call `/send` with the explicit target workspace (including cross-workspace
@@ -170,9 +177,10 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
     triggers extra session-list requests, while `session-pr-stack-context.ts`
     stays free of daemon-facing value imports for the managed-host bundle.
 - **`SessionPrStackHint.tsx` & `SessionPrActionControls.tsx`**:
-  - Renders compact upstream-merged / open-upstream cues only when a known
-    upstream PR relationship exists (returns `null` for ordinary PRs, including
-    repositories whose default branch is `stable` or another non-trunk name).
+  - Renders compact upstream-merged / open-upstream cues when a known upstream
+    PR relationship exists, and a generic non-default-base cue when the
+    resolved default branch is known but the upstream session is unavailable
+    (ordinary PRs targeting the default branch still return `null`).
   - Conditionally exposes `Retarget…` only when stacked or awaiting retarget
     (and either API retarget or session sync follow-up is available).
   - Keeps the hover popover open while `RetargetPrDialog` is active via
@@ -192,21 +200,30 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
        is supported, submit waits for the live check, blocks terminal PRs, and
        shows a “no sync needed” notice if the live base no longer targets the
        upstream branch; delivery-unknown disables retry until the dialog is
-       reopened. If the catalog loses
-       the upstream relationship or its target branch, the dialog removes the
-       preview and disables sync. A direct change already in flight can finish.
+       reopened. If the catalog loses the upstream relationship or its target
+       branch, the dialog removes the preview and disables sync. A direct
+       change already in flight can finish.
     2. **Change GitHub PR base only** (direct API): lets users select from
        recommended/fetched branches or enter a custom branch name when truncated,
        warns explicitly that local commits are not rebased, enforces
        `expectedBaseRefName`, and recovers cleanly on `409 pr_base_mismatch`.
+  - Opening the dialog always issues a fresh `retarget-info` request (so a
+    popover prefetch plus dialog open may make two requests); the displayed
+    base and submitted `expectedBaseRefName` come from that live response.
+    An open response with an empty `baseRefName` becomes a load error. A 409
+    conflict disables both direct and sync submissions until the user reloads,
+    retains the selected branch across that reload, and clears the selection
+    if the branch is no longer in the candidate list.
   - Both sync prompt builders share one safe order: check `git status` and fetch
     → rebase locally → run targeted checks (stop on conflicts/failures) → stop
     and wait for explicit human confirmation → only then push and change the
     specified PR base. Footer actions keep a 44px touch target on mobile.
 - **`MergePrDialog.tsx`**:
   - Displays a stack guardrail warning when merging into an open upstream PR
-    branch or a merged upstream branch (with a quick link to open
-    `RetargetPrDialog` when available).
+    branch, a merged upstream branch, or a resolved non-default base branch
+    with no local upstream session; when a concrete upstream PR is known it
+    takes precedence over the generic non-default-base warning. A quick link
+    opens `RetargetPrDialog` when available.
   - After merging a PR that has known open downstream PRs in the workspace
     catalog, reports a concise non-blocking notice listing those downstream PRs.
 - **`PrDecisionConsole.tsx` & `PrPanelView.tsx`**:

@@ -70,5 +70,22 @@ export function SessionPrStackHint({
     );
   }
 
+  if (stackContext.targetsNonDefaultBranch && stackContext.baseRefName) {
+    return (
+      <div
+        className="flex items-start gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 py-1 text-xs text-muted-foreground"
+        data-web-shell-session-pr-stack-hint="non-default-base"
+        data-web-shell-session-pr-stack-pr={prNumber}
+      >
+        <GitBranchIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+        <span className="[overflow-wrap:anywhere]">
+          {t('sidebar.sessionPrStackNonDefaultBaseHint', {
+            base: stackContext.baseRefName,
+          })}
+        </span>
+      </div>
+    );
+  }
+
   return null;
 }

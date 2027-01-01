@@ -151,6 +151,7 @@ export interface SessionPrStackRetargetContext {
   lifecycle?: StackLifecycle;
   needsRetargetAfterUpstreamMerge: boolean;
   targetsOpenUpstreamPr: boolean;
+  targetsNonDefaultBranch?: boolean;
   recommendedBaseBranch?: string;
   syncFollowUpPrompt?: string;
   downstreamOpenPrs: readonly DownstreamStackedPrRef[];
@@ -182,6 +183,21 @@ function normalizedStackBranch(value: string | undefined): string | undefined {
   return trimmed.startsWith('origin/')
     ? trimmed.slice('origin/'.length)
     : trimmed;
+}
+
+export const STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL =
+  '__qwen_unresolved_default__';
+
+const FALLBACK_FEATURE_BRANCH_RE =
+  /^(?:feat|feature|fix|bugfix|hotfix|chore|refactor|perf|test|tests|docs|ci|build|deps|wip|topic)\//i;
+
+export function isFallbackFeatureBranchName(
+  value: string | undefined,
+): boolean {
+  const normalized = normalizedStackBranch(value);
+  return (
+    normalized !== undefined && FALLBACK_FEATURE_BRANCH_RE.test(normalized)
+  );
 }
 
 function withDisplayedPr(
@@ -233,6 +249,8 @@ export function deriveSessionPrStackRetargetContext(
   const baseRefName = displayedPr.baseRefName?.trim() || undefined;
   const headRefName = displayedPr.headRefName?.trim() || undefined;
   const normalizedDefaultBranch = resolveDefaultBranch(trunkOptions);
+  const isPrefetchProbe =
+    normalizedDefaultBranch === STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL;
   const isTrunkBranch = (value: string | undefined) =>
     normalizedDefaultBranch !== undefined
       ? normalizedStackBranch(value) === normalizedDefaultBranch
@@ -241,6 +259,10 @@ export function deriveSessionPrStackRetargetContext(
     displayedPr.state === 'merged' || displayedPr.state === 'closed';
   const baseIsResolvedTrunk =
     baseRefName !== undefined && isTrunkBranch(baseRefName);
+  const unresolvedFallbackBaseMightBeTrunk =
+    normalizedDefaultBranch === undefined &&
+    baseRefName !== undefined &&
+    !isFallbackFeatureBranchName(baseRefName);
 
   // Always compute known open downstream PRs targeting this PR's head branch
   // so post-merge notices can alert the user without auto-cascading.
@@ -271,7 +293,12 @@ export function deriveSessionPrStackRetargetContext(
     }
   }
 
-  if (isTerminal || !isDelivery(displayedPr) || baseIsResolvedTrunk) {
+  if (
+    isTerminal ||
+    !isDelivery(displayedPr) ||
+    baseIsResolvedTrunk ||
+    unresolvedFallbackBaseMightBeTrunk
+  ) {
     return {
       isStackedTarget: false,
       ...(baseRefName ? { baseRefName } : {}),
@@ -372,8 +399,18 @@ export function deriveSessionPrStackRetargetContext(
     upstreamPr.state !== 'closed' &&
     upstreamHeadMatchesBase;
 
+  const targetsNonDefaultBranch =
+    !needsRetargetAfterUpstreamMerge &&
+    !targetsOpenUpstreamPr &&
+    normalizedDefaultBranch !== undefined &&
+    !isPrefetchProbe &&
+    normalizedBase !== undefined &&
+    !baseIsTrunk;
+
   const isStackedTarget =
-    needsRetargetAfterUpstreamMerge || targetsOpenUpstreamPr;
+    needsRetargetAfterUpstreamMerge ||
+    targetsOpenUpstreamPr ||
+    targetsNonDefaultBranch;
 
   const recommendedBaseBranch = needsRetargetAfterUpstreamMerge
     ? normalizedStackBranch(upstreamPr?.baseRefName)
@@ -404,6 +441,7 @@ export function deriveSessionPrStackRetargetContext(
     ...(lifecycleAppliesToThisPr && lifecycle ? { lifecycle } : {}),
     needsRetargetAfterUpstreamMerge,
     targetsOpenUpstreamPr,
+    ...(targetsNonDefaultBranch ? { targetsNonDefaultBranch: true } : {}),
     ...(recommendedBaseBranch ? { recommendedBaseBranch } : {}),
     ...(syncFollowUpPrompt ? { syncFollowUpPrompt } : {}),
     downstreamOpenPrs,
@@ -535,8 +573,7 @@ export function deriveSessionPrStackRetargetContextForPr(
   pr: StackRetargetDisplayPr,
   trunkOptions?: StackTrunkOptions,
 ): SessionPrStackRetargetContext | undefined {
-  if (!sessions?.length) return undefined;
-  const knownSessions = mergeRememberedSessions(sessions);
+  const knownSessions = mergeRememberedSessions(sessions ?? []);
   const normalizedState: DaemonSessionPrInfo['state'] | undefined =
     pr.state === 'draft' ? 'open' : pr.state;
   let matched:
@@ -558,12 +595,11 @@ export function deriveSessionPrStackRetargetContextForPr(
       if (better) matched = { session, pr: candidate };
     }
   }
-  if (!matched && knownSessions.length === 0) return undefined;
   const ownerSession: DaemonSessionSummary =
     matched?.session ??
     ({
       sessionId: '__displayed_pr__',
-      workspaceCwd: knownSessions[0]!.workspaceCwd,
+      workspaceCwd: knownSessions[0]?.workspaceCwd ?? '',
       prs: [],
     } as DaemonSessionSummary);
   const displayedPr: DaemonSessionPrInfo = {

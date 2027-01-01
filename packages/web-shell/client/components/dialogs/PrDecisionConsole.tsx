@@ -67,6 +67,7 @@ import {
   type SessionPrRetargetHandlers,
 } from '../sidebar/session-pr-actions';
 import {
+  STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL,
   deriveSessionPrStackRetargetContextForPr,
   formatPrMergeSuccess,
   hasStackRelationship,
@@ -425,7 +426,7 @@ export function PrDecisionConsole({
               baseRefName: dialogPr.baseRefName,
               state: dialogPr.state,
             },
-            { defaultBranch: '__qwen_unresolved_default__' },
+            { defaultBranch: STACK_DEFAULT_BRANCH_PREFETCH_SENTINEL },
           )
         : undefined,
     [dialogPr, stackSessions],
