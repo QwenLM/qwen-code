@@ -27,6 +27,7 @@ import type {
 import { ModelImageUtils } from '../../../../utils/modelImageUtils.js';
 import { ModelThinkingUtils } from '../../../../utils/modelThinkingUtils.js';
 import { ModelWireUtils } from '../../../../utils/modelWireUtils.js';
+import { outputBudgetWireKey } from '../../../../utils/outputBudgetWireKey.js';
 
 /**
  * buildChatCompletionsStreamReq 的字段映射台账：
@@ -45,7 +46,9 @@ import { ModelWireUtils } from '../../../../utils/modelWireUtils.js';
  *     只声明文本分片，图片分片沿旧栈透传给兼容服务端）。isError 无 wire 字段。
  * - tools：type:function + function 包裹；空表整键不落。tool_choice 仅在有工具
  *   时落键，具名形态 → {type:'function', function:{name}}。
- * - Send maxOutputTokens as max_completion_tokens for OpenAI, max_tokens otherwise.
+ * - Send maxOutputTokens under the model's declared maxTokensField; when none is
+ *   declared, max_completion_tokens for api.openai.com and for GPT-5+ / o-series
+ *   ids, max_tokens otherwise. Only one of the two keys is sent.
  *   Pass through temperature, stop, top_p and top_k. Omit unset fields.
  * - 思考（仅模型支持思考时落键，不由预算推导档位）：显式关闭 →
  *   reasoning_effort:'none'；reasoning.effort → reasoning_effort；
@@ -96,9 +99,10 @@ export function buildChatCompletionsStreamReq(
   }
   if (config.context?.maxOutputTokens !== undefined) {
     const field =
-      endpointOrigin === 'https://api.openai.com'
+      model.maxTokensField ??
+      (endpointOrigin === 'https://api.openai.com'
         ? 'max_completion_tokens'
-        : 'max_tokens';
+        : outputBudgetWireKey(req.model));
     req[field] = config.context.maxOutputTokens;
   }
   if (sampling?.stop && sampling.stop.length > 0) {
