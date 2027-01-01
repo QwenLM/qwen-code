@@ -81,12 +81,12 @@ import {
 import { TurnNotificationNavigationContext } from './daemon/session/turn-notification-context';
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
 import {
-  isWebPreviewViewport,
   parseWebPreviewUrl,
   type WebPreviewState,
 } from './components/preview/web-preview';
 import {
   blankPreviewTab,
+  isTabViewport,
   livePreviewTab,
   removePendingPreviews,
   tabsWithPendingPreviews,
@@ -2654,10 +2654,7 @@ function parsePersistedArtifactPanelTab(
         workspaceCwd: tab['workspaceCwd'],
       } as PersistedArtifactPanelTab;
     case 'web_preview':
-      if (
-        typeof tab['url'] !== 'string' ||
-        !isWebPreviewViewport(tab['viewport'])
-      ) {
+      if (typeof tab['url'] !== 'string' || !isTabViewport(tab['viewport'])) {
         return;
       }
       return {
