@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,14 +18,26 @@ declare const __QWEN_WEB_SHELL__: string | undefined;
 
 export const isSingleFile = (): boolean => typeof __QWEN_VERSION__ === 'string';
 
+function readPackageVersion(): string {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const requireFromHere = createRequire(import.meta.url);
+  for (const rel of [
+    './package.json',
+    '../package.json',
+    '../../package.json',
+  ]) {
+    const candidate = path.resolve(moduleDir, rel);
+    if (existsSync(candidate)) {
+      return (requireFromHere(candidate) as { version: string }).version;
+    }
+  }
+  return (requireFromHere('../../package.json') as { version: string }).version;
+}
+
 const version =
   typeof __QWEN_VERSION__ === 'string'
     ? __QWEN_VERSION__
-    : (
-        createRequire(import.meta.url)('../../package.json') as {
-          version: string;
-        }
-      ).version;
+    : readPackageVersion();
 
 export const qwenServeHost: ServeHost = {
   // The release version, not the kernel's: Managed mode picks the runtime to

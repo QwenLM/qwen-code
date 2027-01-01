@@ -262,7 +262,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('team', {
         type: 'boolean',
         description:
-          'Preview: local team accounts (requires --managed, implies --managed-only). Loopback only. Use --open-with-auth for initial administrator setup. Members have account access only.',
+          'Preview: local team accounts (requires --managed, implies --managed-only). Loopback only. Use --open-with-auth for initial administrator setup. Members can discover assigned workspaces.',
       })
       .option('managed-only', {
         type: 'boolean',

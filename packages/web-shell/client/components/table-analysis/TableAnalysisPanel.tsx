@@ -55,7 +55,7 @@ export function TableAnalysisPanel({
   closeRef: Ref<HTMLButtonElement>;
   sample: ChartSample;
   source: TableSelection['source'];
-  canReport: () => boolean;
+  canReport: (recheck?: boolean) => boolean;
   snapshot?: () => string;
   valid: boolean;
   onInvalidate: () => void;

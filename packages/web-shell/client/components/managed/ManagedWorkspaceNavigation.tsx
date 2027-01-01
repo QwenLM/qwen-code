@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -40,8 +41,12 @@ import {
   type PersonalWorkerWorkspaceMeta,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
+import { PersonalWorkerWorkspaceMenu } from './compute-nodes/PersonalWorkerWorkspaceMenu';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
-import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
+import {
+  subscribeManagedWorkspaceRefresh,
+  subscribeManagedWorkspaceRemoval,
+} from './local-workspace-managed-import-state';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -85,6 +90,7 @@ export function ManagedWorkspaceNavigation({
   search,
   revision,
   onSelectWorkspace,
+  onClearWorkspace,
   onSelectSession,
   onWorkspacesChange,
   onWorkspaceRemoved,
@@ -113,6 +119,7 @@ export function ManagedWorkspaceNavigation({
   search: string;
   revision: number;
   onSelectWorkspace?: (workspaceId: string) => void;
+  onClearWorkspace?: () => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onWorkspacesChange?: (
     workspaces: ManagedAgentWorkspace[],
@@ -121,7 +128,7 @@ export function ManagedWorkspaceNavigation({
   onWorkspaceRemoved?: (workspaceId: string) => void;
   onWorkspaceRestored?: (workspaceId: string) => void;
   onWorkspaceRenamed?: (workspaceId: string, displayName: string) => void;
-  onArtifactLibraryChange?: (available: boolean) => void;
+  onArtifactLibraryChange?: (available: boolean | undefined) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
     target: ManagedGitTarget,
@@ -171,7 +178,7 @@ export function ManagedWorkspaceNavigation({
   }, [provider, clientId]);
   const removedButtonRef = useRef<HTMLButtonElement>(null);
   const fallbackFocusRef = useRef<HTMLSpanElement>(null);
-  const restoreFocusAfterMutation = () => {
+  const restoreFocusAfterMutation = useCallback(() => {
     // Radix restores focus from a timeout scheduled during unmount, so a
     // single 0ms timeout would be overridden and leave focus on the body.
     setTimeout(() => {
@@ -192,7 +199,7 @@ export function ManagedWorkspaceNavigation({
         focusApplied(fallbackFocusRef.current);
       }, 0);
     }, 0);
-  };
+  }, []);
   const [dataScope, setDataScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -204,15 +211,19 @@ export function ManagedWorkspaceNavigation({
   const [workspacePage, setWorkspacePage] =
     useState<Awaited<ReturnType<typeof binding.list>>>();
   const supported = workspacePage?.supported === true;
+  const artifactLibrarySupported = currentDataScope
+    ? Boolean(
+        workspacePage?.artifactLibrary === true &&
+          provider.workspaceArtifacts &&
+          provider.toolResults,
+      )
+    : undefined;
   const canOpenLibrary = Boolean(
-    workspacePage?.artifactLibrary === true &&
-      provider.workspaceArtifacts &&
-      provider.toolResults &&
-      onOpenArtifactLibrary,
+    artifactLibrarySupported && onOpenArtifactLibrary,
   );
   useEffect(() => {
-    onArtifactLibraryChange?.(canOpenLibrary);
-  }, [canOpenLibrary, onArtifactLibraryChange]);
+    onArtifactLibraryChange?.(artifactLibrarySupported);
+  }, [artifactLibrarySupported, onArtifactLibraryChange]);
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -254,6 +265,29 @@ export function ManagedWorkspaceNavigation({
         if (restoredId) callbacks.current.onWorkspaceRestored?.(restoredId);
       }),
     [provider.storageKey],
+  );
+
+  useEffect(
+    () =>
+      subscribeManagedWorkspaceRemoval(provider.storageKey, (removedId) => {
+        if (removedId) {
+          setWorkspaces((current) =>
+            current.filter((item) => item.workspaceId !== removedId),
+          );
+          mutationRevision.current++;
+          callbacks.current.onWorkspaceRemoved?.(removedId);
+          if (removedId === workspaceId && !sessionId) onClearWorkspace?.();
+          restoreFocusAfterMutation();
+        }
+        setExternalRevision((current) => current + 1);
+      }),
+    [
+      provider.storageKey,
+      workspaceId,
+      sessionId,
+      onClearWorkspace,
+      restoreFocusAfterMutation,
+    ],
   );
 
   useEffect(() => {
@@ -298,6 +332,7 @@ export function ManagedWorkspaceNavigation({
       (failure: unknown) => {
         if (abort.signal.aborted) return;
         setWorkspacePage(undefined);
+        setDataScope({ provider, clientId });
         setError(failure instanceof Error ? failure.message : String(failure));
         setLoading(false);
       },
@@ -402,6 +437,28 @@ export function ManagedWorkspaceNavigation({
   if (workspaceId && !groups.has(workspaceId)) {
     groups.set(workspaceId, { sessions: [] });
   }
+  const [knownNames, setKnownNames] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
+  useEffect(() => {
+    setKnownNames((prev) => {
+      const next = new Map(prev);
+      let changed = false;
+      for (const workspace of [
+        ...workspaces,
+        ...personalWorkerCatalog.workspaces,
+      ]) {
+        if (
+          workspace.displayName &&
+          next.get(workspace.workspaceId) !== workspace.displayName
+        ) {
+          next.set(workspace.workspaceId, workspace.displayName);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [workspaces, personalWorkerCatalog.workspaces]);
   if (workspaceFilterId === '__none__') {
     return null;
   }
@@ -429,7 +486,10 @@ export function ManagedWorkspaceNavigation({
       )}
       {visibleGroups.map(([id, group]) => {
         const label =
-          group.workspace?.displayName || id || t('managed.sessions');
+          group.workspace?.displayName ||
+          (id && knownNames.get(id)) ||
+          id ||
+          t('managed.sessions');
         const workerMeta = personalWorkerCatalog.getWorkspaceMeta(id);
         const searchHaystack = `${label} ${id ?? ''} ${workerMeta?.nodeDisplayName ?? ''} ${workerMeta?.canonicalRoot ?? ''}`;
         const matchesWorkspace =
@@ -447,6 +507,11 @@ export function ManagedWorkspaceNavigation({
         const mounted = id ? workspaceTargets?.get(id) : undefined;
         const target = mounted?.isConnected ? mounted : undefined;
         const key = JSON.stringify([provider.storageKey, clientId, id]);
+        const bindingRecord =
+          workerMeta &&
+          personalWorkerCatalog.workspaces.find(
+            (item) => item.workspaceId === id,
+          );
         const row = (
           <ManagedWorkspaceGroup
             key={key}
@@ -507,6 +572,25 @@ export function ManagedWorkspaceNavigation({
             workspaceId={id}
             label={label}
             workerMeta={workerMeta}
+            workerActions={
+              workerMeta && group.workspace?.state === 'active' ? (
+                <PersonalWorkerWorkspaceMenu
+                  key={JSON.stringify([
+                    personalWorkerCatalog.scopeKey,
+                    clientId,
+                    workerMeta.nodeId,
+                    workerMeta.canonicalRoot,
+                    bindingRecord?.markerId,
+                    bindingRecord?.registrationRevision,
+                  ])}
+                  legacyBinding={Boolean(
+                    bindingRecord && !bindingRecord.markerId,
+                  )}
+                  meta={workerMeta}
+                  label={label}
+                />
+              ) : undefined
+            }
             showExecutionBadge={Boolean(id && (workerMeta || hasWorkerContext))}
             sessions={visible}
             sessionId={sessionId}
@@ -526,7 +610,7 @@ export function ManagedWorkspaceNavigation({
                 : undefined
             }
             gitDiscoveryEnabled={Boolean(provider.gitDiscovery)}
-            onOpenGit={group.workspace ? onOpenGit : undefined}
+            onOpenGit={group.workspace && !workerMeta ? onOpenGit : undefined}
             onOpenGitHubPrs={
               !provider.githubPrs
                 ? undefined
@@ -616,6 +700,7 @@ function ManagedWorkspaceGroup({
   workspaceId,
   label,
   workerMeta,
+  workerActions,
   showExecutionBadge,
   gitScope,
   gitDiscoveryEnabled,
@@ -643,6 +728,7 @@ function ManagedWorkspaceGroup({
   workspaceId?: string;
   label: string;
   workerMeta?: PersonalWorkerWorkspaceMeta;
+  workerActions?: ReactNode;
   showExecutionBadge: boolean;
   gitScope?: { workspaceId: string; cwdRelative: string };
   gitDiscoveryEnabled: boolean;
@@ -795,7 +881,9 @@ function ManagedWorkspaceGroup({
       }
       sectionProps={sectionProps}
       headerRowProps={{
-        className: 'group/managed-workspace',
+        className: workerActions
+          ? 'group/managed-workspace flex-wrap [&>button]:basis-0!'
+          : 'group/managed-workspace',
         onContextMenu(event) {
           if (
             !workspaceId ||
@@ -818,12 +906,19 @@ function ManagedWorkspaceGroup({
         },
       }}
       headerActions={
-        workspaceId ? (
+        workspaceId &&
+        (onSelectWorkspace ||
+          workerActions ||
+          showGitMenu ||
+          onOpenGitHubPrs ||
+          onOpenArtifactLibrary) ? (
           <div
             className={cn(
               sidebarStyles.workspaceHeaderActions,
               mixed && sidebarStyles.inlineWorkspaceActions,
-              'pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100',
+              workerActions
+                ? 'contents! [@media(hover:hover)_and_(pointer:fine)]:[&>button]:opacity-0 group-hover/managed-workspace:[&>button]:opacity-100 group-focus-within/managed-workspace:[&>button]:opacity-100 [[data-action-sheet]_&]:[&>button]:opacity-100'
+                : 'pointer-events-none opacity-0 group-hover/managed-workspace:pointer-events-auto group-hover/managed-workspace:opacity-100 group-focus-within/managed-workspace:pointer-events-auto group-focus-within/managed-workspace:opacity-100 [@media(pointer:coarse)]:pointer-events-auto [@media(pointer:coarse)]:opacity-100 [[data-action-sheet]_&]:pointer-events-auto [[data-action-sheet]_&]:opacity-100',
             )}
             data-workspace-actions=""
           >
@@ -1008,6 +1103,7 @@ function ManagedWorkspaceGroup({
                 <SquarePenIcon size={16} strokeWidth={1.2} aria-hidden="true" />
               </button>
             )}
+            {workerActions}
           </div>
         ) : undefined
       }
