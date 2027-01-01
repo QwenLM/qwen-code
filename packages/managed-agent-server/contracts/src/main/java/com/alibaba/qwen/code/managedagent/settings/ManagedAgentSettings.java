@@ -11,6 +11,10 @@ public interface ManagedAgentSettings {
         return false;
     }
 
+    public default boolean defaultWorkspaceSessionsToPrivate() {
+        return false;
+    }
+
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();
