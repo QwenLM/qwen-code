@@ -964,35 +964,53 @@ describe('double-tap window cancel points and overflow affordance root cause', (
     expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
   });
 
-  it('drops the Collapse affordance when filtering every row away while expanded', () => {
-    const { container, portalRoot } = renderTable([
-      <thead key="h">
-        <tr>
-          <th>Note</th>
-        </tr>
-      </thead>,
-      <tbody key="b">
-        <tr>
-          <td>{'B'.repeat(80)}</td>
-        </tr>
-      </tbody>,
-    ]);
-    expect(textButton(container, 'Collapse text')).toBeDefined();
-    click(container.querySelector('button[aria-label="Filter Note"]')!);
-    const textInput = portalRoot.querySelector<HTMLInputElement>(
-      'input[name="markdown-table-text-filter-0"]',
-    )!;
-    const setter = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )?.set;
-    act(() => {
-      setter?.call(textInput, 'zzz-no-match');
-      textInput.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    click(textButton(portalRoot, 'Confirm'));
-    expect(container.textContent).not.toContain('Collapse text');
-  });
+  it.each(['fits', 'zzz-no-match'])(
+    'clears measured overflow after filtering to "%s"',
+    (query) => {
+      const { container, portalRoot } = renderTable([
+        <thead key="h">
+          <tr>
+            <th>Note</th>
+          </tr>
+        </thead>,
+        <tbody key="b">
+          <tr>
+            <td>{'B'.repeat(80)}</td>
+          </tr>
+          <tr>
+            <td>fits</td>
+          </tr>
+        </tbody>,
+      ]);
+      const overflowing = dataCell(container, 0, 0).querySelector(
+        '[data-clamp-node="cell"]',
+      )!;
+      const fitting = dataCell(container, 1, 0).querySelector(
+        '[data-clamp-node="cell"]',
+      )!;
+      Object.defineProperty(overflowing, 'clientHeight', { value: 24 });
+      Object.defineProperty(overflowing, 'scrollHeight', { value: 96 });
+      Object.defineProperty(fitting, 'clientHeight', { value: 24 });
+      click(textButton(container, 'Collapse text'));
+      click(textButton(container, 'Expand text'));
+      expect(textButton(container, 'Collapse text')).toBeDefined();
+      click(container.querySelector('button[aria-label="Filter Note"]')!);
+      const textInput = portalRoot.querySelector<HTMLInputElement>(
+        'input[name="markdown-table-text-filter-0"]',
+      )!;
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      act(() => {
+        setter?.call(textInput, query);
+        textInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      click(textButton(portalRoot, 'Confirm'));
+      expect(container.contains(fitting)).toBe(query === 'fits');
+      expect(container.textContent).not.toMatch(/(?:Expand|Collapse) text/);
+    },
+  );
 
   it('treats a number filter that cannot compare against the column dimension as inactive', () => {
     const { container, portalRoot } = renderTable(bench);

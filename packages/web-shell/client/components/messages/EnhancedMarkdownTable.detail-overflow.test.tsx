@@ -93,13 +93,13 @@ describe('row detail overflow measurement on detail column changes', () => {
     Object.defineProperty(Element.prototype, 'scrollHeight', {
       configurable: true,
       get(this: Element) {
-        return this.matches('[class*="detailValueText"]') ? 120 : 0;
+        return this.matches('[data-clamp-node="detail-value"]') ? 120 : 0;
       },
     });
     Object.defineProperty(Element.prototype, 'clientHeight', {
       configurable: true,
       get(this: Element) {
-        return this.matches('[class*="detailValueText"]') ? 24 : 0;
+        return this.matches('[data-clamp-node="detail-value"]') ? 24 : 0;
       },
     });
     try {
