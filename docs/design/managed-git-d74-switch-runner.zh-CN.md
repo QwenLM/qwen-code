@@ -8,7 +8,7 @@ Phase 3 切片 **D74** 在 `packages/managed-agent-server` 持久层为 `switchB
 
 D74 具体完成四项工作：
 
-1. 在 `WorkspaceGitMutationsWire.checkPlan` 中将 `switchBranch` 的计划守卫收紧到完整的六字段快照约束（`head`、`symbolicRef`、`index`、`files`、`refs`、`config`）。
+1. 在 `WorkspaceGitMutationsWire.checkPlan` 中校验完整六字段快照（`head`、`symbolicRef`、`index`、`files`、`refs`、`config`），并对其中四个字段收紧 `switchBranch` 计划守卫。
 2. 在不扩大 `WorkspaceGitLocalRunner.REF_WRITES` 的前提下，扩展 `WorkspaceGitLocalRunner` 通过 `gitPlan` + `gitRefs`（`REFS`）受控派发 `switchBranch`，并增加独立的 Worker 能力位 `workspaceGitSwitchPlan: 1` 校验（缺位 fail-closed 拒绝）。
 3. 核查并补测试钉死会话工作区（linked session worktree）拒绝 `switchBranch` 的全部路径，覆盖 `WorkspaceGitAccess`、`WorkspaceGitMutations` 与 `WorkspaceGitLocalRunner`。
 4. 只读调查后续 **S3** 开放生产装配前「工作区默认检出无并发活跃会话/回合」的并发安全风险，作为 S3 前置门控写入本文档。
@@ -39,7 +39,8 @@ D74 将 `checkPlan` 收紧为：
    - `!before.symbolicRef.equals(intended.symbolicRef)` —— 禁止无变化的分支切换；
    - `before.refs.equals(intended.refs)` —— 禁止修改任何 refs；
    - `before.config.equals(intended.config)` —— 禁止修改 git config；
-   - `before.files.equals(intended.files)` —— 要求切换前后均保持干净工作区快照。
+   - `before.files.equals(intended.files)` —— 要求计划不得改变 Worker 提供的工作区摘要。该值由 Worker 计算：现网 `refs.ts` 目前摘要的是常量（`hash('[]')`），因此本条款只能禁止计划改动该字段，并不能自行证明工作树干净；派发时的工作树清洁由 Worker 的 `git status --porcelain -z --untracked-files=all` 检查把关，宿主若要获得独立证据须由 D73 摘要真实工作树（参见缺口 5）。
+   - `DigestUtils.sha256Hex("refs/heads/" + input.name).equals(intended.symbolicRef)` —— 计划的目标必须是请求中指定的那条分支；切到别的分支或 detached `HEAD`（Worker 会把字面量 `HEAD` 哈希后作为 symbolicRef）一律拒绝。
 4. 允许 `head` 与 `index` 各自独立变化或保持不变：
    - 同一 commit / 同一树的两条分支切换：`head` 与 `index` 合法保持不变；
    - 不同 commit / 同一树：`head` 变化、`index` 合法保持不变；
@@ -58,10 +59,10 @@ D74 将 `checkPlan` 收紧为：
     - `workspaceGitRefs: 1`
     - `workspaceGitRefsPlan: 1`
     - `workspaceGitSwitchPlan: 1`
-  - 缺失、`null`、`0`、`2`、字符串 `"1"`、布尔值 `true`、重复 JSON 键或空字节数组一律 fail-closed 抛出 `503 workspace_git_unavailable`。
+  - 缺失、`null`、`0`、`2`、字符串 `"1"`、布尔值 `true`、重复 JSON 键或 `null`/空字节数组一律 fail-closed 抛出 `503 workspace_git_unavailable`。
 - **`switchBranch` 规划前与预留前双重能力校验**：
-  - 现网 `packages/serve/src/managed-git/refs/refs.ts` 中历史 `switchBranch` 分支在 `phase === 'prepare'` 时未做只读早退（仅由 `managed-workspace-git.ts` 顶层拦截）。而 `inspect("refs")` 只检查了 `workspaceGitRefs` 与 `workspaceGitRefsPlan`。
-  - 因此 `WorkspaceGitLocalRunner.prepare` 对 `switchBranch` 会在发起 `gitPlan`（`phase: "prepare"`）的 `supervisor.read(...)` **之前**即执行 `requireCapabilities(supervisor.capabilities(), true, true)`，并在 `claim.attempt.reserve(root)` **之前**再次复核。
+  - 现网没有任何 Worker 实现只读的 `switchBranch` 计划：`managed-workspace-git.ts:411-413` 在变更入口直接拒绝该操作，`refs.ts:192-195` 对 `switchBranch` 的任何 `phase` 也直接拒绝。这两处正是 D73（#23730）在宣告 `workspaceGitSwitchPlan: 1` 时要放开的两道门。由于 `inspect("refs")` 只检查 `workspaceGitRefs` 与 `workspaceGitRefsPlan`，宿主若擅自向 `switchBranch` 发起 `gitPlan` `prepare` 探针，就是在信任一条没有任何 Worker 验证过的路径。
+  - 因此 `WorkspaceGitLocalRunner.prepare` 对 `switchBranch` 会在发起 `gitPlan`（`phase: "prepare"`）的 `supervisor.read(...)` **之前**即执行 `requireCapabilities(supervisor.capabilities(), true, true)`，并在 `claim.attempt.reserve(root)` **之前**再次复核，确保未宣告该能力位的 Worker 既不会被探针、也不会被预留。
   - 缺少 `workspaceGitSwitchPlan: 1` 的旧 Worker 既不会收到 `switchBranch` 的 `gitPlan` `prepare` 探针，也不会进入隔离域预留。
   - 其余写操作保持原有在 `reserve` 前单次复核的行为不变。
 - **路由行为**：
@@ -92,12 +93,12 @@ D74 将 `checkPlan` 收紧为：
    - `WorkspaceGitFence.requireIdle`（`WorkspaceGitFence.java:117-119`）在获取物理围栏时已查询 `ma_turn JOIN ma_session`（匹配 `s.workspace_storage_id = storage` 且 `t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')`），存在任一在跑回合即抛 `409 workspace_busy`。
 2. **与并发新回合 / 用户 Shell / Runtime / 文件上传的双向互斥已成立**：
    - `WorkspaceGitFence.acquire`（`WorkspaceGitFence.java:64-70`）在 `ma_storage_owner` 行锁下原子占有 `holder_id = workspace-git:...`，要求 `member_count = 0`、`holder_id IS NULL`、`maintenance_id IS NULL`、`binding_id IS NULL`、`runtime_generation IS NULL`、`runtime_session_id IS NULL`。
-   - `AgentSessionCommands.insertTurnCommand`（`AgentSessionCommands.java:115`）与 `UserShellAdmission.requireIdleForUserShell`（`UserShellAdmission.java:25`）均调用 `WorkspaceMigrationAdmission.requireOpenForAdmission(...)`，对 `ma_storage_owner` 加锁并通过 `StorageOwnerMembership.rejectGitHolder(...)`（`WorkspaceMigrationAdmission.java:118-120`）拒绝新准入。
+   - `AgentSessionCommands.insertTurnCommand`（`AgentSessionCommands.java:113`）与 `UserShellAdmission.requireIdleForUserShell`（`UserShellAdmission.java:26`）均调用 `WorkspaceMigrationAdmission.requireOpenForAdmission(...)`，对 `ma_storage_owner` 加锁并通过 `StorageOwnerMembership.rejectGitHolder(...)`（`WorkspaceMigrationAdmission.java:118-120`）拒绝新准入。
    - `RuntimeAdmissionFences`（`RuntimeAdmissionFences.java:128, 170`）在 Runtime 绑定、会话与工具执行准入时同样调用 `StorageOwnerMembership.rejectGitHolder(...)`。
    - `WorkspaceFileUploadStore`（`WorkspaceFileUploadStore.java:309`）校验 `StorageOwnerMembership.membersAllowed(...)` 并维护 `member_count`。
 3. **活跃 Runtime 会话、未结工具执行、控制派发、子工作区及工作树切换状态均已受控**：
-   - `WorkspaceGitFence.requireIdle`（`WorkspaceGitFence.java:111-126`）同时拒绝未丢弃的 `CHILD_GIT` 子工作区、`ma_operation_work` 中的 `CONTROL_DISPATCH`、未释放的 `ma_runtime_session`（`session_state NOT IN ('RELEASED', 'FAILED')` 或 `mount_operation_id IS NOT NULL` 或 `execution_storage_id = physical`）以及未结算的 `ma_tool_execution`（`execution_state NOT IN ('SETTLED', 'ABANDONED')`）。
-   - `WorkspaceGitFence.verifyRepository`（`WorkspaceGitFence.java:144-168`）锁定全部非 `REMOVED` 的 `ma_session_worktree` 行并要求处于 `READY`（拦截 `PREPARING`/`REMOVING`/`BLOCKED`）。
+   - `WorkspaceGitFence.requireIdle`（`WorkspaceGitFence.java:108`）同时拒绝未丢弃的 `CHILD_GIT` 子工作区、`ma_operation_work` 中的 `CONTROL_DISPATCH`、未释放的 `ma_runtime_session`（`session_state NOT IN ('RELEASED', 'FAILED')` 或 `mount_operation_id IS NOT NULL` 或 `execution_storage_id = physical`）以及未结算的 `ma_tool_execution`（`execution_state NOT IN ('SETTLED', 'ABANDONED')`）。
+   - `WorkspaceGitFence.verifyRepository`（`WorkspaceGitFence.java:135-175`）锁定全部非 `REMOVED` 的 `ma_session_worktree` 行并要求处于 `READY`（拦截 `PREPARING`/`REMOVING`/`BLOCKED`）。
 
 ### 面向 `switchBranch` 仍存在的缺口（S3 强制前置门控）
 
@@ -113,7 +114,7 @@ D74 将 `checkPlan` 收紧为：
      - `ma_turn.status = 'RECOVERY_BLOCKED'`（暂停等待恢复的回合，恢复后仍会作用于默认检出；参见 `ManagedStatusQueryStore.java:143`、`ContextCompressionAdmission.java:32`、`UserShellAdmission.java:33`）；
      - `ma_user_message.state IN ('queued', 'claimed', 'recovery_blocked')`（用户在旧分支下已排队的输入消息，Git 围栏释放后会立刻被调度器在新分支上启动；参见 `UserShellAdmission.java:31`、`IdleBindingCheck.java:63`）；
      - `ma_session_record` 中未过期且待审批的 `ACTION` 记录（`record_kind = 'ACTION' AND state = 'requested'`；参见 `WorkspaceMigrationStore.java:408-411`）；
-     - `ma_session.status = 'IMPORTING'`、未结会话操作（`CLOSE`、`ARCHIVE`、`DELETE`、`ACTION_RESPONSE`、`CWD_CHANGE`、`TASK_CANCEL`、`CONTEXT_COMPRESSION`）或未结 `SESSION_COMMAND` 回执（参见 `WorkspaceMigrationStore.java:373-389`）。
+     - `ma_session.status = 'IMPORTING'`、未结会话操作（`CLOSE`、`ARCHIVE`、`DELETE`、`ACTION_RESPONSE`、`CWD_CHANGE`、`TASK_CANCEL`）或未结 `SESSION_COMMAND` 回执（参见 `WorkspaceMigrationStore.java:373-389`）。
    - **S3 建议**：扩展 `WorkspaceGitFence.requireIdle`（至少针对改写工作树的 `switchBranch`），对共享该存储（尤其是未绑定 `READY` `ma_session_worktree`、直接使用默认检出）的会话，一并拦截 `RECOVERY_BLOCKED` 回合、待消费 `ma_user_message`、未过期 `ACTION` 审批与未结会话操作。
 
 3. **缺口 3 — 回合间隙中处于空闲态的 `ACTIVE` 会话（产品策略门控）**：
@@ -121,16 +122,22 @@ D74 将 `checkPlan` 收紧为：
    - 此时执行 `switchBranch` 会改变默认检出工作树，使该空闲会话历史上下文与磁盘分支不一致，其下一回合将在新分支上运行。
    - **S3 建议**：在 S3 开放前明确产品策略——允许在默认检出会话处于回合间隙空闲态时切换分支（对齐本地 IDE 体验，并在 Web Shell 检测到共享默认检出的其他活跃会话时给出提示），或要求默认检出无其他活跃会话。
 
-4. **缺口 4 — S3 装配与 Worker 就绪核对清单**：
-   - Worker 侧（`packages/serve`）必须先实现严格**只读**的 `switchBranch` `gitPlan` `prepare` 逻辑（绝不在 `prepare` 阶段执行 `git switch`），并在准确计算 `intended` 后才对外宣告 `workspaceGitSwitchPlan: 1`。
-   - `ManagedLocalGitConfiguration.Scope.from` 在允许 `switchBranch` 时必须同时要求配置包含 `"refs"`，且 `workspaceGitWitness` 必须改调三参重载 `WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), needsRefs, needsSwitch)`。
+4. **缺口 4 — 监督写域把检出目录保持为只读（`LinuxGitSupervisor.java:122-125`）**：
+   - 写域把整个检出以 `--ro-bind` 挂载，只把 `.git` 重新 bind 为可写。需要改写工作树文件的 `git switch` 因此会以 `EROFS` 失败；目前被 Worker 自身对 `switchBranch` 的拒绝掩盖。
+   - `WorkspaceGitMutations.dispatch` 会把 `runner.run` 开始之后的任何失败置为 `blocked`（`error: reconciliation_required`），且**刻意不释放**物理围栏（`WorkspaceGitMutations.java:219-222`），所以该失败模式会让 `ma_storage_owner.holder_id` 一直占用到人工对账为止。
+   - **S3 建议**：先决策并实现「可切换的写域如何暴露工作树」（只对 `switchBranch` 把检出 bind 为可写，或新增专用的工作树写域），同时重新评审现有「写域只修改 `.git`」不变式，并把 `blocked` 行的对账入口写进文档。
+
+5. **缺口 5 — S3 装配与 Worker 就绪核对清单**：
+   - Worker 侧（`packages/serve`）必须先放开两处 `switchBranch` 门（`managed-workspace-git.ts:411-413`、`refs.ts:192-195`），实现严格**只读**的 `switchBranch` `gitPlan` `prepare`，并仅在该规划器既只读又精确之后才宣告 `workspaceGitSwitchPlan: 1`。
+   - 该规划器必须精确预测 `intended`：`actual` 要求六字段全部等于 `intended`，其中包括切换后的 `index` 摘要（例如把目标树写入临时 index 再摘要）；若宿主需要独立证据证明工作树干净，`files` 也必须改为真实工作树摘要而不是常量 `hash('[]')`。
+   - `ManagedLocalGitConfiguration.Scope.from` 目前只通过 `REF_WRITES` 把 `"switchBranch"` 与 `"refs"` 联动，而本切片刻意保持 `REF_WRITES` 不变，因此 S3 必须补上显式的 `switchBranch` 到 `refs` 联动及其测试；`workspaceGitWitness` 还必须改调三参 `WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), needsRefs, needsSwitch)`。
    - `WorkspaceGitCapabilities.ALLOWED_OPERATIONS` 与 `WorkspaceGitService.OPERATIONS` / `authorized(...)` 须以「仅工作区级（禁 `sessionId`）的 refs 家族写操作」口径接入 `switchBranch`。
 
 ## 验收标准
 
-1. `WorkspaceGitMutationsWire.checkPlan` 校验 `before` 与 `intended` 均为合法六字段快照，并对 `switchBranch` 严格要求 `symbolicRef` 必变、`refs`/`config`/`files` 不变、`head`/`index` 各自允许变化或不变。
+1. `WorkspaceGitMutationsWire.checkPlan` 校验 `before` 与 `intended` 均为合法六字段快照，并对 `switchBranch` 严格要求 `symbolicRef` 必变且 `intended.symbolicRef` 指向请求的分支、`refs`/`config`/`files` 不变、`head`/`index` 各自允许变化或不变。
 2. `WorkspaceGitLocalRunner.REF_WRITES` 保持 `createBranch`/`addRemote`/`setRemote`/`removeRemote` 不变。
-3. `WorkspaceGitLocalRunner` 将 `switchBranch` 路由至 `gitPlan`（`prepare`/`actual`）与 `gitRefs`（`run`），在 `gitPlan` `prepare` 之前及 `reserve` 之前强制校验 `workspaceGitSwitchPlan: 1`（连同既有四项能力位），旧 Worker 缺位时 fail-closed 抛 `503` 且绝不触发 `gitPlan` 读取或隔离域预留。
+3. `WorkspaceGitLocalRunner` 将 `switchBranch` 路由至 `gitPlan`（`prepare`/`actual`）与 `gitRefs`（`run`），在 `gitPlan` `prepare` 之前及 `reserve` 之前强制校验 `workspaceGitSwitchPlan: 1`（连同既有四项能力位），旧 Worker 缺位时在 runner 层 fail-closed 抛 `503 workspace_git_unavailable`（经编排器收敛为 `409 workspace_git_conflict`），且绝不触发 `gitPlan` 读取或隔离域预留。
 4. 链接会话工作区在 `WorkspaceGitAccess`（`resolve`/`recheck`/`recheckHeld`）、`WorkspaceGitMutations` 与 `WorkspaceGitLocalRunner`（`inspect`/`begin`）上均拒绝 `switchBranch`，无任何 supervisor 调用与 journal 写入。
 5. `ManagedLocalGitConfigurationTest` 与 `ManagedWorkspaceGitConfigurationTest` 断言不受影响，生产配置默认仍拒绝 `switchBranch`。
 6. 在 `WorkspaceGitMutationsTest`、`WorkspaceGitLocalRunnerTest` 与 `WorkspaceGitAccessTest` 中补齐上述全部场景的聚焦回归测试。

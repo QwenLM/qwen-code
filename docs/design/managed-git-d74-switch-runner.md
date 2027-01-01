@@ -8,7 +8,7 @@ Phase 3 slice **D74** prepares the `packages/managed-agent-server` persistence l
 
 Specifically, D74:
 
-1. Tightens `WorkspaceGitMutationsWire.checkPlan` for `switchBranch` across all six snapshot fields (`head`, `symbolicRef`, `index`, `files`, `refs`, `config`).
+1. Validates all six snapshot fields (`head`, `symbolicRef`, `index`, `files`, `refs`, `config`) in `WorkspaceGitMutationsWire.checkPlan` and tightens four of them for `switchBranch`.
 2. Extends `WorkspaceGitLocalRunner` to route `switchBranch` through `gitPlan` + `gitRefs` (`REFS`) only when the worker explicitly advertises `workspaceGitSwitchPlan: 1` alongside the existing four refs/index/plan capability bits, without expanding `WorkspaceGitLocalRunner.REF_WRITES`.
 3. Audits and pins linked-session worktree rejection paths for `switchBranch` across `WorkspaceGitAccess`, `WorkspaceGitMutations`, and `WorkspaceGitLocalRunner`.
 4. Records a read-only concurrency and active-session risk analysis as mandatory pre-gates for the future **S3** production wiring slice.
@@ -39,7 +39,8 @@ D74 tightens `checkPlan` as follows:
    - `!before.symbolicRef.equals(intended.symbolicRef)` — switching to the already-active branch is rejected.
    - `before.refs.equals(intended.refs)` — branch switching must not create, delete, or move any refs.
    - `before.config.equals(intended.config)` — branch switching must not alter Git config.
-   - `before.files.equals(intended.files)` — clean working-tree snapshot invariant must hold across the planned transition.
+   - `before.files.equals(intended.files)` — the plan must not change the worker's working-tree digest. The value is worker-supplied: upstream `refs.ts` currently digests a constant (`hash('[]')`), so this clause forbids a plan from changing the field but cannot by itself prove the tree is clean; dispatch-time cleanliness is enforced by the worker's `git status --porcelain -z --untracked-files=all` check, and independent host-side evidence requires D73 to digest the real tree (see Gap 5).
+   - `DigestUtils.sha256Hex("refs/heads/" + input.name).equals(intended.symbolicRef)` — the planned target must be the branch that was requested, so a plan that switches to a different branch (or to a detached `HEAD`, which the worker hashes as the literal `HEAD`) is rejected.
 4. Allows `head` and `index` to either change or stay unchanged:
    - Same commit / same tree across two branch names: `head` and `index` legitimately remain equal.
    - Different commit / same tree: `head` changes while `index` legitimately remains equal.
@@ -58,9 +59,9 @@ Any violation fails `checkPlan` before `isolationId` is journaled, triggering `W
     - `workspaceGitRefs: 1`
     - `workspaceGitRefsPlan: 1`
     - `workspaceGitSwitchPlan: 1`
-  - Missing, `null`, `0`, `2`, string `"1"`, boolean `true`, duplicate JSON keys, or `null` capability payloads all fail closed with `503 workspace_git_unavailable`.
+  - Missing, `null`, `0`, `2`, string `"1"`, boolean `true`, duplicate JSON keys, or `null`/empty capability payloads all fail closed with `503 workspace_git_unavailable`.
 - **Two-Stage Pre-Probe and Pre-Reserve Check for `switchBranch`**:
-  - In `packages/serve/src/managed-git/refs/refs.ts`, legacy `switchBranch` code did not short-circuit on `phase === 'prepare'` (only `managed-workspace-git.ts` blocked it at the top level). Because `inspect("refs")` only checks `workspaceGitRefs` and `workspaceGitRefsPlan`, `WorkspaceGitLocalRunner.prepare` checks `requireCapabilities(supervisor.capabilities(), true, true)` **before** sending `gitPlan` (`phase: "prepare"`) to `supervisor.read(...)` for `switchBranch`, and rechecks it right **before** `claim.attempt.reserve(root)`.
+  - No worker implements a read-only `switchBranch` plan today: `managed-workspace-git.ts:411-413` rejects the operation at the mutation entry and `refs.ts:192-195` rejects any `phase` for `switchBranch`. Those are precisely the two gates D73 (#23730) lifts when it advertises `workspaceGitSwitchPlan: 1`. Because `inspect("refs")` only checks `workspaceGitRefs` and `workspaceGitRefsPlan`, a host that probed `gitPlan` `prepare` for `switchBranch` would be trusting a path no worker has validated; `WorkspaceGitLocalRunner.prepare` therefore checks `requireCapabilities(supervisor.capabilities(), true, true)` **before** sending `gitPlan` (`phase: "prepare"`) to `supervisor.read(...)` for `switchBranch`, and rechecks it right **before** `claim.attempt.reserve(root)`, so an unadvertised worker is never probed and never reserves.
   - An older worker lacking `workspaceGitSwitchPlan: 1` therefore never receives a `gitPlan` `prepare` probe for `switchBranch` and never reserves an isolation domain.
   - Non-`switchBranch` operations keep the exact existing single capability check before `reserve`.
 - **Routing**:
@@ -91,12 +92,12 @@ Before **S3** enables production wiring for `switchBranch` in `ManagedLocalGitCo
    - `WorkspaceGitFence.requireIdle` (`WorkspaceGitFence.java:117-119`) already refuses with `409 workspace_busy` if any session bound to `storage_id` has a row in `ma_turn` with `status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')`.
 2. **Mutual Exclusion Against Concurrent New Turns, User Shell, Runtimes, and Uploads**:
    - `WorkspaceGitFence.acquire` (`WorkspaceGitFence.java:64-70`) atomically acquires `ma_storage_owner.holder_id = workspace-git:...` under `FOR UPDATE`, requiring `member_count = 0`, `holder_id IS NULL`, `maintenance_id IS NULL`, `binding_id IS NULL`, `runtime_generation IS NULL`, and `runtime_session_id IS NULL`.
-   - `AgentSessionCommands.insertTurnCommand` (`AgentSessionCommands.java:115`) and `UserShellAdmission.requireIdleForUserShell` (`UserShellAdmission.java:25`) call `WorkspaceMigrationAdmission.requireOpenForAdmission(...)`, which locks `ma_storage_owner` and calls `StorageOwnerMembership.rejectGitHolder(...)` (`WorkspaceMigrationAdmission.java:118-120`).
+   - `AgentSessionCommands.insertTurnCommand` (`AgentSessionCommands.java:113`) and `UserShellAdmission.requireIdleForUserShell` (`UserShellAdmission.java:26`) call `WorkspaceMigrationAdmission.requireOpenForAdmission(...)`, which locks `ma_storage_owner` and calls `StorageOwnerMembership.rejectGitHolder(...)` (`WorkspaceMigrationAdmission.java:118-120`).
    - `RuntimeAdmissionFences` (`RuntimeAdmissionFences.java:128, 170`) calls `StorageOwnerMembership.rejectGitHolder(...)` on runtime binding/session/tool admission.
    - `WorkspaceFileUploadStore` (`WorkspaceFileUploadStore.java:309`) checks `StorageOwnerMembership.membersAllowed(...)` and tracks active uploads via `member_count`.
 3. **Live Runtime Sessions, Tool Executions, Control Dispatch, Child Workspaces, and Worktree Transitions**:
-   - `WorkspaceGitFence.requireIdle` (`WorkspaceGitFence.java:111-126`) blocks non-discarded `CHILD_GIT` workspaces, `CONTROL_DISPATCH` rows in `ma_operation_work`, live `ma_runtime_session` rows (`session_state NOT IN ('RELEASED', 'FAILED')` or `mount_operation_id IS NOT NULL` or `execution_storage_id = physical`), and unsettled `ma_tool_execution` rows (`execution_state NOT IN ('SETTLED', 'ABANDONED')`).
-   - `WorkspaceGitFence.verifyRepository` (`WorkspaceGitFence.java:144-168`) locks non-`REMOVED` `ma_session_worktree` rows `FOR UPDATE` and requires every row to be `READY`.
+   - `WorkspaceGitFence.requireIdle` (`WorkspaceGitFence.java:108`) blocks non-discarded `CHILD_GIT` workspaces, `CONTROL_DISPATCH` rows in `ma_operation_work`, live `ma_runtime_session` rows (`session_state NOT IN ('RELEASED', 'FAILED')` or `mount_operation_id IS NOT NULL` or `execution_storage_id = physical`), and unsettled `ma_tool_execution` rows (`execution_state NOT IN ('SETTLED', 'ABANDONED')`).
+   - `WorkspaceGitFence.verifyRepository` (`WorkspaceGitFence.java:135-175`) locks non-`REMOVED` `ma_session_worktree` rows `FOR UPDATE` and requires every row to be `READY`.
 
 ### Remaining Gaps Specific to `switchBranch` (Mandatory S3 Pre-Gates)
 
@@ -112,7 +113,7 @@ Unlike `stage` / `unstage` / `commit` / `createBranch` / `*Remote`, **`switchBra
      - `ma_turn.status = 'RECOVERY_BLOCKED'` (turns paused for recovery that will resume against the default checkout; compare `ManagedStatusQueryStore.java:143`, `ContextCompressionAdmission.java:32`, `UserShellAdmission.java:33`).
      - `ma_user_message.state IN ('queued', 'claimed', 'recovery_blocked')` (user prompts already queued against the previous branch that the queue dispatcher will launch on the new branch immediately after the fence releases; compare `UserShellAdmission.java:31`, `IdleBindingCheck.java:63`).
      - Open non-expired `ACTION` approval records in `ma_session_record` (`record_kind = 'ACTION' AND state = 'requested'`; compare `WorkspaceMigrationStore.java:408-411`).
-     - `ma_session.status = 'IMPORTING'`, open session operations (`CLOSE`, `ARCHIVE`, `DELETE`, `ACTION_RESPONSE`, `CWD_CHANGE`, `TASK_CANCEL`, `CONTEXT_COMPRESSION`), or pending `SESSION_COMMAND` receipts (`WorkspaceMigrationStore.java:373-389`).
+     - `ma_session.status = 'IMPORTING'`, open session operations (`CLOSE`, `ARCHIVE`, `DELETE`, `ACTION_RESPONSE`, `CWD_CHANGE`, `TASK_CANCEL`), or pending `SESSION_COMMAND` receipts (`WorkspaceMigrationStore.java:373-389`).
    - **S3 Action**: Extend the authoritative fence idle check (at minimum for worktree-rewriting operations such as `switchBranch`) to reject unsettled `RECOVERY_BLOCKED` turns, pending `ma_user_message` entries, non-expired `ACTION` approvals, and open session operations on sessions sharing the workspace storage (or specifically default-checkout sessions lacking a `READY` `ma_session_worktree`).
 
 3. **Gap 3 — Idle `ACTIVE` Sessions Between Turns on the Default Checkout (Product Policy Gate)**:
@@ -120,16 +121,22 @@ Unlike `stage` / `unstage` / `commit` / `createBranch` / `*Remote`, **`switchBra
    - Switching branches underneath an idle `ACTIVE` session changes files relative to its earlier conversation history; its next turn will observe the new branch.
    - **S3 Action**: Explicitly confirm the product policy before enabling S3: either allow switching while default-checkout sessions are idle between turns (matching local IDE workflows, with Web Shell warning if other active sessions exist on the default checkout) OR require no other active default-checkout sessions.
 
-4. **Gap 4 — S3 Wiring & Worker Readiness Checklist**:
-   - Worker (`packages/serve`) must implement a strictly **read-only** `gitPlan` `prepare` handler for `switchBranch` (never invoking `git switch` during `prepare`) and advertise `workspaceGitSwitchPlan: 1` only after that planner computes `intended` accurately.
-   - `ManagedLocalGitConfiguration.Scope.from` must require `"refs"` whenever `"switchBranch"` is allowlisted, and `workspaceGitWitness` must call the 3-argument `WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), needsRefs, needsSwitch)`.
+4. **Gap 4 — Supervisor Write Domain Keeps the Checkout Read-Only (`LinuxGitSupervisor.java:122-125`)**:
+   - The write domain binds the whole checkout `--ro-bind` and re-binds only `.git` writable. A `git switch` that has to rewrite working-tree files would therefore fail with `EROFS`; today the worker's own `switchBranch` rejection masks this.
+   - `WorkspaceGitMutations.dispatch` treats any failure after `runner.run` starts as `blocked` with `error: reconciliation_required` and deliberately does not release the physical fence (`WorkspaceGitMutations.java:219-222`), so this failure mode would pin `ma_storage_owner.holder_id` until reconciliation.
+   - **S3 Action**: Decide and implement how a switch-capable write domain exposes the working tree (bind the checkout writable for `switchBranch` only, or add a dedicated tree-write domain), re-review the current "the write domain only mutates `.git`" invariant, and document the reconciliation entry for `blocked` rows.
+
+5. **Gap 5 — S3 Wiring & Worker Readiness Checklist**:
+   - Worker (`packages/serve`) must lift both `switchBranch` gates (`managed-workspace-git.ts:411-413`, `refs.ts:192-195`) and implement a strictly **read-only** `gitPlan` `prepare` for `switchBranch`, advertising `workspaceGitSwitchPlan: 1` only once that planner is read-only and exact.
+   - That planner must predict `intended` exactly, because `actual` must equal `intended` on all six fields — including the post-switch `index` digest (for example by materialising the target tree into a temporary index) — and `files` must become a real working-tree digest instead of the constant `hash('[]')` if the host is to have independent evidence of cleanliness.
+   - `ManagedLocalGitConfiguration.Scope.from` couples `"switchBranch"` to `"refs"` only through `REF_WRITES`, which this slice keeps unchanged, so S3 must add an explicit `switchBranch` to `refs` coupling plus a test; `workspaceGitWitness` must also call the 3-argument `WorkspaceGitLocalRunner.requireCapabilities(supervisor.capabilities(), needsRefs, needsSwitch)`.
    - `WorkspaceGitCapabilities.ALLOWED_OPERATIONS` and `WorkspaceGitService.OPERATIONS` / `authorized(...)` must add `"switchBranch"` as a workspace-only refs-family write (never exposed via `sessionId`).
 
 ## Acceptance Criteria
 
-1. `WorkspaceGitMutationsWire.checkPlan` validates both `before` and `intended` as well-formed 6-field snapshots and enforces for `switchBranch`: `!symbolicRef` equal, `refs` equal, `config` equal, `files` equal, with `head` and `index` independently allowed to change or stay equal.
+1. `WorkspaceGitMutationsWire.checkPlan` validates both `before` and `intended` as well-formed 6-field snapshots and enforces for `switchBranch`: `!symbolicRef` equal, `intended.symbolicRef` naming the requested branch, `refs` equal, `config` equal, `files` equal, with `head` and `index` independently allowed to change or stay equal.
 2. `WorkspaceGitLocalRunner.REF_WRITES` remains unchanged (`createBranch`, `addRemote`, `setRemote`, `removeRemote`).
-3. `WorkspaceGitLocalRunner` routes `switchBranch` through `gitPlan` (`prepare`/`actual`) and `gitRefs` (`run`), requires `workspaceGitSwitchPlan: 1` in addition to the four existing refs/index/plan capabilities before `gitPlan` `prepare` and again before `reserve`, and fails closed (`503`) without calling `supervisor.read` (`gitPlan`) or `supervisor.reserve` on older workers.
+3. `WorkspaceGitLocalRunner` routes `switchBranch` through `gitPlan` (`prepare`/`actual`) and `gitRefs` (`run`), requires `workspaceGitSwitchPlan: 1` in addition to the four existing refs/index/plan capabilities before `gitPlan` `prepare` and again before `reserve`, and fails closed at the runner (`503 workspace_git_unavailable`, surfaced as `409 workspace_git_conflict` by the orchestrator) without calling `supervisor.read` (`gitPlan`) or `supervisor.reserve` on older workers.
 4. Linked session worktrees are rejected for `switchBranch` across `WorkspaceGitAccess` (`resolve`/`recheck`/`recheckHeld`), `WorkspaceGitMutations`, and `WorkspaceGitLocalRunner` (`inspect`/`begin`), with zero supervisor calls and zero journal rows.
 5. `ManagedLocalGitConfigurationTest` and `ManagedWorkspaceGitConfigurationTest` remain unaffected; `switchBranch` remains unreachable in production configuration.
 6. Focused unit/persistence regression tests cover all scenarios above in `WorkspaceGitMutationsTest`, `WorkspaceGitLocalRunnerTest`, and `WorkspaceGitAccessTest`.
