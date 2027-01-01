@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Row;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -162,8 +163,14 @@ public final class JdbcLocalDelivery {
     }
 
     private String latest(String tenant, String session) {
+        String turn = jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                + " ORDER BY id DESC LIMIT 1", String.class, tenant, session).stream().findFirst().orElse(null);
+        if (turn == null) {
+            return null;
+        }
+        // Lock the single row by its unique key instead of range-locking the scan.
         return jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
-                + " ORDER BY id DESC LIMIT 1 FOR UPDATE", String.class, tenant, session).stream().findFirst().orElse(null);
+                + " AND turn_id = ? FOR UPDATE", String.class, tenant, session, turn).stream().findFirst().orElse(null);
     }
 
     private Link link(String tenant, String session, String turn, boolean lock) {
@@ -258,7 +265,7 @@ public final class JdbcLocalDelivery {
                     + " AND context_config_ref = ? AND context_revision = 1", Integer.class, tenant, session,
                     project.getWorkspaceGeneration(), project.getStorageId(), tree.plan().cwdRelative(), project.getContextConfigRef())
                     .isEmpty() ? null : tree;
-        } catch (ManagedAgentException unavailable) {
+        } catch (ManagedAgentException | RuntimeBrokerException | IllegalStateException unavailable) {
             return null;
         }
     }

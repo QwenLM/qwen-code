@@ -220,7 +220,9 @@ export async function readHostedDelegation(
       endWait ??= childWait();
       await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
     }
-    return unavailable;
+    return signal.aborted
+      ? { error: HOSTED_DELEGATION_WAIT_CANCELLED_TEXT }
+      : unavailable;
   } finally {
     endWait?.();
   }
@@ -240,17 +242,21 @@ export const HOSTED_DELEGATION_LIST_TOOL = {
 
 export const DELEGATION_STATUS_UNAVAILABLE =
   'Delegation status is unavailable. Do not resend the task.';
+export const HOSTED_DELEGATION_WAIT_CANCELLED_TEXT =
+  'Waiting for the delegation was cancelled; the task was not stopped. Check its status before sending another prompt.';
 
 export function delegationListAllowed(
   allowedTools: readonly string[] | undefined,
   deniedTools: readonly string[] | undefined,
+  toolName: string = ToolNames.LIST_SUB_SESSIONS,
 ): boolean {
   // Managed permission rules for these two tools admit only bare names or aliases.
   return (
     (!allowedTools || allowedTools.includes(ToolNames.CREATE_SUB_SESSION)) &&
-    !deniedTools?.some(
-      (name) => resolveToolName(name) === ToolNames.CREATE_SUB_SESSION,
-    )
+    !deniedTools?.some((name) => {
+      const resolved = resolveToolName(name);
+      return resolved === ToolNames.CREATE_SUB_SESSION || resolved === toolName;
+    })
   );
 }
 
@@ -338,15 +344,20 @@ export function hostedDelegationArgumentError(
   }
   if ((workspace as string).trim() !== workspace)
     return 'Hosted create_sub_session workspace must not begin or end with a space.';
-  if (
-    workspace === ownWorkspaceId &&
-    (typeof sessionId !== 'string' ||
-      !authority ||
-      !localDelegations(authority).some(
+  if (workspace === ownWorkspaceId) {
+    if (typeof sessionId !== 'string' || !authority)
+      return "Hosted create_sub_session cannot target this Session's own Workspace without a previously attached worktree Session; use the agent tool for work here.";
+    let attached: boolean;
+    try {
+      attached = localDelegations(authority).some(
         (row) => row.targetSessionId === sessionId && row.targetTurnId !== null,
-      ))
-  )
-    return "Hosted create_sub_session cannot target this Session's own Workspace without a previously attached worktree Session; use the agent tool for work here.";
+      );
+    } catch {
+      return 'Hosted create_sub_session could not read its recorded delegations; nothing was started.';
+    }
+    if (!attached)
+      return "Hosted create_sub_session cannot target this Session's own Workspace without a previously attached worktree Session; use the agent tool for work here.";
+  }
   if (typeof prompt !== 'string' || !prompt.trim())
     return 'Hosted create_sub_session requires a nonempty prompt.';
   if (

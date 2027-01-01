@@ -234,6 +234,36 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             assertThat(dispatches.settle(tenant, parent, "again")).isEqualTo(next);
             assertThat(turnsOf(answer.targetSessionId())).containsExactly(answer.targetTurnId(), next.targetTurnId());
             assertThat(trees.describe(tenant, next.targetSessionId()).id()).isEqualTo(ready.id());
+            idle(answer.targetSessionId());
+            sessions.setSessionWorktrees(null);
+            followUp(parent, "disabled", workspace, answer.targetSessionId());
+            assertThat(dispatches.settle(tenant, parent, "disabled").failureCode())
+                    .isEqualTo("worktree_unavailable");
+            sessions.setSessionWorktrees(service);
+            idle(answer.targetSessionId());
+            followUp(parent, "foreground", workspace, answer.targetSessionId(), "tool");
+            Row foreground = dispatches.settle(tenant, parent, "foreground");
+            assertThat(foreground.hasTarget()).as("foreground: %s", foreground.failureCode()).isTrue();
+            assertThat(foreground.targetSessionId()).isEqualTo(answer.targetSessionId());
+            assertThat(records.childRunBody(tenant, parent, "foreground").path("completion").asText())
+                    .isEqualTo("tool");
+            assertThat(turnsOf(answer.targetSessionId())).contains(foreground.targetTurnId());
+            assertThat(store.claimTurn(tenant, foreground.targetSessionId(), foreground.targetTurnId(),
+                    "writer", Duration.ofMinutes(1))).isPresent();
+            store.markSubmissionAttempted(tenant, foreground.targetSessionId(), foreground.targetTurnId(), "writer");
+            store.recordAdmission(tenant, foreground.targetSessionId(), foreground.targetTurnId(),
+                    "writer", "epoch-foreground", 0);
+            var tx = new TransactionTemplate(transactions);
+            tx.executeWithoutResult(status -> {
+                store.recordHarnessEvents(tenant, foreground.targetSessionId(), foreground.targetTurnId(),
+                        "writer", "epoch-foreground", List.of(new HarnessEvent(1, "epoch-foreground:1", new ProjectedEvent(
+                                "turn.completed", Map.of("head", "f".repeat(40)), true, "COMPLETED", null, null))));
+                assertThat(store.findTurn(tenant, foreground.targetSessionId(), foreground.targetTurnId())
+                        .orElseThrow().status()).isEqualTo("COMPLETED");
+                assertThat(operationResult(parent, "foreground")).doesNotContain("\"delivery\"");
+                status.setRollbackOnly();
+            });
+            idle(answer.targetSessionId());
             injectedBy(parent, "reader");
             grant(workspace, "reader", "READER");
             followUp(parent, "revoked", workspace, answer.targetSessionId());
@@ -320,6 +350,54 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             status.setRollbackOnly();
         });
         assertThat(current(trees, parent, workspace, target)).isEqualTo(receipt);
+        tx.executeWithoutResult(status -> {
+            injectedBy(parent, "editor");
+            assertThat(current(trees, parent, workspace, target)).isNull();
+            status.setRollbackOnly();
+        });
+        assertThat(current(trees, parent, workspace, target)).isEqualTo(receipt);
+        String storage = jdbc.queryForObject("SELECT workspace_storage_id FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant, target);
+        for (String sql : List.of(
+                "UPDATE ma_storage SET storage_kind = 'EXTERNAL' WHERE tenant_id = ? AND storage_id = ?",
+                "UPDATE ma_storage SET fence_operation_id = 'migration' WHERE tenant_id = ? AND storage_id = ?")) {
+            tx.executeWithoutResult(status -> {
+                jdbc.update(sql, tenant, storage);
+                assertThat(current(trees, parent, workspace, target)).isNull();
+                status.setRollbackOnly();
+            });
+        }
+        tx.executeWithoutResult(status -> {
+            jdbc.update("DELETE FROM ma_storage_owner WHERE physical_id IN"
+                    + " (SELECT physical_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?)",
+                    tenant, storage);
+            assertThat(current(trees, parent, workspace, target)).isNull();
+            status.setRollbackOnly();
+        });
+        assertThat(current(trees, parent, workspace, target)).isEqualTo(receipt);
+        var row = JdbcSessionWorktreeStore.find(jdbc, tenant, target);
+        assertThat(row).isNotNull();
+        var files = new LocalWorktreeFiles();
+        String head = git(checkout, "rev-parse", "HEAD");
+        String blob = git(checkout, "rev-parse", "HEAD:file");
+        String branch = git(checkout, "symbolic-ref", "--short", "HEAD");
+        assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
+                .isEqualTo(head);
+        git(checkout, "update-ref", "refs/heads/" + branch, blob);
+        try {
+            assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
+                    .isNull();
+        } finally {
+            git(checkout, "update-ref", "refs/heads/" + branch, head);
+        }
+        assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
+                .isEqualTo(head);
+    }
+
+    private String operationResult(String parent, String run) {
+        return jdbc.queryForObject("SELECT result_json FROM ma_operation WHERE tenant_id = ?"
+                + " AND session_id = ? AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                String.class, tenant, parent, run);
     }
 
     private JdbcLocalDelivery.Delivery current(JdbcSessionWorktreeStore trees, String parent, String workspace, String target) {
