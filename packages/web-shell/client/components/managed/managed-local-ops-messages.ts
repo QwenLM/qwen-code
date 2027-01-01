@@ -103,6 +103,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `Cache window age ${v?.['seconds'] ?? 0}s`,
   'managed.prPreviewObservedAt': 'Observed at',
+  'managed.prCommentsObservedAt': 'Comments observed at',
+  'managed.prThreadsIncomplete': 'Unknown (incomplete)',
   'managed.prPreviewCachedAt': 'Cached at',
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
@@ -390,6 +392,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `キャッシュウィンドウの経過時間 ${v?.['seconds'] ?? 0}秒`,
   'managed.prPreviewObservedAt': '観測時刻',
+  'managed.prCommentsObservedAt': 'コメントの観測時刻',
+  'managed.prThreadsIncomplete': '不明（一部のみ取得）',
   'managed.prPreviewCachedAt': 'キャッシュ時刻',
   'managedLocalOps.title': 'ローカル Managed ランタイム',
   'managedLocalOps.subtitle':
@@ -672,6 +676,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `缓存窗口已计时 ${v?.['seconds'] ?? 0} 秒`,
   'managed.prPreviewObservedAt': '观测时间',
+  'managed.prCommentsObservedAt': '评论观测时间',
+  'managed.prThreadsIncomplete': '未知（结果不完整）',
   'managed.prPreviewCachedAt': '缓存时间',
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
@@ -946,6 +952,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `快取視窗已計時 ${v?.['seconds'] ?? 0} 秒`,
   'managed.prPreviewObservedAt': '觀測時間',
+  'managed.prCommentsObservedAt': '留言觀測時間',
+  'managed.prThreadsIncomplete': '未知（結果不完整）',
   'managed.prPreviewCachedAt': '快取時間',
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
@@ -1228,6 +1236,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `Возраст окна кэша: ${v?.['seconds'] ?? 0} с`,
   'managed.prPreviewObservedAt': 'Время наблюдения',
+  'managed.prCommentsObservedAt': 'Время проверки комментариев',
+  'managed.prThreadsIncomplete': 'Неизвестно (неполные данные)',
   'managed.prPreviewCachedAt': 'Кэшировано',
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
@@ -1517,6 +1527,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managed.prPreviewCachedObserved': (v) =>
     `مدة نافذة التخزين المؤقت: ${v?.['seconds'] ?? 0} ث`,
   'managed.prPreviewObservedAt': 'وقت الرصد',
+  'managed.prCommentsObservedAt': 'وقت رصد التعليقات',
+  'managed.prThreadsIncomplete': 'غير معروف (نتائج غير مكتملة)',
   'managed.prPreviewCachedAt': 'وقت التخزين المؤقت',
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':

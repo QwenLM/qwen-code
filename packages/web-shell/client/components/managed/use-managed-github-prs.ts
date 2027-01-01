@@ -95,7 +95,7 @@ export function useManagedGitHubPrs({
   // Dismissing a dialog does not cancel its write to the original session.
   const dialogToken = useRef(0);
   const activeScope = useRef<typeof sessionScope | null>(null);
-  const requests = useRef(new Map<string, SessionPrRequest>());
+  const requests = useRef(new Map<string, SessionPrRequest[]>());
   const showBind = useCallback((target?: ManagedAgentSessionSummary) => {
     dialogToken.current += 1;
     setBindPrTarget(target);
@@ -149,12 +149,13 @@ export function useManagedGitHubPrs({
         return;
       const { sessionId } = target;
       const pending = requests.current;
-      const previous = pending.get(sessionId);
+      const queue = pending.get(sessionId) ?? [];
+      if (queue[0]?.kind === 'refresh') queue.length = 0;
       const token = dialogToken.current;
       const notice = (key: string) =>
         `${t(key)} (${target.title || sessionId})`;
       if (request.kind === 'refresh') {
-        if (previous && previous.kind !== 'refresh') {
+        if (queue.length) {
           requestToast('info', notice('managed.prRefreshPending'), toastScope);
           return;
         }
@@ -162,9 +163,11 @@ export function useManagedGitHubPrs({
         setMutation(request);
         setBindPrError(undefined);
       }
-      pending.set(sessionId, request);
+      queue.push(request);
+      pending.set(sessionId, queue);
+      let res;
+      let failure: unknown;
       try {
-        let res;
         switch (request.kind) {
           case 'bind': {
             const { pr } = request;
@@ -193,50 +196,51 @@ export function useManagedGitHubPrs({
             res = await githubPrs.refreshSessionPrs(sessionId, { clientId });
             break;
         }
-        if (pending.get(sessionId) !== request) return;
-        if (
-          (res.sessionId !== undefined && res.sessionId !== sessionId) ||
-          !Array.isArray(res.prs)
-        ) {
-          throw new Error();
-        }
-        applySessionPrs(sessionId, res.prs);
-        if (request.kind === 'bind' && dialogToken.current === token) {
+      } catch (err) {
+        failure = err;
+      }
+
+      const index = queue.indexOf(request);
+      if (pending.get(sessionId) !== queue || index < 0) return;
+      const latest = index === queue.length - 1;
+      const prs =
+        res?.sessionId === sessionId && Array.isArray(res.prs)
+          ? res.prs
+          : undefined;
+      // A failed write cannot supersede a successful edit from an earlier dialog.
+      if (prs) queue.splice(0, index + 1);
+      else queue.splice(index, 1);
+      if (!queue.length) pending.delete(sessionId);
+      const ownsDialog = latest && dialogToken.current === token;
+      if (request.kind !== 'refresh' && ownsDialog) setMutation(undefined);
+      if (prs) {
+        applySessionPrs(sessionId, prs);
+        if (request.kind === 'bind' && ownsDialog) {
           setBindPrTarget(undefined);
         }
-      } catch (err) {
-        if (pending.get(sessionId) !== request) return;
-        if (request.kind === 'refresh') {
-          const code =
-            err && typeof err === 'object' && 'code' in err
-              ? err.code
-              : undefined;
-          const key =
-            code === 'workspace_github_unsupported'
-              ? 'managed.prRefreshUnsupported'
-              : code === 'github_credential_required'
-                ? 'managed.prRefreshCredentials'
-                : 'managed.prRefreshFailed';
-          requestToast('error', notice(key), toastScope);
-        } else if (dialogToken.current === token) {
-          const message = t(
-            request.kind === 'bind'
-              ? 'sessionsOverview.bindPrFailed'
-              : 'sessionsOverview.unbindPrFailed',
-          );
-          setBindPrError(
-            err instanceof Error && err.message
-              ? `${message}: ${err.message}`
-              : message,
-          );
-        }
-      } finally {
-        if (pending.get(sessionId) === request) {
-          pending.delete(sessionId);
-          if (request.kind !== 'refresh' && dialogToken.current === token) {
-            setMutation(undefined);
-          }
-        }
+      } else if (request.kind === 'refresh') {
+        const code =
+          failure && typeof failure === 'object' && 'code' in failure
+            ? failure.code
+            : undefined;
+        const key =
+          code === 'workspace_github_unsupported'
+            ? 'managed.prRefreshUnsupported'
+            : code === 'github_credential_required'
+              ? 'managed.prRefreshCredentials'
+              : 'managed.prRefreshFailed';
+        requestToast('error', notice(key), toastScope);
+      } else if (ownsDialog) {
+        const message = t(
+          request.kind === 'bind'
+            ? 'sessionsOverview.bindPrFailed'
+            : 'sessionsOverview.unbindPrFailed',
+        );
+        setBindPrError(
+          failure instanceof Error && failure.message
+            ? `${message}: ${failure.message}`
+            : message,
+        );
       }
     },
     [
@@ -309,6 +313,7 @@ export function useManagedGitHubPrs({
     bindPrTarget,
     bindPrBusy: mutation?.kind === 'bind',
     unbindingPrNumber: mutation?.kind === 'unbind' ? mutation.pr.number : null,
+    unbindingPrUrl: mutation?.kind === 'unbind' ? mutation.pr.url : undefined,
     bindPrError,
     sessionActions,
     openWorkspace,

@@ -512,18 +512,23 @@ describe('useManagedGitHubPrs', () => {
     expect(result.current.listRevision).toBe(1);
   });
 
-  it('rejects a mismatched refresh snapshot without touching either session', async () => {
-    const { result, applyOpenSessionPrs } = renderPrs(
-      makeGitHubPrs({
-        refreshSessionPrs: vi.fn().mockResolvedValue(beta),
-      }),
-    );
-    await act(async () => result.current.sessionActions(alpha).onRefreshPrs!());
-    expect(result.current.sessions).toEqual([alpha, beta]);
-    expect(result.current.listRevision).toBe(0);
-    expect(applyOpenSessionPrs).not.toHaveBeenCalled();
-    expect(screen.getByRole('status').textContent).toMatch(/failed/i);
-  });
+  it.each([beta, { prs: [] }, { sessionId: alpha.sessionId }])(
+    'rejects an invalid refresh snapshot without touching either session (%#)',
+    async (snapshot) => {
+      const { result, applyOpenSessionPrs } = renderPrs(
+        makeGitHubPrs({
+          refreshSessionPrs: vi.fn().mockResolvedValue(snapshot),
+        }),
+      );
+      await act(async () =>
+        result.current.sessionActions(alpha).onRefreshPrs!(),
+      );
+      expect(result.current.sessions).toEqual([alpha, beta]);
+      expect(result.current.listRevision).toBe(0);
+      expect(applyOpenSessionPrs).not.toHaveBeenCalled();
+      expect(screen.getByRole('status').textContent).toMatch(/failed/i);
+    },
+  );
 
   it('never revives an unbound PR when a pre-unbind refresh arrives late', async () => {
     const refresh = Promise.withResolvers<PrSnapshot>();
@@ -640,6 +645,54 @@ describe('useManagedGitHubPrs', () => {
         first === 'bind' ? 'sess-a' : undefined,
       );
       expect(result.current.bindPrTarget?.prs).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['bind', 'success'],
+    ['bind', 'failure'],
+    ['unbind', 'success'],
+    ['unbind', 'failure'],
+  ] as const)(
+    'keeps a successful %s when the next bind fails (%s first)',
+    async (operation, first) => {
+      const write = Promise.withResolvers<PrSnapshot>();
+      const failed = Promise.withResolvers<never>();
+      const bindSessionPr = vi.fn();
+      if (operation === 'bind')
+        bindSessionPr.mockReturnValueOnce(write.promise);
+      bindSessionPr.mockReturnValueOnce(failed.promise);
+      const { result, applyOpenSessionPrs } = renderPrs(
+        makeGitHubPrs({
+          bindSessionPr,
+          unbindSessionPr: vi.fn(() => write.promise),
+        }),
+      );
+      const open = result.current.sessionActions(alpha).onBindPr!;
+      act(open);
+      act(() => {
+        if (operation === 'bind') void result.current.bind(added);
+        else void result.current.unbind(pr);
+      });
+      act(() => {
+        result.current.closeBind();
+        open();
+      });
+      act(() => {
+        void result.current.bind({ ref: '99' });
+      });
+      const prs = operation === 'bind' ? [pr, added] : [];
+      const succeed = () => write.resolve({ sessionId: alpha.sessionId, prs });
+      const fail = () => failed.reject(new Error('missing #99'));
+      await act(async () => (first === 'success' ? succeed() : fail()));
+      expect(result.current.bindPrBusy).toBe(first === 'success');
+      await act(async () => (first === 'success' ? fail() : succeed()));
+      expect(result.current.bindPrError).toContain('missing #99');
+      expect(result.current.bindPrTarget?.sessionId).toBe(alpha.sessionId);
+      expect(result.current.bindPrTarget?.prs ?? []).toEqual(prs);
+      expect(result.current.sessions[0]?.prs ?? []).toEqual(prs);
+      expect(applyOpenSessionPrs.mock.calls).toEqual([[alpha.sessionId, prs]]);
+      expect(result.current.listRevision).toBe(1);
     },
   );
 

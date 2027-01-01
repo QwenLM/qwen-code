@@ -297,6 +297,7 @@ export interface BindSessionPrDialogProps {
   boundPrs?: readonly DaemonSessionPrInfo[];
   /** PR number currently being unbound, if any. */
   unbindingPrNumber?: number | null;
+  unbindingPrUrl?: string;
   /** PR resolver/lister. Daemon builds it from `useWorkspace`, Managed from its client. */
   adapter: SessionPrBindAdapter;
   onSubmit: (pr: BindSessionPrPayload) => void;
@@ -356,6 +357,8 @@ function ManagedPrSnapshot({
   const unknown = t('prLinks.unknown');
   const checks = checkLabels.get(activity?.checks ?? '');
   const review = reviewLabels.get(activity?.reviewDecision ?? '');
+  const threads = activity?.unresolvedReviewThreads;
+  const truncated = activity?.unresolvedReviewThreadsTruncated;
   const ci = checks ? t(checks) : `CI: ${unknown}`;
   const decision = review
     ? t(review)
@@ -363,11 +366,13 @@ function ManagedPrSnapshot({
   return (
     <span className="basis-full text-xs text-muted-foreground [overflow-wrap:anywhere]">
       {ci} · {decision}
-      {activity?.unresolvedReviewThreads != null && (
+      {(threads != null || truncated) && (
         <>
           {' '}
-          · {t('prLinks.threads')}: {activity.unresolvedReviewThreads}
-          {activity.unresolvedReviewThreadsTruncated && '+'}
+          · {t('prLinks.threads')}:{' '}
+          {threads == null
+            ? t('managed.prThreadsIncomplete')
+            : `${threads}${truncated ? '+' : ''}`}
         </>
       )}
       {activity?.observedAt && (
@@ -376,6 +381,12 @@ function ManagedPrSnapshot({
           {activity.headSha && ` · ${activity.headSha.slice(0, 8)}`}
         </span>
       )}
+      {activity?.commentsObservedAt &&
+        activity.commentsObservedAt !== activity.observedAt && (
+          <span className="block">
+            {t('managed.prCommentsObservedAt')}: {activity.commentsObservedAt}
+          </span>
+        )}
     </span>
   );
 }
@@ -395,6 +406,7 @@ export function BindSessionPrDialog({
   error,
   boundPrs,
   unbindingPrNumber,
+  unbindingPrUrl,
   adapter,
   onSubmit,
   onUnbind,
@@ -630,7 +642,9 @@ export function BindSessionPrDialog({
             <span className="text-xs font-medium text-muted-foreground">
               {t('sessionsOverview.boundPrsLabel')}
             </span>
-            <ul className="flex max-h-40 flex-col gap-1.5 overflow-y-auto">
+            <ul
+              className={`flex flex-col gap-1.5 overflow-y-auto ${managedSessionId ? 'max-h-[min(18rem,40vh)]' : 'max-h-40'}`}
+            >
               {orderedBoundPrs.map((pr) => {
                 const stateLabel = sessionPrStateLabel(
                   t,
@@ -638,7 +652,12 @@ export function BindSessionPrDialog({
                   pr.activity?.isDraft === true,
                 );
                 const repoLabel = prRepoLabel(pr.url);
-                const removingThis = unbindingPrNumber === pr.number;
+                const removingThis =
+                  unbindingPrNumber === pr.number &&
+                  (!unbindingPrUrl || unbindingPrUrl === pr.url);
+                const removeLabel = t('sessionsOverview.unbindPrAction', {
+                  number: String(pr.number),
+                });
                 return (
                   <li
                     key={`${pr.number}:${pr.url}`}
@@ -687,9 +706,11 @@ export function BindSessionPrDialog({
                       size="icon"
                       className="size-8 shrink-0 text-muted-foreground hover:text-destructive"
                       disabled={isMutating}
-                      aria-label={t('sessionsOverview.unbindPrAction', {
-                        number: String(pr.number),
-                      })}
+                      aria-label={
+                        managedSessionId && repoLabel
+                          ? `${removeLabel} (${repoLabel})`
+                          : removeLabel
+                      }
                       aria-busy={removingThis || undefined}
                       onClick={() => {
                         if (localError) setLocalError(undefined);

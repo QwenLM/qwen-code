@@ -31,6 +31,7 @@ export function ManagedGitHubPrsDialogs({
     bindPrTarget,
     bindPrBusy,
     unbindingPrNumber,
+    unbindingPrUrl,
     bindPrError,
     bind,
     unbind,
@@ -96,6 +97,7 @@ export function ManagedGitHubPrsDialogs({
           error={bindPrError}
           boundPrs={bindPrTarget.prs}
           unbindingPrNumber={unbindingPrNumber}
+          unbindingPrUrl={unbindingPrUrl}
           adapter={{
             bindReference: bindPrTarget.workspace?.workspaceId
               ? (ref) => bind({ ref })

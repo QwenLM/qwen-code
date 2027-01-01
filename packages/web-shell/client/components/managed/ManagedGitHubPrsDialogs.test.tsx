@@ -20,6 +20,7 @@ it('keeps snapshots per binding and input per managed target', () => {
     sessionId: string,
     prs: ManagedAgentSessionSummary['prs'],
     workspaceId = 'repo',
+    removing?: { number: number; url: string },
   ) => (
     <I18nProvider initialLanguage="en">
       <ManagedGitHubPrsDialogs
@@ -30,7 +31,8 @@ it('keeps snapshots per binding and input per managed target', () => {
             githubPrs: { refreshSessionPrs: refresh },
             bindPrTarget: { sessionId, workspace: { workspaceId }, prs },
             bindPrTriggerRef: { current: null },
-            unbindingPrNumber: null,
+            unbindingPrNumber: removing?.number ?? null,
+            unbindingPrUrl: removing?.url,
             bindPrBusy: false,
             bind,
             unbind,
@@ -43,6 +45,7 @@ it('keeps snapshots per binding and input per managed target', () => {
   const a = { number: 7, url: 'https://github.com/org/a/pull/7' };
   const b = { number: 7, url: 'https://github.com/org/b/pull/7' };
   const observedAt = '2027-01-01T00:00:00Z';
+  const commentsObservedAt = '2026-12-31T23:00:00Z';
   const { rerender } = render(view('first', [a, b]));
   const input = () => screen.getByRole<HTMLInputElement>('textbox');
   fireEvent.change(input(), { target: { value: '#123' } });
@@ -52,6 +55,9 @@ it('keeps snapshots per binding and input per managed target', () => {
         ...a,
         activity: {
           observedAt,
+          commentsObservedAt,
+          unresolvedReviewThreads: 2,
+          unresolvedReviewThreadsTruncated: true,
           checks: 'failing',
           reviewDecision: 'changes_requested',
           headSha: 'abc12345',
@@ -66,16 +72,35 @@ it('keeps snapshots per binding and input per managed target', () => {
   expect(row('org/a')).toContain('Checks failing');
   expect(row('org/a')).toContain('Changes requested');
   expect(row('org/a')).toContain('abc1234');
+  expect(row('org/a')).toContain('Unresolved threads: 2+');
+  expect(row('org/a')).toContain(`Observed at: ${observedAt}`);
+  expect(row('org/a')).toContain(`Comments observed at: ${commentsObservedAt}`);
   expect(row('org/b')).toContain('Unknown');
   expect(row('org/b')).not.toContain('Checks failing');
+  rerender(view('first', [a, b], 'repo', a));
+  const remove = (repo: string) =>
+    screen.getByRole('button', { name: `Remove PR #7 (${repo})` });
+  expect(remove('org/a').getAttribute('aria-busy')).toBe('true');
+  expect(remove('org/b').hasAttribute('aria-busy')).toBe(false);
   rerender(
     view('second', [
-      { ...b, activity: { observedAt, checks: 'none', reviewDecision: null } },
+      {
+        ...b,
+        activity: {
+          observedAt,
+          commentsObservedAt: observedAt,
+          checks: 'none',
+          reviewDecision: null,
+          unresolvedReviewThreadsTruncated: true,
+        },
+      },
     ]),
   );
   expect(input().value).toBe('');
   expect(screen.getByRole('dialog').textContent).toContain('second');
   expect(row('org/b')).toContain('No checks');
+  expect(row('org/b')).toContain('Unresolved threads: Unknown (incomplete)');
+  expect(row('org/b')).not.toContain('Comments observed at');
   expect(row('org/b')).not.toContain('Approved');
   fireEvent.change(input(), { target: { value: '#456' } });
   rerender(view('second', [], 'other'));

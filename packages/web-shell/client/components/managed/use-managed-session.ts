@@ -424,12 +424,15 @@ export function useManagedSession(
     [sessionOwner],
   );
   const retainSummary = useCallback(
-    (read: {
-      summary: ManagedAgentSessionSummary;
-      generation: number;
-      prsGeneration: number;
-      owner: typeof sessionOwner;
-    }) => {
+    (
+      read: {
+        summary: ManagedAgentSessionSummary;
+        generation: number;
+        prsGeneration: number;
+        owner: typeof sessionOwner;
+      },
+      stale: boolean,
+    ) => {
       const incoming = read.summary;
       const previous = summaryRef.current;
       const confirmation = confirmedTitle.current;
@@ -455,7 +458,9 @@ export function useManagedSession(
               : confirmation.title,
         };
       }
-      if (
+      if (stale && previous?.sessionId === incoming.sessionId) {
+        next = { ...next, prs: previous.prs };
+      } else if (
         prsConfirmation &&
         prsConfirmation.owner === read.owner &&
         prsConfirmation.sessionId === incoming.sessionId &&
@@ -524,7 +529,7 @@ export function useManagedSession(
         appliedSummaryRequestSeqRef.current,
         read.requestSeq,
       );
-      const retained = retainSummary(read);
+      const retained = retainSummary(read, stale);
       let summary = retained;
       let extraSeq = 0;
       let keptPreviousOrder = false;

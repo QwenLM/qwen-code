@@ -352,6 +352,39 @@ describe('useManagedSession applyPrs', () => {
     expect(result.current.summary?.title).toBe('Older title');
   });
 
+  it('keeps the newer PR snapshot when two reads after a write resolve in reverse order', async () => {
+    const sessionId = 's1';
+    const initial = makeManagedSessionSummary(sessionId, { prs: [openPr] });
+    const delayed = Promise.withResolvers<ManagedAgentSessionSummary>();
+    const provider = makeProvider({
+      getSession: vi
+        .fn()
+        .mockResolvedValueOnce(initial)
+        .mockReturnValueOnce(delayed.promise)
+        .mockResolvedValueOnce({ ...initial, prs: undefined })
+        .mockResolvedValueOnce({ ...initial, prs: [secondPr] }),
+    });
+    const { result } = renderHook(() =>
+      useManagedSession(provider, 'client-1', sessionId),
+    );
+    await act(async () => {});
+    act(() => result.current.applyPrs(sessionId, [mergedPr]));
+    const older = result.current.refreshSummary();
+    await act(async () => {
+      await result.current.refreshSummary();
+    });
+    expect(result.current.summary?.prs).toBeUndefined();
+    await act(async () => {
+      delayed.resolve({ ...initial, prs: [mergedPr] });
+      await older;
+    });
+    expect(result.current.summary?.prs).toBeUndefined();
+    await act(async () => {
+      await result.current.refreshSummary();
+    });
+    expect(result.current.summary?.prs).toEqual([secondPr]);
+  });
+
   it('resets PR protection and invalidates captured applyPrs across provider, clientId, sessionId, and unmount', async () => {
     const s1A = makeManagedSessionSummary('s1', { prs: [openPr] });
     const s1B = makeManagedSessionSummary('s1', { prs: [secondPr] });
