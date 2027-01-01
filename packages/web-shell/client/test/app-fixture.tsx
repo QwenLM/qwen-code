@@ -1195,11 +1195,6 @@ const {
       latestSidebarOnSelectWorkspace: undefined as
         | ((workspaceCwd: string | undefined) => void)
         | undefined,
-      latestSidebarOnSelectCustomItem: undefined as
-        | ((
-            item: import('../components/sidebar/WebShellSidebar').WebShellSidebarCustomItem,
-          ) => unknown)
-        | undefined,
       lastChatEditorSetTextOptions: undefined as
         | { isolateHistory?: boolean; fillToken?: string }
         | undefined,
@@ -2882,15 +2877,11 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       currentSessionActive?: boolean;
       selectedWorkspaceCwd?: string;
       commandPalette?: import('../components/sidebar/command-palette-items').CommandPaletteContextProps;
-      onSelectCustomItem?: (
-        item: import('../components/sidebar/WebShellSidebar').WebShellSidebarCustomItem,
-      ) => unknown;
     }) => {
       testState.latestCommandPalette = props.commandPalette ?? null;
       testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
       testState.latestSidebarOnLoadSession = props.onLoadSession;
       testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
-      testState.latestSidebarOnSelectCustomItem = props.onSelectCustomItem;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
@@ -5136,7 +5127,6 @@ beforeEach(() => {
   testState.latestSidebarSelectedWorkspaceCwd = undefined;
   testState.latestSidebarOnLoadSession = undefined;
   testState.latestSidebarOnSelectWorkspace = undefined;
-  testState.latestSidebarOnSelectCustomItem = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;

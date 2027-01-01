@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import { act } from 'react';
 import {
@@ -23,37 +22,26 @@ describe('App standalone recovery with the settings leave guard', () => {
     };
     const { container } = renderApp();
     await flush();
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="open-sidebar-settings"]',
-        )
-        ?.click();
-    });
+    const click = (selector: string) =>
+      container.querySelector<HTMLButtonElement>(selector)?.click();
+    await act(async () => click('[data-testid="open-sidebar-settings"]'));
     let cancelGuard: (() => void) | undefined;
-    await act(async () => {
+    act(() =>
       testState.latestSettingsRegisterCloseGuard?.((_action, onCancel) => {
         cancelGuard = onCancel;
-      });
-    });
-    const checkButton = () =>
-      container.querySelector<HTMLButtonElement>(
-        '[data-testid="standalone-creation-recovery"] button',
-      )!;
-    await act(async () => {
-      checkButton().click();
-      await Promise.resolve();
-    });
+      }),
+    );
+    const recovery = '[data-testid="standalone-creation-recovery"] button';
+    await act(async () => click(recovery));
     await flush();
-    expect(checkButton().disabled).toBe(true);
+    const disabled = () =>
+      container.querySelector<HTMLButtonElement>(recovery)?.disabled;
+    expect(disabled()).toBe(true);
     expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
     expect(cancelGuard).toBeDefined();
-    await act(async () => {
-      cancelGuard?.();
-      await Promise.resolve();
-    });
+    await act(async () => cancelGuard?.());
     await flush();
-    expect(checkButton().disabled).toBe(false);
+    expect(disabled()).toBe(false);
     expect(mockSessionActions.loadSession).not.toHaveBeenCalled();
   });
 });

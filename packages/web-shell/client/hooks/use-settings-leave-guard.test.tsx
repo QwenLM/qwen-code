@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
@@ -35,50 +34,34 @@ describe('useSettingsLeaveGuard', () => {
     const guard = vi.fn<SettingsLeaveGuard>();
     view.api.registerCloseGuard(guard);
     const nested = vi.fn();
-    const action = vi.fn(() => view.api.guardLeave(nested));
     const cancel = vi.fn();
-    view.api.guardLeave(action, cancel);
+    view.api.guardLeave(() => view.api.guardLeave(nested), cancel);
     expect(guard).toHaveBeenCalledTimes(1);
     expect(guard.mock.calls[0][1]).toBe(cancel);
     guard.mock.calls[0][0]();
-    expect(action).toHaveBeenCalledOnce();
     expect(nested).toHaveBeenCalledOnce();
     expect(guard).toHaveBeenCalledTimes(1);
     view.unmount();
   });
-  it('only guards panel changes that leave settings', () => {
+  it('only guards panel changes that leave settings and forwards cancel', () => {
     const view = mount('settings');
     const guard = vi.fn<SettingsLeaveGuard>();
     view.api.registerCloseGuard(guard);
     const leave = vi.fn();
-    view.api.runPanelChange('sessions', leave);
+    const cancel = vi.fn();
+    view.api.runPanelChange('sessions', leave, cancel);
     expect(leave).not.toHaveBeenCalled();
-    expect(guard).toHaveBeenCalledOnce();
+    expect(guard.mock.calls[0][1]).toBe(cancel);
     guard.mock.calls[0][0]();
     expect(leave).toHaveBeenCalledOnce();
     const stay = vi.fn();
     view.api.runPanelChange('settings', stay);
     expect(stay).toHaveBeenCalledOnce();
-    expect(guard).toHaveBeenCalledOnce();
     view.setPanel(null);
     const direct = vi.fn();
     view.api.runPanelChange('sessions', direct);
     expect(direct).toHaveBeenCalledOnce();
     expect(guard).toHaveBeenCalledOnce();
-    view.unmount();
-  });
-  it('forwards the cancel action through runPanelChange', () => {
-    const view = mount('settings');
-    const guard = vi.fn<SettingsLeaveGuard>();
-    view.api.registerCloseGuard(guard);
-    const action = vi.fn();
-    const cancel = vi.fn();
-    view.api.runPanelChange('sessions', action, cancel);
-    expect(guard).toHaveBeenCalledOnce();
-    expect(guard.mock.calls[0][1]).toBe(cancel);
-    guard.mock.calls[0][1]!();
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(action).not.toHaveBeenCalled();
     view.unmount();
   });
   it('defers action results until the guard decision', async () => {
@@ -88,7 +71,6 @@ describe('useSettingsLeaveGuard', () => {
     const pending = view.api.runOrBlock(async () => 'created', false);
     expect(pending).toBeInstanceOf(Promise);
     expect(guard).toHaveBeenCalledOnce();
-    await Promise.resolve();
     guard.mock.calls[0][1]?.();
     await expect(pending).resolves.toBe(false);
     const confirm = view.api.runOrBlock(async () => 'created', false);
@@ -106,8 +88,7 @@ describe('useSettingsLeaveGuard', () => {
     }, false);
     failingGuard.mock.calls[0][0]();
     await expect(failing).rejects.toThrow('boom');
-    const immediate = vi.fn<SettingsLeaveGuard>((run) => run());
-    view.api.registerCloseGuard(immediate);
+    view.api.registerCloseGuard(vi.fn((run) => run()));
     await expect(view.api.runOrBlock(() => 'sync', false)).resolves.toBe(
       'sync',
     );

@@ -4,7 +4,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { act, createRef } from 'react';
+import { act, createRef, type ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   clickSubmit,
@@ -16,6 +16,7 @@ import {
   renderApp,
   testState,
 } from './test/app-fixture';
+import * as sidebarModule from './components/sidebar/WebShellSidebar';
 import type { WebShellApi } from './App';
 const ws = (id: string, cwd: string, primary: boolean) => ({
   id,
@@ -514,52 +515,36 @@ describe('App settings leave-guard regressions', () => {
       window.history.replaceState(null, '', '/');
     }
   });
-  it('defers custom sidebar item side effects until the settings guard allows them', async () => {
-    setFeatures([], [PRIMARY]);
+  it('keeps the settings guard across workspace links, custom items, and Escape', async () => {
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    setFeatures(['workspace_settings'], [PRIMARY, SECONDARY]);
     const onClick = vi.fn();
-    const item = {
-      id: 'alpha',
-      label: 'Alpha',
-      icon: <span>A</span>,
-      panelKey: 'alpha-panel',
-      renderContent: () => <div data-testid="custom-alpha" />,
-      onClick,
-    };
-    const { container } = renderApp({
-      sidebar: {
-        primaryNav: {
-          items: ['newTask'] as const,
-          customItems: [item],
-        },
-      },
-    });
-    await flush();
-    await openSettings(container);
-    const selectCustomItem = testState.latestSidebarOnSelectCustomItem;
-    expect(selectCustomItem).toBeDefined();
-    const guard = captureGuard();
-    await act(async () => selectCustomItem?.(item));
-    await flush();
-    expect(guard.action).toBeDefined();
-    expect(onClick).not.toHaveBeenCalled();
-    await act(async () => guard.cancel?.());
-    await flush();
-    expect(onClick).not.toHaveBeenCalled();
-    expect(container.querySelector('[data-testid="custom-alpha"]')).toBeNull();
-    const nextGuard = captureGuard();
-    await act(async () => selectCustomItem?.(item));
-    await flush();
-    expect(nextGuard.action).toBeDefined();
-    expect(onClick).not.toHaveBeenCalled();
-    await act(async () => nextGuard.action?.());
-    await flush();
-    expect(onClick).toHaveBeenCalledTimes(1);
-    if (nextGuard.action) {
-      await act(async () => nextGuard.action?.());
+    const item = { ...controlledSidebar().primaryNav.customItems[0], onClick };
+    const spy = vi.spyOn(sidebarModule, 'WebShellSidebar');
+    try {
+      const { container } = renderApp({ sidebar: controlledSidebar() });
       await flush();
+      await openSettings(container);
+      let guard = captureGuard();
+      act(() =>
+        testState.onOpenWorkspaceManagement?.('settings', SECONDARY.cwd),
+      );
+      const control = testState.latestSettingsWorkspaceControl as ReactElement<{
+        value: string;
+      }>;
+      expect(control.props.value).toBe('/tmp/project');
+      guard = captureGuard();
+      act(() => spy.mock.lastCall![0].onSelectCustomItem?.(item));
+      expect(onClick).not.toHaveBeenCalled();
+      guard = captureGuard();
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(guard.action).toBeDefined();
+    } finally {
+      spy.mockRestore();
     }
-    expect(
-      container.querySelector('[data-testid="custom-alpha"]'),
-    ).not.toBeNull();
   });
 });

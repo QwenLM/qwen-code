@@ -12499,14 +12499,19 @@ export function App({
     }
   }, [artifactsPageAvailable, mainView, showChat]);
   const returnToChat = navGuards.useGuardedCallback(() => {
-    if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
-      if (pendingCustomPanelRef.current) closePanel();
-      navigationRef.current.returnToChat();
-    } else {
-      closePanel();
-      showChat();
-    }
-  }, [closePanel, showChat]);
+    guardLeave(() => {
+      if (
+        navigationRef.current &&
+        navigationRef.current.route.page !== 'chat'
+      ) {
+        if (pendingCustomPanelRef.current) closePanelNow();
+        navigationRef.current.returnToChat();
+      } else {
+        closePanelNow();
+        showChat();
+      }
+    });
+  }, [closePanelNow, guardLeave, showChat]);
   const skillPrefillBlocked =
     managedMode ||
     composerShellMode ||
@@ -13924,16 +13929,18 @@ export function App({
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const [showMemoryDialog, setShowMemoryDialog] = useState(false);
-  const openWorkspaceManagement = navGuards.useWorkspaceManagementNavigation({
-    openPanel,
-    navigateToPlugins,
-    channelNav,
-    setSettingsWorkspaceCwd,
-    setMemoryDialogWorkspaceCwd,
-    setShowMemoryDialog,
-    setHooksDialogWorkspaceCwd,
-    closeMobileDrawer,
-  });
+  const openWorkspaceManagementNav = navGuards.useWorkspaceManagementNavigation(
+    {
+      openPanel,
+      navigateToPlugins,
+      channelNav,
+      setSettingsWorkspaceCwd,
+      setMemoryDialogWorkspaceCwd,
+      setShowMemoryDialog,
+      setHooksDialogWorkspaceCwd,
+      closeMobileDrawer,
+    },
+  );
   const [showAuthDialog, setShowAuthDialog] = useState(false);
   const showAuthDialogRef = useRef(showAuthDialog);
   useEffect(() => {
@@ -17499,14 +17506,47 @@ export function App({
     effectiveSessionContext?.kind === 'live'
       ? (workspace.capabilities?.workspaceCwd ?? workspace.workspaceCwd)
       : getComposerWorkspaceCwd();
-  const secondarySettingsWorkspaceFor = (cwd: string | undefined) =>
-    cwd &&
-    cwd !== uiLanguageWorkspaceCwd &&
-    ordinaryWorkspaces.some((entry) => entry.cwd === cwd && entry.trusted)
-      ? cwd
-      : undefined;
+  const secondarySettingsWorkspaceFor = useCallback(
+    (cwd: string | undefined) =>
+      cwd &&
+      cwd !== uiLanguageWorkspaceCwd &&
+      ordinaryWorkspaces.some((entry) => entry.cwd === cwd && entry.trusted)
+        ? cwd
+        : undefined,
+    [ordinaryWorkspaces, uiLanguageWorkspaceCwd],
+  );
   const secondarySettingsWorkspaceCwd =
     secondarySettingsWorkspaceFor(settingsWorkspaceCwd);
+  const openWorkspaceManagement = useCallback(
+    (
+      target: Parameters<typeof openWorkspaceManagementNav>[0],
+      workspaceCwd: string,
+    ) => {
+      const leavesSettings =
+        target === 'mcp' ||
+        target === 'skills' ||
+        target === 'extensions' ||
+        target === 'channels';
+      const switchesSettingsWorkspace =
+        target === 'settings' &&
+        secondarySettingsWorkspaceFor(workspaceCwd) !==
+          secondarySettingsWorkspaceCwd;
+      if (leavesSettings || switchesSettingsWorkspace) {
+        runGuardedAction(() => {
+          openWorkspaceManagementNav(target, workspaceCwd);
+          return true;
+        });
+      } else {
+        openWorkspaceManagementNav(target, workspaceCwd);
+      }
+    },
+    [
+      openWorkspaceManagementNav,
+      runGuardedAction,
+      secondarySettingsWorkspaceCwd,
+      secondarySettingsWorkspaceFor,
+    ],
+  );
   const preferenceWorkspace = settingsWorkspaceCwd ?? uiLanguageWorkspaceCwd;
   const modelPreferencesWorkspaceCwd =
     modelPreferencesSupported &&
