@@ -1,0 +1,307 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
+import { useI18n } from '../../i18n';
+import { DialogShell } from '../dialogs/DialogShell';
+import { PrConsoleOpenerContext } from '../SessionPrBadge';
+import { SessionDetailsContent } from '../sidebar/SessionDetailsTooltip';
+import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
+import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import {
+  buildManagedSessionDeepLink,
+  buildManagedSessionDetailsModel,
+  copyManagedSessionLink,
+  formatManagedSessionFolder,
+  formatManagedSessionStatusLabel,
+} from './managed-session-details';
+import { withManagedListAttention } from './managed-sidebar-bridge';
+import { useManagedCompletedUnread } from './use-managed-completed-unread';
+import type { ManagedSessionPrActions } from './use-managed-github-prs';
+
+export interface ManagedSessionDetailsDialogProps {
+  sessionId: string | null;
+  sessions: readonly ManagedAgentSessionSummary[];
+  archivedSessions: readonly ManagedAgentSessionSummary[];
+  openSummary?: ManagedAgentSessionSummary;
+  fallbackSession?: ManagedAgentSessionSummary;
+  workspaceLabels: ReadonlyMap<string, string>;
+  completedUnreadIds: ReadonlySet<string>;
+  getRefreshPrsAction?: (
+    session: ManagedAgentSessionSummary,
+  ) => (() => Promise<void> | void) | undefined;
+  restoreFocusRef?: RefObject<HTMLElement | null>;
+  onClose: () => void;
+}
+
+export function resolveManagedDetailsSession(
+  sessionId: string,
+  sessions: readonly ManagedAgentSessionSummary[],
+  archivedSessions: readonly ManagedAgentSessionSummary[],
+  openSummary?: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary | undefined {
+  const catalogRow =
+    sessions.find((item) => item.sessionId === sessionId) ??
+    archivedSessions.find((item) => item.sessionId === sessionId);
+  if (openSummary?.sessionId === sessionId) {
+    return catalogRow
+      ? withManagedListAttention(openSummary, catalogRow)
+      : openSummary;
+  }
+  return catalogRow;
+}
+
+interface OpenDetailsTarget {
+  sessionId: string;
+  scopeToken: object;
+  snapshot?: ManagedAgentSessionSummary;
+}
+
+export function useManagedSessionDetails(props: {
+  sessions: readonly ManagedAgentSessionSummary[];
+  searchSessions?: readonly ManagedAgentSessionSummary[];
+  archivedSessions: readonly ManagedAgentSessionSummary[];
+  openSummary?: ManagedAgentSessionSummary;
+  activeSessionId?: string;
+  provider?: unknown;
+  clientId?: string;
+  workspaceLabels: ReadonlyMap<string, string>;
+  portalRoot?: Element | null;
+  getPrActions: (
+    session: ManagedAgentSessionSummary,
+  ) => ManagedSessionPrActions;
+  wrapOpenDetails?: (
+    fn: (trigger: HTMLButtonElement | null) => void,
+  ) => (trigger: HTMLButtonElement | null) => void;
+}) {
+  const {
+    sessions,
+    searchSessions,
+    archivedSessions,
+    openSummary,
+    activeSessionId,
+    provider,
+    clientId,
+    workspaceLabels,
+    portalRoot,
+    getPrActions,
+    wrapOpenDetails,
+  } = props;
+  const { t } = useI18n();
+  const scopeToken = useMemo(
+    () => ({ provider, clientId }),
+    [clientId, provider],
+  );
+  const [openTarget, setOpenTarget] = useState<OpenDetailsTarget | null>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+
+  // Put live `searchSessions` (`sessions`) ahead of `unfilteredSessions` so
+  // PR mutations, catalog merges, and active search hits stay authoritative
+  // while non-matching sidebar rows remain available during search.
+  const mergedSessions = useMemo(() => {
+    const primary = searchSessions ?? [];
+    if (primary.length === 0) return sessions;
+    const seen = new Set(primary.map((item) => item.sessionId));
+    const extras = sessions.filter((item) => !seen.has(item.sessionId));
+    return extras.length ? [...primary, ...extras] : primary;
+  }, [searchSessions, sessions]);
+
+  const completedUnreadIds = useManagedCompletedUnread(
+    mergedSessions,
+    activeSessionId,
+    scopeToken,
+  );
+
+  const activeTarget =
+    openTarget && openTarget.scopeToken === scopeToken ? openTarget : null;
+  const liveSession = activeTarget
+    ? resolveManagedDetailsSession(
+        activeTarget.sessionId,
+        mergedSessions,
+        archivedSessions,
+        openSummary,
+      )
+    : undefined;
+
+  // Keep the latest resolved snapshot so transient listRevision remounts of
+  // ManagedArchivedSessions do not prematurely close an open Details dialog.
+  useEffect(() => {
+    if (!activeTarget || !liveSession) return;
+    if (activeTarget.snapshot === liveSession) return;
+    setOpenTarget((current) =>
+      current &&
+      current.scopeToken === scopeToken &&
+      current.sessionId === activeTarget.sessionId
+        ? { ...current, snapshot: liveSession }
+        : current,
+    );
+  }, [activeTarget, liveSession, scopeToken]);
+
+  const openDetails = useCallback(
+    (session: ManagedAgentSessionSummary, trigger?: HTMLElement | null) => {
+      restoreFocusRef.current = trigger ?? null;
+      setOpenTarget({
+        sessionId: session.sessionId,
+        scopeToken,
+        snapshot: session,
+      });
+    },
+    [scopeToken],
+  );
+
+  const closeDetails = useCallback(() => {
+    setOpenTarget(null);
+  }, []);
+
+  const getRefreshPrsAction = useCallback(
+    (session: ManagedAgentSessionSummary) =>
+      getPrActions(session).onRefreshPrsAsync,
+    [getPrActions],
+  );
+
+  const actionProps = (
+    session: ManagedAgentSessionSummary,
+    sidebar: boolean,
+  ) => {
+    const open = (el: HTMLButtonElement | null) => openDetails(session, el);
+    return {
+      workspaceLabels,
+      completedUnread: completedUnreadIds.has(session.sessionId),
+      onRefreshPrsAsync: getPrActions(session).onRefreshPrsAsync,
+      onDetails: sidebar
+        ? wrapOpenDetails
+          ? wrapOpenDetails(open)
+          : open
+        : undefined,
+      onCopyLink: buildManagedSessionDeepLink(session.sessionId)
+        ? (el: HTMLButtonElement | null) =>
+            void copyManagedSessionLink(
+              session.sessionId,
+              t,
+              portalRoot ?? (el?.isConnected ? el : undefined),
+            )
+        : undefined,
+    };
+  };
+
+  return {
+    unread: completedUnreadIds,
+    openDetails,
+    getRefreshPrsAction,
+    actionProps,
+    dialog: (
+      <ManagedSessionDetailsDialog
+        sessions={mergedSessions}
+        archivedSessions={archivedSessions}
+        openSummary={openSummary}
+        fallbackSession={activeTarget?.snapshot}
+        workspaceLabels={workspaceLabels}
+        getRefreshPrsAction={getRefreshPrsAction}
+        completedUnreadIds={completedUnreadIds}
+        sessionId={activeTarget?.sessionId ?? null}
+        restoreFocusRef={restoreFocusRef}
+        onClose={closeDetails}
+      />
+    ),
+  };
+}
+
+export function ManagedSessionDetailsDialog({
+  sessionId,
+  sessions,
+  archivedSessions,
+  openSummary,
+  fallbackSession,
+  workspaceLabels,
+  completedUnreadIds,
+  getRefreshPrsAction,
+  restoreFocusRef,
+  onClose,
+}: ManagedSessionDetailsDialogProps) {
+  const { t } = useI18n();
+  const liveSession = sessionId
+    ? resolveManagedDetailsSession(
+        sessionId,
+        sessions,
+        archivedSessions,
+        openSummary,
+      )
+    : undefined;
+  const session =
+    liveSession ??
+    (fallbackSession?.sessionId === sessionId ? fallbackSession : undefined);
+
+  useEffect(() => {
+    if (
+      sessionId &&
+      (!session || session.lifecycleStatus?.toLowerCase() === 'deleted')
+    ) {
+      onClose();
+    }
+  }, [onClose, session, sessionId]);
+
+  if (
+    !sessionId ||
+    !session ||
+    session.lifecycleStatus?.toLowerCase() === 'deleted'
+  ) {
+    return null;
+  }
+
+  const label = session.title || session.sessionId;
+  const workspaceName = session.workspace?.workspaceId
+    ? workspaceLabels.get(session.workspace.workspaceId)
+    : undefined;
+  const folder = formatManagedSessionFolder(session, workspaceName, t);
+  const statusLabel = formatManagedSessionStatusLabel(session, t);
+  const model = buildManagedSessionDetailsModel({
+    session,
+    label,
+    folder,
+    completedUnread: completedUnreadIds.has(session.sessionId),
+    statusLabel,
+    onRefreshPrs: getRefreshPrsAction?.(session),
+  });
+
+  return (
+    <DialogShell
+      title={model.label}
+      size="md"
+      modalRestoreFocusRef={restoreFocusRef}
+      onClose={onClose}
+    >
+      <PrConsoleOpenerContext.Provider value={undefined}>
+        <div data-web-shell-session-details-dialog="">
+          <SessionDetailsContent
+            session={model.session}
+            label={model.label}
+            time={model.time}
+            completedUnread={model.completedUnread}
+            statusLabel={model.statusLabel}
+            childSessionCount={model.childSessionCount}
+            disablePrActions
+            onRefreshPr={model.onRefreshPr}
+            details={
+              session.worktree ? (
+                <ManagedWorktreeStatus worktree={session.worktree} />
+              ) : undefined
+            }
+            variant="sheet"
+            resetSignal
+            onActionTriggered={onClose}
+          />
+        </div>
+      </PrConsoleOpenerContext.Provider>
+    </DialogShell>
+  );
+}

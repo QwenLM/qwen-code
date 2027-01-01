@@ -3307,7 +3307,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.running': '執行中',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `重試中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `第 ${attempt} 次`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `重試中 (${detail})` : '重試中';
   },
   'sidebar.activeWork': '有活動任務',
   'sidebar.activityUnknown': '後臺活動狀態未知',
@@ -7946,6 +7961,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.sessionState.closing': '關閉中',
   'managed.sessionState.close_failed': '關閉失敗',
   'managed.sessionState.closed': '已關閉 · 只讀',
+  'managed.sessionState.archiving': '歸檔中',
   'managed.sessionState.archived': '已歸檔 · 只讀',
   'managed.sessionState.deleting': '刪除中',
   'managed.sessionState.delete_failed': '刪除失敗',

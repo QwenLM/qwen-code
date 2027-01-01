@@ -7,7 +7,6 @@ import {
 import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
 import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
-import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
 import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
@@ -17,21 +16,29 @@ import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
   isManagedSessionRunning,
-  managedSessionDisplayLifecycleState,
   type ManagedAgentSessionSummary,
 } from './managed-agent-provider';
+import {
+  buildManagedSessionDetailsModel,
+  formatManagedSessionFolder,
+  formatManagedSessionStatusLabel,
+} from './managed-session-details';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
 
 export function ManagedSessionNavigationRow({
   session,
   active,
   workspaceLabel,
+  completedUnread = false,
+  onRefreshPrs,
   onSelect,
   actions,
 }: {
   session: ManagedAgentSessionSummary;
   active: boolean;
   workspaceLabel?: string;
+  completedUnread?: boolean;
+  onRefreshPrs?: () => Promise<void> | void;
   onSelect: () => void;
   actions?: ReactNode;
 }) {
@@ -40,12 +47,7 @@ export function ManagedSessionNavigationRow({
   // Embedded navigation can stay inline on phones without an action sheet.
   const desktopTitle = !touch && !isCoarsePointerDevice();
   const [touchDetailsOpen, setTouchDetailsOpen] = useState(false);
-  const displayLifecycleState = managedSessionDisplayLifecycleState(session);
-  const statusLabel = t(
-    displayLifecycleState
-      ? `managed.sessionState.${displayLifecycleState}`
-      : `managed.phase.${session.phase}`,
-  );
+  const statusLabel = formatManagedSessionStatusLabel(session, t);
   const running = isManagedSessionRunning(session.phase);
   const label = session.title || session.sessionId;
   const hasPrBadge =
@@ -65,33 +67,30 @@ export function ManagedSessionNavigationRow({
       snippet={touch ? statusLabel : undefined}
     />
   );
-  const folder = session.workspace
-    ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
-    : t('sidebar.noWorkspace');
+  const folder = formatManagedSessionFolder(session, workspaceLabel, t);
+  const detailsModel = buildManagedSessionDetailsModel({
+    session,
+    label,
+    folder,
+    completedUnread,
+    statusLabel,
+    onRefreshPrs,
+  });
   const content = (
     <SessionDetailsTooltip
-      // Mirror the row's own dot predicate verbatim so the hover popover
-      // agrees with the row for every phase (including admitted/cancelling,
-      // which the row also paints green); the phase label below carries the
-      // precise state, so the dot only repeats the row's live cue.
-      session={{
-        sessionId: session.sessionId,
-        workspaceCwd: folder,
-        hasActivePrompt: running,
-        prs: session.prs,
-      }}
+      session={detailsModel.session}
       sidebarRow
-      readOnly
+      disablePrActions
       side={touch ? 'bottom' : 'right'}
       {...(touch
         ? { open: touchDetailsOpen, onOpenChange: setTouchDetailsOpen }
         : {})}
-      label={label}
-      time={formatDateTime(
-        new Date(session.updatedAt || session.createdAt).toISOString(),
-      )}
-      completedUnread={false}
-      statusLabel={statusLabel}
+      label={detailsModel.label}
+      time={detailsModel.time}
+      completedUnread={detailsModel.completedUnread}
+      statusLabel={detailsModel.statusLabel}
+      childSessionCount={detailsModel.childSessionCount}
+      onRefreshPr={detailsModel.onRefreshPr}
       details={
         session.worktree && (
           <ManagedWorktreeStatus worktree={session.worktree} />

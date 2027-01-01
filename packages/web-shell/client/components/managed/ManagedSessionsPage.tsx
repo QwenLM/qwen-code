@@ -149,6 +149,7 @@ import {
 } from './use-managed-git-dialog';
 import { useManagedSessionHeaderWorkspaceDisplay } from './ManagedSessionWorkspaceBadges';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { useManagedSessionDetails } from './ManagedSessionDetailsDialog';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
 import { useManagedGitHubPrs } from './use-managed-github-prs';
 import {
@@ -1387,6 +1388,7 @@ function ManagedSessionsContent({
         onGit={workersNav.leave(git.sessionAction(session))}
         onBindPr={workersNav.leave(prs.onBindPr)}
         onRefreshPrs={prs.onRefreshPrs}
+        {...sessionDetails.actionProps(session, sidebar)}
         onExport={
           provider.exportSnapshot
             ? (id, format) => void exportSession(id, format)
@@ -3203,6 +3205,20 @@ function ManagedSessionsContent({
     artifactLibraryAvailable: grouped ? canOpenLibrary : false,
     sessionTitles: sidebarSessionTitles,
   });
+  const sessionDetails = useManagedSessionDetails({
+    provider,
+    clientId,
+    sessions: unfilteredSessions,
+    searchSessions: sessions,
+    archivedSessions: archivedSummaries,
+    openSummary: summary,
+    activeSessionId:
+      navigationActive && !workersNav.open ? sessionId : undefined,
+    workspaceLabels: workspaceLabelMap,
+    portalRoot,
+    getPrActions: githubPrs.sessionActions,
+    wrapOpenDetails: workersNav.leave,
+  });
   const recordWorkspaces = useCallback(
     (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
       setGitWorkspaces(items);
@@ -3458,6 +3474,8 @@ function ManagedSessionsContent({
           gitWorkspace={git.gitWorkspace}
           onOpenGitHubPrs={workersNav.leave(githubPrs.openWorkspace)}
           onInvalidatePrPreview={githubPrs.invalidatePreview}
+          completedUnreadIds={sessionDetails.unread}
+          getRefreshPrsAction={sessionDetails.getRefreshPrsAction}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -3477,6 +3495,8 @@ function ManagedSessionsContent({
                   key={session.sessionId}
                   session={current}
                   active={navigationActive && sessionId === session.sessionId}
+                  completedUnread={sessionDetails.unread.has(session.sessionId)}
+                  onRefreshPrs={sessionDetails.getRefreshPrsAction(current)}
                   onSelect={() =>
                     openSession(
                       session.sessionId,
@@ -3767,6 +3787,7 @@ function ManagedSessionsContent({
                 workspaceFilter={sidebarHostFilters?.archivedWorkspaceFilter}
                 workspaceNames={workspaceLabelMap}
                 onSelectSession={openSession}
+                getRefreshPrsAction={sessionDetails.getRefreshPrsAction}
                 renderSessionActions={(session) =>
                   sessionActions(session, true)
                 }
@@ -3780,6 +3801,7 @@ function ManagedSessionsContent({
             ? renderArchivedNavigation(archived)
             : createPortal(archived, archivedNavigationTarget);
         })()}
+      {sessionDetails.dialog}
       {confirmation && (
         <ManagedLifecycleConfirmation
           {...confirmation}

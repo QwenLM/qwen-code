@@ -75,6 +75,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchHit;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchMatch;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSummaryMetrics;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
@@ -2373,6 +2374,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                 .toList();
         Map<String, TurnSummary> latestTurns = store.findLatestTurns(tenantId,
                 ids);
+        Map<String, SessionSummaryMetrics> summaryMetrics = store.findSessionSummaryMetrics(
+                tenantId, actorId, ids);
         Map<String, EventRecord> environmentEvents = store
                 .findLatestEnvironmentEvents(tenantId, latestTurns);
         List<String> boundIds = sessions.stream().filter(session -> session.workspace() != null)
@@ -2494,33 +2497,41 @@ public class ManagedAgentService implements UserMessagePolicy {
             hints = placement.localHints(tenantId, sessions, terminalCandidates);
         }
         return sessions.stream()
-                .map(session -> webShellSession(session, hints.get(session.sessionId()),
-                        latestTurns.get(session.sessionId()),
-                        webShellEnvironment(environmentEvents.get(session.sessionId()),
-                                detail && workerEnvironments != null ? workerEnvironments.detail(session) : Map.of()),
-                        retention(session, closed),
-                        session.workspace() == null || lifecycleOwners.contains(session.sessionId()),
-                        lifecycleOperations.get(session.sessionId()),
-                        inputPolicy.maySubmitWorkspaceTurn(session, grants, executable, worktrees.get(session.sessionId())),
-                        mayChangeContext(session, contextShaped, grants, executable),
-                        modelContexts.get(session.sessionId()),
-                        modelSelections.get(session.sessionId()), modelSelectionSupported, renameSupported,
-                        compressionSupported && mayCompressContext(session, grants, executable, worktrees.get(session.sessionId())),
-                        compressions.getOrDefault(session.sessionId(),
-                                new AgentStateStore.ContextCompressionState(0, null)),
-                        approvalSelections.get(session.sessionId()), approvalSupported
-                                && WorkspaceToolProfiles.supportsApprovalSelection(session)
-                                && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
-                                && !(WorkspaceToolProfiles.isExternal(session.toolProfile())
-                                        && childLineages.containsKey(session.sessionId()))
-                                && lifecycleOwners.contains(session.sessionId()),
-                        WorkspaceGitCapabilities.project(gitCapabilities, actorId, session, worktrees.get(session.sessionId())),
-                        publicChildAgentsSupported,
-                        childLineages.containsKey(session.sessionId()),
-                        externalPackageAdmissions.contains(session.sessionId()),
-                        planModeSupported.contains(session.sessionId()),
-                        externalPackageAllowed, unsupportedStorages)
-                        .withPrs(sessionPrs.get(session.sessionId())))
+                .map(session -> {
+                    SessionSummaryMetrics metrics = summaryMetrics.getOrDefault(
+                            session.sessionId(), SessionSummaryMetrics.EMPTY);
+                    return webShellSession(session, hints.get(session.sessionId()),
+                            latestTurns.get(session.sessionId()),
+                            webShellEnvironment(environmentEvents.get(session.sessionId()),
+                                    detail && workerEnvironments != null ? workerEnvironments.detail(session) : Map.of()),
+                            retention(session, closed),
+                            session.workspace() == null || lifecycleOwners.contains(session.sessionId()),
+                            lifecycleOperations.get(session.sessionId()),
+                            inputPolicy.maySubmitWorkspaceTurn(session, grants, executable, worktrees.get(session.sessionId())),
+                            mayChangeContext(session, contextShaped, grants, executable),
+                            modelContexts.get(session.sessionId()),
+                            modelSelections.get(session.sessionId()), modelSelectionSupported, renameSupported,
+                            compressionSupported && mayCompressContext(session, grants, executable, worktrees.get(session.sessionId())),
+                            compressions.getOrDefault(session.sessionId(),
+                                    new AgentStateStore.ContextCompressionState(0, null)),
+                            approvalSelections.get(session.sessionId()), approvalSupported
+                                    && WorkspaceToolProfiles.supportsApprovalSelection(session)
+                                    && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
+                                    && !(WorkspaceToolProfiles.isExternal(session.toolProfile())
+                                            && childLineages.containsKey(session.sessionId()))
+                                    && lifecycleOwners.contains(session.sessionId()),
+                            WorkspaceGitCapabilities.project(gitCapabilities, actorId, session, worktrees.get(session.sessionId())),
+                            publicChildAgentsSupported,
+                            childLineages.containsKey(session.sessionId()),
+                            externalPackageAdmissions.contains(session.sessionId()),
+                            planModeSupported.contains(session.sessionId()),
+                            externalPackageAllowed, unsupportedStorages)
+                            .withPrs(sessionPrs.get(session.sessionId()))
+                            .withSummaryMetrics(
+                                    "ACTIVE".equals(session.status()) ? metrics.queuedMessageCount() : null,
+                                    "ACTIVE".equals(session.status()) && metrics.hasRunningBackgroundTasks(),
+                                    metrics.childSessionCount());
+                })
                 .toList();
     }
 
@@ -2801,11 +2812,21 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private static WebShellTurn webShellTurn(TurnSummary turn) {
-        return new WebShellTurn(turn.turnId(), turn.sessionId(),
-                AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode())
-                        && ("RUNNING".equals(turn.status()) || "ACCEPTED".equals(turn.status()))
-                        ? "recovery_blocked" : turn.status().toLowerCase(Locale.ROOT), turn.createdAt(),
-                turn.completedAt(), visibleErrorCode(turn));
+        boolean active = "RUNNING".equals(turn.status()) || "ACCEPTED".equals(turn.status());
+        boolean recoveryBlocked = active
+                && (AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode())
+                        || AgentStateStore.RUNTIME_RECOVERY_BLOCKED.equals(turn.errorCode())
+                        || AgentStateStore.WORKFLOW_RECOVERY_BLOCKED.equals(turn.errorCode()));
+        boolean actionParked = AgentStateStore.HARNESS_ACTION_PARKED.equals(turn.errorCode());
+        String status = AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode()) && active
+                ? "recovery_blocked"
+                : turn.status().toLowerCase(Locale.ROOT);
+        boolean retrying = active && !recoveryBlocked && !actionParked
+                && turn.consecutiveFailures() > 0;
+        Integer retryCount = retrying ? turn.consecutiveFailures() : null;
+        Long retryAfter = retrying ? turn.retryAfter() : null;
+        return new WebShellTurn(turn.turnId(), turn.sessionId(), status, turn.createdAt(),
+                turn.completedAt(), visibleErrorCode(turn), retryCount, retryAfter);
     }
 
     // An Action park is dispatch bookkeeping: the Turn still runs and its

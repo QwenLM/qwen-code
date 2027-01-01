@@ -128,6 +128,8 @@ export function ManagedWorkspaceNavigation({
   onInvalidatePrPreview,
   onOpenGit,
   gitWorkspace,
+  completedUnreadIds,
+  getRefreshPrsAction,
   renderSessionActions,
 }: {
   gitWorkspace?: { workspaceId: string; cwdRelative: string };
@@ -175,6 +177,10 @@ export function ManagedWorkspaceNavigation({
     githubPrListCache?: boolean,
     githubPrPreviewCache?: boolean,
   ) => void;
+  completedUnreadIds?: ReadonlySet<string>;
+  getRefreshPrsAction?: (
+    session: ManagedAgentSessionSummary,
+  ) => (() => Promise<void> | void) | undefined;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
@@ -903,6 +909,8 @@ export function ManagedWorkspaceNavigation({
                     }
                   : onOpenGitHubPrs
             }
+            completedUnreadIds={completedUnreadIds}
+            getRefreshPrsAction={getRefreshPrsAction}
             renderSessionActions={renderSessionActions}
           />
         );
@@ -1014,6 +1022,8 @@ function ManagedWorkspaceGroup({
   onOpenExtensions,
   onOpenGitHubPrs,
   onOpenGit,
+  completedUnreadIds,
+  getRefreshPrsAction,
   renderSessionActions,
 }: {
   wrapHeader?: (row: ReactElement) => ReactNode;
@@ -1056,6 +1066,10 @@ function ManagedWorkspaceGroup({
     cwdRelative?: string,
     previewTrigger?: HTMLButtonElement,
   ) => void;
+  completedUnreadIds?: ReadonlySet<string>;
+  getRefreshPrsAction?: (
+    session: ManagedAgentSessionSummary,
+  ) => (() => Promise<void> | void) | undefined;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
@@ -1451,6 +1465,8 @@ function ManagedWorkspaceGroup({
           session={session}
           active={active && sessionId === session.sessionId}
           workspaceLabel={label}
+          completedUnread={completedUnreadIds?.has(session.sessionId)}
+          onRefreshPrs={getRefreshPrsAction?.(session)}
           onSelect={() => onSelectSession(session.sessionId, workspaceId)}
           actions={renderSessionActions?.(session)}
         />

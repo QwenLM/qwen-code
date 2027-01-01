@@ -18,6 +18,7 @@ import type {
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestsQuery,
   DaemonSessionPrInfo,
+  DaemonSessionRetryStatus,
 } from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
 import type { GitScope, WorkspaceGitReadClient } from './managed-workspace-git';
@@ -567,6 +568,11 @@ export interface ManagedAgentSessionSummary {
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
   prs?: DaemonSessionPrInfo[];
+  lastTurnStartedAt?: number;
+  retryStatus?: DaemonSessionRetryStatus;
+  queuedMessageCount?: number;
+  hasRunningBackgroundTasks?: boolean;
+  childSessionCount?: number;
   pendingApproval?: boolean;
   pendingQuestion?: boolean;
   approvalMode?: ManagedApprovalMode;

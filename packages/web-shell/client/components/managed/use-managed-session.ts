@@ -94,6 +94,11 @@ function liveSummaryFields(
     lifecycleOperation: summary.lifecycleOperation,
     activeTurnId: summary.activeTurnId,
     admittedAt: summary.admittedAt,
+    lastTurnStartedAt: summary.lastTurnStartedAt,
+    retryStatus: summary.retryStatus,
+    queuedMessageCount: summary.queuedMessageCount,
+    hasRunningBackgroundTasks: summary.hasRunningBackgroundTasks,
+    childSessionCount: summary.childSessionCount,
     updatedAt: summary.updatedAt,
     phase: summary.phase,
     runtimeReady: summary.runtimeReady,
@@ -616,11 +621,30 @@ export function useManagedSession(
                 recovery: previous.recovery,
                 capabilities: previous.capabilities,
                 admittedAt: previous.admittedAt,
+                lastTurnStartedAt: previous.lastTurnStartedAt,
+                retryStatus: previous.retryStatus,
+                queuedMessageCount: previous.queuedMessageCount,
+                hasRunningBackgroundTasks: previous.hasRunningBackgroundTasks,
+                childSessionCount: previous.childSessionCount,
                 runtimeReady: previous.runtimeReady,
                 runtimeState: previous.runtimeState,
                 failure: previous.failure,
               };
               keptPreviousOrder = true;
+            } else {
+              summary = {
+                ...retained,
+                retryStatus: previous.retryStatus,
+                queuedMessageCount: previous.queuedMessageCount,
+                hasRunningBackgroundTasks: previous.hasRunningBackgroundTasks,
+                childSessionCount: previous.childSessionCount,
+                lastTurnStartedAt:
+                  previous.lastTurnStartedAt !== undefined &&
+                  (retained.lastTurnStartedAt === undefined ||
+                    previous.lastTurnStartedAt > retained.lastTurnStartedAt)
+                    ? previous.lastTurnStartedAt
+                    : retained.lastTurnStartedAt,
+              };
             }
           } else {
             turnConflict = false;

@@ -3433,7 +3433,22 @@ export const ZH: Messages = {
   'sidebar.running': '运行中',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `重试中 (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `第 ${attempt} 次`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `重试中 (${detail})` : '重试中';
   },
   'sidebar.activeWork': '有活动任务',
   'sidebar.activityUnknown': '后台活动状态未知',

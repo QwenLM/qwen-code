@@ -15,12 +15,13 @@ import {
   type HTMLAttributes,
 } from 'react';
 import { valuesEqual } from './use-managed-user-messages';
-import type {
-  ManagedAgentProvider,
-  ManagedAgentSessionSummary,
-  ManagedAgentWorkspace,
-  ManagedSessionSearchMatch,
-  ManagedSessionSearchResult,
+import {
+  isManagedSessionRunning,
+  type ManagedAgentProvider,
+  type ManagedAgentSessionSummary,
+  type ManagedAgentWorkspace,
+  type ManagedSessionSearchMatch,
+  type ManagedSessionSearchResult,
 } from './managed-agent-provider';
 import {
   hasWorkerWorkspaceContext,
@@ -230,6 +231,60 @@ export function withManagedListAttention(
     : { ...detail, pendingApproval, pendingQuestion };
 }
 
+function mergeSameTimestampCatalogSummary(
+  previous: ManagedAgentSessionSummary,
+  incoming: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  const prevSeq = previous.lastSequence ?? 0;
+  const nextSeq = incoming.lastSequence ?? 0;
+  if (nextSeq > prevSeq) {
+    return incoming;
+  }
+  if (nextSeq < prevSeq) {
+    return withManagedListAttention(previous, incoming);
+  }
+  const next: ManagedAgentSessionSummary = {
+    ...withManagedListAttention(previous, incoming),
+  };
+  if (incoming.queuedMessageCount !== undefined) {
+    next.queuedMessageCount = incoming.queuedMessageCount;
+  } else {
+    delete next.queuedMessageCount;
+  }
+  if (incoming.hasRunningBackgroundTasks !== undefined) {
+    next.hasRunningBackgroundTasks = incoming.hasRunningBackgroundTasks;
+  } else {
+    delete next.hasRunningBackgroundTasks;
+  }
+  if (incoming.childSessionCount !== undefined) {
+    next.childSessionCount = incoming.childSessionCount;
+  } else {
+    delete next.childSessionCount;
+  }
+  if (isManagedSessionRunning(next.phase)) {
+    const retryStatus = isManagedSessionRunning(incoming.phase)
+      ? incoming.retryStatus
+      : next.retryStatus;
+    if (retryStatus !== undefined) next.retryStatus = retryStatus;
+    else delete next.retryStatus;
+  } else {
+    delete next.retryStatus;
+  }
+  if (incoming.prs !== undefined) {
+    next.prs = incoming.prs;
+  } else {
+    delete next.prs;
+  }
+  if (
+    incoming.lastTurnStartedAt !== undefined &&
+    (next.lastTurnStartedAt === undefined ||
+      incoming.lastTurnStartedAt > next.lastTurnStartedAt)
+  ) {
+    next.lastTurnStartedAt = incoming.lastTurnStartedAt;
+  }
+  return next;
+}
+
 export function replaceManagedSessionCatalog(
   current: readonly ManagedAgentSessionSummary[],
   page: readonly ManagedAgentSessionSummary[],
@@ -237,11 +292,19 @@ export function replaceManagedSessionCatalog(
   const known = new Map(current.map((session) => [session.sessionId, session]));
   return page.map((session) => {
     const previous = known.get(session.sessionId);
-    return previous &&
-      previous.updatedAt >= session.updatedAt &&
-      previous.workspace?.workspaceId === session.workspace?.workspaceId
-      ? withManagedListAttention(previous, session)
-      : session;
+    if (
+      !previous ||
+      previous.workspace?.workspaceId !== session.workspace?.workspaceId
+    ) {
+      return session;
+    }
+    if (previous.updatedAt > session.updatedAt) {
+      return withManagedListAttention(previous, session);
+    }
+    if (previous.updatedAt === session.updatedAt) {
+      return mergeSameTimestampCatalogSummary(previous, session);
+    }
+    return session;
   });
 }
 

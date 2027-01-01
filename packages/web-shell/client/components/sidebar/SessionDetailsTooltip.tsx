@@ -125,6 +125,7 @@ export interface SessionDetailsContentProps {
   stack?: SessionStackDetails;
   details?: ReactNode;
   readOnly?: boolean;
+  disablePrActions?: boolean;
   onRefreshPr?: (
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrInfo | void>;
@@ -258,7 +259,10 @@ function SessionPrDetailGroup({
   const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
   const autofix = useAutofixPrOptional();
   const isSheet = variant === 'sheet';
-  const watch = variant === 'sidebar' && describeSessionWatch(autofix, [pr], t);
+  const watch =
+    !readOnly &&
+    variant === 'sidebar' &&
+    describeSessionWatch(autofix, [pr], t);
   const described = describePrAttention(attention, t);
   const primaryItem = isSheet
     ? selectPrimaryPrAttentionItem(described)
@@ -641,6 +645,7 @@ export function SessionDetailsContent({
   stack,
   details,
   readOnly = false,
+  disablePrActions = false,
   onRefreshPr,
   prActions,
   onOpenPrConsole,
@@ -962,7 +967,7 @@ export function SessionDetailsContent({
       catalogPr={catalogPr}
       pr={pr}
       variant={variant}
-      readOnly={readOnly}
+      readOnly={readOnly || disablePrActions}
       openPrLinks={openPrLinks}
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
@@ -1427,6 +1432,7 @@ interface SessionDetailsTooltipProps {
   stack?: SessionStackDetails;
   details?: ReactNode;
   readOnly?: boolean;
+  disablePrActions?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   onOpenPrConsole?: SessionDetailsContentProps['onOpenPrConsole'];
@@ -1452,6 +1458,7 @@ export function SessionDetailsTooltip({
   stack,
   details,
   readOnly = false,
+  disablePrActions = false,
   onRefreshPr,
   prActions,
   onOpenPrConsole,
@@ -1962,6 +1969,7 @@ export function SessionDetailsTooltip({
           stack={stack}
           details={details}
           readOnly={readOnly}
+          disablePrActions={disablePrActions}
           onRefreshPr={onRefreshPr}
           prActions={prActions}
           onOpenPrConsole={onOpenPrConsole}

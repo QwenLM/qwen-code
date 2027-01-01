@@ -5257,6 +5257,9 @@ export interface components {
             pendingQuestion?: boolean;
             /** @description GitHub pull requests bound to the Session, projected from durable Session records. */
             prs?: components["schemas"]["WebShellSessionPr"][];
+            queuedMessageCount?: number;
+            hasRunningBackgroundTasks?: boolean;
+            childSessionCount?: number;
         };
         WebShellSessionApproval: {
             /** @description Execution approval can change during a Turn when true. Missing means idle-only; Plan changes remain idle-only. */
@@ -5880,6 +5883,9 @@ export interface components {
             /** Format: int64 */
             completedAt?: number | null;
             errorCode?: string | null;
+            retryCount?: number | null;
+            /** Format: int64 */
+            retryAfter?: number | null;
         };
         /** @description Durable Turn input or cancellation admission. The operation identifies the saved command and remains stable across idempotent retries. */
         WebShellTurnAdmission: {

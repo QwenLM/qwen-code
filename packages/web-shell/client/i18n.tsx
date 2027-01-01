@@ -3592,7 +3592,22 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.running': 'Running',
   'retryStatus.compact': (v) => {
     const reason = v?.['reason'];
-    return `Retrying (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+    const rawAttempt = Number(v?.attempt ?? 0);
+    const rawMax = Number(v?.maxRetries ?? 0);
+    const attempt = Number.isFinite(rawAttempt)
+      ? Math.max(0, Math.trunc(rawAttempt))
+      : 0;
+    const maxRetries = Number.isFinite(rawMax)
+      ? Math.max(0, Math.trunc(rawMax))
+      : 0;
+    const counter =
+      maxRetries > 0
+        ? `${attempt}/${maxRetries}`
+        : attempt > 0
+          ? `#${attempt}`
+          : '';
+    const detail = [counter, reason].filter(Boolean).join(' · ');
+    return detail ? `Retrying (${detail})` : 'Retrying';
   },
   'sidebar.activeWork': 'Active work',
   'sidebar.activityUnknown': 'Background activity unknown',

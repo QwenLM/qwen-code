@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSummaryMetrics;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
@@ -51,7 +52,8 @@ final class AgentSessionQueries {
     }
 
     static final String TURN_SUMMARY_COLUMNS = "session_id,"
-            + " turn_id, status, gmt_create, completed_at, error_code";
+            + " turn_id, status, gmt_create, completed_at, error_code,"
+            + " retry_count, consecutive_failures, retry_after";
 
     // findLatestTurns joins ma_public_event, so the same projection
     // must be table-qualified there.
@@ -412,6 +414,73 @@ final class AgentSessionQueries {
         for (TurnSummary row : rows) {
             result.put(row.sessionId(), row);
         }
+        return result;
+    }
+
+    Map<String, SessionSummaryMetrics> findSessionSummaryMetrics(String tenantId,
+            String actorId, List<String> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Map.of();
+        }
+        List<String> distinctIds = sessionIds.stream().distinct().toList();
+        Map<String, int[]> counters = new HashMap<>();
+        String ownerClause = actorId == null
+                ? " AND owner_only = 0"
+                : " AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)";
+        for (int start = 0; start < distinctIds.size(); start += SESSION_BATCH) {
+            List<String> batch = distinctIds.subList(start,
+                    Math.min(distinctIds.size(), start + SESSION_BATCH));
+            String placeholders = AgentStoreRows.placeholders(batch.size());
+            List<Object> args = new ArrayList<>(3 * (batch.size() + 1) + (actorId == null ? 0 : 1));
+            args.add(tenantId);
+            args.addAll(batch);
+            args.add(tenantId);
+            args.addAll(batch);
+            args.add(tenantId);
+            args.addAll(batch);
+            if (actorId != null) {
+                args.add(actorId);
+            }
+            jdbc.query("SELECT 'queued' AS metric, session_id, COUNT(*) AS cnt FROM ma_user_message"
+                    + " WHERE state = 'queued' AND tenant_id = ? AND session_id IN (" + placeholders + ")"
+                    + " GROUP BY session_id"
+                    + " UNION ALL "
+                    + "SELECT 'bg' AS metric, session_id, COUNT(*) AS cnt FROM ma_session_record"
+                    + " WHERE tenant_id = ? AND session_id IN (" + placeholders + ")"
+                    + " AND domain IN ('child_run', 'monitor_run')"
+                    + " AND record_kind = 'DOMAIN'"
+                    + " AND task_kind IN ('background_shell', 'monitor', 'child_agent', 'workflow')"
+                    + " AND task_state IN ('pending', 'running', 'waiting', 'degraded')"
+                    + " GROUP BY session_id"
+                    + " UNION ALL "
+                    + "SELECT 'children' AS metric, parent_session_id AS session_id, COUNT(*) AS cnt"
+                    + " FROM ma_session"
+                    + " WHERE tenant_id = ? AND parent_session_id IN (" + placeholders + ")"
+                    + " AND session_kind = 'PUBLIC'"
+                    + " AND status NOT IN ('DELETED', 'IMPORTING')"
+                    + " AND deleted_at IS NULL AND retired_at IS NULL"
+                    + ownerClause
+                    + " GROUP BY parent_session_id",
+                    row -> {
+                        String sessionId = row.getString("session_id");
+                        String metric = row.getString("metric");
+                        int count = row.getInt("cnt");
+                        int[] values = counters.computeIfAbsent(sessionId, ignored -> new int[3]);
+                        if ("queued".equals(metric)) {
+                            values[0] = count;
+                        } else if ("bg".equals(metric)) {
+                            values[1] = count;
+                        } else if ("children".equals(metric)) {
+                            values[2] = count;
+                        }
+                    }, args.toArray());
+        }
+        if (counters.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, SessionSummaryMetrics> result = new HashMap<>(counters.size());
+        counters.forEach((sessionId, values) -> result.put(sessionId,
+                new SessionSummaryMetrics(values[0], values[1] > 0, values[2])));
         return result;
     }
 
