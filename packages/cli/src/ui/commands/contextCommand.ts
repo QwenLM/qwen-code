@@ -378,7 +378,7 @@ function measureStartupPrelude(
  * media is charged through the same resolution-aware estimator core uses
  * for the carrier (`estimatePartChars` in `compactionInputSlimming`).
  */
-function estimateFunctionResponseTokens(
+export function estimateFunctionResponseTokens(
   part: Part,
   imageTokenEstimate: number,
   countText: CountText,
@@ -419,7 +419,7 @@ function estimateFunctionResponseTokens(
  * same two shapes when it restores tracking (`restoreLoadedSkillsFromHistory`):
  * the body verbatim, or the body with a suffix appended after a newline.
  */
-function consumeBilledSkillBody(
+export function consumeBilledSkillBody(
   part: Part,
   billedSkillBodies: Set<string>,
 ): boolean {
@@ -537,6 +537,7 @@ export interface ResolvedContextSnapshot {
   countText: CountText;
   history: Content[];
   preludeLength: number;
+  compressedPrefixLength: number;
   conversationHistory: Content[];
   imageTokenEstimate: number;
   systemPrompt: {
@@ -591,6 +592,11 @@ export async function resolveContextSnapshot(
     : (activeChat?.getHistoryShallow?.() ?? activeChat?.getHistory?.() ?? []);
   // Determine the boundary before filtering; catalog-only entries can disappear.
   const preludeLength = getStartupContextLength(history);
+  const compressedPrefixLength = Math.max(
+    0,
+    getStartupContextLength(history, { includeCompressed: true }) -
+      preludeLength,
+  );
   const prelude = measureStartupPrelude(
     withoutAutoMemorySnapshots(history.slice(0, preludeLength)),
     preludeLength,
@@ -798,6 +804,7 @@ export async function resolveContextSnapshot(
     countText,
     history,
     preludeLength,
+    compressedPrefixLength,
     conversationHistory,
     imageTokenEstimate,
     systemPrompt: {

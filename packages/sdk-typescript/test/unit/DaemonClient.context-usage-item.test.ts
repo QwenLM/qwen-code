@@ -48,11 +48,12 @@ describe('session context inspection', () => {
       itemKey: 'a&b +',
       part: 'body',
       maxBytes: 2048,
+      snapshotRevision: 'v1:4',
     } as const;
     await expect(session.contextUsageItem(options)).resolves.toEqual(status);
     const [url, init] = fetch.mock.calls[1];
     expect(url).toBe(
-      'http://daemon/session/s%2F2/context-usage/item?category=skills&itemKey=a%26b+%2B&part=body&maxBytes=2048',
+      'http://daemon/session/s%2F2/context-usage/item?category=skills&itemKey=a%26b+%2B&part=body&maxBytes=2048&snapshotRevision=v1%3A4',
     );
     expect(new Headers(init?.headers).get('X-Qwen-Client-Id')).toBe('c2');
     expect(init?.cache).toBe('no-store');

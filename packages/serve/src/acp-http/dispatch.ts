@@ -94,10 +94,8 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
 } from '../support/runtime/agent-session-source.js';
 
-import {
-  parseContextUsageItemOptions,
-  readServeWorkflowActionInput,
-} from '@qwen-code/acp-bridge/status';
+import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
+import { dispatchContextUsageRequest } from './context-usage-dispatch.js';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import {
   isReservedLiveSessionSource,
@@ -351,6 +349,7 @@ const SSH_METHODS = new Set([
     'session/detach',
     'session/context_usage',
     'session/context_usage_item',
+    'session/context_usage_messages',
     'session/tasks',
     'session/task_runtime',
     'session/agents',
@@ -422,6 +421,7 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
   `${QWEN_METHOD_NS}session/detach`,
   `${QWEN_METHOD_NS}session/context_usage`,
   `${QWEN_METHOD_NS}session/context_usage_item`,
+  `${QWEN_METHOD_NS}session/context_usage_messages`,
   `${QWEN_METHOD_NS}session/tasks`,
   `${QWEN_METHOD_NS}session/task_runtime`,
   `${QWEN_METHOD_NS}session/agents`,
@@ -476,6 +476,7 @@ const ALL_QWEN_VENDOR_METHODS: readonly string[] = [
 
 const TRUSTED_WORKSPACE_METHODS = new Set<string>([
   `${QWEN_METHOD_NS}session/context_usage_item`,
+  `${QWEN_METHOD_NS}session/context_usage_messages`,
   `${QWEN_METHOD_NS}workspace/mcp`,
   `${QWEN_METHOD_NS}workspace/skills`,
   `${QWEN_METHOD_NS}workspace/providers`,
@@ -4469,18 +4470,16 @@ export class AcpDispatcher {
           return;
         }
 
-        case `${QWEN_METHOD_NS}session/context_usage_item`: {
-          const sessionId = params['sessionId'];
-          const options = parseContextUsageItemOptions(params);
-          if (typeof sessionId !== 'string' || !sessionId || !options) {
-            throw new AcpParamError('Invalid context item parameters');
-          }
-          if (!this.requireOwned(conn, sessionId, id)) return;
-          this.replyConn(
-            conn,
-            id,
-            await this.bridge.getSessionContextUsageItem(sessionId, options),
-          );
+        case `${QWEN_METHOD_NS}session/context_usage_item`:
+        case `${QWEN_METHOD_NS}session/context_usage_messages`: {
+          await dispatchContextUsageRequest({
+            method,
+            params,
+            bridge: this.bridge,
+            requireOwned: (sessionId) => this.requireOwned(conn, sessionId, id),
+            reply: (result) => this.replyConn(conn, id, result),
+            invalidParams: (message) => new AcpParamError(message),
+          });
           return;
         }
 

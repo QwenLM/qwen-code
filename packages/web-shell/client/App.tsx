@@ -1002,6 +1002,10 @@ import {
   useGoalStagesWorkflow,
 } from './components/workflow/use-goal-stages';
 import { useContextPreviewTabs } from './components/artifacts/useContextPreviewTabs';
+import {
+  bindSecondaryContextUsageActions,
+  restoreContextMessagesTab,
+} from './components/artifacts/context-messages-tabs';
 import { createContextUsageMessageData } from './components/messages/ContextUsageMessage';
 import {
   createStatsMessageData,
@@ -2339,6 +2343,10 @@ type PersistedArtifactPanelTab =
       'id' | 'kind' | 'title' | 'sessionId' | 'closeWithPane'
     >
   | Pick<
+      Extract<ArtifactPanelTab, { kind: 'context_messages' }>,
+      'id' | 'kind' | 'title' | 'sessionId' | 'closeWithPane'
+    >
+  | Pick<
       Extract<ArtifactPanelTab, { kind: 'workflow' }>,
       'id' | 'kind' | 'title' | 'sessionId'
     >
@@ -2692,6 +2700,7 @@ function parsePersistedArtifactPanelTab(
       return prPanel.parsePersistedPrTab(tab, common);
     case 'token_usage':
     case 'context_usage':
+    case 'context_messages':
       if (typeof tab['sessionId'] !== 'string') return;
       return {
         ...common,
@@ -2878,6 +2887,7 @@ function serializeArtifactPanelTabs(
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'token_usage':
       case 'context_usage':
+      case 'context_messages':
         return tab.sessionId
           ? [
               {
@@ -8885,6 +8895,13 @@ export function App({
                     ),
                   };
                 }
+                case 'context_messages':
+                  return restoreContextMessagesTab(
+                    tab,
+                    connection.sessionId,
+                    sessionActions,
+                    workspace.client,
+                  );
                 case 'context_usage':
                 case 'token_usage': {
                   if (!tab.sessionId) return undefined;
@@ -8900,22 +8917,11 @@ export function App({
                               getStats: () =>
                                 workspace.client.sessionStats(sessionId),
                             }
-                          : {
-                              ...sessionActions,
-                              getContextUsageItem:
-                                sessionActions.getContextUsageItem
-                                  ? (opts) =>
-                                      workspace.client.sessionContextUsageItem(
-                                        sessionId,
-                                        opts,
-                                      )
-                                  : undefined,
-                              getContextUsage: (opts) =>
-                                workspace.client.sessionContextUsage(
-                                  sessionId,
-                                  opts,
-                                ),
-                            },
+                          : bindSecondaryContextUsageActions(
+                              sessionActions,
+                              sessionId,
+                              workspace.client,
+                            ),
                   };
                 }
                 case 'workflow':
@@ -8995,7 +9001,9 @@ export function App({
           // the decision is pending, commit and let the settled sweep reclaim.
           !splitViewSettledRef.current ||
           !(
-            (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
+            (tab.kind === 'token_usage' ||
+              tab.kind === 'context_usage' ||
+              tab.kind === 'context_messages') &&
             tab.closeWithPane &&
             (mainViewRef.current !== 'split' ||
               tab.sessionId === undefined ||
@@ -9820,18 +9828,20 @@ export function App({
     },
     [closeArtifactPanelTabs],
   );
-  const { openContextPreview, contextInspector, closeUsageTabs } =
-    useContextPreviewTabs({
-      sessionId: connection.sessionId,
-      readContextItem: managedMode
-        ? undefined
-        : sessionActions.getContextUsageItem,
-      artifactPanelTabsRef,
-      setArtifactPanelTabs,
-      setActiveArtifactPanelTabId,
-      setArtifactPanelOpen,
-      closeArtifactPanelTabs,
-    });
+  const {
+    openContextPreview,
+    openContextMessages,
+    contextInspector,
+    closeUsageTabs,
+  } = useContextPreviewTabs({
+    sessionId: connection.sessionId,
+    sessionActions: managedMode ? undefined : sessionActions,
+    artifactPanelTabsRef,
+    setArtifactPanelTabs,
+    setActiveArtifactPanelTabId,
+    setArtifactPanelOpen,
+    closeArtifactPanelTabs,
+  });
   const handleArtifactPanelResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       event.preventDefault();
@@ -11956,7 +11966,9 @@ export function App({
       artifactPanelTabs
         .filter(
           (tab) =>
-            (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
+            (tab.kind === 'token_usage' ||
+              tab.kind === 'context_usage' ||
+              tab.kind === 'context_messages') &&
             tab.closeWithPane,
         )
         .map((tab) => tab.id)
@@ -11974,7 +11986,9 @@ export function App({
       const orphans = Array.from(
         new Set(
           artifactPanelTabsRef.current.flatMap((tab) =>
-            (tab.kind === 'token_usage' || tab.kind === 'context_usage') &&
+            (tab.kind === 'token_usage' ||
+              tab.kind === 'context_usage' ||
+              tab.kind === 'context_messages') &&
             tab.closeWithPane &&
             tab.sessionId !== undefined &&
             !live.has(tab.sessionId)
@@ -28636,6 +28650,7 @@ export function App({
     onOpenFilePreview: openFilePreview,
     onOpenMemoryFile: managedMode ? undefined : openMemoryFilePreview,
     onInspectContextItem: managedMode ? undefined : openContextPreview,
+    onOpenContextMessages: managedMode ? undefined : openContextMessages,
     onOpenFiles: filesAvailable ? openFilesPanel : undefined,
     onReferenceFile:
       workspaceContextActive && !dialogOpen && mainView === 'chat'

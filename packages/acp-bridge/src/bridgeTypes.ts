@@ -84,6 +84,8 @@ import type {
   ServeSessionContextUsageStatus,
   ServeSessionContextUsageItemOptions,
   ServeSessionContextUsageItemStatus,
+  ServeSessionContextUsageMessagesOptions,
+  ServeSessionContextUsageMessagesStatus,
   ServeSessionStatsStatus,
   SessionModelUsage,
 } from './status.js';
@@ -2897,6 +2899,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     opts: ServeSessionContextUsageItemOptions,
   ): Promise<ServeSessionContextUsageItemStatus>;
+
+  getSessionContextUsageMessages(
+    sessionId: string,
+    opts?: ServeSessionContextUsageMessagesOptions,
+  ): Promise<ServeSessionContextUsageMessagesStatus>;
 
   /** Read slash-command/skill command availability for a live session. */
   getSessionSupportedCommandsStatus(

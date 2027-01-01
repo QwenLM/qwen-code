@@ -132,6 +132,39 @@ conformance.daemonToChildRequest(
 );
 
 conformance.daemonToChildRequest(
+  SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages,
+  async ({ daemon, project }) => {
+    const sessionId = await daemon.newSession();
+    const read = (params: Record<string, unknown>) =>
+      daemon.request(SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages, {
+        sessionId,
+        ...params,
+      });
+
+    expect(await read({})).toMatchObject({
+      v: 1,
+      sessionId,
+      workspaceCwd: project,
+      snapshotRevision: TEXT,
+      totalEntries: NUMBER,
+      filteredEntries: NUMBER,
+      offset: 0,
+      limit: 50,
+      hasMore: false,
+      totalEstimatedTokens: NUMBER,
+      compressedPrefixCount: NUMBER,
+      entries: expect.any(Array),
+    });
+    await expect(read({ limit: '10' })).rejects.toMatchObject(INVALID_PARAMS);
+    await expect(read({ sort: 'bad' })).rejects.toMatchObject(INVALID_PARAMS);
+    await expect(read({ filter: 'bad' })).rejects.toMatchObject(INVALID_PARAMS);
+    await expect(
+      daemon.request(SERVE_STATUS_EXT_METHODS.sessionContextUsageMessages, {}),
+    ).rejects.toMatchObject(INVALID_PARAMS);
+  },
+);
+
+conformance.daemonToChildRequest(
   SERVE_STATUS_EXT_METHODS.sessionSupportedCommands,
   async ({ daemon }) => {
     const sessionId = await daemon.newSession();

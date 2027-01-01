@@ -125,6 +125,43 @@ it('keeps grouped names, duplicate file keys and skill parts distinct, with no m
   expect(container.querySelector('button')).toBeNull();
 });
 
+it('opens the messages inspector only outside static HTML export', () => {
+  const open = vi.fn();
+  const view = root();
+  act(() =>
+    view.render(
+      <I18nProvider language="en">
+        <ContextUsageMessage
+          compact
+          status={status}
+          onOpenContextMessages={open}
+        />
+      </I18nProvider>,
+    ),
+  );
+  const button = container.querySelector<HTMLButtonElement>('button');
+  expect(button?.textContent).toBe('Inspect');
+  act(() => button!.click());
+  expect(open).toHaveBeenCalledOnce();
+  vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
+  try {
+    act(() =>
+      view.render(
+        <I18nProvider language="en">
+          <ContextUsageMessage
+            compact
+            status={status}
+            onOpenContextMessages={open}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.querySelector('button')).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('keeps the original detail rows without inspection controls in HTML exports', () => {
   vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
   try {
@@ -136,6 +173,7 @@ it('keeps the original detail rows without inspection controls in HTML exports',
             compact
             status={status}
             onInspectContextItem={vi.fn()}
+            onOpenContextMessages={vi.fn()}
           />
         </I18nProvider>,
       ),

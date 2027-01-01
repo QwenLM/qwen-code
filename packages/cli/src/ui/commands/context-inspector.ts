@@ -6,6 +6,7 @@
 
 import type { Config } from '@qwen-code/qwen-code-core';
 import { resolveContextSnapshot } from './contextCommand.js';
+import { readContextMessagePreview } from './context-messages.js';
 
 type Category =
   | 'systemPrompt'
@@ -14,12 +15,14 @@ type Category =
   | 'skills'
   | 'startupContext'
   | 'instructionFiles'
-  | 'memoryFiles';
+  | 'memoryFiles'
+  | 'messages';
 
 interface Preview {
   category: Category;
   itemKey: string;
   title: string;
+  subtitle?: string;
   format: 'markdown' | 'json' | 'text';
   estimatedTokens: number;
   content: string;
@@ -37,9 +40,16 @@ export async function readContextUsageItem(
     itemKey?: string;
     part?: string;
     maxBytes?: number;
+    snapshotRevision?: string;
   },
 ) {
-  const item = await preview(config, opts.category, opts.itemKey, opts.part);
+  const item = await preview(
+    config,
+    opts.category,
+    opts.itemKey,
+    opts.part,
+    opts.snapshotRevision,
+  );
   if (!item) return undefined;
   const totalBytes = Buffer.byteLength(item.content);
   const limit = Math.min(MAX_BYTES, Math.max(1024, opts.maxBytes ?? MAX_BYTES));
@@ -66,7 +76,8 @@ async function preview(
   config: Config,
   category: string,
   itemKey = category === 'systemPrompt' ? 'base' : '',
-  part = 'all',
+  part?: string,
+  snapshotRevision?: string,
 ): Promise<Preview | undefined> {
   const resolved = await resolveContextSnapshot(config);
   switch (category) {
@@ -163,8 +174,9 @@ async function preview(
     case 'builtinTools':
     case 'mcpTools':
     case 'skills': {
+      const skillPart = part ?? 'all';
       if (category !== 'skills' || itemKey === '__skill_tool__') {
-        if (part !== 'all') return undefined;
+        if (skillPart !== 'all') return undefined;
         const tool = resolved.tools.entries.find(
           (entry) =>
             entry.category === category &&
@@ -181,7 +193,7 @@ async function preview(
         };
       }
       const matchingBodies =
-        part === 'listing'
+        skillPart === 'listing'
           ? []
           : resolved.skills.activeLoadedBodies.filter(
               (entry) => entry.name === itemKey,
@@ -191,12 +203,12 @@ async function preview(
         0,
       );
       const body = matchingBodies.map((entry) => entry.content).join('\n\n');
-      if (part === 'body') {
+      if (skillPart === 'body') {
         return body
           ? {
               category,
               itemKey,
-              part,
+              part: skillPart,
               title: itemKey,
               format: 'markdown',
               content: body,
@@ -206,11 +218,11 @@ async function preview(
       }
       const listing = resolved.skills.listing.byName.get(itemKey.toLowerCase());
       if (!listing && !body) return undefined;
-      if (part === 'listing' && listing) {
+      if (skillPart === 'listing' && listing) {
         return {
           category,
           itemKey,
-          part,
+          part: skillPart,
           title: itemKey,
           format: 'text',
           content: listing.content,
@@ -226,13 +238,20 @@ async function preview(
       return {
         category,
         itemKey,
-        part,
+        part: skillPart,
         title: itemKey,
         format: 'markdown',
         content,
         estimatedTokens: (listing?.tokens ?? 0) + bodyTokens,
       };
     }
+    case 'messages':
+      return readContextMessagePreview(
+        resolved,
+        itemKey || undefined,
+        part,
+        snapshotRevision,
+      );
     default:
       return undefined;
   }

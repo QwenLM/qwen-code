@@ -2,9 +2,9 @@
 
 [English](web-shell-context-content-inspection.md) | [简体中文](web-shell-context-content-inspection.zh-CN.md)
 
-Status: Phase 1 implemented locally; Phase 2 proposed.
+Status: Phase 1 and Phase 2 implemented locally (Phase 2 stacked on Phase 1); verification in progress.
 
-Phase 1 implementation notes: The collector helpers live in `contextCommand.ts`; `context-inspector.ts` formats one requested item. The ACP-HTTP method on the wire is `_qwen/session/context_usage_item`. Only trusted sessions may read content. Responses use `no-store`; preview tabs are transient and display inert text (including formatted JSON and Markdown source) rather than rendering active content. Legacy file rows without keys keep their existing file reader. Skills without a listing or body have no preview action.
+Implementation notes: The collector helpers live in `contextCommand.ts`; `context-inspector.ts` formats one requested item and delegates message-window projection/reads to `context-messages.ts`. Both ACP-HTTP methods on the wire use the `_qwen/` prefix (`_qwen/session/context_usage_item`, `_qwen/session/context_usage_messages`). The message index supports `messages` item reads with numeric `itemKey` and optional numeric `part`; `ContextMessageKind` includes `unknown` for unrecognized roles. The Web Shell opens message inspection in a session-owned `context_messages` tab (`ContextMessagesPanel`) that loads pages/filters/sorts on demand, fetches item/part bodies on click, and never persists preview bodies. Only trusted sessions may read content. Responses use `no-store`; preview tabs are transient and display inert text (including formatted JSON and Markdown source) rather than rendering active content. Legacy file rows without keys keep their existing file reader. Skills without a listing or body have no preview action.
 Date: 2027-01-01
 Baseline: `d31941359f294`
 
@@ -203,6 +203,8 @@ export interface DaemonSessionContextUsageItemOptions {
   itemKey?: string;
   part?: string;
   maxBytes?: number;
+  /** Current message-window revision; mismatches are rejected as 404. */
+  snapshotRevision?: string;
 }
 ```
 
@@ -276,7 +278,8 @@ export type ContextMessageKind =
   | 'tool_call'
   | 'tool_response'
   | 'user'
-  | 'model';
+  | 'model'
+  | 'unknown';
 
 export interface ContextMessagePartSummary {
   partIndex: number;
@@ -458,6 +461,7 @@ The backend projects `conversationHistory = withoutAutoMemorySnapshots(history.s
   - Each card shows `#index`, role badge, kind badge, `estimatedTokens` (plus a subtle _"billed under Skills"_ pill when `messagesBilledTokens !== estimatedTokens`), media placeholder badge when `hasMedia`, and a single-line `previewText` (≤ 240 chars).
 - **On-demand full content drill-down**:
   - Clicking an entry expands an inline read-only detail drawer (or opens a read-only preview tab via a secondary "Open in tab" button) that fetches `GET /session/:id/context-usage/item?category=messages&itemKey=<index>` on demand.
+  - Every message item/part request carries the `snapshotRevision` from the loaded index; if the live window changed since, the server rejects the read as 404 and the panel shows an unavailable/refresh prompt instead of returning a possibly misaligned message.
   - For multi-part entries (e.g., a user turn with prepended reminders or a turn with multiple `functionResponse` parts), each part row can be fetched individually via `part=<partIndex>` so one large part does not consume the `256 KiB` budget for sibling parts.
   - Includes a Copy button and truncation notice (`Showing first X KB of Y KB`) when `truncated === true`.
 

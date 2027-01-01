@@ -643,6 +643,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_context',
   'session_context_usage',
   'session_context_usage_content',
+  'session_context_usage_messages',
   'session_supported_commands',
   'session_tasks',
   'session_agents',
@@ -2877,6 +2878,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     },
     async getSessionContextUsageItem() {
       throw new Error('Unexpected context item read');
+    },
+    async getSessionContextUsageMessages() {
+      throw new Error('Unexpected context messages read');
     },
     async getSessionContextUsageStatus(sessionId, opts) {
       sessionContextUsageCalls.push(sessionId);

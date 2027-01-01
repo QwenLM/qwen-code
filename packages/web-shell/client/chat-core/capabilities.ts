@@ -8,6 +8,7 @@ export function regionsToCapabilities(
   const capabilities: Record<ChatRegion, boolean> = {
     contextUsage: false,
     contextUsageContent: false,
+    contextUsageMessages: false,
     usageStats: false,
     modelSelection: false,
     approvalSelection: false,

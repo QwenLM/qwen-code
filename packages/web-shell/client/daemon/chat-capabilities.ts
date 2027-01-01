@@ -94,6 +94,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_context: [],
   session_context_usage: ['contextUsage'],
   session_context_usage_content: ['contextUsageContent'],
+  session_context_usage_messages: ['contextUsageMessages'],
   session_supported_commands: [],
   session_tasks: ['tasks'],
   session_agents: ['tasks'],

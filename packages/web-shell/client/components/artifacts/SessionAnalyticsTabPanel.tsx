@@ -7,6 +7,7 @@
 import type { ComponentProps } from 'react';
 import type { ArtifactPanelTab } from './ArtifactPanel';
 import type { OpenContextPreview } from './ContextItemPreview';
+import type { OpenContextMessages } from './useContextPreviewTabs';
 import { ContextUsagePanel } from './ContextUsagePanel';
 import { TokenUsagePanel } from './TokenUsagePanel';
 import { TrajectoryPanel } from './TrajectoryPanel';
@@ -23,6 +24,7 @@ export function SessionAnalyticsTabPanel({
   controls,
   onOpenMemoryFile,
   onInspectContextItem,
+  onOpenContextMessages,
   navigation,
   currentModel,
 }: {
@@ -30,6 +32,7 @@ export function SessionAnalyticsTabPanel({
   controls: ContextUsagePanelProps['controls'] | undefined;
   onOpenMemoryFile: ContextUsagePanelProps['onOpenMemoryFile'];
   onInspectContextItem?: OpenContextPreview;
+  onOpenContextMessages?: OpenContextMessages;
   navigation: TrajectoryNavigation | undefined;
   currentModel?: string;
 }) {
@@ -55,6 +58,17 @@ export function SessionAnalyticsTabPanel({
     );
   if (tab.sessionId === undefined) return null;
   const read = tab.sessionActions?.getContextUsageItem;
+  const readMessages = tab.sessionActions?.getContextUsageMessages;
+  const openMessages =
+    read && readMessages && onOpenContextMessages
+      ? () =>
+          onOpenContextMessages(
+            tab.sessionId,
+            readMessages,
+            read,
+            tab.closeWithPane,
+          )
+      : undefined;
   return (
     <ContextUsagePanel
       key={tab.id}
@@ -72,6 +86,7 @@ export function SessionAnalyticsTabPanel({
               )
           : undefined
       }
+      onOpenContextMessages={openMessages}
       onOpenMemoryFile={onOpenMemoryFile}
     />
   );

@@ -447,8 +447,10 @@ export function ContextUsageMessage({
   compact = false,
   onOpenMemoryFile,
   onInspectContextItem: inspect,
+  onOpenContextMessages,
 }: {
   onInspectContextItem?: InspectContextItem;
+  onOpenContextMessages?: () => void;
   status: ContextUsageReading;
   /** Run /context detail, exactly like typing it. */
   onShowDetail?: () => void;
@@ -554,6 +556,7 @@ export function ContextUsageMessage({
           : undefined,
     },
     {
+      kind: 'messages',
       label: t('contextUsage.messages'),
       tokens:
         hasTokenCount || breakdown.messages > 0
@@ -742,14 +745,20 @@ export function ContextUsageMessage({
                   hideRatio={compact ? !estimatesFit : windowUnknown}
                   action={
                     typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
-                    inspect &&
-                    kind === 'systemPrompt' && (
+                    ((inspect && kind === 'systemPrompt') ||
+                      (onOpenContextMessages && kind === 'messages')) && (
                       <button
                         type="button"
                         className={styles.detailNameButton}
-                        onClick={() =>
-                          inspect({ category: kind, itemKey: 'base', label })
-                        }
+                        onClick={() => {
+                          if (kind === 'messages') onOpenContextMessages?.();
+                          else if (kind)
+                            inspect?.({
+                              category: kind,
+                              itemKey: 'base',
+                              label,
+                            });
+                        }}
                       >
                         {inspectorMessages[language].inspect}
                       </button>

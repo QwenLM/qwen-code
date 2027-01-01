@@ -1,0 +1,140 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  bindSecondaryContextUsageActions,
+  restoreContextMessagesTab,
+} from './context-messages-tabs';
+
+const tab = {
+  id: 'context-messages:sess',
+  kind: 'context_messages' as const,
+  title: 'Messages',
+  sessionId: 'sess',
+  closeWithPane: true,
+};
+
+describe('restoreContextMessagesTab', () => {
+  it('rejects a tab without an owning session', () => {
+    expect(
+      restoreContextMessagesTab(
+        { ...tab, sessionId: '' },
+        'sess',
+        {} as DaemonSessionActions,
+        {} as never,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('reuses the live session actions for the primary owner', () => {
+    const readMessages = vi.fn();
+    const readItem = vi.fn();
+    const restored = restoreContextMessagesTab(
+      tab,
+      'sess',
+      {
+        getContextUsageMessages: readMessages,
+        getContextUsageItem: readItem,
+      } as unknown as DaemonSessionActions,
+      {} as never,
+    );
+    expect(restored).toMatchObject({
+      readMessages,
+      readItem,
+      closeWithPane: true,
+    });
+  });
+
+  it('binds secondary-owner reads to the saved session and client', async () => {
+    const primaryMessages = vi.fn();
+    const primaryItem = vi.fn();
+    const client = {
+      sessionContextUsageMessages: vi.fn().mockResolvedValue({ ok: 1 }),
+      sessionContextUsageItem: vi.fn().mockResolvedValue({ ok: 2 }),
+    };
+    const actions = {
+      getContextUsageMessages: primaryMessages,
+      getContextUsageItem: primaryItem,
+    } as unknown as DaemonSessionActions;
+    const restored = restoreContextMessagesTab(
+      { ...tab, sessionId: 'pane-session' },
+      'primary',
+      actions,
+      client,
+    );
+    expect(restored?.readMessages).toBeTypeOf('function');
+    const opts = { offset: 0, limit: 50 } as const;
+    await expect(restored!.readMessages!(opts)).resolves.toEqual({ ok: 1 });
+    await expect(
+      restored!.readItem!({ category: 'messages', itemKey: '0' }),
+    ).resolves.toEqual({ ok: 2 });
+    expect(client.sessionContextUsageMessages).toHaveBeenCalledWith(
+      'pane-session',
+      opts,
+    );
+    expect(client.sessionContextUsageItem).toHaveBeenCalledWith(
+      'pane-session',
+      { category: 'messages', itemKey: '0' },
+    );
+    expect(primaryMessages).not.toHaveBeenCalled();
+    expect(primaryItem).not.toHaveBeenCalled();
+  });
+
+  it('drops a secondary-owner tab when the daemon lacks message inspection', () => {
+    expect(
+      restoreContextMessagesTab(
+        { ...tab, sessionId: 'pane-session' },
+        'primary',
+        { getContextUsage: vi.fn() } as unknown as DaemonSessionActions,
+        {} as never,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('rebinds secondary context usage actions to the saved session', async () => {
+    const primaryMessages = vi.fn();
+    const primaryItem = vi.fn();
+    const client = {
+      sessionContextUsage: vi.fn().mockResolvedValue({ usage: 'pane' }),
+      sessionContextUsageMessages: vi.fn().mockResolvedValue({ entries: [] }),
+      sessionContextUsageItem: vi.fn().mockResolvedValue({ item: 'pane' }),
+    };
+    const actions = {
+      getContextUsage: vi.fn().mockResolvedValue({ usage: 'primary' }),
+      getContextUsageMessages: primaryMessages,
+      getContextUsageItem: primaryItem,
+    } as unknown as DaemonSessionActions;
+    const bound = bindSecondaryContextUsageActions(
+      actions,
+      'pane-session',
+      client,
+    );
+    await expect(bound.getContextUsage!({ detail: true })).resolves.toEqual({
+      usage: 'pane',
+    });
+    await expect(
+      bound.getContextUsageMessages!({ offset: 0, limit: 50 }),
+    ).resolves.toEqual({ entries: [] });
+    await expect(
+      bound.getContextUsageItem!({ category: 'messages', itemKey: '0' }),
+    ).resolves.toEqual({ item: 'pane' });
+    expect(client.sessionContextUsage).toHaveBeenCalledWith('pane-session', {
+      detail: true,
+    });
+    expect(client.sessionContextUsageMessages).toHaveBeenCalledWith(
+      'pane-session',
+      { offset: 0, limit: 50 },
+    );
+    expect(client.sessionContextUsageItem).toHaveBeenCalledWith(
+      'pane-session',
+      { category: 'messages', itemKey: '0' },
+    );
+    expect(primaryMessages).not.toHaveBeenCalled();
+    expect(primaryItem).not.toHaveBeenCalled();
+  });
+});

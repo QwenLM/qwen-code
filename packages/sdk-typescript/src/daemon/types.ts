@@ -23,9 +23,16 @@ import type { DaemonCleanupSnapshot } from './cleanup-types.js';
 import type { DaemonContextStartupDetail } from './context-usage-types.js';
 export type {
   ContextUsageInspectCategory,
+  DaemonContextMessageFilter,
+  DaemonContextMessageIndexEntry,
+  DaemonContextMessageKind,
+  DaemonContextMessagePartSummary,
+  DaemonContextMessageSort,
   DaemonContextStartupDetail,
   DaemonSessionContextUsageItemOptions,
   DaemonSessionContextUsageItemStatus,
+  DaemonSessionContextUsageMessagesOptions,
+  DaemonSessionContextUsageMessagesStatus,
 } from './context-usage-types.js';
 import type {
   DaemonExtensionInstallType,

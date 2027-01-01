@@ -1290,6 +1290,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
   const capabilities: ChatCapabilities = {
     contextUsage: Boolean(contextUsage),
     contextUsageContent: false,
+    contextUsageMessages: false,
     usageStats: Boolean(contextUsage),
     modelSelection: Boolean(modelSelection),
     approvalSelection: Boolean(approvalSelection),

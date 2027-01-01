@@ -2,9 +2,9 @@
 
 [English](web-shell-context-content-inspection.md) | [简体中文](web-shell-context-content-inspection.zh-CN.md)
 
-状态：一期已在本地实现；二期为提案。
+状态：一期与二期均已在本地实现（二期堆叠在一期之上）；验证进行中。
 
-一期实现说明：共享采集函数位于 `contextCommand.ts`，`context-inspector.ts` 负责格式化请求的单项。ACP-HTTP 实际方法名为 `_qwen/session/context_usage_item`。只有受信任的会话可以读取正文。响应使用 `no-store`；预览标签不持久化，以纯文本展示格式化 JSON 和 Markdown 源文，不执行活动内容。没有键的旧指令文件行沿用原文件读取器。没有列表条目也没有正文的 Skill 不提供预览入口。
+实现说明：共享采集函数位于 `contextCommand.ts`，`context-inspector.ts` 负责格式化请求的单项并将消息窗口投影/读取委托给 `context-messages.ts`。两个 ACP-HTTP 方法的线上名均使用 `_qwen/` 前缀（`_qwen/session/context_usage_item`、`_qwen/session/context_usage_messages`）。消息索引支持以数字 `itemKey` 和可选数字 `part` 读取 `messages` 单项；`ContextMessageKind` 增加 `unknown` 以覆盖无法识别的角色。Web Shell 在会话归属的 `context_messages` 标签（`ContextMessagesPanel`）中打开消息检查器，按需加载分页、筛选与排序，点击时再拉取消息/part 正文，且绝不持久化正文。只有受信任的会话可以读取正文。响应使用 `no-store`；预览标签不持久化，以纯文本展示格式化 JSON 和 Markdown 源文，不执行活动内容。没有键的旧指令文件行沿用原文件读取器。没有列表条目也没有正文的 Skill 不提供预览入口。
 日期：2027-01-01
 基线：`d31941359f294`
 
@@ -203,6 +203,8 @@ export interface DaemonSessionContextUsageItemOptions {
   itemKey?: string;
   part?: string;
   maxBytes?: number;
+  /** 当前消息窗口版本；不匹配按 404 拒绝。 */
+  snapshotRevision?: string;
 }
 ```
 
@@ -276,7 +278,8 @@ export type ContextMessageKind =
   | 'tool_call'
   | 'tool_response'
   | 'user'
-  | 'model';
+  | 'model'
+  | 'unknown';
 
 export interface ContextMessagePartSummary {
   partIndex: number;
@@ -458,6 +461,7 @@ export interface ContextInspectRequest {
   - 每条卡片展示 `#index`、角色徽章、类型徽章、`estimatedTokens`（当 `messagesBilledTokens !== estimatedTokens` 时附“计入 Skills”小标记）、媒体占位标记（`hasMedia` 时）以及单行 `previewText`（≤ 240 字符）。
 - **按需展开完整内容**：
   - 点击条目展开内联只读详情区（并可提供“在新标签页打开”次级操作），按需调用 `GET /session/:id/context-usage/item?category=messages&itemKey=<index>`。
+  - 每次读取消息条目或单个 part 时都会携带已加载索引的 `snapshotRevision`；若实时上下文窗口已变化，服务端按 404 拒绝读取，界面提示刷新而不是返回可能错位的消息。
   - 对于多 part 条目（如前置了 reminder 的用户轮次、或含多个 `functionResponse` 的条目），支持点击单个 part 以 `part=<partIndex>` 单独拉取，避免一个超大 part 挤占同条其他 part 的 `256 KiB` 限额。
   - 提供一键复制按钮，并在 `truncated === true` 时显示明确截断提示（如“仅展示前 X KB，共 Y KB”）。
 

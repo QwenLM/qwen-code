@@ -11,6 +11,7 @@ import {
   type RefObject,
   type SetStateAction,
 } from 'react';
+import { useI18n } from '../../i18n';
 import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { ArtifactPanelTab } from './ArtifactPanel';
 import {
@@ -19,9 +20,16 @@ import {
 } from './ContextItemPreview';
 import type { TranscriptContextInspector } from './contextUsageView';
 
+export type OpenContextMessages = (
+  ownerId: string,
+  readMessages: NonNullable<DaemonSessionActions['getContextUsageMessages']>,
+  readItem: NonNullable<DaemonSessionActions['getContextUsageItem']>,
+  closeWithPane?: boolean,
+) => void;
+
 export function useContextPreviewTabs({
   sessionId,
-  readContextItem,
+  sessionActions,
   artifactPanelTabsRef,
   setArtifactPanelTabs,
   setActiveArtifactPanelTabId,
@@ -29,13 +37,16 @@ export function useContextPreviewTabs({
   closeArtifactPanelTabs,
 }: {
   sessionId: string | null | undefined;
-  readContextItem: DaemonSessionActions['getContextUsageItem'];
+  sessionActions?: DaemonSessionActions;
   artifactPanelTabsRef: RefObject<ArtifactPanelTab[]>;
   setArtifactPanelTabs: Dispatch<SetStateAction<ArtifactPanelTab[]>>;
   setActiveArtifactPanelTabId: (id: string) => void;
   setArtifactPanelOpen: (open: boolean) => void;
   closeArtifactPanelTabs: (ids: ReadonlySet<string>) => void;
 }) {
+  const { t } = useI18n();
+  const readContextItem = sessionActions?.getContextUsageItem;
+  const readContextMessages = sessionActions?.getContextUsageMessages;
   const openContextPreview = useCallback<OpenContextPreview>(
     (request, ownerId, read, closeWithPane) => {
       const { category, itemKey, part, label } = request;
@@ -62,6 +73,31 @@ export function useContextPreviewTabs({
     },
     [setArtifactPanelTabs, setActiveArtifactPanelTabId, setArtifactPanelOpen],
   );
+  const openContextMessages = useCallback<OpenContextMessages>(
+    (ownerId, readMessages, readItem, closeWithPane) => {
+      const id = `context-messages:${ownerId}`;
+      const tab: ArtifactPanelTab = {
+        id,
+        kind: 'context_messages',
+        title: t('contextUsage.messages'),
+        sessionId: ownerId,
+        closeWithPane,
+        readMessages,
+        readItem,
+      };
+      setArtifactPanelTabs((tabs) =>
+        tabs.some((item) => item.id === id) ? tabs : [...tabs, tab],
+      );
+      setActiveArtifactPanelTabId(id);
+      setArtifactPanelOpen(true);
+    },
+    [
+      setArtifactPanelTabs,
+      setActiveArtifactPanelTabId,
+      setArtifactPanelOpen,
+      t,
+    ],
+  );
   const contextInspector = useMemo<
     TranscriptContextInspector | undefined
   >(() => {
@@ -70,8 +106,24 @@ export function useContextPreviewTabs({
       sessionId,
       inspect: (request) =>
         openContextPreview(request, sessionId, readContextItem),
+      ...(readContextMessages
+        ? {
+            openMessages: () =>
+              openContextMessages(
+                sessionId,
+                readContextMessages,
+                readContextItem,
+              ),
+          }
+        : {}),
     };
-  }, [sessionId, readContextItem, openContextPreview]);
+  }, [
+    sessionId,
+    readContextItem,
+    readContextMessages,
+    openContextPreview,
+    openContextMessages,
+  ]);
   const closeUsageTabs = useCallback(
     (sessionIds?: readonly string[], paneOnly = false) => {
       const sessions = sessionIds ? new Set(sessionIds) : undefined;
@@ -80,7 +132,9 @@ export function useContextPreviewTabs({
         const usage =
           tab.kind === 'file'
             ? tab.contextPreview
-            : tab.kind === 'token_usage' || tab.kind === 'context_usage'
+            : tab.kind === 'token_usage' ||
+                tab.kind === 'context_usage' ||
+                tab.kind === 'context_messages'
               ? tab
               : undefined;
         if (!usage || (paneOnly && !usage.closeWithPane)) continue;
@@ -95,5 +149,10 @@ export function useContextPreviewTabs({
     },
     [artifactPanelTabsRef, closeArtifactPanelTabs],
   );
-  return { openContextPreview, contextInspector, closeUsageTabs };
+  return {
+    openContextPreview,
+    openContextMessages,
+    contextInspector,
+    closeUsageTabs,
+  };
 }

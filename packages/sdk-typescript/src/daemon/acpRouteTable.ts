@@ -503,6 +503,20 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       }),
     },
   },
+  {
+    httpMethod: 'GET',
+    pattern: /^\/session\/([^/]+)\/context-usage\/messages$/,
+    mapping: {
+      method: '_qwen/session/context_usage_messages',
+      extractParams: (segs, _b, _m, q) => ({
+        sessionId: segs[0],
+        ...numParam(q, 'offset'),
+        ...numParam(q, 'limit'),
+        ...strParam(q, 'sort'),
+        ...strParam(q, 'filter'),
+      }),
+    },
+  },
   // GET /session/:id/supported-commands → _qwen/session/supported_commands
   {
     httpMethod: 'GET',
