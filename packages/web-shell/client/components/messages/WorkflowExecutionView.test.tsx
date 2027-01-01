@@ -404,6 +404,10 @@ describe('WorkflowExecutionView', () => {
     const architecture = container.querySelector<HTMLButtonElement>(
       '[data-workflow-dispatch="dispatch-3"]',
     )!;
+    expect(
+      correctness.querySelector('svg.animate-spin[aria-hidden="true"]'),
+    ).not.toBeNull();
+    expect(architecture.querySelector('.animate-spin')).toBeNull();
     const correctnessEdge = container.querySelector(
       '[data-workflow-edge="dispatch-1:dispatch-2"]',
     )!;
@@ -538,6 +542,9 @@ describe('WorkflowExecutionView', () => {
     expect(
       container.querySelector('[data-workflow-approval="wfap-1"]'),
     ).not.toBeNull();
+    expect(
+      container.querySelector('[data-workflow-approval] .animate-spin'),
+    ).toBeNull();
     expect(container.textContent).toContain('Approval needed');
     expect(container.textContent).toContain('Update the implementation');
     expect(container.textContent).toContain('Respond in chat');

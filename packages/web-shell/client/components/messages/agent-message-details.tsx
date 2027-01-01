@@ -4,12 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Check, LoaderCircle, Minus, X } from 'lucide-react';
+import { Check, Minus, X } from 'lucide-react';
 import type {
   QwenAgentMessageMeta,
   SessionAgentStep,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './agent-message-details.module.css';
 
 /**
@@ -59,9 +60,9 @@ export function AgentStepList({
               className={`${styles.stepIcon} ${styles.stepIconStopped}`}
             />
           ) : step.status === 'running' ? (
-            <LoaderCircle
-              aria-label={t('agentMessage.step.running')}
-              className={`${styles.stepIcon} ${styles.stepIconRunning}`}
+            <RunningRingIcon
+              label={t('agentMessage.step.running')}
+              className={styles.stepIcon}
             />
           ) : step.status === 'completed' ? (
             <Check

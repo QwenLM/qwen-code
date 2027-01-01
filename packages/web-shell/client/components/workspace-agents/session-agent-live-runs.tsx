@@ -14,12 +14,7 @@ import {
   type ComponentProps,
   type RefObject,
 } from 'react';
-import {
-  CheckIcon,
-  LoaderCircleIcon,
-  RefreshCwIcon,
-  SquareIcon,
-} from 'lucide-react';
+import { CheckIcon, RefreshCwIcon, SquareIcon } from 'lucide-react';
 import type {
   DaemonWorkspaceCapability,
   SessionAgentPermissionPrompt,
@@ -36,6 +31,7 @@ import {
   isBlankAgentText,
 } from '../messages/agent-message-details';
 import { Button } from '../ui/button';
+import { RunningRingIcon } from '../ui/running-ring';
 import type { PermissionOption, PermissionRequest } from '../../adapters/types';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement } from '../../utils/dom';
@@ -579,11 +575,9 @@ export function SquadEngagementBar({
               <AuthorAvatar name={member.name} color={member.color} />
               <span className={styles.squadEntryName}>{member.name}</span>
               {member.state === 'working' ? (
-                <LoaderCircleIcon
-                  role="img"
-                  aria-label={t('collab.squad.memberWorking')}
-                  className={`${styles.squadEntryIcon} ${styles.squadEntrySpin}`}
-                />
+                <span role="img" aria-label={t('collab.squad.memberWorking')}>
+                  <RunningRingIcon className={styles.squadEntryIcon} />
+                </span>
               ) : (
                 <CheckIcon
                   role="img"

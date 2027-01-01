@@ -28,6 +28,7 @@ import { WorkflowRunProgress } from './WorkflowRunProgress';
 import { formatRuntime } from '../../utils/formatRuntime';
 import { formatContextTokens } from '../../utils/formatTokenCount';
 import { formatTimestamp } from '../MessageTimestamp';
+import { RunningRingIcon } from '../ui/running-ring';
 import styles from './WorkflowExecutionView.module.css';
 
 /**
@@ -229,8 +230,9 @@ function statusIcon(status: DaemonWorkflowDispatchStatus): ReactNode {
       return <BanIcon aria-hidden="true" />;
     case 'queued':
       return <ClockIcon aria-hidden="true" />;
+    case 'running':
+      return <RunningRingIcon className={styles.runningRing} />;
     default:
-      // Running draws its own spinner in CSS.
       return null;
   }
 }

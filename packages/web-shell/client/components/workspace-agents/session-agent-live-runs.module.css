@@ -107,25 +107,8 @@
   flex-shrink: 0;
 }
 
-.squadEntrySpin {
-  color: var(--muted-foreground);
-  animation: squad-entry-spin 1s linear infinite;
-}
-
 .squadEntryDone {
   color: var(--success-color);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .squadEntrySpin {
-    animation: none;
-  }
-}
-
-@keyframes squad-entry-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* A deferred @-mention, shown until its record lands. */
