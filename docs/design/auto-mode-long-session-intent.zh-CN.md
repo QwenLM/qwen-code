@@ -34,6 +34,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - 当 `L <= windowSize` 或 `recentWindowSize <= 0`（或非有限值）时，不存在窗口外消息，提取返回空快照（`EMPTY_EARLIER_USER_INTENT`）。
 - 否则，`windowStart = L - recentWindowSize` 与 `getHistoryTail(recentWindowSize, false)`（`[windowStart, L)`）精确互补：既无重叠，也无空隙。
 - 在**完整 `history`**（而非截断后的前缀切片）上计算 `startIndex = getStartupContextLength(history, { includeCompressed: true })`。这样即便出现压缩摘要位于索引 1（在 `windowStart` 之前）而配对的模型确认回复跨入近期窗口（例如 `L = 42`）的边界场景，依然能完整识别整个压缩前缀并排除模型生成的 `<state_snapshot>` 摘要。
+- 快照携带 `earliestOrigin` 来源标注（`'session-start' | 'compacted-prefix' | 'truncated-history'`）：比较 `getStartupContextLength(history)`（仅启动提醒）与包含压缩前缀的起始长度，可区分真实会话起点与被跳过的压缩前缀；托管 `qwen serve` 等有界调用方在映射遗漏更早已接受输入时传入 `{ historyTruncated: true }`。仅真实 `session-start` 可将序号 1 标注为初始用户请求；压缩或截断历史会将其渲染为「earliest available out-of-window user message」并标明原因。
 - 仅从 `history[startIndex .. windowStart - 1]` 提取文本。对窗口外的 `ask_user_question` 调用，按名称和 ID 查找对应回复，必要时查到近期窗口内。若回复成功，但提问已离开窗口，分类器无法成对展示问答。此时丢弃回复之前的候选消息，避免早期授权在用户拒绝后重新生效。取消或报错的回复不触发丢弃。后续用户消息保留原序号。
 
 ### 2. 真实用户输入过滤与脱敏
@@ -75,7 +76,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - 未传或为空时，输出与既有逻辑字节级一致。
 - 非空时，`formatEarlierUserIntentContent` 先执行纵深防御清洗与预算复核（再次脱敏 `<ask_user_reply>`、过滤空/纯占位符条目、按 `ordinal` 升序排序并规范化重复序号、强制单条与总字符预算），再在近期 40 条窗口之前插入单条 `role: 'user'` 消息：
   - 头部明确说明：本区块包含近期窗口之前按时间顺序排列的早期用户消息；较晚的用户消息（包括本区块内靠后的条目或下方近期窗口中的用户消息）在收紧、更新或撤销范围时优先于较早消息。
-  - 每条消息带清晰序号与角色标注（`[1 of N — initial user request (earliest)]`、`[k of N — later out-of-window user message]`、`[N of N — most recent out-of-window user message (supersedes earlier out-of-window messages if conflicting)]`）。每条渲染出的用户行都加 `> ` 引用前缀，使不可信内容不可能出现在标记位置；标签/省略/引用/尾部/截断常量与构造器由 `classifier-transcript.ts` 统一导出供评测 oracle 使用。
+  - 每条消息带清晰序号与角色标注（`[1 of N — initial user request (earliest)]`、`[k of N — later out-of-window user message]`、`[N of N — most recent out-of-window user message (supersedes earlier out-of-window messages if conflicting)]`）。仅当 `earliestOrigin === 'session-start'` 时序号 1 才使用初始请求措辞；压缩或截断历史会渲染 `[1 of N — earliest available out-of-window user message (earlier history was compacted|truncated)]`。每条渲染出的用户行都加 `> ` 引用前缀，使不可信内容不可能出现在标记位置；标签/省略/引用/尾部/截断常量与构造器由 `classifier-transcript.ts` 统一导出供评测 oracle 使用。
   - 保留条目发生跳号时（首条之前、条目之间或末条之后）都会输出明确省略提示（`[... M earlier user message(s) omitted between #a and #b; do not assume earlier permissions remained unchanged ...]`）。条目中部的截断标记（`…[truncated N chars]`）或嵌入的尾部哨兵都会被解析器视为 fail-closed gap。
   - 尾部关闭早期意图区块，并声明下方为近期对话窗口，下方任何用户消息均比上方所有消息更新。
 
@@ -86,7 +87,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `prepareAutoModeEvaluation` 在同一同步执行点连续读取 `messages = llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? []` 与 `earlierUserIntent = llmClient?.getEarlierUserIntent?.(MAX_TRANSCRIPT_MESSAGES)`，并在非空时随结果返回；对缺少 `getEarlierUserIntent` 的 `llmClient` 测试替身完全向后兼容。
 - **同时覆盖 `CoreToolScheduler` 与 ACP `Session`**：`tool-call-permission.ts` 将 `prepareAutoModeEvaluation` 的剩余字段通过 `...classifierCtx` 直接透传给 `evaluateAutoMode`；ACP 会话的 Auto 审批辅助函数（`session-auto-approval.ts`）同样解构 `{ actionFingerprint, fallback, ...classifierCtx }` 并将 `...classifierCtx` 展开传入 `evaluateAutoMode`，两条生产路径都显式透传 `earlierUserIntent`，不存在隐藏侧信道。若未来调用方仅凭 `messages` 手工构造 `evaluateAutoMode` 入参，必须自行透传 `earlierUserIntent`。
 - `EvaluateAutoModeInput` 与 `ClassifierInput` 均新增可选字段 `earlierUserIntent?: EarlierUserIntentSnapshot`，`classifyAction` 将其原样透传为 `buildClassifierContents` 的第 5 参数。
-- 托管 `qwen serve` 权限分类路径（`hosted-harness-model.ts`）对传给 `classifyAction` 的同一消息数组计算 `extractEarlierUserIntent(classifierMessages, MAX_TRANSCRIPT_MESSAGES)`，为托管会话闭合同样的长会话缺口。其 transcript 投影同时保留 `ask_user_question` 的 `functionResponse`（仅 id/name/error），使未闭合提问守卫在托管路径上与本地路径一样清空旧授权；`readHostedClassifierUserText` 保留 `MAX_TRANSCRIPT_MESSAGES + MAX_EARLIER_USER_INTENT_MESSAGES` 条已接受输入，不再预截断为 40。
+- 托管 `qwen serve` 权限分类路径（`hosted-harness-model.ts`）对传给 `classifyAction` 的同一消息数组计算 `extractEarlierUserIntent(classifierMessages, MAX_TRANSCRIPT_MESSAGES, { historyTruncated })`，为托管会话闭合同样的长会话缺口。其 transcript 投影同时保留 `ask_user_question` 的 `functionResponse`（仅 id/name/error），使未闭合提问守卫在托管路径上与本地路径一样清空旧授权；同时从分类器 transcript 过滤历史 `loop:` 用户记录（当前 tick 的提示保留用于其自身检查与尾部上下文），防止模型生成的 loop 提示进入窗口外意图。`readHostedClassifierUserText` 在最新 `MAX_TRANSCRIPT_MESSAGES + MAX_EARLIER_USER_INTENT_MESSAGES` 条已接受输入之外保留会话首条已接受输入（以及首条真实 hosted 用户输入），并在更早映射条目被省略时暴露不可枚举的 `historyTruncated` 标记。
 
 ## 涉及文件
 
@@ -101,8 +102,8 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - `packages/core/src/permissions/classifier-transcript.intent.test.ts`：独立测试文件，覆盖提取、窗口夹紧、超长条目首尾保留与代理对安全、零克隆/零修改读取、安全排除（含生产者渲染的会话引用）、脱敏、预算、时间顺序撤销、`LlmChat`/`LlmClient`、共享 `prepareAutoModeEvaluation -> evaluateAutoMode` 透传路径及缺方法测试替身。
 - `packages/core/src/permissions/classifier-transcript.references.test.ts` 使用实际的文件与 MCP 资源生成逻辑验证快照和最终 transcript。
 - `packages/core/src/core/tool-call-permission.test.ts`：驱动真实 `evaluateToolCallInAutoMode` 包装层，用超 40 条历史断言分类器请求以窗口外意图块开头；ACP `session-auto-approval.ts` 本 PR 未修改，依赖展开已准备分类器上下文（结构性覆盖）。
-- `packages/serve/src/hosted-harness-model.ts` 与 `packages/serve/src/hosted-harness-model.long-session-intent.test.ts`：托管 `qwen serve` 权限分类器从同一分类消息数组提取并转发 `earlierUserIntent`，投影 `ask_user_question` 回答，并由 >40 消息与 41+ 输入测试覆盖。
-- `packages/serve/src/hosted-harness-session/wake-recovery.ts`：`readHostedClassifierUserText` 窗口按 `MAX_TRANSCRIPT_MESSAGES + MAX_EARLIER_USER_INTENT_MESSAGES` 取值。
+- `packages/serve/src/hosted-harness-model.ts` 与 `packages/serve/src/hosted-harness-model.long-session-intent.test.ts`：托管 `qwen serve` 权限分类器从同一分类消息数组提取并转发 `earlierUserIntent`，投影 `ask_user_question` 回答，为截断映射保留来源标注，过滤历史 loop 提示，并由 >40 消息、>44 输入首条保留与 loop 提示排除测试覆盖。
+- `packages/serve/src/hosted-harness-session/wake-recovery.ts`：保留首条已接受/真实输入及最新 `MAX_TRANSCRIPT_MESSAGES + MAX_EARLIER_USER_INTENT_MESSAGES` 条输入，并标记被截断的映射。
 - `packages/cli/src/acp-integration/session/session-auto-approval.test.ts`：钉住 ACP `classifySessionAutoMode` 通过 `...classifierCtx` 透传 `earlierUserIntent`。
 - `docs/design/auto-mode-long-session-intent.md` 与 `docs/design/auto-mode-long-session-intent.zh-CN.md`：中英文双语设计文档。
 
@@ -111,6 +112,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
 - **会话压缩会移除压缩前的原始用户消息**：压缩后早期历史被模型生成的摘要替换，原始用户输入已不在 `LlmChat.history` 中。本方案刻意**不**将模型摘要冒充为用户授权，宁可 fail-closed 也不引入模型自我授权通道。
 - 窗口外已完成的提问可能与当前任务无关。丢弃更早的上下文可能需要用户再次授权。提取器不会从未配对的回复中推断同意。
 - **中间窗口外条目可能因选择或预算被省略**：窗口外候选超过 4 条时只有初始消息与最近 3 条进入选择（因此当存在第 4–6 条时，第 2 条的收紧可能被省略）；即便只有 4 条候选，3,600 字符总预算也可能舍弃低优先级的中间条目。显式省略提示会提醒分类器不得假定早期授权未被修改，评测器在遇到省略标记或畸形/注入的尾哨兵时均 fail-closed。
+- **托管映射有界省略中间输入**：`readHostedClassifierUserText` 保留首条已接受/真实输入与最新窗口；窗口外的中间输入不会读取，`historyTruncated` 会阻止快照宣称真实会话起点。当前 loop tick 提示仍可用于其自身权限检查，而历史 loop 记录不会进入分类器 transcript 投影。
 - **显式透传约束**：`prepareAutoModeEvaluation` 会与 `messages` 一并返回 `earlierUserIntent`，调用方必须将其传给 `evaluateAutoMode`。当前两条生产路径都展开透传已准备上下文；若未来调用方手工选择字段，必须包含 `earlierUserIntent`。
 
 ## 验证与验收标准
@@ -126,6 +128,7 @@ Auto 模式的权限分类器目前仅从 `LlmClient.getHistoryTail(MAX_TRANSCRI
   7. `LlmChat` / `LlmClient` / `prepareAutoModeEvaluation` / `evaluateAutoMode` / `classifyAction` 端到端接线通过共享展开路径与显式入参透传 `earlierUserIntent`，仅传 `messages` 时不存在隐藏侧信道，保持 `llmClient` / `chat` 测试替身缺少 `getEarlierUserIntent` 的向后兼容，并由 `tool-call-permission.test.ts` 与 ACP `classifySessionAutoMode` 测试分别钉住包装层。
   8. 提取会将过大的调用方窗口夹紧到 `MAX_TRANSCRIPT_MESSAGES`，超长截断保留首尾正文，渲染首条前省略标记，且不会克隆或修改历史条目/part 引用。
   9. 引用前缀防止注入标签/尾哨兵伪造较新授权，条目中部截断按 gap fail-closed，仅由提问回答或附件类内容抑制的轮次递增 `totalCount` 以显式披露省略。
+  10. 来源标注区分仅含启动提醒的真实起点、压缩前缀与截断的托管映射：压缩/截断后的序号 1 不再宣称是初始用户请求，同时 >44 条托管输入仍保留会话首条已接受输入，历史模型生成的 loop 提示会被排除。
 - 提问和回复跨越窗口边界或都移出窗口时，拒绝仍然生效。用户随后可以重新明确授权。文件或 MCP 引用在用户输入之前或之后展开，均保留输入并排除资源正文。
 - `npm run build`、`npm run typecheck`、Prettier、Oxlint 与 ESLint 对所有改动和新增文件全部通过。
 
