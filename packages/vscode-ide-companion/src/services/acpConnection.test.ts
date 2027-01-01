@@ -602,7 +602,7 @@ describe('AcpConnection child exit cleanup', () => {
     ).setupChildProcessHandlers();
     void setup.catch(() => {});
 
-    stderrHandler?.(Buffer.from(`OLD_MARKER_${'a'.repeat(2500)}`));
+    stderrHandler?.(Buffer.from(`OLD_MARKER_${'a'.repeat(2500)}\n`));
     stderrHandler?.(Buffer.from(`RETAINED_3KB_MARKER_${'b'.repeat(3000)}`));
     stderrHandler?.(
       Buffer.from(
@@ -657,7 +657,7 @@ describe('AcpConnection child exit cleanup', () => {
       void setup.catch(() => {});
 
       await vi.advanceTimersByTimeAsync(1_000);
-      stderrHandler?.(Buffer.from(`OLD_INIT_MARKER_${'a'.repeat(2500)}`));
+      stderrHandler?.(Buffer.from(`OLD_INIT_MARKER_${'a'.repeat(2500)}\n`));
       stderrHandler?.(Buffer.from(`RETAINED_INIT_3KB_${'b'.repeat(3000)}`));
       stderrHandler?.(Buffer.from('\nFatal error during initialize\n'));
       exitHandler?.(1, null);

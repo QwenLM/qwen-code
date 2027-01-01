@@ -255,7 +255,7 @@ describe('QwenDaemonProcess exit notification', () => {
     );
     expect(loggerMock.error).not.toHaveBeenCalled();
 
-    childA.emitStderr(`OLD_PREFIX_${'x'.repeat(2500)}`);
+    childA.emitStderr(`OLD_PREFIX_${'x'.repeat(2500)}\n`);
     childA.emitStderr(`RETAINED_3KB_MARKER_${'y'.repeat(3000)}`);
     childA.emitStderr('\nFatal error: hook failed\n');
     childA.emitExit(1, null);
@@ -601,6 +601,47 @@ describe('QwenDaemonProcess exit notification', () => {
       code: 1,
       signal: null,
       stderr: 'daemon A fatal stderr',
+    });
+  });
+
+  it('still notifies daemon A exit listeners if another host switches workspaces during A stderr drain', async () => {
+    const childA = createDrainableChild();
+    const childB = createDrainableChild();
+    const childC = createFakeChild();
+    spawnMock
+      .mockReturnValueOnce(childA.process)
+      .mockReturnValueOnce(childB.process)
+      .mockReturnValueOnce(childC.process);
+
+    const daemon = new QwenDaemonProcess();
+    const onExitA = vi.fn();
+    daemon.addExitListener(onExitA);
+
+    const startA = daemon.start('/cli.js', '/workspace-a');
+    childA.emitStdout('qwen serve listening on http://127.0.0.1:4101\n');
+    await startA;
+
+    // Daemon A crashes and enters stderr drain.
+    childA.emitExit(1, null);
+    childA.emitStderr('daemon A workspace-switch crash\n');
+
+    // Replacement B boots on workspace-a, then another host switches to workspace-b
+    // while A's stderr pipe is still draining.
+    const startB = daemon.start('/cli.js', '/workspace-a');
+    childB.emitStdout('qwen serve listening on http://127.0.0.1:4102\n');
+    await startB;
+
+    const startC = daemon.start('/cli.js', '/workspace-b');
+    childC.emitStdout('qwen serve listening on http://127.0.0.1:4103\n');
+    await startC;
+
+    // Finishing A's drain must still notify A's exit listener.
+    childA.emitStderrEnd();
+    expect(onExitA).toHaveBeenCalledTimes(1);
+    expect(onExitA).toHaveBeenCalledWith({
+      code: 1,
+      signal: null,
+      stderr: 'daemon A workspace-switch crash',
     });
   });
 });

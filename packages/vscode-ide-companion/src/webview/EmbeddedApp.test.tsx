@@ -1016,7 +1016,7 @@ describe('EmbeddedApp host wiring', () => {
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
-          source: window.parent,
+          origin: window.location.origin,
           data: {
             type: 'webShellBootstrapError',
             data: { reason: 'daemonPreAuthHostGate' },
@@ -1036,7 +1036,7 @@ describe('EmbeddedApp host wiring', () => {
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
-          source: window.parent,
+          origin: window.location.origin,
           data: {
             type: 'webShellBootstrapError',
             data: { message: 'daemon exploded' },

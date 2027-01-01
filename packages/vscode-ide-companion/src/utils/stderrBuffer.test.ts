@@ -85,4 +85,42 @@ describe('StderrBuffer', () => {
     expect(output).not.toContain('\u202e');
     expect(output).not.toContain('Loading 10%');
   });
+
+  it('snaps evicted output to the next whole line so partial credentials and escapes do not leak', () => {
+    const credBuffer = new StderrBuffer(34);
+    credBuffer.append(
+      'Authorization: Bearer secret123456\nError: hook failed\n',
+    );
+    const credOutput = credBuffer.toString();
+    expect(credOutput).toBe('Error: hook failed');
+    expect(credOutput).not.toContain('secret');
+    expect(credOutput).not.toContain('123456');
+
+    const csiBuffer = new StderrBuffer(24);
+    csiBuffer.append('\u001b[31mwarning\u001b[0m\nError: boom\n');
+    const csiOutput = csiBuffer.toString();
+    expect(csiOutput).toBe('Error: boom');
+    expect(csiOutput).not.toContain('[31m');
+  });
+
+  it('compacts chunks cleanly when fragment count exceeds the compaction threshold', () => {
+    const buffer = new StderrBuffer(128);
+    buffer.append('a'.repeat(120));
+    for (let i = 0; i < 100; i += 1) {
+      buffer.append('b');
+    }
+
+    expect(buffer.byteLength).toBe(128);
+    expect(buffer.toString()).toBe('a'.repeat(28) + 'b'.repeat(100));
+  });
+
+  it('does not let unterminated 7-bit or 8-bit OSC sequences swallow following error lines', () => {
+    const osc7 = new StderrBuffer();
+    osc7.append('up\n\u001b]0;title\nError: boom\n');
+    expect(osc7.toString()).toContain('Error: boom');
+
+    const osc8 = new StderrBuffer();
+    osc8.append('up\n\u009d0;title\nError: boom\n');
+    expect(osc8.toString()).toContain('Error: boom');
+  });
 });

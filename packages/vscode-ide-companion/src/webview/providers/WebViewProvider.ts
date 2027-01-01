@@ -1313,7 +1313,7 @@ export class WebViewProvider {
         const errorMsg = getErrorMessage(_error);
         logger.error('[WebViewProvider] Agent connection error:', _error);
         const toastErrorMsg =
-          errorMsg.length > 500 ? `${errorMsg.slice(0, 500)}...` : errorMsg;
+          errorMsg.length > 500 ? `...${errorMsg.slice(-500)}` : errorMsg;
         void Promise.resolve(
           vscode.window.showWarningMessage(
             `Failed to connect to Qwen CLI: ${toastErrorMsg}\nYou can still use the chat UI, but messages won't be sent to AI.`,

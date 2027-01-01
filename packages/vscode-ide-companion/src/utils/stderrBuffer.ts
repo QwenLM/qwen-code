@@ -11,11 +11,11 @@ export const DEFAULT_MAX_STDERR_BYTES = 4096;
 const MAX_CHUNK_FRAGMENTS = 64;
 
 /* oxlint-disable no-control-regex */
-const OSC_RE = /\u001b\][^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?/g;
-const OSC_8BIT_RE = /\u009d[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?/g;
-const STRING_SEQ_RE = /\u001b[PX^_][^\u001b\u009c]*(?:\u001b\\|\u009c)?/g;
+const OSC_RE = /\u001b\][^\u0007\u001b\u009c\n]*(?:\u0007|\u001b\\|\u009c)/g;
+const OSC_8BIT_RE = /\u009d[^\u0007\u001b\u009c\n]*(?:\u0007|\u001b\\|\u009c)/g;
+const STRING_SEQ_RE = /\u001b[PX^_][^\u001b\u009c\n]*(?:\u001b\\|\u009c)/g;
 const STRING_SEQ_8BIT_RE =
-  /[\u0090\u0098\u009e\u009f][^\u001b\u009c]*(?:\u001b\\|\u009c)?/g;
+  /[\u0090\u0098\u009e\u009f][^\u001b\u009c\n]*(?:\u001b\\|\u009c)/g;
 // Residual C0/C1 control chars (including DEL), preserving only LF (\n).
 const RESIDUAL_CONTROL_RE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g;
 /* oxlint-enable no-control-regex */
@@ -66,6 +66,7 @@ export class StderrBuffer {
   private chunks: Buffer[] = [];
   private headOffset = 0;
   private totalBytes = 0;
+  private evicted = false;
 
   constructor(maxBytes = DEFAULT_MAX_STDERR_BYTES) {
     this.maxBytes = Math.max(0, Math.floor(maxBytes));
@@ -89,6 +90,9 @@ export class StderrBuffer {
     }
 
     if (buf.length >= this.maxBytes) {
+      if (buf.length > this.maxBytes || this.totalBytes > 0) {
+        this.evicted = true;
+      }
       // Copy only the retained slice so an oversized incoming slab can be GC'd.
       this.chunks = [Buffer.from(buf.subarray(buf.length - this.maxBytes))];
       this.headOffset = 0;
@@ -100,6 +104,9 @@ export class StderrBuffer {
     this.totalBytes += buf.length;
 
     let excess = this.totalBytes - this.maxBytes;
+    if (excess > 0) {
+      this.evicted = true;
+    }
     while (excess > 0 && this.chunks.length > 0) {
       const head = this.chunks[0]!;
       const available = head.length - this.headOffset;
@@ -129,6 +136,7 @@ export class StderrBuffer {
     this.chunks = [];
     this.headOffset = 0;
     this.totalBytes = 0;
+    this.evicted = false;
   }
 
   toString(): string {
@@ -156,6 +164,23 @@ export class StderrBuffer {
         end = i;
       }
       break;
+    }
+
+    // If eviction cut into the middle of a leading line, snap past the first
+    // newline when a non-empty following line exists so partial credentials or
+    // escape introducers cannot leak through.
+    if (this.evicted && start < end) {
+      const nl = raw.indexOf(0x0a, start);
+      if (
+        nl !== -1 &&
+        nl + 1 < end &&
+        raw
+          .subarray(nl + 1, end)
+          .toString('utf8')
+          .trim().length > 0
+      ) {
+        start = nl + 1;
+      }
     }
 
     if (start >= end) {

@@ -1193,7 +1193,11 @@ export function EmbeddedApp() {
         setBootstrapGeneration((current) => current + 1);
         setRuntime(nextRuntime);
       } else if (message.type === 'webShellBootstrapError') {
-        if (event.source !== window.parent) return;
+        // VS Code's webview preload reassigns `window.parent` to the content
+        // window, so gate by origin like `createWebviewDaemonProxyFetch` to
+        // block sandboxed MCP App and artifact preview iframes without dropping
+        // genuine host messages.
+        if (event.origin !== window.location.origin) return;
         const errorData = message.data as {
           message?: unknown;
           reason?: unknown;
@@ -1521,6 +1525,7 @@ export function EmbeddedApp() {
     setRuntime(null);
     setRuntimeError(undefined);
     setHostNotice(undefined);
+    setAuthError(undefined);
     setEditingMessage(undefined);
     setSwitchingSessionId(undefined);
     setCreatingSession(false);

@@ -324,9 +324,9 @@ describe('WebViewProvider subprocess stderr and output logs', () => {
     expect(mocks.loggerShow).toHaveBeenCalledTimes(1);
   });
 
-  it('offers a View Logs action and clamps long error text in the ACP warning toast', async () => {
+  it('offers a View Logs action and keeps the trailing error text when clamping long ACP warning toasts', async () => {
     const { provider } = await setupProvider();
-    const longStderr = 'x'.repeat(1200);
+    const longStderr = `EARLY_NOISE_${'x'.repeat(1200)}\nTAIL_DIAGNOSTIC: run_shell_command rejected`;
     mocks.agentConnect.mockRejectedValueOnce(
       new Error(`Qwen ACP process failed to start\nCLI stderr: ${longStderr}`),
     );
@@ -341,12 +341,13 @@ describe('WebViewProvider subprocess stderr and output logs', () => {
     await Promise.resolve();
 
     expect(mocks.showWarningMessage).toHaveBeenCalledWith(
-      expect.stringContaining('CLI stderr:'),
+      expect.stringContaining('TAIL_DIAGNOSTIC: run_shell_command rejected'),
       'View Logs',
     );
     const toastMessage = mocks.showWarningMessage.mock.calls[0]?.[0] ?? '';
     expect(toastMessage.length).toBeLessThan(700);
     expect(toastMessage).toContain('...');
+    expect(toastMessage).not.toContain('EARLY_NOISE_');
     expect(mocks.loggerShow).toHaveBeenCalledTimes(1);
   });
 });
