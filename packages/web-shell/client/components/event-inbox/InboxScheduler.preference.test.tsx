@@ -455,6 +455,36 @@ describe('InboxScheduler preference suggestions', () => {
     expect(storedEvents()).toEqual([]);
   });
 
+  it('does not carry a discarded save error into another review draft', async () => {
+    seedApprovals();
+    const client = makeClient();
+    client.updateInboxAgentSettings.mockRejectedValueOnce({ status: 503 });
+    renderScheduler({ client, cases: [] });
+    const review = () => screen.findByRole('button', { name: 'Review draft' });
+    fireEvent.click(await review());
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText(/Service temporarily unavailable/);
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: /Needs my decision/ }));
+    const next = await review();
+    expect(screen.queryByText(/Service temporarily unavailable/)).toBeNull();
+    fireEvent.click(next);
+    expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+    expect(screen.queryByText(/Service temporarily unavailable/)).toBeNull();
+  });
+
+  it('clears a previous save confirmation when opening a new review draft', async () => {
+    seedApprovals();
+    renderScheduler({ client: makeClient(), cases: [] });
+    const review = () => screen.findByRole('button', { name: 'Review draft' });
+    fireEvent.click(await review());
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText('Settings saved');
+    fireEvent.click(await review());
+    expect(screen.getByLabelText('Policy ID')).toBeTruthy();
+    expect(screen.queryByText('Settings saved')).toBeNull();
+  });
+
   it('keeps unsaved edits when Settings is clicked again from the review draft', async () => {
     seedApprovals();
     const client = makeClient();
@@ -1175,9 +1205,9 @@ describe('InboxScheduler preference suggestions', () => {
     });
     await waitFor(() => expect(settings.matches(':disabled')).toBe(false));
     fireEvent.click(settings);
-    await waitFor(() => expect(screen.getByLabelText('Mode')).toBeTruthy());
-    const mode = () => screen.getByLabelText<HTMLSelectElement>('Mode');
-    fireEvent.change(mode(), { target: { value: 'off' } });
+    fireEvent.click(await screen.findByRole('radio', { name: 'Off' }));
+    const checkedMode = (name: string) =>
+      screen.getByRole('radio', { name, checked: true });
     fireEvent.click(screen.getByText('Can’t find a model?'));
     const refreshModels = () =>
       screen.getByRole<HTMLButtonElement>('button', {
@@ -1189,7 +1219,7 @@ describe('InboxScheduler preference suggestions', () => {
     fireEvent.click(refreshModels());
     await ready();
     expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(2);
-    expect(mode().value).toBe('off');
+    expect(checkedMode('Off')).toBeTruthy();
     expect(confirm).not.toHaveBeenCalled();
     client.getInboxAgentSettings.mockRejectedValueOnce({ status: 409 });
     fireEvent.click(refreshModels());
@@ -1197,12 +1227,12 @@ describe('InboxScheduler preference suggestions', () => {
     await ready();
     expect(client.getInboxAgentSettings).toHaveBeenCalledTimes(3);
     expect(confirm).not.toHaveBeenCalled();
-    expect(mode().value).toBe('off');
+    expect(checkedMode('Off')).toBeTruthy();
     fireEvent.click(refreshModels());
     await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
     await ready();
     expect(confirm).toHaveBeenCalledWith('Discard unsaved settings?');
-    expect(mode().value).toBe('off');
+    expect(checkedMode('Off')).toBeTruthy();
     expect(
       await screen.findByText(
         'Changed elsewhere. Review the latest state before deciding.',
@@ -1213,10 +1243,12 @@ describe('InboxScheduler preference suggestions', () => {
     fireEvent.click(refreshModels());
     await screen.findByText(/Request failed/);
     await ready();
-    expect(mode().value).toBe('off');
+    expect(checkedMode('Off')).toBeTruthy();
     expect(screen.getByText(/Unsaved changes/)).toBeTruthy();
     fireEvent.click(refreshModels());
-    await waitFor(() => expect(mode().value).toBe('assist'));
+    await waitFor(() =>
+      expect(checkedMode('Require confirmation')).toBeTruthy(),
+    );
     expect(screen.queryByText(/Unsaved changes/)).toBeNull();
     expect(confirm).toHaveBeenCalledTimes(3);
     expect(onRefreshModels).toHaveBeenCalledTimes(5);

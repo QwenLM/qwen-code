@@ -9,6 +9,76 @@ export type SwarmMemberRole = 'coordinator' | 'worker' | 'verifier' | 'monitor';
 export type SwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed';
 export type SwarmWorkspaceMode = 'inherit' | 'share' | 'branch';
 export type SwarmBoardMessageKind = 'brief' | 'post' | 'system';
+export type SwarmBoardMessageType = 'post' | 'fact' | 'fail' | 'patch_summary';
+export type SwarmReasoningEffort =
+  | 'none'
+  | 'default'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export type SwarmWorkflowRunStatus =
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'budget_exceeded';
+
+export interface SwarmWorkflowRunUsage {
+  runId: string;
+  title?: string;
+  itemCount: number;
+  dispatchedCount: number;
+  outputTokens: number;
+  status: SwarmWorkflowRunStatus;
+  startedAt: number;
+  completedAt?: number;
+  error?: string;
+}
+
+export interface SwarmUsageLedger {
+  schemaVersion: 1;
+  budgetTokens: number | null;
+  totalOutputTokens: number;
+  workflowOutputTokens: number;
+  memberOutputTokens: number;
+  memberTokensByName: Record<string, number>;
+  workflowRuns: SwarmWorkflowRunUsage[];
+  updatedAt: number;
+}
+
+export type SwarmDreamConsolidationStatus =
+  | 'merged'
+  | 'noop'
+  | 'skipped'
+  | 'conflict'
+  | 'failed';
+
+export interface SwarmDreamConsolidationResult {
+  schemaVersion: 1;
+  swarmId: string;
+  status: SwarmDreamConsolidationStatus;
+  reason?: string;
+  entryCount: number;
+  writtenFiles: string[];
+  skippedDuplicateCount: number;
+  rejectedInvalidCount: number;
+  rejectedSecretCount: number;
+  mergedCommitSha?: string;
+  error?: string;
+  startedAt: number;
+  completedAt: number;
+}
+
+export interface SwarmOpenFailEntry {
+  seq: number;
+  agent: string;
+  scope?: string;
+  basis?: string;
+  text: string;
+}
 
 export type SwarmWorkItemStatus =
   | 'queued'
@@ -34,7 +104,12 @@ export interface SwarmBoardMessage {
   all: boolean;
   refs: number[];
   kind?: SwarmBoardMessageKind;
+  messageType?: SwarmBoardMessageType;
+  scope?: string;
+  basis?: string;
+  resolvesFailSeqs?: number[];
   requestId?: string;
+  attachmentPath?: string;
   ts: number;
 }
 
@@ -48,9 +123,12 @@ export interface SwarmMemberRecord {
   transcriptPath?: string;
   color?: string;
   model?: string;
+  reasoningEffort?: SwarmReasoningEffort;
   workspaceMode: SwarmWorkspaceMode;
   workspacePath: string;
   worktreeBranch?: string;
+  forkedFrom?: string;
+  resetCount?: number;
   state: SwarmMemberState;
   canReceiveDirectMessage?: boolean;
   activity?: string;
@@ -59,7 +137,7 @@ export interface SwarmMemberRecord {
   postsCount: number;
   lastPostSeq: number;
   lastReadSeq: number;
-  lastNudgedSeq: number;
+  lastNudgedSeq?: number;
   waitSince?: number;
   mentionsOnly?: boolean;
   createdAt: number;
@@ -136,6 +214,8 @@ export interface SwarmSnapshotDataResponse {
   swarm: SwarmSummaryInfo;
   members: SwarmMemberRecord[];
   plan: SwarmPlanFile | null;
+  usage?: SwarmUsageLedger;
+  dream?: SwarmDreamConsolidationResult | null;
   head: number;
   posts: SwarmBoardMessage[];
   incremental: boolean;
@@ -157,6 +237,8 @@ export interface SwarmHydratedSnapshot {
   swarm: SwarmSummaryInfo;
   members: SwarmMemberRecord[];
   plan: SwarmPlanFile | null;
+  usage?: SwarmUsageLedger;
+  dream?: SwarmDreamConsolidationResult | null;
   head: number;
   posts: SwarmBoardMessage[];
 }

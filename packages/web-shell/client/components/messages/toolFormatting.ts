@@ -26,6 +26,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   run_shell_command: 'Shell',
   todo_write: 'TodoList',
   get_goal: 'Goal',
+  get_worker_info: 'WorkerInfo',
   update_goal: 'UpdateGoal',
   propose_goal: 'ProposeGoal',
   save_memory: 'SaveMemory',
@@ -752,6 +753,36 @@ export function getToolSummaryDescription(
 export function getShellToolSemanticDescription(tool: ACPToolCall): string {
   if (!isShellToolName(tool.toolName)) return '';
   return getStringArg(tool.args, 'description');
+}
+
+// describeCommand has already matched a literal lowercase sleep command.
+export function getWaitReason(tool: ACPToolCall): string | undefined {
+  const description = getShellToolSemanticDescription(tool).replace(
+    /\s+/g,
+    ' ',
+  );
+  const command = getStringArg(tool.args, 'command').replace(/\s+/g, ' ');
+  if (!command || !/[^\s\p{Default_Ignorable_Code_Point}]/u.test(description))
+    return undefined;
+  const core = command.split(' #', 1)[0];
+  const normalizeEcho = (text: string) =>
+    text.replaceAll('`', '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const candidate = normalizeEcho(description).replace(
+    /^(?:shell(?: command| 命令)?|bash|run_shell_command|execute_command|运行命令|執行命令)(?: ?[:：] ?| )/,
+    '',
+  );
+  if (!candidate.startsWith(core)) return description;
+  let suffix = candidate.slice(core.length);
+  const directory = getStringArg(tool.args, 'directory');
+  const marker = ` ${normalizeEcho(`[in ${directory}]`)}`;
+  if (directory && suffix.startsWith(marker)) {
+    suffix = suffix.slice(marker.length);
+  } else {
+    suffix = suffix.replace(/^ \[in (?:[a-z]:|\.{1,2}|~)?[/\\][^\]]*\]/, '');
+  }
+  return /^(?: \[(?:background|timeout: \d+ms)\])?(?: #.*)?$/.test(suffix)
+    ? undefined
+    : description;
 }
 
 /**

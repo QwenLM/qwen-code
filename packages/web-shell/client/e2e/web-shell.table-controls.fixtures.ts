@@ -68,7 +68,12 @@ export const MANAGED_TABLE_EVENTS = (sessionId: string) => [
 export async function openDaemonTable(
   page: Page,
   baseURL: string,
-  options: { theme?: 'dark' | 'light'; width?: number; height?: number } = {},
+  options: {
+    theme?: 'dark' | 'light';
+    width?: number;
+    height?: number;
+    trusted?: boolean;
+  } = {},
 ) {
   const { theme = 'dark', width, height } = options;
   if (width && height) await page.setViewportSize({ width, height });
@@ -79,6 +84,10 @@ export async function openDaemonTable(
       turnCompleteEvent('prompt-table-controls', { id: 3 }),
     ],
   });
+  if (options.trusted)
+    scenario.capabilities.workspaces = [
+      { id: 'test', cwd: scenario.workspaceCwd, primary: true, trusted: true },
+    ];
   const daemon = await installMockDaemon(page, scenario, { baseURL });
   await page.goto(
     `/session/${encodeURIComponent(scenario.sessionId)}?theme=${theme}&lang=en`,

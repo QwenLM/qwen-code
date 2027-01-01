@@ -122,7 +122,7 @@ describe('runtime MCP control review regressions', () => {
         name: 'ws-srv',
         config: { tcp: 'wss://ws.example/mcp' },
       }),
-    ).resolves.toMatchObject({ transport: 'tcp' });
+    ).resolves.toMatchObject({ transport: 'websocket' });
     expect(addDynamicMcpServer).toHaveBeenCalledWith('s1', 'ws-srv', {
       type: 'ws',
       url: 'wss://ws.example/mcp',

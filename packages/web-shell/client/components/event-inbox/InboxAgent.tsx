@@ -285,6 +285,7 @@ export function InboxAgent({
   client,
   initial,
   workspaces,
+  currentCwd,
   narrow,
   onClose,
   onEvents = onClose,
@@ -304,6 +305,7 @@ export function InboxAgent({
   onViewContextChange,
   onStatusChange,
   onSettingsDirtyChange,
+  onOpenModelSettings,
   settingsResetToken,
   manualTrigger = 0,
   manualHandoff,
@@ -329,6 +331,7 @@ export function InboxAgent({
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   onSettingsDirtyChange?: (dirty: boolean) => void;
+  onOpenModelSettings?: () => void;
   settingsResetToken?: number;
   manualTrigger?: number;
   manualHandoff?: InboxAskManualHandoff & { seq: number };
@@ -338,6 +341,7 @@ export function InboxAgent({
   client: DaemonClient;
   initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
+  currentCwd?: string;
   narrow: boolean;
   onClose: () => void;
   allowNumberLink?: boolean;
@@ -936,8 +940,11 @@ export function InboxAgent({
         <InboxScheduler
           client={client}
           models={initial.models}
+          workspaces={workspaces}
+          currentCwd={currentCwd}
           onSettingsDirty={setSettingsDirty}
           onRefreshModels={initial.refresh}
+          onOpenModelSettings={onOpenModelSettings}
           settingsResetToken={settingsResetToken}
           decisions={decisions}
           start={start}

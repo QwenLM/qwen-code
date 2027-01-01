@@ -332,6 +332,11 @@ for (const width of [390, 1360]) {
         state,
         title: 'PR maintenance',
         summary: 'Failed CI',
+        modelRouting: {
+          outcome: 'selected',
+          modelServiceId: 'review-model',
+          fallbackReason: 'quota',
+        },
         revision,
         attempts: 0,
         createdAt: 1,
@@ -514,6 +519,12 @@ for (const width of [390, 1360]) {
     const agent = page.getByRole('region', { name: 'Inbox Agent' });
     await agent.getByRole('button', { name: /PR maintenance/ }).click();
     await expect(agent).toContainText('Second case');
+    const detail = agent.getByTestId('inbox-case-detail');
+    await detail.getByText('Model routing: selected').click();
+    await expect(detail.getByText('review-model')).toBeVisible();
+    await expect(
+      detail.getByText('Fallback reason: Quota exhausted'),
+    ).toBeVisible();
     const detailOverflow = await agent
       .getByTestId('inbox-case-detail')
       .evaluate((element) => element.scrollWidth - element.clientWidth);
@@ -577,9 +588,12 @@ for (const width of [390, 1360]) {
     await expect(
       agent.locator('dl').filter({ hasText: 'Saved mode' }),
     ).toContainText(south.label);
-    await expect(
-      agent.getByText('Saved pools route maintenance tasks'),
-    ).toBeVisible();
+    const advanced = agent
+      .locator('summary')
+      .filter({ hasText: 'Advanced model settings' });
+    await expect(advanced).toBeVisible();
+    await expect(button('New session model')).toBeHidden();
+    await expect(button('Add pool')).toBeHidden();
     await page.screenshot({ path: testInfo.outputPath('model-settings.png') });
     await decision.click();
     const search = page.getByRole('combobox', {
@@ -602,9 +616,14 @@ for (const width of [390, 1360]) {
     await search.press('Escape');
     await expect(decision).toBeFocused();
     await expect(decision).toHaveText(selected);
+    await advanced.press('Enter');
+    await expect(
+      agent.getByText('Saved pools route maintenance tasks'),
+    ).toBeVisible();
     await button('New session model').click();
     await expect(options).toHaveText(['Use default session model', 'model']);
     await search.press('Escape');
+    await expect(page.getByRole('listbox')).toHaveCount(0);
     await expect(models).toHaveAttribute('aria-selected', 'true');
     expect(
       await agent
@@ -612,7 +631,18 @@ for (const width of [390, 1360]) {
         .evaluate((panel) => panel.scrollWidth - panel.clientWidth),
     ).toBeLessThanOrEqual(1);
     await projects.click();
+    const projectSearch = agent.getByRole('searchbox', {
+      name: 'Search projects',
+    });
+    await projectSearch.fill('EXTRA');
+    await expect(agent.getByText('Selected: 1')).toBeVisible();
+    await expect(agent.getByLabel('project · Current project')).toHaveCount(0);
     await agent.getByLabel('extra').click();
+    await expect(agent.getByText('Selected: 2')).toBeVisible();
+    await projectSearch.press('Escape');
+    await expect(projectSearch).toBeFocused();
+    await expect(projectSearch).toHaveValue('');
+    await expect(agent.getByLabel('project · Current project')).toBeChecked();
     await expect(
       agent.getByRole('button', { name: 'Preview matches', exact: true }),
     ).toBeDisabled();
@@ -758,7 +788,9 @@ for (const width of [390, 1360]) {
       .getByRole('textbox', { name: 'Instructions', exact: true })
       .fill('invalid draft');
     await button('Save settings').click();
-    await expect(agent).toContainText('Request failed');
+    await expect(agent).toContainText(
+      'Invalid settings. Correct your draft and save again.',
+    );
     await expect(
       agent.getByRole('textbox', { name: 'Instructions', exact: true }),
     ).toHaveValue('invalid draft');
@@ -767,7 +799,10 @@ for (const width of [390, 1360]) {
       settings: { ...settings, mode: 'off', instructions: 'invalid draft' },
     });
     await models.click();
-    await expect(agent).toContainText('Saved pools route maintenance tasks');
+    await advanced.click();
+    await expect(
+      agent.getByText('Saved pools route maintenance tasks'),
+    ).toBeVisible();
     await button('Add pool').click();
     await expect(button('Save settings')).toBeDisabled();
     const poolId = agent.getByLabel('Pool ID');
@@ -775,6 +810,9 @@ for (const width of [390, 1360]) {
     await expect(poolId).toHaveValue('pool-1');
     await poolId.fill('tools');
     await agent.locator('summary').filter({ hasText: 'tools' }).press('Enter');
+    await advanced.click();
+    await expect(button('Add pool')).toBeHidden();
+    await expect(advanced).toContainText('Fields to fix (2)');
     await projects.click();
     await expect(
       agent.getByRole('textbox', { name: 'Instructions', exact: true }),
@@ -820,10 +858,14 @@ for (const width of [390, 1360]) {
     await page.screenshot({ path: testInfo.outputPath('pool.png') });
     await projects.click();
     await agent.getByRole('checkbox', { name: 'extra', exact: true }).click();
-    await agent.getByRole('checkbox', { name: 'project', exact: true }).click();
+    await agent
+      .getByRole('checkbox', { name: 'project · Current project', exact: true })
+      .click();
     await button('Save settings').click();
     await expect(agent).toContainText('Settings saved');
-    await expect(agent).not.toContainText('Request failed');
+    await expect(agent).not.toContainText(
+      'Invalid settings. Correct your draft and save again.',
+    );
     await expect(agent).not.toContainText('receipt_unknown');
     expect(removedCaseRequests).toBe(0);
     expect(patches[3]).toEqual({

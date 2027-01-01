@@ -1028,7 +1028,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // with component CSS at 2,075,142, the forbidden-input guard passing, and the
 // third-party input mix unchanged. Re-track to the post-stub measurement with
 // the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_360;
+// Personal Worker workspace menu `sidebar.workspaceDiff` catalog entry lands
+// in the eager EN/ZH-CN catalogs inlined wholesale into the transcript bundle;
+// no transcript component code or third-party input is added and the
+// forbidden-input guard passes. CI's Build unit-test tree lane (Linux, Node
+// 22.23.4, job 163834054897 on run 52918790578) measures 2,198,084 injected JS
+// bytes on the merged tree (component CSS 2,079,859, local Node 26 build
+// 2,198,020), crossing the previous 2,198,047 ceiling by 37 bytes. Re-track
+// with the same 713 / 1,713 margins.
+// Combined with main 15cd30395df26 (local main build 2,198,020 JS bytes) our
+// post-stub side-task quote copy plus workspaceDiff copy measure 2,198,421
+// injected JS bytes on Linux Node 26.12.1 (component CSS 2,081,352), with the
+// forbidden-input guard passing and third-party inputs unchanged. Re-track
+// with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_421;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  normalizeDirectoryProbe,
+  normalizeResources,
+  type PersonalWorkerResources,
+} from './personal-worker-resources';
+
 export function isPairingLoopbackHost(hostname: string): boolean {
   return (
     hostname === 'localhost' ||
@@ -63,6 +69,7 @@ export interface FleetStorage {
 }
 
 export interface WorkerGatewayNode {
+  readonly resources?: PersonalWorkerResources;
   readonly fleet?: {
     enabled: boolean;
     revision?: string;
@@ -171,6 +178,7 @@ export interface EnrollmentTokenResponse {
 }
 
 export interface DirectoryProbeResult {
+  readonly diskFreeBytes?: number;
   readonly exists: boolean;
   readonly isDirectory: boolean;
   readonly allowed: boolean;
@@ -365,6 +373,18 @@ export interface WorkerGatewayClient {
     signal?: AbortSignal,
   ): Promise<PersonalWorkspaceRecord>;
   listWorkspaces(signal?: AbortSignal): Promise<ListWorkspacesResult>;
+  readWorkspaceGit(
+    workspaceId: string,
+    operation: 'status' | 'diff',
+    signal?: AbortSignal,
+  ): Promise<{ branch: string | null; changed: number; diff?: string }>;
+  manageWorkspace(
+    workspaceId: string,
+    action:
+      | { operation: 'rename'; displayName: string }
+      | { operation: 'remove' },
+    signal?: AbortSignal,
+  ): Promise<void>;
   previewPlacement(
     request?: PlacementPreviewRequest,
     signal?: AbortSignal,
@@ -744,6 +764,7 @@ function normalizeWorkerNode(raw: Record<string, unknown>): WorkerGatewayNode {
   return {
     ...(raw as unknown as WorkerGatewayNode),
     fleet: normalizeFleet(raw['fleet']),
+    resources: normalizeResources(raw['resources']),
     nodeId,
     displayName: readString('displayName') || nodeId,
     status: readString('status') || 'ACTIVE',
@@ -1362,7 +1383,7 @@ export function createWorkerGatewayClient(
     },
 
     async probeDirectory(nodeId, path, signal) {
-      return requestJson<DirectoryProbeResult>(
+      const result = await requestJson<unknown>(
         `${API_BASE_PATH}/probe-directory`,
         {
           method: 'POST',
@@ -1370,6 +1391,13 @@ export function createWorkerGatewayClient(
           signal,
         },
       );
+      if (!isRecord(result))
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid directory probe.',
+        );
+      return normalizeDirectoryProbe(result);
     },
 
     async listDirectory(nodeId, path, signal) {
@@ -1414,15 +1442,7 @@ export function createWorkerGatewayClient(
           canonicalPath: item['canonicalPath'] as string,
         }));
       return {
-        exists: result['exists'] === true,
-        isDirectory: result['isDirectory'] === true,
-        allowed: result['allowed'] === true,
-        ...(typeof result['canonicalPath'] === 'string'
-          ? { canonicalPath: result['canonicalPath'] }
-          : {}),
-        ...(typeof result['reason'] === 'string'
-          ? { reason: result['reason'] }
-          : {}),
+        ...normalizeDirectoryProbe(result),
         directories,
         truncated: result['truncated'] === true,
       };
@@ -1474,6 +1494,46 @@ export function createWorkerGatewayClient(
         supported: true,
         workspaces: parsed['workspaces'] as PersonalWorkspaceRecord[],
       };
+    },
+
+    async readWorkspaceGit(workspaceId, operation, signal) {
+      const result = await requestJson<unknown>(
+        `${API_BASE_PATH}/workspaces/${encodeURIComponent(workspaceId)}/git`,
+        { method: 'POST', body: { operation }, signal },
+      );
+      const { branch, changed, diff } = isRecord(result) ? result : {};
+      if (
+        (branch !== null && (typeof branch !== 'string' || !branch)) ||
+        typeof changed !== 'number' ||
+        !Number.isSafeInteger(changed) ||
+        changed < 0 ||
+        (operation === 'diff' && typeof diff !== 'string')
+      ) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway returned an invalid Git result.',
+        );
+      }
+      return {
+        branch,
+        changed,
+        ...(operation === 'diff' && typeof diff === 'string' ? { diff } : {}),
+      };
+    },
+
+    async manageWorkspace(workspaceId, action, signal) {
+      const result = await requestJson<unknown>(
+        `${API_BASE_PATH}/workspaces/${encodeURIComponent(workspaceId)}/manage`,
+        { method: 'POST', body: action, signal },
+      );
+      if (!isRecord(result) || result['ok'] !== true) {
+        throw new WorkerGatewayClientError(
+          502,
+          'invalid_response',
+          'Worker gateway did not confirm the workspace update.',
+        );
+      }
     },
 
     async previewPlacement(request = {}, signal) {

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import type * as acp from '@agentclientprotocol/sdk';
-import { makeFakeConfig } from '@qwen-code/core';
+import { makeFakeConfig, type InterTurnDrainScope } from '@qwen-code/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { CliArgs } from '../config/config.js';
 import type {
@@ -238,5 +238,38 @@ describe('AcpServer extension hooks', () => {
     state.host.events.emit(event);
 
     expect(seen).toEqual([['session-1', event]]);
+  });
+
+  it('exposes beforeInterTurnDrain to the session only when a subclass provides it', async () => {
+    const seen: InterTurnDrainScope[] = [];
+    class Server extends AcpServer {
+      protected override async beforeInterTurnDrain(
+        scope: InterTurnDrainScope,
+      ): Promise<void> {
+        // Reads instance state, so a lost `this` would fail here.
+        expect(this.manager).toBeDefined();
+        seen.push(scope);
+      }
+    }
+    const requestsOf = (server: AcpServer) =>
+      internals(server).createSessionState({
+        sessionId: 'session-1',
+        cwd: '/workspace',
+        mcpServers: [],
+        additionalDirectories: [],
+      }).host.requests;
+    const scope: InterTurnDrainScope = {
+      sessionId: 'session-1',
+      isSubagent: false,
+      signal: new AbortController().signal,
+    };
+
+    const { beforeInterTurnDrain } = requestsOf(new Server(params()));
+    await beforeInterTurnDrain!(scope);
+
+    expect(seen).toEqual([scope]);
+    expect(
+      requestsOf(new AcpServer(params())).beforeInterTurnDrain,
+    ).toBeUndefined();
   });
 });

@@ -15,7 +15,13 @@ import {
   SCREEN_READER_LOADING,
   SCREEN_READER_RESPONDING,
 } from '../textConstants.js';
+import { SPINNER_FRAMES, SPINNER_INTERVAL_MS } from '../constants.js';
 import { theme } from '../semantic-colors.js';
+import { themeManager } from '../themes/theme-manager.js';
+import {
+  getWorkingPulseColor,
+  type WorkingPhase,
+} from '../utils/working-cadence.js';
 
 const TMUX_SPINNER_INTERVAL_MS = 750;
 const TMUX_SPINNER_FRAMES = ['. ', '..'];
@@ -27,23 +33,40 @@ interface RespondingSpinnerProps {
    */
   nonRespondingDisplay?: string;
   spinnerType?: SpinnerName;
+  /** Phase-aware subtle luminance cadence ('thinking' | 'streaming' | 'waiting'). */
+  phase?: WorkingPhase;
 }
 
 export const RespondingSpinner: React.FC<RespondingSpinnerProps> = ({
   nonRespondingDisplay,
   spinnerType = 'dots',
+  phase,
 }) => {
   const streamingState = useStreamingContext();
   const isScreenReaderEnabled = useIsScreenReaderEnabled();
   if (streamingState === StreamingState.Responding) {
     return (
-      <Spinner spinnerType={spinnerType} altText={SCREEN_READER_RESPONDING} />
+      <Spinner
+        spinnerType={spinnerType}
+        altText={SCREEN_READER_RESPONDING}
+        phase={phase}
+      />
     );
   } else if (nonRespondingDisplay) {
+    const activeTheme = themeManager.getActiveTheme();
+    const waitingColor =
+      phase === 'waiting'
+        ? getWorkingPulseColor(0, 'waiting', {
+            isLight: activeTheme.type === 'light',
+            noColor: activeTheme.name === 'NoColor',
+          })
+        : undefined;
     return isScreenReaderEnabled ? (
       <Text>{SCREEN_READER_LOADING}</Text>
     ) : (
-      <Text color={theme.text.primary}>{nonRespondingDisplay}</Text>
+      <Text color={waitingColor ?? theme.text.primary}>
+        {nonRespondingDisplay}
+      </Text>
     );
   }
   return null;
@@ -52,31 +75,45 @@ export const RespondingSpinner: React.FC<RespondingSpinnerProps> = ({
 interface SpinnerProps {
   spinnerType?: SpinnerName;
   altText?: string;
+  phase?: WorkingPhase;
 }
 
 export const Spinner: React.FC<SpinnerProps> = ({
   spinnerType = 'dots',
   altText,
+  phase,
 }) => {
   const isScreenReaderEnabled = useIsScreenReaderEnabled();
   const isTmux = Boolean(process.env['TMUX']);
-  const [tmuxFrameIndex, setTmuxFrameIndex] = useState(0);
+  const usePhasePulse = Boolean(phase) && spinnerType === 'dots' && !isTmux;
+  const [frameIndex, setFrameIndex] = useState(0);
 
   useEffect(() => {
-    if (isScreenReaderEnabled || !isTmux) {
+    if (isScreenReaderEnabled || (!isTmux && !usePhasePulse)) {
       return;
     }
 
-    const interval = setInterval(() => {
-      setTmuxFrameIndex((index) => (index + 1) % TMUX_SPINNER_FRAMES.length);
-    }, TMUX_SPINNER_INTERVAL_MS);
+    const interval = setInterval(
+      () => {
+        setFrameIndex((index) => index + 1);
+      },
+      isTmux ? TMUX_SPINNER_INTERVAL_MS : SPINNER_INTERVAL_MS,
+    );
 
     return () => clearInterval(interval);
-  }, [isScreenReaderEnabled, isTmux]);
+  }, [isScreenReaderEnabled, isTmux, usePhasePulse]);
 
   if (isScreenReaderEnabled) {
     return <Text>{altText}</Text>;
   }
+
+  const activeTheme = themeManager.getActiveTheme();
+  const pulseColor = phase
+    ? getWorkingPulseColor(frameIndex, phase, {
+        isLight: activeTheme.type === 'light',
+        noColor: activeTheme.name === 'NoColor',
+      })
+    : undefined;
 
   if (isTmux) {
     // Note: must NOT wrap in <Box> here — Spinner is rendered inside a
@@ -84,14 +121,22 @@ export const Spinner: React.FC<SpinnerProps> = ({
     // Ink forbids <Box> nested inside <Text>. The 2-char fixed-width frames
     // already give us stable layout without an explicit width container.
     return (
-      <Text color={theme.text.primary}>
-        {TMUX_SPINNER_FRAMES[tmuxFrameIndex]}
+      <Text color={pulseColor ?? theme.text.secondary}>
+        {TMUX_SPINNER_FRAMES[frameIndex % TMUX_SPINNER_FRAMES.length]}
+      </Text>
+    );
+  }
+
+  if (usePhasePulse) {
+    return (
+      <Text color={pulseColor ?? theme.text.secondary}>
+        {SPINNER_FRAMES[frameIndex % SPINNER_FRAMES.length]}
       </Text>
     );
   }
 
   return (
-    <Text color={theme.text.primary}>
+    <Text color={theme.text.secondary}>
       <InkSpinner type={spinnerType} />
     </Text>
   );

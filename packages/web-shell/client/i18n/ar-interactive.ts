@@ -1311,11 +1311,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'askUser.askDetails': 'اسأل عن التفاصيل',
   'askUser.askDetailsHint': 'افتح مهمة جانبية تشرح هذا السؤال قبل أن تجيب',
   'askUser.detailsPrompt': (v) =>
-    `${v?.['questions'] ?? ''}
+    import.meta.env.MODE === 'transcript'
+      ? ''
+      : `${v?.['questions'] ?? ''}
 
 الجلسة الرئيسية تنتظر مني الإجابة عن الأسئلة أعلاه. أريد فهم التفاصيل قبل الإجابة. اقرأ الشيفرة والسياق ذوي الصلة أولًا. ابنِ كل ادعاء على ما تتحقق منه، وحدّد أي شيء غير مُتحقّق منه.
 
-اكتب الشرح كملف HTML واحد ذاتي الاحتواء (CSS مضمّن، دون موارد خارجية). متطلب اللغة: اكتب الصفحة بأكملها باللغة العربية الفصحى — كل عنوان وجملة متن وعنصر قائمة وتسمية يجب أن تكون بالعربية؛ لا تخلط لغة أخرى. استلهم قواعد الصياغة المنضبطة ASD-STE100: فكرة واحدة لكل جملة، مبني للمعلوم، جمل قصيرة (نحو 20 كلمة كحد أقصى)، مصطلح واحد لكل مفهوم، الشروط قبل الإجراءات، قوائم لثلاثة عناصر فأكثر، بلا استعارات أو علامات تعجب. أبقِ الشيفرة والأوامر والمسارات ومفاتيح الإعداد حرفيًا كما هي. غطِّ خلفية كل سؤال، ومعنى كل خيار، والفروق، والأثر والمخاطر، وتوصية مع الأسباب. لا تُجب عن الأسئلة نيابةً عني ولا تغيّر الجلسة الرئيسية. احفظ الملف ضمن .qwen/tmp/ (مثل .qwen/tmp/ask-details.html)، ثم ردّ بمساره وملخص من جملة واحدة.`,
+اكتب الشرح كملف HTML واحد ذاتي الاحتواء (CSS مضمّن، دون موارد خارجية). متطلب اللغة: اكتب الصفحة بأكملها باللغة العربية الفصحى — كل عنوان وجملة متن وعنصر قائمة وتسمية يجب أن تكون بالعربية؛ لا تخلط لغة أخرى. استلهم قواعد الصياغة المنضبطة ASD-STE100: فكرة واحدة لكل جملة، مبني للمعلوم، جمل قصيرة (نحو 20 كلمة كحد أقصى)، مصطلح واحد لكل مفهوم، الشروط قبل الإجراءات، قوائم لثلاثة عناصر فأكثر، بلا استعارات أو علامات تعجب. أبقِ الشيفرة والأوامر والمسارات ومفاتيح الإعداد حرفيًا كما هي. غطِّ خلفية كل سؤال، ومعنى كل خيار، والفروق، والأثر والمخاطر، وتوصية مع الأسباب. لا تُجب عن الأسئلة نيابةً عني ولا تغيّر الجلسة الرئيسية. احفظ الملف ضمن .qwen/tmp/ (مثل .qwen/tmp/ask-details.html). لا تُسجّل الملفات ضمن .qwen/tmp/ تلقائيًا كمخرجات للجلسة. بعد الحفظ استدعِ أداة record_artifact مع عنوان قصير في title والقيمة html في kind ومسار الملف المحفوظ في workspacePath. أخيرًا ردّ بمساره وملخص من جملة واحدة.`,
   'askUser.multiHint': 'اختيار متعدد',
   'askUser.recommended': 'موصى به',
   'askUser.progress': (v) =>
@@ -1845,7 +1847,20 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workflowRuns.starting': 'جارٍ البدء…',
   'workflowRuns.runNamed': (v) => `تشغيل ${v?.['name'] ?? ''}`,
   'workflowRuns.startFailed':
-    'تعذر بدء سير العمل المحفوظ. حدّث وحاول مرة أخرى.',
+    'لم يتأكد بدء التشغيل. حدّث قائمة العناصر المحفوظة وتحقق من الثقة بمساحة العمل ومن وجود تشغيل سابق.',
+  'workflowRuns.startInvalid': 'فشل التحقق من سير العمل. راجع تعريفه ومدخلاته.',
+  'workflowRuns.startBusy':
+    'الجلسة أو الخدمة مشغولة. انتظر انتهاء العمل الحالي ثم حدّث القائمة.',
+  'workflowRuns.startAccess':
+    'رُفض الوصول. تحقق من تسجيل الدخول وأذونات مساحة العمل.',
+  'workflowRuns.startSession':
+    'الجلسة غير متاحة. أعد الاتصال أو افتح جلسة في هذا المشروع.',
+  'workflowRuns.startTimeout':
+    'انتهت مهلة الطلب. ربما بدأ سير العمل. حدّث البيانات وتحقق من «قيد التشغيل» و«السجل» قبل بدء التشغيل مجددًا.',
+  'workflowRuns.startUnknown':
+    'تعذر تأكيد بدء التشغيل. تحقق من الاتصال ثم حدّث البيانات وراجع «قيد التشغيل» و«السجل» قبل بدء التشغيل مجددًا.',
+  'workflowRuns.startUnsupported':
+    'لا تدعم هذه الجلسة وسائط سير العمل. أعد الاتصال ثم حاول مرة أخرى.',
   'scheduledTasks.reference.extension': 'الامتدادات',
   'scheduledTasks.reference.skill': 'المهارات',
   'scheduledTasks.reference.mcp': 'MCP',
@@ -2224,6 +2239,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.stopCaptureHint':
     'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
+  'terminal.tabs.new': 'طرفية جديدة',
+  'terminal.tabs.rename': 'إعادة تسمية الطرفية',
+  'terminal.tabs.close': 'إنهاء وإغلاق',
+  'terminal.tabs.confirm':
+    'هل تريد إنهاء هذه الطرفيات وإغلاقها؟ قد تتوقف الأوامر الجارية. لإبقائها قيد التشغيل، اطوِ اللوحة بدلاً من ذلك.',
+  'terminal.tabs.duplicateTitle': 'توجد طرفية بهذا الاسم بالفعل.',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
     `انتهت العملية برمز الخروج ${v?.['exitCode'] ?? '?'}`,
@@ -2428,6 +2449,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.workspaceOrderError':
     'تعذر تحميل ترتيب مساحات العمل أو حفظه. أعد التحميل وحاول مرة أخرى.',
   'sidebar.workspaceReadOnly': 'للقراءة فقط',
+  'sidebar.workspaceDiff': 'التغييرات',
   'sidebar.workspaceTrustToOpen': 'ثِق في مساحة العمل هذه لفتح الجلسة.',
   'sidebar.addWorkspace': 'إضافة مساحة عمل',
   'sidebar.newWorkspace': 'مساحة عمل جديدة',
@@ -2527,6 +2549,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workspaceDirectories.removeFailed': 'تعذرت إزالة الدليل',
   'sidebar.removeWorkspace': 'إزالة مساحة العمل',
   'sidebar.workspaceActions': 'إجراءات مساحة العمل',
+  'sidebar.workerWorkspaceActions': 'إجراءات مساحة العمل البعيدة',
   'sidebar.renameWorkspace': 'إعادة التسمية…',
   'sidebar.renameWorkspaceTitle': 'إعادة تسمية مساحة العمل',
   'sidebar.workspaceNamePrompt': 'اسم العرض',
@@ -2671,6 +2694,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'update.readyTitle': (v) =>
     `التحديث إلى v${v?.['version'] ?? ''} وإعادة التشغيل`,
   'update.manualTitle': (v) => `التحديث إلى v${v?.['version'] ?? ''} (يدوي)`,
+  'update.adoptTitle': (v) =>
+    `التحديث إلى v${v?.['version'] ?? ''} (يلزم السماح)`,
+  'update.retryTitle': (v) =>
+    v?.['version']
+      ? `إعادة محاولة التحديث إلى v${v['version']}`
+      : 'إعادة محاولة التحديث',
+  'update.adoptButton': 'السماح وتحضير التحديث',
+  'update.adoptHint':
+    'بعد التحديث، سيستخدم Local Managed بيئة التشغيل من ذاكرة Qwen المؤقتة المقسّمة حسب الإصدار. لن تتغير بيئة التشغيل الأصلية.',
   'update.manualHint':
     'لا يمكن تحديث هذا التثبيت من Web Shell. إرشادات التحديث:',
   'update.failed': 'تعذر إتمام التحديث. تحقق من اتصال الخدمة وأعد المحاولة.',
@@ -3297,11 +3329,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'localCommand.prsUnsupported':
     'لا تدعم هذه الخدمة الخلفية عرض قائمة طلبات السحب.',
   'prCommand.usage':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'الاستخدام: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'لا توجد طلبات سحب مرتبطة بهذه الجلسة.',
   'prCommand.boundList': (v) => `طلبات السحب المرتبطة: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'مرجع طلب السحب غير صالح. الاستخدام: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `تعذر تحليل طلب السحب #${v?.number ?? ''} عبر gh. مرّر رابط طلب السحب الكامل بدلًا من ذلك.`,
   'prCommand.ghUnavailable':

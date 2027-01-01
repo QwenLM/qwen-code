@@ -68,7 +68,11 @@ async function setProjectServerStatus(
     }
     // The decision binds to this exact config's hash: editing the server in
     // its source file later returns it to pending (issue #4615).
-    await approvals.setState(cwd, target, config, status);
+    const saved = await approvals.setState(cwd, target, config, status);
+    if (saved === false) {
+      process.exitCode = 1;
+      return;
+    }
     writeStdoutLine(
       `${verb} MCP server "${target}" (bound to its current config).`,
     );
