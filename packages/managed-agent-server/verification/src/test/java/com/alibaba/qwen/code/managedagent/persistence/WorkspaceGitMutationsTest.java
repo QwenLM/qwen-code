@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -207,12 +208,16 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
                         "staged", true, "unstaged", true))));
     }
 
+    private static String branchRef(String name) {
+        return DigestUtils.sha256Hex("refs/heads/" + name);
+    }
+
     private Map<String, Object> snapshot(Object operation, String value) {
         boolean commit = "commit".equals(operation);
         boolean branch = "switchBranch".equals(operation);
         boolean refs = commit || "createBranch".equals(operation);
         return Map.of("head", (branch || commit) && OTHER.equals(value) ? NEXT : HEAD,
-                "symbolicRef", branch ? value : VERSION, "refs", refs ? value : VERSION,
+                "symbolicRef", branch ? branchRef(OTHER.equals(value) ? "topic" : "main") : VERSION, "refs", refs ? value : VERSION,
                 "index", Set.of("stage", "unstage").contains(operation) ? value : VERSION,
                 "config", operation.toString().endsWith("Remote") ? value : VERSION, "files", VERSION);
     }
@@ -533,8 +538,16 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         var wire = new WorkspaceGitMutationsWire(request("switchBranch"));
         var before = snapshot("switchBranch", VERSION);
         var sameCommit = new HashMap<>(before);
-        sameCommit.put("symbolicRef", OTHER);
+        sameCommit.put("symbolicRef", branchRef("topic"));
         wire.checkPlan(new Plan(before, sameCommit, "domain"));
+        var otherBranch = new HashMap<>(sameCommit);
+        otherBranch.put("symbolicRef", branchRef("other"));
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, otherBranch, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        var detached = new HashMap<>(sameCommit);
+        detached.put("symbolicRef", DigestUtils.sha256Hex("HEAD"));
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, detached, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
         var differentCommitSameTree = new HashMap<>(sameCommit);
         differentCommitSameTree.put("head", NEXT);
         wire.checkPlan(new Plan(before, differentCommitSameTree, "domain"));
@@ -561,11 +574,20 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         badIndex.put("index", "short");
         assertThatThrownBy(() -> wire.checkPlan(new Plan(before, badIndex, "domain")))
                 .isInstanceOf(ManagedAgentException.class);
+        var missingField = new HashMap<>(sameCommit);
+        missingField.remove("config");
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(before, missingField, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(null, sameCommit, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> wire.checkPlan(new Plan(Map.of(), sameCommit, "domain")))
+                .isInstanceOf(ManagedAgentException.class);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"sameCommit", "differentCommitAndTree", "missingSwitchCapability", "lostSwitchCapability",
-            "planMutatesRefs", "planMutatesConfig", "planMutatesFiles", "planUnchangedSymbolicRef"})
+            "planMutatesRefs", "planMutatesConfig", "planMutatesFiles", "planUnchangedSymbolicRef", "planWrongBranch",
+            "planDetached"})
     void localSwitchBranchDispatchBoundary(String mode) throws Exception {
         var request = request("switchBranch");
         var supervisor = mock(LocalGitSupervisor.class);
@@ -596,8 +618,12 @@ class WorkspaceGitMutationsTest extends WorkspaceFileStoreFixture implements Wor
         }
         var before = snapshot("switchBranch", VERSION);
         var intended = new HashMap<>(before);
-        if (!mode.equals("planUnchangedSymbolicRef")) {
-            intended.put("symbolicRef", OTHER);
+        if (mode.equals("planWrongBranch")) {
+            intended.put("symbolicRef", branchRef("other"));
+        } else if (mode.equals("planDetached")) {
+            intended.put("symbolicRef", DigestUtils.sha256Hex("HEAD"));
+        } else if (!mode.equals("planUnchangedSymbolicRef")) {
+            intended.put("symbolicRef", branchRef("topic"));
         }
         if (mode.equals("differentCommitAndTree")) {
             intended.put("head", NEXT);

@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore.Locator
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import org.apache.commons.codec.digest.DigestUtils;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -127,6 +128,7 @@ final class WorkspaceGitMutationsWire {
         require(input.get("expectedHead").equals(plan.before().get("head")));
         if ("switchBranch".equals(operation)) {
             require(!plan.before().get("symbolicRef").equals(plan.intended().get("symbolicRef"))
+                    && DigestUtils.sha256Hex("refs/heads/" + input.get("name")).equals(plan.intended().get("symbolicRef"))
                     && plan.before().get("refs").equals(plan.intended().get("refs"))
                     && plan.before().get("config").equals(plan.intended().get("config"))
                     && plan.before().get("files").equals(plan.intended().get("files")));
