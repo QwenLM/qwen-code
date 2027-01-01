@@ -376,6 +376,51 @@ describe('retargeting a reused branch', () => {
   const child = pr(42, { source: 'create', baseRefName: 'feat/up' });
   const target = session('child', { prs: [child], baseCommit: OTHER_SHA });
 
+  it('does not borrow a sibling declaration to disambiguate a reused branch', () => {
+    const old = session('old', { prs: [merged] });
+    const page = [old, session('new', { prs: [active] })];
+    const declared = {
+      ...child,
+      baseRefName: 'release/1',
+      dependsOnPrs: [{ number: merged.number, url: merged.url }],
+    };
+    const other = pr(44, { source: 'create', baseRefName: 'feat/up' });
+    for (const delivery of [
+      other,
+      { ...other, dependsOnPrsUpdatedAt: '2026-12-29T11:12:00Z' },
+    ]) {
+      const down = { ...target, prs: [declared, delivery] };
+      expect(pendingRetarget(page, down)).toBeUndefined();
+      expect(collectStackDownstream([...page, down], old)).toEqual([]);
+    }
+    const exact = { ...declared, baseRefName: 'feat/up' };
+    expect(
+      pendingRetarget(page, { ...target, prs: [exact, other] })?.targetPr,
+    ).toBe(exact);
+  });
+
+  it('checks PR heads without local branch metadata on the Git fallback path', () => {
+    const old = session('old', {
+      branch: { name: 'feat/up', baseBranch: 'release/1' },
+      prs: [merged],
+    });
+    const page = [old, session('new', { prs: [active] })];
+    const closed = pr(45, { state: 'closed', baseRefName: 'main' });
+    for (const prs of [
+      [child, closed],
+      [closed, child],
+    ]) {
+      const down = {
+        ...target,
+        branch: { name: 'feat/b', baseBranch: 'feat/up' },
+        prs,
+      };
+      expect(pendingRetarget(page, down)).toBeUndefined();
+      expect(collectStackDownstream([...page, down], old)).toEqual([]);
+      expect(pendingRetarget([old], down)?.targetPr).toBe(child);
+    }
+  });
+
   it('does not retarget across repositories on a Git branch match', () => {
     const upstream = session('up', {
       branch: { name: 'feat/up', baseBranch: 'main' },

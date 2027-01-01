@@ -37,33 +37,33 @@ export function resolveStashKey(
   return capturedKey;
 }
 
-// A daemon row can be promoted while its session is away. Both snapshots
-// use the same id; transfer the original once-only callback, never the payload.
+// The cwd can resolve or change while a session is away. The session id
+// stays unique and promotion preserves the daemon row id.
 export class QueueRemovalReceipts {
   private readonly callbacks = new Map<string, Map<string, () => void>>();
 
-  stash(owner: string, rows: readonly QueuedPrompt[]) {
+  stash(sessionId: string, rows: readonly QueuedPrompt[]) {
     for (const row of rows) {
       const id = row.serverPromptId ?? row.midTurnMessageId;
       if (!id || !row.onRemoved) continue;
       const pending =
-        this.callbacks.get(owner) ?? new Map<string, () => void>();
+        this.callbacks.get(sessionId) ?? new Map<string, () => void>();
       pending.set(id, row.onRemoved);
-      this.callbacks.set(owner, pending);
+      this.callbacks.set(sessionId, pending);
     }
   }
 
-  take(owner: string | undefined, id: string) {
-    if (!owner) return undefined;
-    const pending = this.callbacks.get(owner);
+  take(sessionId: string | undefined, id: string) {
+    if (!sessionId) return undefined;
+    const pending = this.callbacks.get(sessionId);
     if (!pending) return undefined;
     const callback = pending.get(id);
     pending.delete(id);
-    if (!pending.size) this.callbacks.delete(owner);
+    if (!pending.size) this.callbacks.delete(sessionId);
     return callback;
   }
 
-  reconciled(owner: string | undefined) {
-    if (owner) this.callbacks.delete(owner);
+  reconciled(sessionId: string | undefined) {
+    if (sessionId) this.callbacks.delete(sessionId);
   }
 }
