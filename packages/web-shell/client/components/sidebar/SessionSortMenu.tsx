@@ -6,13 +6,16 @@ import { workspaceLabel } from '../../utils/workspace';
 export type {
   SessionGroupBy,
   SessionSort,
+  SessionView,
   WorkspaceFilter,
 } from './session-display-options';
-import { restoreSessionDisplayDefaults } from './session-display-options';
-import type {
-  SessionGroupBy,
-  SessionSort,
-  WorkspaceFilter,
+import {
+  SESSION_VIEW_OPTIONS,
+  restoreSessionDisplayDefaults,
+  type SessionGroupBy,
+  type SessionSort,
+  type SessionView,
+  type WorkspaceFilter,
 } from './session-display-options';
 import {
   SessionSortSheet,
@@ -31,6 +34,7 @@ import {
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -163,6 +167,8 @@ export function writeWorkspaceFilter(
 }
 
 export function SessionSortMenu({
+  view = 'workspace',
+  onViewChange,
   detailed,
   onDetailedChange,
   foldWorking = false,
@@ -187,6 +193,8 @@ export function SessionSortMenu({
   touchFriendly = false,
   triggerClassName = 'rounded-lg p-2 hover:bg-accent',
 }: {
+  view?: SessionView;
+  onViewChange?: (view: SessionView) => void;
   detailed: boolean;
   onDetailedChange: (next: boolean) => void;
   foldWorking?: boolean;
@@ -325,6 +333,8 @@ export function SessionSortMenu({
   if (touchFriendly) {
     return (
       <SessionSortSheet
+        view={view}
+        onViewChange={onViewChange}
         value={value}
         onChange={onChange}
         workspaceValue={workspaceValue}
@@ -360,7 +370,27 @@ export function SessionSortMenu({
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        {groupEnabled && (
+        {onViewChange && (
+          <>
+            <DropdownMenuLabel>{t('sidebar.viewBy')}</DropdownMenuLabel>
+            <DropdownMenuRadioGroup
+              aria-label={t('sidebar.viewBy')}
+              value={view}
+            >
+              {SESSION_VIEW_OPTIONS.map(([option, key]) => (
+                <DropdownMenuRadioItem
+                  key={option}
+                  value={option}
+                  onSelect={() => onViewChange(option)}
+                >
+                  {t(key)}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        {view === 'workspace' && groupEnabled && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -388,7 +418,7 @@ export function SessionSortMenu({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
-        {sortEnabled && (
+        {view === 'workspace' && sortEnabled && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -514,6 +544,7 @@ export function SessionSortMenu({
         <DropdownMenuItem
           onSelect={() =>
             restoreSessionDisplayDefaults({
+              onViewChange,
               onGroupChange,
               onWorkspaceChange,
               onChange,
