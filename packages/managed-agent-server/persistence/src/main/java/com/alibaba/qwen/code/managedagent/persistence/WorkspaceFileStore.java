@@ -197,6 +197,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             String text = (String) file.get("text");
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
             if (bytes.length == 0 || bytes.length > 24576 || text.indexOf('\0') >= 0
+                    || result.external() && !Long.valueOf(bytes.length).equals(BrokerValues.exactLong(file.get("byteLength")))
                     || !path.equals(file.get("path")) || !DigestUtils.sha256Hex(bytes).equals(file.get("sha256"))) {
                 throw unavailable();
             }
@@ -577,7 +578,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     record Scope(ContextBinding binding, String kind, String revision, Map<String, Object> sessionFileScope, Long mountRevision) {
     }
 
-    private record Exchange(String revision, Map<String, Object> files) {
+    private record Exchange(String revision, Map<String, Object> files, boolean external) {
     }
 
     private Exchange exchange(String tenant, String actor, Locator locator, String expectedRevision, Map<String, Object> files) {
@@ -621,7 +622,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                 response.remove("maxUploadBytes");
                 response.remove("maxEditBytes");
             }
-            return new Exchange(before.revision(), response);
+            return new Exchange(before.revision(), response, target.registration() != null);
         } finally {
             reads.release();
         }

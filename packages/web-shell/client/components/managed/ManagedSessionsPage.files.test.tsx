@@ -378,6 +378,35 @@ describe('Managed session Files contribution', () => {
     );
     expect(provider.workspaceFiles?.query).toHaveBeenCalledTimes(1);
   });
+  it('keeps read-only preview available when Shell approval blocks new turns', async () => {
+    const provider = makeProvider(
+      makeManagedSessionSummary('s1', {
+        workspace: {
+          ...workspace,
+          filesSupported: false,
+          filePreviewSupported: true,
+        },
+        capabilities: {
+          canSend: false,
+          canCancel: false,
+          foregroundShell: false,
+        },
+      }),
+    );
+    await render(provider, true);
+    expect(
+      container.querySelector<HTMLElement>(
+        '[data-managed-session-execution-mode="external-shell-disabled"]',
+      )?.title,
+    ).toContain('read-only file preview');
+    expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
+    await act(async () => folder()!.click());
+    expect(browser()).toBeTruthy();
+    await act(async () => {
+      await actions.listDirectory('.');
+    });
+    expect(provider.workspaceFiles?.query).toHaveBeenCalledTimes(1);
+  });
   it('does not advertise preview when the host has no file API', async () => {
     const external = makeManagedSessionSummary('s1', {
       workspace: {

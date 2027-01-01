@@ -464,7 +464,7 @@ export function ManagedRightPanel({
       ...(files &&
       files.api === provider.workspaceFiles &&
       files.sessionId === sessionId &&
-      capabilities?.workspaceTurns === true
+      (files.readOnly || capabilities?.workspaceTurns === true)
         ? [
             {
               kind: 'files',

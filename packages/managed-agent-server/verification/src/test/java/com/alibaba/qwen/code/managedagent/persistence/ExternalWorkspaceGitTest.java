@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -18,6 +19,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import javax.sql.DataSource;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -134,7 +136,7 @@ class ExternalWorkspaceGitTest {
             }
             assertThat(request.get("operation")).isEqualTo("read");
             return Map.of("files", Map.of("protocolVersion", 1, "name", "file.txt", "path", "file.txt", "text", "marker",
-                    "byteLength", 6, "sha256", org.apache.commons.codec.digest.DigestUtils.sha256Hex("marker")));
+                    "byteLength", 6, "sha256", DigestUtils.sha256Hex("marker")));
         });
         var page = files.query("tenant", "actor", locator, ".", "", null);
         assertThat(page.entries()).containsExactly(new WorkspaceFileStore.Entry("file.txt", "file.txt", "file"));
@@ -159,6 +161,23 @@ class ExternalWorkspaceGitTest {
         jdbc.update("UPDATE ma_storage_owner SET mount_revision = 2 WHERE storage_id = 'pw_ws'");
         assertManagedError(() -> files.query("tenant", "actor", locator, ".", "", null), 409, "workspace_files_unsupported");
         assertThat(calls).hasValue(2);
+    }
+
+    @Test
+    void externalPreviewRequiresTheDeclaredUtf8ByteLength() {
+        var locator = privateSession();
+        String text = "你好";
+        var snapshot = new HashMap<String, Object>(Map.of("protocolVersion", 1,
+                "name", "file.txt", "path", "file.txt", "text", text, "sha256", DigestUtils.sha256Hex(text)));
+        files.configureExternalFiles((binding, storage, request) -> Map.of("files", "query".equals(request.get("operation"))
+                ? Map.of("protocolVersion", 1, "directory", ".", "entries", List.of(), "truncated", false) : snapshot));
+        String revision = files.query("tenant", "actor", locator, ".", "", null).scopeRevision();
+        Runnable read = () -> files.read("tenant", "actor", locator, "file.txt", revision);
+        assertManagedError(read, 409, "workspace_file_unavailable");
+        snapshot.put("byteLength", text.length());
+        assertManagedError(read, 409, "workspace_file_unavailable");
+        snapshot.put("byteLength", 6);
+        assertThat(files.read("tenant", "actor", locator, "file.txt", revision).text()).isEqualTo(text);
     }
 
     @Test
