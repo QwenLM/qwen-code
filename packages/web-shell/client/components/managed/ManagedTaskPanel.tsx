@@ -381,6 +381,28 @@ export function ManagedTaskPanel({
                   value={task.targetWorkspaceId}
                 />
               )}
+              {task.kind === 'session_delegation' && task.targetTurnId && (
+                <>
+                  <TaskDetailField
+                    label={t('managed.tasks.targetTurn')}
+                    value={task.targetTurnId}
+                    machine
+                  />
+                  <TaskDetailField
+                    label={t('managed.tasks.deliverySha')}
+                    value={
+                      task.state === 'completed' &&
+                      task.targetWorkspaceId &&
+                      task.targetSessionId &&
+                      typeof task.deliverySha === 'string' &&
+                      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(task.deliverySha)
+                        ? task.deliverySha
+                        : t('managed.tasks.deliveryUnknown')
+                    }
+                    machine
+                  />
+                </>
+              )}
               {task.targetSessionId &&
                 task.targetWorkspaceId &&
                 onOpenTarget && (

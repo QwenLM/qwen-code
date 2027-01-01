@@ -118,6 +118,31 @@ describe('useManagedTasks', () => {
     expect(current.loading).toBe(true);
   });
 
+  it('never retains delivery proof in the list or after a failed or regressed detail read', async () => {
+    const detail: ManagedTask = {
+      ...task,
+      kind: 'session_delegation',
+      state: 'completed',
+      deliverySha: 'b'.repeat(40),
+    };
+    vi.mocked(provider.tasks!.get)
+      .mockResolvedValueOnce(detail)
+      .mockRejectedValueOnce(new Error('denied'))
+      .mockResolvedValueOnce(detail);
+    await render();
+    await act(async () => current.select(task.taskId));
+    expect(current.task?.deliverySha).toBe(detail.deliverySha);
+    expect(current.page.data[0].deliverySha).toBeUndefined();
+    await advance();
+    expect(current.error).toBeDefined();
+    expect(current.task?.deliverySha).toBeUndefined();
+    await advance();
+    expect(current.task?.deliverySha).toBe(detail.deliverySha);
+    await advance();
+    expect(current.task?.state).toBe('completed');
+    expect(current.task?.deliverySha).toBeUndefined();
+  });
+
   it('publishes a cancellation snapshot and rejects late regressions and old-owner writes', async () => {
     let release!: (page: ManagedTaskPage) => void;
     await render();

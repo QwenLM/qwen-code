@@ -35,6 +35,9 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -414,6 +417,12 @@ class ManagedAgentReadEntries {
         return lifecycleOperations.findTurnCommandOperation(tenantId, sessionId, operationId);
     }
     public List<OperationTarget> findDeliverableOperations(int limit) { return lifecycleOperations.findDeliverableOperations(limit); }
+
+    public String taskDeliverySha(String tenant, String actor, String parent, TaskRow task,
+            ChildTaskDetails child, ManagedExtensionRecordStore records) {
+        return localDelivery == null || defaultTx == null ? null : defaultTx.execute(status ->
+                localDelivery.taskDeliverySha(tenant, actor, parent, task, child, records));
+    }
 
     public List<DelegationOrigin.LocalReceipt> resolveLocalDeliveries(String tenantId, String parentSessionId,
             String workspaceId, List<String> referencedSessionIds, ChildResultRelayStore records) {

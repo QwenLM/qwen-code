@@ -9,6 +9,9 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
@@ -46,6 +49,11 @@ public interface SessionQueryStore {
     default Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
             List<Map<String, Object>> packages) {
         throw new UnsupportedOperationException("The external child package launch is unavailable");
+    }
+
+    default String taskDeliverySha(String tenant, String actor, String parent, TaskRow task,
+            ChildTaskDetails child, ManagedExtensionRecordStore records) {
+        return null;
     }
 
     default Optional<SessionRecord> findSession(String tenantId, String sessionId) {

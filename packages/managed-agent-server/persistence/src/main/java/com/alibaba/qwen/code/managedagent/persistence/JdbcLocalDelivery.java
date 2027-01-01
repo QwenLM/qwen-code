@@ -1,12 +1,16 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedDelegationRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords.InvalidRecordException;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Row;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -25,6 +29,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 public final class JdbcLocalDelivery {
     private final JdbcTemplate jdbc;
@@ -239,7 +244,36 @@ public final class JdbcLocalDelivery {
             List.of(parent, session).stream().sorted().forEach(key -> jdbc.queryForList(
                     "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE", tenant, key));
         }
-        String turn = latest(tenant, session);
+        return receiptForTurn(tenant, parent, workspace, session, latest(tenant, session),
+                run -> records.childRunBody(tenant, parent, run));
+    }
+
+    String taskDeliverySha(String tenant, String actor, String parent, TaskRow task,
+            ChildTaskDetails child, ManagedExtensionRecordStore records) {
+        String session = child.targetSessionId();
+        String workspace = child.targetWorkspaceId();
+        if (!enabled() || parent.equals(session) || !"child_run".equals(task.domain())
+                || StringUtils.isAnyBlank(actor, workspace, session, child.targetTurnId(), task.resourceId())) {
+            return null;
+        }
+        JdbcSessionDelegationStore.lockSessions(jdbc, tenant, parent, List.of(session));
+        if (jdbc.queryForList("SELECT 1 FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
+                + " AND actor_id = ? AND role IN ('OWNER', 'OPERATOR')" + JdbcLockClauses.share(jdbc),
+                Integer.class, tenant, workspace, actor).isEmpty()) {
+            return null;
+        }
+        try {
+            var receipt = receiptForTurn(tenant, parent, workspace, session, child.targetTurnId(),
+                    run -> run.equals(task.recordId())
+                            ? records.findRecord(tenant, parent, task.domain(), run).orElse(null) : null);
+            return receipt != null && task.resourceId().equals(receipt.recordResourceId()) ? receipt.head() : null;
+        } catch (InvalidRecordException malformed) {
+            return null;
+        }
+    }
+
+    private DelegationOrigin.LocalReceipt receiptForTurn(String tenant, String parent, String workspace,
+            String session, String turn, Function<String, JsonNode> readRun) {
         Link link = turn == null ? null : link(tenant, session, turn);
         if (link == null || !parent.equals(link.parent()) || !"done".equals(link.state())) {
             return null;
@@ -259,7 +293,7 @@ public final class JdbcLocalDelivery {
             return null;
         }
         String resourceId = settledRecordResourceId(tenant, parent, workspace, link.run());
-        JsonNode child = resourceId == null ? null : records.childRunBody(tenant, parent, link.run());
+        JsonNode child = resourceId == null ? null : readRun.apply(link.run());
         if (child == null || !ManagedDelegationRecords.KIND.equals(child.path("kind").textValue())
                 || !"sent".equals(child.path("completion").textValue()) || child.path("stopRequested").asBoolean(true)
                 || !child.path("resultRef").isObject() || !child.path("terminalReceiptRef").isObject()

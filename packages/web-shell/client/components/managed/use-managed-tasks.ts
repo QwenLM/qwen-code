@@ -12,6 +12,10 @@ export function isManagedTaskTerminal(task: ManagedTask): boolean {
   return isTerminalTaskStatus(task.state);
 }
 
+function withoutDelivery(task: ManagedTask): ManagedTask {
+  return task.deliverySha ? { ...task, deliverySha: undefined } : task;
+}
+
 function retainTerminalTask(
   previous: ManagedTask | undefined,
   task: ManagedTask,
@@ -19,7 +23,7 @@ function retainTerminalTask(
   return previous &&
     isManagedTaskTerminal(previous) &&
     !isManagedTaskTerminal(task)
-    ? previous
+    ? withoutDelivery(previous)
     : task;
 }
 
@@ -149,7 +153,7 @@ export function useManagedTasks(
                       ...value.page,
                       data: value.page.data.map((row) =>
                         row.taskId === task.taskId
-                          ? retainTerminalTask(row, task)
+                          ? retainTerminalTask(row, withoutDelivery(task))
                           : row,
                       ),
                     },
@@ -207,7 +211,16 @@ export function useManagedTasks(
           }
         }
       } catch (error) {
-        update({ error });
+        if (current())
+          setState((value) =>
+            value.owner === owner && value.selectedId === selectedId
+              ? {
+                  ...value,
+                  error,
+                  task: value.task && withoutDelivery(value.task),
+                }
+              : value,
+          );
       } finally {
         update({ loading: false });
         if (current()) timer = setTimeout(() => void poll(), 3_000);

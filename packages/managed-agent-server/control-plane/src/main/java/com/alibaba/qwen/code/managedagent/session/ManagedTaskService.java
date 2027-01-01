@@ -76,7 +76,7 @@ public class ManagedTaskService {
         TaskPage page = viewed.value();
         return new WebShellTaskPage(page.tasks().stream()
                 .map(task -> webShellTask(tenantId, sessionId, task,
-                        viewed.sessionActive()))
+                        viewed.sessionActive(), null))
                 .toList(), nextCursor(page), page.hasMore(),
                 records.activeChildCount(tenantId, sessionId));
     }
@@ -85,7 +85,7 @@ public class ManagedTaskService {
             String sessionId, String taskId) {
         Viewed<TaskRow> viewed = task(tenantId, actorId, sessionId, taskId);
         return webShellTask(tenantId, sessionId, viewed.value(),
-                viewed.sessionActive());
+                viewed.sessionActive(), actorId);
     }
 
     public PublicList<PublicTaskEvent> listPublicTaskEvents(String tenantId,
@@ -241,7 +241,7 @@ public class ManagedTaskService {
     }
 
     private WebShellTask webShellTask(String tenantId, String sessionId,
-            TaskRow task, boolean sessionActive) {
+            TaskRow task, boolean sessionActive, String detailActor) {
         TaskProjection view = task.projection();
         CursorPositions positions = events.positions(tenantId, sessionId,
                 task.taskId());
@@ -253,7 +253,10 @@ public class ManagedTaskService {
                 positions.artifactRefs(),
                 actions(task, view, sessionActive),
                 child.sessionId(), child.stopRequested(), child.approvalMode(),
-                child.targetWorkspaceId(), child.targetSessionId(), child.targetTurnId());
+                child.targetWorkspaceId(), child.targetSessionId(), child.targetTurnId(),
+                detailActor != null && "completed".equals(view.state()) && "session_delegation".equals(task.kind())
+                        && child.targetSessionId() != null && child.targetTurnId() != null
+                        ? sessions.taskDeliverySha(tenantId, detailActor, sessionId, task, child, records) : null);
     }
 
     // The Action is on the target Session, so the delegating Session's journal
