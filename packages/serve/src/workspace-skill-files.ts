@@ -4,14 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, promises as fs, type Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { SkillLevel } from '@qwen-code/qwen-code-core/skills/types.js';
 import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { hasSuspiciousPathPattern } from './fs/paths.js';
 import {
@@ -564,7 +567,41 @@ async function resolveContainedFilePath(
 const FD_ANCHOR_ROOT =
   process.platform === 'linux' ? '/proc/self/fd' : undefined;
 const FD_ANCHOR_SUPPORTED = FD_ANCHOR_ROOT !== undefined;
-const PATH_DELETE_FALLBACK_SUPPORTED = process.platform === 'darwin';
+const USE_DARWIN_DELETE = process.platform === 'darwin';
+
+// Darwin has no /proc/self/fd directory paths. A private working directory
+// pins the parent through removal without changing the daemon's cwd.
+const REMOVE_DARWIN_ENTRY = `
+  const fs = require('node:fs');
+  const [parent, name, dev, ino] = process.argv.slice(-4);
+  process.chdir(parent);
+  if (process.cwd() !== parent) process.exit(1);
+  const entry = fs.lstatSync(name);
+  if (entry.dev !== Number(dev) || entry.ino !== Number(ino)) process.exit(1);
+  if (entry.isDirectory()) fs.rmdirSync(name);
+  else if (entry.isFile() && entry.nlink === 1) fs.unlinkSync(name);
+  else process.exit(1);
+`;
+
+async function removeDarwinEntry(
+  entryPath: string,
+  stats: Stats,
+): Promise<void> {
+  const { command } = getJsInterpreterCommand(import.meta.url);
+  await promisify(execFile)(
+    command,
+    [
+      '-e',
+      REMOVE_DARWIN_ENTRY,
+      '--',
+      path.dirname(entryPath),
+      path.basename(entryPath),
+      String(stats.dev),
+      String(stats.ino),
+    ],
+    { cwd: '/', env: {}, timeout: 5000 },
+  );
+}
 
 interface AnchoredDirectory {
   handle?: FileHandle;
@@ -672,21 +709,34 @@ async function discardFileHandle(
   if (!handle) return;
   const stats = await handle.stat().catch(() => undefined);
   await handle.close().catch(() => undefined);
-  await removeFileIfIdentityMatches(filePath, stats);
+  await removeEntryIfIdentityMatches(filePath, stats);
 }
 
-async function removeFileIfIdentityMatches(
+async function removeEntryIfIdentityMatches(
   filePath: string,
   stats: Stats | undefined,
 ): Promise<void> {
   if (!stats) return;
+  if (USE_DARWIN_DELETE) {
+    const parent = await fs
+      .realpath(path.dirname(filePath))
+      .catch(() => undefined);
+    if (parent) {
+      await removeDarwinEntry(
+        path.join(parent, path.basename(filePath)),
+        stats,
+      ).catch(() => undefined);
+    }
+    return;
+  }
   const visibleStats = await fs.lstat(filePath).catch(() => undefined);
   if (
     visibleStats &&
     visibleStats.dev === stats.dev &&
     visibleStats.ino === stats.ino
   ) {
-    await fs.unlink(filePath).catch(() => undefined);
+    if (stats.isDirectory()) await fs.rmdir(filePath).catch(() => undefined);
+    else await fs.unlink(filePath).catch(() => undefined);
   }
 }
 
@@ -1385,7 +1435,7 @@ export async function writeWorkspaceSkillFile(
         if (tempHandle) {
           await discardFileHandle(tempHandle, tempPath);
         } else {
-          await removeFileIfIdentityMatches(tempPath, tempStats);
+          await removeEntryIfIdentityMatches(tempPath, tempStats);
         }
         throw error;
       }
@@ -1472,7 +1522,7 @@ export async function deleteWorkspaceSkillFile(
 
   const root = await resolveSkillRoot(workspaceCwd, skill);
   assertWritableSkillRoot(root, scope);
-  if (!FD_ANCHOR_SUPPORTED && !PATH_DELETE_FALLBACK_SUPPORTED) {
+  if (!FD_ANCHOR_SUPPORTED && !USE_DARWIN_DELETE) {
     fileError(
       'unsafe_skill_path',
       'Skill file deletion requires a filesystem with directory handle anchors',
@@ -1516,11 +1566,12 @@ export async function deleteWorkspaceSkillFile(
         );
         await fs.unlink(leafPath);
       } else {
-        await removeFileIfIdentityMatches(leafPath, stats);
-        if (await fs.lstat(leafPath).catch(() => undefined)) {
+        try {
+          await removeDarwinEntry(leafPath, stats);
+        } catch {
           fileError(
             'unsafe_skill_path',
-            `Skill file changed during operation: ${normalizedPath}`,
+            `Could not safely delete skill file: ${normalizedPath}`,
           );
         }
       }
@@ -1553,7 +1604,8 @@ export async function deleteWorkspaceSkillFile(
       const remaining = await fs.readdir(dirPath).catch(() => undefined);
       if (!remaining || remaining.length > 0) break;
       try {
-        await fs.rmdir(dirPath);
+        if (USE_DARWIN_DELETE) await removeDarwinEntry(dirPath, dirStats);
+        else await fs.rmdir(dirPath);
       } catch {
         break;
       }
@@ -1689,9 +1741,12 @@ export async function createWorkspaceSkill(
   );
   assertGenerationOpen?.();
   await fs.mkdir(staging, { mode: 0o700 });
+  let publishedDestination: string | undefined;
   try {
     assertGenerationOpen?.();
     await fs.writeFile(path.join(staging, 'SKILL.md'), manifestContent, 'utf8');
+    const stagedDirectory = await fs.lstat(staging);
+    const stagedManifest = await fs.lstat(path.join(staging, 'SKILL.md'));
     assertGenerationOpen?.();
     const anchorRoot =
       request.scope === 'workspace'
@@ -1705,7 +1760,6 @@ export async function createWorkspaceSkill(
       'SKILL.md',
       { allowCreate: true, assertGenerationOpen },
     );
-    let publishedDestination: string | undefined;
     try {
       await assertDirectoryWithinRoot(anchorRoot, anchoredBase);
       const anchoredDestination = anchoredEntryPath(anchoredBase, skillName);
@@ -1741,19 +1795,28 @@ export async function createWorkspaceSkill(
         );
       }
     } catch (error) {
+      // A failed post-publish check can mean the path now names another
+      // skill. Roll back only the two entries we staged, never a whole tree.
       if (publishedDestination) {
-        await fs
-          .rm(publishedDestination, { recursive: true, force: true })
-          .catch(() => undefined);
+        await removeEntryIfIdentityMatches(
+          path.join(publishedDestination, 'SKILL.md'),
+          stagedManifest,
+        );
+        await removeEntryIfIdentityMatches(
+          publishedDestination,
+          stagedDirectory,
+        );
       }
       throw error;
     } finally {
       await anchoredBase.handle?.close().catch(() => undefined);
     }
   } catch (error) {
-    await fs
-      .rm(staging, { recursive: true, force: true })
-      .catch(() => undefined);
+    if (!publishedDestination) {
+      await fs
+        .rm(staging, { recursive: true, force: true })
+        .catch(() => undefined);
+    }
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EEXIST' || code === 'ENOTEMPTY') {
       fileError(

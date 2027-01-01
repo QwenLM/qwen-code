@@ -54,6 +54,7 @@ Workspace-qualified routes delegate lookup to `resolveWorkspaceRuntimeFromParam`
 2. **Path traversal & symlink escape prevention**:
    - Relative paths reject empty strings, control characters, backslashes, leading `/`, Windows drive prefixes, `.` / `..` segments, depth `> 16`, length `> 512`, and reserved names (`.git`, `__MACOSX`, `.DS_Store`, `._*`, `.qwen-edit-*`, `.qwen-skill-source.json`).
    - Every path segment is checked with `lstat` (rejecting symlinks and non-directory parents), and `realpath` containment against the resolved Skill root is verified on reads, writes, directory creation, and deletes.
+   - Linux deletes relative to an open directory handle. On macOS, a short-lived child uses a private working directory and checks the file identity before removing a single entry. If the runtime cannot do this, deletion fails. Creation rollback checks the identities of the staged manifest and directory and removes only those entries.
    - Directory walks skip symlinks and special files.
 3. **Size, count, and binary limits**:
    - Inline editor file limit: `1 MiB` per file (`413 skill_file_too_large`).

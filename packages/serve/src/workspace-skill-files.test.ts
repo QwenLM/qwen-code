@@ -3,7 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { promises as fs } from 'node:fs';
+import { promises as fs, renameSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -926,12 +926,24 @@ describe('workspace-skill-files', () => {
         'dev.txt',
         'hello',
       );
-      await darwin.deleteWorkspaceSkillFile(
-        workspace,
-        descriptor,
-        'workspace',
-        'dev.txt',
-      );
+      const file = path.join(skillDir, 'dev.txt');
+      const remove = (check?: () => void) =>
+        darwin.deleteWorkspaceSkillFile(
+          workspace,
+          descriptor,
+          'workspace',
+          'dev.txt',
+          check,
+        );
+      let checks = 0;
+      await expect(
+        remove(() => {
+          if (++checks === 2) renameSync(file, file + '.moved');
+        }),
+      ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
+      await fs.rename(file + '.moved', file);
+      await remove();
+      await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(
         openedPaths.some((file) => /^\/(dev|proc\/self)\/fd/.test(file)),
       ).toBe(false);
