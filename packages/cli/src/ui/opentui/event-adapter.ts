@@ -43,6 +43,7 @@ import type {
   ArenaAgentCardData,
   CompressionProps,
   HistoryItemInfo,
+  HistoryItemWarning,
   HistoryItemBase,
   HistoryItem,
 } from '../types.js';
@@ -152,9 +153,16 @@ type OpenTuiStreamEventData =
   /** Error notice row (ink `type: 'error'` → ErrorMessage): `✕` prefix +
    * error-colored text with an optional inline hint. */
   | { type: 'error'; text: string; hint?: string }
-  /** Warning block (ink user_prompt_submit_blocked): no prefix, whole block
-   * in the warning color. */
-  | { type: 'warning'; text: string }
+  /** Warning block in the warning color: a block that already starts with its
+   * own marker (ink user_prompt_submit_blocked's `✕`) renders as-is; other
+   * warnings take the warning triangle. `presentation: 'startup-warning'`
+   * marks a startup notice, which renders as the compact one-line warning
+   * row. */
+  | {
+      type: 'warning';
+      text: string;
+      presentation?: HistoryItemWarning['presentation'];
+    }
   /** Retry countdown (ink startRetryCountdown): drives the two pending
    * rows — the retry error line and the `↻` countdown — updated every
    * second until the delay elapses. `message` mirrors RetryInfo.message;
