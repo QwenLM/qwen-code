@@ -484,13 +484,13 @@ class WorkspaceProfileLifecycleTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact",
+    @ValueSource(strings = {"read_file", "write_file", "edit", "glob", "grep_search", "web_fetch", "record_artifact",
             "wrong_digest", "wrong_runtime", "wrong_harness",
             "shell", "v3", "publication", "unreferenced", "corrupt", "unsettled"})
     void shellProfileNativeFileInputsRequireOriginalIdentityAndKnownSettlement(String mode) throws Exception {
         var f = fixture();
         var binding = f.bindings.findOrCreate(new RuntimeProvisionRequest(f.scope(), f.session));
-        String tool = java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact")
+        String tool = java.util.List.of("read_file", "write_file", "edit", "glob", "grep_search", "web_fetch", "record_artifact")
                 .contains(mode) ? mode
                 : "shell".equals(mode) ? "run_shell_command" : "read_file";
         Map<String, String> input = "web_fetch".equals(tool)
@@ -531,7 +531,7 @@ class WorkspaceProfileLifecycleTest {
                 beans.getBeanProvider(JdbcManagedToolResultStore.class));
         Runnable verify = () -> f.transactions.executeWithoutResult(ignored -> verifier.verifyResources(operation,
                 java.util.List.of(binding), WorkspaceToolProfiles.SHELL));
-        if (java.util.List.of("read_file", "write_file", "edit", "glob", "web_fetch", "record_artifact")
+        if (java.util.List.of("read_file", "write_file", "edit", "glob", "grep_search", "web_fetch", "record_artifact")
                 .contains(mode)) {
             verify.run();
         } else {

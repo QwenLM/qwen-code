@@ -35,6 +35,10 @@ import java.util.regex.Pattern;
 public final class WorkspaceGitJournal {
     public record Entry(String tenant, String actor, String operationId, long generation,
                         String state, Map<String, Object> data, String operation) {
+        public boolean checkoutWrite() {
+            return operation != null && WRITE.contains(operation);
+        }
+
         public boolean cloneJob() {
             return isJob(operation);
         }
@@ -191,7 +195,7 @@ public final class WorkspaceGitJournal {
         return transaction.execute(status -> {
             Row row = find(expected.tenant(), expected.actor(), expected.operationId(), true);
             Entry current = row.entry();
-            require(current.equals(expected));
+            require(current.equals(expected) && (current.cloneJob() || current.checkoutWrite()));
             boolean job = current.cloneJob();
             String from = current.state();
             boolean claim = ("pending".equals(from) || "queued".equals(from)) && "running".equals(state);
@@ -287,7 +291,7 @@ public final class WorkspaceGitJournal {
 
     public void verifyStop(Entry entry, Map<String, Object> proof) {
         Entry current = get(entry.tenant(), entry.actor(), entry.operationId());
-        require(current.equals(entry));
+        require(current.equals(entry) && (current.cloneJob() || current.checkoutWrite()));
         checkProof(current, decode(encode(proof)));
     }
 

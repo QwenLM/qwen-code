@@ -791,4 +791,128 @@ describe('ManagedSessionsPage host integration', () => {
     });
     expect(mocks.client.cancel).not.toHaveBeenCalled();
   });
+
+  it('publishes workspaceOrder scoped to the active provider and drops stale handles across switches', async () => {
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    const snapshots: Array<
+      Parameters<
+        NonNullable<
+          ComponentProps<typeof ManagedSessionsPage>['onSidebarSnapshotChange']
+        >
+      >[0]
+    > = [];
+    const onSidebarSnapshotChange = vi.fn((snapshot) => {
+      snapshots.push(snapshot);
+    });
+    const providerA: ManagedAgentProvider = {
+      ...provider,
+      storageKey: 'provider-a',
+      workspaceBinding: {
+        agentId: 'agent-a',
+        modelPresets: [{ agentId: 'agent-a', label: 'agent-a' }],
+        list: vi.fn(async () => ({
+          data: [
+            {
+              workspaceId: 'ws-a',
+              displayName: 'Alpha',
+              state: 'active' as const,
+              canCreateSession: true,
+            },
+            {
+              workspaceId: 'ws-b',
+              displayName: 'Beta',
+              state: 'active' as const,
+              canCreateSession: true,
+            },
+          ],
+          defaultWorkspace: null,
+          supported: true,
+          workspaceOrder: true,
+        })),
+        get: vi.fn(),
+        getOrder: vi.fn(async () => ['ws-b', 'ws-a']),
+        setOrder: vi.fn(async (ids) => [...ids]),
+        createEmpty: vi.fn(),
+        createSession: vi.fn(async () => ({ sessionId: 's-a' }) as never),
+      },
+    };
+    try {
+      await render(undefined, 'en', providerA, slot, true, {
+        onSidebarSnapshotChange,
+      });
+      await act(async () => {
+        await flush();
+      });
+      const lastA = snapshots.at(-1);
+      expect(lastA?.workspaceOrder?.scope).toBe('provider-a');
+      expect(lastA?.workspaceOrder?.canReorder).toBe(true);
+      expect(lastA?.workspaceOrder?.order).toEqual(['ws-b', 'ws-a']);
+
+      // Dropping workspaceBinding on the same storageKey must drop workspaceOrder immediately
+      // (pins the `grouped &&` guard independently of storageKey changes).
+      snapshots.length = 0;
+      const providerB: ManagedAgentProvider = {
+        ...provider,
+        storageKey: 'provider-a',
+        workspaceBinding: undefined,
+      };
+      await render(undefined, 'en', providerB, slot, true, {
+        onSidebarSnapshotChange,
+      });
+      for (const snap of snapshots) {
+        expect(snap.workspaceOrder).toBeUndefined();
+      }
+
+      // Switching to another grouped provider must never emit provider-a's scope.
+      snapshots.length = 0;
+      let resolveC!: (ids: string[]) => void;
+      const pendingC = new Promise<string[]>((resolve) => {
+        resolveC = resolve;
+      });
+      const providerC: ManagedAgentProvider = {
+        ...provider,
+        storageKey: 'provider-c',
+        workspaceBinding: {
+          agentId: 'agent-c',
+          modelPresets: [{ agentId: 'agent-c', label: 'agent-c' }],
+          list: vi.fn(async () => ({
+            data: [
+              {
+                workspaceId: 'ws-c1',
+                displayName: 'C1',
+                state: 'active' as const,
+                canCreateSession: true,
+              },
+            ],
+            defaultWorkspace: null,
+            supported: true,
+            workspaceOrder: true,
+          })),
+          get: vi.fn(),
+          getOrder: vi.fn(() => pendingC),
+          setOrder: vi.fn(async (ids) => [...ids]),
+          createEmpty: vi.fn(),
+          createSession: vi.fn(async () => ({ sessionId: 's-c' }) as never),
+        },
+      };
+      await render(undefined, 'en', providerC, slot, true, {
+        onSidebarSnapshotChange,
+      });
+      for (const snap of snapshots) {
+        if (snap.workspaceOrder) {
+          expect(snap.workspaceOrder.scope).toBe('provider-c');
+        }
+      }
+      await act(async () => {
+        resolveC(['ws-c1']);
+        await flush();
+      });
+      expect(snapshots.at(-1)?.workspaceOrder?.scope).toBe('provider-c');
+      expect(snapshots.at(-1)?.workspaceOrder?.canReorder).toBe(true);
+      expect(snapshots.at(-1)?.workspaceOrder?.order).toEqual(['ws-c1']);
+    } finally {
+      slot.remove();
+    }
+  });
 });
