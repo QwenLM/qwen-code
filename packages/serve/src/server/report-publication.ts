@@ -640,12 +640,11 @@ function isCredentialInstruction(label: string): boolean {
 
 function tooltipLabel(label: string): string {
   // Keep the metadata label so its cells still get the value-shape check.
-  const topic = label.replace(
-    / (?:per|for) (?:(?:the|an?) )?[\p{L}\p{N}_-]+$/iu,
-    '',
-  );
+  const topic = label
+    .replace(/^(?:cost|price) per /i, '')
+    .replace(/ (?:per|for) [\p{L}\p{N} _-]+[.!?]?$/iu, '');
   if (isMetadataLabel(topic)) return topic;
-  const subject = topic.replace(/^(?:(?:cost|price) per|\S+) /i, '');
+  const subject = topic.replace(/^\S+ /, '');
   return isMetadataLabel(subject) ? subject : label;
 }
 
@@ -842,11 +841,14 @@ function inspectBlock(block: ReportBlock) {
         const metric =
           credentials.length > 0 &&
           credentials.every((name) => isTokenColumn(name));
-        // A punctuated label may warn without naming an exact credential field.
+        // Check the original header too, even if a help caption was excluded.
         const checkCellShape =
           candidates.some(isMetadataLabel) ||
           (!credentials.length &&
-            candidates.some((name) => credentialName.test(name)));
+            preparedHeaders.some(
+              ({ value, decoded }) =>
+                credentialName.test(value) || credentialName.test(decoded),
+            ));
         // Inspect both headers even when the first already warrants a warning.
         const headerFlags = preparedHeaders.map(inspectPrepared);
         let flagged = credentials.length > 0 || headerFlags.includes(true);

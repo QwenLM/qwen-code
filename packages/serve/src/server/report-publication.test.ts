@@ -704,6 +704,8 @@ describe('report publication preflight', () => {
     ['Password?', 'Q7.Zebra-Lane'],
     ['Passwords/Keys', 'Q7.Zebra-Lane'],
     ['Passwords & keys', 'Ab3dEfGh!9xZk'],
+    ['<a title="Show password">Show</a>', 'Ab3dEfGh!9xZk'],
+    ['<a title="Reset your password">Reset</a>', 'Ab3dEfGh!9xZk'],
     ['Secret Name', '9f8e7d6c5b4a3f2e1d0c9b8a7f6e'],
     ['Secret Name', 'abcdefabcdefabcdefabcdefabcdef'],
     ['Secret Name', 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi'],
@@ -957,6 +959,9 @@ describe('report publication preflight', () => {
     ['B', '<a title="dsn value">Help</a>'],
     ['passcode1', 'Value'],
     ['B', '2passcodes'],
+    ['B', 'passcodes2'],
+    ['B', 'passcodevalue'],
+    ['B', '<a title="passcode value">'],
     ['B', '<a title="passcode1">'],
   ])('blocks nonempty credential columns %s / %s', (key, label) => {
     expect(() =>
@@ -1016,6 +1021,9 @@ describe('report publication preflight', () => {
     ['<a title="Password policy for admins">Help</a>', 42],
     ['<a title="password policy for the team">Help</a>', 'quarterly'],
     ['<a title="password policy for the team">Help</a>', 42],
+    ['<a title="Password policy for each user">Help</a>', 'quarterly'],
+    ['<a title="Password policy for the admin team">Help</a>', 'quarterly'],
+    ['<a title="Password policy for admins.">Help</a>', 'quarterly'],
     ['<a title="Update your secret key">Help</a>', 'quarterly'],
     ['<a title="Show password">Show</a>', 'enabled'],
     ['<a title="Hide password">Hide</a>', 'enabled'],

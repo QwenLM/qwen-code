@@ -27,7 +27,7 @@ export const REPORT_CREDENTIAL_NAME_SOURCE = [
   String.raw`passwds?`,
   String.raw`pwds?`,
   String.raw`passphrases?`,
-  String.raw`passcode\d*s?`,
+  String.raw`passcode(?:s\d*|\d+s?)?(?:[ _-]?values?)?`,
   String.raw`secrets?`,
   String.raw`tokens?`,
   String.raw`(?:api|auth)[ _-]?keys?`,
