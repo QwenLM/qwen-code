@@ -103,6 +103,7 @@ describe('sub-session launcher', () => {
     // and the daemon attributes the child to the tool.
     expect(fake.spawns).toEqual([
       {
+        backgroundClient: true,
         workspaceCwd: WS,
         sessionScope: 'thread',
         parentSessionId: 'caller-1',
@@ -874,7 +875,9 @@ describe('sub-session launcher', () => {
         expect.stringContaining('could not be observed: observer failed'),
       ]),
     );
-    expect(resume).toHaveBeenCalledWith(parentSessionId);
+    expect(resume).toHaveBeenCalledWith(parentSessionId, {
+      backgroundClient: true,
+    });
     expect(continueSession).toHaveBeenCalledWith(
       parentSessionId,
       expect.any(Function),
@@ -912,6 +915,7 @@ describe('sub-session launcher', () => {
     });
     // model flows through as modelServiceId on the spawn.
     expect(fake.spawns[0]).toEqual({
+      backgroundClient: true,
       workspaceCwd: WS,
       sessionScope: 'thread',
       modelServiceId: 'model-x',
@@ -1880,7 +1884,7 @@ describe('sub-session launcher', () => {
       expect(fake.parentObserverClosures).toEqual([launched.sessionId]),
     );
     expect(fake.resumes).toEqual([
-      { sessionId: 'parent-reaped', workspaceCwd: WS },
+      { sessionId: 'parent-reaped', workspaceCwd: WS, backgroundClient: true },
     ]);
     expect(fake.notifications).toHaveLength(1);
     expect(fake.notifications[0]).toMatchObject({
@@ -2100,7 +2104,7 @@ describe('sub-session launcher', () => {
       ]),
     );
     expect(fake.resumes).toEqual([
-      { sessionId: 'parent-reaped', workspaceCwd: WS },
+      { sessionId: 'parent-reaped', workspaceCwd: WS, backgroundClient: true },
     ]);
     expect(fake.kills).toEqual([]);
     expect(fake.detaches).toEqual([]);
@@ -4144,7 +4148,12 @@ describe('following up a sub-session', () => {
       expect(resolve).toHaveBeenCalledWith(sessionId);
       expect(read).toHaveBeenCalledWith(storedId, 'active');
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: WS, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: WS,
+          backgroundClient: true,
+          parentSessionId: 'caller',
+        },
       ]);
     } finally {
       read.mockRestore();
@@ -4225,7 +4234,12 @@ describe('following up a sub-session', () => {
       ).resolves.toMatchObject({ sessionId, result: 'ok' });
       expect(injected).toBeGreaterThan(0);
       expect(fake.resumes).toEqual([
-        { sessionId, workspaceCwd: workspaceDir, parentSessionId: 'caller' },
+        {
+          sessionId,
+          workspaceCwd: workspaceDir,
+          parentSessionId: 'caller',
+          backgroundClient: true,
+        },
       ]);
       launcher.stop();
     } finally {

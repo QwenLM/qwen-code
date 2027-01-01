@@ -191,6 +191,7 @@ export function createA2ASessionPort(
       // first record is an `agent_mention` (no prompt has run in it) gets its
       // transcript written and shows up in the WebShell session list.
       const session = await bridge.spawnOrAttach({
+        backgroundClient: true,
         workspaceCwd,
         sessionScope: 'thread',
         sourceType: A2A_SESSION_SOURCE_TYPE,

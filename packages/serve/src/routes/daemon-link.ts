@@ -24,6 +24,10 @@ import {
   type SubSessionTargetWorkspace,
   type SubSessionWorkspaceResolution,
 } from '../create-sub-session.js';
+import {
+  SubSessionPrepareError,
+  subSessionPrepareErrorStatus,
+} from '../sub-session-prepare.js';
 import type {
   DaemonLinkGrant,
   createDaemonLinkGrantAuthenticator,
@@ -649,6 +653,13 @@ export function registerDaemonLinkRoutes(
                 ? 500
                 : LAUNCH_REFUSAL_STATUS[error.code];
             refuse(res, status, error.code, message);
+          } else if (error instanceof SubSessionPrepareError) {
+            refuse(
+              res,
+              subSessionPrepareErrorStatus(error.code),
+              error.code,
+              message,
+            );
           } else if (isSessionStartupConfigError(error)) {
             refuse(res, 400, error.code, error.message);
           } else {

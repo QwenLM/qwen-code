@@ -328,6 +328,7 @@ export interface ConditionalStandaloneSessionsResult {
 
 export type RestoreStandaloneSessionOptions = Pick<
   BridgeRestoreSessionRequest,
+  | 'backgroundClient'
   | 'clientId'
   | 'historyPageSize'
   | 'liveReplayMode'
@@ -1850,7 +1851,13 @@ export class StandaloneSessionService {
     rawSessionId: string,
     options: RestoreStandaloneSessionOptions = {},
   ): Promise<RestoredStandaloneSession> {
-    return this.restore('resume', rawSessionId, options, 'any', 'any');
+    return this.restore(
+      'resume',
+      rawSessionId,
+      { ...options, backgroundClient: true },
+      'any',
+      'any',
+    );
   }
 
   restoreLegacyForCompatibility(
@@ -3496,6 +3503,7 @@ export class StandaloneSessionService {
                     ),
                   }
                 : {}),
+              ...(options.backgroundClient ? { backgroundClient: true } : {}),
               ...(options.clientId !== undefined
                 ? { clientId: options.clientId }
                 : {}),
@@ -3952,6 +3960,7 @@ export class StandaloneSessionService {
     let session: BridgeSession;
     try {
       session = await runtime.bridge.spawnStandaloneSession({
+        ...(prompt !== undefined ? { backgroundClient: true } : {}),
         workspaceCwd: runtime.workspaceCwd,
         sessionId,
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),

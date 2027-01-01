@@ -502,6 +502,7 @@ describe('POST /session/:id/external-records', () => {
       });
     expect(coldRes.status).toBe(201);
     expect(b2.resumeSession).toHaveBeenCalledWith({
+      backgroundClient: true,
       sessionId: coldId,
       workspaceCwd: ws2,
     });
@@ -567,6 +568,7 @@ describe('POST /session/:id/external-records', () => {
       });
     expect(raceRes.status).toBe(201);
     expect(b2.resumeSession).toHaveBeenCalledWith({
+      backgroundClient: true,
       sessionId: raceId,
       workspaceCwd: ws2,
     });

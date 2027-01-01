@@ -86,12 +86,14 @@ export function collectBoundSessionIds(
 export interface KeepaliveBridge {
   recordHeartbeat(sessionId: string): unknown;
   resumeSession(req: {
+    backgroundClient?: true;
     sessionId: string;
     workspaceCwd: string;
     sourceType?: string;
     sourceId?: string;
   }): Promise<unknown>;
   spawnOrAttach(req: {
+    backgroundClient?: true;
     workspaceCwd: string;
     sessionScope?: 'single' | 'thread';
     sourceType?: string;
@@ -188,6 +190,7 @@ async function bindAndNameSessions(
     try {
       binding.add(task.id);
       const rawSpawn = bridge.spawnOrAttach({
+        backgroundClient: true,
         workspaceCwd: boundWorkspace,
         sessionScope: 'thread',
         sourceType: 'scheduled_task',
@@ -313,7 +316,8 @@ export function startScheduledTaskKeepalive(
 ): ScheduledTaskKeepalive {
   const { bridge, boundWorkspace, intervalMs } = opts;
   const restoreSession: KeepaliveBridge['resumeSession'] =
-    opts.restoreSession ?? ((request) => bridge.resumeSession(request));
+    opts.restoreSession ??
+    ((request) => bridge.resumeSession({ ...request, backgroundClient: true }));
   const reviveTimeoutMs = opts.reviveTimeoutMs ?? KEEPALIVE_REVIVE_TIMEOUT_MS;
   const spawnTimeoutMs = opts.spawnTimeoutMs ?? KEEPALIVE_SPAWN_TIMEOUT_MS;
   const cleanupSession =
@@ -562,6 +566,7 @@ export function startScheduledTaskKeepalive(
 /** The slice of the bridge rehydration needs — narrowed for testability. */
 export interface RehydrateBridge {
   resumeSession(req: {
+    backgroundClient?: true;
     sessionId: string;
     workspaceCwd: string;
     sourceType?: string;
@@ -604,7 +609,8 @@ export async function rehydrateScheduledTaskSessions(deps: {
 }): Promise<RehydrateResult> {
   const { bridge, boundWorkspace } = deps;
   const restoreSession: RehydrateBridge['resumeSession'] =
-    deps.restoreSession ?? ((request) => bridge.resumeSession(request));
+    deps.restoreSession ??
+    ((request) => bridge.resumeSession({ ...request, backgroundClient: true }));
   const timeoutMs = deps.loadTimeoutMs ?? REHYDRATE_RESUME_TIMEOUT_MS;
   let tasks;
   try {

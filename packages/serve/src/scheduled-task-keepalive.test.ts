@@ -322,6 +322,7 @@ describe('scheduled-task keepalive', () => {
     expect(beats).toEqual(['sess-2']);
     expect(loadRequests).toEqual([
       {
+        backgroundClient: true,
         sessionId: 'sess-1',
         workspaceCwd: workspace,
         sourceType: 'scheduled_task',
@@ -872,6 +873,7 @@ describe('scheduled-task keepalive', () => {
     ka.stop();
     expect(spawns).toHaveLength(1);
     expect(spawns[0]).toEqual({
+      backgroundClient: true,
       workspaceCwd: workspace,
       sessionScope: 'thread',
       sourceType: 'scheduled_task',

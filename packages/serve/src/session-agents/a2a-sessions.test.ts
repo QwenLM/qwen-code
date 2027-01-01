@@ -73,6 +73,7 @@ describe('A2A session port', () => {
       }),
     ).resolves.toBe(SESSION);
     expect(bridge.spawnOrAttach).toHaveBeenCalledWith({
+      backgroundClient: true,
       workspaceCwd: '/ws',
       sessionScope: 'thread',
       // `default`, so WebShell lists it and the owner can answer approvals.

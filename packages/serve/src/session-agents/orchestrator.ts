@@ -927,6 +927,7 @@ export class SessionAgentOrchestrator {
       options.restoreSession ??
       (async (sessionId) => {
         await this.bridge.resumeSession({
+          backgroundClient: true,
           sessionId,
           workspaceCwd: this.workspaceCwd,
         });

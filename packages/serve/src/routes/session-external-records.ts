@@ -724,11 +724,14 @@ export function registerSessionExternalRecordsRoute(
       if (!deps.standaloneSessionService?.resume) {
         throw new Error('Standalone session service is unavailable.');
       }
-      await deps.standaloneSessionService.resume(sessionId);
+      await deps.standaloneSessionService.resume(sessionId, {
+        backgroundClient: true,
+      });
       runtime.generationGuard?.assertOpen();
       return undefined;
     }
     const restored = await runtime.bridge.resumeSession({
+      backgroundClient: true,
       sessionId,
       workspaceCwd: runtime.workspaceCwd,
     });

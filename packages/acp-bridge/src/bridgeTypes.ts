@@ -462,6 +462,8 @@ export interface RewindResponse {
 }
 
 export interface BridgeSpawnRequest {
+  /** Internal daemon launches leave ownership to the first interactive client. */
+  backgroundClient?: true;
   startupConfig?: SessionStartupConfig;
   /** Persist `startupConfig.reasoningEffort` as the model's preference (best-effort). */
   persistReasoningPreference?: boolean;
@@ -552,6 +554,7 @@ export interface BridgeSpawnRequest {
 
 /** Internal daemon-only creation surface for a managed standalone session. */
 export interface BridgeStandaloneSpawnRequest {
+  backgroundClient?: true;
   /** Runtime ownership root inherited only during provisional bootstrap. */
   workspaceCwd: string;
   /** Daemon-reserved canonical session id for the managed child directory. */
@@ -705,6 +708,8 @@ export interface BridgeRestoreSessionRequest {
   workspaceCwd: string;
   /** Optional echo of a daemon-issued client id for this session. */
   clientId?: string;
+  /** Daemon-internal attachment that cannot claim or prevent client ownership. */
+  backgroundClient?: true;
   /** Internal replay transport for `session/load`; defaults to stream. */
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */
@@ -3603,6 +3608,34 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     originatorClientId?: string,
     options?: { firstParty?: boolean },
   ): Promise<RuntimeMcpServerRemoveResult>;
+
+  /**
+   * Return the authoritative owner `clientId` minted when this live session
+   * was created or first restored (or reclaimed after the prior owner departed),
+   * as long as that owner is still registered. Subsequent observer attachments
+   * never steal ownership from a live owner.
+   */
+  getSessionOwnerClientId?(sessionId: string): string | undefined;
+
+  /**
+   * Non-mutating membership check: returns true iff `clientId` is currently
+   * registered on the live session `sessionId`.
+   */
+  isKnownClientId?(sessionId: string, clientId: string): boolean;
+
+  /**
+   * Publish a session-scoped control event if the session is live and has at
+   * least one active event subscriber. Returns the subscriber count delivered
+   * to (`0` when no subscriber is listening).
+   */
+  publishSessionControlEvent?(
+    sessionId: string,
+    event: {
+      type: string;
+      data: unknown;
+      originatorClientId?: string;
+    },
+  ): number;
 
   manageMcpServer(
     serverName: string,

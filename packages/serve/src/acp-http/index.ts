@@ -82,6 +82,7 @@ import { WsStream } from './ws-stream.js';
 import type { RateLimitTier } from '../rate-limit.js';
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
+import type { SubSessionPrepareCoordinator } from '../sub-session-prepare.js';
 import {
   RPC,
   error as rpcError,
@@ -485,6 +486,8 @@ export interface MountAcpHttpOptions {
   requestedSessionIdAdmission: RequestedSessionIdAdmission;
   /** Shared lane for sessionless workspace remember tasks. */
   workspaceRememberLane: WorkspaceRememberTaskLane;
+  /** Optional opt-in sub-session preparation coordinator. */
+  subSessionPrepare?: SubSessionPrepareCoordinator;
   /** Rate limit checker for WS messages (WS bypasses Express middleware). */
   checkRate?: (key: string, tier: RateLimitTier) => boolean;
   /**
@@ -965,6 +968,7 @@ export function mountAcpHttp(
     opts.executionSandbox,
     opts.isLiveSessionActive,
     opts.isStandbyBoundWorkspace,
+    opts.subSessionPrepare,
   );
   dispatcherRef.current = dispatcher;
 
@@ -1357,6 +1361,14 @@ export function mountAcpHttp(
     // would silently drop that frame; flushing AND replaying would double-send.
     // Id-less JSON-RPC replies are still flushed (they aren't ring events).
     conn.attachSessionStream(sessionId, stream, ac, lastEventId);
+    const attachedClientId = conn.sessions.get(sessionId)?.clientId;
+    if (attachedClientId) {
+      opts.subSessionPrepare?.activeStreamConnect(
+        mount.workspaceCwd,
+        sessionId,
+        attachedClientId,
+      );
+    }
     // When the pump settles, branch on WHY:
     //  • the transport closed the stream (proxy idle-close / tab close) →
     //    DETACH with a grace window: keep ownership + the in-flight prompt so a
@@ -1377,6 +1389,14 @@ export function mountAcpHttp(
     // is a no-op for a stale stream after reclaim (identity guard)".
     const onPumpSettled = () => {
       if (stream.isClosed) {
+        const bindingClientId = conn.sessions.get(sessionId)?.clientId;
+        if (bindingClientId) {
+          opts.subSessionPrepare?.activeStreamDisconnect(
+            mount.workspaceCwd,
+            sessionId,
+            bindingClientId,
+          );
+        }
         // Transport-closed → detach-with-grace. detachSessionStream logs the
         // detach breadcrumb itself (with the grace window).
         conn.detachSessionStream(sessionId, stream, SESSION_GRACE_MS);
@@ -1496,6 +1516,7 @@ export function mountAcpHttp(
       opts.executionSandbox,
       opts.isLiveSessionActive,
       opts.isStandbyBoundWorkspace,
+      opts.subSessionPrepare,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
     return {
@@ -2668,6 +2689,13 @@ export function mountAcpHttp(
                   }
                 };
                 for (const binding of conn.sessions.values()) {
+                  if (binding.clientId) {
+                    opts.subSessionPrepare?.activeStreamDisconnect(
+                      activeMount.workspaceCwd,
+                      binding.sessionId,
+                      binding.clientId,
+                    );
+                  }
                   if (binding.stream)
                     conn.detachSessionStream(
                       binding.sessionId,
@@ -2766,6 +2794,13 @@ export function mountAcpHttp(
               ) {
                 const ac = new AbortController();
                 conn.attachSessionStream(sid, conn.connStream, ac);
+                if (binding.clientId) {
+                  opts.subSessionPrepare?.activeStreamConnect(
+                    activeMount.workspaceCwd,
+                    sid,
+                    binding.clientId,
+                  );
+                }
                 const myAbort = ac;
                 const cleanupSession = () => {
                   const b = conn.sessions.get(sid);

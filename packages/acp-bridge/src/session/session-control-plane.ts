@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  parseWorkspaceMemoryDreamResult,
+  parseWorkspaceMemoryForgetResult,
+  parseWorkspaceMemoryRememberResult,
+} from '../workspace-memory-parsers.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   buildModelSwitchedEventData,
@@ -394,11 +399,9 @@ import {
   type BridgeConversationDirectoryExpectation,
   type ChangeSessionCwdRequest,
   type ChangeSessionCwdResult,
-  type BridgeAutoMemoryTopic,
   type BridgeWorkspaceMemoryDreamResult,
   type BridgeWorkspaceMemoryForgetRequest,
   type BridgeWorkspaceMemoryForgetResult,
-  type BridgeWorkspaceMemoryForgetMatch,
   type BridgeWorkspaceMemoryRememberRequest,
   type BridgeWorkspaceMemoryRememberResult,
   type BridgeSessionTranscriptPage,
@@ -1123,6 +1126,15 @@ interface SessionEntry extends AdvertisedSessionState {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
+  backgroundClientIds?: Set<string>;
+  /**
+   * Authoritative owner `clientId` minted when this session was spawned or
+   * initially restored. Never overwritten by later observer attachments, and
+   * cleared when that owner detaches.
+   */
+  ownerClientId?: string;
+  /** Remembered when `ownerClientId` detaches so a reconnecting owner can reclaim vacant ownership. */
+  lastDepartedOwnerClientId?: string;
   channelWorker?: ChannelWorkerRole;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
@@ -1358,154 +1370,6 @@ function extractPermissionResponseMetadata(
         : subSessionReasoningEffort;
   }
   return Object.keys(metadata).length > 0 ? metadata : undefined;
-}
-
-function parseWorkspaceMemoryRememberResult(
-  response: unknown,
-): BridgeWorkspaceMemoryRememberResult {
-  if (
-    response === null ||
-    typeof response !== 'object' ||
-    Array.isArray(response)
-  ) {
-    throw new Error('Malformed workspace memory remember response');
-  }
-  const record = response as Record<string, unknown>;
-  const summary = record['summary'];
-  const filesTouched = record['filesTouched'];
-  const touchedScopes = record['touchedScopes'];
-  if (
-    (summary !== undefined && typeof summary !== 'string') ||
-    !Array.isArray(filesTouched) ||
-    !filesTouched.every((file) => typeof file === 'string') ||
-    !Array.isArray(touchedScopes) ||
-    !touchedScopes.every((scope) => scope === 'user' || scope === 'project')
-  ) {
-    throw new Error('Malformed workspace memory remember response');
-  }
-  return {
-    ...(summary === undefined ? {} : { summary }),
-    filesTouched: filesTouched as string[],
-    touchedScopes: touchedScopes as Array<'user' | 'project'>,
-  };
-}
-
-function isBridgeAutoMemoryTopic(
-  value: unknown,
-): value is BridgeAutoMemoryTopic {
-  return (
-    value === 'user' ||
-    value === 'feedback' ||
-    value === 'project' ||
-    value === 'reference'
-  );
-}
-
-function touchedScopesFromTopics(
-  topics: BridgeAutoMemoryTopic[],
-): Array<'user' | 'project'> {
-  const scopes = new Set<'user' | 'project'>();
-  for (const topic of topics) {
-    scopes.add(topic === 'user' || topic === 'feedback' ? 'user' : 'project');
-  }
-  return (['user', 'project'] as const).filter((scope) => scopes.has(scope));
-}
-
-function isBridgeMemoryScope(value: unknown): value is 'user' | 'project' {
-  return value === 'user' || value === 'project';
-}
-
-function parseWorkspaceMemoryForgetMatch(
-  value: unknown,
-): BridgeWorkspaceMemoryForgetMatch | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  if (
-    !isBridgeAutoMemoryTopic(record['topic']) ||
-    typeof record['summary'] !== 'string' ||
-    typeof record['filePath'] !== 'string'
-  ) {
-    return null;
-  }
-  return {
-    topic: record['topic'],
-    summary: record['summary'],
-    filePath: record['filePath'],
-  };
-}
-
-function parseWorkspaceMemoryForgetResult(
-  response: unknown,
-): BridgeWorkspaceMemoryForgetResult {
-  if (
-    response === null ||
-    typeof response !== 'object' ||
-    Array.isArray(response)
-  ) {
-    throw new Error('Malformed workspace memory forget response');
-  }
-  const record = response as Record<string, unknown>;
-  const summary = record['summary'];
-  const removedEntries = record['removedEntries'];
-  const touchedTopics = record['touchedTopics'];
-  const touchedScopes = record['touchedScopes'];
-  const parsedRemovedEntries = Array.isArray(removedEntries)
-    ? removedEntries.map(parseWorkspaceMemoryForgetMatch)
-    : [];
-  if (
-    (summary !== undefined && typeof summary !== 'string') ||
-    !Array.isArray(removedEntries) ||
-    parsedRemovedEntries.some((entry) => entry === null) ||
-    !Array.isArray(touchedTopics) ||
-    !touchedTopics.every(isBridgeAutoMemoryTopic) ||
-    (touchedScopes !== undefined &&
-      (!Array.isArray(touchedScopes) ||
-        !touchedScopes.every(isBridgeMemoryScope)))
-  ) {
-    throw new Error('Malformed workspace memory forget response');
-  }
-  const parsedTouchedTopics = touchedTopics as BridgeAutoMemoryTopic[];
-  return {
-    ...(summary === undefined ? {} : { summary }),
-    removedEntries: parsedRemovedEntries as BridgeWorkspaceMemoryForgetMatch[],
-    touchedTopics: parsedTouchedTopics,
-    touchedScopes:
-      touchedScopes === undefined
-        ? touchedScopesFromTopics(parsedTouchedTopics)
-        : (touchedScopes as Array<'user' | 'project'>),
-  };
-}
-
-function parseWorkspaceMemoryDreamResult(
-  response: unknown,
-): BridgeWorkspaceMemoryDreamResult {
-  if (
-    response === null ||
-    typeof response !== 'object' ||
-    Array.isArray(response)
-  ) {
-    throw new Error('Malformed workspace memory dream response');
-  }
-  const record = response as Record<string, unknown>;
-  const summary = record['summary'];
-  const touchedTopics = record['touchedTopics'];
-  const dedupedEntries = record['dedupedEntries'];
-  if (
-    (summary !== undefined && typeof summary !== 'string') ||
-    !Array.isArray(touchedTopics) ||
-    !touchedTopics.every(isBridgeAutoMemoryTopic) ||
-    typeof dedupedEntries !== 'number' ||
-    !Number.isFinite(dedupedEntries)
-  ) {
-    throw new Error('Malformed workspace memory dream response');
-  }
-  return {
-    ...(summary === undefined ? {} : { summary }),
-    touchedTopics: touchedTopics as BridgeAutoMemoryTopic[],
-    dedupedEntries,
-  };
 }
 
 function pickUserInputEchoMeta(meta: unknown): Record<string, unknown> {
@@ -1884,6 +1748,7 @@ const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
   'session_cwd_changed',
   'artifact_changed',
   'sub_session_task_changed',
+  'sub_session_prepare',
   'source_changed',
   'settings_changed',
   'extensions_changed',
@@ -5056,10 +4921,16 @@ export function createSessionControlPlane(
   const registerClient = (
     entry: SessionEntry,
     requestedClientId?: string,
+    backgroundClient?: true,
   ): string => {
     entry.lastClientAttachedAt = Date.now();
     promptSettledClose.clearDetachedOnAttach(entry);
-    if (requestedClientId && entry.clientIds.has(requestedClientId)) {
+    if (
+      !backgroundClient &&
+      requestedClientId &&
+      entry.clientIds.has(requestedClientId) &&
+      !entry.backgroundClientIds?.has(requestedClientId)
+    ) {
       entry.clientIds.set(
         requestedClientId,
         (entry.clientIds.get(requestedClientId) ?? 0) + 1,
@@ -5068,6 +4939,8 @@ export function createSessionControlPlane(
     }
     const clientId = createClientId();
     entry.clientIds.set(clientId, 1);
+    if (backgroundClient)
+      (entry.backgroundClientIds ??= new Set()).add(clientId);
     recordChannelWorkerClient(entry, requestedClientId, clientId);
     return clientId;
   };
@@ -5088,12 +4961,62 @@ export function createSessionControlPlane(
     }
   };
 
-  const unregisterClient = (entry: SessionEntry, clientId?: string): void => {
+  const notifyClientDetached = (sessionId: string, clientId: string): void => {
+    try {
+      opts.onClientDetached?.(sessionId, clientId);
+    } catch {
+      /* diagnostic-only host hook */
+    }
+  };
+
+  const notifyRemainingClientsDetached = (entry: SessionEntry): void => {
+    const remaining = [...entry.clientIds.keys()];
+    entry.clientIds.clear();
+    entry.backgroundClientIds?.clear();
+    delete entry.ownerClientId;
+    delete entry.lastDepartedOwnerClientId;
+    for (const clientId of remaining) {
+      notifyClientDetached(entry.sessionId, clientId);
+    }
+  };
+
+  const reclaimVacantOwner = (
+    entry: SessionEntry,
+    clientId: string,
+    requestedClientId?: string,
+  ): void => {
+    if (
+      entry.backgroundClientIds?.has(clientId) ||
+      (entry.ownerClientId !== undefined &&
+        entry.clientIds.has(entry.ownerClientId))
+    ) {
+      return;
+    }
+    if (
+      (requestedClientId !== undefined &&
+        requestedClientId === entry.lastDepartedOwnerClientId) ||
+      entry.clientIds.size - (entry.backgroundClientIds?.size ?? 0) === 1
+    ) {
+      entry.ownerClientId = clientId;
+    }
+  };
+
+  const unregisterClient = (
+    entry: SessionEntry,
+    clientId: string | undefined,
+    reason: 'detach' | 'rollback',
+  ): void => {
     if (clientId === undefined) return;
     const count = entry.clientIds.get(clientId);
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
+      entry.backgroundClientIds?.delete(clientId);
+      if (entry.ownerClientId === clientId) {
+        // A rejected attach must not replace the previous owner's reconnect ID.
+        if (reason === 'detach') entry.lastDepartedOwnerClientId = clientId;
+        delete entry.ownerClientId;
+      }
       forgetChannelWorkerClient(entry, clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
@@ -5108,6 +5031,7 @@ export function createSessionControlPlane(
       // longer exist — the very leak revocation policy is meant to
       // plug.
       entry.clientLastSeenAt.delete(clientId);
+      notifyClientDetached(entry.sessionId, clientId);
     } else {
       entry.clientIds.set(clientId, count - 1);
       cancelUnavailableWorkflowApprovals(entry, clientId);
@@ -5152,7 +5076,7 @@ export function createSessionControlPlane(
       0,
       entry.attachCount - (released + (attachCountDelta - 1)),
     );
-    unregisterClient(entry, clientId);
+    unregisterClient(entry, clientId, 'rollback');
     await maybeCloseIdleSession(entry, 'attach_rollback');
   };
 
@@ -5603,6 +5527,7 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      notifyRemainingClientsDetached(sessEntry);
       approvalModeGuards.recordTermination(sid);
       sessionReaper.start();
       void sessEntry.attachments.close().catch((error) => {
@@ -6314,12 +6239,17 @@ export function createSessionControlPlane(
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
       // An idle snapshot can arrive at the first await and reclaim an unowned entry.
-      const clientId = registerClient(entry, requestedClientId);
+      const clientId = registerClient(
+        entry,
+        requestedClientId,
+        worktreeInit?.backgroundClient,
+      );
+      if (!worktreeInit?.backgroundClient) entry.ownerClientId = clientId;
       await confirmStartupAutomaticMemory(
         automaticMemory,
         entry,
         async () => {
-          unregisterClient(entry, clientId);
+          unregisterClient(entry, clientId, 'rollback');
           await closeSessionImpl(entry.sessionId, undefined, {
             reason: 'automatic_memory_not_honored',
           });
@@ -9212,7 +9142,12 @@ export function createSessionControlPlane(
       const { replayFields } = replay;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
-      const clientId = registerClient(existing, req.clientId);
+      const clientId = registerClient(
+        existing,
+        req.clientId,
+        req.backgroundClient,
+      );
+      reclaimVacantOwner(existing, clientId, req.clientId);
       recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
@@ -9415,7 +9350,12 @@ export function createSessionControlPlane(
       // when the IIFE registered the entry. Spread `restored` so the
       // ACP state propagates to coalesced waiters (BQ9tV-equivalent
       // for restore waiter consistency).
-      const clientId = registerClient(entry, req.clientId);
+      const clientId = registerClient(
+        entry,
+        req.clientId,
+        req.backgroundClient,
+      );
+      reclaimVacantOwner(entry, clientId, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
       recordAttachRef(entry, clientId);
@@ -10040,7 +9980,12 @@ export function createSessionControlPlane(
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
-        const clientId = registerClient(racedEntry, req.clientId);
+        const clientId = registerClient(
+          racedEntry,
+          req.clientId,
+          req.backgroundClient,
+        );
+        reclaimVacantOwner(racedEntry, clientId, req.clientId);
         recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
@@ -10262,7 +10207,12 @@ export function createSessionControlPlane(
         ci.client.drainEarlyEvents(entry.sessionId, entry);
       }
       assertAttachableSessionEntry(req.sessionId, entry);
-      const clientId = registerClient(entry, req.clientId);
+      const clientId = registerClient(
+        entry,
+        req.clientId,
+        req.backgroundClient,
+      );
+      if (!req.backgroundClient) entry.ownerClientId = clientId;
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -10691,6 +10641,7 @@ export function createSessionControlPlane(
     }
     approvalModeGuards.recordClosed(sessionId, forDeletion || !!retirement);
     byId.delete(sessionId);
+    notifyRemainingClientsDetached(entry);
     sessionReaper.start();
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
@@ -11709,6 +11660,7 @@ export function createSessionControlPlane(
 
     async spawnStandaloneSession(req) {
       const spawnRequest: BridgeSpawnRequest = {
+        ...(req.backgroundClient ? { backgroundClient: true } : {}),
         workspaceCwd: req.workspaceCwd,
         sessionId: req.sessionId,
         sessionScope: 'thread',
@@ -11841,7 +11793,12 @@ export function createSessionControlPlane(
           // race is "bump runs before any await inside this
           // microtask," which is what we get here.
           existing.attachCount++;
-          const clientId = registerClient(existing, req.clientId);
+          const clientId = registerClient(
+            existing,
+            req.clientId,
+            req.backgroundClient,
+          );
+          reclaimVacantOwner(existing, clientId, req.clientId);
           recordAttachRef(existing, clientId);
           // If the caller passed a modelServiceId on attach, the session
           // may currently be running a DIFFERENT model. Honor the request
@@ -11942,7 +11899,12 @@ export function createSessionControlPlane(
           }
           assertAttachableSessionEntry(session.sessionId, attachedEntry);
           attachedEntry.attachCount++;
-          const clientId = registerClient(attachedEntry, req.clientId);
+          const clientId = registerClient(
+            attachedEntry,
+            req.clientId,
+            req.backgroundClient,
+          );
+          reclaimVacantOwner(attachedEntry, clientId, req.clientId);
           recordAttachRef(attachedEntry, clientId);
           if (req.modelServiceId) {
             // Same swallow as above — we picked up an in-flight
@@ -18821,6 +18783,34 @@ export function createSessionControlPlane(
       );
     },
 
+    getSessionOwnerClientId(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry || entry.closing) return undefined;
+      const owner = entry.ownerClientId;
+      return owner && entry.clientIds.has(owner) ? owner : undefined;
+    },
+
+    isKnownClientId(sessionId, clientId) {
+      const entry = byId.get(sessionId);
+      if (!entry || entry.closing) return false;
+      return entry.clientIds.has(clientId);
+    },
+
+    publishSessionControlEvent(sessionId, event) {
+      const entry = byId.get(sessionId);
+      if (!entry || entry.closing) return 0;
+      const count = entry.events.subscriberCount;
+      if (count <= 0) return 0;
+      const published = entry.events.publish({
+        type: event.type,
+        data: event.data,
+        ...(event.originatorClientId
+          ? { originatorClientId: event.originatorClientId }
+          : {}),
+      });
+      return published ? count : 0;
+    },
+
     async killSession(sessionId, opts) {
       const entry = byId.get(sessionId);
       if (!entry) return false;
@@ -18932,6 +18922,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      notifyRemainingClientsDetached(entry);
       approvalModeGuards.recordTermination(sessionId);
       sessionReaper.start();
       telemetry.metrics?.sessionLifecycle('die');
@@ -19056,7 +19047,7 @@ export function createSessionControlPlane(
       if (clientId !== undefined && releaseAttachRef(entry, clientId)) {
         if (entry.attachCount > 0) entry.attachCount--;
       }
-      unregisterClient(entry, clientId);
+      unregisterClient(entry, clientId, 'detach');
       if (clientId !== undefined && !entry.clientIds.has(clientId)) {
         const closed = entry.events.closeClientSubscribers(clientId);
         if (closed > 0 && entry.events.subscriberCount === 0) {
@@ -19090,6 +19081,7 @@ export function createSessionControlPlane(
       defaultEntry = undefined;
       byId.clear();
       for (const entry of entries) {
+        notifyRemainingClientsDetached(entry);
         statusCache.delete(entry.events);
         emitSessionLifecycle({
           type: 'removed',
@@ -19165,6 +19157,7 @@ export function createSessionControlPlane(
         // `byId` (above), so the handler's `byId.get(...)` is undefined
         // and the automatic publish wouldn't fire.
         for (const e of entries) {
+          notifyRemainingClientsDetached(e);
           telemetry.metrics?.sessionLifecycle('die');
           emitSessionLifecycle({
             type: 'removed',

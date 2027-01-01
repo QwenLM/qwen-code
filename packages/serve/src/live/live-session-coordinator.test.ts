@@ -783,6 +783,7 @@ describe('LiveSessionCoordinator', () => {
 
     await waitFor(() => expect(harness.pendingTurns).toHaveLength(1));
     expect(harness.bridge.spawnOrAttach).toHaveBeenCalledWith({
+      backgroundClient: true,
       workspaceCwd: '/conversations',
       sessionScope: 'thread',
       sourceType: 'default',
@@ -1266,6 +1267,7 @@ describe('LiveSessionCoordinator', () => {
 
     await waitFor(() => expect(harness.pendingTurns).toHaveLength(1));
     expect(harness.bridge.resumeSession).toHaveBeenCalledWith({
+      backgroundClient: true,
       sessionId: 'live-old',
       workspaceCwd: '/conversations',
       sourceType: 'default',
@@ -1295,6 +1297,7 @@ describe('LiveSessionCoordinator', () => {
     });
 
     expect(harness.bridge.resumeSession).toHaveBeenCalledWith({
+      backgroundClient: true,
       sessionId,
       workspaceCwd: '/conversations',
       sourceType: 'default',
