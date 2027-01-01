@@ -2891,6 +2891,16 @@ export const ZH: Messages = {
         'webPreview.stopCaptureHint': '撤销审查桥接会话，恢复直连预览',
       } satisfies Messages)),
   'terminal.title': '终端',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'terminal.tabs.new': '新建终端',
+        'terminal.tabs.rename': '重命名终端',
+        'terminal.tabs.close': '终止并关闭',
+        'terminal.tabs.confirm':
+          '终止并关闭以下终端？正在运行的命令可能中断。如需保留，请改为收起面板。',
+        'terminal.tabs.duplicateTitle': '已存在同名终端。',
+      } satisfies Messages)),
   'terminal.open': '打开终端',
   'terminal.notice.exited': (v) => `进程已退出，退出码 ${v?.exitCode ?? '?'}`,
   'terminal.notice.error': (v) => `错误：${v?.message ?? ''}`,

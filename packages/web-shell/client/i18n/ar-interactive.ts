@@ -2246,6 +2246,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.stopCaptureHint':
     'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
+  'terminal.tabs.new': 'طرفية جديدة',
+  'terminal.tabs.rename': 'إعادة تسمية الطرفية',
+  'terminal.tabs.close': 'إنهاء وإغلاق',
+  'terminal.tabs.confirm':
+    'هل تريد إنهاء هذه الطرفيات وإغلاقها؟ قد تتوقف الأوامر الجارية. لإبقائها قيد التشغيل، اطوِ اللوحة بدلاً من ذلك.',
+  'terminal.tabs.duplicateTitle': 'توجد طرفية بهذا الاسم بالفعل.',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
     `انتهت العملية برمز الخروج ${v?.['exitCode'] ?? '?'}`,

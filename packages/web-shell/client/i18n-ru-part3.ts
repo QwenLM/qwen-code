@@ -743,6 +743,12 @@ export const RU_PART3: Record<
   'webPreview.stopCaptureHint':
     'Отозвать сессию моста инспектора и вернуться к прямому превью',
   'terminal.title': 'Терминал',
+  'terminal.tabs.new': 'Новый терминал',
+  'terminal.tabs.rename': 'Переименовать терминал',
+  'terminal.tabs.close': 'Завершить и закрыть',
+  'terminal.tabs.confirm':
+    'Завершить и закрыть эти терминалы? Выполнение команд может прерваться. Чтобы сохранить их, сверните панель.',
+  'terminal.tabs.duplicateTitle': 'Терминал с таким названием уже существует.',
   'terminal.open': 'Открыть терминал',
   'terminal.notice.exited': (v) =>
     `Процесс завершился с кодом ${v?.exitCode ?? '?'}`,
