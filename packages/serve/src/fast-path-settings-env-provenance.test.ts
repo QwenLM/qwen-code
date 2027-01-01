@@ -25,6 +25,7 @@ import {
 } from '@qwen-code/settings/config/environment.js';
 
 const PROBE_KEYS = [
+  'QWEN_CODE_EXECUTION_LAUNCHER',
   'FAST_PATH_WS_SETTINGS_PROBE',
   'FAST_PATH_USER_SETTINGS_PROBE',
 ] as const;
@@ -108,4 +109,21 @@ describe('fast-path settings.env provenance', () => {
     expect(process.env['FAST_PATH_WS_SETTINGS_PROBE']).toBe('operator-export');
     expect(isWorkspaceSourcedEnvKey('FAST_PATH_WS_SETTINGS_PROBE')).toBe(false);
   });
+});
+
+it('ignores the execution launcher in home dotenv and workspace settings', () => {
+  const key = 'QWEN_CODE_EXECUTION_LAUNCHER';
+  const workspace = makeDir('qws-launcher-');
+  mkdirSync(join(workspace, '.qwen'));
+  writeFileSync(
+    join(process.env['QWEN_HOME']!, '.env'),
+    key + '=/home-file\nFAST_PATH_USER_SETTINGS_PROBE=ok\n',
+  );
+  writeFileSync(
+    join(workspace, '.qwen', 'settings.json'),
+    JSON.stringify({ env: { [key]: '/settings' } }),
+  );
+  loadServeFastPathEnvironment(loadServeFastPathSettings(workspace), workspace);
+  expect(process.env['FAST_PATH_USER_SETTINGS_PROBE']).toBe('ok');
+  expect(process.env[key]).toBeUndefined();
 });

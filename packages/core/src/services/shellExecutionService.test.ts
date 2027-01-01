@@ -13,6 +13,7 @@ import {
   afterEach,
   type Mock,
 } from 'vitest';
+import * as launcher from '../utils/execution-launcher.js';
 import EventEmitter from 'node:events';
 import type { Readable } from 'node:stream';
 import { type ChildProcess } from 'node:child_process';
@@ -531,6 +532,35 @@ describe('ShellExecutionService', () => {
       );
       ptyExit({ exitCode: 0 });
       await handle.result;
+    });
+
+    it('preserves the host launcher when PTY startup falls back to pipes', async () => {
+      const child = pipe();
+      const input = launch();
+      const wrap = vi
+        .spyOn(launcher, 'executionLaunch')
+        .mockImplementation((command, args) => ({
+          command: '/opt/launcher',
+          args: [command, ...args],
+        }));
+      try {
+        mockPtySpawn.mockImplementationOnce(() => {
+          throw new Error('posix_spawnp failed');
+        });
+        const handle = await launchWith(input, true);
+        for (const spawn of [mockPtySpawn, mockCpSpawn]) {
+          expect(spawn).toHaveBeenCalledExactlyOnceWith(
+            '/opt/launcher',
+            [input.executable, ...input.args],
+            expect.objectContaining({ env: input.env }),
+          );
+        }
+        child.emit('exit', 0, null);
+        child.emit('close', 0, null);
+        await handle.result;
+      } finally {
+        wrap.mockRestore();
+      }
     });
 
     it.each(['missing', 'spawn'])(

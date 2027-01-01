@@ -139,6 +139,7 @@ export function validateSettings(
  */
 export function applySettingsToEnv(settings: Record<string, string>): void {
   for (const [key, value] of Object.entries(settings)) {
+    if (key.toUpperCase() === 'QWEN_CODE_EXECUTION_LAUNCHER') continue;
     if (process.env[key] === undefined) {
       process.env[key] = value;
     }

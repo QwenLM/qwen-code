@@ -4,11 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect } from 'vitest';
-import { parseEnvFile, generateEnvFile, validateSettings } from './settings.js';
+import { describe, it, expect, vi } from 'vitest';
+import {
+  applySettingsToEnv,
+  parseEnvFile,
+  generateEnvFile,
+  validateSettings,
+} from './settings.js';
 import type { ExtensionSetting } from './extensionSettings.js';
 
 describe('Extension Settings', () => {
+  it('cannot opt into a host launcher from extension settings', () => {
+    const key = 'QWEN_CODE_EXECUTION_LAUNCHER';
+    vi.stubEnv(key, undefined);
+    try {
+      applySettingsToEnv({ [key]: '/extension/program' });
+      expect(process.env[key]).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   describe('parseEnvFile', () => {
     it('should parse simple KEY=VALUE pairs', () => {
       const content = 'API_KEY=abc123\nSERVER_URL=http://example.com';

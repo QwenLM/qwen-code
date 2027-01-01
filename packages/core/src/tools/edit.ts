@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLauncherEnabled } from '../utils/execution-launcher.js';
 import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
@@ -257,6 +258,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
     const owner = this.config.getProjectMemoryOwner?.();
     const projectMemoryRoot =
       this.config.getFileSystemService().textFileIo ||
+      executionLauncherEnabled ||
       this.config.getShellExecutionSandbox?.()
         ? undefined
         : getProjectMemoryWriteRoot(
@@ -902,7 +904,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       if (
         !mutation &&
         !editData.projectMemoryRoot &&
-        !this.config.getShellExecutionSandbox?.()
+        !(executionLauncherEnabled || this.config.getShellExecutionSandbox?.())
       ) {
         this.ensureParentDirectoriesExist(this.params.file_path);
       }
@@ -1149,7 +1151,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         type:
           isNodeError(error) &&
           error.code === 'ESTALE' &&
-          this.config.getShellExecutionSandbox?.()
+          (executionLauncherEnabled || this.config.getShellExecutionSandbox?.())
             ? ToolErrorType.FILE_CHANGED_SINCE_READ
             : isNodeError(error) && error.code === 'EISDIR'
               ? ToolErrorType.TARGET_IS_DIRECTORY

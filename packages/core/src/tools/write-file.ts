@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLauncherEnabled } from '../utils/execution-launcher.js';
 import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import fs, { type Stats } from 'node:fs';
@@ -350,7 +351,9 @@ class WriteFileToolInvocation extends BaseToolInvocation<
     let sandboxFileVersion: ReturnType<typeof captureRuntimeFileVersion>;
     const owner = this.config.getProjectMemoryOwner?.();
     const projectMemoryRoot =
-      mutation || this.config.getShellExecutionSandbox?.()
+      mutation ||
+      executionLauncherEnabled ||
+      this.config.getShellExecutionSandbox?.()
         ? undefined
         : getProjectMemoryWriteRoot(
             getAutoMemoryRoot(this.config.getProjectRoot(), owner),
@@ -634,7 +637,9 @@ class WriteFileToolInvocation extends BaseToolInvocation<
     // would otherwise litter the filesystem with empty mkdir'd
     // ancestors).
     const createParent =
-      !mutation && !fileExists && !this.config.getShellExecutionSandbox?.();
+      !mutation &&
+      !fileExists &&
+      !(executionLauncherEnabled || this.config.getShellExecutionSandbox?.());
     if (createParent && !projectMemoryRoot) {
       fs.mkdirSync(dirName, { recursive: true });
     }
@@ -802,7 +807,10 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       errorMsg = `Error writing to file '${file_path}': ${error.message} (${error.code})`;
 
       // Log specific error types for better debugging
-      if (error.code === 'ESTALE' && this.config.getShellExecutionSandbox?.()) {
+      if (
+        error.code === 'ESTALE' &&
+        (executionLauncherEnabled || this.config.getShellExecutionSandbox?.())
+      ) {
         errorType = ToolErrorType.FILE_CHANGED_SINCE_READ;
       } else if (error.code === 'EACCES') {
         errorMsg = `Permission denied writing to file: ${file_path} (${error.code})`;

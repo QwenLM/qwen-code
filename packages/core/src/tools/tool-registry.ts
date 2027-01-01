@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import { isMcpEventsActive } from '../mcp/events/register-event-tools.js';
 import type { Content, FunctionDeclaration } from '@google/genai';
 import type {
@@ -115,7 +116,8 @@ class DiscoveredToolInvocation extends BaseToolInvocation<
     // Passing `env` explicitly loses the native inheritance that resolved
     // Windows' case-insensitive PATH keys, so normalize as the shell and MCP
     // spawn sites do (a no-op off win32).
-    const child = spawn(callCommand, [this.toolName], {
+    const launch = executionLaunch(callCommand, [this.toolName]);
+    const child = spawn(launch.command, launch.args, {
       env: normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
     });
     child.stdin.write(JSON.stringify(this.params));
@@ -950,7 +952,11 @@ export class ToolRegistry {
       // Same as the tool-call command above: the discovery command is
       // agent-launched, must not inherit Qwen-internal daemon secrets, and
       // needs the Windows PATH normalization that comes with an explicit env.
-      const proc = spawn(cmdParts[0] as string, cmdParts.slice(1) as string[], {
+      const launch = executionLaunch(
+        cmdParts[0] as string,
+        cmdParts.slice(1) as string[],
+      );
+      const proc = spawn(launch.command, launch.args, {
         env: normalizePathEnvForWindows(sanitizeChildEnv(process.env)),
       });
       let stdout = '';

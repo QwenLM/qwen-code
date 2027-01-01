@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { executionLaunch } from '../utils/execution-launcher.js';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import type { Terminal } from '@xterm/headless';
@@ -469,8 +470,9 @@ export class WebTerminalRegistry {
     let warnedInputQueue = false;
     let warnedInputQueueOnStderr = false;
     let errorDisposable: { dispose(): void } | undefined;
+    const launch = executionLaunch(file, args);
     const spawnPty = (useBundled: boolean) =>
-      ptyImpl.module.spawn(file, args, {
+      ptyImpl.module.spawn(launch.command, launch.args, {
         name: 'xterm-256color',
         cols: 80,
         rows: 24,

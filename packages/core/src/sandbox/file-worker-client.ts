@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFile } from 'node:child_process';
+import {
+  executionLaunch,
+  executionLauncherEnabled,
+} from '../utils/execution-launcher.js';
 import { executeSandbox } from './execute-sandbox.js';
 import {
   sandboxAsset,
@@ -17,11 +22,44 @@ import {
 } from './file-worker-protocol.js';
 
 export async function writeSandboxFile(
-  policy: ExecutionSandboxPolicy,
+  policy: ExecutionSandboxPolicy | undefined,
   request: SandboxWriteRequest,
   signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();
+  if (!policy) {
+    if (!executionLauncherEnabled)
+      throw new Error('Missing execution launcher.');
+    const launch = executionLaunch(
+      getJsInterpreterCommand(import.meta.url).command,
+      [sandboxAsset('file-worker')],
+    );
+    const input = encodeSandboxWriteRequest(request);
+    return new Promise<void>((resolve, reject) => {
+      const child = execFile(
+        launch.command,
+        launch.args,
+        {
+          signal,
+          cwd: '/',
+          env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' },
+          maxBuffer: MAX_FILE_HEADER_BYTES,
+          encoding: 'utf8',
+        },
+        (error, stdout, stderr) => {
+          if (error && typeof error.code !== 'number') return reject(error);
+          try {
+            checkReply(stdout, error?.code ?? 0, stderr);
+            resolve();
+          } catch (e) {
+            reject(e);
+          }
+        },
+      );
+      child.stdin?.on('error', reject);
+      child.stdin?.end(input);
+    });
+  }
   if (policy.filesystem === 'read-only') {
     throw Object.assign(
       new Error('File writes are disabled by the read-only sandbox policy.'),
@@ -66,17 +104,28 @@ export async function writeSandboxFile(
       `Sandbox file write failed (${result.sandboxStatus.state}): ${detail}`,
     );
   }
+  checkReply(
+    reply,
+    result.sandboxStatus.exitCode,
+    diagnostics || result.output,
+  );
+}
+
+function checkReply(
+  reply: string,
+  exitCode: number | string | null | undefined,
+  diagnostics: string,
+) {
   let parsedReply: Record<string, unknown> | undefined;
   try {
     parsedReply = JSON.parse(reply.trim()) as Record<string, unknown>;
   } catch {
-    if (result.sandboxStatus.exitCode === 0)
-      throw new Error('Invalid sandbox file worker reply.');
+    if (exitCode === 0) throw new Error('Invalid sandbox file worker reply.');
     throw new Error(
-      `Sandbox file worker exited ${result.sandboxStatus.exitCode}: ${diagnostics || result.output || reply || 'invalid reply'}`,
+      `Sandbox file worker exited ${exitCode}: ${diagnostics || reply || 'invalid reply'}`,
     );
   }
-  if (result.sandboxStatus.exitCode === 0 && parsedReply['ok'] === true) return;
+  if (exitCode === 0 && parsedReply['ok'] === true) return;
   if (parsedReply['ok'] === false && typeof parsedReply['error'] === 'string') {
     throw Object.assign(new Error(parsedReply['error']), {
       ...(typeof parsedReply['code'] === 'string'

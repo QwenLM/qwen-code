@@ -26,6 +26,7 @@
  * per-call connection is the most robust option).
  */
 
+import { executionLaunch } from '@qwen-code/qwen-code-core/utils/execution-launcher.js';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
@@ -149,8 +150,7 @@ export function buildTransport(
     return new StreamableHTTPClientTransport(new URL(cfg.httpUrl));
   }
   return new StdioClientTransport({
-    command: cfg.command!,
-    args: cfg.args ?? [],
+    ...executionLaunch(cfg.command!, cfg.args ?? []),
     // Passing `env` prevents the SDK from reading live process.env while
     // keeping daemon MCP stdio behavior aligned with the core CLI client.
     env: buildStdioServerEnv(baseEnv, cfg.env),
