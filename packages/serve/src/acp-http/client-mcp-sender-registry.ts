@@ -592,10 +592,18 @@ async function registerSessionScopedClientMcpServer(
     }
     toolCount = (result as { toolCount: number }).toolCount;
   } catch (err) {
-    // Only admission refusals leave the prior child transport intact.
     const data = (
-      err as { data?: { priorIntact?: unknown; errorKind?: unknown } }
+      err as {
+        data?: {
+          priorIntact?: unknown;
+          errorKind?: unknown;
+          restoredDynamic?: unknown;
+        };
+      }
     )?.data;
+    // A restored non-SDK server needs no WS sender. Removing by name
+    // would tear down the very server the child just recovered.
+    const restoredDynamic = data?.restoredDynamic === true;
     const refused =
       skipped ||
       data?.priorIntact === true ||
@@ -603,16 +611,13 @@ async function registerSessionScopedClientMcpServer(
       (data?.priorIntact === undefined &&
         (data?.errorKind === 'invalid_config' ||
           data?.errorKind === 'mcp_budget_would_exceed'));
-    if (
-      registry.settleSessionRegistration(
-        serverName,
-        sessionId,
-        registration,
-        refused ? 'refused' : 'failed',
-      ) === 'remove'
-    ) {
-      await remove();
-    }
+    const result = registry.settleSessionRegistration(
+      serverName,
+      sessionId,
+      registration,
+      refused && !restoredDynamic ? 'refused' : 'failed',
+    );
+    if (result === 'remove' && !restoredDynamic) await remove();
     throw err;
   }
   const result = registry.settleSessionRegistration(

@@ -729,6 +729,27 @@ describe('session-scoped client MCP lifetime', () => {
     expect(bus.subscriberCount).toBe(0);
   });
 
+  it.each([false, true])(
+    'leaves a restored dynamic server alone without retaining a stale sender (prior route: %s)',
+    async (prior) => {
+      const { bus, registry, bridge, connect, register } = setup();
+      const old = connect('old');
+      if (prior) await register(old);
+      const next = connect('next');
+      bridge.addSessionRuntimeMcpServer.mockRejectedValueOnce(
+        Object.assign(new Error('blocked'), {
+          data: { errorKind: 'invalid_config', restoredDynamic: true },
+        }),
+      );
+      expect(await register(next)).toMatchObject({ code: 'register_failed' });
+      expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+      expect(bus.subscriberCount).toBe(0);
+      await next.dispose();
+      await old.dispose();
+      expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not advertise tools when subscribing fails, and releases a hold if discovery fails', async () => {
     const { bus, registry, bridge, connect, register } = setup();
     const connection = connect('desktop');

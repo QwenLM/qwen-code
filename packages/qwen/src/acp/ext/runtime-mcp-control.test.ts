@@ -274,6 +274,7 @@ describe('runtime MCP control handlers', () => {
   function setupSdkSession() {
     const { config, registerSdkMcpClients, unregisterSdkMcpClient } =
       fakeConfig({ toolCount: 4 });
+    const addDynamicMcpServer = vi.fn(async () => ({ ok: true }));
     const sendSdkMcpMessage = vi.fn();
     const emitSessionMcpChanged = vi.fn();
     const ctrl = createRuntimeMcpControl({
@@ -281,8 +282,8 @@ describe('runtime MCP control handlers', () => {
       getActiveSessionIds: () => ['s1'],
       getSessionConfig: () => config,
       isTrustedParent: () => true,
-      addDynamicMcpServer: vi.fn(),
-      removeDynamicMcpServer: vi.fn(),
+      addDynamicMcpServer,
+      removeDynamicMcpServer: vi.fn(async () => ({ ok: true })),
       sendSdkMcpMessage,
       emitSessionMcpChanged,
     });
@@ -294,6 +295,7 @@ describe('runtime MCP control handlers', () => {
     return {
       sessionAdd,
       sessionRemove,
+      addDynamicMcpServer,
       registerSdkMcpClients,
       unregisterSdkMcpClient,
       sendSdkMcpMessage,
@@ -377,6 +379,53 @@ describe('runtime MCP control handlers', () => {
         data: { errorKind: 'invalid_config', priorIntact: false },
       });
       expect(unregisterSdkMcpClient).toHaveBeenCalledWith(request.name);
+    },
+  );
+
+  it.each(['blocked', 'shadowed', 'failed', 'thrown', 'restore failed'])(
+    'reports a dynamic rollback only when the previous server was restored (%s)',
+    async (mode) => {
+      const { sessionAdd, addDynamicMcpServer, registerSdkMcpClients } =
+        setupSdkSession();
+      const server = { sessionId: 's1', name: 'local' };
+      await sessionAdd({ ...server, config: { command: 'node' } });
+      if (mode === 'restore failed') {
+        addDynamicMcpServer.mockResolvedValueOnce({ ok: false });
+      }
+      if (mode === 'thrown') {
+        registerSdkMcpClients.mockRejectedValueOnce(new Error('unavailable'));
+      } else {
+        registerSdkMcpClients.mockResolvedValueOnce({
+          connectedServers: [],
+          blockedServers: mode === 'blocked' ? [server.name] : [],
+          failedServers: mode === 'failed' ? [server.name] : [],
+        });
+      }
+      const result = sessionAdd({
+        ...server,
+        config: { [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true },
+      });
+      if (mode === 'restore failed') {
+        await expect(result).rejects.toMatchObject({
+          data: { errorKind: 'invalid_config', priorIntact: false },
+        });
+        await expect(result).rejects.not.toHaveProperty('data.restoredDynamic');
+      } else {
+        await expect(result).rejects.toMatchObject({
+          data: {
+            errorKind:
+              mode === 'failed' || mode === 'thrown'
+                ? 'mcp_server_spawn_failed'
+                : 'invalid_config',
+            restoredDynamic: true,
+          },
+        });
+      }
+      expect(addDynamicMcpServer).toHaveBeenLastCalledWith(
+        's1',
+        'local',
+        expect.objectContaining({ command: 'node' }),
+      );
     },
   );
 
