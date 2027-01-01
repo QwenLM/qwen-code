@@ -37,7 +37,7 @@ interface RetargetScope {
 interface RetargetContextValue extends RetargetScope {
   receipts: ReadonlyMap<string, Receipt>;
   inFlight: ReadonlySet<string>;
-  submit: (key: string, id: string, prompt: string) => Promise<void>;
+  submit: (row: RetargetRow) => Promise<void>;
 }
 
 const RetargetContext = createContext<RetargetContextValue | null>(null);
@@ -56,12 +56,20 @@ export function OverviewRetargetProvider({
   const claimed = useRef(new Set<string>());
   const inFlightTargets = useRef(new Set<string>());
   const sendQueue = useRef<Promise<void>>(Promise.resolve());
+  const latest = useRef<RetargetScope | null>(null);
+  useLayoutEffect(() => {
+    latest.current = { callerId, workspaceCwd, sessions, send };
+    return () => {
+      latest.current = null;
+    };
+  }, [callerId, workspaceCwd, sessions, send]);
   const [receipts, setReceipts] = useState(new Map<string, Receipt>());
   const [inFlight, setInFlight] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const submit = useCallback(
-    async (key: string, id: string, prompt: string) => {
+    async (row: RetargetRow) => {
+      const { key, id } = row;
       const targetKey = targetLockKey(workspaceCwd, id);
       if (
         !send ||
@@ -76,7 +84,25 @@ export function OverviewRetargetProvider({
       setReceipts((prev) => new Map(prev).set(key, 'sending'));
       const task = sendQueue.current.then(async () => {
         try {
-          await send(id, prompt);
+          const current = latest.current;
+          if (
+            !current?.send ||
+            current.callerId !== callerId ||
+            current.workspaceCwd !== workspaceCwd
+          ) {
+            throw new Error('Retarget unavailable');
+          }
+          let decision: RetargetRow | undefined = row;
+          if (current.sessions !== sessions) {
+            const target = current.sessions.find(
+              (session) =>
+                session.sessionId === id &&
+                session.workspaceCwd === workspaceCwd,
+            );
+            decision = target && retargetRow(target, current);
+          }
+          if (decision?.key !== key) throw new Error('Retarget changed');
+          await current.send(id, decision.instruction);
           setReceipts((prev) => new Map(prev).set(key, 'sent'));
         } catch {
           claimed.current.delete(key);
@@ -94,7 +120,7 @@ export function OverviewRetargetProvider({
       sendQueue.current = task.catch(() => {});
       await task;
     },
-    [send, workspaceCwd],
+    [callerId, workspaceCwd, sessions, send],
   );
   const value = useMemo<RetargetContextValue>(
     () => ({
@@ -123,66 +149,47 @@ interface RetargetRow {
   instruction: string;
 }
 
-function deriveRetargetRows(
-  members: readonly DaemonSessionSummary[],
-  visibleCards: readonly (SessionCard | undefined)[],
-  anchorId: string,
-  workspaceCwd: string,
-  callerId: string,
-  sessions: readonly DaemonSessionSummary[],
-): RetargetRow[] {
-  const visible = new Set<string>();
-  for (const card of visibleCards) {
-    if (
-      card?.workspaceCwd === workspaceCwd &&
-      card.sourceType !== 'standalone' &&
-      !isLiveVoiceCard(card)
-    ) {
-      visible.add(card.sessionId);
-    }
+function retargetRow(
+  target: DaemonSessionSummary,
+  { callerId, workspaceCwd, sessions }: RetargetScope,
+): RetargetRow | undefined {
+  const id = target.sessionId;
+  if (
+    !callerId ||
+    !workspaceCwd ||
+    !id ||
+    id === callerId ||
+    target.workspaceCwd !== workspaceCwd ||
+    target.sourceType === 'standalone' ||
+    isLiveVoiceCard(target) ||
+    target.isArchived ||
+    target.archivedAt ||
+    target.worktree?.worktreeRemoved
+  ) {
+    return;
   }
-  if (!visible.has(anchorId)) return [];
-  const rows: RetargetRow[] = [];
-  for (const target of members) {
-    const id = target.sessionId;
-    if (
-      !id ||
-      id === callerId ||
-      target.workspaceCwd !== workspaceCwd ||
-      target.sourceType === 'standalone' ||
-      isLiveVoiceCard({
-        sourceType: target.sourceType,
-        sourceId: target.sourceId,
-      }) ||
-      target.archivedAt ||
-      target.worktree?.worktreeRemoved
-    ) {
-      continue;
-    }
-    const pending = pendingRetarget(sessions, target);
-    if (!pending) continue;
-    const prompt = buildStackSyncFollowUpPrompt(pending.lifecycle, target);
-    if (!prompt) continue;
-    rows.push({
+  const pending = pendingRetarget(sessions, target);
+  if (!pending) return;
+  const prompt = buildStackSyncFollowUpPrompt(pending.lifecycle, target);
+  if (!prompt) return;
+  return {
+    id,
+    name: target.displayName?.trim() || id,
+    pending,
+    key: JSON.stringify([
+      workspaceCwd,
+      callerId,
       id,
-      name: target.displayName?.trim() || id,
-      pending,
-      key: JSON.stringify([
-        workspaceCwd,
-        callerId,
-        id,
-        pending.repo,
-        pending.targetPr.number,
-        pending.upstreamPr.number,
-        pending.from,
-        pending.to,
-        pending.targetPr.activity?.headSha,
-        pending.lifecycle.upstreamHeadSha,
-      ]),
-      instruction: buildStackRetargetInstruction(pending, prompt),
-    });
-  }
-  return rows;
+      pending.repo,
+      pending.targetPr.number,
+      pending.upstreamPr.number,
+      pending.from,
+      pending.to,
+      pending.targetPr.activity?.headSha,
+      pending.lifecycle.upstreamHeadSha,
+    ]),
+    instruction: buildStackRetargetInstruction(pending, prompt),
+  };
 }
 
 export function OverviewRetarget({
@@ -217,36 +224,30 @@ function OverviewRetargetRows({
   anchorId: string;
   scope: RetargetContextValue;
 }) {
-  const {
-    workspaceCwd: workspaceCwdValue,
-    callerId: callerIdValue,
-    sessions,
-    receipts,
-    inFlight,
-    submit,
-  } = scope;
-  const workspaceCwd = workspaceCwdValue!;
-  const callerId = callerIdValue!;
-  const rows = useMemo(
-    () =>
-      deriveRetargetRows(
-        members,
-        visibleCards,
-        anchorId,
-        workspaceCwd,
-        callerId,
-        sessions,
-      ),
-    [members, visibleCards, anchorId, workspaceCwd, callerId, sessions],
-  );
-  return rows.map(({ id, name, pending, key, instruction }) => (
+  const { workspaceCwd, callerId, sessions, receipts, inFlight, submit } =
+    scope;
+  const rows = useMemo(() => {
+    const visible = visibleCards.some(
+      (card) =>
+        card?.sessionId === anchorId &&
+        card.workspaceCwd === workspaceCwd &&
+        card.sourceType !== 'standalone' &&
+        !isLiveVoiceCard(card),
+    );
+    if (!visible) return [];
+    return members.flatMap(
+      (target) =>
+        retargetRow(target, { workspaceCwd, callerId, sessions }) ?? [],
+    );
+  }, [members, visibleCards, anchorId, workspaceCwd, callerId, sessions]);
+  return rows.map((row) => (
     <RetargetAction
-      key={key}
-      pending={pending}
-      name={name}
-      receipt={receipts.get(key)}
-      busy={inFlight.has(targetLockKey(workspaceCwd, id))}
-      onConfirm={() => void submit(key, id, instruction)}
+      key={row.key}
+      pending={row.pending}
+      name={row.name}
+      receipt={receipts.get(row.key)}
+      busy={inFlight.has(targetLockKey(workspaceCwd, row.id))}
+      onConfirm={() => void submit(row)}
     />
   ));
 }
@@ -280,17 +281,17 @@ function RetargetAction({
     focusAfterRender.current = null;
     if (target === 'cancel') cancelRef.current?.focus();
     else if (target === 'trigger') triggerRef.current?.focus();
-    else if (sending || receipt === 'sent') statusRef.current?.focus();
-    else if (receipt === 'failed') alertRef.current?.focus();
-    else if (!mountedRef.current) {
+    else {
       const active = document.activeElement;
+      const lostFocus = !active || active === document.body;
       if (
-        !active ||
-        active === document.body ||
-        (active instanceof HTMLElement &&
-          active.closest('[data-web-shell-overview-stack-details]'))
+        lostFocus ||
+        (!mountedRef.current &&
+          !active.closest('[data-web-shell-overview-stack-details]'))
       ) {
-        triggerRef.current?.focus();
+        if (sending || receipt === 'sent') statusRef.current?.focus();
+        else if (receipt === 'failed') alertRef.current?.focus();
+        else if (lostFocus) triggerRef.current?.focus();
       }
     }
     mountedRef.current = true;
@@ -336,7 +337,10 @@ function RetargetAction({
               size="sm"
               className="pointer-coarse:min-h-11"
               data-testid="overview-retarget-confirm"
-              onClick={onConfirm}
+              onClick={() => {
+                setConfirming(false);
+                onConfirm();
+              }}
             >
               {t('sidebar.stackSync.confirm')}
             </Button>

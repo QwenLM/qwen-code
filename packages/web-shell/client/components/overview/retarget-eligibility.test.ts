@@ -85,7 +85,7 @@ describe('overview retarget workspace eligibility', () => {
 
   it.each([
     ['untrusted primary', { trusted: false, primary: true }],
-    ['live workspace', { kind: 'live' as const }],
+    ['live workspace', { primary: true, kind: 'live' as const }],
     ['unqualified secondary', { primary: false }],
   ])('withholds %s', (_label, overrides) => {
     expect(

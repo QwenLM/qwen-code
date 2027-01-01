@@ -22,6 +22,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import {
   useActions,
@@ -52,6 +53,7 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import {
+  type CellContext,
   type ColumnDef,
   type PaginationState,
   type RowSelectionState,
@@ -154,10 +156,7 @@ import {
   OverviewRowStatusCue,
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
-import {
-  OverviewStackBadge,
-  OverviewStackPopoverProvider,
-} from './overview/OverviewStackBadge';
+import { OverviewStackBadge } from './overview/OverviewStackBadge';
 import {
   canSendOverviewStackRetargetToWorkspace,
   canUseWorkspaceMutation,
@@ -319,6 +318,35 @@ interface SessionOverviewPanelProps {
   managedFleet?: SessionOverviewManagedProps;
   resourceHealth?: DaemonResourceSnapshots;
   onInspectDaemonResource?: (target: DaemonResourceInspectTarget) => void;
+}
+
+type TitleCellContext = CellContext<OverviewDisplayRow, unknown>;
+type RenderTitle = (context: TitleCellContext) => ReactNode;
+
+// TanStack renders the cell function as a React component. Keep its identity
+// stable so a catalog refresh doesn't remount the focused stack popover.
+function OverviewTitleCell(context: TitleCellContext) {
+  const { renderTitle } = context.column.columnDef.meta as {
+    renderTitle: RenderTitle;
+  };
+  return renderTitle(context);
+}
+
+function titleColumn({
+  header,
+  renderTitle,
+  meta,
+}: {
+  header: string;
+  renderTitle: RenderTitle;
+  meta: DataTableColumnMeta<OverviewDisplayRow>;
+}): ColumnDef<OverviewDisplayRow> {
+  return {
+    id: 'title',
+    header,
+    cell: OverviewTitleCell,
+    meta: { ...meta, renderTitle },
+  };
 }
 
 function SessionOverviewPanelInner({
@@ -2318,10 +2346,9 @@ function SessionOverviewPanelInner({
           stopRowClick: true,
         } satisfies DataTableColumnMeta,
       },
-      {
-        id: 'title',
+      titleColumn({
         header: t('sessionsOverview.titleColumn'),
-        cell: ({ row }) => {
+        renderTitle: ({ row }) => {
           const {
             card,
             depth,
@@ -2638,8 +2665,8 @@ function SessionOverviewPanelInner({
           width: sideSession.sideBySideActive ? 220 : 260,
           fluidWeight: 80,
           truncate: (row) => editingIdentity !== getSessionIdentity(row.card),
-        } satisfies DataTableColumnMeta<OverviewDisplayRow>,
-      },
+        },
+      }),
       {
         id: 'status',
         header: t('sessionsOverview.statusColumn'),
@@ -4246,23 +4273,21 @@ function SessionOverviewPanelInner({
           : undefined
       }
     >
-      <OverviewStackPopoverProvider>
-        <OverviewWithSideSession
-          preserveList={overviewView === 'supervisor'}
-          sideSession={sideSession}
-          host={sideSessionHost}
-          displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
-          cardsById={cardsById}
-          sessionByIdentity={sessionByIdentity}
-          registeredWorkspaces={registeredWorkspaces}
-          scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
-          panelRef={panelRef}
-          onOpenFullScreen={openSessionFullScreen}
-          onOpenInNewTab={openInNewTab}
-        >
-          {overviewContent}
-        </OverviewWithSideSession>
-      </OverviewStackPopoverProvider>
+      <OverviewWithSideSession
+        preserveList={overviewView === 'supervisor'}
+        sideSession={sideSession}
+        host={sideSessionHost}
+        displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
+        cardsById={cardsById}
+        sessionByIdentity={sessionByIdentity}
+        registeredWorkspaces={registeredWorkspaces}
+        scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
+        panelRef={panelRef}
+        onOpenFullScreen={openSessionFullScreen}
+        onOpenInNewTab={openInNewTab}
+      >
+        {overviewContent}
+      </OverviewWithSideSession>
     </OverviewRetargetProvider>
   );
 }

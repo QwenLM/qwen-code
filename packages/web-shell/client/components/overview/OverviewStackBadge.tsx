@@ -4,14 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useMemo,
-  useState,
-  type ReactNode,
-} from 'react';
+import { useMemo, useState } from 'react';
 import { ListTreeIcon } from 'lucide-react';
 import {
   selectStackMemberDeliveryPr,
@@ -32,46 +25,6 @@ type Translate = (
   vars?: Record<string, string | number>,
 ) => string;
 
-interface OverviewStackPopoverState {
-  openKeys: ReadonlySet<string>;
-  setOpen: (key: string, open: boolean) => void;
-}
-
-const OverviewStackPopoverContext =
-  createContext<OverviewStackPopoverState | null>(null);
-
-export function OverviewStackPopoverProvider({
-  children,
-}: {
-  children: ReactNode;
-}) {
-  const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const setOpen = useCallback((key: string, open: boolean) => {
-    setOpenKeys((previous) => {
-      if (previous.has(key) === open) return previous;
-      const next = new Set(previous);
-      if (open) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-  }, []);
-  const value = useMemo(() => ({ openKeys, setOpen }), [openKeys, setOpen]);
-  return (
-    <OverviewStackPopoverContext.Provider value={value}>
-      {children}
-    </OverviewStackPopoverContext.Provider>
-  );
-}
-
-function useOverviewStackOpen(key: string): [boolean, (open: boolean) => void] {
-  const shared = useContext(OverviewStackPopoverContext);
-  const [localOpen, setLocalOpen] = useState(false);
-  if (!shared) return [localOpen, setLocalOpen];
-  return [shared.openKeys.has(key), (open) => shared.setOpen(key, open)];
-}
-
 export function OverviewStackBadge({
   stack,
   groupMembers,
@@ -87,14 +40,7 @@ export function OverviewStackBadge({
   onOpenCard: (card: SessionCard) => void;
   t: Translate;
 }) {
-  const popoverKey = JSON.stringify([
-    stack.stackMembers
-      .map((member) => `${member.workspaceCwd ?? ''}\u0000${member.sessionId}`)
-      .sort(),
-    currentSessionId,
-    Boolean(groupMembers),
-  ]);
-  const [open, setOpen] = useOverviewStackOpen(popoverKey);
+  const [open, setOpen] = useState(false);
   const visibleCards = useMemo(
     () => groupMembers ?? stack.stackChain.map((id) => cardsById.get(id)),
     [groupMembers, stack.stackChain, cardsById],

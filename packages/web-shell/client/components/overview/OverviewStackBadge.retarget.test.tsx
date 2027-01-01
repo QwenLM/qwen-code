@@ -275,13 +275,16 @@ describe('overview stack retarget', () => {
     expect(action('trigger')).not.toBeNull();
   });
 
-  it('withholds dispatch for an archived target', async () => {
-    const sessions = stack();
-    sessions[1]!.archivedAt = '2027-01-01T00:00:00.000Z';
-    render({ sessions });
-    await click(0);
-    expect(action('trigger')).toBeNull();
-  });
+  it.each([{ archivedAt: '2027-01-01T00:00:00.000Z' }, { isArchived: true }])(
+    'withholds dispatch for an archived target (%o)',
+    async (archive) => {
+      const sessions = stack();
+      sessions[1] = { ...sessions[1]!, ...archive };
+      render({ sessions });
+      await click(0);
+      expect(action('trigger')).toBeNull();
+    },
+  );
 
   it('withholds dispatch for a target with a removed worktree', async () => {
     const sessions = stack();
@@ -383,90 +386,80 @@ describe('overview stack retarget', () => {
     expect(action('trigger')).not.toBeNull();
   });
 
-  it('queues a second target while the caller already has a send in flight', async () => {
-    const parent = stack()[0]!;
-    const childB: DaemonSessionSummary = {
-      sessionId: 'child-b',
-      workspaceCwd: '/repo',
-      prs: [
-        {
-          number: 62,
-          url: 'https://github.com/acme/widgets/pull/62',
-          state: 'open',
-          headRefName: 'feat/b',
-          baseRefName: 'feat/0',
-        },
-      ],
-    };
-    const childC: DaemonSessionSummary = {
-      sessionId: 'child-c',
-      workspaceCwd: '/repo',
-      prs: [
-        {
-          number: 63,
-          url: 'https://github.com/acme/widgets/pull/63',
-          state: 'open',
-          headRefName: 'feat/c',
-          baseRefName: 'feat/0',
-        },
-      ],
-    };
-    const sessions = [parent, childB, childC];
-    const parentCard = deriveSessionCards(sessions, 'parent', [], '/repo').find(
-      (card) => card.sessionId === 'parent',
-    )!;
+  async function openSecondTarget() {
+    const sessions = stack();
+    sessions[2]!.prs![0]!.baseRefName = 'feat/0';
     const first = Promise.withResolvers<void>();
-    send
-      .mockImplementationOnce(() => first.promise)
-      .mockResolvedValue(undefined);
-    act(() => {
-      root.render(
-        <I18nProvider language="en">
-          <WebShellPortalRootContext.Provider value={portal}>
-            <OverviewRetargetProvider
-              callerId="parent"
-              workspaceCwd="/repo"
-              sessions={sessions}
-              send={send}
-            >
-              <OverviewRetarget
-                members={[childB, childC]}
-                visibleCards={[parentCard]}
-                anchorId="parent"
-              />
-            </OverviewRetargetProvider>
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      );
-    });
-    const triggers = () =>
-      Array.from(
-        host.querySelectorAll<HTMLButtonElement>(
-          '[data-testid="overview-retarget-trigger"]',
-        ),
-      );
-    const confirm = () =>
-      host.querySelector<HTMLButtonElement>(
-        '[data-testid="overview-retarget-confirm"]',
-      );
-    expect(triggers()).toHaveLength(2);
-    await act(async () => triggers()[0]!.click());
-    await act(async () => confirm()!.click());
+    send.mockReturnValueOnce(first.promise);
+    render({ sessions });
+    await click(0);
+    await click('trigger');
+    await click('confirm');
+    expect(send).toHaveBeenCalledWith('child', expect.stringContaining('#42'));
+    await click('trigger');
+    expect(document.activeElement).toBe(action('cancel'));
+    return { first, sessions };
+  }
+
+  it('queues a second target while the caller already has a send in flight', async () => {
+    const { first, sessions } = await openSecondTarget();
+    await click('confirm');
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]![0]).toBe('child-b');
-    await act(async () => triggers()[0]!.click());
-    await act(async () => confirm()!.click());
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(host.querySelector('[role="alert"]')).toBeNull();
+    render({ sessions: structuredClone(sessions) });
     await act(async () => first.resolve());
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
-    expect(send.mock.calls[1]![0]).toBe('child-c');
-    await vi.waitFor(() =>
-      expect(
-        host.querySelectorAll('[role="status"]').length,
-      ).toBeGreaterThanOrEqual(2),
-    );
-    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(send.mock.calls.map(([id]) => id)).toEqual(['child', 'grandchild']);
+    expect(portal.querySelectorAll('[role="status"]')).toHaveLength(2);
+    expect(portal.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it.each(['accepted', 'refused'])(
+    'keeps focus on a sibling confirmation when a request is %s',
+    async (result) => {
+      const { first } = await openSecondTarget();
+      const cancel = action('cancel');
+      await act(async () => {
+        if (result === 'accepted') first.resolve();
+        else first.reject(new Error('denied'));
+      });
+      expect(document.activeElement).toBe(cancel);
+      expect(action('confirm')).not.toBeNull();
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    'base',
+    'owner',
+    'retargeted',
+    'archived',
+    'access',
+    'caller',
+    'unmount',
+  ])('drops the queued request after a change to %s', async (change) => {
+    const { first, sessions } = await openSecondTarget();
+    await click('confirm');
+    expect(send).toHaveBeenCalledTimes(1);
+    const next = structuredClone(sessions);
+    if (change === 'base') next[0]!.prs![0]!.baseRefName = 'stable';
+    if (change === 'owner') next.push({ ...next[2]!, sessionId: 'copy' });
+    if (change === 'retargeted') next[2]!.prs![0]!.baseRefName = 'release/1';
+    if (change === 'archived') next[2]!.isArchived = true;
+    if (change === 'unmount') act(() => root.render(null));
+    else {
+      render({
+        sessions: next,
+        writable: change !== 'access',
+        caller: change === 'caller' ? 'other' : 'parent',
+      });
+    }
+    await act(async () => first.resolve());
+    expect(send).toHaveBeenCalledTimes(1);
+    if (change === 'unmount') return;
+    render({ sessions });
+    expect(action('confirm')).toBeNull();
+    await click('trigger');
+    await click('confirm');
+    expect(send.mock.calls.map(([id]) => id)).toEqual(['child', 'grandchild']);
   });
 
   it('does not show a caller receipt to a different caller in the same workspace', async () => {

@@ -84,8 +84,8 @@ for (const width of [1280, 375]) {
       .getByRole('button', { name: 'Session Overview', exact: true })
       .click();
     const panel = page.locator('[data-web-shell-session-panel]');
-    const badge = panel.locator('[data-web-shell-overview-stack="1/2"]');
-    await expect(badge).toBeVisible();
+    const badge = panel.locator('[data-web-shell-overview-stack^="1/"]');
+    await expect(badge).toHaveAttribute('data-web-shell-overview-stack', '1/2');
     const overviewUrl = page.url();
     const sends: Array<{ path: string; body: Record<string, unknown> }> = [];
     await page.route(
@@ -96,6 +96,23 @@ for (const width of [1280, 375]) {
         sends.push({
           path: new URL(request.url()).pathname,
           body: request.postDataJSON() as Record<string, unknown>,
+        });
+        scenario.sessions.push({
+          sessionId: 'next-pr',
+          workspaceCwd: caller.workspaceCwd,
+          displayName: 'Next PR',
+          clientCount: 0,
+          hasActivePrompt: false,
+          prs: [
+            {
+              number: 43,
+              url: 'https://github.com/acme/widgets/pull/43',
+              state: 'open',
+              source: 'create',
+              headRefName: 'feat/c',
+              baseRefName: 'feat/b',
+            },
+          ],
         });
         await route.fulfill({
           status: 202,
@@ -129,6 +146,9 @@ for (const width of [1280, 375]) {
       path: evidence('confirm'),
       animations: 'disabled',
     });
+    scenario.sessions[1]!.displayName = 'Unrelated session updated';
+    await expect(panel).toContainText('Unrelated session updated');
+    await expect(cancel).toBeFocused();
     await cancel.click();
     await expect(confirm).toBeHidden();
     await expect(trigger).toBeFocused();
@@ -142,6 +162,8 @@ for (const width of [1280, 375]) {
     );
     await confirm.click();
     await catalogRefresh;
+    await expect(badge).toHaveAttribute('data-web-shell-overview-stack', '1/3');
+    await expect(details).toContainText('#43');
     await expect(details).toContainText('Sync request sent');
     await expect.poll(() => sends.length).toBe(1);
     expect(sends[0]).toMatchObject({
