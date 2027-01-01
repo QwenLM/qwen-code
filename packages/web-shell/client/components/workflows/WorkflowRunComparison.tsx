@@ -123,7 +123,7 @@ function recorded(run: Run) {
         ]
       : [duration, run.tokensSpent, run.agentsDispatched, run.agentsCompleted]
   ).map((n) =>
-    n != null && Number.isSafeInteger(n) && n >= 0 ? n : undefined,
+    n != null && Number.isFinite(n) && n >= 0 ? Math.round(n) : undefined,
   );
 }
 

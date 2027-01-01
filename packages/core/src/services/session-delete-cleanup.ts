@@ -45,6 +45,11 @@ import {
 } from './session-pr-service.js';
 import { sessionRecencyPath } from './session-recency.js';
 import {
+  lockDraftForCleanup,
+  removeReportDraftTemps,
+  reportDraftPathIfAddressable,
+} from './session-report-storage.js';
+import {
   removeSessionTelemetrySidecar,
   sessionTelemetrySidecarPath,
 } from './session-telemetry-sidecar.js';
@@ -60,6 +65,14 @@ import {
 
 export const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const ARCHIVE_GENERATION_SUFFIX = '.jsonl.archive-generation';
+
+export class ReportDraftCleanupError extends Error {
+  constructor(sessionId: string, cause: unknown) {
+    const detail = cause instanceof Error ? `: ${cause.message}` : '';
+    super(`Could not remove report draft for ${sessionId}${detail}`, { cause });
+    this.name = 'ReportDraftCleanupError';
+  }
+}
 
 type SidecarOp = [
   (dir: string, sessionId: string) => string,
@@ -334,6 +347,7 @@ export async function cleanupRemovedSessionFiles(
       : fs.rmSync(p, { recursive: true, force: true });
   let committed = false;
   const deferredPrunes: Array<() => Promise<number>> = [];
+  let deferredDraftError: ReportDraftCleanupError | undefined;
   try {
     if (batch && !deletion) assertOwned?.();
     const snapshotIndex = batch ? await batch.getSnapshotIndex() : undefined;
@@ -346,25 +360,62 @@ export async function cleanupRemovedSessionFiles(
     ]);
     const commit = async (lockedPaths: string[]) => {
       assertOwned?.();
-      if (deletion && !(await deletion.commitTranscripts())) return;
-      committed = true;
-      assertOwned?.();
-      await removeWorktreeSidecarsAndSnapshots(
-        states.map((s) =>
-          path.join(chatsDirs[s], `${sessionId}.worktree.json`),
-        ),
-        sessionId,
-        warn,
-        snapshotIndex,
-        {
-          deferPrune: (prune) => deferredPrunes.push(prune),
-          ...(batch ? {} : { syncSidecarUnlink: true }),
-          ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
-        },
-      );
-      for (const file of lockedPaths) {
+      const draftFile = reportDraftPathIfAddressable(projectDir, sessionId);
+      let draftLock:
+        | Awaited<ReturnType<typeof lockDraftForCleanup>>
+        | undefined;
+      let draftStat: fs.Stats | undefined;
+      try {
+        if (draftFile) {
+          try {
+            draftLock = await lockDraftForCleanup(draftFile);
+            draftLock.assertHeld();
+            draftStat = fs.lstatSync(draftFile, { throwIfNoEntry: false });
+            if (draftStat && !draftStat.isFile() && !draftStat.isSymbolicLink())
+              throw new Error('Invalid report draft');
+          } catch (error) {
+            assertOwned?.();
+            const code = (error as NodeJS.ErrnoException).code;
+            throw new Error(
+              `Could not remove report draft for ${sessionId}${code ? ` (${code})` : ''}`,
+            );
+          }
+        }
+        if (deletion && !(await deletion.commitTranscripts())) return;
+        committed = true;
         assertOwned?.();
-        await unlinkFile(file);
+        if (draftFile && draftLock) {
+          try {
+            draftLock.assertHeld();
+            if (draftStat) unlinkFileIfPresent(draftFile);
+            await removeReportDraftTemps(draftFile, () => {
+              assertOwned?.();
+              draftLock?.assertHeld();
+            });
+          } catch (error) {
+            deferredDraftError = new ReportDraftCleanupError(sessionId, error);
+            warn(`Could not remove report draft for ${sessionId}`);
+          }
+        }
+        await removeWorktreeSidecarsAndSnapshots(
+          states.map((s) =>
+            path.join(chatsDirs[s], `${sessionId}.worktree.json`),
+          ),
+          sessionId,
+          warn,
+          snapshotIndex,
+          {
+            deferPrune: (prune) => deferredPrunes.push(prune),
+            ...(batch ? {} : { syncSidecarUnlink: true }),
+            ...(assertOwned ? { assertCleanupOwned: assertOwned } : {}),
+          },
+        );
+        for (const file of lockedPaths) {
+          assertOwned?.();
+          await unlinkFile(file);
+        }
+      } finally {
+        if (draftLock) await draftLock.release();
       }
     };
     const commitBoth = () =>
@@ -509,4 +560,5 @@ export async function cleanupRemovedSessionFiles(
       await rmDir(harnessSessionDir);
     }
   }
+  if (deferredDraftError) throw deferredDraftError;
 }

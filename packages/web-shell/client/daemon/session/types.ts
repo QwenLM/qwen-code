@@ -156,6 +156,7 @@ export interface DaemonConnectionState {
   followupScope?: string;
   /** Typed restore-integrity failure waiting for user intervention. */
   worktreeRestoreCode?: string;
+  retainedWorktree?: { sessionId: string; workspaceCwd: string };
   runtimeStopped?: boolean;
   runtimeStopPersistenceUnconfirmed?: boolean;
   capacityRecovery?: {
@@ -418,6 +419,8 @@ export interface DaemonPromptSettledEvent {
   promptId: string;
   outcome: DaemonPromptSettlementOutcome;
   replay?: boolean;
+  /** Terminal for a prompt that never became the session's active turn. */
+  queued?: boolean;
   /**
    * The client that submitted the prompt, from the terminal frame's
    * envelope. Lets a submitter recognise its own turn when the admission

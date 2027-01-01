@@ -792,4 +792,17 @@ fi`,
       filter: 'blob:none',
     });
   });
+
+  it('passes packages/desktop/scripts/test-release.js against desktop-release.yml', () => {
+    const result = spawnSync(
+      process.execPath,
+      [join(root, 'packages/desktop/scripts/test-release.js')],
+      {
+        cwd: join(root, 'packages/desktop'),
+        encoding: 'utf8',
+      },
+    );
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain('Desktop release helper checks passed.');
+  });
 });

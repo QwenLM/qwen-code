@@ -61,6 +61,22 @@ approve.**
   Harness repository, and CI blocks PRs that change it without updating
   `harness-source.json`. For an urgent fix, a maintainer adds the
   `harness-edit-approved` label and re-runs `Lint & Static`.
+- Keep the two `qwen --acp` children in step. `packages/serve` and
+  `packages/acp-bridge` drive both the 0.x child (`packages/cli`,
+  `packages/core`) and the new one (`packages/qwen`). When you change behavior
+  in any of these packages or in `packages/acp-protocol`, look for its
+  counterpart in `packages/qwen`: ACP methods, notifications, `_meta` keys,
+  permissions, settings, session data, and `serve` options.
+  - **Counterpart exists:** update it and its tests in the same PR. If you
+    cannot, for example because the fix belongs in the upstream Harness
+    repository, give the reason and link a follow-up under **Risk & Scope**.
+  - **No counterpart yet:** implement it or record the gap. List missing ACP
+    messages and optional handshake capabilities in
+    `packages/qwen/e2e/conformance-child.ts` and other gaps under
+    **Risk & Scope**. Make sure the daemon degrades cleanly when the child
+    lacks the feature.
+  - **Not affected** (0.x TUI only, or daemon-only logic that both children
+    share): no change needed.
 
 ## Common Commands
 
@@ -338,9 +354,10 @@ things a reviewer of _this_ codebase must check — not general advice.
 - **Check parallel implementation families outside the diff.** When changing a
   guard, error mapping, protocol field, or lifecycle path in one member of a
   family, check its twins even when untouched in the diff: ink ↔ OpenTUI;
-  REST ↔ ACP HTTP ↔ ACP WebSocket ↔ SDK; TypeScript ↔ Java record readers and
-  writers; local ↔ hosted session store; launch ↔ resume ↔ takeover; and each
-  Hook event and Hook type.
+  0.x ACP child (`packages/cli`, `packages/core`) ↔ new child (`packages/qwen`),
+  including whether a gap is recorded; REST ↔ ACP HTTP ↔ ACP WebSocket ↔ SDK;
+  TypeScript ↔ Java record readers and writers; local ↔ hosted session store;
+  launch ↔ resume ↔ takeover; and each Hook event and Hook type.
 
 ## GitHub Operations
 

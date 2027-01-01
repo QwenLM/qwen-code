@@ -6521,11 +6521,22 @@ describe('App session callbacks', () => {
       .querySelector('[data-testid="terminal-panel"]')
       ?.getAttribute('data-terminal-id');
     expect(terminalId).toBeTruthy();
-    act(() =>
-      container
-        .querySelector<HTMLButtonElement>('button[aria-label="Close Terminal"]')
-        ?.click(),
+    const close = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Terminate and close: Terminal"]',
     );
+    expect(close).not.toBeNull();
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    act(() => close?.click());
+    expect(confirm).toHaveBeenCalledWith(
+      expect.stringContaining('Running commands may stop'),
+    );
+    expect(mockReleaseWebTerminal).not.toHaveBeenCalled();
+    expect(close?.isConnected).toBe(true);
+    act(() => close?.click());
+    confirm.mockRestore();
     expect(mockReleaseWebTerminal).toHaveBeenCalledWith(terminalId);
   });
 

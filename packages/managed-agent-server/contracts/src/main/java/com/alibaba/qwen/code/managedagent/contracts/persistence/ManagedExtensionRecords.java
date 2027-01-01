@@ -36,7 +36,7 @@ public final class ManagedExtensionRecords {
             "history_maintenance", "channel_route", "channel_delivery",
             "schedule", "automation_run", "child_run", "child_acceptance",
             "memory_job", "monitor_run", "goal_state", "todo_state",
-            "plan_mode", "team_state", "team_task", "team_message",
+            "rules_state", "plan_mode", "team_state", "team_task", "team_message",
             "team_plan", "session_message", "session_command",
             "session_metadata", "file_history", "session_source",
             "hosted_harness_release");

@@ -407,8 +407,6 @@ import {
   type BridgeSessionTurnIndexPageRequest,
   type BridgeGenerationStreamEvent,
   type BridgeWorkspaceGenerationStreamEvent,
-  type WorkspaceStatusParams,
-  type WorkspaceStatusResult,
   type BridgePromptContentBlock,
   type BridgePromptRequest,
 } from '../bridgeTypes.js';
@@ -1751,6 +1749,7 @@ function broadcastTurnComplete(
         ...(meta?.[META_KEYS.promptBlocked] === true
           ? { promptBlocked: true }
           : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2047,6 +2046,7 @@ function broadcastTurnError(
         ...(toolCallCount !== undefined ? { toolCallCount } : {}),
         ...(toolCallLimit !== undefined ? { toolCallLimit } : {}),
         ...(promptId ? { promptId } : {}),
+        ...(mutateTurnState ? {} : { queuedOnly: true }),
       },
       ...(originatorClientId ? { originatorClientId } : {}),
     });
@@ -2284,7 +2284,8 @@ function publishPromptTerminal(
     return;
   }
   pendingEntry.terminalPublished = true;
-  clearSessionRetryStatus(entry);
+  const mutateTurnState = pendingEntry.state === 'running';
+  if (mutateTurnState) clearSessionRetryStatus(entry);
   appendPromptLedgerBestEffort(
     entry,
     promptLedgerTerminalRecord(pendingEntry, terminal, awaitingUserInput),
@@ -2298,7 +2299,6 @@ function publishPromptTerminal(
   // `activePromptId` is already cleared when a genuine active terminal
   // lands here. Queued terminals publish their event alone and must
   // neither set nor clear session-scoped turn state.
-  const mutateTurnState = pendingEntry.state === 'running';
   if (mutateTurnState) {
     // Written before the terminal is published so a client that observed the
     // terminal and then starts a live-state request cannot read a stale
@@ -2751,12 +2751,18 @@ export function createSessionControlPlane(
   const shardingEnabled =
     !executionEngines && Number.isFinite(maxSessionsPerChild);
   const defaultSessionScope = opts.sessionScope ?? 'single';
-  // Resolved once beside the other option defaults: this default is
-  // load-bearing for every non-daemon consumer, and reading `?? true` inline
-  // would let a second `initialize` site drift away from it.
-  const delegateReadTextFileToClient =
-    opts.delegateReadTextFileToClient ?? true;
-  const stagingEnabled = opts.stageLargeSameHostWrites === true;
+  const hostFs = !opts.privateTranscript;
+  const readLocalTranscriptPage = hostFs
+    ? opts.readLocalTranscriptPage
+    : undefined;
+  const readLocalWorkflowHistory = hostFs
+    ? opts.readLocalWorkflowHistory
+    : undefined;
+  // Omitting the adapter would fall back to BridgeClient's inline host proxy.
+  const denyHostFile = async (): Promise<never> => {
+    throw new Error('Host filesystem is unavailable to private children');
+  };
+  const stagingEnabled = hostFs && opts.stageLargeSameHostWrites === true;
   const staging = createSameHostStagingManager(stagingEnabled);
   // `undefined` → default 128 (see `ServeOptions.maxSessions` for sizing).
   // `0` → explicitly unlimited (operator opt-out).
@@ -3459,7 +3465,7 @@ export function createSessionControlPlane(
   } = promptSettledClose;
   const attachFastPath = createSessionAttachFastPath({
     statusCache,
-    hasLocalTranscriptReader: opts.readLocalTranscriptPage !== undefined,
+    hasLocalTranscriptReader: readLocalTranscriptPage !== undefined,
     runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
     generatedUiRefreshCacheTtlMs: opts.generatedUiRefreshCacheTtlMs,
     isEntryLive: (entry: SessionEntry) => byId.get(entry.sessionId) === entry,
@@ -5205,7 +5211,9 @@ export function createSessionControlPlane(
       // adapter into BridgeClient's fs proxy methods. Tests + Mode A
       // consumers + channels / IDE companion omit it; BridgeClient
       // falls back to its inline fs proxy.
-      opts.fileSystem,
+      hostFs
+        ? opts.fileSystem
+        : { readText: denyHostFile, writeText: denyHostFile },
       // §2.3: centralised model_switched publish — keeps cache + generation
       // update atomic. BridgeClient calls this instead of inlining publish.
       (entry, modelId, originator, subscriptionSignedOut) =>
@@ -5382,6 +5390,7 @@ export function createSessionControlPlane(
       async (reportedEntry, timestamp) => {
         const entry = byId.get(reportedEntry.sessionId);
         if (entry === reportedEntry) entry.lastUserPromptAt = timestamp;
+        if (!hostFs) return;
         await new SessionService(reportedEntry.workspaceCwd, {
           runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         }).setLastUserPromptAt(reportedEntry.sessionId, timestamp);
@@ -5635,7 +5644,10 @@ export function createSessionControlPlane(
     telemetry,
     initialRuntimeEpoch,
     runtimeEpochSource,
-    delegateReadTextFileToClient,
+    fileCapabilities: {
+      readTextFile: hostFs && (opts.delegateReadTextFileToClient ?? true),
+      writeTextFile: hostFs,
+    },
     desktopProject: Boolean(opts.previewDesktopProject),
     ...(stagingEnabled
       ? { getSameHostStaging: () => staging.getCapability() }
@@ -6279,6 +6291,7 @@ export function createSessionControlPlane(
         boundWorkspace,
         baseCommit,
         Boolean(branch || worktree),
+        hostFs,
       );
       const entry = createSessionEntry(
         ci,
@@ -7124,16 +7137,16 @@ export function createSessionControlPlane(
       try {
         const result = await withTimeout(
           raceLongLived(
-            info.connection.extMethod(method, {
+            requestChild(info.connection, method, {
               serverName,
               cwd: boundWorkspace,
-            }),
+            } as ParamsOf<DaemonToChildRequests, M>),
             getChannelClosedReject(info),
           ),
           initTimeoutMs,
           method,
         );
-        cache.set(serverName, result as ResultOf<DaemonToChildRequests, M>);
+        cache.set(serverName, result);
       } catch (error) {
         await harness.retireChannelOnTimeout(
           info.harness,
@@ -7204,12 +7217,12 @@ export function createSessionControlPlane(
     return current;
   };
 
-  const requestWorkspaceStatus = async <M extends string, T>(
+  const requestWorkspaceStatus = async <M extends keyof DaemonToChildRequests>(
     method: M,
-    idle: () => WorkspaceStatusResult<M, T>,
-    params?: WorkspaceStatusParams<M>,
+    idle: () => ResultOf<DaemonToChildRequests, M>,
+    params?: Omit<ParamsOf<DaemonToChildRequests, M>, 'cwd'>,
     managedServerNames?: ReadonlySet<string>,
-  ): Promise<WorkspaceStatusResult<M, T>> => {
+  ): Promise<ResultOf<DaemonToChildRequests, M>> => {
     const info = liveChannelInfo();
     if (!info) {
       if (
@@ -7219,18 +7232,18 @@ export function createSessionControlPlane(
         return {
           ...workspaceMcpStatusCache,
           source: 'cache',
-        } as unknown as WorkspaceStatusResult<M, T>;
+        } as ResultOf<DaemonToChildRequests, M>;
       }
       return idle();
     }
     const requestRuntimeEpoch = info.harness.runtimeEpoch;
     return await withWorkspaceStatusRead(info, async () => {
-      let response = await withTimeout(
+      let response: unknown = await withTimeout(
         raceLongLived(
-          info.connection.extMethod(method, {
+          requestChild(info.connection, method, {
             ...params,
             cwd: boundWorkspace,
-          }),
+          } as ParamsOf<DaemonToChildRequests, M>),
           getChannelClosedReject(info),
         ),
         initTimeoutMs,
@@ -7252,9 +7265,9 @@ export function createSessionControlPlane(
         };
       }
       if (method === SERVE_STATUS_EXT_METHODS.workspaceMcp) {
-        const rawStatus = response as unknown as ServeWorkspaceMcpStatus;
+        const rawStatus = response as ServeWorkspaceMcpStatus;
         if (!Array.isArray(rawStatus.servers)) {
-          return response as unknown as WorkspaceStatusResult<M, T>;
+          return response as ResultOf<DaemonToChildRequests, M>;
         }
         const rawServers = rawStatus.servers;
         const effectiveManagedServerNames = new Set([
@@ -7266,7 +7279,7 @@ export function createSessionControlPlane(
             effectiveManagedServerNames,
             workspaceMcpStatusCache,
             rawStatus,
-          ) as unknown as typeof response;
+          );
         }
         const status = response as {
           discoveryState?: unknown;
@@ -7305,10 +7318,9 @@ export function createSessionControlPlane(
           rawServers,
           initTimeoutMs,
         );
-        workspaceMcpStatusCache =
-          response as unknown as ServeWorkspaceMcpStatus;
+        workspaceMcpStatusCache = response as ServeWorkspaceMcpStatus;
       }
-      return response as unknown as WorkspaceStatusResult<M, T>;
+      return response as ResultOf<DaemonToChildRequests, M>;
     });
   };
 
@@ -7653,6 +7665,7 @@ export function createSessionControlPlane(
         modelId,
         previousModelId,
         modelsState: entry.advertisedModels,
+        initialSelection: !entry.hasAdmittedPrompt,
         reconciled: opts?.reconciled,
         subscriptionSignedOut,
       }),
@@ -7891,6 +7904,7 @@ export function createSessionControlPlane(
         recencyAt: options.recencyAt,
         freshZeroTurn: options.freshZeroTurn,
         lifecycleReason: options.lifecycleReason,
+        hostFs,
       },
     );
     const rawEntry: SessionEntry = {
@@ -7916,6 +7930,7 @@ export function createSessionControlPlane(
       artifacts: new SessionArtifactStore({
         sessionId,
         workspaceCwd,
+        allowWorkspaceArtifacts: hostFs,
         videoOutputCwd: () => entry.effectiveCwd,
         runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
         persistence: createSessionArtifactPersistence(ci.connection, sessionId),
@@ -7948,7 +7963,9 @@ export function createSessionControlPlane(
       sideRequestCount: 0,
       checkoutSideRequestCount: 0,
       branchSourceCapacityHoldCount: 0,
-      ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
+      ...(hostFs && opts.promptLedger
+        ? { promptLedger: opts.promptLedger }
+        : {}),
       pendingPromptList: [],
       terminalTurnStatuses: new Map(),
       enrichedTerminalPromptIds: new Set(),
@@ -7990,9 +8007,11 @@ export function createSessionControlPlane(
       entry.prepareArtifactWorkspace = () =>
         prepareStandaloneArtifactWorkspace(entry);
     }
-    void new SessionService(entry.workspaceCwd, {
-      runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-    }).setLastUserPromptAt(entry.sessionId, undefined);
+    if (hostFs) {
+      void new SessionService(entry.workspaceCwd, {
+        runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+      }).setLastUserPromptAt(entry.sessionId, undefined);
+    }
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
     sessionReaper.start();
@@ -8560,7 +8579,7 @@ export function createSessionControlPlane(
 
   const requestSessionTranscriptPage = createTranscriptPageReader({
     lookup: (id) => byId.get(id),
-    readLocal: opts.readLocalTranscriptPage,
+    readLocal: readLocalTranscriptPage,
     viaChannel: requestSessionTranscriptPageViaChannel,
     timeoutMs: Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
   });
@@ -9718,7 +9737,7 @@ export function createSessionControlPlane(
         : undefined;
       const prefetchController =
         action === 'load' &&
-        opts.readLocalTranscriptPage &&
+        readLocalTranscriptPage &&
         restoreChannel.harness.executionEngine !== 'managed'
           ? new AbortController()
           : undefined;
@@ -9981,7 +10000,7 @@ export function createSessionControlPlane(
       }
 
       const restoredTimeline =
-        ci.harness.executionEngine === 'managed'
+        !hostFs || ci.harness.executionEngine === 'managed'
           ? {}
           : await preloadRestoredSessionTimeline(
               workspaceKey,
@@ -10152,7 +10171,9 @@ export function createSessionControlPlane(
           state._meta['hasRunningBackgroundTasks'];
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
-      hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      if (hostFs) {
+        hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      }
       entry.resumeFromZero = resume;
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
@@ -14205,6 +14226,7 @@ export function createSessionControlPlane(
         const artifacts = new SessionArtifactStore({
           sessionId,
           workspaceCwd: expectation.child.canonicalPath,
+          allowWorkspaceArtifacts: hostFs,
           runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
           persistence: createSessionArtifactPersistence(
             entry.connection,
@@ -15222,14 +15244,16 @@ export function createSessionControlPlane(
       return requestWorkspaceStatus(method, idle, params);
     },
 
-    async invokeWorkspaceCommand<T>(
-      method: string,
-      params?: Record<string, unknown>,
+    async invokeWorkspaceCommand<M extends keyof DaemonToChildRequests>(
+      method: M,
+      request: ParamsOf<DaemonToChildRequests, M>,
       invokeOpts?: { timeoutMs?: number },
     ) {
+      type Result = ResultOf<DaemonToChildRequests, M>;
+      const params = request as Record<string, unknown>;
       if (
         method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh &&
-        params?.['sessionIds'] !== undefined
+        params['sessionIds'] !== undefined
       ) {
         const rawSessionIds = params['sessionIds'];
         if (
@@ -15286,10 +15310,11 @@ export function createSessionControlPlane(
               harness.withWorkspaceControl(info.harness, async () =>
                 withTimeout(
                   raceLongLived(
-                    requestChild(info.connection, method, {
-                      ...(params as SkillsRefreshParams),
-                      sessionIds,
-                    }),
+                    requestChild(
+                      info.connection,
+                      SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+                      { ...(params as SkillsRefreshParams), sessionIds },
+                    ),
                     getChannelClosedReject(info),
                   ),
                   invokeOpts?.timeoutMs ?? initTimeoutMs,
@@ -15310,7 +15335,7 @@ export function createSessionControlPlane(
           result.configsRefreshed += counts.configsRefreshed ?? 0;
           result.configsFailed += counts.configsFailed ?? 0;
         });
-        return result as T;
+        return result as Result;
       }
       if (
         method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh &&
@@ -15322,8 +15347,8 @@ export function createSessionControlPlane(
           sessionsFailed: 0,
           configsRefreshed: 0,
           configsFailed: 0,
-          reason: params?.['reason'] ?? 'all',
-        } as T;
+          reason: params['reason'] ?? 'all',
+        } as Result;
       }
       // Workspace directory management must work before the first session
       // exists: the Settings panel edits it for a freshly opened workspace.
@@ -15332,16 +15357,16 @@ export function createSessionControlPlane(
         method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan;
       const invoke = async (info: ChannelInfo) => {
-        const run = async (): Promise<T> => {
+        const run = async (): Promise<Result> => {
           const timeout = invokeOpts?.timeoutMs ?? initTimeoutMs;
           const pending = raceLongLived(
-            info.connection.extMethod(method, params ?? {}),
+            requestChild(info.connection, method, request),
             getChannelClosedReject(info),
           );
           const response = await withTimeout(
             method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-              params?.['generatedUiOnly'] !== true &&
-              params?.['modelPreferencesOnly'] !== true
+              params['generatedUiOnly'] !== true &&
+              params['modelPreferencesOnly'] !== true
               ? trackApprovalModeReload(info, pending)
               : pending,
             timeout,
@@ -15349,7 +15374,7 @@ export function createSessionControlPlane(
           );
           if (
             method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
-            typeof params?.['serverName'] === 'string'
+            typeof params['serverName'] === 'string'
           ) {
             invalidateWorkspaceMcpDetailCache(params['serverName']);
             await requestWorkspaceStatus(
@@ -15363,7 +15388,7 @@ export function createSessionControlPlane(
               new Set([params['serverName']]),
             );
           }
-          return response as T;
+          return response as Result;
         };
         return isWorkspaceContextInvalidatingMethod(method)
           ? statusCache.withChannelContextMutation(info, run)
@@ -15380,7 +15405,7 @@ export function createSessionControlPlane(
             primary,
             primaryResult,
             method,
-            params,
+            request,
             invokeOpts?.timeoutMs ?? initTimeoutMs,
           );
         return isShardFanoutMethod(method)
@@ -15391,7 +15416,7 @@ export function createSessionControlPlane(
         return await withEnsuredWorkspaceControl(async (primary) => {
           const primaryResult = await invoke(primary);
           if (shardingEnabled) {
-            return (await fanOutToSiblings(primary, primaryResult)) as T;
+            return (await fanOutToSiblings(primary, primaryResult)) as Result;
           }
           return primaryResult;
         });
@@ -15407,7 +15432,7 @@ export function createSessionControlPlane(
           : undefined;
       const retireOnWorkspaceControlTimeout = !(
         method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-        params?.['modelPreferencesOnly'] === true
+        params['modelPreferencesOnly'] === true
       );
       if (!change || (!info && change.persistedByControl)) {
         if (!info) {
@@ -15420,13 +15445,13 @@ export function createSessionControlPlane(
           retireOnWorkspaceControlTimeout,
         );
         if (shardingEnabled) {
-          return (await fanOutToSiblings(info, primaryResult)) as T;
+          return (await fanOutToSiblings(info, primaryResult)) as Result;
         }
         return primaryResult;
       }
       // Other engines still need a change already on disk when workspace
       // control failed or is not live.
-      let result: T | undefined;
+      let result: Result | undefined;
       let controlError: unknown;
       if (info) {
         try {
@@ -15460,7 +15485,7 @@ export function createSessionControlPlane(
       if (skillsRefreshFailed) {
         throw new Error('User Skill settings did not reach every session');
       }
-      return result as T;
+      return result as Result;
     },
 
     async isWorkspaceMemoryRememberAvailable(): Promise<boolean> {
@@ -15683,7 +15708,7 @@ export function createSessionControlPlane(
             SERVE_STATUS_EXT_METHODS.sessionTasks,
             p,
           ),
-        readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
+        readLocalWorkflowHistory,
         lookupEntry: () => entryBeforeTasks,
         fallbackCwd: boundWorkspace,
       });
@@ -17904,6 +17929,7 @@ export function createSessionControlPlane(
         await clearLiveSessionPromptTime(
           entry,
           opts.artifactSnapshotRuntimeBaseDir,
+          hostFs,
         );
         entry.turnErrorEvent = undefined;
         // Clear both reconnect replay and compacted content before publishing
@@ -18194,6 +18220,7 @@ export function createSessionControlPlane(
         await clearLiveSessionPromptTime(
           entry,
           opts.artifactSnapshotRuntimeBaseDir,
+          hostFs,
         );
         entry.events.resetReplay();
         const survivingReplay = entry.events.seedReplayEvents(

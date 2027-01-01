@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonSessionAgentTaskStatus,
@@ -1036,6 +1037,93 @@ describe('TasksStatusMessage workflow details', () => {
       expect(controlWorkflowTaskMock).not.toHaveBeenCalled();
     },
   );
+
+  it('hides Resume on historical paused tasks and hides recovery actions on stale sessions', () => {
+    const historicalPaused = renderPanel(
+      [workflowTask({ status: 'paused', isHistorical: true })],
+      { embedded: true },
+    );
+    act(() =>
+      historicalPaused.querySelector<HTMLElement>('[aria-expanded]')!.click(),
+    );
+    expect(
+      Array.from(historicalPaused.querySelectorAll('button')).map(
+        (b) => b.textContent,
+      ),
+    ).not.toContain('Resume');
+
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
+    for (const [status, isHistorical, label] of [
+      ['paused', false, 'Resume'],
+      ['failed', true, 'Retry failed path'],
+      ['completed', true, 'Rerun all'],
+    ] as const) {
+      const container = renderPanel([workflowTask({ status, isHistorical })], {
+        embedded: true,
+      });
+      act(() =>
+        container.querySelector<HTMLElement>('[aria-expanded]')!.click(),
+      );
+      expect(
+        Array.from(container.querySelectorAll('button')).map(
+          (b) => b.textContent,
+        ),
+      ).not.toContain(label);
+    }
+  });
+
+  it('closes an open recovery dialog when the same task updates to another session in place', async () => {
+    const task = workflowTask({ status: 'failed', isHistorical: true });
+    const container = renderPanel([task], {
+      embedded: true,
+      sessionId: 'session-1',
+    });
+    const entry = mounted.at(-1)!;
+    act(() => container.querySelector<HTMLElement>('[aria-expanded]')!.click());
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Retry failed path')!
+        .click(),
+    );
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    Object.assign(connectionState, {
+      sessionId: 'session-2',
+      commandsSessionId: 'session-2',
+    });
+    const actGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      flushSync(() =>
+        entry.root.render(
+          <I18nProvider language="en">
+            <TranscriptRenderModeProvider value="interactive">
+              <TasksStatusMessage
+                embedded
+                manageActiveEvent={false}
+                message={{
+                  snapshot: {
+                    v: 1,
+                    sessionId: 'session-2',
+                    now: 10_000,
+                    tasks: [task],
+                  },
+                }}
+              />
+            </TranscriptRenderModeProvider>
+          </I18nProvider>,
+        ),
+      );
+    } finally {
+      actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+    }
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    await act(async () => {});
+    expect(controlWorkflowTaskMock).not.toHaveBeenCalled();
+  });
 
   it('refuses a retry the daemon says is no longer valid', async () => {
     // The daemon answers { changed: false } when the transition is no

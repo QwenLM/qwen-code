@@ -101,6 +101,8 @@ export type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 export type Messages = Record<string, MessageValue>;
 
 function actionCount(noun: string, verb = '', unit = noun): MessageValue {
@@ -2977,6 +2979,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'artifact.selectionActionRephrasePrefix': 'Rephrase this: ',
       } satisfies Messages)),
   'terminal.title': 'Terminal',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'terminal.tabs.new': 'New terminal',
+        'terminal.tabs.rename': 'Rename terminal',
+        'terminal.tabs.close': 'Terminate and close',
+        'terminal.tabs.confirm':
+          'Terminate and close these terminals? Running commands may stop. Hide the panel instead to keep them running.',
+        'terminal.tabs.duplicateTitle':
+          'A terminal with this title already exists.',
+      } satisfies Messages)),
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
     `Process exited with code ${v?.exitCode ?? '?'}`,
@@ -3216,6 +3229,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.workspaceOrderError':
     'Could not load or save workspace order. Reload and try again.',
   'sidebar.workspaceReadOnly': 'read-only',
+  'sidebar.workspaceDiff': 'Diff',
   'sidebar.workspaceTrustToOpen': 'Trust this workspace to open the session.',
   'sidebar.addWorkspace': 'Add workspace',
   'sidebar.newWorkspace': 'New workspace',
@@ -3319,6 +3333,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workspaceDirectories.removeFailed': 'Could not remove the directory',
   'sidebar.removeWorkspace': 'Remove workspace',
   'sidebar.workspaceActions': 'Workspace actions',
+  'sidebar.workerWorkspaceActions': 'Worker workspace actions',
   'sidebar.renameWorkspace': 'Rename…',
   'sidebar.renameWorkspaceTitle': 'Rename workspace',
   'sidebar.workspaceNamePrompt': 'Display name',
@@ -3419,6 +3434,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'update.restarting': 'Restarting…',
   'update.readyTitle': (v) => `Update to v${v?.version} and restart`,
   'update.manualTitle': (v) => `Update to v${v?.version} (manual)`,
+  ...(typeof __QWEN_HTML_EXPORT__ === 'undefined'
+    ? {
+        'update.adoptTitle': (v: { version?: string } | undefined) =>
+          `Update to v${v?.version} (approval needed)`,
+        'update.retryTitle': (v: { version?: string } | undefined) =>
+          v?.version ? `Retry update to v${v.version}` : 'Retry update',
+        'update.adoptButton': 'Allow and prepare update',
+        'update.adoptHint':
+          'After the update, Local Managed will use the runtime from Qwen’s versioned cache. Your original runtime will not be modified.',
+      }
+    : {}),
   'update.manualHint':
     'This installation cannot be updated from the Web Shell. Update guidance:',
   'update.failed':
@@ -3965,11 +3991,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
   'prCommand.usage':
-    'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'Usage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
   'prCommand.invalidRef':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+    'Invalid PR reference. Usage: /pr [number|url|~number|unbind <number|url>|depends <delivery-url> (<upstream-url> [--if-empty]|clear)]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':
@@ -6653,6 +6679,38 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'worktreeRestore.capacity':
+          'The server has reached its session or process limit. Check again when capacity is available.',
+        'worktreeRestore.untrusted':
+          'The workspace is not trusted. Verify the original directory and review its trust settings.',
+        'worktreeRestore.runtime':
+          'The workspace is not ready. Check its status before trying again.',
+        'worktreeRestore.unavailable':
+          'The snapshot cannot be restored. Refresh the session list and check snapshot availability in the original workspace.',
+        'worktreeRestore.busy':
+          'The session is busy. Wait for the current operation to finish, then refresh the session list.',
+        'worktreeRestore.overloaded':
+          'The server is overloaded. Check the session status again later.',
+        'worktreeRestore.unsupported':
+          'Snapshot restore is not supported here. Check the session in its original workspace.',
+        'worktreeRestore.workspace':
+          'The workspace no longer matches. Check the original workspace and session directory.',
+        'worktreeRestore.session':
+          'The session could not be uniquely located in the active list. Refresh the list and check archived sessions.',
+        'worktreeRestore.superseded':
+          'This worktree session was replaced by a newer session. Refresh the session list and open the replacement session.',
+        'worktreeRestore.checkout':
+          'The worktree is missing or inaccessible. Check the original directory and its permissions.',
+        'worktreeRestore.integrity':
+          'The worktree could not be verified. Check its ownership and metadata before making changes.',
+        'worktreeRestore.unknown':
+          'Could not confirm snapshot restoration. Check the connection and refresh the session list before retrying.',
+        'worktreeRestore.openFailed':
+          'Snapshot restored, but the session did not open. Refresh the session list and open it again.',
+      }),
   ...SCHEDULED_TASK_WEBHOOK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,

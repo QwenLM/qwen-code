@@ -6,10 +6,12 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.zone.ZoneOffsetTransition;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -25,6 +27,8 @@ import java.util.TreeSet;
  */
 public final class CronSlots {
     private static final long MINUTE_MS = 60_000L;
+    // Weekdays and leap days repeat together every 400 Gregorian years.
+    private static final int MAX_NEXT_SEARCH_MINUTES = (146_097 + 1) * 24 * 60;
     /** The offset probe behind a candidate instant; no zone folds twice in it. */
     private static final int FOLD_PROBE_MINUTES = 180;
     private static final int[][] BOUNDS = {{0, 59}, {0, 23}, {1, 31}, {1, 12},
@@ -128,9 +132,13 @@ public final class CronSlots {
 
     /** Whether one wall-clock minute matches, under Vixie day semantics. */
     public static boolean matches(Matcher matcher, LocalDateTime wall) {
-        if (!matcher.minute().contains(wall.getMinute())
-                || !matcher.hour().contains(wall.getHour())
-                || !matcher.month().contains(wall.getMonthValue())) {
+        return matcher.minute().contains(wall.getMinute())
+                && matcher.hour().contains(wall.getHour())
+                && matchesDate(matcher, wall);
+    }
+
+    private static boolean matchesDate(Matcher matcher, LocalDateTime wall) {
+        if (!matcher.month().contains(wall.getMonthValue())) {
             return false;
         }
         boolean dayOfMonth = matcher.dayOfMonth().contains(wall.getDayOfMonth());
@@ -163,6 +171,54 @@ public final class CronSlots {
                     slots.size())), true);
         }
         return new Slots(List.copyOf(slots), false);
+    }
+
+    /** Finds the first matching whole-minute instant strictly after a boundary. */
+    public static OptionalLong nextSlotAfter(Matcher matcher, ZoneId zone,
+            long boundaryMs) {
+        long minute = Math.floorDiv(boundaryMs, MINUTE_MS) + 1;
+        long end = Math.min(minute + MAX_NEXT_SEARCH_MINUTES,
+                Long.MAX_VALUE / MINUTE_MS + 1);
+        while (minute < end) {
+            long instant = minute * MINUTE_MS;
+            if (isSlot(matcher, zone, instant)) {
+                return OptionalLong.of(instant);
+            }
+            ZonedDateTime wall = at(instant, zone);
+            minute += minutesToCandidate(matcher, wall.toLocalDateTime());
+            // Wall arithmetic holds only until the offset changes. Always
+            // test the first UTC minute after a gap or fold with isSlot.
+            ZoneOffsetTransition transition = zone.getRules()
+                    .nextTransition(wall.toInstant());
+            if (transition != null) {
+                minute = Math.min(minute, Math.ceilDiv(transition.toEpochSecond(), 60));
+            }
+        }
+        return OptionalLong.empty();
+    }
+
+    private static int minutesToCandidate(Matcher matcher, LocalDateTime wall) {
+        int hour = wall.getHour();
+        int minute = wall.getMinute();
+        if (!matcher.month().contains(wall.getMonthValue())) {
+            return ((wall.toLocalDate().lengthOfMonth() - wall.getDayOfMonth() + 1)
+                    * 24 - hour) * 60 - minute;
+        }
+        if (matchesDate(matcher, wall)) {
+            if (matcher.hour().contains(hour)) {
+                for (int next = minute + 1; next < 60; next++) {
+                    if (matcher.minute().contains(next)) {
+                        return next - minute;
+                    }
+                }
+            }
+            for (int next = hour + 1; next < 24; next++) {
+                if (matcher.hour().contains(next)) {
+                    return (next - hour) * 60 - minute;
+                }
+            }
+        }
+        return (24 - hour) * 60 - minute;
     }
 
     /** Whether one whole-minute instant is a slot of the cron in the zone. */

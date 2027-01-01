@@ -655,6 +655,14 @@ export interface DaemonGitBranchesResult {
 export type {
   DaemonGitWorktree,
   DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernateBuildOutputs,
+  DaemonGitWorktreeHibernateDependencies,
+  DaemonGitWorktreeHibernateDependencyRootKind,
+  DaemonGitWorktreeHibernatePreviewResult,
+  DaemonGitWorktreeHibernateRestoreRequirements,
+  DaemonGitWorktreeHibernateSnapshot,
   DaemonGitWorktreeRemoveResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
@@ -1013,6 +1021,7 @@ export interface DaemonUpdateStatus {
   currentVersion?: string;
   latestVersion?: string;
   canInstall: boolean;
+  canAdoptRuntime?: boolean;
   instructions?: string[];
   message?: string;
 }
@@ -3891,10 +3900,10 @@ export interface DaemonSessionSavedWorkflowDetail {
   preview?: {
     error?: 'syntax' | 'determinism' | 'agent' | 'parallel' | 'pipeline';
     fanOut?: boolean;
-    agentCallSites?: number;
-    argsMaxDepth?: number;
-    warningAgents?: number;
-    warningTokens?: number;
+    agentCallSites: number;
+    argsMaxDepth: number;
+    warningAgents: number;
+    warningTokens: number;
     defaultModels?: string[];
   };
   /** Why `meta` is null although a meta block is present. */

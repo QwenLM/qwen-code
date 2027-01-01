@@ -201,6 +201,56 @@ it('updates selected IDs in place and forgets a removed pair even if it returns'
     '',
   ]);
 });
+it('rounds a recovered fractional runtime instead of hiding it', () => {
+  render(a, {
+    ...b,
+    endTime: b.startTime + 299_994.5076,
+    runtimeMs: 299_994.5076,
+    tokensSpent: 0,
+    agentsDispatched: 2,
+    agentsCompleted: 1,
+    error: INTERRUPTED_WORKFLOW_ERROR,
+  });
+  choose('A', 'a');
+  choose('B', 'b');
+  expect(rows().find((row) => row[0] === 'Duration (ms)')).toEqual([
+    'Duration (ms)',
+    '200',
+    '299995',
+    '+299795',
+  ]);
+});
+
+it('rounds fractional runtimes down below half a millisecond and rejects negative or non-finite counters', () => {
+  render(a, {
+    ...b,
+    endTime: b.startTime + 299_994.4,
+    runtimeMs: 299_994.4,
+    tokensSpent: Infinity,
+  });
+  choose('A', 'a');
+  choose('B', 'b');
+  expect(rows().find((row) => row[0] === 'Duration (ms)')).toEqual([
+    'Duration (ms)',
+    '200',
+    '299994',
+    '+299794',
+  ]);
+  expect(rows().find((row) => row[0] === 'Output tokens')).toEqual([
+    'Output tokens',
+    '0',
+    'Unknown',
+    'Unknown',
+  ]);
+  render(a, { ...b, runtimeMs: -1 });
+  expect(rows().find((row) => row[0] === 'Duration (ms)')).toEqual([
+    'Duration (ms)',
+    '200',
+    'Unknown',
+    'Unknown',
+  ]);
+});
+
 it('does not turn absent counters or synthetic checkpoint zeros into measurements', () => {
   const old = { ...b, endTime: undefined, runtimeMs: 0, agentsCompleted: NaN };
   Reflect.deleteProperty(old, 'tokensSpent');

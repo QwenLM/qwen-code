@@ -89,7 +89,10 @@ describe('handleSessionSupportedCommands', () => {
       getSkills: () => [],
     };
     await expect(
-      handleSessionSupportedCommands({}, host),
+      handleSessionSupportedCommands(
+        {} as Parameters<typeof handleSessionSupportedCommands>[0],
+        host,
+      ),
     ).rejects.toMatchObject({
       code: -32602,
     });

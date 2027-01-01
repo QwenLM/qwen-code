@@ -18,8 +18,9 @@
  *     `spent()` stays this run's own agents, as the variable has always
  *     documented.
  *
- * A saved start may further restrict this run's reported output. With a
- * directive, remaining() is the smaller of the turn and run allowances.
+ * A saved start or operator env cap may further restrict this run's reported
+ * output. With a directive, `runCap()` is clamped to the turn target and
+ * `remaining()` is the smaller of the turn and run allowances.
  * With no limits, `total` is `null` and `remaining()` is `Infinity`; `spent()`
  * still reports the turn's spend when a turn is known.
  *
@@ -169,7 +170,11 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
   }
 
   runCap(): number | null {
-    return this.source === 'directive' ? (this.runLimit ?? null) : this.total;
+    if (this.source !== 'directive') return this.total;
+    if (this.runLimit === undefined) return null;
+    return this.total === null
+      ? this.runLimit
+      : Math.min(this.runLimit, this.total);
   }
 
   remaining(): number {
@@ -232,9 +237,9 @@ export class WorkflowBudgetImpl implements WorkflowBudget {
       : undefined;
     const envCap = resolveMaxTokensPerWorkflow(env);
     const runLimit =
-      requested === undefined
+      requested === undefined && envCap === null
         ? undefined
-        : Math.min(requested, envCap ?? HARD_MAX_TOKENS_CEILING);
+        : Math.min(requested ?? Infinity, envCap ?? HARD_MAX_TOKENS_CEILING);
     if (turn && turn.budget !== null) {
       return new WorkflowBudgetImpl(turn.budget, {
         source: 'directive',

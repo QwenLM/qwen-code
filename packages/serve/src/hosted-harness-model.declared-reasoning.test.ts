@@ -16,6 +16,7 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import {
   HostedReasoningEffortUnsupportedError,
+  createHostedLoopFireClassifier,
   runHostedHarnessTextTurn,
 } from './hosted-harness-model.js';
 import type {
@@ -258,6 +259,70 @@ describe('Hosted Harness declared reasoning', () => {
       ]);
       if (models[0]!.id === MODEL || defaults)
         for (const body of requests) expect(body['custom']).toBe('kept');
+    });
+  });
+
+  describe('the review of a loop fire', () => {
+    const modelSelection =
+      vi.fn<(turnId: string) => Promise<HostedModelSelection>>();
+    const review = (
+      deps: Partial<Parameters<typeof createHostedLoopFireClassifier>[0]> = {},
+    ) =>
+      createHostedLoopFireClassifier({
+        cwd: tempDir,
+        sessionId: randomUUID(),
+        model: { id: 'gateway-model' },
+        modelSelection,
+        ...deps,
+      })({ delaySeconds: 0, prompt: 'tick', reason: 'review' }, 'loop:1');
+    beforeEach(() => {
+      modelSelection.mockReset();
+      configure([{ id: 'gateway-model' }, { id: MODEL }]);
+    });
+
+    it('runs on the selected model with its declaration', async () => {
+      modelSelection.mockResolvedValue({
+        modelId: MODEL,
+        revision: 1,
+        hostCatalog: true,
+        reasoning: { profile: 'openai-effort', ...TIERS },
+        reasoningEffort: 'none',
+      });
+      await review();
+      expect(modelSelection).toHaveBeenCalledWith('loop:1');
+      expect(requests[0]).toMatchObject({
+        model: MODEL,
+        reasoning_effort: 'none',
+      });
+    });
+
+    it('runs on a model selected directly', async () => {
+      modelSelection.mockResolvedValue({ modelId: MODEL, revision: 2 });
+      await review();
+      expect(requests[0]).toMatchObject({ model: MODEL });
+    });
+
+    it('holds the content back when its model is not available', async () => {
+      modelSelection.mockRejectedValue(new Error('model_unavailable'));
+      await expect(review()).resolves.toMatchObject({
+        allowed: false,
+        unavailable: true,
+      });
+      expect(requests).toEqual([]);
+    });
+
+    it('keeps the immutable model config of the Session', async () => {
+      modelSelection.mockResolvedValue({ modelId: MODEL, revision: 1 });
+      await review({
+        modelConfig: async () => ({
+          model: 'immutable-model',
+          authType: AuthType.USE_OPENAI,
+          baseUrl,
+          apiKey: 'synthetic-config-key',
+        }),
+      });
+      expect(modelSelection).not.toHaveBeenCalled();
+      expect(requests[0]).toMatchObject({ model: 'immutable-model' });
     });
   });
 

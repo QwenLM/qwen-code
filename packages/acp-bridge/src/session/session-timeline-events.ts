@@ -77,6 +77,7 @@ export function buildModelSwitchedEventData(options: {
   modelId: string;
   previousModelId?: string;
   modelsState?: unknown;
+  initialSelection?: boolean;
   reconciled?: boolean;
   subscriptionSignedOut?: boolean;
 }): Record<string, unknown> {
@@ -85,6 +86,7 @@ export function buildModelSwitchedEventData(options: {
     modelId,
     previousModelId,
     modelsState,
+    initialSelection,
     reconciled,
     subscriptionSignedOut,
   } = options;
@@ -99,6 +101,9 @@ export function buildModelSwitchedEventData(options: {
     ...(changed ? { previousModelId } : {}),
     ...(modelLabel ? { modelLabel } : {}),
     ...(previousModelLabel ? { previousModelLabel } : {}),
+    ...(initialSelection && !reconciled && !subscriptionSignedOut
+      ? { initialSelection: true }
+      : {}),
     ...(reconciled ? { reconciled: true } : {}),
     ...(subscriptionSignedOut ? { subscriptionSignedOut: true } : {}),
   };
@@ -108,6 +113,7 @@ export function publishReasoningEffortUpdateFromResponse(
   entry: {
     events: { publish(event: Record<string, unknown>): void };
     sessionId: string;
+    hasAdmittedPrompt: boolean;
     activePromptId?: string;
   },
   response: { configOptions?: unknown; _meta?: unknown },
@@ -127,6 +133,7 @@ export function publishReasoningEffortUpdateFromResponse(
         configOptions: response.configOptions,
         _meta: {
           ...((response._meta as Record<string, unknown> | undefined) ?? {}),
+          ...(!entry.hasAdmittedPrompt ? { qwenInitialSelection: true } : {}),
           qwenReasoningEffortChange: {
             ...(options.previousEffort
               ? { previous: options.previousEffort }

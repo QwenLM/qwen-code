@@ -1305,8 +1305,31 @@ describe('WorkflowRunsPage', () => {
       ),
     );
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
-    confirm.click();
     expect(actionsMock.controlWorkflowTask).not.toHaveBeenCalled();
+
+    // Confirming after the session switch requires reopening on the new
+    // session and dispatches only for session-b.
+    actionsMock.controlWorkflowTask.mockResolvedValueOnce({ changed: true });
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+        .click(),
+    );
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Retry failed path')!
+        .click(),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!
+        .click(),
+    );
+    expect(actionsMock.controlWorkflowTask).toHaveBeenCalledExactlyOnceWith(
+      'same',
+      'retry',
+      'session-b',
+    );
   });
 
   it('uses the generation at read time when Retry itself finishes after refresh', async () => {

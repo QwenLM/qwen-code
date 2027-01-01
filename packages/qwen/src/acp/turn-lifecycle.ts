@@ -10,29 +10,23 @@ import type {
   SessionNotification,
   StopReason,
 } from '@agentclientprotocol/sdk';
+import type {
+  BackgroundNotificationTurn,
+  BackgroundTurnStartParams,
+  BackgroundTurnStartResult,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import {
   CHILD_NOTIFICATIONS,
   START_TURN_METHOD,
 } from '@qwen-code/acp-protocol/child/methods.js';
+import type {
+  DaemonNotificationSender,
+  DaemonRequestSender,
+} from './child-protocol.js';
 import { normalizeSessionId } from './session-id.js';
 
-export type BackgroundTaskKind =
-  | 'agent'
-  | 'monitor'
-  | 'shell'
-  | 'workflow'
-  | 'video'
-  | 'peer';
-
-export interface BackgroundTurnMetadata {
-  readonly turnId: string;
-  readonly taskId: string;
-  readonly kind: BackgroundTaskKind;
-  readonly startedAt: number;
-  readonly toolUseId?: string;
-  readonly sourceTurnId?: string;
-  readonly label?: string;
-}
+export type BackgroundTaskKind = BackgroundNotificationTurn['kind'];
+export type BackgroundTurnMetadata = BackgroundNotificationTurn;
 
 export interface TurnLifecycleThreadEvent {
   kind: string;
@@ -60,14 +54,9 @@ export interface TurnLifecycleHost {
     sessionId: string,
     modelText: string | undefined,
   ): PendingBackgroundNotificationMetadata | undefined;
-  extMethod?: (
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>>;
-  extNotification?: (
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<void>;
+  shouldAdmitMcpEventNotice?(sessionId: string): boolean;
+  extMethod?: DaemonRequestSender;
+  extNotification?: DaemonNotificationSender;
   interruptTurn?(sessionId: string): Promise<void>;
   flushSessionUpdates?(sessionId: string): Promise<void> | void;
   now?: () => number;
@@ -103,6 +92,7 @@ interface ParsedTaskNotification {
   readonly agentId?: string;
   readonly toolUseId?: string;
   readonly summary?: string;
+  readonly status?: string;
 }
 
 const DEFAULT_ADMISSION_TIMEOUT_MS = 5_000;
@@ -122,10 +112,18 @@ export class TurnLifecycleController {
 
   constructor(private readonly host: TurnLifecycleHost) {}
 
-  recordForegroundPrompt(sessionId: string, promptId: string): void {
+  recordForegroundPrompt(sessionId: string, promptId?: string): void {
+    const key = normalizeSessionId(sessionId);
+    const active = this.activeTurns.get(key);
+    if (
+      active?.kind === 'background_notification' &&
+      active.rejected === true
+    ) {
+      this.settleTurn(key, active, 'cancelled', { skipFlush: true });
+    }
     if (!promptId) return;
     this.lastCompletedRpcPromptId.set(
-      normalizeSessionId(sessionId),
+      key,
       promptId.slice(0, MAX_OPTIONAL_META_CHARS),
     );
   }
@@ -284,6 +282,9 @@ export class TurnLifecycleController {
     if (updateKind !== undefined && !isTurnScopedSessionUpdate(updateKind)) {
       return false;
     }
+    if (this.host.isForegroundPrompt(sessionId)) {
+      return false;
+    }
     const active = this.activeTurns.get(normalizeSessionId(sessionId));
     return (
       active?.kind === 'background_notification' && active.rejected === true
@@ -430,13 +431,27 @@ export class TurnLifecycleController {
     };
 
     if (
+      isMcpEventUnreadNotice(parsed) &&
+      this.host.shouldAdmitMcpEventNotice &&
+      !this.host.shouldAdmitMcpEventNotice(sessionId)
+    ) {
+      state.rejected = true;
+      state.admission = Promise.resolve(false);
+      this.activeTurns.set(key, state);
+      if (!this.host.isForegroundPrompt(sessionId)) {
+        void this.host.interruptTurn?.(sessionId).catch(() => {});
+      }
+      return;
+    }
+
+    if (
       this.host.isDaemonChild() &&
       typeof this.host.extMethod === 'function'
     ) {
       const extMethod = this.host.extMethod;
       const timeoutMs =
         this.host.admissionTimeoutMs ?? DEFAULT_ADMISSION_TIMEOUT_MS;
-      const requestPayload: Record<string, unknown> = {
+      const requestPayload: BackgroundTurnStartParams = {
         sessionId,
         source: 'background_notification',
         ...turn,
@@ -465,7 +480,7 @@ export class TurnLifecycleController {
         }, timeoutMs);
         timer.unref?.();
 
-        let requestPromise: Promise<Record<string, unknown>>;
+        let requestPromise: Promise<BackgroundTurnStartResult>;
         try {
           requestPromise = extMethod(START_TURN_METHOD, requestPayload);
         } catch (error) {
@@ -478,7 +493,7 @@ export class TurnLifecycleController {
               finish(false, true);
               return;
             }
-            if (response?.['accepted'] === false) {
+            if (response?.accepted === false) {
               finish(false, true, true);
               return;
             }
@@ -676,6 +691,26 @@ function isTurnScopedSessionUpdate(
   );
 }
 
+function isMcpEventUnreadNotice(
+  parsed: ParsedTaskNotification | undefined,
+): boolean {
+  const isMcpEvent =
+    parsed?.taskId.startsWith('mcpev_') === true ||
+    parsed?.summary?.startsWith('MCP events ') === true;
+  if (!isMcpEvent) return false;
+  // Terminal subscription-ending notices are never held back by unattended pause.
+  if (
+    parsed?.status === 'completed' ||
+    parsed?.status === 'failed' ||
+    parsed?.status === 'killed' ||
+    parsed?.status === 'stopped' ||
+    parsed?.status === 'cancelled'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function parseTaskNotificationXml(
   input: string,
 ): ParsedTaskNotification | undefined {
@@ -696,6 +731,7 @@ function parseTaskNotificationXml(
     agentId: readTag('agent-id'),
     toolUseId: readTag('tool-use-id'),
     summary: readTag('summary'),
+    status: readTag('status'),
   };
 }
 

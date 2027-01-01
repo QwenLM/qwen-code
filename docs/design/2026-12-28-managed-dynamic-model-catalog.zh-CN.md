@@ -30,7 +30,7 @@ Managed Agent 当前为 Hosted 执行提供两条模型配置路径：创建会�
   - 在 `ApiModels.WebShellSessionOptions`（`POST /api/agent/web-shell/v1/session-options/query`）中新增 `List<WebShellModelOption> models`（当 `modelSelectionSupported` 为 `true` 时返回按当前 Actor 过滤后的目录列表，否则为空列表），使新建会话无需依赖静态 boot 预设即可发现运行期发布的模型。
 - **持久化 SQL 目录（`V16__dynamic_model_catalog.sql`）**：
   - 新增表 `ma_model_catalog`，按 `tenant_id`（`VARCHAR(36)`）唯一索引隔离，存储 `revision`（`BIGINT UNSIGNED`，`1 .. MAX_SAFE_INTEGER`）、`catalog_json`（`MEDIUMTEXT`）、`gmt_create` 与 `gmt_modified`。
-  - 每条目录记录包含经校验的 `modelId`（`<= 128` UTF-16 单元，单目录内唯一）、`label`（`<= 512` UTF-16 单元，默认等于 `modelId`）、可选 `contextWindowSize`、可选 `reasoningEfforts`（标准档位 `low`、`medium`、`high`、`xhigh`、`max`）以及可选 `allowedActorIds`（`<= 256` 个非空 Actor ID；绝不序列化到前端 `WebShellModelOption`）。单租户目录最多 256 个模型，请求体上限 256 KiB。
+  - 每条目录记录包含经校验的 `modelId`（`<= 128` UTF-16 单元，单目录内唯一）、`label`（`<= 512` UTF-16 单元，默认等于 `modelId`）、可选 `contextWindowSize`、可选 `reasoningEfforts`（标准档位 `low`、`medium`、`high`、`xhigh`、`max`）、可选 [`reasoning` 声明](2026-12-28-managed-model-thinking-off.zh-CN.md#1-目录声明)以及可选 `allowedActorIds`（`<= 256` 个非空 Actor ID；绝不序列化到前端 `WebShellModelOption`）。单租户目录最多 256 个模型，请求体上限 256 KiB。
   - **权威源与静态目录回退**：当租户在 `ma_model_catalog` 中无记录时，`ManagedModelCatalogStore` 回退返回服务端静态 `qwen.managed-agent.model-catalog`；一旦存在动态记录，即以该记录作为该租户唯一权威目录（发布 `models: []` 即撤回所有可选模型而不回退静态配置；删除该动态记录则恢复静态配置回退）。
 - **内部宿主管理路由（`ManagedModelCatalogController` 与 `TenantContextFilter`）**：
   - 在 `/internal/managed-model-catalog/v1/catalog` 挂载 `GET`、`PUT` 与 `DELETE`，响应均带 `Cache-Control: no-store`，并纳入 `TenantContextFilter` 统一校验 `X-Qwen-Tenant-Id`。

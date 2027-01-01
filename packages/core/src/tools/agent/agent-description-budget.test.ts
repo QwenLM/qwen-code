@@ -179,7 +179,7 @@ describe('AgentTool per-turn size budgets', () => {
     const tool = await buildTool();
     expect(tool.alwaysListsWhenToUse).toBe(true);
     expect(tool.description.split('\n')[0]).toBe(
-      'Delegate complex, independent work to specialized agents for explicit parallel requests or broad codebase research that clearly needs more than 3 searches.',
+      'Delegate substantial independent tasks, parallel checks or reviews to specialized agents; use for broad codebase research needing more than 3 searches.',
     );
   });
 

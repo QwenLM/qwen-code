@@ -272,117 +272,13 @@ interface Context {
   readonly isDo: boolean;
 }
 
-function createDeterminismScan(code: string) {
-  const n = code.length;
-  const violations: WorkflowDeterminismViolation[] = [];
-  const skipSpace = (from: number): number => {
-    let k = from;
-    while (k < n && SPACE.test(code[k])) k++;
-    return k;
-  };
-  const readIdent = (from: number): string => {
-    let k = from;
-    while (k < n && IDENT_PART.test(code[k])) k++;
-    return code.slice(from, k);
-  };
-  const previousNonSpaceIndex = (from: number): number => {
-    let k = from - 1;
-    while (k >= 0 && SPACE.test(code[k])) k--;
-    return k;
-  };
-  const followsNew = (start: number): boolean => {
-    const k = previousNonSpaceIndex(start);
-    return (
-      k >= 2 &&
-      code.slice(k - 2, k + 1) === 'new' &&
-      !IDENT_PART.test(code[k - 3] ?? '')
-    );
-  };
-  const recordMemberCall = (
-    object: 'Date' | 'Math',
-    end: number,
-    names: readonly string[],
-    line: number,
-  ): void => {
-    const dot = skipSpace(end);
-    if (code[dot] !== '.') return;
-    const nameStart = skipSpace(dot + 1);
-    const name = readIdent(nameStart);
-    if (!names.includes(name)) return;
-    if (code[skipSpace(nameStart + name.length)] !== '(') return;
-    violations.push({
-      call: `${object}.${name}()` as WorkflowNonDeterministicCall,
-      line,
-    });
-  };
-  const handleWord = (
-    word: string,
-    start: number,
-    end: number,
-    line: number,
-  ): void => {
-    switch (word) {
-      case 'Math':
-        recordMemberCall('Math', end, ['random'], line);
-        return;
-      case 'Date':
-        // `Date()` called bare returns the current time as a string; the
-        // `new Date(` spelling is reported by the `new` case instead.
-        if (code[skipSpace(end)] === '(') {
-          if (!followsNew(start)) violations.push({ call: 'Date()', line });
-          return;
-        }
-        recordMemberCall('Date', end, ['now', 'parse', 'UTC'], line);
-        return;
-      case 'new': {
-        const target = skipSpace(end);
-        if (
-          readIdent(target) === 'Date' &&
-          code[skipSpace(target + 4)] !== '.'
-        ) {
-          violations.push({ call: 'new Date()', line });
-        }
-        return;
-      }
-      default:
-        return;
-    }
-  };
-  return {
-    violations,
-    handleWord,
-    scan(): readonly WorkflowDeterminismViolation[] {
-      let line = 1;
-      for (let i = 0; i < n; i++) {
-        const ch = code[i];
-        if (ch === '\n') {
-          line++;
-          continue;
-        }
-        if (SPACE.test(ch)) continue;
-        if (!IDENT_START.test(ch) || (i > 0 && IDENT_PART.test(code[i - 1]))) {
-          continue;
-        }
-        const word = readIdent(i);
-        const end = i + word.length;
-        const prev = previousNonSpaceIndex(i);
-        if (prev < 0 || code[prev] !== '.') {
-          handleWord(word, i, end, line);
-        }
-        i = end - 1;
-      }
-      return violations;
-    },
-  };
-}
-
 /** Read a workflow script's agent layout and its non-deterministic calls. */
 export function scanWorkflowScriptShape(source: string): WorkflowScriptShape {
   const code = maskNonCode(source);
   const n = code.length;
   const rows: WorkflowShapeRow[] = [];
   const rowByContext = new Map<number, WorkflowShapeRow>();
-  const determinism = createDeterminismScan(code);
+  const violations: WorkflowDeterminismViolation[] = [];
   const nestedWorkflowCalls: number[] = [];
   const hostBoundAgentOptions: WorkflowHostBoundAgentOption[] = [];
   const stack: Context[] = [];
@@ -410,6 +306,14 @@ export function scanWorkflowScriptShape(source: string): WorkflowScriptShape {
     let k = from - 1;
     while (k >= 0 && SPACE.test(code[k])) k--;
     return k;
+  };
+  const followsNew = (start: number): boolean => {
+    const k = previousNonSpaceIndex(start);
+    return (
+      k >= 2 &&
+      code.slice(k - 2, k + 1) === 'new' &&
+      !IDENT_PART.test(code[k - 3] ?? '')
+    );
   };
   const matchingClose = (open: number): number => {
     let d = 0;
@@ -536,6 +440,23 @@ export function scanWorkflowScriptShape(source: string): WorkflowScriptShape {
     }
   };
 
+  const recordMemberCall = (
+    object: 'Date' | 'Math',
+    end: number,
+    names: readonly string[],
+  ): void => {
+    const dot = skipSpace(end);
+    if (code[dot] !== '.') return;
+    const nameStart = skipSpace(dot + 1);
+    const name = readIdent(nameStart);
+    if (!names.includes(name)) return;
+    if (code[skipSpace(nameStart + name.length)] !== '(') return;
+    violations.push({
+      call: `${object}.${name}()` as WorkflowNonDeterministicCall,
+      line,
+    });
+  };
+
   const handleWord = (word: string, start: number, end: number): void => {
     switch (word) {
       case 'agent': {
@@ -624,10 +545,28 @@ export function scanWorkflowScriptShape(source: string): WorkflowScriptShape {
         return;
       }
       case 'Math':
-      case 'Date':
-      case 'new':
-        determinism.handleWord(word, start, end, line);
+        recordMemberCall('Math', end, ['random']);
         return;
+      case 'Date': {
+        // `Date()` called bare returns the current time as a string; the
+        // `new Date(` spelling is reported by the `new` case instead.
+        if (code[skipSpace(end)] === '(') {
+          if (!followsNew(start)) violations.push({ call: 'Date()', line });
+          return;
+        }
+        recordMemberCall('Date', end, ['now', 'parse', 'UTC']);
+        return;
+      }
+      case 'new': {
+        const target = skipSpace(end);
+        if (
+          readIdent(target) === 'Date' &&
+          code[skipSpace(target + 4)] !== '.'
+        ) {
+          violations.push({ call: 'new Date()', line });
+        }
+        return;
+      }
       default:
         return;
     }
@@ -669,21 +608,10 @@ export function scanWorkflowScriptShape(source: string): WorkflowScriptShape {
   return {
     rows,
     agentCalls,
-    determinismViolations: determinism.violations,
+    determinismViolations: violations,
     nestedWorkflowCalls,
     hostBoundAgentOptions,
   };
-}
-
-/**
- * Detect only clock and random reads, without the shape rows that can revisit
- * nested calls. The approval preview uses this in its bounded refusal path
- * and when its single shape scan fails.
- */
-export function scanWorkflowDeterminismViolations(
-  source: string,
-): readonly WorkflowDeterminismViolation[] {
-  return createDeterminismScan(maskNonCode(source)).scan();
 }
 
 /**

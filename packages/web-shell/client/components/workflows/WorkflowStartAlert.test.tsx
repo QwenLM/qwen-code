@@ -6,6 +6,7 @@
 
 // @vitest-environment jsdom
 import { act } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
@@ -311,5 +312,35 @@ it('drops a late rejection even after returning to the same session', async () =
   await act(async () => current.resolve({ started: false }));
   expect(alert()).not.toBeNull();
   await show('b');
+  expect(alert()).toBeNull();
+});
+
+it('closes an open saved-workflow preview on session change without dispatching or alerting', async () => {
+  connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
+  await show('a');
+  await act(async () => run().click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  // Commit the session change before passive effects clear `snapshot` so the
+  // preview's own session key must unmount the open dialog immediately.
+  connection.sessionId = 'b';
+  const actGlobal = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  actGlobal.IS_REACT_ACT_ENVIRONMENT = false;
+  try {
+    flushSync(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage
+            onCreateViaChat={vi.fn()}
+            onWorkflowRunStarted={started}
+          />
+        </I18nProvider>,
+      );
+    });
+  } finally {
+    actGlobal.IS_REACT_ACT_ENVIRONMENT = true;
+  }
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => {});
+  expect(actions.runSavedWorkflow).not.toHaveBeenCalled();
   expect(alert()).toBeNull();
 });

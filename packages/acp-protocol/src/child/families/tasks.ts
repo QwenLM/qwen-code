@@ -199,10 +199,10 @@ export interface ServeSessionSavedWorkflowDetail {
   preview?: {
     error?: 'syntax' | 'determinism' | 'agent' | 'parallel' | 'pipeline';
     fanOut?: boolean;
-    agentCallSites?: number;
-    argsMaxDepth?: number;
-    warningAgents?: number;
-    warningTokens?: number;
+    agentCallSites: number;
+    argsMaxDepth: number;
+    warningAgents: number;
+    warningTokens: number;
     defaultModels?: string[];
   };
   /** Why `meta` is null although a meta block is present. */

@@ -16,19 +16,17 @@ import {
 } from '@qwen-code/qwen-code-core/agents/runtime/workflow-sandbox.js';
 import { workflowModels } from './workflow-run-budget.js';
 import { workflowPreflightError } from '@qwen-code/qwen-code-core/agents/runtime/workflow-preflight.js';
-import {
-  scanWorkflowDeterminismViolations,
-  scanWorkflowScriptShape,
-} from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
+import { scanWorkflowScriptShape } from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
 import {
   resolveWorkflowSizeCaps,
   resolveWorkflowSizeGuidelineSetting,
 } from '@qwen-code/qwen-code-core/agents/runtime/workflow-size.js';
 
-// The synchronous shape scan can revisit nested calls on a detail read.
+// Cap synchronous detail-read work (both shape scanning and script
+// compilation). Scripts above 8 KB omit `preview` — including preflight error
+// codes and preview-bundled `defaultModels` — while keeping `meta`/`inputs`
+// intact; launch-time compilation and validation remain authoritative.
 const MAX_WORKFLOW_PREVIEW_BYTES = 8 * 1024;
-// Bound the refusal-only checks so a large saved script cannot block a read.
-const MAX_WORKFLOW_PREFLIGHT_BYTES = 64 * 1024;
 
 export function buildSavedWorkflowDetail(
   sessionId: string,
@@ -60,37 +58,12 @@ export function buildSavedWorkflowDetail(
   };
 }
 
-function determinismRefusal(body: string): 'determinism' | undefined {
-  try {
-    return scanWorkflowDeterminismViolations(body).length > 0
-      ? 'determinism'
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function buildSavedWorkflowPreview(
   body: string,
   config: Config,
   script: string,
 ): ServeSessionSavedWorkflowDetail['preview'] {
-  const bytes = Buffer.byteLength(body);
-  if (
-    bytes > MAX_WORKFLOW_PREFLIGHT_BYTES ||
-    Buffer.byteLength(script) > MAX_WORKFLOW_PREFLIGHT_BYTES
-  )
-    return undefined;
-  let preflight: 'syntax' | 'agent' | 'parallel' | 'pipeline' | undefined;
-  try {
-    preflight = workflowPreflightError(script);
-  } catch {
-    preflight = undefined;
-  }
-  if (bytes > MAX_WORKFLOW_PREVIEW_BYTES) {
-    const error = preflight ?? determinismRefusal(body);
-    return error ? { error } : undefined;
-  }
+  if (Buffer.byteLength(body) > MAX_WORKFLOW_PREVIEW_BYTES) return undefined;
   try {
     const caps = resolveWorkflowSizeCaps(
       config.getWorkflowSizeGuideline?.() ??
@@ -98,7 +71,7 @@ export function buildSavedWorkflowPreview(
     );
     const shape = scanWorkflowScriptShape(body);
     const error =
-      preflight ??
+      workflowPreflightError(script) ??
       (shape.determinismViolations.length > 0 ? 'determinism' : undefined);
     return {
       ...(error ? { error } : {}),
@@ -113,8 +86,6 @@ export function buildSavedWorkflowPreview(
     };
   } catch {
     // Optional statistics must never invalidate a usable input declaration.
-    if (preflight) return { error: preflight };
-    const error = determinismRefusal(body);
-    return error ? { error } : undefined;
+    return undefined;
   }
 }
