@@ -228,6 +228,19 @@ describe('classifyAction — stage 1 escalates to stage 2', () => {
     await classifyAction(makeInput());
     expect(sideQueryOptions(1)?.purpose).toBe('permission_classifier_stage2');
   });
+
+  it('marks the stage-2 review stage completed after stage 2 succeeds', async () => {
+    escalateThenAllow();
+    const review = new AutoApprovalReview(vi.fn());
+
+    const result = await classifyAction(makeInput({ review }));
+
+    expect(result.shouldBlock).toBe(false);
+    expect(review.snapshot?.stages).toMatchObject([
+      { stage: 'fast', status: 'completed' },
+      { stage: 'thinking', status: 'completed' },
+    ]);
+  });
 });
 
 describe('classifyAction — unavailable on stage 1 failure', () => {
