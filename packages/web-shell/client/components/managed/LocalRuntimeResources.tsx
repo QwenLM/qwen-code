@@ -209,9 +209,11 @@ function Inventory({
     if (!controller || controller.signal.aborted) return;
     setPending(true);
     const timer = setTimeout(() => controller.abort(), 60_000);
-    const ids = targets.map((item) =>
-      item.canReleaseExternal ? `external/${item.id}` : item.id,
-    );
+    const requests = targets.map((item) => ({
+      requestId: item.canReleaseExternal ? `external/${item.id}` : item.id,
+      displayId: item.id,
+    }));
+    const ids = requests.map(({ requestId }) => requestId);
     const results = new Map<string, boolean | undefined>();
     try {
       const response = await request(`${path}/release`, {
@@ -240,15 +242,15 @@ function Inventory({
     }
     if (active.current !== controller) return;
     setOutcome(
-      ids.map((id) => {
-        const released = results.get(id);
+      requests.map(({ requestId, displayId }) => {
+        const released = results.get(requestId);
         const label =
           released === true
             ? 'released'
             : released === false
               ? 'skipped'
               : 'unknown';
-        return `${id} · ${t(`resources.${label}`)}`;
+        return `${displayId} · ${t(`resources.${label}`)}`;
       }),
     );
     setPending(false);
@@ -483,7 +485,7 @@ function Inventory({
                     ))}
                     <div className="text-xs text-muted-foreground">
                       {t(
-                        `resources.${item.canReleaseExternal ? 'idle' : item.state}`,
+                        `resources.${item.canReleaseExternal ? 'remoteIdle' : item.state}`,
                       )}{' '}
                       ·{' '}
                       {item.pid && (owners.get(item.pid) ?? 0) > 1

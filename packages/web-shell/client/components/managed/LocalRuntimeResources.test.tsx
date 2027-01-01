@@ -119,6 +119,23 @@ it.each([
     { ...item, state: 'unknown', external: true },
     { ...item, state: 'unknown', external: false },
   ],
+  [
+    {
+      ...item,
+      external: true,
+      state: 'busy',
+      canReleaseExternal: true,
+    },
+  ],
+  [
+    {
+      ...item,
+      external: true,
+      state: 'unknown',
+      canReleaseExternal: true,
+      pid: 42,
+    },
+  ],
 ])('fails closed on malformed inventory %#', async (...items) => {
   request.mockResolvedValueOnce(Response.json({ items }));
   await click('Runtime resources');
@@ -282,11 +299,24 @@ it('confirms the exact idle snapshot and reports partial failures after reload',
 
 const remote = {
   ...item,
+  rssBytes: undefined,
   id: 'bound:4',
   state: 'unknown',
   external: true,
   canReleaseExternal: true,
 };
+
+it('renders a non-idle external runtime read-only as Unknown', async () => {
+  request.mockResolvedValueOnce(
+    Response.json({
+      items: [{ ...item, external: true, state: 'unknown' }],
+    }),
+  );
+  await click('Runtime resources');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.textContent).toContain('Unknown');
+  expect(host.textContent).not.toContain('Release remote runtime');
+});
 
 it.each([
   ['Release all matching idle (3)', [item.id, 'second', 'third']],
@@ -313,6 +343,19 @@ it.each([
   );
 });
 
+it('labels releasable remote rows apart from bulk-matching idle rows', async () => {
+  const items = [
+    item,
+    remote,
+    { ...item, id: 'second' },
+    { ...item, id: 'third' },
+  ];
+  request.mockResolvedValueOnce(Response.json({ items }));
+  await click('Runtime resources');
+  expect(host.textContent).toContain('Idle (remote)');
+  expect(host.textContent).toContain('Release all matching idle (3)');
+});
+
 it('previews one remote release without including it in bulk selection', async () => {
   request
     .mockResolvedValueOnce(Response.json({ items: [item, remote] }))
@@ -322,7 +365,11 @@ it('previews one remote release without including it in bulk selection', async (
     .mockResolvedValueOnce(Response.json({ items: [] }));
   await click('Runtime resources');
   expect(host.textContent).not.toContain('Release all matching idle');
+  expect(host.textContent).toContain('Idle (remote)');
+  expect(host.textContent).toContain('RSS: Unknown');
   await click('Release remote runtime');
+  expect(host.textContent).toContain('Release remote runtime');
+  expect(host.textContent).not.toContain('Estimated RSS');
   expect(host.textContent).toContain(
     'Sessions and workspace files are preserved',
   );
@@ -330,7 +377,8 @@ it('previews one remote release without including it in bulk selection', async (
   expect(request).toHaveBeenCalledTimes(1);
   await click('Release remote runtime');
   await click('Confirm release');
-  expect(host.textContent).toContain('external/bound:4 · Released');
+  expect(host.textContent).toContain('bound:4 · Released');
+  expect(host.textContent).not.toContain('external/bound:4');
   expect(request).toHaveBeenCalledTimes(3);
   expect(request).toHaveBeenNthCalledWith(
     2,

@@ -360,6 +360,31 @@ test('keeps a single keyboard-owned PR preview across a shadow portal', async ({
   await expect(badge).toBeFocused();
 });
 
+function managedOpsStatus(overrides: Record<string, unknown> = {}) {
+  return {
+    overallStatus: 'ok',
+    java: { status: 'up', ready: true, components: {} },
+    harness: { status: 'ok', state: 'ACCEPTING' },
+    storage: { status: 'ok' },
+    logs: { sources: [] },
+    takeover: {
+      leaseTakeoverActive: false,
+      leaseTakeoverRemainingMs: 0,
+      writerLeaseDurationMs: 60000,
+    },
+    workers: {
+      status: 'ok',
+      items: [],
+      total: 0,
+      alive: 0,
+      ready: 0,
+      stale: 0,
+      retired: 0,
+    },
+    ...overrides,
+  };
+}
+
 test('keeps the session readable beside the Russian remote release action on narrow screens @smoke', async ({
   page,
 }) => {
@@ -368,25 +393,7 @@ test('keeps the session readable beside the Russian remote release action on nar
     entry: '/?managed=1&lang=ru&managedSession=one',
   });
   await page.route('**/managed/local/ops/status', (route) =>
-    route.fulfill({
-      json: {
-        overallStatus: 'ok',
-        java: { status: 'up', ready: true, components: {} },
-        harness: { status: 'ok', state: 'ACCEPTING' },
-        storage: { status: 'ok' },
-        logs: { sources: [] },
-        takeover: { leaseTakeoverActive: false, writerLeaseDurationMs: 60000 },
-        workers: {
-          status: 'ok',
-          items: [],
-          total: 0,
-          alive: 0,
-          ready: 0,
-          stale: 0,
-          retired: 0,
-        },
-      },
-    }),
+    route.fulfill({ json: managedOpsStatus() }),
   );
   await page.route('**/managed/local/resources', (route) =>
     route.fulfill({
@@ -417,7 +424,7 @@ test('keeps the session readable beside the Russian remote release action on nar
   });
   await expect(release).toBeVisible();
   await expect(link).toBeVisible();
-  await expect(dialog.getByText(/Простаивает/)).toBeVisible();
+  await expect(dialog.getByText(/Простаивает \(удалённо\)/)).toBeVisible();
   const title = (await link.boundingBox())!;
   expect(title.y + title.height).toBeLessThanOrEqual(
     (await release.boundingBox())!.y,
@@ -544,12 +551,7 @@ for (const managedOnly of [false, true]) {
       fail
         ? route.fulfill({ status: 503 })
         : route.fulfill({
-            json: {
-              overallStatus: 'ok',
-              java: { status: 'up', ready: true, components: {} },
-              harness: { status: 'ok', state: 'ACCEPTING' },
-              storage: { status: 'ok' },
-              takeover: { active: false, writerLeaseDurationMs: 60000 },
+            json: managedOpsStatus({
               workers: {
                 status: 'ok',
                 items,
@@ -560,7 +562,7 @@ for (const managedOnly of [false, true]) {
                 retired: 0,
                 totalRssBytes: 134217728,
               },
-            },
+            }),
           }),
     );
     await page
