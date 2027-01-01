@@ -26,10 +26,12 @@ import {
 import { managedChildTaskId } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-projection.js';
 import { resolveToolName } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import {
+  MAX_WORKTREE_DELEGATION_DEPENDENCIES,
   delegationAttachBody,
   delegationDispatchBody,
   delegationEndBody,
   encodeDelegationLaunchEnvelope,
+  validWorktreeDelegationReferences,
   type DelegationLaunchEnvelope,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-delegation-operations.js';
 import {
@@ -105,7 +107,7 @@ export function hostedDelegationTool(
   return {
     name: HOSTED_DELEGATION_TOOL.name,
     description:
-      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt only (completion sent). To continue your own local worktree, supply current workspace, its sessionId and prompt without isolation. Use sent for a durable completion notification or first-turn (default for continuation) to wait.' +
+      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt (completion sent); optionally pass baseSessionId (a settled sent worktree Session in this repository to seed from) and/or dependsOnSessionIds (1-16 settled sent worktree Sessions recorded as metadata only, without waiting, dispatch or merge). To continue your own local worktree, supply current workspace, its sessionId and prompt without isolation. Use sent for a durable completion notification or first-turn (default for continuation) to wait.' +
       (cross
         ? ' Alternatively omit isolation and specify another workspace to create or continue a Session there.'
         : ''),
@@ -125,6 +127,19 @@ export function hostedDelegationTool(
             'Optional matching Workspace ID for worktree isolation; required for cross-Workspace delegation.',
         },
         isolation: { type: 'string', enum: ['worktree'] },
+        baseSessionId: {
+          type: 'string',
+          description:
+            'Optional settled local worktree Session ID (completion "sent") whose confirmed delivery commit seeds this new worktree. Only with isolation "worktree".',
+        },
+        dependsOnSessionIds: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          maxItems: MAX_WORKTREE_DELEGATION_DEPENDENCIES,
+          description:
+            'Optional 1-16 settled local worktree Session IDs (completion "sent") recorded as metadata-only dependencies; baseSessionId is merged in. Does not wait, dispatch or merge. Only with isolation "worktree".',
+        },
       },
       required: ['prompt'],
       additionalProperties: false,
@@ -294,13 +309,24 @@ export function hostedDelegationArgumentError(
       ('completion' in args && args['completion'] !== 'sent') ||
       Object.keys(args).some(
         (key) =>
-          !['workspace', 'prompt', 'isolation', 'completion'].includes(key),
+          ![
+            'workspace',
+            'prompt',
+            'isolation',
+            'completion',
+            'baseSessionId',
+            'dependsOnSessionIds',
+          ].includes(key),
       ) ||
+      validWorktreeDelegationReferences(
+        args,
+        authority?.sessionHeader.sessionKey.sessionId,
+      ) === undefined ||
       typeof args['prompt'] !== 'string' ||
       !args['prompt'].trim() ||
       Buffer.byteLength(args['prompt']) > MANAGED_CHILD_LIMITS.maxEnvelopeBytes
     )
-      return 'Hosted worktree delegation requires only isolation "worktree", a nonempty prompt, optional current workspace and completion "sent".';
+      return 'Hosted worktree delegation requires only isolation "worktree", a nonempty prompt, optional current workspace, completion "sent", and valid baseSessionId / dependsOnSessionIds (1-16 unique non-self IDs).';
     return undefined;
   }
   const unsupported = Object.keys(args).find((key) => !ARGUMENTS.includes(key));
@@ -388,7 +414,21 @@ export async function admitHostedDelegation(
   const local = args['isolation'] === 'worktree';
   const envelope: DelegationLaunchEnvelope = {
     sourcePromptId: launch.sourcePromptId,
-    ...(local ? { isolation: 'worktree' as const } : {}),
+    ...(local
+      ? {
+          isolation: 'worktree' as const,
+          ...(typeof args['baseSessionId'] === 'string'
+            ? { baseSessionId: args['baseSessionId'] }
+            : {}),
+          ...(Array.isArray(args['dependsOnSessionIds'])
+            ? {
+                dependsOnSessionIds: [
+                  ...(args['dependsOnSessionIds'] as string[]),
+                ],
+              }
+            : {}),
+        }
+      : {}),
     targetWorkspaceId: local ? workspaceId : (args['workspace'] as string),
     targetSessionId: (args['sessionId'] as string | undefined) ?? null,
     name: typeof args['name'] === 'string' ? args['name'].trim() : null,

@@ -26,6 +26,7 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
 import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -207,7 +208,8 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             assertThat(dispatches.settle(tenant, parent, "early").failureCode()).isEqualTo("delegation_session_unavailable");
             service.drive(pending);
             var ready = trees.describe(tenant, answer.targetSessionId());
-            assertThat(ready.state()).isEqualTo("ready");
+            assertThat(ready.state()).as("worktree failure: %s",
+                    JdbcSessionWorktreeStore.find(jdbc, tenant, answer.targetSessionId()).errorCode()).isEqualTo("ready");
             assertThat(ready.baseCommit()).isEqualTo(base);
             assertThat(store.requireSession(tenant, answer.targetSessionId()).workspace().getCwdRelative())
                     .isEqualTo(ready.cwdRelative());
@@ -589,6 +591,362 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
         grant("ws-b", ASKER, "OPERATOR");
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
+    }
+
+    @Test
+    void stackedLocalWorktreeFreezesConfirmedDeliveryAndReplaysWithoutReselecting(@TempDir Path temp) throws Exception {
+        var env = localWorktreeEnv(temp, false);
+        try {
+            Path project = env.project();
+            String workspace = env.workspace();
+            String parent = env.parent();
+            String base = env.base();
+            // 1. Seed child A from base HEAD, deliver A1 via sent.
+            delegate(parent, "run-a1", workspace, "sent", worktreeLaunch(parent, workspace, "Work A1", null, null));
+            Row rowA1 = dispatches.settle(tenant, parent, "run-a1");
+            assertThat(rowA1.hasTarget()).as("run-a1: %s", rowA1.failureCode()).isTrue();
+            String childA = rowA1.targetSessionId();
+            Path dirA = driveWorktree(env, childA);
+            String commitA1 = commitAndDeliver(parent, "run-a1", childA, rowA1.targetTurnId(), dirA, "from-a1");
+
+            // 2. A first-turn (completion "tool") continuation masks A1 and must NOT qualify as delivered.
+            ObjectNode firstTurnFollowUp = json.createObjectNode().put("schemaVersion", 1)
+                    .put("sourcePromptId", promptOf(parent)).put("targetWorkspaceId", workspace);
+            firstTurnFollowUp.putObject("followUp").put("targetSessionId", childA).put("prompt", "First turn");
+            delegate(parent, "run-a-tool", workspace, "tool", firstTurnFollowUp);
+            Row rowATool = dispatches.settle(tenant, parent, "run-a-tool");
+            assertThat(rowATool.targetSessionId()).isEqualTo(childA);
+            commitAndDeliver(parent, "run-a-tool", childA, rowATool.targetTurnId(), dirA, "from-a-tool");
+            delegate(parent, "stack-tool-refused", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Should refuse first-turn", childA, null));
+            Row refusedTool = dispatches.settle(tenant, parent, "stack-tool-refused");
+            assertThat(refusedTool.hasTarget()).isFalse();
+            assertThat(refusedTool.failureCode()).isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+            assertThat(delegations.findLocalStack(tenant, parent, "stack-tool-refused")).isNull();
+            assertThat(env.trees().list(tenant, OWNER, workspace)).hasSize(1);
+
+            // 3. A subsequent sent continuation restores a unique confirmed delivery A2.
+            followUp(parent, "run-a2", workspace, childA);
+            Row rowA2 = dispatches.settle(tenant, parent, "run-a2");
+            assertThat(rowA2.targetSessionId()).isEqualTo(childA);
+            String commitA2 = commitAndDeliver(parent, "run-a2", childA, rowA2.targetTurnId(), dirA, "from-a2");
+            consumeDelivery(parent, "run-a2");
+            assertThat(commitA2).isNotEqualTo(commitA1);
+
+            // Advance parent HEAD and leave parent dirty to prove baseSessionId never falls back to live HEAD.
+            Files.writeString(project.resolve("file"), "parent-ahead");
+            git(project, "add", "file");
+            git(project, "commit", "-m", "parent-ahead");
+            String parentAhead = git(project, "rev-parse", "HEAD");
+            assertThat(parentAhead).isNotEqualTo(base);
+            Files.writeString(project.resolve("file"), "dirty-parent");
+
+            // 4. Create stacked child B from A2 with duplicate dependsOnSessionIds.
+            delegate(parent, "stack-b", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Stack on A2", childA, List.of(childA, childA)));
+            Row rowB = dispatches.settle(tenant, parent, "stack-b");
+            assertThat(rowB.hasTarget()).as("stack-b: %s", rowB.failureCode()).isTrue();
+            String childB = rowB.targetSessionId();
+            var frozenB = delegations.findLocalStack(tenant, parent, "stack-b");
+            assertThat(frozenB).isNotNull();
+            assertThat(frozenB.stack().baseSessionId()).isEqualTo(childA);
+            assertThat(frozenB.stack().baseCommit()).isEqualTo(commitA2);
+            assertThat(frozenB.stack().requestedDependsOn()).containsExactly(childA, childA);
+            assertThat(frozenB.stack().dependsOnSessionIds()).containsExactly(childA);
+            assertThat(frozenB.stack().receipts()).singleElement().satisfies(receipt -> {
+                assertThat(receipt.targetSessionId()).isEqualTo(childA);
+                assertThat(receipt.childRunId()).isEqualTo("run-a2");
+                assertThat(receipt.targetTurnId()).isEqualTo(rowA2.targetTurnId());
+                assertThat(receipt.head()).isEqualTo(commitA2);
+            });
+
+            // 5. Advance A to A3 and leave A dirty; replay must keep B frozen on A2 without reselecting A3.
+            followUp(parent, "run-a3", workspace, childA);
+            Row rowA3 = dispatches.settle(tenant, parent, "run-a3");
+            String commitA3 = commitAndDeliver(parent, "run-a3", childA, rowA3.targetTurnId(), dirA, "from-a3");
+            Files.writeString(dirA.resolve("file"), "dirty-a");
+            assertThat(dispatches.settle(tenant, parent, "stack-b")).isEqualTo(rowB);
+            Path dirB = driveWorktree(env, childB);
+            assertThat(git(dirB, "rev-parse", "HEAD")).isEqualTo(commitA2);
+            assertThat(Files.readString(dirB.resolve("file"))).isEqualTo("from-a2");
+            assertThat(Files.readString(project.resolve("file"))).isEqualTo("dirty-parent");
+            assertThat(Files.readString(dirA.resolve("file"))).isEqualTo("dirty-a");
+            assertThat(env.trees().describe(tenant, childB).baseCommit()).isEqualTo(commitA2);
+
+            // 6. Dependencies without baseSessionId keep parent committed HEAD and record metadata only (no dispatch).
+            int turnsOfABefore = turnsOf(childA).size();
+            delegate(parent, "deps-only", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Deps only", null, List.of(childA, childA)));
+            Row rowDeps = dispatches.settle(tenant, parent, "deps-only");
+            assertThat(rowDeps.hasTarget()).as("deps-only: %s", rowDeps.failureCode()).isTrue();
+            assertThat(turnsOf(childA)).hasSize(turnsOfABefore);
+            Path dirDeps = driveWorktree(env, rowDeps.targetSessionId());
+            assertThat(git(dirDeps, "rev-parse", "HEAD")).isEqualTo(parentAhead);
+            assertThat(Files.readString(dirDeps.resolve("file"))).isEqualTo("parent-ahead");
+            var frozenDeps = delegations.findLocalStack(tenant, parent, "deps-only");
+            assertThat(frozenDeps.stack().baseSessionId()).isNull();
+            assertThat(frozenDeps.stack().baseCommit()).isEqualTo(parentAhead);
+            assertThat(frozenDeps.stack().dependsOnSessionIds()).containsExactly(childA);
+            assertThat(frozenDeps.stack().receipts().getFirst().head()).isEqualTo(commitA3);
+
+            // 7. Chain stacking A -> B -> C preserves Plan.source() and merges baseSessionId into dependsOnSessionIds.
+            String commitB1 = commitAndDeliver(parent, "stack-b", childB, rowB.targetTurnId(), dirB, "from-b1");
+            delegate(parent, "stack-c", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Stack on B1", childB, List.of(childA)));
+            Row rowC = dispatches.settle(tenant, parent, "stack-c");
+            assertThat(rowC.hasTarget()).as("stack-c: %s", rowC.failureCode()).isTrue();
+            var frozenC = delegations.findLocalStack(tenant, parent, "stack-c");
+            assertThat(frozenC.stack().dependsOnSessionIds()).containsExactly(childA, childB);
+            assertThat(frozenC.stack().baseCommit()).isEqualTo(commitB1);
+            Path dirC = driveWorktree(env, rowC.targetSessionId());
+            assertThat(git(dirC, "rev-parse", "HEAD")).isEqualTo(commitB1);
+            assertThat(Files.readString(dirC.resolve("file"))).isEqualTo("from-b1");
+
+            // 8. Replay re-authorizes and refuses revoked grants and missing/non-commit objects without HEAD fallback.
+            Row settledB = delegations.find(tenant, parent, "stack-b");
+            assertThat(settledB.targetSessionId()).isEqualTo(childB);
+            assertThat(settledB.targetTurnId()).isEqualTo(rowB.targetTurnId());
+            grant(workspace, OWNER, "READER");
+            assertCode(() -> dispatches.settle(tenant, parent, "stack-b"), 409,
+                    SessionDelegationService.BASE_UNAVAILABLE);
+            grant(workspace, OWNER, "OWNER");
+            assertThat(dispatches.settle(tenant, parent, "stack-b")).isEqualTo(settledB);
+
+            String missingOid = "0".repeat(40);
+            String originalResult = jdbc.queryForObject("SELECT result_json FROM ma_operation WHERE tenant_id = ?"
+                    + " AND session_id = ? AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    String.class, tenant, parent, "stack-b");
+            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE tenant_id = ? AND session_id = ?"
+                    + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    originalResult.replace(commitA2, missingOid), tenant, parent, "stack-b");
+            assertCode(() -> dispatches.settle(tenant, parent, "stack-b"), 409,
+                    SessionDelegationService.BASE_UNAVAILABLE);
+            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE tenant_id = ? AND session_id = ?"
+                    + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    originalResult.replace("\"baseSessionId\":\"" + childA + "\"",
+                            "\"baseSessionId\":\"other-session\""),
+                    tenant, parent, "stack-b");
+            assertCode(() -> dispatches.settle(tenant, parent, "stack-b"), 409,
+                    SessionDelegationService.BASE_UNAVAILABLE);
+            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE tenant_id = ? AND session_id = ?"
+                    + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    originalResult, tenant, parent, "stack-b");
+            assertThat(dispatches.settle(tenant, parent, "stack-b")).isEqualTo(settledB);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
+        }
+    }
+
+    @Test
+    void stackedLocalWorktreeRefusesSelfCrossRepoMissingObjectAndRevokedGrants(@TempDir Path temp) throws Exception {
+        var env = localWorktreeEnv(temp, true);
+        try {
+            String workspace = env.workspace();
+            String parent = env.parent();
+            // Seed child A in project and child B in a separate Git repo project-b within the same Workspace.
+            delegate(parent, "run-a", workspace, "sent", worktreeLaunch(parent, workspace, "Work A", null, null));
+            Row rowA = dispatches.settle(tenant, parent, "run-a");
+            String childA = rowA.targetSessionId();
+            Path dirA = driveWorktree(env, childA);
+            String commitA = commitAndDeliver(parent, "run-a", childA, rowA.targetTurnId(), dirA, "a");
+
+            Path repoB = Files.createDirectory(env.root().resolve("project-b"));
+            git(repoB, "init", "-b", "main");
+            Files.writeString(repoB.resolve("file"), "repo-b");
+            git(repoB, "add", "file");
+            git(repoB, "commit", "-m", "init-b");
+            String parentB = sessions.createWorkspaceSession(tenant, OWNER, "parent-b", "qwen-code", null, null, null,
+                    List.of(new InputBlock("input_text", "Start B")), new WorkspaceSelection(workspace, "project-b"),
+                    "default").sessionId();
+            journals.put(parentB, new ExtensionRecordJournal(writers, tenant, workspace, parentB).open());
+            delegate(parentB, "run-b", workspace, "sent", worktreeLaunch(parentB, workspace, "Work B", null, null));
+            Row rowB = dispatches.settle(tenant, parentB, "run-b");
+            String childB = rowB.targetSessionId();
+            Path dirB = driveWorktree(env, childB);
+            String commitB = commitAndDeliver(parentB, "run-b", childB, rowB.targetTurnId(), dirB, "b");
+
+            // Refuse self, cross-parent/cross-repo, unknown session, invalid IDs, >16 limit, and extra fields.
+            List<String> sixteen = java.util.stream.IntStream.range(0, 16).mapToObj(i -> "dep-" + i).toList();
+            ObjectNode extraField = worktreeLaunch(parent, workspace, "x", childA, null);
+            extraField.withObject("/worktree").put("baseRef", "HEAD");
+            for (var bad : List.of(
+                    Map.entry("self-base", worktreeLaunch(parent, workspace, "x", parent, null)),
+                    Map.entry("self-dep", worktreeLaunch(parent, workspace, "x", null, List.of(parent))),
+                    Map.entry("cross-repo-session", worktreeLaunch(parent, workspace, "x", childB, null)),
+                    Map.entry("unknown-id", worktreeLaunch(parent, workspace, "x", "missing-session", null)),
+                    Map.entry("blank-id", worktreeLaunch(parent, workspace, "x", " ", null)),
+                    Map.entry("padded-id", worktreeLaunch(parent, workspace, "x", " " + childA, null)),
+                    Map.entry("ctrl-id", worktreeLaunch(parent, workspace, "x", "bad\nid", null)),
+                    Map.entry("long-id", worktreeLaunch(parent, workspace, "x", "a".repeat(257), null)),
+                    Map.entry("empty-deps", worktreeLaunch(parent, workspace, "x", null, List.of())),
+                    Map.entry("over-16", worktreeLaunch(parent, workspace, "x", childA, sixteen)),
+                    Map.entry("extra-field", extraField))) {
+                delegate(parent, bad.getKey(), workspace, "sent", bad.getValue());
+                Row refused = dispatches.settle(tenant, parent, bad.getKey());
+                assertThat(refused.hasTarget()).as(bad.getKey()).isFalse();
+                assertThat(refused.failureCode()).as(bad.getKey())
+                        .isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+                assertThat(delegations.findLocalStack(tenant, parent, bad.getKey())).isNull();
+            }
+
+            // Refuse missing commit object, non-commit tree OID, and cross-repo commit OID without HEAD fallback.
+            String opResultA = jdbc.queryForObject("SELECT result_json FROM ma_operation WHERE tenant_id = ?"
+                    + " AND session_id = ? AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    String.class, tenant, parent, "run-a");
+            String treeOid = git(dirA, "rev-parse", commitA + "^{tree}");
+            for (var oidCase : List.of(Map.entry("missing-obj", "0".repeat(40)),
+                    Map.entry("tree-oid", treeOid), Map.entry("foreign-commit", commitB))) {
+                jdbc.update("UPDATE ma_operation SET result_json = ? WHERE tenant_id = ? AND session_id = ?"
+                        + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                        opResultA.replace(commitA, oidCase.getValue()), tenant, parent, "run-a");
+                delegate(parent, oidCase.getKey(), workspace, "sent",
+                        worktreeLaunch(parent, workspace, "Should refuse " + oidCase.getKey(), childA, null));
+                Row refused = dispatches.settle(tenant, parent, oidCase.getKey());
+                assertThat(refused.hasTarget()).as(oidCase.getKey()).isFalse();
+                assertThat(refused.failureCode()).as(oidCase.getKey())
+                        .isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+            }
+            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE tenant_id = ? AND session_id = ?"
+                    + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    opResultA, tenant, parent, "run-a");
+
+            // A newer unconfirmed turn on A masks A's historical delivery (lost proof).
+            followUp(parent, "run-a-pending", workspace, childA);
+            assertThat(dispatches.settle(tenant, parent, "run-a-pending").targetSessionId()).isEqualTo(childA);
+            delegate(parent, "masked-by-pending", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Masked", childA, null));
+            Row masked = dispatches.settle(tenant, parent, "masked-by-pending");
+            assertThat(masked.hasTarget()).isFalse();
+            assertThat(masked.failureCode()).isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+
+            // Refuse revoked participant grant before intake and leave no target or frozen record.
+            injectedBy(parent, ASKER);
+            grant(workspace, ASKER, "READER");
+            delegate(parent, "revoked-intake", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Revoked", childA, null));
+            Row revoked = dispatches.settle(tenant, parent, "revoked-intake");
+            assertThat(revoked.hasTarget()).isFalse();
+            assertThat(revoked.failureCode()).isEqualTo(SessionDelegationService.TARGET_UNAVAILABLE);
+            assertThat(delegations.findLocalStack(tenant, parent, "revoked-intake")).isNull();
+
+            // Cross-workspace creation stays preserved and rejects stacked fields.
+            grant(workspace, ASKER, "OPERATOR");
+            String otherWorkspace = env.creator().create(tenant, OWNER, "Other", "create-other").workspaceId();
+            grant(otherWorkspace, ASKER, "OPERATOR");
+            ObjectNode crossBad = json.createObjectNode().put("schemaVersion", 1)
+                    .put("sourcePromptId", promptOf(parent)).put("targetWorkspaceId", otherWorkspace)
+                    .put("name", "Bad").put("prompt", "Cross").put("baseSessionId", childA);
+            delegate(parent, "cross-bad", otherWorkspace, "sent", crossBad);
+            assertThat(dispatches.settle(tenant, parent, "cross-bad").hasTarget()).isFalse();
+            delegate(parent, "cross-ok", otherWorkspace, "sent", promptOf(parent));
+            assertThat(dispatches.settle(tenant, parent, "cross-ok").hasTarget()).isTrue();
+            assertThat(env.trees().list(tenant, OWNER, workspace)).hasSize(2);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
+        }
+    }
+
+    private record LocalWorktreeEnv(String workspace, Path root, Path project, String base, String parent,
+            WorkspaceCreationStore creator, JdbcSessionWorktreeStore trees, SessionWorktreeService service) { }
+
+    private LocalWorktreeEnv localWorktreeEnv(Path temp, boolean crossEnabled) throws Exception {
+        var broker = properties.getRuntimeBroker();
+        broker.setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
+        broker.setVerifiedWorkspaceRecoveryEnabled(true);
+        broker.setEnabled(true);
+        broker.setSessionWorktreesEnabled(true);
+        broker.setDurableLocalProcess(true);
+        broker.setProvisioner("local-process");
+        broker.setBoundSessionIsolationClass("session");
+        properties.getHarness().setCrossWorkspaceDelegationEnabled(crossEnabled);
+        properties.getHarness().setSameWorkspaceWorktreeDelegationEnabled(true);
+        broker.setWorkspaceMounts(List.of());
+        when(harness.supportsSameWorkspaceWorktreeDelegation()).thenReturn(true);
+        var guard = new WorkspaceStorageGuard(jdbc, transactions, properties,
+                path -> {
+                    var attributes = Files.readAttributes(path, "unix:dev,ino");
+                    return new StorageIdentityReader.Identity(path.toString(), tenant,
+                            attributes.get("dev").toString(), attributes.get("ino").toString(), "birth");
+                });
+        var creator = new WorkspaceCreationStore(jdbc, transactions, guard, registry, properties, json,
+                Clock.systemUTC());
+        String workspace = creator.create(tenant, OWNER, "Local", "create").workspaceId();
+        var trees = VerificationFixtures.configure(new JdbcSessionWorktreeStore(jdbc, transactions, registry, guard));
+        var digests = new RequestDigests();
+        store = transactional(new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties,
+                new SdkHarnessRules(), new LocalWorktreeFiles(), new JdbcManagedSessionSkills(jdbc, json, digests, null),
+                null, null, definitions, trees, null));
+        sessions = new ManagedAgentService(store, digests, org.mockito.Mockito.mock(HarnessCoordinator.class), harness,
+                registry, new SdkHarnessRules());
+        dispatches = new SessionDelegationService(writers, delegations, records, sessions, store, registry, harness,
+                properties, json);
+        var execution = VerificationFixtures.configure(new JdbcWorkspaceExecutionStore(jdbc, transactions));
+        var service = VerificationFixtures.configure(new SessionWorktreeService(trees, execution, properties, store));
+        sessions.setSessionWorktrees(service);
+        Path root = trees.source(tenant, OWNER, new WorkspaceSelection(workspace, ".")).root();
+        Path project = Files.createDirectory(root.resolve("project"));
+        git(project, "init", "-b", "main");
+        Files.writeString(project.resolve("file"), "committed");
+        git(project, "add", "file");
+        git(project, "commit", "-m", "base");
+        String base = git(project, "rev-parse", "HEAD");
+        String parent = sessions.createWorkspaceSession(tenant, OWNER, "parent", "qwen-code", null, null, null,
+                List.of(new InputBlock("input_text", "Start")), new WorkspaceSelection(workspace, "project"), "default")
+                .sessionId();
+        journals.put(parent, new ExtensionRecordJournal(writers, tenant, workspace, parent).open());
+        return new LocalWorktreeEnv(workspace, root, project, base, parent, creator, trees, service);
+    }
+
+    private ObjectNode worktreeLaunch(String parent, String workspace, String prompt, String baseSessionId,
+            List<String> dependsOn) {
+        ObjectNode launch = json.createObjectNode().put("schemaVersion", 1)
+                .put("sourcePromptId", promptOf(parent)).put("targetWorkspaceId", workspace);
+        ObjectNode tree = launch.putObject("worktree").put("isolation", "worktree").put("prompt", prompt);
+        if (baseSessionId != null) {
+            tree.put("baseSessionId", baseSessionId);
+        }
+        if (dependsOn != null) {
+            var deps = tree.putArray("dependsOnSessionIds");
+            dependsOn.forEach(deps::add);
+        }
+        return launch;
+    }
+
+    private Path driveWorktree(LocalWorktreeEnv env, String sessionId) {
+        var pending = JdbcSessionWorktreeStore.find(jdbc, tenant, sessionId);
+        assertThat(pending).isNotNull();
+        env.service().drive(pending);
+        var ready = env.trees().describe(tenant, sessionId);
+        assertThat(ready.state()).isEqualTo("ready");
+        return env.root().resolve(ready.cwdRelative());
+    }
+
+    private String commitAndDeliver(String parent, String run, String target, String turn, Path checkout,
+            String content) throws Exception {
+        String epoch = "epoch-" + turn;
+        assertThat(store.claimTurn(tenant, target, turn, "writer", Duration.ofMinutes(1))).isPresent();
+        store.markSubmissionAttempted(tenant, target, turn, "writer");
+        store.recordAdmission(tenant, target, turn, "writer", epoch, 0);
+        Files.writeString(checkout.resolve("file"), content);
+        git(checkout, "add", "file");
+        git(checkout, "commit", "-m", content);
+        String head = git(checkout, "rev-parse", "HEAD");
+        var events = List.of(new HarnessEvent(1, epoch + ":1", new ProjectedEvent("turn.completed",
+                Map.of(), true, "COMPLETED", null, null)));
+        new TransactionTemplate(transactions)
+                .executeWithoutResult(status -> store.recordHarnessEvents(tenant, target, turn, "writer", epoch, events));
+        elapse(600_000);
+        try (var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1)) {
+            var relay = new SessionDelegationRelay(delegations, dispatches, records, sessions, registry, harness,
+                    properties, json, pool);
+            try {
+                delegations.findRunning("reader", 1000).stream().filter(item -> tenant.equals(item.tenantId())
+                        && parent.equals(item.sessionId()) && run.equals(item.childRunId())).forEach(relay::relay);
+            } finally {
+                relay.stopRenewals();
+            }
+        }
+        return head;
     }
 
     DelegationOrigin defaultOrigin(String session, String workspace) {

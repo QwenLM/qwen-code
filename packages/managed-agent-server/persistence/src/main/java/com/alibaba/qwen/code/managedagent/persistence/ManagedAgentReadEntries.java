@@ -1,9 +1,11 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
@@ -32,7 +34,9 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -59,27 +63,25 @@ class ManagedAgentReadEntries {
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentExecutionOperations executionOperations;
     private final JdbcTurnSettingsStore turnSettings;
+    final JdbcLocalDelivery localDelivery;
+    private final TransactionTemplate defaultTx;
 
-    ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
-            AgentSessionContentSearch sessionContentSearch,
-            AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
-            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows,
-            AgentTurnPhaseTimings turnPhaseTimings,
-            AgentSessionPolicies sessionPolicies, AgentLifecycleOperations lifecycleOperations,
-            AgentExecutionOperations executionOperations, JdbcTurnSettingsStore turnSettings) {
-        this.sessionCommands = sessionCommands;
-        this.sessionQueries = sessionQueries;
-        this.sessionContentSearch = sessionContentSearch;
-        this.eventJournal = eventJournal;
-        this.messageProjection = messageProjection;
-        this.turnExecution = turnExecution;
-        this.turnHandOff = turnHandOff;
-        this.storeRows = storeRows;
-        this.turnPhaseTimings = turnPhaseTimings;
-        this.sessionPolicies = sessionPolicies;
-        this.lifecycleOperations = lifecycleOperations;
-        this.executionOperations = executionOperations;
-        this.turnSettings = turnSettings;
+    ManagedAgentReadEntries(ManagedStoreAssembly assembly) {
+        this.sessionCommands = assembly.sessionCommands();
+        this.sessionQueries = assembly.sessionQueries();
+        this.sessionContentSearch = assembly.sessionContentSearch();
+        this.eventJournal = assembly.eventJournal();
+        this.messageProjection = assembly.messageProjection();
+        this.turnExecution = assembly.turnExecution();
+        this.turnHandOff = assembly.turnHandOff();
+        this.storeRows = assembly.storeRows();
+        this.turnPhaseTimings = assembly.turnPhaseTimings();
+        this.sessionPolicies = assembly.sessionPolicies();
+        this.lifecycleOperations = assembly.lifecycleOperations();
+        this.executionOperations = assembly.executionOperations();
+        this.turnSettings = assembly.turnSettings();
+        this.localDelivery = assembly.localDelivery();
+        this.defaultTx = assembly.defaultTx();
     }
 
     AgentTurnPhaseTimings turnPhaseTimings() {
@@ -412,4 +414,14 @@ class ManagedAgentReadEntries {
         return lifecycleOperations.findTurnCommandOperation(tenantId, sessionId, operationId);
     }
     public List<OperationTarget> findDeliverableOperations(int limit) { return lifecycleOperations.findDeliverableOperations(limit); }
+
+    public List<DelegationOrigin.LocalReceipt> resolveLocalDeliveries(String tenantId, String parentSessionId,
+            String workspaceId, List<String> referencedSessionIds, ChildResultRelayStore records) {
+        if (localDelivery == null || defaultTx == null) {
+            throw new ManagedAgentException(409, "delegation_base_unavailable",
+                    "Local delivery lookup is unavailable.");
+        }
+        return defaultTx.execute(status -> localDelivery.resolveAll(tenantId, parentSessionId, workspaceId,
+                referencedSessionIds, records));
+    }
 }

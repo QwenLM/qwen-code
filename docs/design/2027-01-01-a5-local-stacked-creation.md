@@ -1,0 +1,33 @@
+# A5: LOCAL stacked worktree creation
+
+[English](2027-01-01-a5-local-stacked-creation.md) | [简体中文](2027-01-01-a5-local-stacked-creation.zh-CN.md)
+
+## Boundary
+
+Extend [A2](2027-01-01-a2-local-delegation.md) explicit LOCAL isolated worktree creation (`create_sub_session` with `isolation: "worktree"`) with optional `baseSessionId` and `dependsOnSessionIds`, consuming [A4](2027-01-01-a4-local-delivery.md) confirmed deliveries while preserving existing cross-workspace delegation, plain A2 HEAD-seeded worktree creation, and [A3](2027-01-01-a3-local-delegation.md) continuation and waiting.
+
+No new feature flags, permissions, database migrations, or public REST/WebShell/ACP APIs. `dependsOnSessionIds` is metadata only: no waiting, dispatching, or merging.
+
+## Closed input projection
+
+Only LOCAL isolated worktree creation admits `baseSessionId` and `dependsOnSessionIds`; cross-workspace calls and same-workspace continuations reject them.
+
+- Every ID must be a 1–256 character string with no leading/trailing whitespace, no ISO control characters, and not equal to the calling parent session or the newly created target session.
+- `dependsOnSessionIds`, when present, must be a non-empty array of 1–16 valid IDs.
+- Effective dependencies preserve input order, deduplicate, and include `baseSessionId` when given; more than 16 unique IDs are refused.
+- `dependsOnSessionIds` without `baseSessionId` keeps A2's default committed HEAD base while still validating every dependency receipt and commit object.
+- Both the `managed-input` launch envelope (`worktree` object) and `SessionDelegationService` enforce a closed key set (`isolation`, `prompt`, optional `baseSessionId`, optional `dependsOnSessionIds`). Plain A2 envelopes stay byte-identical; older servers reject stacked envelopes rather than silently falling back to HEAD.
+
+## Authoritative intake, freeze, and replay
+
+- For every unique referenced ID, `JdbcLocalDelivery.resolveAll` uses the same `currentReceipt` checks as `current` within the caller's authorized scope, workspace generation, and repository (`commonDirectory` and `commonIdentity`).
+- A completed delivery remains eligible after the parent consumes its notification (`accepted` → `consumed`). This transition neither changes the frozen SHA nor replaces the authorization and identity checks.
+- Because A4 only accepts settled `completion: "sent"` deliveries on the target's latest admitted turn, `first-turn` (`completion: "tool"`), pending/unconfirmed turns, shadowed history, cross-repo or cross-workspace sessions, self references, ambiguous links, and missing proof are all refused as `delegation_base_unavailable`.
+- `SessionWorktreeGit.sourceForStack` validates repository identity and checks that every referenced commit OID (and `baseCommit` when `baseSessionId` is set) is an exact local full 40/64-hex `commit` object (`rev-parse --verify <oid>^{object}` equals `<oid>` and `cat-file -t` is `commit`), never falling back to live `HEAD` and rejecting branches, tags, trees, blobs, or missing objects.
+- Inside the session creation SQL transaction (`AgentSessionAdmissions` / `JdbcSessionDelegationStore`), all delegated creations lock `ma_session` rows in sorted ID order across `{parent} ∪ dependsOnSessionIds` before checking creation receipts. This serializes competing inserts for the same delegation. Every preflighted receipt is re-verified (`JdbcLocalDelivery.verifyFrozen`) against current turns, locks, grants, physical worktree identity, and `ma_session_record.record_resource_id`, `Plan.source()` stays unchanged with `Plan.baseRef() == null`, and the frozen stack (`baseSessionId`, requested input, `dependsOnSessionIds`, `baseCommit`, and receipts) is persisted atomically in `ma_operation.result_json` (`local.stack`) alongside `ma_session_worktree`. Failures before commit leave no frozen record.
+- On replay (`SessionDelegationService.settle`), existing stacked rows never call `JdbcLocalDelivery.current` again: replay re-checks unchanged input, current participant authorization, source repository identity, and local commit object existence for the frozen `baseCommit` and receipts, then returns the original target even if the base session has since produced newer deliveries or dirty files. Input changes, revoked authorization, repository changes, or missing objects are refused as `delegation_base_unavailable` without falling back to `HEAD`.
+
+## Acceptance
+
+- TypeScript unit tests in `packages/core` and `packages/serve` cover tool schema, closed argument validation, envelope round-trip/rejection, and Hosted replay consistency.
+- Shared H2 and MySQL 8.4 regression tests in `SessionDelegationDispatchTest` (inherited by `SessionDelegationDispatchMySqlIT`) exercise real Git repositories for: stacked creation (`baseSessionId`), metadata-only `dependsOnSessionIds` (including deduplication and HEAD preservation), chained stacking (`A -> B -> C`), replay stability after later `A3` deliveries/dirty files, `first-turn` refusal, self/cross-repo/missing-object/revoked-grant/input-tamper refusals, and preservation of plain A2 and cross-workspace delegation.

@@ -19,6 +19,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -68,6 +69,65 @@ public final class SessionWorktreeGit implements SessionWorktreeOperations {
                 .lines().limit(200).toList();
         return new Source(layout.repositoryRelative(), layout.offset(), repository.commonDir().toString(),
                 identity(repository.commonDir()), commit, branches);
+    }
+
+    @Override
+    public Source sourceForStack(Path root, String cwd, String baseCommit, List<String> requiredCommits) {
+        if (cwd.split("/")[0].equals(CONTAINER)) {
+            throw error("worktree_source_private", "Select the original project directory.");
+        }
+        var layout = sourceLayout(root, cwd);
+        requireSeparateRepository(root, layout.repositoryRelative());
+        var repository = git.sessionOpen(root, layout.repositoryRelative());
+        String commit;
+        if (baseCommit != null) {
+            requireLocalCommit(repository.top(), root, baseCommit);
+            commit = baseCommit;
+        } else {
+            try {
+                commit = command(repository.top(), root, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip();
+            } catch (ChildWorkspaceException exception) {
+                throw error("worktree_invalid_ref", "Choose an existing local branch, tag or commit.");
+            }
+            if (!commit.matches("[a-f0-9]{40}|[a-f0-9]{64}")) {
+                throw error("worktree_invalid_ref", "The selected ref is not a commit.");
+            }
+        }
+        for (String required : new LinkedHashSet<>(requiredCommits)) {
+            requireLocalCommit(repository.top(), root, required);
+        }
+        if (!".".equals(layout.offset())) {
+            String type;
+            try {
+                type = command(repository.top(), root, "cat-file", "-t", commit + ":" + layout.offset()).strip();
+            } catch (ChildWorkspaceException exception) {
+                throw error("delegation_base_unavailable", "The selected directory does not exist at that commit.");
+            }
+            if (!"tree".equals(type)) {
+                throw error("delegation_base_unavailable", "The selected directory does not exist at that commit.");
+            }
+        }
+        if (command(repository.top(), root, "ls-tree", "-r", commit).lines().anyMatch(line -> line.startsWith("160000 "))) {
+            throw error("worktree_submodule_unsupported", "Session worktrees do not support submodules yet.");
+        }
+        return new Source(layout.repositoryRelative(), layout.offset(), repository.commonDir().toString(),
+                identity(repository.commonDir()), commit, List.of());
+    }
+
+    private void requireLocalCommit(Path top, Path root, String oid) {
+        if (oid == null || !oid.matches("[a-f0-9]{40}|[a-f0-9]{64}")) {
+            throw error("delegation_base_unavailable", "The selected base commit is not available in this repository.");
+        }
+        try {
+            String exact = command(top, root, "rev-parse", "--verify", "--end-of-options", oid + "^{object}").strip();
+            String type = command(top, root, "cat-file", "-t", oid).strip();
+            if (!oid.equals(exact) || !"commit".equals(type)) {
+                throw error("delegation_base_unavailable",
+                        "The selected base commit is not available in this repository.");
+            }
+        } catch (ChildWorkspaceException exception) {
+            throw error("delegation_base_unavailable", "The selected base commit is not available in this repository.");
+        }
     }
 
     public String currentBranch(Path root, String cwd) {

@@ -145,11 +145,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
-        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.sessionContentSearch(),
-                assembly.eventJournal(),
-                assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
-                assembly.turnPhaseTimings(), assembly.sessionPolicies(), assembly.lifecycleOperations(),
-                assembly.executionOperations(), assembly.turnSettings());
+        super(assembly);
         this.jdbc = assembly.jdbc();
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
@@ -194,7 +190,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Override
     @Transactional
     public Admission insertWorkspaceSessionCommand(SessionCreationCommand command) {
-        return admitSessionCreation(jdbc, command.tenantId(), command.input(), () -> turnSettings().created(command, sessionAdmissions.insertWorkspaceSessionCommand(command)));
+        return admitSessionCreation(jdbc, command.tenantId(), command.input(), () -> turnSettings().created(command, sessionAdmissions.insertWorkspaceSessionCommand(command, localDelivery)));
     }
 
     @Transactional

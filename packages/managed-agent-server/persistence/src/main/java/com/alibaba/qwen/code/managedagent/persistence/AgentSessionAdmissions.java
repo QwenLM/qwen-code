@@ -199,7 +199,7 @@ final class AgentSessionAdmissions {
         return privateRootEnabled && !external && !sshWorkspace;
     }
 
-    Admission insertWorkspaceSessionCommand(SessionCreationCommand command) {
+    Admission insertWorkspaceSessionCommand(SessionCreationCommand command, JdbcLocalDelivery localDelivery) {
         String tenantId = command.tenantId();
         String actorId = command.actorId();
         String idempotencyKey = command.idempotencyKey();
@@ -244,7 +244,7 @@ final class AgentSessionAdmissions {
         if (command.delegation() != null) {
             command.delegation().otherPeople().forEach(person -> workspaces.resolveForCreation(tenantId, person, selection));
             JdbcSessionDelegationStore.requireSource(jdbc, tenantId, command.delegation(), actorId,
-                    resolvedPin.approvalMode(), worktree);
+                    resolvedPin.approvalMode(), worktree, localDelivery);
         }
         boolean external = workspaces.isExternal(workspace.binding());
         AgentSessionPolicies.AgentPin pin = ExternalWorkspaceSessionPolicies.creationPin(external, workspaces, workspace.binding(), resolvedPin, command);

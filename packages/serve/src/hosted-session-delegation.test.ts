@@ -596,7 +596,8 @@ describe('create_sub_session admission', () => {
       { completion: 'first-turn' },
       { sessionId: 'id' },
       { baseRef: 'main' },
-      { baseSessionId: 'id' },
+      { baseSessionId: '' },
+      { dependsOnSessionIds: [] },
       { name: 'n' },
       { prompt: ' ' },
     ]) {

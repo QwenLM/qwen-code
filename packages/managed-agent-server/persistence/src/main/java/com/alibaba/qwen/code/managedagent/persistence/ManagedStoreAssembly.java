@@ -46,6 +46,8 @@ final class ManagedStoreAssembly {
     private final AgentActionParking actionParking;
     private final AgentExecutionOperations executionOperations;
     private final JdbcTurnSettingsStore turnSettings;
+    private final JdbcLocalDelivery localDelivery;
+    private final TransactionTemplate defaultTx;
 
     ManagedStoreAssembly(JdbcTemplate jdbc, ObjectMapper objectMapper,
             Clock clock, CommittedEventPublisher eventPublisher,
@@ -102,12 +104,13 @@ final class ManagedStoreAssembly {
         this.sessionModels = new SessionModelChanges(sessionPolicies, eventJournal, storeRows, jdbc, clock, workspaces, modelCatalog, workspaceFilesEnabled);
         this.sessionCommands = new AgentSessionCommands(eventJournal, sessionPolicies, storeRows, worktreeFiles, jdbc, clock, workspaces, modelCatalog, workspaceFilesEnabled, workspaceShellEnabled);
         this.lifecycleOperations = new AgentLifecycleOperations(eventJournal, sessionCommands, sessionPolicies, sessionQueries, storeRows, jdbc, lifecycle, objectMapper, clock, workspaces, workspaceFilesEnabled, lifecycleHandoffMillis);
+        this.localDelivery = new JdbcLocalDelivery(jdbc, sessionWorktrees, worktreeFiles, properties);
         this.sessionAdmissions = new AgentSessionAdmissions(eventJournal, sessionCommands, sessionPolicies, storeRows, configRecords, jdbc, clock, approvalMode, workspaces, agentRevision, modelCatalog, definitions, creationSkills, sessionWorktrees, extensionPackages, workspaceFilesEnabled, workspaceShellEnabled, workspaceChildAgentsEnabled, managedExtensionExecutionEnabled, workspaceMounts, createdRoots, modelConfigs,
                 properties.getRuntimeBroker().privateRootfs() != null);
         TransactionTemplate defaultTx = txManager == null ? null : new TransactionTemplate(txManager);
+        this.defaultTx = defaultTx;
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
-                properties.getDispatch().getLeaseDuration(), defaultTx,
-                new JdbcLocalDelivery(jdbc, sessionWorktrees, worktreeFiles, properties));
+                properties.getDispatch().getLeaseDuration(), defaultTx, localDelivery);
         this.turnHandOff = new AgentTurnHandOff(turnExecution, eventJournal, storeRows, jdbc, clock);
         this.turnSettings = new JdbcTurnSettingsStore(
                 new JdbcShellEnvironmentStore(jdbc, objectMapper, clock, workspaces, properties),
@@ -187,6 +190,14 @@ final class ManagedStoreAssembly {
 
     JdbcTurnSettingsStore turnSettings() {
         return turnSettings;
+    }
+
+    JdbcLocalDelivery localDelivery() {
+        return localDelivery;
+    }
+
+    TransactionTemplate defaultTx() {
+        return defaultTx;
     }
 
     JdbcTemplate jdbc() {
