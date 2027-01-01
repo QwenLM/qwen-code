@@ -282,3 +282,130 @@ export function findLegacyToolNamesInSettingsWithBuiltins(
   }
   return problems;
 }
+
+const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function splitToolList(raw: string): string[] {
+  const entries: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of raw) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && (ch === ',' || /\s/.test(ch))) {
+      const cleaned = unquoteYamlScalar(current);
+      if (cleaned) entries.push(cleaned);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  const cleaned = unquoteYamlScalar(current);
+  if (cleaned) entries.push(cleaned);
+  return entries;
+}
+
+function extractFrontmatterToolField(
+  frontmatter: string,
+  field: 'tools' | 'disallowedTools',
+): string[] {
+  const lines = frontmatter.split(/\r?\n/);
+  const items: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const match = new RegExp(`^${field}:(.*)$`).exec(lines[i]!);
+    if (!match) continue;
+    const inline = match[1]!.replace(/\s+#.*$/, '').trim();
+    if (inline.startsWith('[') && inline.endsWith(']')) {
+      items.push(...splitToolList(inline.slice(1, -1)));
+      continue;
+    }
+    if (inline.length > 0) {
+      items.push(...splitToolList(inline));
+      continue;
+    }
+    for (let j = i + 1; j < lines.length; j++) {
+      const itemMatch = /^\s+-\s+(.+)$/.exec(lines[j]!);
+      if (itemMatch) {
+        const cleaned = unquoteYamlScalar(
+          itemMatch[1]!.replace(/\s+#.*$/, '').trim(),
+        );
+        if (cleaned) items.push(cleaned);
+        i = j;
+      } else if (lines[j]!.trim() === '' || /^\s+#/.test(lines[j]!)) {
+        i = j;
+      } else {
+        break;
+      }
+    }
+  }
+  return items;
+}
+
+/**
+ * Lists every 0.28 tool name declared in an agent Markdown file's frontmatter
+ * (`tools` or `disallowedTools`).
+ */
+export function findLegacyToolNamesInAgentMarkdown(markdown: string): string[] {
+  const match = FRONTMATTER_PATTERN.exec(markdown);
+  if (!match) return [];
+  const frontmatter = match[1]!;
+  const problems: string[] = [];
+  for (const field of ['tools', 'disallowedTools'] as const) {
+    for (const tool of extractFrontmatterToolField(frontmatter, field)) {
+      const problem = describeLegacyToolName(tool);
+      if (problem) problems.push(`${field}: ${problem}`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Lists non-fatal migration notices for bare `Edit` or `Read` entries in
+ * `permissions.deny`. In 1.x these match only the named tool instead of the
+ * broader 0.x category (#18442).
+ */
+export function findBareNarrowedDenyRules(settings: unknown): string[] {
+  if (!isPlainRecord(settings)) return [];
+  const permissions = settings['permissions'];
+  if (!isPlainRecord(permissions) || !Array.isArray(permissions['deny'])) {
+    return [];
+  }
+  const bareRules = new Set(
+    permissions['deny']
+      .filter((entry): entry is string => typeof entry === 'string')
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0 && !entry.includes('(')),
+  );
+
+  const notices: string[] = [];
+  if (
+    bareRules.has('Edit') &&
+    !bareRules.has('Write') &&
+    !bareRules.has('NotebookEdit')
+  ) {
+    notices.push(
+      'permissions.deny contains bare `Edit`, which in 1.x no longer covers `Write` or `NotebookEdit` (#18442); add them explicitly if you intend to block all file edits.',
+    );
+  }
+  if (
+    bareRules.has('Read') &&
+    !bareRules.has('Grep') &&
+    !bareRules.has('Glob')
+  ) {
+    notices.push(
+      'permissions.deny contains bare `Read`, which in 1.x no longer covers `Grep` or `Glob` (#18442); add them explicitly if you intend to block all file reads.',
+    );
+  }
+  return notices;
+}

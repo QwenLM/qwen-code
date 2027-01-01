@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, normalize, resolve } from 'node:path';
 import {
@@ -26,7 +26,11 @@ import {
 } from '../legacy-folder-trust.js';
 import { isRecord } from '../legacy-settings-keys.js';
 import { stripJsonc } from '../legacy-settings-migration.js';
-import { findLegacyToolNamesInSettingsWithBuiltins } from '../legacy-tool-names.js';
+import {
+  findBareNarrowedDenyRules,
+  findLegacyToolNamesInAgentMarkdown,
+  findLegacyToolNamesInSettingsWithBuiltins,
+} from '../legacy-tool-names.js';
 import { resolveLegacyAndHarnessConfigHomes } from '../legacy-transcript/legacy-paths.js';
 
 const FATAL_CONFIG_EXIT_CODE = 52;
@@ -243,15 +247,53 @@ function readDaemonEffectiveEnv(primaryWorkspace: string): NodeJS.ProcessEnv {
   return effectiveEnv;
 }
 
+export interface ServePreflightOptions {
+  readonly writeWarning?: (line: string) => void;
+}
+
+function collectAgentDirectoryWarnings(
+  scopeLabel: string,
+  agentsDir: string,
+  seenDirs: Set<string>,
+  warnings: string[],
+): void {
+  const dirKey = canonicalPathKey(agentsDir);
+  if (seenDirs.has(dirKey)) return;
+  seenDirs.add(dirKey);
+  let entries;
+  try {
+    entries = readdirSync(agentsDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    const filePath = join(agentsDir, entry.name);
+    let content: string;
+    try {
+      content = readFileSync(filePath, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const problem of findLegacyToolNamesInAgentMarkdown(content)) {
+      warnings.push(`  ${scopeLabel} agent (${filePath}): ${problem}`);
+    }
+  }
+}
+
 /**
  * Fails fast before `qwen serve` binds or preheats an ACP child when user or
  * trusted startup workspace settings name a 0.28 tool. The spawned `qwen --acp`
  * child enforces the same check via `QwenSettingsService` and exits 52 during
  * `initialize`, which would otherwise leave `qwen serve` stuck in a broken
  * preheat loop.
+ *
+ * Also emits non-fatal startup notices for 0.28 tool names in agent files and
+ * bare `Edit`/`Read` deny rules whose category scope narrowed in 1.x (#18442).
  */
 export async function assertNoLegacyToolNamesForServe(
   workspace: string | readonly string[] | undefined,
+  options?: ServePreflightOptions,
 ): Promise<void> {
   preResolveServeFastPathHomeEnvOverrides();
   const workspaces = resolveWorkspaces(workspace);
@@ -277,18 +319,32 @@ export async function assertNoLegacyToolNamesForServe(
   const userSettingsPathKey = settingsPathKey(userSettingsPath);
 
   const seen = new Set<string>();
+  const seenAgentDirs = new Set<string>();
   const layers: CandidateLayer[] = [];
+  const startupNotices: string[] = [];
   const collect = (kind: 'user' | 'project' | 'local', filePath: string) => {
     const resolvedPath = resolve(filePath);
     const key = canonicalPathKey(resolvedPath);
     if (seen.has(key)) return;
     seen.add(key);
     const settings = readSettingsObject(resolvedPath);
-    if (!settings || !mayContainLegacyToolName(settings)) return;
-    layers.push({ label: `${kind} settings (${resolvedPath})`, settings });
+    if (!settings) return;
+    const label = `${kind} settings (${resolvedPath})`;
+    for (const notice of findBareNarrowedDenyRules(settings)) {
+      startupNotices.push(`  ${label}: ${notice}`);
+    }
+    if (mayContainLegacyToolName(settings)) {
+      layers.push({ label, settings });
+    }
   };
 
   collect('user', userSettingsPath);
+  collectAgentDirectoryWarnings(
+    'user',
+    join(harnessConfigHomeDir, 'agents'),
+    seenAgentDirs,
+    startupNotices,
+  );
   for (const workspaceDir of workspaces) {
     if (!isLegacyFolderTrusted(workspaceDir, effectiveEnv)) continue;
     const projectConfigDir = join(workspaceDir, projectConfigDirName);
@@ -301,24 +357,39 @@ export async function assertNoLegacyToolNamesForServe(
     }
     collect('project', projectSettingsPath);
     collect('local', join(projectConfigDir, 'settings.local.json'));
+    collectAgentDirectoryWarnings(
+      'project',
+      join(projectConfigDir, 'agents'),
+      seenAgentDirs,
+      startupNotices,
+    );
   }
 
-  if (layers.length === 0) return;
-
-  const { labelLegacyToolNames, legacyToolNamesMessage } = await import(
-    '../legacy-tool-settings.js'
-  );
-  const message = legacyToolNamesMessage(
-    layers.flatMap(({ label, settings }) =>
-      labelLegacyToolNames(label, settings),
-    ),
-  );
-  if (message) {
-    throw Object.assign(
-      new Error(
-        `${message}\nPlease fix the configuration file(s) and try again.`,
+  if (layers.length > 0) {
+    const { labelLegacyToolNames, legacyToolNamesMessage } = await import(
+      '../legacy-tool-settings.js'
+    );
+    const message = legacyToolNamesMessage(
+      layers.flatMap(({ label, settings }) =>
+        labelLegacyToolNames(label, settings),
       ),
-      { exitCode: FATAL_CONFIG_EXIT_CODE },
+    );
+    if (message) {
+      throw Object.assign(
+        new Error(
+          `${message}\nPlease fix the configuration file(s) and try again.`,
+        ),
+        { exitCode: FATAL_CONFIG_EXIT_CODE },
+      );
+    }
+  }
+
+  if (startupNotices.length > 0) {
+    const writeWarning =
+      options?.writeWarning ??
+      ((line: string) => process.stderr.write(`${line}\n`));
+    writeWarning(
+      ['Migration notice for 1.x tool rules:', ...startupNotices].join('\n'),
     );
   }
 }
