@@ -210,6 +210,8 @@ describe('dispatchRetarget', () => {
       { id: 'other' },
       { workspaceCwd: '/other' },
       { current: { ...current, loadingTranscript: true } },
+      { current: { ...current, status: 'disconnected' as const } },
+      { current: { ...current, runtimeStopped: true } },
       { blocked: true },
     ]) {
       await expect(
@@ -218,7 +220,7 @@ describe('dispatchRetarget', () => {
     }
     await expect(
       dispatchRetarget({ ...options, queueBlocked: true }),
-    ).rejects.toThrow('queue.commandBlocked');
+    ).rejects.toThrow(refused);
     await expect(
       dispatchRetarget({
         ...options,
@@ -236,6 +238,33 @@ describe('dispatchRetarget', () => {
     );
     expect(options.enqueue).toHaveBeenCalledOnce();
     expect(options.send).toHaveBeenCalledOnce();
+    await expect(
+      dispatchRetarget({
+        ...options,
+        busy: false,
+        send: async (admit) => {
+          admit();
+        },
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      dispatchRetarget({
+        ...options,
+        busy: false,
+        send: async () => {
+          throw new Error('offline');
+        },
+      }),
+    ).resolves.toBe('uncertain');
+    await expect(
+      dispatchRetarget({
+        ...options,
+        busy: false,
+        send: async () => {
+          throw Object.assign(new Error('rejected'), { rpcRejected: true });
+        },
+      }),
+    ).rejects.toThrow('rejected');
   });
 });
 
@@ -298,7 +327,7 @@ describe('SessionStackSyncCard visibility', () => {
     expect(panel()?.textContent).not.toContain('ahead of');
   });
 
-  it('shows the retarget signal once the upstream PR merged', () => {
+  it('uses the same guarded retarget instructions from the upstream card', async () => {
     const { upstream, downstream } = makeStack();
     upstream.prs = [
       pr(11, {
@@ -309,13 +338,21 @@ describe('SessionStackSyncCard visibility', () => {
       }),
     ];
     catalog.sessions = [upstream, downstream];
-    const { trigger, panel, button } = renderCard(upstream);
+    const send = vi.fn().mockResolvedValue(undefined);
+    const { trigger, panel, button } = renderCard(upstream, {
+      onSendSyncFollowUp: send,
+    });
     expect(trigger()?.getAttribute('data-stack-state')).toBe(
       'upstream-merged-retarget',
     );
     act(() => trigger()!.click());
     expect(panel()?.textContent).toContain('PR #11 merged');
-    expect(button('session-stack-sync-confirm')).not.toBeNull();
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    expect(send.mock.calls[0]![0]).toBe(downstream.sessionId);
+    expect(send.mock.calls[0]![1]).toContain(
+      'First verify github.com/acme/widgets PR #12',
+    );
+    expect(send.mock.calls[0]![1]).toContain('Do not merge or delete branches');
   });
 
   it('renders a compact icon trigger without a text label', () => {
@@ -629,12 +666,13 @@ describe('useStackSyncFollowUp', () => {
       sessionId: string;
       message: string;
     }) => Promise<boolean>,
+    canSend = () => true,
   ) {
     let send:
       | ((targetSessionId: string, prompt: string) => Promise<void>)
       | undefined;
     function Probe() {
-      send = useStackSyncFollowUp(runSendCommand, (key) => `t:${key}`);
+      send = useStackSyncFollowUp(runSendCommand, (key) => `t:${key}`, canSend);
       return null;
     }
     const container = document.createElement('div');
@@ -657,6 +695,14 @@ describe('useStackSyncFollowUp', () => {
       sessionId: 'downstream-session',
       message: 'rebase please',
     });
+  });
+
+  it('refuses cross-session sends after the caller becomes unavailable', async () => {
+    const run = vi.fn();
+    await expect(
+      mountSend(run, () => false)()('child', 'sync'),
+    ).rejects.toThrow('t:sidebar.stackSync.refused');
+    expect(run).not.toHaveBeenCalled();
   });
 
   it('resolves when the send leaves', async () => {

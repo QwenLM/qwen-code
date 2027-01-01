@@ -983,6 +983,31 @@ describe('WebShellSidebar stacked sub-sessions', () => {
     }
   });
 
+  it('finds a merged parent loaded only in the pinned section', async () => {
+    connection.capabilities = organizationCapabilities;
+    workspace.capabilities = organizationCapabilities;
+    active.sessions = [
+      makeSession('child', {
+        prs: [{ ...stackPr(12, 'feat/down', 'feat/up'), state: 'open' }],
+      }),
+    ];
+    active.data = active.sessions;
+    pinned.sessions = [
+      makeSession('parent', {
+        isPinned: true,
+        prs: [{ ...stackPr(11, 'feat/up', 'release/1'), state: 'merged' }],
+      }),
+    ];
+    pinned.data = pinned.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(
+      rowOf('Session child')
+        ?.querySelector('[data-testid="session-retarget-shortcut"]')
+        ?.getAttribute('aria-label'),
+    ).toContain('\u2066#11 · #12 feat/up → release/1\u2069');
+  });
+
   it('shows stack pills on pinned section rows from the same stack pool as the main tree', async () => {
     const a = makeSession('a', {
       displayName: 'Stack A',

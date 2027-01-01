@@ -322,6 +322,7 @@ import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
 import {
+  canDispatchStackSync,
   dispatchRetarget,
   SessionRetargetBar,
   useStackSyncFollowUp,
@@ -13293,7 +13294,11 @@ export function App({
       workspace.client,
     ],
   );
-  const sendStackSyncFollowUp = useStackSyncFollowUp(runSendCommand, t);
+  const canSync = () =>
+    canDispatchStackSync(connectionRef.current, connection) &&
+    !sessionWriteBlockedRef.current &&
+    !isGoalGateBlocked();
+  const sendStackSync = useStackSyncFollowUp(runSendCommand, t, canSync);
   const notifyControlledSplitClose = useCallback(() => {
     if (externalSplitControlled) {
       onSplitSessionIdsChangeRef.current?.([]);
@@ -16411,7 +16416,6 @@ export function App({
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
       onPromptAdmitted?: () => void,
-      onPromptRemoved?: () => void,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16442,8 +16446,6 @@ export function App({
           sessionId,
           workspaceCwd,
         });
-        const queueOptions: [PromptLinkSubmissionMeta?, (() => void)?] =
-          onPromptRemoved ? [link, onPromptRemoved] : link ? [link] : [];
         const result = rawEnqueuePrompt(
           prepared.prompt,
           images,
@@ -16453,7 +16455,7 @@ export function App({
           onPromptAdmitted,
           submittedPrompt,
           extraBlocks,
-          ...queueOptions,
+          ...(link ? ([link] as const) : []),
         );
         if (result !== false) {
           clearFollowup();
@@ -27597,6 +27599,7 @@ export function App({
   });
   const {
     activeSession: activeHeaderPrSession,
+    retargetSession,
     headerSession: headerPrSession,
     openable: headerPrOpenable,
   } = useHeaderPrSession({
@@ -30691,7 +30694,7 @@ export function App({
                                   connection.capabilities?.features,
                                 onRefreshPr: headerPrRefreshAction,
                                 prDetails,
-                                onSendSyncFollowUp: sendStackSyncFollowUp,
+                                onSendSyncFollowUp: sendStackSync,
                               },
                             )
                       }
@@ -30816,7 +30819,7 @@ export function App({
                                     connection.capabilities?.features,
                                   onRefreshPr: headerPrRefreshAction,
                                   prDetails,
-                                  onSendSyncFollowUp: sendStackSyncFollowUp,
+                                  onSendSyncFollowUp: sendStackSync,
                                 },
                               )
                             )
@@ -30852,24 +30855,22 @@ export function App({
                   !(artifactPanelOpen && useFloatingArtifactPanel)) && (
                   <>
                     <DaemonConnectionBanner />
-                    {activeHeaderPrSession && !sessionWriteBlocked &&
-                      !sidebarSwitchingSessionId && !showMissingSessionState &&
-                      connection.sessionContext?.kind !== 'standalone' &&
+                    {retargetSession && !sessionWriteBlocked && !sidebarSwitchingSessionId &&
+                      !showMissingSessionState && connection.sessionContext?.kind !== 'standalone' &&
                       connection.status === 'connected' && !connection.runtimeStopped && (
                       <SessionRetargetBar
-                        client={workspace.client} session={activeHeaderPrSession}
+                        client={workspace.client} session={retargetSession}
                         connectionCapabilities={connection.capabilities}
                         connectionWorkspaceCwd={connection.workspaceCwd}
                         queuedPrompts={queuedPrompts}
                         onSendSyncFollowUp={(id, prompt, onAdmitted, onRemoved) =>
                           dispatchRetarget({
-                            t, id, workspaceCwd: connection.workspaceCwd,
-                            current: connectionRef.current,
-                            blocked: sessionWriteBlockedRef.current || isGoalGateBlocked(),
+                            t, id, workspaceCwd: connection.workspaceCwd, current: connectionRef.current,
+                            blocked: !canSync(),
                             busy: streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current,
                             queueBlocked: Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current),
-                            enqueue: () => enqueuePrompt(prompt, undefined, undefined, undefined,
-                              () => {}, undefined, prompt, onAdmitted, onRemoved),
+                            enqueue: () => rawEnqueuePrompt(prompt, undefined, undefined, undefined,
+                              undefined, onAdmitted, prompt, undefined, undefined, onRemoved),
                             send: (admit) => sendPrompt(prompt, undefined, undefined, {
                               ownerRef: { current: sessionOwnerGuard.capture() },
                               suppressInputHistory: true, onAdmitted: admit,
