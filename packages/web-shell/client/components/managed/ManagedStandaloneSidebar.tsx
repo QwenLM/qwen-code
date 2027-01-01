@@ -77,6 +77,7 @@ export const ManagedLocalUpdateContext = createContext<
 export function ManagedStandaloneSidebar({
   navigation,
   mobileTriggerRef,
+  listScrollRef,
   primaryNavigation,
   children,
   busy,
@@ -104,6 +105,7 @@ export function ManagedStandaloneSidebar({
 }: {
   navigation: ReactNode;
   mobileTriggerRef?: RefObject<HTMLButtonElement | null>;
+  listScrollRef?: RefObject<HTMLDivElement | null>;
   primaryNavigation?: ReactNode;
   children: ReactNode;
   busy: boolean;
@@ -392,7 +394,10 @@ export function ManagedStandaloneSidebar({
                   </Button>
                 )}
               </div>
-              <div className="min-h-0 space-y-2 overflow-y-auto">
+              <div
+                ref={listScrollRef}
+                className="min-h-0 space-y-2 overflow-y-auto"
+              >
                 {primaryNavigation}
                 {list}
               </div>

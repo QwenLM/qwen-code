@@ -100,6 +100,14 @@ class SurfaceRegistryGateTest {
     }
 
     @Test
+    void workspaceOrderReadsAndWritesStayActorPersonal() {
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_ORDER_GET.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.PERSONAL_INSTRUCTIONS);
+        assertThat(SurfaceRegistry.WEBSHELL_WORKSPACE_ORDER_SET.ruleClass())
+                .isEqualTo(SurfaceRegistry.RuleClass.PERSONAL_INSTRUCTIONS);
+    }
+
+    @Test
     void capabilityTwinsShareOneRuleClass() {
         Map<SurfaceRegistry.Capability, SurfaceRegistry.RuleClass> classes =
                 new EnumMap<>(SurfaceRegistry.Capability.class);
