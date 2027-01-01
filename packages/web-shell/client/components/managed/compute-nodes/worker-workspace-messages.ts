@@ -38,6 +38,16 @@ export interface WorkerWorkspaceMessages {
   readonly statusDraining: string;
   readonly statusOffline: string;
   readonly statusRevoked: string;
+  readonly versionOutdatedBadge: string;
+  readonly versionTooltip: (
+    versionLabel: string,
+    protocolVersion: number,
+  ) => string;
+  readonly versionOutdatedTooltip: (
+    versionLabel: string,
+    expectedLabel: string,
+    protocolVersion: number,
+  ) => string;
   readonly statusBusy: string;
   readonly badgeStatusSuffix: (statusLabel: string) => string;
   readonly capacitySessions: (
@@ -109,6 +119,11 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   statusDraining: 'Draining',
   statusOffline: 'Offline',
   statusRevoked: 'Revoked',
+  versionOutdatedBadge: 'Update recommended',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `Worker ${versionLabel} · protocol v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `Worker ${versionLabel} (protocol v${protocolVersion}) is older than local Managed Agent ${expectedLabel}. Update qwen on the worker host and restart it.`,
   statusBusy: 'Busy',
   badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} sessions`,
@@ -177,6 +192,11 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   statusDraining: '排空中',
   statusOffline: '离线',
   statusRevoked: '已吊销',
+  versionOutdatedBadge: '建议升级',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `Worker ${versionLabel} · 协议 v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `Worker ${versionLabel}（协议 v${protocolVersion}）低于当前本地 Managed Agent ${expectedLabel}，建议在 Worker 主机升级 qwen 并重启。`,
   statusBusy: '忙碌',
   badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} 会话`,
@@ -244,6 +264,11 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   statusDraining: '排空中',
   statusOffline: '離線',
   statusRevoked: '已撤銷',
+  versionOutdatedBadge: '建議升級',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `Worker ${versionLabel} · 協定 v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `Worker ${versionLabel}（協定 v${protocolVersion}）低於目前本機 Managed Agent ${expectedLabel}，建議在 Worker 主機升級 qwen 並重啟。`,
   statusBusy: '忙碌',
   badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} 會話`,
@@ -312,6 +337,11 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   statusDraining: 'ドレイン中',
   statusOffline: 'オフライン',
   statusRevoked: '失効済み',
+  versionOutdatedBadge: 'アップデート推奨',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `ワーカー ${versionLabel} · プロトコル v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `ワーカー ${versionLabel}（プロトコル v${protocolVersion}）はローカル Managed Agent ${expectedLabel} より古いため、ワーカーホストで qwen を更新して再起動してください。`,
   statusBusy: 'ビジー',
   badgeStatusSuffix: (statusLabel) => `（${statusLabel}）`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} セッション`,
@@ -382,6 +412,11 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   statusDraining: 'Освобождается',
   statusOffline: 'Не в сети',
   statusRevoked: 'Отозван',
+  versionOutdatedBadge: 'Рекомендуется обновление',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `Воркер ${versionLabel} · протокол v${protocolVersion}`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `Воркер ${versionLabel} (протокол v${protocolVersion}) старше локального Managed Agent ${expectedLabel}. Обновите qwen на хосте воркера и перезапустите его.`,
   statusBusy: 'Занят',
   badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} сеансов`,
@@ -452,6 +487,11 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   statusDraining: 'جارٍ التفريغ',
   statusOffline: 'غير متصل',
   statusRevoked: 'ملغى',
+  versionOutdatedBadge: 'يوصى بالتحديث',
+  versionTooltip: (versionLabel, protocolVersion) =>
+    `العامل \u2066${versionLabel}\u2069 · البروتوكول \u2066v${protocolVersion}\u2069`,
+  versionOutdatedTooltip: (versionLabel, expectedLabel, protocolVersion) =>
+    `العامل \u2066${versionLabel}\u2069 (البروتوكول \u2066v${protocolVersion}\u2069) أقدم من Managed Agent المحلي \u2066${expectedLabel}\u2069. حدّث qwen على مضيف العامل ثم أعد تشغيله.`,
   statusBusy: 'مشغول',
   badgeStatusSuffix: (statusLabel) => ` (${statusLabel})`,
   capacitySessions: (active, max) => `${active ?? 0}/${max} جلسات`,

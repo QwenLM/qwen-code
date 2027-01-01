@@ -22,6 +22,7 @@ import {
   writeWorkspaceFilter,
   type SessionGroupBy,
   type SessionSort,
+  type SessionView,
   type WorkspaceFilter,
 } from './SessionSortMenu';
 
@@ -81,6 +82,8 @@ afterEach(async () => {
 });
 
 async function renderMenu({
+  view,
+  onViewChange,
   value = 'updatedAt',
   workspaceValue = 'all',
   groupValue = 'workspace',
@@ -102,6 +105,8 @@ async function renderMenu({
   menuManagedWorkspaceOrder,
   menuManagedSourcePresent,
 }: {
+  view?: SessionView;
+  onViewChange?: (view: SessionView) => void;
   value?: SessionSort;
   workspaceValue?: WorkspaceFilter;
   groupValue?: SessionGroupBy;
@@ -129,6 +134,8 @@ async function renderMenu({
     root.render(
       <I18nProvider language="en">
         <SessionSortMenu
+          view={view}
+          onViewChange={onViewChange}
           detailed={detailed}
           onDetailedChange={onDetailedChange}
           value={value}
@@ -231,6 +238,62 @@ describe('SessionSortMenu', () => {
     );
     expect(trigger?.classList.contains('lucide-list-filter')).toBe(true);
   });
+
+  it.each([false, true])(
+    'switches views without changing workspace preferences (touch=%s)',
+    async (touchFriendly) => {
+      const onViewChange = vi.fn();
+      const onChange = vi.fn();
+      const onGroupChange = vi.fn();
+      const props = { touchFriendly, onViewChange, onChange, onGroupChange };
+      const viewGroup = () =>
+        document.body.querySelector('[role="group"][aria-label="View by"]');
+      await renderMenu({ touchFriendly });
+      await openMenu();
+      expect(viewGroup()).toBeNull();
+      await renderMenu(props);
+      const options = viewGroup()!.querySelectorAll<HTMLElement>(
+        '[role="menuitemradio"]',
+      );
+      expect(Array.from(options, (item) => item.textContent)).toEqual([
+        'Workspace',
+        'Recently visited',
+        'Recent activity',
+      ]);
+      expect(options[0]!.getAttribute('aria-checked')).toBe('true');
+      expect(document.body.textContent).toContain('Group by');
+      expect(document.body.textContent).toContain('Sort by');
+      await tap(options[1]!);
+      expect(onViewChange).toHaveBeenCalledWith('visited');
+      const trigger = container.querySelector(
+        'button[aria-label="Display options"]',
+      );
+      await vi.waitFor(() => {
+        expect(viewGroup()).toBeNull();
+        expect(document.activeElement).toBe(trigger);
+      });
+      await renderMenu({ ...props, view: 'visited' });
+      await openMenu();
+      expect(
+        viewGroup()!.querySelector('[aria-checked="true"]')?.textContent,
+      ).toBe('Recently visited');
+      expect(document.body.textContent).not.toContain('Group by');
+      expect(document.body.textContent).not.toContain('Sort by');
+      expect(menuItem('Workspace')).toBeDefined();
+      expect(document.body.textContent).toContain('Session layout');
+      await tap(radioByText(viewGroup()!, 'Recent activity')!);
+      expect(onViewChange).toHaveBeenLastCalledWith('activity');
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onGroupChange).not.toHaveBeenCalled();
+
+      await renderMenu({ ...props, view: 'activity' });
+      await openMenu();
+      await tap(menuItem('Restore defaults')!);
+      expect(onViewChange).toHaveBeenLastCalledWith('workspace');
+      expect(onChange).toHaveBeenCalledWith('updatedAt');
+      expect(onGroupChange).toHaveBeenCalledWith('workspace');
+    },
+  );
 
   it('keeps session sorting in a submenu and persists it per host', async () => {
     expect(readSessionSort('a')).toBe('updatedAt');

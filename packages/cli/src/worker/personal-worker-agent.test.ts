@@ -110,7 +110,12 @@ function events() {
 }
 
 function event(name: string) {
-  return { type: 'worker.gateway', event: name, at: expect.any(Number) };
+  return {
+    type: 'worker.gateway',
+    event: name,
+    at: expect.any(Number),
+    clientVersion: 'test',
+  };
 }
 
 it.each([true, false])(
