@@ -60,6 +60,11 @@ const flush = () =>
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);
 
+const filesPayloadWith = (filePath: string) =>
+  makeSampleFilesPayload({
+    files: [{ path: filePath, additions: 1, deletions: 0 }],
+  });
+
 function mount(stackSessions?: readonly DaemonSessionSummary[]) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -203,17 +208,7 @@ describe('PrPanelView retarget support', () => {
       'workspace_github_pr_decision',
       'workspace_github_pr_actions',
     ];
-    stubRetargetRoutes();
-    mount(makeStackedPrSessions());
-    await flush();
-
-    await act(async () => byId('pr-panel-merge-btn')!.click());
-    await flush();
-    const warning = document.body.querySelector(
-      '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
-    );
-    expect(warning?.textContent).toContain('#101');
-    expect(warning?.textContent).toContain('feat/parent');
+    await openStackedMerge();
   });
 
   it('reports the open downstream PR after merging', async () => {
@@ -270,26 +265,10 @@ describe('PrPanelView retarget support', () => {
     stubRetargetRoutes();
     workspaceGitHubPullRequestFiles
       .mockResolvedValueOnce(
-        makeSampleFilesPayload({
-          files: [
-            {
-              path: 'packages/web-shell/old-base-file.ts',
-              additions: 1,
-              deletions: 0,
-            },
-          ],
-        }),
+        filesPayloadWith('packages/web-shell/old-base-file.ts'),
       )
       .mockResolvedValueOnce(
-        makeSampleFilesPayload({
-          files: [
-            {
-              path: 'packages/web-shell/new-base-file.ts',
-              additions: 1,
-              deletions: 0,
-            },
-          ],
-        }),
+        filesPayloadWith('packages/web-shell/new-base-file.ts'),
       );
     mount();
     await flush();
@@ -359,31 +338,11 @@ describe('PrPanelView retarget support', () => {
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      resolveNew(
-        makeSampleFilesPayload({
-          files: [
-            {
-              path: 'packages/web-shell/new-base-file.ts',
-              additions: 1,
-              deletions: 0,
-            },
-          ],
-        }),
-      );
+      resolveNew(filesPayloadWith('packages/web-shell/new-base-file.ts'));
     });
     await flush();
     await act(async () => {
-      resolveOld(
-        makeSampleFilesPayload({
-          files: [
-            {
-              path: 'packages/web-shell/old-base-file.ts',
-              additions: 1,
-              deletions: 0,
-            },
-          ],
-        }),
-      );
+      resolveOld(filesPayloadWith('packages/web-shell/old-base-file.ts'));
     });
     await flush();
 

@@ -9,9 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('node:child_process', () => ({
-  execFile: vi.fn(),
-}));
+vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
 
 import { execFile } from 'node:child_process';
 import {
@@ -43,6 +41,41 @@ function mockExecOnce(result: {
     return {} as ReturnType<typeof execFile>;
   }) as unknown as typeof execFile);
 }
+
+function pullInfo(
+  pullRequest: Record<string, unknown> | null,
+  options: {
+    user?: string;
+    defaultBranch?: string;
+    branches?: string[];
+    truncated?: boolean;
+    errors?: unknown[];
+  } = {},
+): string {
+  return JSON.stringify({
+    data: {
+      viewer: { login: options.user ?? 'wenshao' },
+      repository: {
+        defaultBranchRef: { name: options.defaultBranch ?? 'main' },
+        refs: {
+          pageInfo: { hasNextPage: options.truncated ?? false },
+          nodes: (options.branches ?? ['main', 'feat/upstream']).map(
+            (name) => ({ name }),
+          ),
+        },
+        pullRequest,
+      },
+    },
+    ...(options.errors ? { errors: options.errors } : {}),
+  });
+}
+
+function precheck(pullRequest: Record<string, unknown>): string {
+  return JSON.stringify({ data: { repository: { pullRequest } } });
+}
+
+const INFO_URL = 'https://github.com/QwenLM/qwen-code/pull/102';
+const MISSING_URL = 'https://github.com/QwenLM/qwen-code/pull/999';
 
 describe('github-pr-retarget', () => {
   let tmpDir: string;
@@ -100,39 +133,27 @@ describe('github-pr-retarget', () => {
   describe('fetchGitHubPullRequestRetargetInfo', () => {
     it('parses GraphQL retarget info, hoists defaultBranch, and excludes same-repo head branch', async () => {
       mockExecOnce({
-        stdout: JSON.stringify({
-          data: {
-            viewer: { login: 'wenshao' },
-            repository: {
-              defaultBranchRef: { name: 'main' },
-              refs: {
-                pageInfo: { hasNextPage: true },
-                nodes: [
-                  { name: 'feat/downstream' },
-                  { name: 'feat/upstream' },
-                  { name: 'main' },
-                  { name: 'release/1.0' },
-                ],
-              },
-              pullRequest: {
-                state: 'OPEN',
-                isDraft: false,
-                isCrossRepository: false,
-                title: 'feat: stacked child PR',
-                headRefOid: 'b'.repeat(40),
-                headRefName: 'feat/downstream',
-                baseRefName: 'feat/upstream',
-                viewerCanUpdate: true,
-              },
-            },
+        stdout: pullInfo(
+          {
+            state: 'OPEN',
+            isCrossRepository: false,
+            title: 'feat: stacked child PR',
+            headRefName: 'feat/downstream',
+            baseRefName: 'feat/upstream',
+            viewerCanUpdate: true,
           },
-        }),
+          {
+            truncated: true,
+            branches: [
+              'feat/downstream',
+              'feat/upstream',
+              'main',
+              'release/1.0',
+            ],
+          },
+        ),
       });
-
-      const res = await fetchGitHubPullRequestRetargetInfo(
-        'https://github.com/QwenLM/qwen-code/pull/102',
-        tmpDir,
-      );
+      const res = await fetchGitHubPullRequestRetargetInfo(INFO_URL, tmpDir);
       expect(res).toEqual({
         kind: 'ok',
         state: 'open',
@@ -150,30 +171,18 @@ describe('github-pr-retarget', () => {
 
     it('keeps a matching branch name when the pull request is cross-repository', async () => {
       mockExecOnce({
-        stdout: JSON.stringify({
-          data: {
-            viewer: { login: 'contrib' },
-            repository: {
-              defaultBranchRef: { name: 'main' },
-              refs: {
-                pageInfo: { hasNextPage: false },
-                nodes: [{ name: 'main' }, { name: 'feat/upstream' }],
-              },
-              pullRequest: {
-                state: 'OPEN',
-                isDraft: true,
-                isCrossRepository: true,
-                title: 'fork PR',
-                headRefOid: 'c'.repeat(40),
-                headRefName: 'main',
-                baseRefName: 'feat/upstream',
-                viewerCanUpdate: true,
-              },
-            },
+        stdout: pullInfo(
+          {
+            state: 'OPEN',
+            isCrossRepository: true,
+            title: 'fork PR',
+            headRefName: 'main',
+            baseRefName: 'feat/upstream',
+            viewerCanUpdate: true,
           },
-        }),
+          { user: 'contrib' },
+        ),
       });
-
       const res = await fetchGitHubPullRequestRetargetInfo(
         'https://github.com/QwenLM/qwen-code/pull/103',
         tmpDir,
@@ -186,9 +195,8 @@ describe('github-pr-retarget', () => {
     });
 
     it('classifies GraphQL errors by type and ignores bare base wording', async () => {
-      mockExecOnce({
-        stdout: JSON.stringify({
-          data: { repository: { pullRequest: null } },
+      const cases = [
+        {
           errors: [
             {
               type: 'FORBIDDEN',
@@ -196,73 +204,43 @@ describe('github-pr-retarget', () => {
                 'You must grant your Personal Access token access to this organization.',
             },
           ],
-        }),
-      });
-      const forbidden = await fetchGitHubPullRequestRetargetInfo(
-        'https://github.com/QwenLM/qwen-code/pull/999',
-        tmpDir,
-      );
-      expect(forbidden).toMatchObject({ kind: 'error', reason: 'forbidden' });
-
-      mockExecOnce({
-        stdout: JSON.stringify({
-          data: { repository: { pullRequest: null } },
+          reason: 'forbidden',
+        },
+        {
           errors: [
-            {
-              type: 'INTERNAL',
-              message: 'Failed to change the base branch',
-            },
+            { type: 'INTERNAL', message: 'Failed to change the base branch' },
           ],
-        }),
-      });
-      const internal = await fetchGitHubPullRequestRetargetInfo(
-        'https://github.com/QwenLM/qwen-code/pull/999',
-        tmpDir,
-      );
-      expect(internal).toMatchObject({ kind: 'error', reason: 'failed' });
-
-      const typeOnlyCases = [
-        { type: 'FORBIDDEN', reason: 'forbidden' },
-        { type: 'UNPROCESSABLE', reason: 'unprocessable' },
-      ] as const;
-      for (const entry of typeOnlyCases) {
-        mockExecOnce({
-          stdout: JSON.stringify({
-            data: { repository: { pullRequest: null } },
-            errors: [{ type: entry.type, message: 'Not permitted' }],
-          }),
-        });
-        const parsed = await fetchGitHubPullRequestRetargetInfo(
-          'https://github.com/QwenLM/qwen-code/pull/999',
-          tmpDir,
-        );
-        expect(parsed).toMatchObject({
-          kind: 'error',
-          reason: entry.reason,
-        });
-
-        mockExecOnce({
-          error: new Error('gh exited with status 1'),
-          stdout: JSON.stringify({
-            data: { repository: { pullRequest: null } },
-            errors: [{ type: entry.type, message: 'Not permitted' }],
-          }),
-        });
-        const failedExit = await fetchGitHubPullRequestRetargetInfo(
-          'https://github.com/QwenLM/qwen-code/pull/999',
-          tmpDir,
-        );
-        expect(failedExit).toMatchObject({
-          kind: 'error',
-          reason: entry.reason,
-        });
+          reason: 'failed',
+        },
+        {
+          errors: [{ type: 'FORBIDDEN', message: 'Not permitted' }],
+          reason: 'forbidden',
+        },
+        {
+          errors: [{ type: 'UNPROCESSABLE', message: 'Not permitted' }],
+          reason: 'unprocessable',
+        },
+      ];
+      for (const entry of cases) {
+        for (const failedExit of [false, true]) {
+          mockExecOnce({
+            ...(failedExit
+              ? { error: new Error('gh exited with status 1') }
+              : {}),
+            stdout: pullInfo(null, { errors: entry.errors }),
+          });
+          const res = await fetchGitHubPullRequestRetargetInfo(
+            MISSING_URL,
+            tmpDir,
+          );
+          expect(res).toMatchObject({ kind: 'error', reason: entry.reason });
+        }
       }
     });
 
     it('maps GraphQL not-found errors', async () => {
       mockExecOnce({
-        stdout: JSON.stringify({
-          data: { repository: { pullRequest: null } },
+        stdout: pullInfo(null, {
           errors: [
             {
               message:
@@ -271,10 +249,7 @@ describe('github-pr-retarget', () => {
           ],
         }),
       });
-      const res = await fetchGitHubPullRequestRetargetInfo(
-        'https://github.com/QwenLM/qwen-code/pull/999',
-        tmpDir,
-      );
+      const res = await fetchGitHubPullRequestRetargetInfo(MISSING_URL, tmpDir);
       expect(res).toMatchObject({ kind: 'error', reason: 'not_found' });
     });
   });
@@ -282,17 +257,11 @@ describe('github-pr-retarget', () => {
   describe('retargetGitHubPullRequestBase', () => {
     it('verifies live base branch and patches base via gh api', async () => {
       mockExecOnce({
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                state: 'OPEN',
-                isCrossRepository: false,
-                headRefName: 'feat/downstream',
-                baseRefName: 'feat/upstream',
-              },
-            },
-          },
+        stdout: precheck({
+          state: 'OPEN',
+          isCrossRepository: false,
+          headRefName: 'feat/downstream',
+          baseRefName: 'feat/upstream',
         }),
       });
       mockExecOnce({
@@ -301,16 +270,10 @@ describe('github-pr-retarget', () => {
           head: { ref: 'feat/downstream', sha: 'd'.repeat(40) },
         }),
       });
-
-      const res = await retargetGitHubPullRequestBase(
-        'https://github.com/QwenLM/qwen-code/pull/102',
-        tmpDir,
-        {
-          baseBranch: 'main',
-          expectedBaseRefName: 'feat/upstream',
-        },
-      );
-
+      const res = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+        baseBranch: 'main',
+        expectedBaseRefName: 'feat/upstream',
+      });
       expect(res).toEqual({
         kind: 'ok',
         retargeted: true,
@@ -319,8 +282,8 @@ describe('github-pr-retarget', () => {
         headRefName: 'feat/downstream',
       });
       expect(vi.mocked(execFile)).toHaveBeenCalledTimes(2);
-      const patchCall = vi.mocked(execFile).mock.calls[1];
-      const patchArgs = patchCall?.[1] as readonly string[];
+      const patchArgs = vi.mocked(execFile).mock
+        .calls[1]?.[1] as readonly string[];
       expect(patchArgs).toContain('PATCH');
       expect(patchArgs).toContain('repos/QwenLM/qwen-code/pulls/102');
       expect(patchArgs).toContain('base=main');
@@ -328,107 +291,65 @@ describe('github-pr-retarget', () => {
 
     it('returns base_mismatch when live base differs from expectedBaseRefName', async () => {
       mockExecOnce({
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                state: 'OPEN',
-                isCrossRepository: false,
-                headRefName: 'feat/downstream',
-                baseRefName: 'main',
-              },
-            },
-          },
+        stdout: precheck({
+          state: 'OPEN',
+          isCrossRepository: false,
+          headRefName: 'feat/downstream',
+          baseRefName: 'main',
         }),
       });
-
-      const res = await retargetGitHubPullRequestBase(
-        'https://github.com/QwenLM/qwen-code/pull/102',
-        tmpDir,
-        {
-          baseBranch: 'release/2.0',
-          expectedBaseRefName: 'feat/upstream',
-        },
-      );
+      const res = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+        baseBranch: 'release/2.0',
+        expectedBaseRefName: 'feat/upstream',
+      });
       expect(res).toMatchObject({ kind: 'error', reason: 'base_mismatch' });
       expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
     });
 
     it('rejects same-repo retarget onto own head branch', async () => {
       mockExecOnce({
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                state: 'OPEN',
-                isCrossRepository: false,
-                headRefName: 'feat/downstream',
-                baseRefName: 'feat/upstream',
-              },
-            },
-          },
+        stdout: precheck({
+          state: 'OPEN',
+          isCrossRepository: false,
+          headRefName: 'feat/downstream',
+          baseRefName: 'feat/upstream',
         }),
       });
-
-      const res = await retargetGitHubPullRequestBase(
-        'https://github.com/QwenLM/qwen-code/pull/102',
-        tmpDir,
-        {
-          baseBranch: 'feat/downstream',
-          expectedBaseRefName: 'feat/upstream',
-        },
-      );
+      const res = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+        baseBranch: 'feat/downstream',
+        expectedBaseRefName: 'feat/upstream',
+      });
       expect(res).toMatchObject({ kind: 'error', reason: 'invalid_input' });
       expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
     });
 
     it('rejects non-open pull requests before patching', async () => {
       mockExecOnce({
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              pullRequest: {
-                state: 'MERGED',
-                isCrossRepository: false,
-                headRefName: 'feat/downstream',
-                baseRefName: 'feat/upstream',
-              },
-            },
-          },
+        stdout: precheck({
+          state: 'MERGED',
+          isCrossRepository: false,
+          headRefName: 'feat/downstream',
+          baseRefName: 'feat/upstream',
         }),
       });
-
-      const res = await retargetGitHubPullRequestBase(
-        'https://github.com/QwenLM/qwen-code/pull/102',
-        tmpDir,
-        {
-          baseBranch: 'main',
-          expectedBaseRefName: 'feat/upstream',
-        },
-      );
+      const res = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+        baseBranch: 'main',
+        expectedBaseRefName: 'feat/upstream',
+      });
       expect(res).toMatchObject({ kind: 'error', reason: 'unprocessable' });
       expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
     });
 
     it('rejects no-op and malformed branch names without calling gh', async () => {
-      const same = await retargetGitHubPullRequestBase(
-        'https://github.com/QwenLM/qwen-code/pull/102',
-        tmpDir,
-        {
-          baseBranch: 'main',
-          expectedBaseRefName: 'main',
-        },
-      );
+      const same = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+        baseBranch: 'main',
+        expectedBaseRefName: 'main',
+      });
       expect(same).toMatchObject({ kind: 'error', reason: 'invalid_input' });
-
-      const bad = await retargetGitHubPullRequestBase(
-        'https://github.com/QwenLM/qwen-code/pull/102',
-        tmpDir,
-        {
-          baseBranch: '--flag',
-          expectedBaseRefName: 'feat/upstream',
-        },
-      );
+      const bad = await retargetGitHubPullRequestBase(INFO_URL, tmpDir, {
+        baseBranch: '--flag',
+        expectedBaseRefName: 'feat/upstream',
+      });
       expect(bad).toMatchObject({ kind: 'error', reason: 'invalid_input' });
       expect(vi.mocked(execFile)).not.toHaveBeenCalled();
     });

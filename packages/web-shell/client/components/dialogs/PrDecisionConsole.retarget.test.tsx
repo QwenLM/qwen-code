@@ -109,6 +109,18 @@ function sampleDecisionResponse(
   };
 }
 
+const retargetInfoResponse = () => ({
+  state: 'open',
+  isCrossRepository: false,
+  title: 'feat(web-shell): stacked PR in console',
+  headRefName: 'feat/child',
+  baseRefName: 'feat/parent',
+  defaultBranch: 'main',
+  branches: ['main', 'feat/parent'],
+  viewerLogin: 'wenshao',
+  viewerCanUpdate: true,
+});
+
 describe('PrDecisionConsole retarget support', () => {
   let host: HTMLDivElement;
   let portal: HTMLDivElement;
@@ -205,17 +217,7 @@ describe('PrDecisionConsole retarget support', () => {
           return { merged: true, method: 'squash', message: 'Merged.' };
         }
         if (path.includes('/retarget-info')) {
-          return {
-            state: 'open',
-            isCrossRepository: false,
-            title: 'feat(web-shell): stacked PR in console',
-            headRefName: 'feat/child',
-            baseRefName: 'feat/parent',
-            defaultBranch: 'main',
-            branches: ['main', 'feat/parent'],
-            viewerLogin: 'wenshao',
-            viewerCanUpdate: true,
-          };
+          return retargetInfoResponse();
         }
         throw new Error(`Unexpected path: ${path}`);
       },
@@ -270,17 +272,7 @@ describe('PrDecisionConsole retarget support', () => {
           return sampleDecisionResponse();
         }
         if (path.includes('/retarget-info')) {
-          return {
-            state: 'open',
-            isCrossRepository: false,
-            title: 'feat(web-shell): stacked PR in console',
-            headRefName: 'feat/child',
-            baseRefName: 'feat/parent',
-            defaultBranch: 'main',
-            branches: ['main', 'feat/parent'],
-            viewerLogin: 'wenshao',
-            viewerCanUpdate: true,
-          };
+          return retargetInfoResponse();
         }
         if (path.includes('/retarget')) {
           return {

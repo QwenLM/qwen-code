@@ -95,6 +95,29 @@ function makeMergeInfo(
   };
 }
 
+function stackPair(parentOverrides: Partial<DaemonSessionPrInfo> = {}): {
+  parentPr: DaemonSessionPrInfo;
+  childPr: DaemonSessionPrInfo;
+  parent: DaemonSessionSummary;
+  child: DaemonSessionSummary;
+} {
+  const parentPr = makePr({
+    number: 101,
+    url: 'https://github.com/QwenLM/qwen-code/pull/101',
+    state: 'merged',
+    headRefName: 'feat/parent',
+    baseRefName: 'main',
+    ...parentOverrides,
+  });
+  const childPr = makePr();
+  return {
+    parentPr,
+    childPr,
+    parent: makeSession('s-parent', [parentPr]),
+    child: makeSession('s-child', [childPr]),
+  };
+}
+
 describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   let host: HTMLDivElement;
   let portal: HTMLDivElement;
@@ -161,16 +184,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('surfaces upstream-merged cue, defaults to safe session sync, and supports direct base change with 409 recovery', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair();
     const sendSync = vi.fn(async () => {});
     const getRetargetInfo = vi
       .fn()
@@ -287,16 +301,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('allows degraded session-sync retarget when daemon lacks session_pr_retarget', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair();
     const sendSync = vi.fn(async () => {});
 
     await renderDetails({
@@ -330,15 +335,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('omits session-sync retarget for archived sessions and blocks sync when live info reports merged', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
+    const { childPr, parent } = stackPair();
     const archivedChild = {
       ...makeSession('s-archived', [childPr]),
       isArchived: true,
@@ -386,16 +383,8 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('warns in MergePrDialog when targeting an open upstream PR and alerts about downstream PRs after merging upstream', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'open',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { parent, child, childPr } = stackPair({ state: 'open' });
+    const parentPr = parent.prs![0]!;
 
     // 1) Child PR merge dialog warns about targeting open upstream PR #101.
     await renderDetails({
@@ -485,16 +474,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('completes an in-flight direct retarget when parent rerenders with changed stack context', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair();
     let resolveRetarget!: (value: DaemonSessionPrRetargetResult) => void;
     const getRetargetInfo = vi.fn(async () => makeRetargetInfo());
     const retarget = vi.fn(
@@ -561,16 +541,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('disables direct submission when GitHub reports viewerCanUpdate false', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'open',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair({ state: 'open' });
     const retarget = vi.fn();
 
     await renderDetails({
@@ -611,16 +582,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   }
 
   it('does not ask to sync onto an unrelated branch when live base already moved off upstream', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair();
     const sendSync = vi.fn(async () => {});
     const getRetargetInfo = vi.fn(async () =>
       makeRetargetInfo({
@@ -725,16 +687,9 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   );
 
   it('keeps the merged upstream base for session sync when the branch list is truncated', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
+    const { childPr, parent, child } = stackPair({
       baseRefName: 'release/2.0',
     });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
     const sendSync = vi.fn(async () => {});
     const getRetargetInfo = vi.fn(async () =>
       makeRetargetInfo({
@@ -775,6 +730,13 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       '[data-web-shell-retarget-submit-sync]',
     );
     expect(sendBtn?.disabled).toBe(false);
+    expect(sendBtn?.className).toContain('max-md:min-h-11');
+    const cancelBtn = Array.from(
+      portal.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-retarget-pr-dialog="102"] button',
+      ),
+    ).find((item) => item.textContent?.includes('Cancel'));
+    expect(cancelBtn?.className).toContain('max-md:min-h-11');
     await act(async () => {
       sendBtn?.click();
     });
@@ -785,16 +747,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('waits for the live check before sending and blocks after it reports a merged PR', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair();
     const sendSync = vi.fn(async () => {});
     let resolveInfo!: (value: DaemonSessionPrRetargetInfo) => void;
     const getRetargetInfo = vi.fn(
@@ -847,74 +800,8 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     expect(sendSync).not.toHaveBeenCalled();
   });
 
-  it('enables session sync after the live check resolves and sizes footer buttons for mobile', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
-    const sendSync = vi.fn(async () => {});
-    let resolveInfo!: (value: DaemonSessionPrRetargetInfo) => void;
-    const getRetargetInfo = vi.fn(
-      () =>
-        new Promise<DaemonSessionPrRetargetInfo>((resolve) => {
-          resolveInfo = resolve;
-        }),
-    );
-
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
-      prActions: {
-        retarget: { getRetargetInfo, retarget: vi.fn() },
-      },
-      onSendSyncFollowUp: sendSync,
-    });
-    const retargetBtn = host.querySelector<HTMLButtonElement>(
-      `[data-web-shell-session-pr-retarget="${childPr.url}"]`,
-    );
-    await act(async () => {
-      retargetBtn?.click();
-    });
-    await act(async () => {
-      resolveInfo(makeRetargetInfo());
-    });
-
-    const sendBtn = portal.querySelector<HTMLButtonElement>(
-      '[data-web-shell-retarget-submit-sync]',
-    );
-    expect(sendBtn?.disabled).toBe(false);
-    expect(sendBtn?.className).toContain('max-md:min-h-11');
-    const cancelBtn = Array.from(
-      portal.querySelectorAll<HTMLButtonElement>(
-        '[data-web-shell-retarget-pr-dialog="102"] button',
-      ),
-    ).find((item) => item.textContent?.includes('Cancel'));
-    expect(cancelBtn?.className).toContain('max-md:min-h-11');
-    await act(async () => {
-      sendBtn?.click();
-    });
-    expect(sendSync).toHaveBeenCalledTimes(1);
-    expect(sendSync.mock.calls[0]?.[2]).toBe('/repo');
-  });
-
   it('keeps the typed custom branch across a pr_base_mismatch reload', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'open',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair({ state: 'open' });
     const getRetargetInfo = vi
       .fn()
       .mockResolvedValueOnce(
@@ -1025,16 +912,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('disables session sync for an open upstream PR without a merged retarget target', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'open',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair({ state: 'open' });
     const sendSync = vi.fn(async () => {});
 
     await renderDetails({
@@ -1089,16 +967,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
 
   it('reports delivery-unknown and blocks retry when sync admission is uncertain', async () => {
-    const parentPr = makePr({
-      number: 101,
-      url: 'https://github.com/QwenLM/qwen-code/pull/101',
-      state: 'merged',
-      headRefName: 'feat/parent',
-      baseRefName: 'main',
-    });
-    const childPr = makePr();
-    const parent = makeSession('s-parent', [parentPr]);
-    const child = makeSession('s-child', [childPr]);
+    const { childPr, parent, child } = stackPair();
     const sendSync = vi.fn(async () => {
       throw new StackSyncDeliveryUncertainError(
         'Delivery could not be confirmed; check the session before retrying.',
