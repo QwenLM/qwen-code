@@ -169,8 +169,10 @@ function useCompactPrRowLayout(active: boolean) {
         titleMin + px(titleStyle.marginLeft) + px(titleStyle.marginRight);
       let otherWidth = 0;
       let otherCount = 0;
+      // The action slot follows the markers. Later siblings own separate lines.
       for (const child of Array.from(row.children)) {
-        if (child === title || child === wrapper || child === meta) continue;
+        if (child === wrapper) break;
+        if (child === title) continue;
         const style = getComputedStyle(child);
         if (style.display === 'none' || style.position === 'absolute') continue;
         const rect = child.getBoundingClientRect();
@@ -257,9 +259,8 @@ function useCompactPrRowLayout(active: boolean) {
       const targets = new Set<Element>([row]);
       if (meta instanceof HTMLElement) targets.add(meta);
       for (const child of Array.from(row.children)) {
-        if (child !== title && child !== wrapper && child !== meta) {
-          targets.add(child);
-        }
+        if (child === wrapper) break;
+        if (child !== title) targets.add(child);
       }
       for (const child of Array.from(wrapper.children)) targets.add(child);
       for (const element of observed) {

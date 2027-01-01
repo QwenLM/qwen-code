@@ -1086,7 +1086,7 @@ describe('compact desktop PR row contract', () => {
     );
     expect(
       declsOf(
-        ".sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline']) .sessionStatusSlot",
+        ".sessionRow:not(.sessionRowTwoLine):has(> [data-compact-pr-mode='inline']) .sessionStatusSlot",
       ).get('top'),
     ).toBe('50%');
   });

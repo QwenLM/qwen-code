@@ -266,8 +266,9 @@ function mockCompactRowRects(readRowWidth: () => number) {
     function (this: HTMLElement): DOMRect {
       const classes = this.getAttribute('class') ?? '';
       let width = 0;
-      if (this === container) width = readRowWidth();
-      else if (this.hasAttribute('data-web-shell-session-title')) width = 180;
+      if (this === container || this.style.flexBasis === '100%') {
+        width = readRowWidth();
+      } else if (this.hasAttribute('data-web-shell-session-title')) width = 180;
       else if (classes.includes('sessionMetaSlot')) width = 26;
       else if (this.hasAttribute('data-web-shell-session-tree-count')) {
         width = 24;
@@ -357,6 +358,35 @@ describe('SessionRowMeta compact PR row measurement', () => {
       '--compact-pr-marker-limit',
       '187px',
     );
+  });
+
+  it('keeps the first line available when worktree status follows the actions', async () => {
+    const FakeResizeObserver = installFakeResizeObserver();
+    mockCompactRowRects(() => 298);
+    container.style.columnGap = '2px';
+    act(() => {
+      root.render(
+        <>
+          <span data-web-shell-session-title style={{ marginRight: '4px' }}>
+            Sleeping session
+          </span>
+          <SessionRowMeta {...prMeasureProps()} backgroundTag={null} />
+          <div style={{ flexBasis: '100%' }}>Worktree asleep</div>
+        </>,
+      );
+    });
+    await Promise.resolve();
+
+    const wrapper = container.querySelector<HTMLElement>(
+      '[class*="compactPrMarkers"]',
+    )!;
+    expect(wrapper.style.getPropertyValue('--compact-pr-marker-limit')).toBe(
+      '220px',
+    );
+    expect(wrapper.dataset.compactPrMode).toBe('inline');
+    const targets = FakeResizeObserver.instances.at(-1)!.targets;
+    expect(targets.has(wrapper.nextElementSibling!)).toBe(true);
+    expect(targets.has(container.lastElementChild!)).toBe(false);
   });
 
   it('reserves a tree toggle sibling and drops the inline gutter borrow', async () => {
