@@ -1,0 +1,120 @@
+// @vitest-environment jsdom
+
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Snapshot settling for an already-open Session details target.
+ *
+ * The attention merge in `resolveManagedDetailsSession` returns a fresh object
+ * on every render, so an identity check in the snapshot effect re-armed itself
+ * forever whenever the detail endpoint (which does not project attention)
+ * disagreed with a list row (which always projects it). These cases pin that
+ * opening details terminates and that a later attention change still lands.
+ */
+
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import { useManagedSessionDetails } from './ManagedSessionDetailsDialog';
+
+const STABLE_PROVIDER = {};
+const STABLE_LABELS = new Map<string, string>();
+const STABLE_OPEN_SUMMARY = summary();
+
+function summary(
+  overrides: Partial<ManagedAgentSessionSummary> = {},
+): ManagedAgentSessionSummary {
+  return {
+    sessionId: 's1',
+    title: 'Task',
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 1,
+    workspace: { workspaceId: 'ws', cwdRelative: '.' },
+    ...overrides,
+  };
+}
+
+it('settles the snapshot for an open session instead of looping, and still tracks attention changes', async () => {
+  let renders = 0;
+  let details: ReturnType<typeof useManagedSessionDetails> | undefined;
+
+  function Probe({ rows }: { rows: readonly ManagedAgentSessionSummary[] }) {
+    renders += 1;
+    // A re-armed snapshot effect blocks the event loop, so vitest's timeout
+    // can never fire; failing here turns the hang into a readable failure.
+    if (renders > 50) throw new Error('render loop while opening details');
+    details = useManagedSessionDetails({
+      sessions: rows,
+      searchSessions: rows,
+      archivedSessions: [],
+      // /sessions/get does not project attention, so the open summary lacks it
+      // while every list row carries explicit booleans.
+      openSummary: STABLE_OPEN_SUMMARY,
+      activeSessionId: undefined,
+      provider: STABLE_PROVIDER,
+      clientId: 'c1',
+      workspaceLabels: STABLE_LABELS,
+      portalRoot: null,
+      getPrActions: () => ({}),
+    });
+    return (
+      <>
+        <button type="button" onClick={() => details?.openDetails(rows[0]!)}>
+          open
+        </button>
+        {details?.dialog}
+      </>
+    );
+  }
+
+  const rows = [summary({ pendingApproval: false, pendingQuestion: false })];
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <Probe rows={rows} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container
+        .querySelector('button')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(details?.dialog).toBeDefined();
+    expect(renders).toBeLessThan(10);
+    // The dialog must be wired to the session that was opened, not just exist.
+    const dialog = document.querySelector(
+      '[data-web-shell-session-details-dialog]',
+    );
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('s1');
+
+    const settled = renders;
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <Probe
+            rows={[summary({ pendingApproval: true, pendingQuestion: true })]}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(renders).toBeGreaterThan(settled);
+    expect(renders - settled).toBeLessThan(10);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+  }
+});

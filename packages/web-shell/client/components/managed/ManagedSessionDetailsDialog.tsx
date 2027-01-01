@@ -67,6 +67,20 @@ interface OpenDetailsTarget {
   snapshot?: ManagedAgentSessionSummary;
 }
 
+// The attention merge returns a fresh object on every render, so the snapshot
+// must settle on its values rather than on object identity.
+function sameSnapshot(
+  left: ManagedAgentSessionSummary,
+  right: ManagedAgentSessionSummary,
+): boolean {
+  const a = left as unknown as Record<string, unknown>;
+  const b = right as unknown as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
 export function useManagedSessionDetails(props: {
   sessions: readonly ManagedAgentSessionSummary[];
   searchSessions?: readonly ManagedAgentSessionSummary[];
@@ -104,6 +118,7 @@ export function useManagedSessionDetails(props: {
   );
   const [openTarget, setOpenTarget] = useState<OpenDetailsTarget | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const pendingSessionRef = useRef<string | null>(null);
 
   // Put live `searchSessions` (`sessions`) ahead of `unfilteredSessions` so
   // PR mutations, catalog merges, and active search hits stay authoritative
@@ -137,7 +152,8 @@ export function useManagedSessionDetails(props: {
   // ManagedArchivedSessions do not prematurely close an open Details dialog.
   useEffect(() => {
     if (!activeTarget || !liveSession) return;
-    if (activeTarget.snapshot === liveSession) return;
+    const previous = activeTarget.snapshot;
+    if (previous && sameSnapshot(previous, liveSession)) return;
     setOpenTarget((current) =>
       current &&
       current.scopeToken === scopeToken &&
@@ -150,6 +166,7 @@ export function useManagedSessionDetails(props: {
   const openDetails = useCallback(
     (session: ManagedAgentSessionSummary, trigger?: HTMLElement | null) => {
       restoreFocusRef.current = trigger ?? null;
+      pendingSessionRef.current = session.sessionId;
       setOpenTarget({
         sessionId: session.sessionId,
         scopeToken,
@@ -160,6 +177,17 @@ export function useManagedSessionDetails(props: {
   );
 
   const closeDetails = useCallback(() => {
+    // The trigger can be removed while the dialog is open (archive, delete, a
+    // list remount), which would drop focus to the body. Fall back to the
+    // session's row, then to the sidebar list itself.
+    const trigger = restoreFocusRef.current;
+    const sessionId = pendingSessionRef.current;
+    if (sessionId && (!trigger || !trigger.isConnected)) {
+      restoreFocusRef.current =
+        document.querySelector<HTMLElement>(
+          `[data-managed-session-id="${sessionId}"]`,
+        ) ?? document.querySelector<HTMLElement>('[data-managed-sessions-nav]');
+    }
     setOpenTarget(null);
   }, []);
 
