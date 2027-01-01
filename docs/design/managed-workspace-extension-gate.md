@@ -8,7 +8,7 @@ The Workspace menu treated the presence of a provider method as support. The men
 
 ## Lifetime and trade-off
 
-Each open surface reads independently. The menu queries only its eligible workspace, never the whole list. Opening the menu after a hover reads again instead of caching stale permissions. Key results by provider, client, workspace and selected session, so a session switch re-reads the workspace catalog rather than reusing another session's confirmation. Cancel on close or scope change and ignore late completions. The opened manager takes focus on its heading, and returning focus from a dismissed menu stays programmatic so the details card does not reopen. Removal blocking is separate: an active workspace with open sessions keeps extension management reachable, while removal stays disabled. No changes to other capabilities or the manager's own checks.
+Each open surface reads independently. The menu queries only its eligible workspace, never the whole list. Opening the menu after a hover reads again instead of caching stale permissions. Key results by provider, client, workspace and selected session, so a session switch re-reads the workspace catalog rather than reusing another session's confirmation. Cancel on close or scope change and ignore late completions. Once the menu has closed, the opened manager takes focus on its heading; closing the menu itself does not reopen the details card. Removal blocking is separate: an active workspace with open sessions keeps extension management reachable, while removal stays disabled. No changes to other capabilities or the manager's own checks.
 
 ## Acceptance
 
