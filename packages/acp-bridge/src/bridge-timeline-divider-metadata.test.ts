@@ -126,6 +126,19 @@ describe('timeline divider metadata on a spawned session', () => {
         sessionId,
         update: {
           sessionUpdate: 'config_option_update',
+          configOptions: [modelOption('model-b')],
+        },
+      });
+      await vi.waitFor(() => {
+        expect(journal()).toHaveLength(3);
+      });
+      expect(journal().at(-1)?.data).not.toHaveProperty(
+        'update._meta.qwenInitialSelection',
+      );
+      await handle.agentConnection.sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
           configOptions: [effortOption('medium')],
           _meta: {
             qwenReasoningEffortChange: { previous: 'high', next: 'medium' },
@@ -165,6 +178,25 @@ describe('timeline divider metadata on a spawned session', () => {
         modelId: 'model-a',
       });
       expect(changes[1]?.data).not.toHaveProperty('initialSelection');
+      await handle.agentConnection.sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: 'config_option_update',
+          configOptions: [effortOption('high')],
+          _meta: {
+            qwenReasoningEffortChange: { previous: 'low', next: 'high' },
+          },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(journal()).toHaveLength(3);
+      });
+      expect(journal().at(-1)?.data).toHaveProperty('update._meta', {
+        qwenReasoningEffortChange: { previous: 'low', next: 'high' },
+      });
+      expect(journal().at(-1)?.data).not.toHaveProperty(
+        'update._meta.qwenInitialSelection',
+      );
     } finally {
       await bridge.shutdown();
     }
