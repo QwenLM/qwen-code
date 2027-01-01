@@ -37,8 +37,7 @@ export type SessionPrCompletedAction =
   | 'dismiss_review'
   | 'merged'
   | 'auto_merge_enabled'
-  | 'auto_merge_disabled'
-  | 'retargeted';
+  | 'auto_merge_disabled';
 
 export interface SessionPrRowActionsProps {
   sessionId: string;
@@ -540,14 +539,6 @@ export function useSessionPrRowActions({
               onPrUpdated(catalogPr, pr, updatedPr);
             } else if (mode === 'direct' && baseBranch) {
               onPrUpdated(catalogPr, pr, { ...pr, baseRefName: baseBranch });
-            }
-            if (mode === 'direct') {
-              onPrActionCompleted?.('retargeted', {
-                prUrl: pr.url,
-                ...(pr.activity?.headSha
-                  ? { headSha: pr.activity.headSha }
-                  : {}),
-              });
             }
             showFeedback({
               kind: 'success',

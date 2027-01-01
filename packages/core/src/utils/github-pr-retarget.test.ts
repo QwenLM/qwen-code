@@ -236,6 +236,17 @@ describe('github-pr-retarget', () => {
           expect(res).toMatchObject({ kind: 'error', reason: entry.reason });
         }
       }
+      mockExecOnce({
+        stdout: pullInfo(
+          { state: 'OPEN' },
+          {
+            errors: [{ type: 'FORBIDDEN', message: 'Resource not accessible' }],
+          },
+        ),
+      });
+      expect(
+        await fetchGitHubPullRequestRetargetInfo(INFO_URL, tmpDir),
+      ).toMatchObject({ kind: 'error', reason: 'forbidden' });
     });
 
     it('maps GraphQL not-found errors', async () => {

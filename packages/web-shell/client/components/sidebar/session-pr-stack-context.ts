@@ -411,7 +411,11 @@ function promptBranchToken(raw: string | undefined): string | undefined {
   // Git accepts `$`, `;`, backticks and friends in a ref, and this prompt puts
   // refs in a command position. A ref outside this safe set is dropped rather
   // than escaped, matching buildStackSyncFollowUpPrompt's refToken rule.
-  if (!isValidTargetBranchName(trimmed) || !SAFE_BRANCH_RE.test(trimmed)) {
+  if (
+    !isValidTargetBranchName(trimmed) ||
+    !SAFE_BRANCH_RE.test(trimmed) ||
+    trimmed.startsWith('#')
+  ) {
     return undefined;
   }
   return `\`${trimmed}\``;
@@ -461,7 +465,9 @@ export function buildManualRetargetSyncPrompt(
         : '3. Verify the target base branch and rebase this branch onto it.';
 
   const retargetCommand =
-    targetBase && SAFE_BRANCH_RE.test(targetBase)
+    targetBase &&
+    SAFE_BRANCH_RE.test(targetBase) &&
+    promptBranchToken(targetBase) !== undefined
       ? ` (e.g. \`gh pr edit ${pr.number} --base ${targetBase}\`)`
       : '';
   const retargetStep = targetToken
@@ -518,9 +524,16 @@ export function deriveSessionPrStackRetargetContextForPr(
       if (better) matched = { session, pr: candidate };
     }
   }
-  if (!matched) return undefined;
+  if (!matched && sessions.length === 0) return undefined;
+  const ownerSession: DaemonSessionSummary =
+    matched?.session ??
+    ({
+      sessionId: '__displayed_pr__',
+      workspaceCwd: sessions[0]!.workspaceCwd,
+      prs: [],
+    } as DaemonSessionSummary);
   const displayedPr: DaemonSessionPrInfo = {
-    ...matched.pr,
+    ...(matched?.pr ?? { number: pr.number, url: pr.url }),
     url: pr.url,
     ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
     ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
@@ -528,7 +541,7 @@ export function deriveSessionPrStackRetargetContextForPr(
   };
   return deriveSessionPrStackRetargetContext(
     sessions,
-    matched.session,
+    ownerSession,
     displayedPr,
     trunkOptions,
   );

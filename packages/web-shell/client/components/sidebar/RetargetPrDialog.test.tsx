@@ -181,6 +181,18 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     });
   }
 
+  const renderStacked = (
+    parent: DaemonSessionSummary,
+    child: DaemonSessionSummary,
+    props: Partial<React.ComponentProps<typeof SessionDetailsContent>> = {},
+  ) =>
+    renderDetails({
+      session: child,
+      label: 'Child session',
+      stackSessions: [parent, child],
+      ...props,
+    });
+
   it('hides stack cues when live retarget-info reports the base is the repository default branch', async () => {
     const { parent, child, childPr } = stackPair(
       { headRefName: 'stable', baseRefName: 'production' },
@@ -260,10 +272,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       host.querySelector(
         '[data-web-shell-session-pr-stack-hint], [data-web-shell-session-pr-retarget]',
       );
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: { retarget: { getRetargetInfo, retarget: vi.fn() } },
       onSendSyncFollowUp: vi.fn(),
     });
@@ -329,10 +338,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
         pr: { ...childPr, baseRefName: 'main' },
       });
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: { retarget: { getRetargetInfo, retarget } },
       onSendSyncFollowUp: sendSync,
     });
@@ -412,10 +418,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     const { childPr, parent, child } = stackPair();
     const sendSync = vi.fn(async () => {});
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       onSendSyncFollowUp: sendSync,
     });
 
@@ -484,10 +487,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     const parentPr = parent.prs![0]!;
 
     // 1) Child PR merge dialog warns about targeting open upstream PR #101.
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: {
         merge: {
           getMergeInfo: vi.fn(async () =>
@@ -576,10 +576,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       retarget: { getRetargetInfo, retarget },
     };
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions,
     });
     const retargetBtn = retargetFor(childPr.url);
@@ -625,10 +622,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     const { childPr, parent, child } = stackPair({ state: 'open' });
     const retarget = vi.fn();
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: {
         retarget: {
           getRetargetInfo: vi.fn(async () =>
@@ -662,10 +656,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       }),
     );
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: {
         retarget: { getRetargetInfo, retarget: vi.fn() },
       },
@@ -764,10 +755,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       }),
     );
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: {
         retarget: { getRetargetInfo, retarget: vi.fn() },
       },
@@ -785,6 +773,15 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       "retarget this PR's base to release/2.0",
     );
     expect(preview?.textContent).not.toContain('origin/main');
+    await click(
+      portal.querySelector('[data-web-shell-retarget-mode="direct"]'),
+    );
+    expect(
+      portal.querySelector<HTMLSelectElement>(
+        '[data-web-shell-retarget-branch-select]',
+      )?.value,
+    ).toBe('release/2.0');
+    await click(portal.querySelector('[data-web-shell-retarget-mode="sync"]'));
 
     const sendBtn = portal.querySelector<HTMLButtonElement>(
       '[data-web-shell-retarget-submit-sync]',
@@ -894,10 +891,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
         headRefName: 'feat/child',
       });
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: { retarget: { getRetargetInfo, retarget } },
       onSendSyncFollowUp: vi.fn(async () => {}),
     });
@@ -960,10 +954,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     const { childPr, parent, child } = stackPair({ state: 'open' });
     const sendSync = vi.fn(async () => {});
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: {
         retarget: {
           getRetargetInfo: vi.fn(async () =>
@@ -1008,10 +999,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       );
     });
 
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [parent, child],
+    await renderStacked(parent, child, {
       prActions: {
         retarget: {
           getRetargetInfo: vi.fn(async () => makeRetargetInfo()),

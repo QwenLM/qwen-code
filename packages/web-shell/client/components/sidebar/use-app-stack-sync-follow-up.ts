@@ -9,9 +9,11 @@ import type {
   StackSyncFollowUpHandler,
   StackSyncSubmitOutcome,
 } from './session-pr-stack-context';
+export type { StackSyncSubmitOutcome } from './session-pr-stack-context';
 import { useStackSyncFollowUp } from './SessionStackSyncCard';
 
 export interface AppStackSyncFollowUpOptions {
+  enabled?: boolean;
   runSendCommand: (command: {
     ok: true;
     sessionId: string;
@@ -30,19 +32,20 @@ export interface AppStackSyncFollowUpOptions {
       images?: undefined,
       files?: undefined,
       commitComposerAccepted?: () => void,
-      metadata?: undefined,
+      metadata?: { suppressInputHistory?: boolean },
       onStackSyncResult?: (outcome: StackSyncSubmitOutcome) => void,
     ) => boolean
   >;
 }
 
 export function useAppStackSyncFollowUp({
+  enabled = true,
   runSendCommand,
   t,
   connectionRef,
   lastSubmitDeferredRef,
   handleSubmitRef,
-}: AppStackSyncFollowUpOptions): StackSyncFollowUpHandler {
+}: AppStackSyncFollowUpOptions): StackSyncFollowUpHandler | undefined {
   const getCurrentSession = useCallback(
     () => ({
       sessionId: connectionRef.current.sessionId,
@@ -66,7 +69,7 @@ export function useAppStackSyncFollowUp({
           undefined,
           undefined,
           () => undefined,
-          undefined,
+          { suppressInputHistory: true },
           finish,
         );
         if (!lastSubmitDeferredRef.current) {
@@ -75,10 +78,11 @@ export function useAppStackSyncFollowUp({
       }),
     [handleSubmitRef, lastSubmitDeferredRef],
   );
-  return useStackSyncFollowUp(
+  const handler = useStackSyncFollowUp(
     runSendCommand,
     t,
     getCurrentSession,
     submitCurrentSession,
   );
+  return enabled ? handler : undefined;
 }

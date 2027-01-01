@@ -186,7 +186,7 @@ describe('session-pr-stack-context', () => {
     expect(unsafe).not.toContain('fix/a`b');
     expect(unsafe).not.toContain('agent-injected');
     expect(unsafe).toContain('repository default branch');
-    for (const invalid of ['feat/a..b', 'feat/a.lock']) {
+    for (const invalid of ['feat/a..b', 'feat/a.lock', '#42']) {
       const prompt = buildManualRetargetSyncPrompt(target, invalid);
       expect(prompt).not.toContain(invalid);
       expect(prompt).toContain('repository default branch');
@@ -249,10 +249,15 @@ describe('session-pr-stack-context', () => {
         headRefName: 'main',
         baseRefName: 'main',
       }),
+      pr(903, {
+        state: 'merged',
+        headRefName: 'develop',
+        baseRefName: 'production',
+      }),
     ]) {
       const displayedPr = pr(902, {
         headRefName: 'feat/x',
-        baseRefName: 'main',
+        baseRefName: promotion.headRefName,
       });
       const displayed = makeSession('s-displayed', [displayedPr]);
       const ctx = deriveSessionPrStackRetargetContext(
@@ -311,6 +316,14 @@ describe('session-pr-stack-context', () => {
     );
     expect(ctx?.isStackedTarget).toBe(true);
     expect(ctx?.needsRetargetAfterUpstreamMerge).toBe(true);
+    const unbound = deriveSessionPrStackRetargetContextForPr([parent], {
+      number: 109,
+      url: 'https://github.com/QwenLM/qwen-code/pull/109',
+      headRefName: 'feat/other',
+      baseRefName: 'feat/parent',
+      state: 'open',
+    });
+    expect(unbound?.needsRetargetAfterUpstreamMerge).toBe(true);
   });
 
   it('keeps a cleared dependency declaration from reviving branch-name inference', () => {

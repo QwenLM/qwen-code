@@ -32,6 +32,7 @@ describe('App stack sync in the current session', () => {
       await sync();
     });
     expect(rawEnqueuePrompt.mock.calls.at(-1)?.[0]).toBe(prompt);
+    expect(rawEnqueuePrompt.mock.calls.at(-1)?.[9]).toBe(true);
     expect(editorClear).not.toHaveBeenCalled();
     expect(testState.prompt).toBe('unfinished draft');
   });
@@ -58,6 +59,9 @@ describe('App stack sync in the current session', () => {
     expect(prepareSubmit).toHaveBeenCalledOnce();
     expect(sent).toHaveBeenCalledOnce();
     expect(mockSessionActions.sendPrompt.mock.calls[0]?.[0]).toBe(prompt);
+    expect(mockSessionActions.sendPrompt.mock.calls[0]?.[1]).toMatchObject({
+      suppressInputHistory: true,
+    });
     expect(editorClear).not.toHaveBeenCalled();
     expect(testState.prompt).toBe('unfinished draft');
   });

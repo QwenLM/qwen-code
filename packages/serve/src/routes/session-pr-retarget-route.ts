@@ -13,11 +13,16 @@ import {
 import { isValidSessionId } from '../support/config/session-id.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
-import { requireSessionId, safeBody } from '../server/request-helpers.js';
+import { requireSessionId } from '../server/request-helpers.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { sendGenerationClosedError } from '../workspace-route-runtime.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 import type { WorkspacePrCacheLocals } from './workspace-github-pr-bundle.js';
+import {
+  parseObjectBody,
+  rejectUnknownKeys,
+  sendInvalidAction,
+} from './workspace-github-pr-actions.js';
 import {
   createRequestAbortScope,
   mapActionFailureToHttp,
@@ -66,38 +71,15 @@ function parseRetargetBody(
   req: Request,
   res: Response,
 ): { baseBranch: string; expectedBaseRefName: string } | null {
-  if (
-    req.body !== undefined &&
-    (typeof req.body !== 'object' ||
-      req.body === null ||
-      Array.isArray(req.body))
-  ) {
-    res.status(400).json({
-      error: 'Request body must be a JSON object',
-      code: 'invalid_pr_action',
-    });
-    return null;
-  }
-  const body = safeBody(req);
-  const unknownKeys = Object.keys(body).filter(
-    (key) => !RETARGET_ALLOWED_KEYS.has(key),
-  );
-  if (unknownKeys.length > 0) {
-    res.status(400).json({
-      error: `Unknown fields in request body: ${unknownKeys.join(', ')}`,
-      code: 'invalid_pr_action',
-    });
-    return null;
-  }
+  const body = parseObjectBody(req, res);
+  if (!body) return null;
+  if (!rejectUnknownKeys(body, RETARGET_ALLOWED_KEYS, res)) return null;
   const rawBase = body['baseBranch'];
   if (
     typeof rawBase !== 'string' ||
     !isValidGitHubBaseBranchName(rawBase.trim())
   ) {
-    res.status(400).json({
-      error: '`baseBranch` must be a valid git branch name',
-      code: 'invalid_pr_action',
-    });
+    sendInvalidAction(res, '`baseBranch` must be a valid git branch name');
     return null;
   }
   const rawExpected = body['expectedBaseRefName'];
@@ -105,19 +87,19 @@ function parseRetargetBody(
     typeof rawExpected !== 'string' ||
     !isValidGitHubBaseBranchName(rawExpected.trim())
   ) {
-    res.status(400).json({
-      error: '`expectedBaseRefName` must be a valid git branch name',
-      code: 'invalid_pr_action',
-    });
+    sendInvalidAction(
+      res,
+      '`expectedBaseRefName` must be a valid git branch name',
+    );
     return null;
   }
   const baseBranch = rawBase.trim();
   const expectedBaseRefName = rawExpected.trim();
   if (baseBranch === expectedBaseRefName) {
-    res.status(400).json({
-      error: '`baseBranch` must differ from `expectedBaseRefName`',
-      code: 'invalid_pr_action',
-    });
+    sendInvalidAction(
+      res,
+      '`baseBranch` must differ from `expectedBaseRefName`',
+    );
     return null;
   }
   return { baseBranch, expectedBaseRefName };
@@ -261,12 +243,10 @@ export function registerSessionPrRetargetRoutes(
             signal: abortScope.signal,
           },
         );
-        if (outcome.kind === 'ok') {
-          (req.app.locals as WorkspacePrCacheLocals).invalidateWorkspacePr?.(
-            runtime.workspaceCwd,
-            ids.prNumber,
-          );
-        }
+        (req.app.locals as WorkspacePrCacheLocals).invalidateWorkspacePr?.(
+          runtime.workspaceCwd,
+          ids.prNumber,
+        );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }

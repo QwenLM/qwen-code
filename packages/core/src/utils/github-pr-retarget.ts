@@ -283,8 +283,7 @@ function parseRetargetInfoResponse(stdout: string):
     | null
     | undefined;
   const errors = Array.isArray(root['errors']) ? root['errors'] : [];
-
-  if (!pr && errors.length > 0) {
+  if (errors.length > 0) {
     return {
       ...classifyGraphqlErrors(
         errors,
@@ -484,7 +483,7 @@ function parsePrecheckResponse(stdout: string):
     | null
     | undefined;
   const errors = Array.isArray(root['errors']) ? root['errors'] : [];
-  if (!pr && errors.length > 0) {
+  if (errors.length > 0) {
     return {
       ...classifyGraphqlErrors(
         errors,

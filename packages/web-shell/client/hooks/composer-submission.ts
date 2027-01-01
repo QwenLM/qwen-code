@@ -926,6 +926,7 @@ export interface ComposerSubmitMetadata {
   inputAnnotations?: DaemonInputAnnotation[];
   shellMode?: boolean;
   assetReference?: boolean;
+  suppressInputHistory?: boolean;
   continuationCommand?: { text: string; referenceId: string };
   slashCommandResolved?: boolean;
   slashCommandHandled?: boolean;

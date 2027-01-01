@@ -260,7 +260,7 @@ export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetModeDirectDesc':
     '直接更新 GitHub 上的目标分支，不改动本地提交。适合已完成 rebase 推送、上游为普通 Merge 合入或仅需调整目标分支的场景。',
   'sidebar.sessionPrRetargetDirectWarning':
-    '此操作仅变更 GitHub 上的目标分支，不会 rebase 本地提交。若上游通过 Squash 或 Rebase 合入，建议先本地 rebase 或使用上方会话同步流程以避免冲突。',
+    '此操作仅变更 GitHub 上的目标分支，不会 rebase 本地提交。若上游通过 Squash 或 Rebase 合入，建议先本地 rebase 或使用会话同步流程以避免冲突。',
   'sidebar.sessionPrRetargetLoading': '正在加载 PR 分支信息…',
   'sidebar.sessionPrRetargetLoadFailed': '无法加载分支信息。',
   'sidebar.sessionPrRetargetTerminal': '此 PR 已合并或已关闭。',
@@ -357,7 +357,7 @@ export const SESSION_STACK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sidebar.sessionPrRetargetModeDirectDesc':
     '直接更新 GitHub 上的目標分支，不改動本地提交。適合已完成 rebase 推送、上游為一般 Merge 合併或僅需調整目標分支的情境。',
   'sidebar.sessionPrRetargetDirectWarning':
-    '此操作僅變更 GitHub 上的目標分支，不會 rebase 本地提交。若上游透過 Squash 或 Rebase 合併，建議先本地 rebase 或使用上方工作階段同步流程以避免衝突。',
+    '此操作僅變更 GitHub 上的目標分支，不會 rebase 本地提交。若上游透過 Squash 或 Rebase 合併，建議先本地 rebase 或使用工作階段同步流程以避免衝突。',
   'sidebar.sessionPrRetargetLoading': '正在載入 PR 分支資訊…',
   'sidebar.sessionPrRetargetLoadFailed': '無法載入分支資訊。',
   'sidebar.sessionPrRetargetTerminal': '此 PR 已合併或已關閉。',

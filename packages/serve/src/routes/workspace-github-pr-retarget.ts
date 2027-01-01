@@ -169,9 +169,7 @@ export function registerWorkspaceGitHubPrRetargetRoutes(
             env: runtime.env.effectiveEnv,
             signal,
           });
-          if (outcome.kind === 'ok') {
-            deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
-          }
+          deps.onPrMutated?.(runtime.workspaceCwd, prNumber);
           if (signal.aborted || res.writableEnded || res.destroyed) return;
           if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           if (outcome.kind === 'error') {

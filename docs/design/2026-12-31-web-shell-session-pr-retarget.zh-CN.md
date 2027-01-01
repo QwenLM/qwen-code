@@ -32,7 +32,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 ### 1. Core GitHub 原语（`packages/core/src/utils/github-pr-retarget.ts`）
 
 - `isValidGitHubBaseBranchName(raw)`：严格校验分支名格式（长度 `1..255`，拒绝控制字符、空白、`~ ^ : ? * [ \`、`..`、`@{`、以 `-`/`.`/`/` 开头、以 `.`/`/`/`.lock` 结尾、`//`、`@` 与 `HEAD`）。
-- `fetchGitHubPullRequestRetargetInfo(url, cwd, options)`：单次有界 GraphQL 查询，返回 `state`、`isDraft`、`title`、`headSha`、`headRefName`、`baseRefName`、`defaultBranch`、最多 50 个仓库分支名（按字母序并将 `defaultBranch` 置顶）、`branchesTruncated`、`viewerLogin`、`viewerCanUpdate`。
+- `fetchGitHubPullRequestRetargetInfo(url, cwd, options)`：单次有界 GraphQL 查询，返回 `state`、`title`、`headRefName`、`baseRefName`、`defaultBranch`、最多 50 个仓库分支名（按字母序并将 `defaultBranch` 置顶）、`branchesTruncated`、`viewerLogin`、`viewerCanUpdate`。
 - `retargetGitHubPullRequestBase(url, cwd, options)`：
   - 校验 URL、`cwd`、`baseBranch`、`expectedBaseRefName`，拒绝空操作（`baseBranch === expectedBaseRefName`）。
   - 因 GitHub REST `PATCH /pulls/{number}` 不支持原子 `expected_base` 字段，在发起 `PATCH` 前先做一次实时 GraphQL 预检（`state`、`headRefName`、`baseRefName`、`isCrossRepository`）：
@@ -48,11 +48,11 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
 - **`session_pr_retarget`** — `selected-runtime`、受信任工作区、会话绑定 PR 作用域路由（`packages/serve/src/routes/session-pr-retarget-route.ts`）：
   - `GET /workspaces/:workspace/session/:id/prs/:number/retarget-info`
   - `POST /workspaces/:workspace/session/:id/prs/:number/retarget`
-  - 强制受信任工作区校验、当前会话绑定的非终态 GitHub PR 解析、host 白名单、generation guard、abort scope，并在 `POST` 上执行 `deps.mutate({ strict: true })`。改基成功后，即使 head SHA 不变，也会先清除所选工作区的相关 PR 缓存。随后尝试刷新绑定 PR 的 sidecar，刷新成功时返回最新 `pr`。
+  - 强制受信任工作区校验、当前会话绑定的非终态 GitHub PR 解析、host 白名单、generation guard、abort scope，并在 `POST` 上执行 `deps.mutate({ strict: true })`。每次改基尝试（无论成功或失败）都会先清除所选工作区的相关 PR 缓存，即使 head SHA 不变。随后尝试刷新绑定 PR 的 sidecar，刷新成功时返回最新 `pr`。
 - **`workspace_github_pr_retarget`** — `selected-runtime`、受信任工作区、工作区作用域 PR 路由（`packages/serve/src/routes/workspace-github-pr-retarget.ts`）：
   - `GET /workspaces/:workspace/github/prs/:number/retarget-info`
   - `POST /workspaces/:workspace/github/prs/:number/retarget`
-  - 强制受信任工作区校验、`resolveWorkspacePullRequestUrl`、选择器 host 白名单、generation guard、abort scope，并在 `POST` 上执行 `deps.mutate({ strict: true })`。改基成功后触发 `onPrMutated`（失效 decision、列表、讨论及文件 Diff 缓存）。
+  - 强制受信任工作区校验、`resolveWorkspacePullRequestUrl`、选择器 host 白名单、generation guard、abort scope，并在 `POST` 上执行 `deps.mutate({ strict: true })`。每次改基尝试都会触发 `onPrMutated`（失效 decision、列表、讨论及文件 Diff 缓存）。
 
 ### 3. Protocol 与 SDK（`packages/sdk-protocol`、`packages/sdk-typescript`）
 
@@ -66,7 +66,7 @@ Web Shell 现已具备堆叠 PR 依赖建模（A1–A7）、会话详情浮层�
   - 通过 `StackSyncFollowUpContext` 将 `App.tsx` 中的 `sendStackSyncFollowUp` 透传给深层会话 PR 浮层，避免逐层传参。
   - `deriveSessionPrStackRetargetContext(sessions, session, pr, trunkOptions?)` 复用 `session-stack-lifecycle.ts` 与 `session-stack.ts`，推导：`isStackedTarget`、`needsRetargetAfterUpstreamMerge`、`targetsOpenUpstreamPr`、`upstreamSession`、`upstreamPr`、`recommendedBaseBranch`、`syncFollowUpPrompt` 与 `downstreamOpenPrs`；仅当存在已知上游 PR 关系时判定为堆叠目标，不使用硬编码的默认分支名启发式。推导可接收解析后的仓库默认分支（字符串或选项对象）并视为主干，仅在缺少默认分支数据时回退共享名称表；按分支名兜底匹配同样遵守共享的主干排除、确定性 tie-break 与显式清除依赖标记（`dependsOnPrsUpdatedAt`）规则，普通 PR 与已显式清除的堆叠关系不会被重新复活为堆叠目标。
   - 调用方仅在仓库默认分支解析完成后渲染堆叠提示：会话浮层仅当 Daemon 广播 `session_pr_retarget` 时才通过 retarget handlers 或工作区路由预取 `retarget-info`（只读与归档视图也会执行只读 GET），请求进行中或失败时隐藏堆叠提示，已连接 Daemon 的能力位无法解析默认分支时按失败关闭处理；决策台与右侧面板优先使用 `decision.defaultBranch` 并以 `retarget-info` 兜底走同一门控，默认分支未知时不再依据分支名兜底显示“上游已合入”合并防呆提示。
-  - `sendStackSyncFollowUp` 使用工作区与会话 ID 一起定位目标：当前会话走正常提示词提交流程，其他会话调用 `/send` 并显式传入目标工作区（包括跨工作区浮层操作），避免当前会话自发送被拒或跨工作区发错。同步保留编辑器草稿，只有 Daemon 接收指令或当前会话成功入队后才提示成功。拒绝、送达未知（已开始准入但结果丢失）与已接受是三种独立结果；送达未知会明确提示并不鼓励盲目重试。
+  - `sendStackSyncFollowUp` 使用工作区与会话 ID 一起定位目标：当前会话走正常提示词提交流程，其他会话调用 `/send` 并显式传入目标工作区（包括跨工作区浮层操作），避免当前会话自发送被拒或跨工作区发错。程序化发送的同步指令不会进入用户的输入历史。同步保留编辑器草稿，只有 Daemon 接收指令或当前会话成功入队后才提示成功。拒绝、送达未知（已开始准入但结果丢失）与已接受是三种独立结果；送达未知会明确提示并不鼓励盲目重试。
   - 交互入口通过 `StackCatalogSessionsContext` 使用 `peekSessionCatalogWorkspaceSessions` 与 `subscribeCatalog` 被动读取已缓存的会话页，打开浮层不会新建查询 key 或触发额外会话列表请求，同时保持 `session-pr-stack-context.ts` 无任何 daemon 值导入，避免污染 managed-host 产物边界。
 - **`SessionPrStackHint.tsx` 与 `SessionPrActionControls.tsx`**：
   - 仅在存在已知上游 PR 关系时渲染紧凑的上游已合入 / 指向 open 上游提示（普通 PR 即使目标分支为 `stable` 等非主干默认分支也返回 `null`）。

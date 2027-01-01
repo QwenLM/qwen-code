@@ -227,9 +227,17 @@ const RELATION_PRIORITY: Record<SessionStackRelationSource, number> = {
 const TRUNK_BRANCH_NAMES = new Set([
   'main',
   'master',
+  'develop',
+  'development',
+  'trunk',
+  'staging',
   'HEAD',
   'origin/main',
   'origin/master',
+  'origin/develop',
+  'origin/development',
+  'origin/trunk',
+  'origin/staging',
 ]);
 
 /** True when `value` names the repository trunk rather than a stack branch. */

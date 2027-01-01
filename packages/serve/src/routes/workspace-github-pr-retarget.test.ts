@@ -148,7 +148,8 @@ describe('workspace-github-pr-retarget route', () => {
       .send({ baseBranch: 'release/2.0', expectedBaseRefName: 'feat/parent' });
     expect(conflictRes.status).toBe(409);
     expect(conflictRes.body.code).toBe('pr_base_mismatch');
-    expect(onPrMutated).toHaveBeenCalledTimes(1);
+    expect(onPrMutated).toHaveBeenCalledTimes(2);
+    expect(onPrMutated).toHaveBeenLastCalledWith(primary.workspaceCwd, 102);
   });
 
   it('rejects untrusted workspaces and invalid bodies', async () => {

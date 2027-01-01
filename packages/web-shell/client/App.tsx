@@ -321,7 +321,11 @@ import { resolveAppSessionHeaderTitle } from './utils/session-header-title';
 import { useSidebarCreations } from './components/sidebar/PendingSessions';
 import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import { renderSessionStackHeaderEntry } from './components/SessionStackHeaderEntry';
-import { useAppStackSyncFollowUp } from './components/sidebar/use-app-stack-sync-follow-up';
+import {
+  StackSyncContextProviders,
+  useAppStackSyncFollowUp,
+  type StackSyncSubmitOutcome,
+} from './components/sidebar/stack-sync-context-providers';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -450,8 +454,6 @@ import {
   PrConsoleOpenerContext,
   type PrConsoleOpenRequest,
 } from './components/SessionPrBadge';
-import type { StackSyncSubmitOutcome } from './components/sidebar/session-pr-stack-context';
-import { StackSyncContextProviders } from './components/sidebar/stack-sync-context-providers';
 import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
@@ -16408,7 +16410,7 @@ export function App({
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
       onPromptAdmitted?: () => void,
-      onStackSyncResult?: (outcome: StackSyncSubmitOutcome) => void,
+      onSync?: (outcome: StackSyncSubmitOutcome) => void,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16448,7 +16450,8 @@ export function App({
           onPromptAdmitted,
           submittedPrompt,
           extraBlocks,
-          ...(link ? [link] : []),
+          link,
+          onSync !== undefined,
         );
         if (result !== false) {
           clearFollowup();
@@ -16561,7 +16564,7 @@ export function App({
               reportError(err, 'Message could not be submitted');
             }
           } finally {
-            onStackSyncResult?.(queued ? 'accepted' : 'refused');
+            onSync?.(queued ? 'accepted' : 'refused');
           }
         })();
         lastSubmitDeferredRef.current = true;
@@ -23445,7 +23448,7 @@ export function App({
       files?: PromptFile[],
       commitComposerAccepted?: ComposerSubmitCommit,
       metadata?: ComposerSubmitMetadata,
-      onStackSyncResult?: (outcome: StackSyncSubmitOutcome) => void,
+      onSync?: (outcome: StackSyncSubmitOutcome) => void,
     ) => {
       const submission = resolveComposerSubmission(submittedText, metadata);
       const { text, promptAnnotations } = submission;
@@ -23578,7 +23581,7 @@ export function App({
         let submittedExtraBlocks: PromptContentBlock[] | undefined;
         let admitted = false;
         let admissionStarted = false;
-        let stackSyncUncertain = false;
+        let syncUncertain = false;
         let earlyAllocatedSessionId: string | undefined;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
         const link = promptLinkAttribution.resolve(promptText, admissionOwner);
@@ -23599,7 +23602,7 @@ export function App({
           files: promptFiles,
           getText: () => submittedPromptText,
           getInputAnnotations: () => submittedInputAnnotations,
-          getEditor: () => (onStackSyncResult ? null : editorRef.current),
+          getEditor: () => (onSync ? null : editorRef.current),
           owner: admissionOwner,
           getCurrentSessionId: () => connectionRef.current.sessionId,
           getCurrentSourceVersion: () => composerSourceVersionRef.current,
@@ -23671,7 +23674,7 @@ export function App({
               },
               onAdmitted: () => {
                 admitted = true;
-                onStackSyncResult?.('accepted');
+                onSync?.('accepted');
                 acknowledgeReminder?.();
                 commitPr?.();
                 if (recovering && !earlyCommit.committed)
@@ -23754,7 +23757,7 @@ export function App({
               });
             }
             if (admissionUncertain) {
-              stackSyncUncertain = true;
+              syncUncertain = true;
               pushToast(
                 'warning',
                 formatDeliveryUncertainToast(
@@ -23780,11 +23783,10 @@ export function App({
           markPastedImagesSubmitted(promptImages);
         void attempt().finally(() => {
           releaseUnusedImages();
-          if (!admitted)
-            onStackSyncResult?.(stackSyncUncertain ? 'uncertain' : 'refused');
+          if (!admitted) onSync?.(syncUncertain ? 'uncertain' : 'refused');
         });
         lastSubmitDeferredRef.current =
-          clearComposerOnPromptStart || onStackSyncResult !== undefined;
+          clearComposerOnPromptStart || onSync !== undefined;
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -25160,7 +25162,7 @@ export function App({
             metadata?.inputAnnotations,
             text,
             prFill.prepareQueue(text),
-            onStackSyncResult,
+            onSync,
           );
         }
         return submitPromptFromEditor(
@@ -25170,7 +25172,9 @@ export function App({
           'Failed to send message',
           {
             trackSendFailure: !metadata?.assetReference,
-            ...(metadata?.assetReference ? { suppressInputHistory: true } : {}),
+            ...(metadata?.assetReference || metadata?.suppressInputHistory
+              ? { suppressInputHistory: true }
+              : {}),
           },
         );
       }
@@ -25269,6 +25273,7 @@ export function App({
   const handleSubmitRef = useRef(handleSubmit);
   handleSubmitRef.current = handleSubmit;
   const sendStackSyncFollowUp = useAppStackSyncFollowUp({
+    enabled: projectFeaturesAvailable,
     runSendCommand,
     t,
     connectionRef,
@@ -29490,12 +29495,7 @@ export function App({
           <PrConsoleOpenerContext.Provider
             value={projectFeaturesAvailable ? openPrDecisionConsole : undefined}
           >
-          <StackSyncContextProviders
-            stackSyncFollowUp={
-              projectFeaturesAvailable ? sendStackSyncFollowUp : undefined
-            }
-            workspaceClient={workspace.client}
-          >
+          <StackSyncContextProviders stackSyncFollowUp={sendStackSyncFollowUp}>
         <div
           ref={appRootRef}
           className={appClassName}

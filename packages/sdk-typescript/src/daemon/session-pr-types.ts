@@ -287,7 +287,7 @@ export interface DaemonSessionPrRetargetOptions {
 }
 
 export interface DaemonSessionPrRetargetResult {
-  retargeted: boolean;
+  retargeted: true;
   previousBaseRefName: string;
   baseRefName: string;
   headRefName?: string;

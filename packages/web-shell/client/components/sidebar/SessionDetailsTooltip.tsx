@@ -351,7 +351,7 @@ function SessionPrDetailGroup({
     resetSignal,
     onPrUpdated,
     onPrActionCompleted: (action, context) => {
-      if (action === 'auto_merge_disabled' || action === 'retargeted') return;
+      if (action === 'auto_merge_disabled') return;
       void syncSessionPrHandledInEventInbox({
         session,
         prUrl: context?.prUrl ?? pr.url,

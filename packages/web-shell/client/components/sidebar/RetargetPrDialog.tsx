@@ -130,7 +130,6 @@ export function RetargetPrDialog({
       data?.isCrossRepository === false
         ? (data.headRefName ?? pr.headRefName)
         : undefined;
-    const liveBranches = new Set(data?.branches ?? []);
     const ordered: string[] = [];
     const seen = new Set<string>();
     const add = (branch: string | undefined) => {
@@ -141,12 +140,9 @@ export function RetargetPrDialog({
       seen.add(trimmed);
       ordered.push(trimmed);
     };
-    if (
-      stackContextProp?.recommendedBaseBranch &&
-      (liveBranches.has(stackContextProp.recommendedBaseBranch) ||
-        stackContextProp.recommendedBaseBranch === data?.defaultBranch)
-    ) {
-      add(stackContextProp.recommendedBaseBranch);
+    const recommended = stackContextProp?.recommendedBaseBranch?.trim();
+    if (recommended && isValidTargetBranchName(recommended)) {
+      add(recommended);
     }
     add(data?.defaultBranch);
     for (const branch of data?.branches ?? []) {
@@ -183,15 +179,19 @@ export function RetargetPrDialog({
           ? (result.headRefName ?? prRef.current.headRefName)
           : undefined;
       const liveBranches = new Set(result.branches);
+      const recommended = recommendedRef.current?.trim();
       const preferredCandidates = [
-        recommendedRef.current,
+        recommended,
         result.defaultBranch,
         ...result.branches,
       ].filter(
         (item): item is string =>
           typeof item === 'string' &&
           item.trim().length > 0 &&
-          (liveBranches.has(item) || item === result.defaultBranch) &&
+          isValidTargetBranchName(item) &&
+          (item === recommended ||
+            liveBranches.has(item) ||
+            item === result.defaultBranch) &&
           item !== currentBase &&
           (!sameRepoHead || item !== sameRepoHead),
       );

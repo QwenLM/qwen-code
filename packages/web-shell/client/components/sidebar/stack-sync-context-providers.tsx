@@ -5,8 +5,12 @@
  */
 
 import type { ReactNode } from 'react';
-import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import { useStackCatalogSessionsSource } from '../../session-catalog/use-stack-catalog-sessions';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
+export {
+  useAppStackSyncFollowUp,
+  type StackSyncSubmitOutcome,
+} from './use-app-stack-sync-follow-up';
 import {
   StackCatalogSessionsContext,
   StackSyncFollowUpContext,
@@ -15,15 +19,14 @@ import {
 
 export interface StackSyncContextProvidersProps {
   stackSyncFollowUp?: StackSyncFollowUpHandler;
-  workspaceClient: DaemonClient | undefined;
   children: ReactNode;
 }
 
 export function StackSyncContextProviders({
   stackSyncFollowUp,
-  workspaceClient,
   children,
 }: StackSyncContextProvidersProps) {
+  const workspaceClient = useOptionalWorkspaceRuntime()?.client;
   const stackCatalogSessionsSource =
     useStackCatalogSessionsSource(workspaceClient);
   return (

@@ -112,6 +112,21 @@ function sampleDecisionResponse(
   };
 }
 
+const mergeInfoResponse = (baseRefName: string) => ({
+  state: 'open',
+  isDraft: false,
+  title: 'feat(web-shell): stacked PR in console',
+  headSha: HEAD_SHA,
+  headRefName: 'feat/child',
+  baseRefName,
+  mergeable: 'mergeable',
+  mergeStateStatus: 'clean',
+  allowedMergeMethods: ['squash', 'merge'],
+  autoMergeAllowed: false,
+  autoMergeRequest: null,
+  viewerLogin: 'wenshao',
+});
+
 const retargetInfoResponse = () => ({
   state: 'open',
   isCrossRepository: false,
@@ -201,20 +216,7 @@ describe('PrDecisionConsole retarget support', () => {
           return sampleDecisionResponse('feat/parent');
         }
         if (path.includes('/merge-info')) {
-          return {
-            state: 'open',
-            isDraft: false,
-            title: 'feat(web-shell): stacked PR in console',
-            headSha: HEAD_SHA,
-            headRefName: 'feat/child',
-            baseRefName: 'feat/parent',
-            mergeable: 'mergeable',
-            mergeStateStatus: 'clean',
-            allowedMergeMethods: ['squash', 'merge'],
-            autoMergeAllowed: false,
-            autoMergeRequest: null,
-            viewerLogin: 'wenshao',
-          };
+          return mergeInfoResponse('feat/parent');
         }
         if (path.includes('/merge')) {
           return { merged: true, method: 'squash', message: 'Merged.' };
@@ -271,20 +273,7 @@ describe('PrDecisionConsole retarget support', () => {
         if (path.includes('/decision')) return response;
         if (path.includes('/retarget-info')) return retargetInfo();
         if (path.includes('/merge-info')) {
-          return {
-            state: 'open',
-            isDraft: false,
-            title: 'feat(web-shell): stacked PR in console',
-            headSha: HEAD_SHA,
-            headRefName: 'feat/child',
-            baseRefName: 'stable',
-            mergeable: 'mergeable',
-            mergeStateStatus: 'clean',
-            allowedMergeMethods: ['squash', 'merge'],
-            autoMergeAllowed: false,
-            autoMergeRequest: null,
-            viewerLogin: 'wenshao',
-          };
+          return mergeInfoResponse('stable');
         }
         throw new Error(`Unexpected path: ${path}`);
       },

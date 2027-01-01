@@ -103,7 +103,7 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
   - Enforces trusted workspace, bound non-terminal GitHub PR lookup, host
     allowlist, generation guard before branching on GitHub outcomes, abort scope,
     read-response headers before validation, and `deps.mutate({ strict: true })`
-    on `POST`. A successful retarget invalidates the selected workspace's PR
+    on `POST`. Every retarget attempt invalidates the selected workspace's PR
     caches even when the head SHA stays the same. The route then attempts to
     refresh the bound PR sidecar and returns the refreshed `pr` when available.
 - **`workspace_github_pr_retarget`** — selected-runtime, trusted-workspace,
@@ -113,7 +113,7 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
   - Enforces trusted workspace, `resolveWorkspacePullRequestUrl`, selector host
     allowlist, generation guard, abort scope, and `deps.mutate({ strict: true })`
     on `POST`. Invokes `onPrMutated` (invalidating decision, list, discussion,
-    and file-diff caches) after a successful retarget.
+    and file-diff caches) for every retarget outcome.
 
 ### 3. Protocol & SDK (`packages/sdk-protocol`, `packages/sdk-typescript`)
 
@@ -183,7 +183,8 @@ and marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`:
        known upstream PR relationship (never from the direct-mode branch
        dropdown) and is preserved even when the fetched branch list is
        truncated; open-upstream PRs without a merged target branch show
-       “sync target missing” and disable dispatch. Unsafe shell-looking refs
+       “sync target missing” and disable dispatch. Programmatic sync prompts
+       stay out of the user's input history. Unsafe shell-looking refs
        are dropped from prompts rather than escaped. When live `retarget-info`
        is supported, submit waits for the live check, blocks terminal PRs, and
        shows a “no sync needed” notice if the live base no longer targets the

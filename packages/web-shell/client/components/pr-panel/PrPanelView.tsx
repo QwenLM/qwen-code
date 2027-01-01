@@ -2113,6 +2113,9 @@ export function PrPanelView({
       });
     return () => {
       cancelled = true;
+      if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
+        retargetDefaultBranchKeyRef.current = undefined;
+      }
     };
   }, [
     decision?.defaultBranch,

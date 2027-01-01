@@ -553,6 +553,9 @@ export function PrDecisionConsole({
       });
     return () => {
       cancelled = true;
+      if (retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey) {
+        retargetDefaultBranchKeyRef.current = undefined;
+      }
     };
   }, [
     decision?.defaultBranch,
