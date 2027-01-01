@@ -241,20 +241,31 @@ describe('qwen-triage: agent tool/permission settings', () => {
       'tools.core must be an array (registration allowlist)',
     );
     for (const t of [
-      'run_shell_command',
-      'read_file',
-      'grep_search',
-      'glob',
-      'write_file',
-      'agent',
-      'enter_worktree',
-      'exit_worktree',
+      'Bash',
+      'Read',
+      'Grep',
+      'Glob',
+      'Write',
+      'Agent',
+      'EnterWorktree',
+      'ExitWorktree',
     ]) {
       assert.ok(core.includes(t), `tools.core must include ${t}`);
     }
     // The whitelist exists to drop network/persistence tools an injected agent
     // could exfiltrate through — they must not be registered.
-    for (const forbidden of ['web_fetch', 'web_search', 'save_memory']) {
+    for (const forbidden of [
+      'web_fetch',
+      'web_search',
+      'save_memory',
+      'WebFetch',
+      'WebSearch',
+      'SaveMemory',
+      'list_directory',
+      'read_file',
+      'write_file',
+      'run_shell_command',
+    ]) {
       assert.ok(
         !core.includes(forbidden),
         `tools.core must NOT register ${forbidden}`,
@@ -266,13 +277,15 @@ describe('qwen-triage: agent tool/permission settings', () => {
     const settings = readTriageSettings();
     const deny = settings.permissions?.deny ?? [];
     for (const d of [
-      'run_shell_command(node)',
-      'run_shell_command(npm)',
-      'run_shell_command(bash)',
-      'run_shell_command(curl)',
-      'run_shell_command(git fetch)',
-      'run_shell_command(git checkout)',
-      'run_shell_command(gh pr checkout)',
+      'Bash(node:*)',
+      'Bash(npm:*)',
+      'Bash(bash:*)',
+      'Bash(curl:*)',
+      'Bash(git fetch:*)',
+      'Bash(git checkout:*)',
+      'Bash(gh pr checkout:*)',
+      'Write(**/.git/config)',
+      'Edit(//**/.git/config)',
     ]) {
       assert.ok(deny.includes(d), `permissions.deny must include ${d}`);
     }
@@ -281,6 +294,33 @@ describe('qwen-triage: agent tool/permission settings', () => {
       settings.sandbox,
       undefined,
       'settings must not set a sandbox key',
+    );
+  });
+
+  it('pins the dual-engine 1.x canary CLI and forwards QWEN_ENGINE through env -i', () => {
+    const ensureStep = triageJob.steps.find((s) => s.id === 'ensure_qwen');
+    assert.ok(ensureStep, 'triage job must keep ensure_qwen step');
+    assert.match(
+      String(ensureStep.env?.QWEN_CLI_VERSION),
+      /^1\.\d+\.\d+-(?:beta|next|rc)\.\d+$/,
+      'triage canary must pin an exact 1.x prerelease version, not a dist-tag',
+    );
+    assert.equal(
+      ensureStep.env?.REPO_ENGINE,
+      "${{ vars.QWEN_TRIAGE_ENGINE || 'next' }}",
+    );
+    assert.ok(
+      ensureStep.run.includes('npm install --prefix') &&
+        ensureStep.run.includes('"@qwen-code/qwen-code@${QWEN_CLI_VERSION}"'),
+      'triage CLI install must be job-local and pinned to QWEN_CLI_VERSION',
+    );
+    assert.equal(
+      triageStep.env?.QWEN_ENGINE,
+      '${{ steps.ensure_qwen.outputs.qwen_engine }}',
+    );
+    assert.ok(
+      triageStep.run.includes('"QWEN_ENGINE=${QWEN_ENGINE:-next}"'),
+      'triage env -i list must forward QWEN_ENGINE into the agent process',
     );
   });
 });
@@ -1604,7 +1644,7 @@ describe('qwen-triage: maintainer resolver lives in the publisher', () => {
     const settings = readTriageSettings();
     const deny = settings.permissions?.deny ?? [];
     assert.ok(
-      deny.includes('run_shell_command(*`*)'),
+      deny.includes('Bash(*`*)'),
       'permissions.deny must keep the backtick rule',
     );
     assert.ok(
