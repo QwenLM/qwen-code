@@ -771,7 +771,16 @@ export function syncManagedSessionSummary(
 ): ManagedAgentSessionSummary[] {
   const previous = rows.find((row) => row.sessionId === summary.sessionId);
   if (!previous) return allowAppend ? [...rows, summary] : rows;
-  const next = withManagedListAttention(summary, previous);
+  // The session detail polls far less often than the list, so an older read
+  // of the same workspace must not roll the row back to its own counters and
+  // PR state. A session that moved keeps the incoming row.
+  const sameWorkspace =
+    previous.workspace?.workspaceId === summary.workspace?.workspaceId;
+  const base =
+    !sameWorkspace || isCurrentBackgroundRead(previous, summary)
+      ? summary
+      : previous;
+  const next = withManagedListAttention(base, previous);
   if (valuesEqual(previous, next)) return rows;
   return rows.map((row) => (row === previous ? next : row));
 }
