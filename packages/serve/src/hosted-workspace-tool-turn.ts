@@ -2586,6 +2586,12 @@ export class HostedWorkspaceToolTurn {
     // board commands — resolved once, both declarations follow it.
     const memberCommands = await this.memberCommandsDeclared();
     const skill = this.skills?.declaration();
+    const delegation = this.delegationsAdmitted()
+      ? hostedDelegationTool(
+          this.delegationEnabled?.() !== false,
+          this.worktreeDelegationEnabled?.() === true,
+        )
+      : undefined;
     const todoTool = this.declaresTodoTool();
     const recordArtifactTool = this.declaresRecordArtifactTool();
     const clientFilesTools = this.clientFilesDeclarations();
@@ -2697,14 +2703,7 @@ export class HostedWorkspaceToolTurn {
       // Agent tool, behind its own kind reader — a child Session neither
       // advertises it nor may admit it (#13803 decision 5).
       ...(this.workflowsAdmitted() ? [HOSTED_WORKFLOW_TOOL] : []),
-      ...(this.delegationsAdmitted()
-        ? [
-            hostedDelegationTool(
-              this.delegationEnabled?.() !== false,
-              this.worktreeDelegationEnabled?.() === true,
-            ),
-          ]
-        : []),
+      ...(delegation ? [delegation] : []),
     ];
     // H4e-b3: a member's board tools are its commands to the leader,
     // declared only on a lineage Session whose run's first input carries

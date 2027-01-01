@@ -125,6 +125,33 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
     await detach(server, clientId);
   }, 60_000);
 
+  it('withdraws the tool when a load revokes the last grant during a Turn', async () => {
+    mockBrokerBroker();
+    const server = await app(true);
+    const clientId = await create(server, {
+      sameWorkspaceWorktreeDelegation: true,
+      suppressChildAgents: true,
+    });
+    const observed = await turn(server, clientId, async (toolTurn, signal) => {
+      const offered = async () =>
+        (await toolTurn.declarations(signal)).some(
+          (tool) => tool.name === TOOL,
+        );
+      const before = await offered();
+      const reloaded = await load(server, {
+        passiveManagedRuntimeRecovery: true,
+        suppressChildAgents: true,
+      });
+      return { before, reloaded, after: await offered() };
+    });
+    expect(observed).toEqual({
+      before: true,
+      reloaded: clientId,
+      after: false,
+    });
+    await detach(server, clientId);
+  });
+
   it('offers it without the agent tool to a Session that suppresses child agents', async () => {
     mockBrokerBroker();
     const server = await app(true);
