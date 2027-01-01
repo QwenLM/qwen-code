@@ -19,7 +19,11 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { createAcpSessionBridge } from '@qwen-code/acp-bridge/bridge';
-import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import {
+  gitEnv,
+  gitRemoteEnv,
+} from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { gitVersionSupportsNoLazyFetch } from '@qwen-code/qwen-code-core/utils/git-conflict-preflight.js';
 import { dockerPrChannel } from './github-pr-docker.js';
 import type { GitHubPrEventPayload } from './events.js';
 import { listenPrFlash } from './github-pr-flash.js';
@@ -110,7 +114,7 @@ function displayPath(file: Buffer) {
   try {
     return escapePrText(new TextDecoder('utf-8', { fatal: true }).decode(file));
   } catch {
-    return `base64:${file.toString('base64')}`;
+    return `\\base64:${file.toString('base64')}`;
   }
 }
 
@@ -390,7 +394,7 @@ async function assertChangedBlobsBounded(
     },
   );
   const records = splitNull(Buffer.from(rawDiff.stdout));
-  const oids = new Set<string>();
+  const present: string[] = [];
   for (let index = 0; index < records.length; index += 2) {
     if (index + 1 >= records.length)
       throw new Error('Invalid PR diff metadata');
@@ -408,11 +412,10 @@ async function assertChangedBlobsBounded(
         (mode === '100644' || mode === '100755' || mode === '120000') &&
         oid !== ZERO_OID
       )
-        oids.add(oid);
+        present.push(oid);
     }
   }
-  if (!oids.size) return;
-  const present = [...oids];
+  if (!present.length) return;
   signal.throwIfAborted();
   const child = spawn(
     'git',
@@ -465,6 +468,7 @@ async function assertChangedBlobsBounded(
     const lines = Buffer.concat(chunks).toString('ascii').trimEnd().split('\n');
     if (lines.length !== present.length)
       throw new Error('PR blob metadata unavailable');
+    let total = 0;
     for (let index = 0; index < present.length; index++) {
       if (lines[index] === `${present[index]} missing`)
         throw new Error('PR blob too large: exceeds fetch transfer limit');
@@ -472,7 +476,10 @@ async function assertChangedBlobsBounded(
       if (!match || match[1] !== present[index])
         throw new Error('PR blob metadata unavailable');
       const size = Number(match[2]);
-      if (!Number.isSafeInteger(size) || size > MAX_SNAPSHOT_BYTES)
+      if (!Number.isSafeInteger(size))
+        throw new Error('PR blob metadata unavailable');
+      total += size;
+      if (total > MAX_SNAPSHOT_BYTES)
         throw new Error('PR blob too large: exceeds snapshot limit');
     }
     signal.throwIfAborted();
@@ -503,7 +510,7 @@ export async function fetchPrCommits(
     throw new Error('Invalid PR revision');
   const { baseRefName, baseRefOid } = prTarget.parse(target);
   const env = {
-    ...gitEnv(),
+    ...gitRemoteEnv(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_NO_LAZY_FETCH: '1',
   };
@@ -521,6 +528,11 @@ export async function fetchPrCommits(
         { cwd: directory, env, signal, timeout: 120000 },
       )
     ).stdout.trim();
+  const versionOutput = await git('--version').catch(() => '');
+  if (!gitVersionSupportsNoLazyFetch(versionOutput))
+    throw new Error(
+      'PR isolation requires git 2.45+ to bound promisor fetches',
+    );
   await git('init', '--bare', '--template=', '.');
   try {
     await git('remote', 'add', 'origin', remote);

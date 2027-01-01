@@ -1383,6 +1383,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       accesses: { whole: 1 },
     },
   ],
+  [
+    'packages/serve/src/inbox/pr-test-git.test-helper.ts',
+    {
+      reason:
+        'The isolation tests prepend a git --version shim to the inherited PATH so success cases model a git 2.45+ host while the explicit old-version case overrides it.',
+      accesses: { 'key:PATH': 1 },
+    },
+  ],
 ]);
 
 function listTypeScriptFiles(dir: string): string[] {
