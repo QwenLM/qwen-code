@@ -376,6 +376,120 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
     }
   });
 
+  it('strips control/BiDi characters from pairing display name, platform, and client version', async () => {
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'java-provider-secret',
+      managementToken: 'mgmt-secret',
+      sweepIntervalMs: 0,
+    });
+    cleanups.push(() => gateway.close());
+
+    const started = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/start`,
+      {
+        displayName: 'Evil\u202eName\x1b',
+        platform: 'lin\u2066ux\u200b',
+        clientVersion: '0.35.0\u202e\x1b[31m',
+        protocolVersion: 1,
+      },
+    );
+    expect(started.status).toBe(200);
+    const pairingId = String(started.json['pairingId']);
+    const deviceCode = String(started.json['deviceCode']);
+    expect(pairingId.length).toBeGreaterThan(0);
+    const polled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/poll`,
+      { deviceCode },
+    );
+    expect(polled.status).toBe(200);
+    expect(polled.json['status']).toBe('pending');
+    expect(polled.json['displayName']).toBe('EvilName');
+
+    // Approve so the sanitized platform/clientVersion become observable through
+    // the node list (pairing responses only echo displayName).
+    const approved = await postJson(
+      `${gateway.publicUrl}/v1/personal-workers/device-codes/approve`,
+      { userCode: started.json['userCode'] },
+      actorHeaders('tenant-clean', 'alice', 'mgmt-secret'),
+    );
+    expect(approved.status).toBe(200);
+    const enrolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/poll`,
+      { deviceCode },
+    );
+    expect(enrolled.status).toBe(200);
+    expect(enrolled.json['status']).toBe('approved');
+    const nodesRes = await fetch(
+      `${gateway.publicUrl}/v1/personal-workers/nodes?includeRevoked=true`,
+      { headers: actorHeaders('tenant-clean', 'alice', 'mgmt-secret') },
+    );
+    expect(nodesRes.status).toBe(200);
+    const nodeList = (await nodesRes.json()) as {
+      nodes: Array<Record<string, unknown>>;
+    };
+    const saved = nodeList.nodes.find(
+      (node) => String(node['nodeId']) === String(enrolled.json['nodeId']),
+    );
+    expect(saved?.['displayName']).toBe('EvilName');
+    expect(saved?.['platform']).toBe('linux');
+    expect(saved?.['clientVersion']).toBe('0.35.0[31m');
+    const serializedNodes = JSON.stringify(nodeList);
+    for (const codePoint of [
+      0x061c, 0x200b, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e,
+      0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff, 0x1b,
+    ]) {
+      expect(serializedNodes).not.toContain(String.fromCharCode(codePoint));
+    }
+
+    const fallback = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/start`,
+      {
+        displayName: '',
+        platform: '\u202eEvilPlatform',
+        clientVersion: '0.35.0',
+        protocolVersion: 1,
+      },
+    );
+    expect(fallback.status).toBe(200);
+    const fallbackPolled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/poll`,
+      { deviceCode: String(fallback.json['deviceCode']) },
+    );
+    expect(fallbackPolled.status).toBe(200);
+    expect(fallbackPolled.json['displayName']).toBe('EvilPlatform');
+  });
+
+  it('preserves joined emoji (ZWJ and TAG sequences) in display names', async () => {
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'java-provider-secret',
+      managementToken: 'mgmt-secret',
+      sweepIntervalMs: 0,
+    });
+    cleanups.push(() => gateway.close());
+
+    // 👩‍💻 relies on ZWJ; 🏴󠁧󠁢󠁳󠁣󠁴󠁿 relies on TAG code points.
+    const joinedEmoji = '\u{1F469}\u200D\u{1F4BB}';
+    const tagFlag =
+      '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
+    const started = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/start`,
+      {
+        displayName: `Alice ${joinedEmoji} ${tagFlag}`,
+        platform: 'darwin',
+        protocolVersion: 1,
+      },
+    );
+    expect(started.status).toBe(200);
+    const polled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/poll`,
+      { deviceCode: String(started.json['deviceCode']) },
+    );
+    expect(polled.status).toBe(200);
+    expect(polled.json['displayName']).toBe(`Alice ${joinedEmoji} ${tagFlag}`);
+  });
+
   it('closes WSS handshake with 4400 on control-character connectionId and pins HTTP long-poll reply status fallback', async () => {
     const gateway = await createWorkerGateway({
       dbPath: ':memory:',

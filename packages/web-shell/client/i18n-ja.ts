@@ -29,6 +29,7 @@ import { READ_ALOUD_MESSAGES_JA } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_JA } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_JA } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA } from './components/artifacts/workspace-artifact-library-messages.js';
+import { ARTIFACT_LIST_MESSAGES_JA } from './components/artifacts/artifact-list-messages.js';
 import { CONTEXT_COMPRESSION_UX_MESSAGES_JA } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_JA } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_JA } from './components/sidebar/archived-sessions-messages.js';
@@ -55,6 +56,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_JA } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_JA } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_JA } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_JA } from './components/dialogs/workspace-prs-s4-messages.js';
+import { SKILL_EDITOR_MESSAGES_JA } from './components/skills/skill-editor-messages.js';
 import { PR_PANEL_MESSAGES_JA } from './components/pr-panel/pr-panel-messages.js';
 import { PR_DISCUSSION_MESSAGES_JA } from './components/pr/pr-discussion-messages.js';
 import { WATCH_FLEET_MESSAGES_JA } from './components/autofixPr/watch-fleet-messages.js';
@@ -357,8 +359,12 @@ ${v.url}`
     '上位の一致結果を表示しています。さらに表示するには検索条件を絞り込んでください。',
   'managed.prompt': '管理対象エージェントにメッセージを送信',
   'managed.queue.title': 'キュー内のメッセージ',
+  'managed.queue.pausedTitle': 'メッセージキュー · 一時停止中',
+  'managed.queue.emptyPausedNotice':
+    'キュー内のメッセージはありません。再開するまで、新しいメッセージはキューに一時停止されたままになります。',
   'managed.queue.paused': '一時停止中',
   'managed.queue.resume': '送信を続ける',
+  'managed.queue.resumeEmpty': 'キューを再開',
   'managed.queue.edit': '編集',
   'managed.queue.withdraw': '撤回',
   'managed.queue.discard': 'キューから破棄',
@@ -371,6 +377,8 @@ ${v.url}`
   'managed.queue.blocked': '配信の復旧が必要',
   'managed.queue.imagesIdleOnly':
     '画像を送信する前に現在のターンの完了を待ってください。',
+  'managed.queue.attachmentsIdleOnly':
+    '添付ファイルを送信する前に現在のターンの完了を待ってください。',
   'managed.acp.attachments.imageUnsupported':
     'このセッションでは画像の添付はサポートされていません。',
   'managed.acp.attachments.fileUnsupported':
@@ -2347,6 +2355,34 @@ ${v.url}`
     'このデーモンでは現在の会話のスケジュールは利用できません。',
   'scheduledTasks.session.currentUnavailable':
     '現在の会話を選択する前に、既存の会話を開いてください。',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'Managed 会話では利用できません。スケジュールタスクはローカルデーモンの会話でのみ実行されます。',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `スケジュールタスクは Managed ワークスペース ${v?.workspace ?? ''} ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'スケジュールタスクは現在の Managed 会話ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。',
+  'scheduledTasks.workspace.chooseLocal':
+    'ローカルデーモンのワークスペースを選択…',
+  'scheduledTasks.workspace.notSelected':
+    '未選択（ローカルデーモンのワークスペースを選択）',
+  'scheduledTasks.workspace.localDaemonHint':
+    '現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。',
+  'scheduledTasks.error.workspaceRequired':
+    'スケジュールタスクを作成する前に、ローカルデーモンのワークスペースを選択してください。',
+  'workspaceTools.service.localDaemon': 'ローカルデーモン',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'ローカルデーモン専用',
+  'workspaceTools.scope.service': 'サービス',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR 監視は Managed ワークスペース ${v?.workspace ?? ''} ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR 監視は現在の Managed 会話ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPr.dialog.chooseLocalWorkspace':
+    'ローカルデーモンのワークスペースを選択…',
+  'autofixPr.dialog.workspaceRequired':
+    'PR 監視を開始する前に、ローカルデーモンのワークスペースを選択してください。',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR 監視は現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。対象のローカルワークスペースを選択してください。',
   'scheduledTasks.session.currentBusy':
     '現在のターンまたは保留中の操作が完了するまで待ってください。',
   'scheduledTasks.session.currentIneligible':
@@ -3127,6 +3163,13 @@ ${v.url}`
   'sidebar.filterAll': 'すべて',
   'sidebar.restoreDefaults': 'デフォルトに戻す',
   'sidebar.recentSessions': '最近',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': '表示方法',
+        'sidebar.recentlyVisited': '最近開いたセッション',
+        'sidebar.recentActivity': '最近のアクティビティ',
+      }),
   'sidebar.standalonePinUnavailable':
     'ワークスペースなしのセッションのピン留めはまだサポートされていません。',
   'sidebar.workspaceSelectLabel': 'ワークスペース',
@@ -3810,6 +3853,9 @@ ${v.url}`
   'shell.result.empty': '出力なし',
   'shell.result.unavailable': 'このツール呼び出しの出力は利用できません。',
   'shell.result.exited': (v) => `終了コード ${v?.code}`,
+  'shell.wait.title': '待機',
+  'shell.wait.planned': '予定時間',
+  'shell.wait.actual': '実際の時間',
   'shell.card.aborted': '中止されました',
   'shell.card.timedOut': 'タイムアウトしました',
   'shell.card.failed': '失敗',
@@ -5626,6 +5672,7 @@ ${v?.facts ?? ''}`,
     `タスクリストを更新しました${v?.count === 1 ? '' : ` ${v?.count ?? 0} 回`}`,
   'toolGroup.summary.provideInformation': '情報を提供',
   'toolGroup.summary.askedQuestions': actionCount('question', '質問済み '),
+  'toolGroup.summary.waited': (v) => `待機 ${v?.count ?? 0} 回`,
   'toolGroup.summary.otherTools': actionCount(
     '件のその他の呼び出し',
     '呼び出し ',
@@ -6535,6 +6582,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_REGISTRATION_MESSAGES_JA,
   ...ARTIFACT_LIBRARY_MESSAGES_JA,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_JA,
+  ...ARTIFACT_LIST_MESSAGES_JA,
   ...CONTEXT_COMPRESSION_UX_MESSAGES_JA,
   ...MANAGED_DELIVERABLES_MESSAGES_JA,
   ...MANAGED_MCP_MESSAGES_JA,
@@ -6571,6 +6619,7 @@ ${v?.facts ?? ''}`,
   ...WORKSPACE_PRS_S2_MESSAGES_JA,
   ...WORKSPACE_PRS_S3_MESSAGES_JA,
   ...WORKSPACE_PRS_S4_MESSAGES_JA,
+  ...SKILL_EDITOR_MESSAGES_JA,
   ...PR_PANEL_MESSAGES_JA,
   ...PR_DISCUSSION_MESSAGES_JA,
   ...WATCH_FLEET_MESSAGES_JA,

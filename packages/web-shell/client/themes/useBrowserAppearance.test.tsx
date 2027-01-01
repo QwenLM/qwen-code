@@ -7,6 +7,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { restoreDesktopUiPreferences } from '../config/desktop-ui-preferences';
 import { useBrowserAppearance } from './useBrowserAppearance';
 
 function Probe() {
@@ -32,7 +33,9 @@ function Probe() {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 it('keeps appearance choices when storage writes are blocked', () => {
@@ -52,4 +55,36 @@ it('keeps appearance choices when storage writes are blocked', () => {
   expect(light.textContent).toBe('classic-light');
   expect(mode.textContent).toBe('dark');
   expect(theme.textContent).toBe('dark');
+});
+
+it('sends theme, migration and preset choices to the desktop copy', async () => {
+  const saved: Record<string, string | null> = {};
+  vi.stubGlobal('__TAURI__', {
+    core: {
+      invoke: async (
+        command: string,
+        args?: { key: string; value: string | null },
+      ) => {
+        if (command === 'set_ui_preference' && args) {
+          saved[args.key] = args.value;
+        }
+        return {};
+      },
+    },
+  });
+  await restoreDesktopUiPreferences();
+
+  render(<Probe />);
+  fireEvent.click(screen.getByRole('button', { name: 'Dark' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Classic' }));
+  // The save queue is a promise chain, not a synchronous call.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  // These three keys are the desktop allowlist entries that carry the
+  // acceptance criterion "choose a preset, relaunch on a new port, it returns".
+  expect(saved['qwen-code-web-shell-theme']).toBe('dark');
+  expect(saved['qwen-code-web-shell-theme-migrated']).toBe('1');
+  expect(JSON.parse(saved['qwen-code-web-shell-presets'] ?? '{}').light).toBe(
+    'classic-light',
+  );
 });

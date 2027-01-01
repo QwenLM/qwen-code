@@ -55,7 +55,10 @@ import {
   publishReasoningSelectionPersistedFromUpdate,
   type ReasoningSelectionPersistedHandler,
 } from './bridgeClient-reasoning-persistence.js';
-import { rememberAdvertisedSessionState } from './session/session-timeline-events.js';
+import {
+  rememberAdvertisedSessionState,
+  withEffortInitialSelection,
+} from './session/session-timeline-events.js';
 import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
@@ -139,6 +142,8 @@ import { isValidExternalToolGuardDenialReason } from './permission/externalToolG
 import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
 import { PlanSubSessionApprovals } from './plan-sub-session.js';
 import {
+  assertValidManagedWorkspaceSelector,
+  parseManagedSubSessionKey,
   parseCompletionNotice,
   parseWorktreeStack,
 } from './sub-session-launch-params.js';
@@ -1452,23 +1457,10 @@ export class BridgeClient implements Client {
     const events =
       entry?.events ?? this.resolvePendingRestoreEvents(params.sessionId);
     if (!events) return;
-    if (entry && params.update.sessionUpdate === 'config_option_update') {
-      rememberAdvertisedSessionState(entry, params.update);
-      const meta = params.update._meta;
-      if (
-        entry.hasAdmittedPrompt === false &&
-        meta?.['qwenReasoningEffortChange']
-      ) {
-        params = {
-          ...params,
-          update: {
-            ...params.update,
-            _meta: { ...meta, qwenInitialSelection: true },
-          },
-        };
-      }
-    }
     const update = params.update;
+    if (entry && update.sessionUpdate === 'config_option_update') {
+      rememberAdvertisedSessionState(entry, update);
+    }
     if (
       entry &&
       update.sessionUpdate === 'tool_call_update' &&
@@ -1626,7 +1618,10 @@ export class BridgeClient implements Client {
     const publishParams = sanitizeSessionUpdateArtifacts(params, updateMeta);
     frames.push({
       type: 'session_update',
-      data: publishParams,
+      data: withEffortInitialSelection(
+        publishParams,
+        source === 'live' && entry?.hasAdmittedPrompt === false,
+      ),
       ...turn,
       ...(serverTimestamp !== undefined ? { _meta: { serverTimestamp } } : {}),
     });
@@ -1983,6 +1978,13 @@ export class BridgeClient implements Client {
       const daemon = params['daemon'];
       if (daemon !== undefined && !isDaemonLinkName(daemon)) {
         throw RequestError.invalidParams(undefined, 'Invalid daemon link name');
+      }
+      const sessionId = params['sessionId'];
+      assertValidManagedWorkspaceSelector(workspace, daemon, sessionId);
+      if (sessionId !== undefined) {
+        return {
+          ...(await resolve(callerSessionId, workspace, daemon, sessionId)),
+        };
       }
       return { ...(await resolve(callerSessionId, workspace, daemon)) };
     }
@@ -2832,6 +2834,9 @@ export class BridgeClient implements Client {
         `\`workspace\` must be a non-empty string of at most ${MAX_SUB_SESSION_WORKSPACE_CHARS} characters without control characters, and is not supported for scheduled-task runs`,
       );
     }
+    if (typeof workspace === 'string') {
+      assertValidManagedWorkspaceSelector(workspace, daemon);
+    }
     if (
       workspace === undefined
         ? workspaceGeneration !== undefined
@@ -2923,6 +2928,7 @@ export class BridgeClient implements Client {
       ...stack,
       completion,
       ...notice,
+      ...parseManagedSubSessionKey(params),
       ...(typeof model === 'string' ? { model } : {}),
       ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
@@ -2955,6 +2961,15 @@ export class BridgeClient implements Client {
         ? { parentSessionPersisted: result.parentSessionPersisted }
         : {}),
       ...(result.taskId !== undefined ? { taskId: result.taskId } : {}),
+      ...(result.managedWorkspaceId !== undefined
+        ? { managedWorkspaceId: result.managedWorkspaceId }
+        : {}),
+      ...(result.managedWorkspaceDisplayName !== undefined
+        ? { managedWorkspaceDisplayName: result.managedWorkspaceDisplayName }
+        : {}),
+      ...(result.managedTurnId !== undefined
+        ? { managedTurnId: result.managedTurnId }
+        : {}),
     } satisfies subSessions.CreateSubSessionResult;
   }
 

@@ -346,6 +346,89 @@ describe('Managed session Files contribution', () => {
     );
     expect(browser()).toBeTruthy();
   });
+  it('opens only a read-only Files tab for preview-capable EXTERNAL sessions without probing attachments', async () => {
+    const external = makeManagedSessionSummary('s1', {
+      workspace: {
+        ...workspace,
+        filesSupported: false,
+        filePreviewSupported: true,
+      },
+      capabilities: { ...capabilities, inputAttachments: true },
+    });
+    const provider = makeProvider(external);
+    await render(provider, true);
+    expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
+    expect(browser()).toBeNull();
+    await act(async () => folder()!.click());
+    expect(
+      container.querySelector('[role="tab"][aria-selected="true"]')
+        ?.textContent,
+    ).toBe('Files');
+    const badge = container.querySelector<HTMLElement>(
+      '[data-managed-session-execution-mode="external-files"]',
+    );
+    expect(badge?.textContent).toBe('External · Agent files only');
+    expect(badge?.title).toContain('read-only file preview');
+    await act(async () => {
+      await actions.listDirectory('.');
+    });
+    expect(provider.workspaceFiles?.query).toHaveBeenCalledWith(
+      { sessionId: 's1', directory: '.', query: '' },
+      expect.anything(),
+    );
+    expect(provider.workspaceFiles?.query).toHaveBeenCalledTimes(1);
+  });
+  it('keeps read-only preview available when Shell approval blocks new turns', async () => {
+    const provider = makeProvider(
+      makeManagedSessionSummary('s1', {
+        workspace: {
+          ...workspace,
+          filesSupported: false,
+          filePreviewSupported: true,
+        },
+        capabilities: {
+          canSend: false,
+          canCancel: false,
+          foregroundShell: false,
+        },
+      }),
+    );
+    await render(provider, true);
+    expect(
+      container.querySelector<HTMLElement>(
+        '[data-managed-session-execution-mode="external-shell-disabled"]',
+      )?.title,
+    ).toContain('read-only file preview');
+    expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
+    await act(async () => folder()!.click());
+    expect(browser()).toBeTruthy();
+    await act(async () => {
+      await actions.listDirectory('.');
+    });
+    expect(provider.workspaceFiles?.query).toHaveBeenCalledTimes(1);
+  });
+  it('does not advertise preview when the host has no file API', async () => {
+    const external = makeManagedSessionSummary('s1', {
+      workspace: {
+        ...workspace,
+        filesSupported: false,
+        filePreviewSupported: true,
+      },
+      capabilities,
+    });
+    await render(
+      { ...makeProvider(external), workspaceFiles: undefined },
+      true,
+    );
+    expect(folder()).toBeNull();
+    expect(
+      container.querySelector<HTMLElement>(
+        '[data-managed-session-execution-mode]',
+      )?.title,
+    ).toContain(
+      'file browser, interactive terminal, and direct shell commands are unavailable',
+    );
+  });
   it('hides Files for workspaces whose storage does not support files', async () => {
     const external = makeManagedSessionSummary('s1', {
       workspace: { ...workspace, filesSupported: false },

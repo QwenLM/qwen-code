@@ -318,11 +318,11 @@
   border-radius: 999px;
 }
 
-.stackBarSignalDanger {
+.stackBarSignalDot[data-pr-tone='danger'] {
   background: var(--destructive, #ef4444);
 }
 
-.stackBarSignalWarning {
+.stackBarSignalDot[data-pr-tone='warning'] {
   background: var(--warning-color, #f59e0b);
 }
 

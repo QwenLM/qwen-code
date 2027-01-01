@@ -10,6 +10,7 @@ import {
   publishReasoningEffortUpdateFromResponse,
   rememberAdvertisedSessionState,
   resolveAdvertisedReasoningEffort,
+  withEffortInitialSelection,
   type AdvertisedSessionState,
 } from './session-timeline-events.js';
 import { privateThreads } from './private-restricted-thread.js';
@@ -205,6 +206,7 @@ import {
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
   STATUS_SCHEMA_VERSION,
+  workflowBudgetError,
   type ServeSessionContextStatus,
   type ServeWorkspaceMcpResourcesStatus,
   type ServeWorkspaceMcpStatus,
@@ -2683,6 +2685,7 @@ const WORKFLOW_ACTIONS_STARTING_WORK: ReadonlySet<string> = new Set([
   'retry',
   'rerun',
   'run-saved',
+  'run-saved-with-budget',
   'run-script',
 ]);
 
@@ -8557,20 +8560,36 @@ export function createSessionControlPlane(
     req: BridgeSessionTranscriptPageRequest,
   ): Promise<BridgeSessionTranscriptPage> {
     try {
-      return await withSessionReadControl(req.sessionId, (info) =>
-        withTimeout(
-          raceLongLived(
-            requestChild(
-              info.connection,
-              SERVE_STATUS_EXT_METHODS.sessionTranscript,
-              { ...req, cwd: boundWorkspace },
+      const page: BridgeSessionTranscriptPage = await withSessionReadControl(
+        req.sessionId,
+        (info) =>
+          withTimeout(
+            raceLongLived(
+              requestChild(
+                info.connection,
+                SERVE_STATUS_EXT_METHODS.sessionTranscript,
+                { ...req, cwd: boundWorkspace },
+              ),
+              getChannelClosedReject(info),
             ),
-            getChannelClosedReject(info),
+            Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
+            SERVE_STATUS_EXT_METHODS.sessionTranscript,
           ),
-          Math.max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS),
-          SERVE_STATUS_EXT_METHODS.sessionTranscript,
-        ),
       );
+      for (const event of page.events ?? []) {
+        if (event.type === 'session_update') {
+          event.data = withEffortInitialSelection(event.data, false);
+        } else if (event.type === 'model_switched' && isRecord(event.data)) {
+          // Unlike subscriptionSignedOut, only the daemon can set these flags.
+          const {
+            initialSelection: _initialSelection,
+            reconciled: _reconciled,
+            ...data
+          } = event.data;
+          event.data = data;
+        }
+      }
+      return page;
     } catch (err) {
       if (isAcpSessionResourceNotFound(err, req.sessionId)) {
         throw new SessionNotFoundError(req.sessionId);
@@ -15905,6 +15924,14 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
 
+      const budgetError = workflowBudgetError(action, input?.budget);
+      if (budgetError) {
+        throw RequestError.invalidParams(
+          { errorKind: 'workflow_invalid_params' },
+          budgetError,
+        );
+      }
+
       // A workflow action runs a saved workflow, a script the caller supplied,
       // or restarts a live run, through this session's own tool registry in its
       // cwd — the checkout the transfer is moving — and sets none of the busy
@@ -15923,6 +15950,7 @@ export function createSessionControlPlane(
             // Forwarded only when present, so a control action's request body
             // stays byte-identical to what it was before start input existed.
             ...(input?.args !== undefined ? { args: input.args } : {}),
+            ...(input?.budget !== undefined ? { budget: input.budget } : {}),
             ...(input?.sourceRef !== undefined
               ? { sourceRef: input.sourceRef }
               : {}),

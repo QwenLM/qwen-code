@@ -61,7 +61,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             var flyway = Flyway.configure().dataSource(fresh.source()).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(fresh.source()).migrate(flyway);
             ManagedSchema.validate(fresh.source());
-            assertThat(ManagedSchema.schemaVersion(fresh.source())).isEqualTo(29);
+            assertThat(ManagedSchema.schemaVersion(fresh.source())).isEqualTo(31);
             var freshJdbc = new ManagedSchemaJdbcTemplate(fresh.source());
             assertAllBatch4ColumnsNarrowed(freshJdbc);
         }
@@ -80,7 +80,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             new ManagedSchemaConfiguration().freshManagedSchema(upgraded.source()).migrate(flyway);
 
             ManagedSchema.validate(upgraded.source());
-            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(29);
+            assertThat(ManagedSchema.schemaVersion(upgraded.source())).isEqualTo(31);
             assertAllBatch4ColumnsNarrowed(jdbc);
             assertThat(jdbc.queryForObject(
                     "SELECT output_ranges_json FROM ma_event_stream WHERE session_id = 's-b4'", String.class))
@@ -181,7 +181,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             assertUnmodifiedV21Types(jdbc);
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28", "29");
+                    String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28", "29", "30", "31");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();
@@ -217,7 +217,7 @@ class ManagedSchemaBatch4TextNarrowingMySqlIT {
             assertUnmodifiedV21Types(jdbc);
             assertThat(jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                    String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28", "29");
+                    String.class)).doesNotContain("22", "23", "24", "25", "26", "27", "28", "29", "30", "31");
             assertThat(jdbc.queryForObject(
                     "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0", Integer.class))
                     .isZero();

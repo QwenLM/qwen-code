@@ -197,6 +197,32 @@ export const RU_PART3: Record<
     'Планирование в текущем диалоге на этом демоне недоступно.',
   'scheduledTasks.session.currentUnavailable':
     'Сначала откройте существующий диалог, чтобы выбрать текущий.',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'Недоступно для диалогов Managed. Задачи по расписанию выполняются только в диалогах локального демона.',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `Задачи по расписанию выполняются на локальном демоне, а не в Managed Workspace ${v?.workspace ?? ''}. Выберите локальный Workspace перед созданием задачи.`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'Задачи по расписанию выполняются на локальном демоне, а не в активном диалоге Managed. Выберите локальный Workspace перед созданием задачи.',
+  'scheduledTasks.workspace.chooseLocal': 'Выберите локальный Workspace…',
+  'scheduledTasks.workspace.notSelected':
+    'Не выбрано (выберите локальный Workspace)',
+  'scheduledTasks.workspace.localDaemonHint':
+    'Выполняется на локальном демоне, а не в активном Managed Workspace.',
+  'scheduledTasks.error.workspaceRequired':
+    'Выберите локальный Workspace перед созданием задачи по расписанию.',
+  'workspaceTools.service.localDaemon': 'Локальный демон',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'Только локальный демон',
+  'workspaceTools.scope.service': 'Сервис',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `Наблюдение за PR проверяет и запускает задачи на локальном демоне (${v?.targets ?? ''}), а не в Managed Workspace ${v?.workspace ?? ''}.`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `Наблюдение за PR проверяет и запускает задачи на локальном демоне (${v?.targets ?? ''}), а не в активном диалоге Managed.`,
+  'autofixPr.dialog.chooseLocalWorkspace': 'Выберите локальный Workspace…',
+  'autofixPr.dialog.workspaceRequired':
+    'Выберите локальный Workspace перед запуском наблюдения за PR.',
+  'autofixPr.dialog.localDaemonNotice':
+    'Наблюдение за PR выполняется на локальном демоне, а не в активном Managed Workspace. Выберите целевой локальный Workspace.',
   'scheduledTasks.session.currentBusy':
     'Дождитесь окончания текущего хода или ожидающего действия.',
   'scheduledTasks.session.currentIneligible':
@@ -948,6 +974,13 @@ export const RU_PART3: Record<
   'sidebar.filterAll': 'Все',
   'sidebar.restoreDefaults': 'Сбросить настройки',
   'sidebar.recentSessions': 'Недавние',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.viewBy': 'Режим просмотра',
+        'sidebar.recentlyVisited': 'Недавно открытые',
+        'sidebar.recentActivity': 'Недавняя активность',
+      }),
   'sidebar.standalonePinUnavailable':
     'Закрепление сессий без рабочей области пока не поддерживается.',
   'sidebar.workspaceSelectLabel': 'Рабочая область',
