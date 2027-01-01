@@ -86,6 +86,7 @@ import {
   applyExtensionUpdate,
   applyExtensionUpdateCheck,
 } from './dialog-data.js';
+import { OpenTuiArtifactsDialog } from './ArtifactsDialog.js';
 import { OpenTuiThemeDialog } from './dialogs-theme.js';
 import { OpenTuiSettingsDialog } from './dialogs-settings.js';
 import { OpenTuiModelDialog } from './dialogs-model.js';
@@ -463,6 +464,17 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           scroll={helpScroll}
           bodyRows={helpBodyRows}
           width={dialogWidth}
+          onTabChange={(nextTab) => {
+            setHelpTab(nextTab);
+            setHelpScroll(0);
+          }}
+          onWheel={(direction) =>
+            setHelpScroll((prev) =>
+              direction === 'up'
+                ? Math.max(0, prev - 1)
+                : Math.min(helpMaxScroll, prev + 1),
+            )
+          }
         />
       );
     }
@@ -754,6 +766,15 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
         />
       );
 
+    case 'artifacts':
+      return (
+        <OpenTuiArtifactsDialog
+          config={config}
+          onClose={onClose}
+          height={props.availableTerminalHeight}
+        />
+      );
+
     case 'diff':
       return (
         <OpenTuiDiffDialog
@@ -858,21 +879,6 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
               return;
             }
             modelCloseLatchRef.current = true;
-            // ink ModelDialog.closeWithoutSelection: escaping the primary
-            // picker reports the model that survived. The auxiliary pickers
-            // stay silent there too.
-            if (
-              request.mode === 'primary' &&
-              !modelSelectionCommittedRef.current
-            ) {
-              reportModel(
-                t('Kept model as {{model}}', {
-                  model:
-                    config.getActiveRuntimeModelSnapshot?.()?.modelId ||
-                    config.getModel(),
-                }),
-              );
-            }
             onClose();
           }}
           onSelect={(selectionKey) => {

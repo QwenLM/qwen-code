@@ -26,21 +26,32 @@ export interface BackgroundSubagentTaskIdentity {
   readonly toolUseIds: ReadonlySet<string>;
 }
 
-export interface BackgroundAgentTask {
+export interface StreamedBackgroundTask {
   readonly id: string;
   readonly publicId?: string;
-  readonly taskId: string;
+  readonly taskId?: string;
   readonly toolUseId?: string;
-  readonly type: 'local_agent' | 'in_process_teammate';
+  readonly type:
+    | 'local_agent'
+    | 'in_process_teammate'
+    | 'local_bash'
+    | 'monitor_ws';
   readonly isBackgrounded: boolean;
 }
 
-export function isBackgroundAgentTask(task: {
+export function isStreamedBackgroundTask(task: {
   readonly type: string;
   readonly isBackgrounded?: boolean;
-}): task is BackgroundAgentTask {
+  readonly kind?: string;
+  readonly shellType?: string;
+}): task is StreamedBackgroundTask {
   return (
-    (task.type === 'local_agent' || task.type === 'in_process_teammate') &&
+    (task.type === 'local_agent' ||
+      task.type === 'in_process_teammate' ||
+      task.type === 'monitor_ws' ||
+      (task.type === 'local_bash' &&
+        (task.kind === 'monitor' ||
+          (task.kind === 'bash' && task.shellType !== 'powershell')))) &&
     task.isBackgrounded === true
   );
 }
@@ -67,7 +78,9 @@ export function drainBackgroundSubagentEvents(
   sessionId: string,
   identity: BackgroundSubagentTaskIdentity,
 ): QueryEvent[] {
-  return drainSubagentSdkEvents(sessionId, (event) =>
-    isBackgroundSubagentEvent(event, identity),
+  return drainSubagentSdkEvents(sessionId, (event, deliveryToolUseId) =>
+    deliveryToolUseId
+      ? identity.toolUseIds.has(deliveryToolUseId)
+      : isBackgroundSubagentEvent(event, identity),
   );
 }

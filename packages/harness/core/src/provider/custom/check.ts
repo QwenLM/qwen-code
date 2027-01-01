@@ -5,6 +5,7 @@
  */
 
 import type { SettingsService } from '@qwen-code/resource';
+import type { ProxyInstance } from '../../client/proxy/proxyInstance.js';
 import {
   createCustomModelProvider,
   customModelFromRuntime,
@@ -25,6 +26,7 @@ export async function checkCustomProviderConnection(
   runtime: CustomProviderRuntime,
   settingsService: SettingsService,
   signal?: AbortSignal,
+  proxyInstance?: ProxyInstance,
 ): Promise<void> {
   signal?.throwIfAborted();
   const provider = createCustomModelProvider(
@@ -37,6 +39,8 @@ export async function checkCustomProviderConnection(
     ])),
     settingsService,
     'user',
+    undefined,
+    proxyInstance,
   );
   try {
     // parser 保证默认模型存在；检查只使用候选配置，不启动偏好存储。

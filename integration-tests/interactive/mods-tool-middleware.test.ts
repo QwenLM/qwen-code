@@ -200,6 +200,7 @@ async function runModModelToolCase({
     },
     ui: { enableFollowupSuggestions: false },
     memory: E2E_MEMORY_SETTINGS_DEFAULTS,
+    privacy: { usageStatisticsEnabled: false },
     security: {
       folderTrust: { enabled: true },
       auth: { selectedType: 'openai' },
@@ -278,6 +279,7 @@ console.log('ORACLE:'+nonce+':'+phase);`;
     QWEN_CODE_DISABLE_CRON: '1',
     QWEN_CODE_DISABLE_UPDATE_CHECK: '1',
     QWEN_SANDBOX: 'false',
+    QWEN_USAGE_STATISTICS_ENABLED: 'false',
     QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS: '0',
   };
   mkdirSync(env.HOME, { recursive: true });

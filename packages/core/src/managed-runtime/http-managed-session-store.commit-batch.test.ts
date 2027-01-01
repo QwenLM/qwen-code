@@ -28,7 +28,10 @@ function sha256(bytes: Buffer | string): string {
 type BatchFault = 'lost-before' | 'lost-after' | 'refuse';
 
 /** A Store that checks each commit extends the head and applies a batch whole. */
-function makeStore(options: { readonly batches: boolean }) {
+function makeStore(options: {
+  readonly batches: boolean;
+  readonly extendedBatches?: boolean;
+}) {
   const txs: Array<Record<string, unknown>> = [];
   const commands = new Map<string, Record<string, unknown>>();
   const resources = new Map<string, { kind: string; bytes: Buffer }>();
@@ -113,6 +116,7 @@ function makeStore(options: { readonly batches: boolean }) {
       return json(200, {
         leaseUntil: Date.now() + 60_000,
         ...(options.batches ? { commitBatches: true } : {}),
+        ...(options.extendedBatches ? { extendedCommitBatches: true } : {}),
         ...head(),
       });
     }
@@ -182,6 +186,14 @@ function makeStore(options: { readonly batches: boolean }) {
     if (route === '/memory:query')
       return json(200, { status: 'ok', items: [] });
     if (route === '/user-messages:claim') return json(200, []);
+    if (route === '/approval:query')
+      return json(200, { mode: 'default', revision: 1 });
+    if (route === '/skill-grants:query')
+      return json(200, { policyVersion: 'v1', skills: [] });
+    if (route === '/model-config:query')
+      return json(200, { digest: `sha256:${'d'.repeat(64)}`, config: {} });
+    if (route === '/execution:authorize')
+      return json(200, { authorized: true });
     if (route.startsWith('/resources/')) {
       const resource = resources.get(
         decodeURIComponent(route.slice('/resources/'.length)),
@@ -428,7 +440,7 @@ describe('HTTP Managed Session store commit batches', () => {
     store.routes.length = 0;
 
     await delta('d1', true);
-    // Memory queries and claims read no journal state.
+    // Read-only queries and claims read no journal state.
     await stores.memory({
       operation: 'recall',
       inputId: 'turn-1',
@@ -436,6 +448,9 @@ describe('HTTP Managed Session store commit batches', () => {
       query: 'q',
     });
     await stores.claimUserMessages('turn-1');
+    await stores.approvalSelection();
+    await stores.skillGrants([]);
+    await stores.modelConfig(`sha256:${'d'.repeat(64)}`);
     expect(commitRoutes(store)).toEqual([]);
 
     await authority.sendHeldCommits();
@@ -447,6 +462,102 @@ describe('HTTP Managed Session store commit batches', () => {
       '/transactions:commit-batch',
       '/writers:seal',
     ]);
+  });
+
+  it('batches commitHookRecord only when extendedCommitBatches is advertised', async () => {
+    const runHookRegistrationBatch = async (extendedBatches: boolean) => {
+      const store = makeStore({ batches: true, extendedBatches });
+      const { authority, stores } = await openSession(store, true);
+      store.routes.length = 0;
+      const catalogRef = await stores.resourceStore.publish(
+        'managed-hook-catalog',
+        Buffer.from(JSON.stringify({ hooks: [] })),
+      );
+      const base = {
+        registrationId: 'reg-1',
+        catalogId: 'cat-1',
+        catalogRevision: 1,
+        catalogRef,
+        run: {
+          state: 'admitted',
+          reason: null,
+          definition: {
+            definitionId: 'cat-1',
+            definitionRevision: 1,
+            definitionDigest: catalogRef.digest,
+          },
+          executionCallId: null,
+          effectId: 'reg-1',
+          dispatchId: null,
+          deliveryId: null,
+          execution: null,
+          runtime: null,
+          delivery: null,
+        },
+      };
+      await authority.commitExtensionRecord(
+        {
+          operation: 'commitHookRecord',
+          commandId: 'reg-1',
+          sessionKey: SESSION_KEY,
+          contentDigest: sha256(Buffer.from('admitted')),
+        },
+        { domain: 'hook_registration', record: base },
+        { class: 'trusted_entry' },
+        { batchWithNext: true },
+      );
+      await authority.commitExtensionRecord(
+        {
+          operation: 'commitHookRecord',
+          commandId: 'reg-1:2',
+          sessionKey: SESSION_KEY,
+          contentDigest: sha256(Buffer.from('running')),
+        },
+        {
+          domain: 'hook_registration',
+          record: { ...base, run: { ...base.run, state: 'running' } },
+        },
+        { class: 'trusted_entry' },
+        { batchWithNext: true },
+      );
+      await authority.commitExtensionRecord(
+        {
+          operation: 'commitHookRecord',
+          commandId: 'reg-1:3',
+          sessionKey: SESSION_KEY,
+          contentDigest: sha256(Buffer.from('settled')),
+        },
+        {
+          domain: 'hook_registration',
+          record: { ...base, run: { ...base.run, state: 'settled' } },
+        },
+        { class: 'trusted_entry' },
+      );
+      return { routes: commitRoutes(store), batchSizes: store.batchSizes };
+    };
+
+    expect(await runHookRegistrationBatch(true)).toEqual({
+      routes: ['/transactions:commit-batch'],
+      batchSizes: [3],
+    });
+    expect(await runHookRegistrationBatch(false)).toEqual({
+      routes: [
+        '/transactions:commit',
+        '/transactions:commit',
+        '/transactions:commit',
+      ],
+      batchSizes: [],
+    });
+  });
+
+  it('holds no commit while a lifecycle authority is set', async () => {
+    const store = makeStore({ batches: true });
+    const { stores, delta } = await openSession(store, true);
+    stores.setLifecycleAuthority({ operationId: 'op-1', claimGeneration: 1 });
+    store.routes.length = 0;
+
+    await delta('d1', true);
+    expect(commitRoutes(store)).toEqual(['/transactions:commit']);
   });
 
   it('keeps a commit made during an in-flight batch behind that batch', async () => {
@@ -506,16 +617,110 @@ describe('HTTP Managed Session store commit batches', () => {
     expect(authority.committedSequence).toBe(store.txs.at(-1)!['lastSequence']);
   });
 
+  it('settles an unsettled flush before a commit that waited for it', async () => {
+    const store = makeStore({ batches: true });
+    const { authority, delta } = await openSession(store, true);
+    const before = store.txs.length;
+    await delta('d1', true);
+    const release = store.stallBatches();
+    store.fail('lost-before', 'lost-before', 'lost-before');
+    const flush = authority.sendHeldCommits();
+    const next = delta('d2');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+
+    await expect(flush).rejects.toThrow(/outcome is unknown/u);
+    await next;
+    await delta('d3');
+    expect(store.txs.slice(before).map((tx) => tx['commandId'])).toEqual([
+      'd1',
+      'd2',
+      'd3',
+    ]);
+    expect(authority.committedSequence).toBe(store.txs.at(-1)!['lastSequence']);
+  });
+
+  it('settles a flush that left its outcome unknown while a commit was being built', async () => {
+    const store = makeStore({ batches: true });
+    const { authority, stores, delta } = await openSession(store, true);
+    const before = store.txs.length;
+    await delta('d1', true);
+    store.fail('lost-before', 'lost-before', 'lost-before');
+    // The one await while the client builds a commit body.
+    const resources = stores.resourceStore as unknown as {
+      commitResources(refs: readonly unknown[]): Promise<unknown>;
+    };
+    const commitResources = resources.commitResources.bind(resources);
+    let flush: Promise<unknown> | undefined;
+    vi.spyOn(resources, 'commitResources').mockImplementation((refs) => {
+      flush ??= authority.sendHeldCommits().catch((error: unknown) => error);
+      return commitResources(refs);
+    });
+
+    await delta('d2');
+    expect(String(await flush)).toMatch(/outcome is unknown/u);
+    await delta('d3');
+    expect(store.txs.slice(before).map((tx) => tx['commandId'])).toEqual([
+      'd1',
+      'd2',
+      'd3',
+    ]);
+    expect(authority.committedSequence).toBe(store.txs.at(-1)!['lastSequence']);
+  });
+
+  it('resubmits a commit whose held predecessors landed ahead of it without a reply', async () => {
+    const store = makeStore({ batches: true });
+    const { authority, stores, delta } = await openSession(store, true);
+    const before = store.txs.length;
+    await delta('d1', true);
+    store.fail('lost-after', 'lost-before', 'lost-before');
+    const publish = (kind: string, body: unknown) =>
+      stores.resourceStore.publish(kind, Buffer.from(JSON.stringify(body)));
+
+    // submitInput cannot join a batch, so the held commit is sent ahead of it.
+    await authority.submitInput(
+      {
+        operation: 'submitInput',
+        commandId: 'turn-2',
+        sessionKey: SESSION_KEY,
+        contentDigest: sha256('turn-2'),
+      },
+      {
+        inputId: 'turn-2',
+        turnId: 'turn-2',
+        source: 'hosted-harness',
+        contentRef: await publish('managed-input', { text: 'turn-2' }),
+        admissionRef: await publish('managed-admission', {
+          promptId: 'turn-2',
+        }),
+        deadline: null,
+        wakeReason: 'input',
+      },
+    );
+    await delta('d3');
+    expect(store.txs.slice(before).map((tx) => tx['commandId'])).toEqual([
+      'd1',
+      'turn-2',
+      'd3',
+    ]);
+    expect(authority.committedSequence).toBe(store.txs.at(-1)!['lastSequence']);
+  });
+
   it('stops appends when the Store refuses a batch it holds commits for', async () => {
     const store = makeStore({ batches: true });
-    const { delta } = await openSession(store, true);
+    const { authority, delta } = await openSession(store, true);
     const before = store.txs.length;
+    const durable = authority.committedSequence;
     store.fail('refuse');
 
     await delta('d1', true);
     await expect(delta('d2')).rejects.toThrow(/refused a commit batch/u);
     await expect(delta('d3')).rejects.toThrow();
     expect(store.txs).toHaveLength(before);
+    expect(authority.committedSequence).toBe(durable);
+    await expect(
+      authority.readCommittedEvents({ afterSequence: durable }),
+    ).resolves.toEqual([]);
   });
 });
 
@@ -523,8 +728,8 @@ describe('HTTP Managed Session store commit batches and activation renewal', () 
   const flushes = {
     sendHeldCommits: (session: Awaited<ReturnType<typeof openSession>>) =>
       session.authority.sendHeldCommits(),
-    approvalSelection: (session: Awaited<ReturnType<typeof openSession>>) =>
-      session.stores.approvalSelection(),
+    authorizeOrdinary: (session: Awaited<ReturnType<typeof openSession>>) =>
+      session.stores.authorizeOrdinary(),
   };
   const commands = (store: Store) =>
     store.txs.slice(-3).map((tx) => tx['commandId']);

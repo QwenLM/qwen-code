@@ -140,6 +140,157 @@ it('offers analysis and retry only for reliable partial failures', () => {
   expect(kinds([completed, failed], now + statusLifetime)).toEqual([]);
 });
 
+it('keeps full-batch synthesis and only hides acknowledged failure entries', () => {
+  const completedA = task({
+    id: 'a',
+    sessionId: 'child-a',
+    label: 'Alpha',
+    endTime: now - 100,
+  });
+  const completedB = task({
+    id: 'b',
+    sessionId: 'child-b',
+    label: 'Beta',
+    endTime: now - 50,
+  });
+  const failed = task({
+    id: 'c',
+    sessionId: 'child-c',
+    label: 'Gamma',
+    status: 'failed',
+    endTime: now,
+  });
+  const lost = task({
+    id: 'd',
+    sessionId: 'child-d',
+    label: 'Delta',
+    status: 'failed',
+    lostContact: true,
+    endTime: now,
+  });
+  const all = [completedA, completedB, failed, lost];
+  expect(
+    statusActions({ ...owner, tasks: all }, now).map((action) => action.kind),
+  ).toEqual(['failed']);
+  expect(
+    statusActions(
+      { ...owner, tasks: all, acknowledgedTasks: new Set([lost]) },
+      now,
+    ).map((action) => action.kind),
+  ).toEqual(['failed']);
+  expect(
+    statusActions(
+      { ...owner, tasks: all, acknowledgedTasks: new Set([lost, failed]) },
+      now,
+    ),
+  ).toEqual([]);
+});
+
+it('does not synthesize completed drafts after acknowledging a settled failure', () => {
+  const completed = task({
+    id: 'done',
+    sessionId: 'child-done',
+    label: 'Alpha',
+    endTime: now - 100,
+  });
+  const failed = task({
+    id: 'failed',
+    sessionId: 'child-failed',
+    label: 'Beta',
+    status: 'failed',
+    endTime: now,
+  });
+  expect(
+    statusActions({ ...owner, tasks: [completed, failed] }, now).map(
+      (action) => action.kind,
+    ),
+  ).toEqual(['failed', 'analyze', 'retry']);
+  expect(
+    statusActions(
+      {
+        ...owner,
+        tasks: [completed, failed],
+        acknowledgedTasks: new Set([failed]),
+      },
+      now,
+    ),
+  ).toEqual([]);
+});
+
+it('keeps aggregate drafts unavailable after acknowledging an interrupted task', () => {
+  const completed = task({
+    id: 'done',
+    sessionId: 'child-done',
+    label: 'Alpha',
+    endTime: now - 100,
+  });
+  const interrupted = task({
+    id: 'stopped',
+    sessionId: 'child-stopped',
+    label: 'Beta',
+    status: 'interrupted',
+    endTime: now,
+  });
+  expect(
+    statusActions({ ...owner, tasks: [completed, interrupted] }, now),
+  ).toEqual([]);
+  expect(
+    statusActions(
+      {
+        ...owner,
+        tasks: [completed, interrupted],
+        acknowledgedTasks: new Set([interrupted]),
+      },
+      now,
+    ),
+  ).toEqual([]);
+});
+
+it('retains duplicate-name disambiguation for pending retry targets', () => {
+  const completed = task({ label: 'Alpha', endTime: now - 100 });
+  const qaA = task({
+    id: 'qa-a',
+    sessionId: 'child-a',
+    label: 'QA',
+    status: 'failed',
+    endTime: now,
+  });
+  const qaB = task({
+    id: 'qa-b',
+    sessionId: 'child-b',
+    label: 'QA',
+    status: 'failed',
+    endTime: now,
+  });
+  const actions = statusActions(
+    {
+      ...owner,
+      tasks: [completed, qaA, qaB],
+      acknowledgedTasks: new Set([qaA]),
+    },
+    now,
+  );
+  expect(actions.map((action) => action.kind)).toEqual([
+    'failed',
+    'analyze',
+    'retry',
+  ]);
+  expect(actions.find((action) => action.kind === 'retry')).toMatchObject({
+    completedTasks: ['Alpha'],
+    failedTasks: ['QA (qa-b)'],
+  });
+  expect(
+    statusActions(
+      {
+        ...owner,
+        tasks: [completed, qaA, qaB],
+        acknowledgedTasks: new Set([qaA, qaB]),
+      },
+      now,
+    ),
+  ).toEqual([]);
+});
+
 it('isolates tasks by workspace and falls back to real task ids', () => {
   expect(kinds([task({ workspaceCwd: '/other', label: 'Elsewhere' })])).toEqual(
     [],
@@ -185,6 +336,10 @@ const noAssumedCommitsByLanguage: Record<
   ar: {
     inspect: 'دون افتراض وجود التزامات أو تغييرات',
     retry: 'لا تفترض أن المحاولات السابقة أنشأت التزامات أو تغييرات',
+  },
+  ja: {
+    inspect: 'コミットや変更が存在すると仮定せずに',
+    retry: '以前の試行でコミットや変更が作成されたとは仮定せず',
   },
 };
 

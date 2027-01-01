@@ -18,6 +18,10 @@ import {
   HistorySearchPanel,
   type HistorySearchPanelProps,
 } from './HistorySearchPanel';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../../utils/reply-quote';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -67,6 +71,31 @@ afterEach(() => {
 });
 
 describe('HistorySearchPanel', () => {
+  it('renders reply quote previews instead of internal protocol while recalling the raw entry', () => {
+    const quote = createReplyQuote({
+      messageId: 'assistant-history-panel',
+      text: 'Panel quote excerpt',
+    })!;
+    const expanded = expandPromptWithReplyQuotes([quote], 'Body question');
+    const searchItems: RankedInputHistoryMatch[] = [
+      {
+        item: { text: expanded, count: 1, lastUsedAt: 1000 },
+        section: 'recent',
+      },
+    ];
+    const props = mount({
+      searchItems,
+      searchMatches: [expanded],
+    });
+    expect(container!.textContent).toContain('Body question');
+    expect(container!.textContent).not.toContain('qwen-quote://');
+    const primaryButton = Array.from(
+      container!.querySelectorAll('button'),
+    ).find((button) => button.querySelector('span') !== null)!;
+    act(() => primaryButton.click());
+    expect(props.onSelect).toHaveBeenCalledWith(expanded);
+  });
+
   it('renders Pinned, Frequent, and Recent sections with count badges and preserves DOM contracts', () => {
     const searchItems: RankedInputHistoryMatch[] = [
       {

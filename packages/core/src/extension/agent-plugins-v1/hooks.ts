@@ -61,6 +61,19 @@ export function isPortableHook(config: HookConfig): config is PortableHook {
   return portable in config;
 }
 
+/**
+ * Re-attaches the portable marker onto a structural copy of `source`.
+ * `structuredClone` drops symbol-keyed properties, so a snapshot copy would
+ * otherwise lose the plugin root/data that `commandInvocation()` needs.
+ */
+export function copyPortableHookMarker(
+  source: HookConfig,
+  target: HookConfig,
+): void {
+  if (!isPortableHook(source)) return;
+  (target as PortableHook)[portable] = { ...source[portable] };
+}
+
 function executable(command: string, root: string): string {
   const normalized = normalizeCommand(command, root);
   if (!path.isAbsolute(normalized)) return normalized;

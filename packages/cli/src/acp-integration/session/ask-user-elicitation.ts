@@ -19,14 +19,14 @@ import type {
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { isAbortError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { SessionContext } from './types.js';
+
+export { QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY };
 
 type AskUserQuestionItem =
   ToolAskUserQuestionConfirmationDetails['questions'][number];
 type AskUserQuestionOption = AskUserQuestionItem['options'][number];
-
-export const QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY =
-  'qwen.structuredQuestions';
 
 export type ElicitationRequester = (
   params: CreateElicitationRequest,

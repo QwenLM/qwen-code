@@ -30,10 +30,24 @@ export type WorktreeGovernanceFilter =
   | 'noSession'
   | 'clean'
   | 'dirty'
+  | 'blocked'
+  | 'occupied'
+  | 'ahead'
   | 'stale7d';
 
 export const WORKTREE_GOVERNANCE_FILTERS: readonly WorktreeGovernanceFilter[] =
-  ['all', 'safe', 'terminalPr', 'noSession', 'clean', 'dirty', 'stale7d'];
+  [
+    'all',
+    'safe',
+    'blocked',
+    'occupied',
+    'ahead',
+    'terminalPr',
+    'noSession',
+    'clean',
+    'dirty',
+    'stale7d',
+  ];
 
 export type WorktreeSafetyBlockReason =
   | 'main'
@@ -42,6 +56,7 @@ export type WorktreeSafetyBlockReason =
   | 'bare'
   | 'locked'
   | 'running_session'
+  | 'ahead'
   | 'other_workspace_session'
   | 'dirty'
   | 'status_pending'
@@ -53,7 +68,9 @@ export type WorktreeForceBlockReason =
   | 'other_workspace'
   | 'bare'
   | 'running_session'
+  | 'ahead'
   | 'other_workspace_session'
+  | 'status_pending'
   | 'sessions_unknown'
   | 'not_reclaimable';
 
@@ -67,6 +84,7 @@ export interface WorktreeGovernanceEntry {
   isClean: boolean;
   isDirty: boolean;
   dirtyCount: number;
+  ahead: number | null;
   sessionTotalCount: number;
   activeSessionCount: number;
   archivedSessionCount: number;
@@ -258,6 +276,11 @@ export function classifyWorktreeGovernance(
 
   const readyAvailable =
     status?.kind === 'ready' && status.data.available === true;
+  // The wire also reports zero without an upstream, so zero cannot prove push state.
+  const ahead =
+    readyAvailable && status.data.ahead && status.data.ahead > 0
+      ? status.data.ahead
+      : null;
   const dirtyCount = readyAvailable ? computeDirtyCount(status.data) : 0;
   const isClean = readyAvailable && dirtyCount === 0;
   const isDirty = readyAvailable && dirtyCount > 0;
@@ -275,6 +298,8 @@ export function classifyWorktreeGovernance(
     blockReason = 'running_session';
   } else if (otherWorkspaceActive) {
     blockReason = 'other_workspace_session';
+  } else if (ahead !== null) {
+    blockReason = 'ahead';
   } else if (!isPrunable) {
     if (status === undefined || status.kind === 'loading') {
       blockReason = 'status_pending';
@@ -310,8 +335,12 @@ export function classifyWorktreeGovernance(
     forceBlockReason = 'running_session';
   } else if (otherWorkspaceActive) {
     forceBlockReason = 'other_workspace_session';
+  } else if (ahead !== null) {
+    forceBlockReason = 'ahead';
   } else if (!sessionStateKnown) {
     forceBlockReason = 'sessions_unknown';
+  } else if (!isPrunable && (!status || status.kind === 'loading')) {
+    forceBlockReason = 'status_pending';
   } else if (!isReclaimableForForce) {
     forceBlockReason = 'not_reclaimable';
   }
@@ -324,6 +353,7 @@ export function classifyWorktreeGovernance(
     isClean,
     isDirty,
     dirtyCount,
+    ahead,
     sessionTotalCount,
     activeSessionCount,
     archivedSessionCount,
@@ -352,10 +382,16 @@ export function matchesGovernanceFilter(
       return true;
     case 'safe':
       return entry.isSafeToClean;
+    case 'ahead':
+      return entry.ahead !== null;
+    case 'occupied':
+      return entry.hasRunningSession || entry.hasOtherWorkspaceActiveSession;
+    case 'blocked':
+      return !entry.isSafeToClean;
     case 'terminalPr':
       return entry.hasMergedOrClosedPr;
     case 'noSession':
-      return entry.hasNoSession;
+      return entry.hasNoSession && entry.worktree.sessionSummary !== undefined;
     case 'clean':
       return entry.isClean;
     case 'dirty':
@@ -369,8 +405,11 @@ export function computeGovernanceCounts(
   entries: readonly WorktreeGovernanceEntry[],
 ): WorktreeGovernanceCounts {
   const counts: WorktreeGovernanceCounts = {
-    all: entries.length,
+    all: 0,
     safe: 0,
+    blocked: 0,
+    occupied: 0,
+    ahead: 0,
     terminalPr: 0,
     noSession: 0,
     clean: 0,
@@ -378,12 +417,9 @@ export function computeGovernanceCounts(
     stale7d: 0,
   };
   for (const entry of entries) {
-    if (entry.isSafeToClean) counts.safe += 1;
-    if (entry.hasMergedOrClosedPr) counts.terminalPr += 1;
-    if (entry.hasNoSession) counts.noSession += 1;
-    if (entry.isClean) counts.clean += 1;
-    if (entry.isDirty) counts.dirty += 1;
-    if (entry.isStale7d) counts.stale7d += 1;
+    for (const filter of WORKTREE_GOVERNANCE_FILTERS) {
+      if (matchesGovernanceFilter(entry, filter)) counts[filter] += 1;
+    }
   }
   return counts;
 }

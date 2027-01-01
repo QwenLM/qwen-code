@@ -158,4 +158,58 @@ describe('mergeSessionSummary verification and excerpt synchronization', () => {
     const merged = mergeSessionSummary(prev, next, 'status');
     expect(merged.prs?.[0]?.activity?.verification).toEqual(VERIFICATION);
   });
+
+  it('carries and clears approvedBy, changesRequestedBy, and unresolvedReviewThreadAuthors with newer commentsObservedAt', () => {
+    const prev = makeSummary({
+      prs: [
+        {
+          number: 20556,
+          url: 'https://github.com/QwenLM/qwen-code/pull/20556',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-21T06:50:00.000Z',
+            commentsObservedAt: '2026-12-21T06:10:00.000Z',
+            headSha: HEAD_A,
+            reviewDecision: 'changes_requested',
+            approvedBy: ['stale-approver'],
+            changesRequestedBy: ['stale-blocker'],
+            unresolvedReviewThreads: 1,
+            unresolvedReviewThreadAuthors: [{ author: 'stale', count: 1 }],
+          },
+        },
+      ],
+    });
+    const next = makeSummary({
+      prs: [
+        {
+          number: 20556,
+          url: 'https://github.com/QwenLM/qwen-code/pull/20556',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-21T06:45:00.000Z',
+            commentsObservedAt: '2026-12-21T06:40:00.000Z',
+            headSha: HEAD_A,
+            reviewDecision: 'changes_requested',
+            approvedBy: [],
+            changesRequestedBy: ['qwen-code-review-bot'],
+            unresolvedReviewThreads: 13,
+            unresolvedReviewThreadAuthors: [
+              { author: 'qwen-code-review-bot', count: 13 },
+            ],
+          },
+        },
+      ],
+    });
+
+    const merged = mergeSessionSummary(prev, next, 'status');
+    const activity = merged.prs?.[0]?.activity;
+    expect(activity?.observedAt).toBe('2026-12-21T06:50:00.000Z');
+    expect(activity?.commentsObservedAt).toBe('2026-12-21T06:40:00.000Z');
+    expect(activity?.approvedBy).toEqual([]);
+    expect(activity?.changesRequestedBy).toEqual(['qwen-code-review-bot']);
+    expect(activity?.unresolvedReviewThreads).toBe(13);
+    expect(activity?.unresolvedReviewThreadAuthors).toEqual([
+      { author: 'qwen-code-review-bot', count: 13 },
+    ]);
+  });
 });

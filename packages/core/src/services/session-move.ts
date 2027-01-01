@@ -14,6 +14,10 @@ export interface SessionMove {
   sourcePath: string;
   targetPath: string;
   tempPath: string;
+  /** True until rollback actually removes the published transcript. */
+  targetPublished?: boolean;
+  /** Shared-directory relocation sidecar applied with the transcript. */
+  worktreeSidecar?: { targetPath: string; stagedPath?: string };
 }
 
 /**
@@ -39,6 +43,7 @@ export async function publishSessionMoves(
         }
         throw error;
       }
+      move.targetPublished = true;
       published.push(move);
       fs.unlinkSync(move.tempPath);
     }
@@ -64,12 +69,14 @@ export async function publishSessionMoves(
     }
   } catch (error) {
     if (published.length) assertCleanupOwned();
-    for (const [index, { sourcePath, targetPath }] of published.entries()) {
+    for (const [index, move] of published.entries()) {
+      const { sourcePath, targetPath } = move;
       try {
         if (index < removed) fs.linkSync(backups[index]!, sourcePath);
         // Fence a legacy recorder that observed the briefly published copy.
         advanceSessionArchiveGeneration(targetPath);
         fs.unlinkSync(targetPath);
+        move.targetPublished = false;
       } catch (rollbackError) {
         warn(
           `Failed to roll back session move to ${targetPath}: ${rollbackError}`,

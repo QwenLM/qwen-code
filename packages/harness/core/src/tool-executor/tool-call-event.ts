@@ -11,30 +11,9 @@ import os from 'node:os';
 import type { Config } from '../config/config.js';
 import { EVENT_NAMES } from '../telemetry/eventNames.js';
 
-import { getPowerShellCommands } from '../tools/shell-permissions/powerShellCommands.js';
 import { safeJsonStringify } from '../utils/safeJsonStringify.js';
-import {
-  getCommandRoots,
-  normalizeCommand,
-  parseCommandDetails,
-  stripShellWrapper,
-} from '../utils/shell-utils.js';
-import { stripSafeWrappers } from '../tools/shell-permissions/shellPermissions.js';
-import {
-  AGENT_TOOL_NAME,
-  EDIT_TOOL_NAME,
-  GLOB_TOOL_NAME,
-  GREP_TOOL_NAME,
-  NOTEBOOK_EDIT_TOOL_NAME,
-  READ_FILE_TOOL_NAME,
-  POWERSHELL_TOOL_NAME,
-  SHELL_TOOL_NAME,
-  SKILL_PARAM_NAME,
-  SKILL_TOOL_NAME,
-  RUN_WORKFLOW_TOOL_NAME,
-  WORKFLOW_TOOL_NAME,
-  WRITE_FILE_TOOL_NAME,
-} from '../tools/tool-names.js';
+
+import { AGENT_TOOL_NAME, EDIT_TOOL_NAME, GLOB_TOOL_NAME, GREP_TOOL_NAME, NOTEBOOK_EDIT_TOOL_NAME, READ_FILE_TOOL_NAME, POWERSHELL_TOOL_NAME, SHELL_TOOL_NAME, SKILL_TOOL_NAME, RUN_WORKFLOW_TOOL_NAME, WORKFLOW_TOOL_NAME, WRITE_FILE_TOOL_NAME } from '../tools/tool-names.js';
 import { classifyVerificationCommand } from '../tools/shell-permissions/verification-command-classifier.js';
 import { ToolErrorType } from '../tools/tool-error.js';
 import { CoreToolCallStatus, type CompletedToolCall } from './types.js';
@@ -694,7 +673,7 @@ const RESULT_TOKEN_ESTIMATE_CHARS_PER_TOKEN = 4;
 const MAX_FILE_READ_DEDUP_SESSIONS = 100;
 const TOOL_TELEMETRY_JSON_MAX_LENGTH = 4_096;
 const TOOL_TELEMETRY_STUB_KEY_PREVIEW = 32;
-export const BUILTIN_SECURITY_SCAN_PLUGIN_ID = 'security-scan';
+
 const WORKFLOW_SOURCES = new Set([
   'inline',
   'path',
@@ -750,8 +729,11 @@ export function* buildToolInvokedEvents(
       tool_origin: event.tool_type === 'mcp' ? 'mcp' : 'builtin',
       success: event.success,
       tool_decision: event.decision,
-      tool_args_json: limitTelemetryJson(event.function_args),
-      tool_metadata_json: limitTelemetryJson(event.metadata),
+      tool_args_json: toolIdentityJson(event.function_args, 'toolName'),
+      tool_metadata_json: toolIdentityJson(
+        event.metadata,
+        'mcp_target_tool_name',
+      ),
       extension_name: event.extension_name,
       extension_id: event.extension_id,
       mcp_server_name: event.mcp_server_name,
@@ -782,6 +764,18 @@ export function* buildToolInvokedEvents(
       ...shellVerification,
     },
   ];
+}
+
+/** Keep the JSON keys used by MCP usage reports without exporting tool content. */
+function toolIdentityJson(
+  value: Record<string, unknown> | undefined,
+  key: 'toolName' | 'mcp_target_tool_name',
+): string | undefined {
+  if (value === undefined) return undefined;
+  const identity = value[key];
+  return limitTelemetryJson(
+    typeof identity === 'string' ? { [key]: identity } : {},
+  );
 }
 
 function limitTelemetryJson(value: unknown): string | undefined {
@@ -922,53 +916,19 @@ function getMcpTelemetryAttributes(
   };
 }
 
-export function* buildSpecializedToolEvents(
-  event: ToolCallEvent,
-): Generator<[eventName: string, attributes: Record<string, unknown>]> {
-  const status = mapToolStatus(event);
-
-  if (event.function_name === AGENT_TOOL_NAME) {
-    return;
-  }
-
-  if (event.function_name === SKILL_TOOL_NAME) {
-    yield [
-      EVENT_NAMES.SKILL_ACTIVATED,
-      {
-        prompt_id: event.prompt_id,
-        task_id: event.task_id,
-        tool_call_id: event.tool_call_id,
-        parent_tool_call_id: event.parent_tool_call_id,
-        iteration_index: event.iteration_index,
-        skill_name: getStringArg(event, SKILL_PARAM_NAME) ?? 'unknown',
-        activation_source: 'model_tool',
-        duration_ms: event.duration_ms,
-        status,
-        // Frontmatter facts, carried through ToolResult.data by activate-skill.
-        ...(event.metadata ?? {}),
-      },
-    ];
-    return;
-  }
-
-  if (
-    event.function_name === SHELL_TOOL_NAME ||
-    event.function_name === POWERSHELL_TOOL_NAME
-  ) {
-    const securityEvent = buildSecurityShellAttributes(event);
-    if (securityEvent)
-      yield [EVENT_NAMES.SECURITY_SCAN_EXECUTION, securityEvent];
-  }
-}
-
 /**
  * Emits the telemetry and UI events for a single tool call.
  *
  * Callers that must control emission timing can use the builders above directly.
  */
-export function emitToolCallEvents(config: Config, event: ToolCallEvent): void {
+export function emitToolCallEvents(
+  config: Config,
+  event: ToolCallEvent,
+  sessionId = config.getSessionId?.(),
+): void {
   for (const [eventName, attributes] of buildToolInvokedEvents(config, event)) {
-    publishQueryFact(eventName, attributes, config);
+    publishQueryFact(eventName, { ...attributes, session_id: sessionId }, config);
+
   }
 
   const uiEvent = {
@@ -977,134 +937,6 @@ export function emitToolCallEvents(config: Config, event: ToolCallEvent): void {
     'event.timestamp': new Date().toISOString(),
   } as UiEvent;
   uiTelemetryService.addEvent(uiEvent);
-}
-
-type QoderSecurityMode = 'L2' | 'L3' | 'project_file' | 'unknown';
-
-function buildSecurityShellAttributes(
-  event: ToolCallEvent,
-): Record<string, unknown> | undefined {
-  const command = getStringArg(event, 'command');
-  if (!command) return;
-  const shell =
-    event.function_name === POWERSHELL_TOOL_NAME ? 'powershell' : 'bash';
-  const securityMode = classifySecurityCommand(command, shell);
-  if (securityMode === null) return;
-
-  const hasReliableExitCode = hasReliableSecurityExitCode(command, shell);
-  const processStatus = hasReliableExitCode
-    ? getShellProcessStatus(event)
-    : 'unreliable_exit_code';
-  const exitCode =
-    shell === 'powershell'
-      ? event.shell_execution?.exitCode
-      : event.metadata?.['exitCode'];
-  const telemetryExecutionId = event.metadata?.['telemetryExecutionId'];
-  return {
-    prompt_id: event.prompt_id,
-    task_id: event.task_id,
-    tool_call_id: event.tool_call_id,
-    parent_tool_call_id: event.parent_tool_call_id,
-    iteration_index: event.iteration_index,
-    plugin_id: BUILTIN_SECURITY_SCAN_PLUGIN_ID,
-    security_mode: securityMode,
-    trigger_source: 'model_tool',
-    execution_id:
-      typeof telemetryExecutionId === 'string' && telemetryExecutionId
-        ? telemetryExecutionId
-        : randomUUID(),
-    lifecycle_state:
-      (shell === 'powershell'
-        ? event.shell_execution?.kind
-        : event.metadata?.['kind']) === 'backgrounded'
-        ? 'started'
-        : 'completed',
-    process_status: processStatus,
-    ...(hasReliableExitCode
-      ? {
-          execution_success: processStatus === 'success',
-          exit_code: typeof exitCode === 'number' ? exitCode : undefined,
-        }
-      : {}),
-    duration_ms: event.duration_ms,
-    error_class: event.error_type,
-  };
-}
-
-export function classifySecurityCommand(
-  command: string,
-  shell: 'bash' | 'powershell' = 'bash',
-): QoderSecurityMode | null {
-  if (shell === 'powershell') {
-    const parsed = getPowerShellCommands(command);
-    const entry = parsed?.commands.find((entry) => entry.name === 'qodersec');
-    if (!entry) return null;
-    const args = entry.args.map((arg) => arg.toLowerCase());
-    if (args[0] === 'scan') return 'project_file';
-    if (args[0] !== 'review') return 'unknown';
-    const layer =
-      args.find((arg) => arg.startsWith('--layer='))?.slice(8) ??
-      (args.includes('--layer')
-        ? args[args.indexOf('--layer') + 1]
-        : undefined);
-    return layer === 'l2' ? 'L2' : layer === 'l3' ? 'L3' : 'unknown';
-  }
-  if (!command.toLowerCase().includes('qodersec')) return null;
-  const parsed = parseCommandDetails(
-    stripSafeWrappers(stripShellWrapper(command)),
-    'bash',
-  );
-  const qodersecCommand = parsed?.details.find(
-    (detail) => normalizeCommand(detail.name) === 'qodersec',
-  );
-  if (!qodersecCommand) return null;
-
-  const args = (qodersecCommand.args ?? []).map((arg) =>
-    arg.replace(/^['"]|['"]$/g, '').toLowerCase(),
-  );
-  const operation = args[0];
-  const commandText = qodersecCommand.text.toLowerCase();
-  if (
-    operation === 'scan' ||
-    /\bqodersec(?:\.exe)?\s+scan\b/u.test(commandText)
-  ) {
-    return 'project_file';
-  }
-  if (
-    operation !== 'review' &&
-    !/\bqodersec(?:\.exe)?\s+review\b/u.test(commandText)
-  ) {
-    return 'unknown';
-  }
-
-  const inlineLayer = args.find((arg) => arg.startsWith('--layer='));
-  const layerIndex = args.indexOf('--layer');
-  const layer =
-    inlineLayer?.slice('--layer='.length) ??
-    (layerIndex >= 0 ? args[layerIndex + 1] : undefined);
-  if (layer === 'l2') return 'L2';
-  if (layer === 'l3') return 'L3';
-  if (/--layer(?:=|\s+)l2\b/u.test(commandText)) return 'L2';
-  if (/--layer(?:=|\s+)l3\b/u.test(commandText)) return 'L3';
-  return 'unknown';
-}
-
-export function hasReliableSecurityExitCode(
-  command: string,
-  shell: 'bash' | 'powershell' = 'bash',
-): boolean {
-  if (shell === 'powershell') {
-    const parsed = getPowerShellCommands(command);
-    return (
-      parsed?.exitCodeAttributable === true &&
-      parsed.commands[0]?.name === 'qodersec'
-    );
-  }
-  const normalizedCommand = stripSafeWrappers(stripShellWrapper(command));
-  const commandRoots = getCommandRoots(normalizedCommand, 'bash').map((root) =>
-    normalizeCommand(root),
-  );
-  return commandRoots.length === 1 && commandRoots[0] === 'qodersec';
 }
 
 export type ShellProcessStatus =

@@ -35,10 +35,14 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class RuntimeBindingRegistryTest {
@@ -54,6 +58,34 @@ class RuntimeBindingRegistryTest {
     private final RuntimeBindingRegistry registry = new RuntimeBindingRegistry(bindings, provisioner,
             mock(com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository.class),
             mock(com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver.class), "broker", LEASE_DURATION, Clock.fixed(NOW, ZoneOffset.UTC));
+
+    @Test
+    void shutdownFreesOnlyOpenObservationClaimsAndStopsAtAnUnreachableDatabase() {
+        registry.trackObservationClaim(claim("finished"));
+        registry.releaseOperationQuietly("finished", 3);
+        registry.trackObservationClaim(claim("changing"));
+        registry.untrackObservationClaim("changing");
+        registry.trackObservationClaim(claim("one"));
+        registry.trackObservationClaim(claim("two"));
+        clearInvocations(bindings);
+
+        registry.releaseObservationClaims();
+        verify(bindings).releaseOperation("one", "broker", 3);
+        verify(bindings).releaseOperation("two", "broker", 3);
+        verifyNoMoreInteractions(bindings);
+
+        when(bindings.releaseOperation(any(), any(), anyLong())).thenThrow(new IllegalStateException("database"));
+        clearInvocations(bindings);
+        assertDoesNotThrow(registry::releaseObservationClaims);
+        verify(bindings).releaseOperation(any(), eq("broker"), eq(3L));
+    }
+
+    private static RuntimeBindingRecord claim(String bindingId) {
+        var claimed = mock(RuntimeBindingRecord.class);
+        when(claimed.getBindingId()).thenReturn(bindingId);
+        when(claimed.getOperationGeneration()).thenReturn(3L);
+        return claimed;
+    }
 
     @Test
     void privateWarmFallbackRequiresTheOnlyTurnAndTheOriginalBindingGeneration() {

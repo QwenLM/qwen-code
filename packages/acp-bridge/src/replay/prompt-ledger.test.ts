@@ -26,11 +26,17 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import * as noFollowOpen from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { UNVERIFIABLE_IDENTITY_CODE } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import {
+  appendPromptLedgerAutoContinueAttempt,
+  appendPromptLedgerAwaitingUserInput,
   appendPromptLedgerRecord,
   appendPromptLedgerRecoveryDismissed,
   danglingInFlightPromptIds,
+  isPromptLedgerAutoContinueAttemptRecord,
+  isPromptLedgerAwaitingUserInputRecord,
+  isPromptLedgerRecord,
   isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
+  isUndeliveredInboxPrompt,
   readPromptLedgerEntriesAsync,
   readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
@@ -49,6 +55,20 @@ afterEach(() => {
 function ledgerPath(name: string): string {
   return path.join(tmpRoot, `${name}.ledger.jsonl`);
 }
+
+it('requires an explicit undelivered marker without a transcript turn', () => {
+  const failed = { v: 1, promptId: 'p', terminal: 'error', at: 1 } as const;
+  const marked = { ...failed, code: 'inbox_not_delivered' };
+  expect(isUndeliveredInboxPrompt(marked)).toBe(true);
+  expect(isUndeliveredInboxPrompt({ ...marked, terminal: 'cancelled' })).toBe(
+    true,
+  );
+  expect(isUndeliveredInboxPrompt(failed)).toBe(false);
+  expect(isUndeliveredInboxPrompt({ ...marked, turnId: 't' })).toBe(false);
+  expect(isUndeliveredInboxPrompt({ ...marked, terminal: 'completed' })).toBe(
+    false,
+  );
+});
 
 describe('appendPromptLedgerRecord + readPromptLedgerRecordsAsync', () => {
   it('round-trips the in_flight dispatch marker, dropping invalid ones', async () => {
@@ -111,6 +131,44 @@ describe('appendPromptLedgerRecord + readPromptLedgerRecordsAsync', () => {
         at: 3,
       },
     ]);
+  });
+
+  it('strict reads reject truncated or malformed records while tolerant reads drop them', async () => {
+    const record: PromptLedgerRecord = {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1,
+    };
+    const truncated = ledgerPath('strict-truncated');
+    appendPromptLedgerRecord(truncated, record);
+    const validText = readFileSync(truncated, 'utf8');
+    writeFileSync(truncated, validText.trimEnd());
+    expect(await readPromptLedgerRecordsAsync(truncated)).toEqual([record]);
+    await expect(
+      readPromptLedgerRecordsAsync(truncated, { strict: true }),
+    ).rejects.toThrow('Truncated prompt ledger record');
+
+    const torn = ledgerPath('strict-torn');
+    appendPromptLedgerRecord(torn, record);
+    appendFileSync(torn, '{"v":1,"promptId":"p2","state":"in_flight"');
+    expect(await readPromptLedgerRecordsAsync(torn)).toEqual([record]);
+    await expect(
+      readPromptLedgerRecordsAsync(torn, { strict: true }),
+    ).rejects.toThrow();
+
+    const malformed = ledgerPath('strict-malformed');
+    writeFileSync(malformed, `${validText}{"v":1,"at":2}\n`);
+    expect(await readPromptLedgerRecordsAsync(malformed)).toEqual([record]);
+    await expect(
+      readPromptLedgerRecordsAsync(malformed, { strict: true }),
+    ).rejects.toThrow('Malformed prompt ledger record');
+
+    const valid = ledgerPath('strict-valid');
+    appendPromptLedgerRecord(valid, record);
+    expect(await readPromptLedgerRecordsAsync(valid, { strict: true })).toEqual(
+      [record],
+    );
   });
 
   it('creates the parent directory on first append', async () => {
@@ -843,5 +901,131 @@ describe('appendPromptLedgerRecoveryDismissed + readPromptLedgerEntriesAsync', (
       vi.doUnmock('node:fs');
       vi.resetModules();
     }
+  });
+});
+
+describe('auto_continue_attempt, awaiting_user_input, and awaitingUserInput terminal metadata', () => {
+  it('persists side-entries visibly to readPromptLedgerEntriesAsync while keeping readPromptLedgerRecordsAsync backward compatible', async () => {
+    const filePath = ledgerPath('auto-continue-and-awaiting');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    appendPromptLedgerAwaitingUserInput(filePath, {
+      promptId: 'p1',
+      pending: true,
+      at: 1100,
+    });
+    appendPromptLedgerAwaitingUserInput(filePath, {
+      promptId: 'p1',
+      pending: false,
+      at: 1200,
+    });
+    appendPromptLedgerAutoContinueAttempt(filePath, {
+      promptId: 'p1',
+      cause: 'in_flight',
+      attempt: 1,
+      at: 1300,
+    });
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p2',
+      terminal: 'error',
+      code: 'daemon_shutdown',
+      awaitingUserInput: true,
+      at: 1400,
+    });
+
+    const entries = await readPromptLedgerEntriesAsync(filePath);
+    expect(entries).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+      {
+        v: 1,
+        kind: 'awaiting_user_input',
+        promptId: 'p1',
+        pending: true,
+        at: 1100,
+      },
+      {
+        v: 1,
+        kind: 'awaiting_user_input',
+        promptId: 'p1',
+        pending: false,
+        at: 1200,
+      },
+      {
+        v: 1,
+        kind: 'auto_continue_attempt',
+        promptId: 'p1',
+        cause: 'in_flight',
+        attempt: 1,
+        at: 1300,
+      },
+      {
+        v: 1,
+        promptId: 'p2',
+        terminal: 'error',
+        code: 'daemon_shutdown',
+        awaitingUserInput: true,
+        at: 1400,
+      },
+    ]);
+    expect(isPromptLedgerAwaitingUserInputRecord(entries[1]!)).toBe(true);
+    expect(isPromptLedgerAutoContinueAttemptRecord(entries[3]!)).toBe(true);
+    expect(isPromptLedgerRecord(entries[1]!)).toBe(false);
+    expect(isPromptLedgerRecord(entries[3]!)).toBe(false);
+    expect(isPromptLedgerRecord(entries[4]!)).toBe(true);
+
+    const records = await readPromptLedgerRecordsAsync(filePath);
+    expect(records).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1000 },
+      {
+        v: 1,
+        promptId: 'p2',
+        terminal: 'error',
+        code: 'daemon_shutdown',
+        awaitingUserInput: true,
+        at: 1400,
+      },
+    ]);
+  });
+
+  it('validates auto_continue_attempt and awaiting_user_input arguments', () => {
+    const filePath = ledgerPath('auto-continue-validation');
+    appendPromptLedgerRecord(filePath, {
+      v: 1,
+      promptId: 'p1',
+      state: 'in_flight',
+      at: 1000,
+    });
+    expect(() =>
+      appendPromptLedgerAutoContinueAttempt(filePath, {
+        promptId: '',
+        cause: 'in_flight',
+        attempt: 1,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      appendPromptLedgerAutoContinueAttempt(filePath, {
+        promptId: 'p1',
+        cause: 'in_flight',
+        attempt: -1,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      appendPromptLedgerAwaitingUserInput(filePath, {
+        promptId: '',
+        pending: true,
+      }),
+    ).toThrow(RangeError);
+    expect(() =>
+      appendPromptLedgerAutoContinueAttempt(ledgerPath('does-not-exist'), {
+        promptId: 'p1',
+        cause: 'in_flight',
+        attempt: 1,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'ENOENT' }));
   });
 });

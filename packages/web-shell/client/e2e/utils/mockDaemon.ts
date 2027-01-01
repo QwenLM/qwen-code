@@ -210,6 +210,12 @@ export interface WebShellDaemonScenario {
     snapshot: GoalSnapshotV2;
   }>;
   midTurnMessages: Array<{ messageId: string; text: string }>;
+  pendingPrompts: Array<{
+    promptId: string;
+    text: string;
+    state: 'queued' | 'running' | 'submitted';
+  }>;
+  queueSubmittedPrompts: boolean;
   /** Stateful response and replay used by historical branch E2E flows. */
   branch?: {
     sessionId: string;
@@ -571,6 +577,8 @@ export function createWebShellDaemonScenario(
       : undefined,
     allocatedSessions: [],
     midTurnMessages: structuredClone(overrides.midTurnMessages ?? []),
+    pendingPrompts: structuredClone(overrides.pendingPrompts ?? []),
+    queueSubmittedPrompts: overrides.queueSubmittedPrompts ?? false,
     branch: overrides.branch,
   };
 }
@@ -920,7 +928,7 @@ function matchWorkspaceSessionsRoute(
 }
 
 const DAEMON_PATH_SEGMENTS: readonly string[] = [
-  '/(?:health|daemon/status|capabilities|workspace-order|brand|auth/subscription|workspace-path-suggestions|remote-workspace-path-suggestions|remote-workspaces|workspaces|session|goals)',
+  '/(?:health|daemon/status|daemon/inbox/agent(?:/status|/cases)?|capabilities|workspace-order|brand|auth/subscription|workspace-path-suggestions|remote-workspace-path-suggestions|remote-workspaces|workspaces|session|goals)',
   '/file/?',
   '/permission/[^/?#]+/?',
   '/standalone/sessions(?:/[^/?#]+(?:/(?:load|resume|repair-directory|metadata|export))?/?)?',
@@ -933,9 +941,9 @@ const DAEMON_PATH_SEGMENTS: readonly string[] = [
   '/workspace/[^/?#]+/sessions/?',
   '/workspace/[^?#]+/(?:sessions/search|session-groups)/?',
   '/workspaces/[^/?#]+/(?:voice|providers|settings(?:/vision-bridge)?|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata|models(?:/test)?)/?',
-  '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|diff|log|remotes|remote(?:/remove)?))?/?',
+  '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|conflict-preflight|diff|log|remotes|remote(?:/remove)?))?/?',
   '/workspaces/[^?#]+/github/(?:prs(?:/(?:resolve|create))?|default-branch)/?',
-  '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
+  '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context(?:-usage)?|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
 ];
 
 const DAEMON_PATH_BODY = DAEMON_PATH_SEGMENTS.join('|');
@@ -976,6 +984,13 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
+  if (
+    method === 'GET' &&
+    (path === '/daemon/inbox/agent/status' ||
+      path === '/daemon/inbox/agent/cases')
+  ) {
+    return true;
+  }
   if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
     return true;
   }
@@ -1071,7 +1086,8 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (
     method === 'GET' &&
     (/^\/workspaces\/[^/]+\/channel-types\/?$/.test(path) ||
-      /^\/workspaces\/[^/]+\/channels\/?$/.test(path))
+      /^\/workspaces\/[^/]+\/channels\/?$/.test(path) ||
+      /^\/workspaces\/[^/]+\/channels\/events\/?$/.test(path))
   ) {
     return true;
   }
@@ -1091,7 +1107,9 @@ function isDaemonRoute(method: string, path: string): boolean {
   }
   if (
     method === 'GET' &&
-    /^\/workspaces\/.+\/git\/(branches|diff|log|remotes)\/?$/.test(path)
+    /^\/workspaces\/.+\/git\/(branches|conflict-preflight|diff|log|remotes)\/?$/.test(
+      path,
+    )
   )
     return true;
   if (
@@ -1241,7 +1259,9 @@ function isDaemonRoute(method: string, path: string): boolean {
   }
   return (
     (method === 'GET' &&
-      /^\/session\/[^/]+\/(context|supported-commands|tasks)\/?$/.test(path)) ||
+      /^\/session\/[^/]+\/(context(?:-usage)?|supported-commands|tasks)\/?$/.test(
+        path,
+      )) ||
     (method === 'GET' &&
       /^\/session\/[^/]+\/saved-workflows\/[^/]+\/?$/.test(path))
   );
@@ -1349,7 +1369,7 @@ function remoteUnreachable(): Record<string, unknown> {
   };
 }
 
-async function handleDaemonRoute(
+export async function handleDaemonRoute(
   route: Route,
   method: string,
   path: string,
@@ -1378,6 +1398,21 @@ async function handleDaemonRoute(
   }
   if (method === 'GET' && path === '/health') {
     await json(route, { status: 'ok' });
+    return;
+  }
+  if (method === 'GET' && path === '/daemon/inbox/agent/status') {
+    // The sidebar decision snapshot probes scheduler status on every page.
+    await json(route, {
+      mode: 'off',
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    });
+    return;
+  }
+  if (method === 'GET' && path === '/daemon/inbox/agent/cases') {
+    await json(route, { items: [] });
     return;
   }
   if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
@@ -1433,10 +1468,17 @@ async function handleDaemonRoute(
         sessionPromptSettledCloseGraceMs: 0,
         maxTotalSessions: null,
       },
+      capabilities: {
+        features: scenario.capabilities.features,
+        workspaces: scenario.capabilities.workspaces ?? [],
+      },
       runtime: {
         sessions: { active: 0 },
         permissions: { pending: 0, policy: 'first-responder' },
         channel: { live: true },
+        channelWorker: { state: 'disabled', enabled: false, channels: [] },
+        transport: { restSseActive: 0, acp: { enabled: false } },
+        rateLimit: { enabled: false, rejectedSinceStart: {} },
         process: {
           rss: 0,
           heapTotal: 0,
@@ -1852,6 +1894,13 @@ async function handleDaemonRoute(
     await json(route, scenario.channels);
     return;
   }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/[^/]+\/channels\/events\/?$/.test(path)
+  ) {
+    await json(route, { events: [], truncated: false });
+    return;
+  }
   const pairingMatch = path.match(
     /^\/workspaces\/[^/]+\/channels\/([^/]+)\/pairing-requests(\/approve)?\/?$/,
   );
@@ -2007,6 +2056,20 @@ async function handleDaemonRoute(
       instances: { ...scenario.channels.instances, [name]: instance },
     };
     await json(route, { snapshot: scenario.channels, instance });
+    return;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/.+\/git\/conflict-preflight\/?$/.test(path)
+  ) {
+    await json(route, {
+      v: 1,
+      status: 'unavailable',
+      reason: 'not_a_git_repo',
+      isShallow: false,
+      conflictedFiles: [],
+      truncated: false,
+    });
     return;
   }
   if (method === 'GET' && /^\/workspaces\/.+\/git\/?$/.test(path)) {
@@ -2659,6 +2722,64 @@ async function handleDaemonRoute(
     return;
   }
   if (method === 'POST' && path === '/session') {
+    const persistReasoningPreference = getRecordValue(
+      body,
+      'persistReasoningPreference',
+    );
+    if (
+      persistReasoningPreference !== undefined &&
+      typeof persistReasoningPreference !== 'boolean'
+    ) {
+      await badRequest(
+        route,
+        '`persistReasoningPreference` must be a boolean when provided',
+      );
+      return;
+    }
+    const startupConfig = getRecordValue(body, 'startupConfig');
+    let startupRequest:
+      | {
+          modelServiceId: string;
+          reasoningEffort?: 'none' | 'default' | MockTierEffort;
+        }
+      | undefined;
+    if (startupConfig !== undefined) {
+      if (!isRecord(startupConfig)) {
+        await badRequest(route, 'Invalid startupConfig.');
+        return;
+      }
+      const modelServiceId = readStringField(startupConfig, 'modelServiceId');
+      const rawReasoningEffort = readStringField(
+        startupConfig,
+        'reasoningEffort',
+      );
+      let reasoningEffort: 'none' | 'default' | MockTierEffort | undefined;
+      if (rawReasoningEffort !== undefined) {
+        if (!isMockReasoningSelection(rawReasoningEffort)) {
+          await badRequest(route, 'Invalid startupConfig.');
+          return;
+        }
+        reasoningEffort = rawReasoningEffort;
+      }
+      if (!modelServiceId) {
+        await badRequest(route, 'Invalid startupConfig.');
+        return;
+      }
+      if (
+        reasoningEffort !== undefined &&
+        !isStartupReasoningSupported(
+          findStartupReasoningOption(scenario, modelServiceId),
+          reasoningEffort,
+        )
+      ) {
+        await badRequest(route, 'Invalid startupConfig.');
+        return;
+      }
+      startupRequest = {
+        modelServiceId,
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      };
+    }
     const cwd = readStringField(body, 'cwd');
     // The primary keeps ONE snapshot (scenario.goalSnapshot) on both listing
     // surfaces, so a primary-targeted allocation returns the primary session
@@ -2666,37 +2787,97 @@ async function handleDaemonRoute(
     const primaryCwd =
       (scenario.capabilities.workspaces ?? []).find((w) => w.primary)?.cwd ??
       scenario.workspaceCwd;
-    if (
-      cwd === undefined ||
-      cwd === scenario.workspaceCwd ||
-      cwd === primaryCwd
-    ) {
-      await json(route, sessionEnvelope(scenario, { attached: false }));
-      return;
+    const isPrimaryTarget =
+      cwd === undefined || cwd === scenario.workspaceCwd || cwd === primaryCwd;
+    if (!isPrimaryTarget) {
+      // Mirror the real daemon: validate workspace registration and trust
+      // before applying startupConfig or persisting reasoning.
+      const ws = (scenario.capabilities.workspaces ?? []).find(
+        (w) => w.cwd === cwd,
+      );
+      if (!ws) {
+        await json(
+          route,
+          {
+            error:
+              'Workspace mismatch: daemon is bound to the registered workspaces; none matched the requested workspace.',
+            code: 'workspace_mismatch',
+          },
+          400,
+        );
+        return;
+      }
+      if (!ws.trusted) {
+        await json(
+          route,
+          { error: 'Workspace is not trusted.', code: 'untrusted_workspace' },
+          403,
+        );
+        return;
+      }
     }
-    // Mirror the real daemon: a session is allocated IN the requested
-    // workspace, with its own id and goal snapshot — not the primary's.
-    const ws = (scenario.capabilities.workspaces ?? []).find(
-      (w) => w.cwd === cwd,
-    );
-    if (!ws) {
-      await json(
-        route,
-        {
-          error:
-            'Workspace mismatch: daemon is bound to the registered workspaces; none matched the requested workspace.',
-          code: 'workspace_mismatch',
+    let startupResponse:
+      | Pick<DaemonSession, 'modelApplied' | 'startupConfigApplied'>
+      | undefined;
+    if (startupRequest) {
+      const { modelServiceId, reasoningEffort } = startupRequest;
+      applyScenarioCurrentModel(scenario, modelServiceId);
+      let effectiveReasoningValue:
+        | ReturnType<typeof effectiveReasoning>
+        | undefined;
+      if (reasoningEffort !== undefined) {
+        if (Array.isArray(scenario.state.configOptions)) {
+          scenario.state.configOptions = updateReasoningConfigOptions(
+            scenario.state.configOptions,
+            reasoningEffort,
+          );
+        }
+        const stateReasoningOption = Array.isArray(scenario.state.configOptions)
+          ? scenario.state.configOptions.find(
+              (option) =>
+                isRecord(option) && option['id'] === 'reasoning_effort',
+            )
+          : undefined;
+        let reasoningOption =
+          stateReasoningOption ??
+          findStartupReasoningOption(scenario, modelServiceId);
+        if (
+          reasoningOption !== undefined &&
+          reasoningOption !== stateReasoningOption
+        ) {
+          reasoningOption = updateReasoningConfigOptions(
+            [reasoningOption],
+            reasoningEffort,
+          )[0];
+        }
+        effectiveReasoningValue = effectiveReasoning(
+          reasoningOption,
+          reasoningEffort,
+        );
+        if (persistReasoningPreference === true) {
+          persistMockStartupReasoning(
+            scenario,
+            modelServiceId,
+            reasoningEffort,
+          );
+        }
+      }
+      startupResponse = {
+        modelApplied: true,
+        startupConfigApplied: {
+          modelServiceId,
+          ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+          ...(effectiveReasoningValue !== undefined
+            ? { effectiveReasoning: effectiveReasoningValue }
+            : {}),
         },
-        400,
-      );
-      return;
+      };
     }
-    if (!ws.trusted) {
-      await json(
-        route,
-        { error: 'Workspace is not trusted.', code: 'untrusted_workspace' },
-        403,
-      );
+    if (isPrimaryTarget) {
+      await json(route, {
+        ...sessionEnvelope(scenario, { attached: false }),
+        ...startupResponse,
+      });
       return;
     }
     const sessionId = `sess-alloc-${scenario.allocatedSessions.length + 1}`;
@@ -2713,6 +2894,7 @@ async function handleDaemonRoute(
       clientId: scenario.clientId,
       createdAt: now,
       hasActivePrompt: false,
+      ...startupResponse,
     });
     return;
   }
@@ -3052,10 +3234,17 @@ async function handleDaemonRoute(
         await badRequest(route, 'Invalid prompt request.');
         return;
       }
+      const promptId = promptIdFor(body);
+      if (scenario.queueSubmittedPrompts) {
+        const text = body.prompt
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('');
+        scenario.pendingPrompts.push({ promptId, text, state: 'queued' });
+      }
       await json(
         route,
         {
-          promptId: promptIdFor(body),
+          promptId,
           lastEventId: maxEventId(scenario.events),
         },
         202,
@@ -3064,10 +3253,20 @@ async function handleDaemonRoute(
     }
     if (action === 'pending-prompts') {
       if (method === 'DELETE') {
-        await json(route, { removed: true });
+        if (scenario.pendingPrompts.length === 0) {
+          await json(route, { removed: true });
+          return;
+        }
+        const before = scenario.pendingPrompts.length;
+        scenario.pendingPrompts = scenario.pendingPrompts.filter(
+          (prompt) => prompt.promptId !== extra,
+        );
+        await json(route, {
+          removed: scenario.pendingPrompts.length !== before,
+        });
         return;
       }
-      await json(route, { pendingPrompts: [] });
+      await json(route, { pendingPrompts: scenario.pendingPrompts });
       return;
     }
     if (action === 'permission') {
@@ -3085,6 +3284,54 @@ async function handleDaemonRoute(
         sessionId,
         workspaceCwd: scenario.workspaceCwd,
         state: scenario.state,
+      });
+      return;
+    }
+    if (action === 'context-usage') {
+      const detail = searchParams.get('detail') === 'true';
+      const modelsState = scenario.state.models as
+        | {
+            currentModelId?: string;
+            availableModels?: ReadonlyArray<{
+              modelId?: string;
+              name?: string;
+              contextLimit?: number;
+              _meta?: { contextLimit?: number };
+            }>;
+          }
+        | undefined;
+      const currentModelId =
+        modelsState?.currentModelId ?? scenario.currentModel;
+      const matchedModel = modelsState?.availableModels?.find(
+        (candidate) => candidate.modelId === currentModelId,
+      );
+      const contextWindowSize =
+        matchedModel?.contextLimit ?? matchedModel?._meta?.contextLimit ?? 0;
+      await json(route, {
+        v: 1,
+        sessionId,
+        workspaceCwd: scenario.workspaceCwd,
+        formattedText: '',
+        usage: {
+          modelName: matchedModel?.name ?? currentModelId,
+          totalTokens: 0,
+          contextWindowSize,
+          breakdown: {
+            systemPrompt: 0,
+            builtinTools: 0,
+            mcpTools: 0,
+            memoryFiles: 0,
+            skills: 0,
+            messages: 0,
+            freeSpace: contextWindowSize,
+            autocompactBuffer: 0,
+          },
+          builtinTools: [],
+          mcpTools: [],
+          memoryFiles: [],
+          skills: [],
+          showDetails: detail,
+        },
       });
       return;
     }
@@ -3132,6 +3379,10 @@ async function handleDaemonRoute(
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
       const persistIfUnset = getRecordValue(body, 'persistIfUnset');
+      const persistModelPreference = getRecordValue(
+        body,
+        'persistModelPreference',
+      );
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -3147,6 +3398,7 @@ async function handleDaemonRoute(
           (value !== 'on' && value !== 'off') ||
           persist !== undefined ||
           persistIfUnset !== undefined ||
+          persistModelPreference !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -3178,7 +3430,16 @@ async function handleDaemonRoute(
         !value ||
         (persist !== undefined && typeof persist !== 'boolean') ||
         (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
-        (persistIfUnset === true && persist !== undefined)
+        (persistModelPreference !== undefined &&
+          typeof persistModelPreference !== 'boolean') ||
+        [
+          persist === true,
+          persistIfUnset === true,
+          persistModelPreference === true,
+        ].filter(Boolean).length > 1 ||
+        (persistIfUnset === true && persist !== undefined) ||
+        (persistModelPreference === true &&
+          (persist !== undefined || persistIfUnset !== undefined))
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -3224,6 +3485,7 @@ async function handleDaemonRoute(
       scenario.state.configOptions = configOptions;
       const persisted =
         persist === true ||
+        persistModelPreference === true ||
         (persistIfUnset === true &&
           scenario.savedReasoningDefault === undefined &&
           value !== 'none' &&
@@ -3292,6 +3554,141 @@ async function handleDaemonRoute(
     { error: `Unhandled mock daemon route: ${method} ${path}` },
     404,
   );
+}
+
+const MOCK_TIER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+type MockTierEffort = (typeof MOCK_TIER_EFFORTS)[number];
+
+function isMockReasoningSelection(
+  value: string,
+): value is 'none' | 'default' | MockTierEffort {
+  return (
+    value === 'none' ||
+    value === 'default' ||
+    (MOCK_TIER_EFFORTS as readonly string[]).includes(value)
+  );
+}
+
+function findStartupReasoningOption(
+  scenario: WebShellDaemonScenario,
+  modelServiceId: string,
+): unknown {
+  const providers: unknown[] = Array.isArray(scenario.providers?.providers)
+    ? scenario.providers.providers
+    : [];
+  for (const provider of providers) {
+    if (!isRecord(provider) || !Array.isArray(provider['models'])) continue;
+    for (const model of provider['models']) {
+      if (!isRecord(model)) continue;
+      const matches =
+        model['modelId'] === modelServiceId ||
+        model['baseModelId'] === modelServiceId ||
+        `${String(model['modelId'])}(${String(provider['authType'])})` ===
+          modelServiceId;
+      if (!matches || !Array.isArray(model['configOptions'])) continue;
+      const option = model['configOptions'].find(
+        (candidate) =>
+          isRecord(candidate) && candidate['id'] === 'reasoning_effort',
+      );
+      if (isRecord(option)) return option;
+    }
+  }
+  const bareModelId = modelServiceId.replace(/\([^()]*\)$/, '');
+  if (
+    bareModelId === scenario.currentModel &&
+    Array.isArray(scenario.state.configOptions)
+  ) {
+    return scenario.state.configOptions.find(
+      (option) => isRecord(option) && option['id'] === 'reasoning_effort',
+    );
+  }
+  return undefined;
+}
+
+function isStartupReasoningSupported(
+  option: unknown,
+  selection: 'none' | 'default' | MockTierEffort,
+): boolean {
+  if (!isRecord(option) || !Array.isArray(option['options'])) return true;
+  const allowedValues = option['options'];
+  const meta = getRecordValue(option, '_meta');
+  const qwenMeta = getRecordValue(meta, 'qwenCode/reasoning');
+  const defaultEffort = isRecord(qwenMeta)
+    ? readStringField(qwenMeta, 'defaultEffort')
+    : undefined;
+  if (selection === 'default' && defaultEffort) return true;
+  const selectedValue =
+    selection === 'default' && defaultEffort ? defaultEffort : selection;
+  return allowedValues.some(
+    (choice) =>
+      isRecord(choice) && readStringField(choice, 'value') === selectedValue,
+  );
+}
+
+function effectiveReasoning(
+  option: unknown,
+  selection: 'none' | 'default' | MockTierEffort,
+): NonNullable<
+  NonNullable<DaemonSession['startupConfigApplied']>['effectiveReasoning']
+> {
+  const resolved = isRecord(option)
+    ? (readStringField(option, 'currentValue') ?? selection)
+    : selection;
+  if (resolved === 'none') return { state: 'disabled' };
+  if (resolved === 'default') {
+    const meta = isRecord(option) ? getRecordValue(option, '_meta') : undefined;
+    const qwenMeta = getRecordValue(meta, 'qwenCode/reasoning');
+    return isRecord(qwenMeta) && qwenMeta['toggleOnly'] === true
+      ? { state: 'enabled' }
+      : { state: 'provider-default' };
+  }
+  return { state: 'enabled', effort: resolved as MockTierEffort };
+}
+
+function updateReasoningConfigOptions(
+  options: readonly unknown[],
+  selection: string,
+): unknown[] {
+  return options.map((option) => {
+    if (!isRecord(option) || option['id'] !== 'reasoning_effort') return option;
+    const meta = getRecordValue(option, '_meta');
+    const qwenMeta = getRecordValue(meta, 'qwenCode/reasoning');
+    const defaultEffort = isRecord(qwenMeta)
+      ? readStringField(qwenMeta, 'defaultEffort')
+      : undefined;
+    const currentValue =
+      selection === 'default' ? (defaultEffort ?? 'default') : selection;
+    return { ...option, currentValue };
+  });
+}
+
+function persistMockStartupReasoning(
+  scenario: WebShellDaemonScenario,
+  modelServiceId: string,
+  selection: 'none' | 'default' | MockTierEffort,
+): void {
+  scenario.savedReasoningDefault =
+    selection === 'default' ? undefined : selection;
+  scenario.providers = {
+    ...scenario.providers,
+    providers: scenario.providers.providers.map((provider) => ({
+      ...provider,
+      models: provider.models.map((model) => {
+        const matches =
+          model.modelId === modelServiceId ||
+          model.baseModelId === modelServiceId ||
+          `${model.modelId}(${provider.authType})` === modelServiceId;
+        if (!matches || !Array.isArray(model.configOptions)) return model;
+        return {
+          ...model,
+          configOptions: updateReasoningConfigOptions(
+            model.configOptions,
+            selection,
+          ),
+        };
+      }),
+    })),
+  };
 }
 
 function sessionEnvelope(

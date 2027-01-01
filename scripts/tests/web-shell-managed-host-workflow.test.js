@@ -65,6 +65,8 @@ describe('managed host build lane', () => {
       '.github/workflows/web-shell-managed-host.yml',
       'packages/acp-bridge/package.json',
       'packages/acp-bridge/src/**',
+      'packages/acp-protocol/package.json',
+      'packages/acp-protocol/src/**',
       'packages/core/package.json',
       'packages/core/src/**',
       'packages/sdk-protocol/package.json',
@@ -163,9 +165,19 @@ describe('managed host build lane', () => {
     expect(stepNamed('Build the managed host entry').run).toBe(
       'npm run build:managed-host --workspace=@qwen-code/web-shell',
     );
-    expect(pkg.scripts['build:managed-host']).toBe(
-      'vite build --config vite.lib.config.ts --mode managed-host',
+    // #22985: this lane invokes npm directly (bypassing pnpm's nodeOptions) on
+    // 8 GiB ephemeral fork containers where V8's default heap is ~2 GiB, right
+    // at the managed-host bundle's peak. Keep an explicit >=4096 MB cap via
+    // cross-env so both CI and local invocations stay off the 2 GiB wall.
+    const managedHostScript = pkg.scripts['build:managed-host'];
+    expect(managedHostScript).toMatch(
+      /^cross-env NODE_OPTIONS="--max-old-space-size=\d+" vite build --config vite\.lib\.config\.ts --mode managed-host$/,
     );
+    const heapCap = Number(
+      managedHostScript.match(/--max-old-space-size=(\d+)/)?.[1],
+    );
+    expect(heapCap).toBeGreaterThanOrEqual(4096);
+    expect(pkg.devDependencies['cross-env']).toBeDefined();
     // `prepare` would rebuild every workspace; the three targeted steps below
     // build only the dists this entry actually resolves through.
     expect(stepNamed('Install dependencies').env.QWEN_SKIP_PREPARE).toBe('1');
@@ -260,10 +272,17 @@ describe('managed host stays out of the default build and the package', () => {
   it('does not charge the default build for the host bundle', () => {
     expect(pkg.scripts.build).not.toContain('managed-host');
     // `build` runs the chain through the heap-capped `build:steps` delegate,
-    // so the default passes it replaces must survive in that delegate.
+    // which invokes scripts/build-steps.mjs; the default passes it replaces
+    // must survive there.
     expect(pkg.scripts.build).toContain('npm run build:steps');
-    expect(pkg.scripts['build:steps']).toContain('--mode transcript');
-    expect(pkg.scripts['build:steps']).toContain('tsc -p tsconfig.lib.json');
+    expect(pkg.scripts['build:steps']).toBe('node scripts/build-steps.mjs');
+    const buildStepsScript = readFileSync(
+      path.join(repoRoot, 'packages/web-shell/scripts/build-steps.mjs'),
+      'utf8',
+    );
+    expect(buildStepsScript).toContain("'--mode'");
+    expect(buildStepsScript).toContain("'transcript'");
+    expect(buildStepsScript).toContain('tsconfig.lib.json');
   });
 
   it('keeps the entry unpublished so the lane is its only gate', () => {

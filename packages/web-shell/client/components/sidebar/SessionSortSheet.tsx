@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
-import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -15,19 +14,25 @@ import {
   XIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { workspaceLabel } from '../../utils/workspace';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
-import { restoreSessionDisplayDefaults } from './session-display-options';
-import type {
-  SessionGroupBy,
-  SessionSort,
-  WorkspaceFilter,
-} from './session-display-options';
 import {
-  MANAGED_WORKSPACE_FILTER_PREFIX,
-  type ManagedSidebarWorkspaceOption,
-} from '../managed/managed-sidebar-bridge';
+  SESSION_VIEW_OPTIONS,
+  restoreSessionDisplayDefaults,
+  type SessionGroupBy,
+  type SessionSort,
+  type SessionView,
+  type WorkspaceFilter,
+} from './session-display-options';
+
+export interface WorkspaceFilterOption {
+  value: WorkspaceFilter;
+  label: string;
+  ariaLabel: string;
+  title: string;
+  execution?: 'remote-worker' | 'local';
+  content: ReactNode;
+}
 
 const SHEET_Z_CLASS =
   'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)] data-[state=closed]:pointer-events-none';
@@ -36,6 +41,8 @@ const OPTION_ROW_CLASS =
   'flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-start text-sm text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 export interface SessionSortSheetProps {
+  view?: SessionView;
+  onViewChange?: (view: SessionView) => void;
   value: SessionSort;
   onChange: (value: SessionSort) => void;
   workspaceValue: WorkspaceFilter;
@@ -43,19 +50,22 @@ export interface SessionSortSheetProps {
   groupValue: SessionGroupBy;
   onGroupChange: (value: SessionGroupBy) => void;
   groupEnabled: boolean;
-  workspaces: readonly DaemonWorkspaceCapability[];
-  managedWorkspaces?: readonly ManagedSidebarWorkspaceOption[];
+  workspaceOptions: readonly WorkspaceFilterOption[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   questionEnabled?: boolean;
   createdAtEnabled?: boolean;
   detailed: boolean;
   onDetailedChange: (next: boolean) => void;
+  foldWorking?: boolean;
+  onFoldWorkingChange?: (next: boolean) => void;
   currentWorkspaceLabel: string;
   triggerClassName: string;
 }
 
 export function SessionSortSheet({
+  view = 'workspace',
+  onViewChange,
   value,
   onChange,
   workspaceValue,
@@ -63,14 +73,15 @@ export function SessionSortSheet({
   groupValue,
   onGroupChange,
   groupEnabled,
-  workspaces,
-  managedWorkspaces = [],
+  workspaceOptions,
   sortEnabled = true,
   recencyEnabled = false,
   questionEnabled = true,
   createdAtEnabled = false,
   detailed,
   onDetailedChange,
+  foldWorking = false,
+  onFoldWorkingChange,
   currentWorkspaceLabel,
   triggerClassName,
 }: SessionSortSheetProps) {
@@ -86,6 +97,42 @@ export function SessionSortSheet({
       setPage('root');
     }
   };
+
+  function radioGroup<T extends string>(
+    label: string,
+    options: readonly (readonly [T, string])[],
+    selected: T,
+    onSelect: (next: T) => void,
+  ) {
+    return (
+      <div className="flex flex-col gap-0.5" role="group" aria-label={label}>
+        <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">
+          {label}
+        </div>
+        {options.map(([option, key]) => (
+          <button
+            key={option}
+            type="button"
+            role="menuitemradio"
+            aria-checked={selected === option}
+            className={OPTION_ROW_CLASS}
+            onClick={() => {
+              onSelect(option);
+              handleOpenChange(false);
+            }}
+          >
+            <span className="min-w-0 flex-1 truncate">{t(key)}</span>
+            {selected === option && (
+              <CheckIcon
+                className="size-4 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        ))}
+      </div>
+    );
+  }
 
   const prevPageRef = useRef(page);
   useEffect(() => {
@@ -176,50 +223,26 @@ export function SessionSortSheet({
           >
             {page === 'root' ? (
               <div className="flex flex-col gap-3" role="menu">
-                {groupEnabled && (
-                  <div
-                    className="flex flex-col gap-0.5"
-                    role="group"
-                    aria-label={t('sidebar.groupBy')}
-                  >
-                    <div className="px-3 pb-1 text-xs font-medium text-muted-foreground">
-                      {t('sidebar.groupBy')}
-                    </div>
-                    {(
-                      [
-                        ['workspace', t('sidebar.groupWorkspace')],
-                        ['activityDate', t('sidebar.groupActivityDate')],
-                      ] as const
-                    ).map(([optionValue, label]) => {
-                      const checked = groupValue === optionValue;
-                      return (
-                        <button
-                          key={optionValue}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={checked}
-                          className={OPTION_ROW_CLASS}
-                          onClick={() => {
-                            onGroupChange(optionValue);
-                            handleOpenChange(false);
-                          }}
-                        >
-                          <span className="min-w-0 flex-1 truncate">
-                            {label}
-                          </span>
-                          {checked && (
-                            <CheckIcon
-                              className="size-4 shrink-0 text-primary"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                {onViewChange &&
+                  radioGroup(
+                    t('sidebar.viewBy'),
+                    SESSION_VIEW_OPTIONS,
+                    view,
+                    onViewChange,
+                  )}
+                {view === 'workspace' &&
+                  groupEnabled &&
+                  radioGroup(
+                    t('sidebar.groupBy'),
+                    [
+                      ['workspace', 'sidebar.groupWorkspace'],
+                      ['activityDate', 'sidebar.groupActivityDate'],
+                    ],
+                    groupValue,
+                    onGroupChange,
+                  )}
 
-                {sortEnabled && (
+                {view === 'workspace' && sortEnabled && (
                   <div
                     className="flex flex-col gap-0.5"
                     role="group"
@@ -356,6 +379,31 @@ export function SessionSortSheet({
                   })}
                 </div>
 
+                {onFoldWorkingChange && (
+                  <div className="border-t border-border/60 pt-2">
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={foldWorking}
+                      className={OPTION_ROW_CLASS}
+                      onClick={() => {
+                        onFoldWorkingChange(!foldWorking);
+                        handleOpenChange(false);
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 truncate">
+                        {t('sidebar.foldWorking')}
+                      </span>
+                      {foldWorking && (
+                        <CheckIcon
+                          className="size-4 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  </div>
+                )}
+
                 <div className="border-t border-border/60 pt-2">
                   <button
                     type="button"
@@ -387,10 +435,12 @@ export function SessionSortSheet({
                     className={OPTION_ROW_CLASS}
                     onClick={() => {
                       restoreSessionDisplayDefaults({
+                        onViewChange,
                         onGroupChange,
                         onWorkspaceChange,
                         onChange,
                         onDetailedChange,
+                        onFoldWorkingChange,
                         recencyEnabled,
                       });
                       handleOpenChange(false);
@@ -452,61 +502,27 @@ export function SessionSortSheet({
                     />
                   )}
                 </button>
-                {(workspaces.length > 0 || managedWorkspaces.length > 0) && (
+                {workspaceOptions.length > 0 && (
                   <div className="my-1 border-t border-border/60" />
                 )}
-                {workspaces.map((workspace) => {
-                  const filterValue: WorkspaceFilter = `workspace:${workspace.cwd}`;
-                  const checked = workspaceValue === filterValue;
-                  const label =
-                    workspace.kind === 'live'
-                      ? t('sidebar.liveSessions')
-                      : workspaceLabel(workspace);
+                {workspaceOptions.map((option) => {
+                  const checked = workspaceValue === option.value;
                   return (
                     <button
-                      key={workspace.id}
+                      key={option.value}
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
+                      aria-label={option.ariaLabel}
+                      title={option.title}
+                      data-workspace-execution={option.execution}
                       className={OPTION_ROW_CLASS}
                       onClick={() => {
-                        onWorkspaceChange(filterValue);
+                        onWorkspaceChange(option.value);
                         handleOpenChange(false);
                       }}
                     >
-                      <span className="min-w-0 flex-1 truncate" title={label}>
-                        {label}
-                      </span>
-                      {checked && (
-                        <CheckIcon
-                          className="size-4 shrink-0 text-primary"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-                {managedWorkspaces.map((workspace) => {
-                  const filterValue: WorkspaceFilter = `${MANAGED_WORKSPACE_FILTER_PREFIX}${workspace.workspaceId}`;
-                  const checked = workspaceValue === filterValue;
-                  return (
-                    <button
-                      key={filterValue}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={checked}
-                      className={OPTION_ROW_CLASS}
-                      onClick={() => {
-                        onWorkspaceChange(filterValue);
-                        handleOpenChange(false);
-                      }}
-                    >
-                      <span
-                        className="min-w-0 flex-1 truncate"
-                        title={workspace.label}
-                      >
-                        {workspace.label}
-                      </span>
+                      {option.content}
                       {checked && (
                         <CheckIcon
                           className="size-4 shrink-0 text-primary"

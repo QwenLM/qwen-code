@@ -81,3 +81,128 @@ describe('per-tool records identity', () => {
     expect(group?.tools[0]?.sourceRecordIds).toEqual(['tool-1']);
   });
 });
+
+describe('display-only background recovery', () => {
+  it('keeps display-only recovery notices without an awaiting marker', () => {
+    const backgroundTask = {
+      taskId: 'bg_aaaa0001',
+      kind: 'shell',
+      status: 'cancelled',
+      displayOnly: true,
+    };
+    expect(
+      transcriptBlocksToDaemonMessages([
+        block({
+          id: 'recovery-live',
+          kind: 'assistant',
+          text: 'Background shell bg_aaaa0001 was interrupted by daemon shutdown.',
+          streaming: false,
+          clientReceivedAt: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          meta: {
+            source: 'background_task_completed',
+            qwenDiscreteMessage: true,
+            backgroundTask,
+          },
+        }),
+      ]),
+    ).toMatchObject([
+      {
+        role: 'system',
+        source: 'background_task_completed',
+        data: { awaitingProcessing: false, displayOnly: true },
+      },
+    ]);
+    expect(
+      transcriptBlocksToDaemonMessages([
+        block({
+          id: 'recovery-history',
+          kind: 'status',
+          source: 'background_task_completed',
+          text: 'Background shell bg_aaaa0001 was interrupted by session close.',
+          data: backgroundTask,
+          clientReceivedAt: 2,
+          createdAt: 2,
+          updatedAt: 2,
+        }),
+      ]),
+    ).toMatchObject([
+      {
+        role: 'system',
+        source: 'background_task_completed',
+        data: { awaitingProcessing: false, displayOnly: true },
+      },
+    ]);
+  });
+
+  it('still suppresses a display-only agent completion when its tool card is loaded', () => {
+    const messages = transcriptBlocksToDaemonMessages([
+      block({
+        id: 'agent-tool',
+        kind: 'tool',
+        toolCallId: 'call_agent_1',
+        title: 'Agent',
+        status: 'completed',
+        preview: {},
+      }),
+      block({
+        id: 'agent-status',
+        kind: 'status',
+        source: 'background_task_completed',
+        text: 'Background agent completed.',
+        data: {
+          taskId: 'agent_1',
+          kind: 'agent',
+          status: 'completed',
+          toolUseId: 'call_agent_1',
+          displayOnly: true,
+        },
+        clientReceivedAt: 2,
+        createdAt: 2,
+        updatedAt: 2,
+      }),
+    ]);
+    expect(
+      messages.filter((m) => m.source === 'background_task_completed'),
+    ).toEqual([]);
+  });
+
+  it('keeps a display-only shell recovery notice visible even when its tool card is loaded', () => {
+    const messages = transcriptBlocksToDaemonMessages([
+      block({
+        id: 'shell-tool',
+        kind: 'tool',
+        toolCallId: 'call_shell_1',
+        title: 'Run shell command',
+        status: 'completed',
+        preview: {},
+      }),
+      block({
+        id: 'shell-status',
+        kind: 'status',
+        source: 'background_task_completed',
+        text: 'Background shell bg_aaaa0001 was interrupted by daemon shutdown.',
+        data: {
+          taskId: 'bg_aaaa0001',
+          kind: 'shell',
+          status: 'cancelled',
+          toolUseId: 'call_shell_1',
+          displayOnly: true,
+        },
+        clientReceivedAt: 2,
+        createdAt: 2,
+        updatedAt: 2,
+      }),
+    ]);
+    expect(
+      messages.filter((m) => m.source === 'background_task_completed'),
+    ).toMatchObject([
+      {
+        role: 'system',
+        source: 'background_task_completed',
+        data: { taskId: 'bg_aaaa0001', awaitingProcessing: false },
+      },
+    ]);
+  });
+});

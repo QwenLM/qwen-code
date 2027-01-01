@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
-import { runAutoMemoryExtractionByAgent } from './extractionAgentPlanner.js';
+import { extractIncrementally } from './incremental-extract.js';
 import { runManagedAutoMemoryDream } from './dream.js';
 import { DREAM_OPERATIONS_FILENAME } from './dream-operations.js';
 import { planManagedAutoMemoryDreamByAgent } from './dreamAgentPlanner.js';
@@ -29,8 +29,8 @@ import { resolveRelevantAutoMemoryPromptForQuery } from './recall.js';
 import { scanAutoMemoryTopicDocuments } from './scan.js';
 import { ensureAutoMemoryScaffold } from './store.js';
 
-vi.mock('./extractionAgentPlanner.js', () => ({
-  runAutoMemoryExtractionByAgent: vi.fn(),
+vi.mock('./incremental-extract.js', () => ({
+  extractIncrementally: vi.fn(),
 }));
 
 vi.mock('./dreamAgentPlanner.js', () => ({
@@ -95,7 +95,7 @@ describe('managed auto-memory lifecycle integration', () => {
     } as Config;
     vi.clearAllMocks();
     extractionCount = 0;
-    vi.mocked(runAutoMemoryExtractionByAgent).mockImplementation(
+    vi.mocked(extractIncrementally).mockImplementation(
       async (_config, root: string) => {
         extractionCount += 1;
         const topic = extractionCount > 1 ? 'reference' : 'user';
@@ -370,7 +370,7 @@ describe('managed auto-memory lifecycle integration', () => {
     const firstRun = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
-    vi.mocked(runAutoMemoryExtractionByAgent).mockImplementationOnce(
+    vi.mocked(extractIncrementally).mockImplementationOnce(
       async (_config, root: string) => {
         await firstRun;
         await writeMemoryDoc(

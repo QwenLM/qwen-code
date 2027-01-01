@@ -50,7 +50,7 @@ Out of scope: background polling, scheduled inference, autonomous dispatch, dura
 - Set `batchSize = 6` so a full 24-session route request splits evenly into 4 sub-batches (`6/6/6/6`), executing in 2 waves at concurrency `active < 2` (`batchSize * 4 === 24`).
 - Give each sub-batch its own `AbortController` timer defaulting to `25_000` ms (injectable via `createSupervisorTriage({ batchTimeoutMs })` for tests) combined with the outer request `signal` via `AbortSignal.any([signal, batchTimeout.signal])`. Clear each timer and detach its abort listener on settlement.
 - A single sub-batch timeout marks only that sub-batch as `timeout`, never aborts a healthy parallel sibling sub-batch, and never sets the global rate-limit flag.
-- Outer `signal` abort (client disconnect) cancels in-flight sub-batches immediately and prevents queued sub-batches from starting. Keep `active` incremented until settlement so stalled transports cannot exceed concurrency 2.
+- Outer `signal` abort (client disconnect) cancels in-flight sub-batches immediately and prevents queued sub-batches from starting. Losing workspace trust or closing the runtime generation also prevents queued sub-batches from starting: recheck both before each sub-batch. Keep `active` incremented until settlement so stalled transports cannot exceed concurrency 2.
 - Stop scheduling remaining sub-batches after HTTP 429 (`rateLimited`), retaining already completed results. Never retry automatically or switch routes.
 
 ### Per-item validation, diagnostics, and caching

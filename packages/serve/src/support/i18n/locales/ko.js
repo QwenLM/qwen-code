@@ -7,6 +7,127 @@
 // Korean translations for Qwen Code CLI
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    '자동 모드에서 작업 공간 외부의 파일을 읽으려면 수동 승인이 필요합니다.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    '자동 모드에서 작업 공간 외부에 파일을 쓰려면 수동 승인이 필요합니다.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    '자동 모드에서 작업 공간 외부에서 명령을 실행하려면 수동 승인이 필요합니다.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    '자동 모드에서 커밋을 수정하려면 수동 승인이 필요합니다.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    '자동 모드에서 이전에 동일한 작업을 차단했습니다. 직접 검토하세요.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    '자동 모드에서 이 작업의 연속 거부 횟수가 한도에 도달했습니다{{detail}}. 직접 검토하세요.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    '자동 모드에서 세션 거부 횟수가 한도에 도달했습니다{{detail}}. 직접 검토하세요.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    '자동 모드에서 여러 작업을 연속으로 분류하지 못했습니다. 이 작업을 직접 검토하세요.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요. 분류기 없이 계속하려면 기본 모드로 전환하는 것이 좋습니다.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    '자동 모드에서 이 작업을 분류하지 못했습니다{{detail}}. 직접 검토하세요.',
+  'Media upload failed. No video generation request was sent.':
+    '미디어 업로드에 실패했습니다. 동영상 생성 요청을 보내지 않았습니다.',
+  'Video submission timed out.': '동영상 제출 시간이 초과되었습니다.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 응답이 잘못되었습니다. 기본 URL과 동영상 프로토콜을 확인하세요.',
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    '동영상 서비스의 할당량 또는 잔액이 부족합니다. 크레딧과 청구 내역을 확인하세요.',
+  'Reopen this session to resume tracking.':
+    '세션을 다시 열어 추적을 계속하세요.',
+  'Reopen this session to resume downloading.':
+    '세션을 다시 열어 다운로드를 계속하세요.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    '동영상 상태 응답이 올바르지 않습니다. 기본 URL과 동영상 프로토콜을 확인한 후 세션을 다시 여세요.',
+  'Video task {{taskId}} completed.': '동영상 작업 {{taskId}} 완료.',
+  'Video task {{taskId}} partially completed.':
+    '동영상 작업 {{taskId}} 일부 완료.',
+  'Video task {{taskId}} failed.': '동영상 작업 {{taskId}} 실패.',
+  'Browse files with /artifacts.': '/artifacts 명령으로 파일을 확인하세요.',
+  'Video file': '동영상 파일',
+  'Last frame': '마지막 프레임',
+  'No failed video download to retry.':
+    '다시 시도할 실패한 동영상 다운로드가 없습니다.',
+  'Video download retry started.': '동영상 다운로드를 다시 시작했습니다.',
+  'Could not retry the video download.':
+    '동영상 다운로드를 다시 시도할 수 없습니다.',
+  'No background tasks.': '백그라운드 작업이 없습니다.',
+  'Background tasks ({{count}} total)': '백그라운드 작업(총 {{count}}개)',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    '팁: 빈 입력란에서 ↓ 키로 하단의 백그라운드 작업을 선택하고 Enter 키로 세부 정보와 실시간 진행 상황을 확인하세요.',
+  videos: '동영상',
+  'text to video': '텍스트로 동영상 생성',
+  'frames to video': '프레임으로 동영상 생성',
+  'reference to video': '참조 자료로 동영상 생성',
+  'video editing': '동영상 편집',
+  'video extension': '동영상 연장',
+  submitting: '제출 중',
+  submission_unknown: '제출 결과 불명',
+  queued: '대기열에 있음',
+  running: '실행 중',
+  downloading: '다운로드 중',
+  download_failed: '다운로드 실패',
+  publishing: '게시 중',
+  partial: '일부 완료',
+  completed: '완료',
+  failed: '실패',
+  unavailable: '사용 불가',
+  paused: '일시 중지됨',
+  pending: '대기 중',
+  saved: '저장됨',
+  registered: '등록됨',
+  '1 task done': '작업 1개 완료',
+  '{{count}} tasks done': '작업 {{count}}개 완료',
+  'Video generation failed or was canceled.':
+    '동영상 생성이 실패했거나 취소되었습니다.',
+  'Remote video task is no longer available.':
+    '원격 동영상 작업을 더 이상 사용할 수 없습니다.',
+  'Video saved. Last frame unavailable.':
+    '동영상을 저장했습니다. 마지막 프레임은 사용할 수 없습니다.',
+  'Last frame saved. Video unavailable.':
+    '마지막 프레임을 저장했습니다. 동영상은 사용할 수 없습니다.',
+  'Some generated files could not be downloaded.':
+    '일부 생성 파일을 다운로드하지 못했습니다.',
+  'Video task tracking paused. Reopen this session to retry.':
+    '동영상 작업 추적을 일시 중지했습니다. 세션을 다시 열어 재시도하세요.',
+  'Restore the original video route and credentials to resume.':
+    '계속하려면 기존 동영상 서비스 설정과 인증 정보를 복원하세요.',
+  'Restore video service authorization to resume.':
+    '계속하려면 동영상 서비스 인증을 복원하세요.',
+  'Status temporarily unavailable. Retrying.':
+    '일시적으로 상태를 확인할 수 없어 다시 시도합니다.',
+  'File saved. Reopen this session to retry artifact registration.':
+    '파일을 저장했습니다. 세션을 다시 열어 결과물 등록을 재시도하세요.',
+  'Saved output is missing or has changed.':
+    '저장된 파일이 없거나 변경되었습니다.',
+  'File saved. Retrying artifact registration.':
+    '파일을 저장했습니다. 결과물 등록을 다시 시도합니다.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    '제출이 확인되지 않았습니다. 공급자의 작업 ID를 받지 못해 백그라운드 추적이 비활성화되었습니다. 공급자에게 확인하기 전에는 다시 제출하지 마세요.',
+  Artifacts: '결과물',
+  'Browse files produced across workspace sessions':
+    '작업 공간의 여러 세션에서 생성된 파일 찾아보기',
+  'Current session': '현재 세션',
+  'Previous sessions': '이전 세션',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ 선택 · Enter 열기 · Space 미리 보기 · Esc 닫기',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ 선택 · Enter 열기 · Esc 뒤로',
+  'Esc Back': 'Esc 뒤로',
+  'Loading artifacts…': '결과물 로드 중…',
+  'No matching artifacts': '일치하는 결과물이 없습니다',
+  'No artifacts in this workspace': '이 작업 공간에 결과물이 없습니다',
+  'Some sessions could not be read.': '일부 세션을 읽지 못했습니다.',
+  'Artifacts are unavailable in this workspace.':
+    '이 작업 공간에서는 결과물을 사용할 수 없습니다.',
+  'File changed or unavailable. Check the original path and file type.':
+    '파일이 변경되었거나 사용할 수 없습니다. 원래 경로와 파일 형식을 확인하세요.',
+  'Opening files requires a local desktop.':
+    '파일을 열려면 로컬 데스크톱이 필요합니다.',
+  'Could not open this file. Check the path and default application.':
+    '파일을 열 수 없습니다. 경로와 기본 앱을 확인하세요.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'PNG를 미리 볼 수 없습니다. Esc를 누른 다음 Enter를 눌러 로컬에서 여세요.',
   user: '사용자',
   assistant: '어시스턴트',
   thinking: '생각',
@@ -87,6 +208,8 @@ export default {
     '확장에서 제공하는 MCP 서버는 즐겨찾기에 추가할 수 없습니다.',
   'User level': '사용자 수준',
   'Project level': '프로젝트 수준',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    '클립보드 텍스트가 {{limit}} MiB 제한을 초과합니다. 더 적은 양의 텍스트를 붙여넣어 보세요.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     '네이티브 클립보드 모듈을 불러오지 못해 클립보드 이미지 붙여넣기를 사용할 수 없습니다. Qwen Code를 다시 설치하거나 npm 설치 방법을 사용하세요.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
@@ -125,6 +248,15 @@ export default {
   'Claude plugin marketplace': 'Claude 플러그인 마켓플레이스',
   Commands: '명령',
   'Components:': '구성 요소:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': '실행되지 않음: {{reason}}',
+  'Skipped:': '건너뜀:',
+  'hooks for {{events}}': '{{events}} 훅',
+  'Failures:': '실패:',
+  '{{count}} in this session, last: {{failure}}':
+    '이 세션에서 {{count}}회, 최근: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    '다른 Mod가 비활성화되거나 제거되었습니다. 나머지를 실행하려면 다시 시작하세요',
   'Could not load this marketplace.': '이 마켓플레이스를 불러오지 못했습니다.',
   'Current: {{scope}}': '현재: {{scope}}',
   Disabled: '사용 안 함',
@@ -300,6 +432,7 @@ export default {
   'toolDisplayName.McpEvents': 'MCP 이벤트',
   'toolDisplayName.SubscribeMcpEvent': 'MCP 이벤트 구독',
   'toolDisplayName.ImageGen': '이미지 생성',
+  'toolDisplayName.VideoGen': '동영상 생성',
   'toolDisplayName.DownsampleImage': '이미지 다운샘플',
   'toolDisplayName.DownscaleVideo': '동영상 축소',
   'toolDisplayName.DownsampleAudio': '오디오 다운샘플',
@@ -315,6 +448,7 @@ export default {
   'toolDisplayName.ConvertImage': '이미지 변환',
   'toolDisplayName.TranscribeAudio': '오디오 전사',
   'toolDisplayName.RecallMediaMemory': '미디어 메모리 불러오기',
+  'toolDisplayName.GetContextRemaining': '남은 컨텍스트 확인',
   '[fixed-only: runs via media policies, not the model]':
     '[고정 전용: 미디어 정책으로 실행되며 모델이 호출하지 않음]',
   '↑ to manage attachments': '↑로 첨부 파일 관리',
@@ -1052,6 +1186,9 @@ export default {
     '이 워크스페이스에서 활성화된 확장 기능이 없습니다. 설치된 모든 버전을 보려면 --all을 사용하세요.',
   'Removes unreferenced versioned extensions.':
     '참조되지 않은 버전 지정 확장 기능을 제거합니다.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    '로컬 확장의 Mod를 검사하고 Qwen Code에서 실행되는 항목을 나열합니다.',
+  'The directory of the extension.': '확장의 디렉터리입니다.',
   'Show what would be pruned without modifying disk or store state.':
     '디스크나 저장소 상태를 변경하지 않고 정리될 항목을 표시합니다.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1421,12 +1558,12 @@ export default {
   'No managed auto-memory entries matched: {{query}}':
     '일치하는 관리 자동 메모리 항목이 없습니다: {{query}}',
   'Bind a GitHub pull request to this session': '이 세션에 GitHub PR 연결',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '사용법: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': '이 세션에 연결된 PR이 없습니다.',
   'Bound PRs: {{list}}': '연결된 PR: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    '잘못된 PR 참조입니다. 사용법: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    '잘못된 PR 참조입니다. 사용법: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'gh를 통해 PR #{{number}}을(를) 확인할 수 없습니다. 대신 전체 PR URL을 전달하세요.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2152,6 +2289,9 @@ export default {
   'Background agent needs approval': '백그라운드 에이전트 승인 필요',
   'Approve or deny the request above': '위의 요청을 승인하거나 거부하세요',
   'from nested agent': '중첩 에이전트에서',
+  'Requested by {{agent}}': '{{agent}}의 요청',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}"이(가) 승인을 기다리고 있습니다. 입력을 보내거나 지우면 응답할 수 있습니다.',
   Running: '실행 중',
   Pausing: '일시 중지 중',
   Paused: '일시 중지됨',
@@ -2967,4 +3107,19 @@ export default {
     '메모리는 참고용 맥락이며 강제 규칙이 아닙니다. 반드시 적용해야 하는 규칙에는 /permissions를 사용하세요.',
   'advisory context only; use /permissions for enforced rules':
     '참고용 맥락만 해당; 강제 규칙에는 /permissions 사용',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR 종속성 설정됨: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'PR 종속성 지워짐: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR 종속성은 GitHub HTTPS pull request URL만 지원합니다.',
+  'A PR cannot depend on itself.': 'PR은 자기 자신에 종속될 수 없습니다.',
+  'Cannot set a dependency on a review or verify PR.':
+    '리뷰 또는 검증 PR에는 종속성을 설정할 수 없습니다.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'PR #{{number}}에 여러 바인딩이 일치하여 종속 대상으로 선택할 수 없습니다.',
+  'Failed to update PR dependency: {{message}}':
+    'PR 종속성 업데이트 실패: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR 종속성이 충돌합니다. /pr 명령으로 새로 고친 후 다시 시도하세요.',
+  'Failed to update PR dependency.': 'PR 종속성 업데이트 실패.',
 };

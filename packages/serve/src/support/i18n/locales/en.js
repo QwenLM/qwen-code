@@ -8,6 +8,132 @@
 // The key serves as both the translation key and the default English text
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'Reads outside the workspace require manual approval in AUTO mode.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'Writes outside the workspace require manual approval in AUTO mode.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'Commands outside the workspace require manual approval in AUTO mode.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'Rewriting a commit requires manual approval in AUTO mode.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'Auto mode previously blocked this exact action. Review it manually.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'Auto mode reached its session denial limit{{detail}}. Review it manually.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'Auto mode could not classify consecutive actions. Review this action manually.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.",
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    "Auto Mode couldn't classify this action{{detail}}. Review it manually.",
+  'Media upload failed. No video generation request was sent.':
+    'Media upload failed. No video generation request was sent.',
+  'Video submission timed out.': 'Video submission timed out.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Invalid JSON response. Check the Base URL and video protocol.',
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'Video service quota or balance exhausted. Check your credits and billing.',
+  'Reopen this session to resume tracking.':
+    'Reopen this session to resume tracking.',
+  'Reopen this session to resume downloading.':
+    'Reopen this session to resume downloading.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.',
+  'Video task {{taskId}} completed.': 'Video task {{taskId}} completed.',
+  'Video task {{taskId}} partially completed.':
+    'Video task {{taskId}} partially completed.',
+  'Video task {{taskId}} failed.': 'Video task {{taskId}} failed.',
+  'Browse files with /artifacts.': 'Browse files with /artifacts.',
+  'Video file': 'Video file',
+  'Last frame': 'Last frame',
+  'No failed video download to retry.': 'No failed video download to retry.',
+  'Video download retry started.': 'Video download retry started.',
+  'Could not retry the video download.': 'Could not retry the video download.',
+  'No background tasks.': 'No background tasks.',
+  'Background tasks ({{count}} total)': 'Background tasks ({{count}} total)',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.',
+  videos: 'videos',
+  'text to video': 'text to video',
+  'frames to video': 'frames to video',
+  'reference to video': 'reference to video',
+  'video editing': 'video editing',
+  'video extension': 'video extension',
+  submitting: 'submitting',
+  submission_unknown: 'submission_unknown',
+  queued: 'queued',
+  running: 'running',
+  downloading: 'downloading',
+  download_failed: 'download_failed',
+  publishing: 'publishing',
+  partial: 'partial',
+  completed: 'completed',
+  failed: 'failed',
+  unavailable: 'unavailable',
+  paused: 'paused',
+  pending: 'pending',
+  saved: 'saved',
+  registered: 'registered',
+  '1 task done': '1 task done',
+  '{{count}} tasks done': '{{count}} tasks done',
+  'Video generation failed or was canceled.':
+    'Video generation failed or was canceled.',
+  'Remote video task is no longer available.':
+    'Remote video task is no longer available.',
+  'Video saved. Last frame unavailable.':
+    'Video saved. Last frame unavailable.',
+  'Last frame saved. Video unavailable.':
+    'Last frame saved. Video unavailable.',
+  'Some generated files could not be downloaded.':
+    'Some generated files could not be downloaded.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'Video task tracking paused. Reopen this session to retry.',
+  'Restore the original video route and credentials to resume.':
+    'Restore the original video route and credentials to resume.',
+  'Restore video service authorization to resume.':
+    'Restore video service authorization to resume.',
+  'Status temporarily unavailable. Retrying.':
+    'Status temporarily unavailable. Retrying.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'File saved. Reopen this session to retry artifact registration.',
+  'Saved output is missing or has changed.':
+    'Saved output is missing or has changed.',
+  'File saved. Retrying artifact registration.':
+    'File saved. Retrying artifact registration.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.',
+  Usage: 'Usage',
+  Account: 'Account',
+  'Subscription plan': 'Subscription plan',
+  'Remaining credits': 'Remaining credits',
+  'Credits exhausted': 'Credits exhausted',
+  'Estimated weekly reset': 'Estimated weekly reset',
+  'Weekly reset': 'Weekly reset',
+  Artifacts: 'Artifacts',
+  'Browse files produced across workspace sessions':
+    'Browse files produced across workspace sessions',
+  'Current session': 'Current session',
+  'Previous sessions': 'Previous sessions',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Select · Enter Open · Space Preview · Esc Close',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ Select · Enter Open · Esc Back',
+  'Esc Back': 'Esc Back',
+  'Loading artifacts…': 'Loading artifacts…',
+  'No matching artifacts': 'No matching artifacts',
+  'No artifacts in this workspace': 'No artifacts in this workspace',
+  'Some sessions could not be read.': 'Some sessions could not be read.',
+  'Artifacts are unavailable in this workspace.':
+    'Artifacts are unavailable in this workspace.',
+  'File changed or unavailable. Check the original path and file type.':
+    'File changed or unavailable. Check the original path and file type.',
+  'Opening files requires a local desktop.':
+    'Opening files requires a local desktop.',
+  'Could not open this file. Check the path and default application.':
+    'Could not open this file. Check the path and default application.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'PNG preview unavailable. Press Esc, then Enter to open locally.',
   user: 'user',
   assistant: 'assistant',
   thinking: 'thinking',
@@ -90,6 +216,8 @@ export default {
 
   'User level': 'User level',
   'Project level': 'Project level',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
@@ -131,6 +259,15 @@ export default {
   'Claude plugin marketplace': 'Claude plugin marketplace',
   Commands: 'Commands',
   'Components:': 'Components:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'not running: {{reason}}',
+  'Skipped:': 'Skipped:',
+  'hooks for {{events}}': 'hooks for {{events}}',
+  'Failures:': 'Failures:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} in this session, last: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'another Mod was disabled or removed; restart to run the rest',
   'Could not load this marketplace.': 'Could not load this marketplace.',
   'Current: {{scope}}': 'Current: {{scope}}',
   Disabled: 'Disabled',
@@ -293,6 +430,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'toolDisplayName.ListSubSessions',
   'toolDisplayName.WaitSubSessions': 'toolDisplayName.WaitSubSessions',
   'toolDisplayName.ListAgents': 'toolDisplayName.ListAgents',
+  'toolDisplayName.GetContextRemaining': 'toolDisplayName.GetContextRemaining',
   'toolDisplayName.TaskCreate': 'toolDisplayName.TaskCreate',
   'toolDisplayName.TaskUpdate': 'toolDisplayName.TaskUpdate',
   'toolDisplayName.TaskList': 'toolDisplayName.TaskList',
@@ -313,6 +451,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'toolDisplayName.ReadMcpResource',
   'toolDisplayName.McpEvents': 'toolDisplayName.McpEvents',
   'toolDisplayName.SubscribeMcpEvent': 'toolDisplayName.SubscribeMcpEvent',
+  'toolDisplayName.VideoGen': 'toolDisplayName.VideoGen',
   'toolDisplayName.ImageGen': 'toolDisplayName.ImageGen',
   'toolDisplayName.DownsampleImage': 'toolDisplayName.DownsampleImage',
   'toolDisplayName.DownscaleVideo': 'toolDisplayName.DownscaleVideo',
@@ -1126,6 +1265,9 @@ export default {
     'No extensions active in this workspace. Use --all to see all installed versions.',
   'Removes unreferenced versioned extensions.':
     'Removes unreferenced versioned extensions.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'Checks the Mod in a local extension and lists what runs in Qwen Code.',
+  'The directory of the extension.': 'The directory of the extension.',
   'Show what would be pruned without modifying disk or store state.':
     'Show what would be pruned without modifying disk or store state.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1534,12 +1676,12 @@ export default {
     'No managed auto-memory entries matched: {{query}}',
   'Bind a GitHub pull request to this session':
     'Bind a GitHub pull request to this session',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'No PRs bound to this session.',
   'Bound PRs: {{list}}': 'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1724,8 +1866,8 @@ export default {
     'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, [model-id] to switch immediately).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1749,6 +1891,15 @@ export default {
     'Persist the model selection to the user settings (global scope)',
   'Select Fast Model': 'Select Fast Model',
   'Select Vision Model': 'Select Vision Model',
+  'Video API': 'Video API',
+  'Video Model': 'Video Model',
+  'Select Video Model': 'Select Video Model',
+  'Selected video model is unavailable.':
+    'Selected video model is unavailable.',
+  'Set the model used to generate videos':
+    'Set the model used to generate videos',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.',
   'Select Image Model': 'Select Image Model',
   'Select Compaction Model': 'Select Compaction Model',
   'Select Voice Model': 'Select Voice Model',
@@ -2344,6 +2495,9 @@ export default {
   'Background agent needs approval': 'Background agent needs approval',
   'Approve or deny the request above': 'Approve or deny the request above',
   'from nested agent': 'from nested agent',
+  'Requested by {{agent}}': 'Requested by {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    '"{{agent}}" needs your approval. Send or clear your input to answer.',
   Running: 'Running',
   Pausing: 'Pausing',
   Paused: 'Paused',
@@ -2688,8 +2842,10 @@ export default {
     '(Use ↑ ↓ arrows to navigate, Enter to select, Ctrl+C to exit)\n',
   'Switch to plan mode or exit plan mode':
     'Switch to plan mode or exit plan mode',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.',
+  'Set the reasoning effort for the current model.':
+    'Set the reasoning effort for the current model.',
+  'The current model does not expose reasoning effort tiers.':
+    'The current model does not expose reasoning effort tiers.',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).',
   'It is saved but does not apply while this workspace is untrusted.':
@@ -3227,4 +3383,19 @@ export default {
     'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
   'advisory context only; use /permissions for enforced rules':
     'advisory context only; use /permissions for enforced rules',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'PR dependency set: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'PR dependency cleared: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'PR dependencies are supported only for GitHub HTTPS pull request URLs.',
+  'A PR cannot depend on itself.': 'A PR cannot depend on itself.',
+  'Cannot set a dependency on a review or verify PR.':
+    'Cannot set a dependency on a review or verify PR.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'Multiple bindings match PR #{{number}}; cannot choose a dependency target.',
+  'Failed to update PR dependency: {{message}}':
+    'Failed to update PR dependency: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'PR dependency conflict. Refresh with /pr before retrying.',
+  'Failed to update PR dependency.': 'Failed to update PR dependency.',
 };

@@ -1632,11 +1632,27 @@ describe('fetchGitHubPullRequestView', () => {
     expect(options.env).not.toHaveProperty('GH_REPO');
   });
 
+  it.each(['github.com:8443', 'ghe:80', '[::1]:8443'])(
+    'pins the port for a single PR view on %s',
+    async (host) => {
+      mockGhSuccess(ghPrView());
+      await fetchGitHubPullRequestView(
+        `https://user:pw@${host}/o/r/pull/7/files?x=1#y`,
+        tmp.dir,
+      );
+      expect(mockExecFile.mock.calls[0]?.[1]).toEqual([
+        'pr',
+        'view',
+        '7',
+        '--repo',
+        `${host}/o/r`,
+        '--json',
+        expect.any(String),
+      ]);
+    },
+  );
+
   it.each([
-    [
-      'https://user:pw@github.com:8443/o/r/pull/7/files?x=1#y',
-      'https://github.com:8443/o/r/pull/7',
-    ],
     [
       'https://github.com/O.rg/R_e-po/pull/7.diff',
       'https://github.com/O.rg/R_e-po/pull/7',
@@ -1950,7 +1966,7 @@ describe('fetchGitHubPullRequestFiles', () => {
         'view',
         '7',
         '--json',
-        'files,additions,deletions,headRefOid,changedFiles',
+        'files,additions,deletions,headRefOid,changedFiles,id,url',
         '--repo',
         'o/r',
       ],
@@ -1995,7 +2011,7 @@ describe('fetchGitHubPullRequestFiles', () => {
         'view',
         '7',
         '--json',
-        'files,additions,deletions,headRefOid,changedFiles',
+        'files,additions,deletions,headRefOid,changedFiles,id,url',
       ],
     );
     const result = await fetchGitHubPullRequestFiles(repo, 7);
@@ -2017,7 +2033,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'other/repo',
     ]);
@@ -2037,7 +2053,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'ghe.corp/other/repo',
     ]);
@@ -2057,7 +2073,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'ghe.corp:8443/other/repo',
     ]);
@@ -2722,12 +2738,36 @@ describe('fetchPullRequestByReference', () => {
     expect(opts.cwd).toBe(repo);
   });
 
-  it('passes a URL reference through unchanged', async () => {
-    const url = 'https://github.example.com/o/r/pull/5';
+  it('pins --repo and stays in cwd with skipGitRootLookup', async () => {
+    const subdir = path.join(tmp.repo(), 'packages', 'sub');
+    fs.mkdirSync(subdir, { recursive: true });
+    const url = 'https://github.com/org/upstream/pull/77';
+    mockGhSuccess({ number: 77, url, state: 'OPEN' }, [
+      'pr',
+      'view',
+      '77',
+      '--repo',
+      'org/upstream',
+      '--json',
+      'number,url,state',
+    ]);
+    const res = await fetchPullRequestByReference(subdir, '77', undefined, {
+      repo: 'org/upstream',
+      skipGitRootLookup: true,
+    });
+    expect(res).toEqual({ status: 'pr', number: 77, url, state: 'open' });
+    expect((mockExecFile.mock.calls[0][2] as { cwd: string }).cwd).toBe(subdir);
+  });
+
+  it.each([
+    ['github.example.com', ['https://github.example.com/o/r/pull/5']],
+    ['ghe.example.com:80', ['5', '--repo', 'ghe.example.com:80/o/r']],
+  ])('resolves a PR URL on %s without losing the port', async (host, args) => {
+    const url = `https://${host}/o/r/pull/5`;
     mockGhSuccess({ number: 5, url, state: 'MERGED' }, [
       'pr',
       'view',
-      url,
+      ...args,
       '--json',
       'number,url,state',
     ]);
@@ -3423,6 +3463,22 @@ describe('GitHub PR comment activity', () => {
     expect(queryArg).toContain('isResolved');
     expect(queryArg).toContain('comments(first: 1)');
     expect(queryArg).toContain('pullRequestReview { state }');
+    expect(queryArg).toContain('headRefOid');
+    expect(queryArg).toMatch(
+      /timelineItems\(last: 20, itemTypes: \[REVIEW_REQUESTED_EVENT\]\)\s*\{\s*pageInfo \{ hasPreviousPage \}/,
+    );
+    expect(queryArg).toMatch(
+      /reviewRequests\(first: 20\)\s*\{\s*pageInfo \{ hasNextPage \}/,
+    );
+    expect(queryArg).toContain('requestedReviewer');
+    expect(queryArg).toMatch(
+      /latest: comments\(last: 1\) \{ nodes \{ id state \} \}/,
+    );
+    expect(queryArg).toContain('commit { oid }');
+    expect(queryArg).toMatch(
+      /latestOpinionatedReviews\(last: 20\)\s*\{\s*pageInfo \{ hasPreviousPage \}/,
+    );
+    expect(queryArg).not.toContain('pushedDate');
     expect(queryArg).not.toContain('reviews(last: 100)');
     expect(queryArg).not.toContain('comments(last: 100)');
     const overlongParseableTs = `2026-12-01T12:00:00.${'0'.repeat(58)}Z`;

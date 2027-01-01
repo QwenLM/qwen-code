@@ -352,6 +352,32 @@ describe('MonitorTaskDetail enhancements', () => {
     expect(container.textContent).not.toContain('工作目录');
   });
 
+  it.each(['running', 'failed'] as const)(
+    'says who reads the events of an MCP subscription (%s)',
+    async (status) => {
+      actions.getTasks.mockRejectedValue(new Error('502 gateway timeout'));
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { container } = mount(
+          makeMonitorTask({
+            status,
+            eventCount: 4,
+            recentEvents: undefined,
+            source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+          }),
+        );
+        await flush();
+        expect(container.textContent).toContain(
+          'The agent reads them with the mcp_events tool.',
+        );
+        expect(container.textContent).not.toContain('Upgrade the daemon');
+        expect(container.textContent).not.toContain('Could not load');
+      } finally {
+        warnSpy.mockRestore();
+      }
+    },
+  );
+
   it('loads settled monitor events on demand when the initial snapshot omitted them', async () => {
     const settled = makeMonitorTask({
       status: 'completed',

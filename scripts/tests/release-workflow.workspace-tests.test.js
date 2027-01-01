@@ -32,6 +32,7 @@ describe('release workspace test group routing', () => {
     );
     for (const dedicated of [
       '@qwen-code/qwen-code',
+      '@qwen-code/serve',
       '@qwen-code/qwen-code-core',
       '@qwen-code/web-shell',
     ]) {
@@ -42,23 +43,23 @@ describe('release workspace test group routing', () => {
   it.skipIf(process.platform === 'win32')(
     'routes dedicated groups and dynamically discovered other workspaces with fail-closed validation',
     () => {
-      for (const [group, shard, expectedWorkspace, expectedLog] of [
+      for (const [group, shard, expectedWorkspaces, expectedLog] of [
         [
           'cli',
           '1/4',
-          '--workspace=@qwen-code/qwen-code',
+          ['--workspace=@qwen-code/qwen-code', '--workspace=@qwen-code/serve'],
           'workspace-tests-cli-1-4.log',
         ],
         [
           'core',
           '2/2',
-          '--workspace=@qwen-code/qwen-code-core',
+          ['--workspace=@qwen-code/qwen-code-core'],
           'workspace-tests-core-2-2.log',
         ],
         [
           'web-shell',
           '1/2',
-          '--workspace=@qwen-code/web-shell',
+          ['--workspace=@qwen-code/web-shell'],
           'workspace-tests-web-shell-1-2.log',
         ],
       ]) {
@@ -93,7 +94,7 @@ describe('release workspace test group routing', () => {
           expect(args, group).toEqual([
             'run',
             'test:ci',
-            expectedWorkspace,
+            ...expectedWorkspaces,
             '--',
             '--coverage.enabled=false',
             `--shard=${shard}`,
@@ -144,7 +145,6 @@ describe('release workspace test group routing', () => {
           'run',
           'test:ci',
           '--workspace=@qwen-code/acp-bridge',
-          '--workspace=@qwen-code/serve',
           '--',
           '--coverage.enabled=false',
           '--retry=2',

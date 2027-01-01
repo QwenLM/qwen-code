@@ -33,7 +33,7 @@ export interface GitHubPrsFilterBarProps {
   onQuickFilterChange: (filter: GitHubPrQuickFilter) => void;
   sortOrder: GitHubPrSortOrder;
   onSortOrderChange: (order: GitHubPrSortOrder) => void;
-  counts: PrQuickFilterCounts;
+  counts?: PrQuickFilterCounts;
   truncated: boolean;
   loadedCount: number;
   limit: number;
@@ -78,6 +78,7 @@ export function GitHubPrsFilterBar({
   const localOnlyHint = isLocalOnlySearchQuery(searchInput);
 
   const chipCount = (filter: GitHubPrQuickFilter): number | null => {
+    if (!counts) return null;
     switch (filter) {
       case 'all':
         return counts.all;

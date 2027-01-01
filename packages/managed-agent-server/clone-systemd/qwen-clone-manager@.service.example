@@ -1,0 +1,15 @@
+# Not installable. The external guard must outlive all roles (D69).
+[Unit]
+Description=Disabled Clone manager reference (%i)
+RefuseManualStart=yes
+Requisite=qwen-clone-guard@%i.service
+After=qwen-clone-guard@%i.service
+
+[Service]
+Type=notify
+User=root
+Group=root
+Slice=qwenclone.slice
+Restart=no
+KillMode=control-group
+ExecStart=/usr/bin/false

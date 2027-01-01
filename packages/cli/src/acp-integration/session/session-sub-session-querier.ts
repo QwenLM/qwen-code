@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import type { SubSessionQuerier } from '@qwen-code/qwen-code-core';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
+import type { SubSessionRequester } from './sub-session-request.js';
 
 /**
  * Build the querier that forwards `list_sub_sessions` / `wait_sub_sessions` to
@@ -17,10 +18,7 @@ import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.j
  * aborted call sends the matching `cancelSubSessionQuery`.
  */
 export function createSubSessionQuerier(
-  request: (
-    method: string,
-    params: Record<string, unknown>,
-  ) => Promise<Record<string, unknown>>,
+  request: SubSessionRequester,
 ): SubSessionQuerier {
   return async (query, signal) => {
     signal.throwIfAborted();

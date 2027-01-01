@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 import { Box } from 'ink';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { findProviderByCredentials } from '@qwen-code/qwen-code-core/providers/all-providers.js';
@@ -14,7 +14,9 @@ import { Tips } from './Tips.js';
 import { useSettings } from '../contexts/SettingsContext.js';
 import { useConfig } from '../contexts/ConfigContext.js';
 import { useUIState } from '../contexts/UIStateContext.js';
+import { UIActionsContext } from '../contexts/UIActionsContext.js';
 import { resolveCustomBanner } from '../utils/customBanner.js';
+import { recordRenderedBannerContextFiles } from '../utils/system-notice.js';
 
 interface AppHeaderProps {
   version: string;
@@ -50,14 +52,17 @@ function getAuthDisplayType(
 export const AppHeader = ({ version }: AppHeaderProps) => {
   const settings = useSettings();
   const config = useConfig();
+  const uiActions = useContext(UIActionsContext);
   const contentGeneratorConfig = config.getContentGeneratorConfig();
   const authType = contentGeneratorConfig?.authType;
   const { currentModel } = useUIState();
   const model = config.getModelsConfig().getModelDisplayName(currentModel);
   const targetDir = config.getTargetDir();
+  const contextFiles = config.getContextFilePaths?.() ?? [];
   const showBanner =
     !config.getScreenReader() && !settings.merged.ui?.hideBanner;
   const showTips = !(settings.merged.ui?.hideTips || config.getScreenReader());
+  recordRenderedBannerContextFiles(config, showBanner ? contextFiles : []);
 
   const authDisplayType = getAuthDisplayType(
     authType,
@@ -86,6 +91,10 @@ export const AppHeader = ({ version }: AppHeaderProps) => {
           }
           model={model}
           workingDirectory={targetDir}
+          contextFiles={contextFiles}
+          onModelClick={
+            uiActions ? () => uiActions.openModelDialog() : undefined
+          }
           customAsciiArt={resolvedBanner?.asciiArt}
           customBannerTitle={resolvedBanner?.title}
           customBannerSubtitle={resolvedBanner?.subtitle}

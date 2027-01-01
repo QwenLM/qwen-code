@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkerEnvironmentRouting;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import jakarta.websocket.server.ServerContainer;
 import org.junit.jupiter.api.Test;
@@ -68,8 +69,9 @@ class RuntimeBrokerDefaultOnTest {
             com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver> terminalResolvers;
 
     @Test
-    void defaultCombinationBootsWithTheYmlDefaultsBound() {
+    void defaultCombinationBootsWithTheYmlDefaultsBound(@Autowired WorkerEnvironmentRouting.Source source) {
         assertThat(runtimeWarmer).isInstanceOf(EmbeddedRuntimeBroker.class);
+        assertThat(source).isSameAs(runtimeWarmer);
         var broker = properties.getRuntimeBroker();
         assertThat(broker.isDurableLocalProcess()).isTrue();
         assertThat(broker.isTrustedLocalRebootRecovery()).isTrue();

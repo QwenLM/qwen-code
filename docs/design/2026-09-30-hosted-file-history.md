@@ -135,6 +135,13 @@ repair, submit a new request ID. Busy/capacity refusals can reuse the same ID;
 completed receipts are always replayed by the original ID. Unknown
 acquisition/bind/release outcomes block.
 
+A running background Shell or Monitor does not stop later turns that share its
+runtime Session from binding, backing up or recording file history. It only
+refuses an undo, as a held Hook does, because restoring files under a live
+process is unsafe. The runtime refuses before changing any file, so the Harness
+clears the pending state and returns `409 hosted_file_history_refused` without
+blocking the Session.
+
 Rewind restores the state at the start of the target prompt, including changes
 from later prompts. Snapshots remain available, so choosing a later target after
 an earlier rewind can move files forward again. Newly created directories remain.

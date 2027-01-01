@@ -54,6 +54,14 @@ const ISSUE_REASONS: Record<
     unsupported_role: 'النموذج لا يدعم توليد النص',
     missing_credential: 'مفتاح API مفقود',
   },
+
+  ja: {
+    malformed_selector: 'セレクターの形式が無効です',
+    no_active_auth: '有効なモデル認証がありません',
+    model_not_found: 'モデルが設定されていません',
+    unsupported_role: 'モデルはテキスト生成に対応していません',
+    missing_credential: 'API キーがありません',
+  },
 };
 
 const STRIP_LABEL: Record<WebShellLanguage, string> = {
@@ -62,6 +70,7 @@ const STRIP_LABEL: Record<WebShellLanguage, string> = {
   'zh-TW': '快速模型無法使用',
   ru: 'Быстрая модель недоступна',
   ar: 'النموذج السريع غير متاح',
+  ja: '高速モデルは利用できません',
 };
 
 function formatDetail(
@@ -82,6 +91,8 @@ function formatDetail(
       return `Быстрая модель недоступна${model}: ${reason}. Откройте настройки модели.`;
     case 'ar':
       return `النموذج السريع غير متاح${model}: ${reason}. افتح إعدادات النموذج.`;
+    case 'ja':
+      return `高速モデルは利用できません${model}：${reason}。モデル設定を開いてください。`;
     default:
       return `Fast model unavailable${model}: ${reason}. Open model settings.`;
   }

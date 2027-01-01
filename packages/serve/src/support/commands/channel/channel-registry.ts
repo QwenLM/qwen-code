@@ -18,6 +18,7 @@ export interface ChannelTypeDescriptor {
 }
 
 const registry = new Map<string, ChannelPlugin>();
+const builtinChannelTypes = new Set<string>();
 let builtinsPromise: Promise<void> | null = null;
 export const UNSAFE_OBJECT_KEYS = new Set([
   '__proto__',
@@ -452,6 +453,7 @@ function ensureBuiltins(): Promise<void> {
       for (let i = 0; i < results.length; i++) {
         const result = results[i]!;
         if (result.status === 'fulfilled') {
+          builtinChannelTypes.add(result.value.plugin.channelType);
           registerWithManagementValidation(
             result.value.plugin,
             labelled[i]!.name,
@@ -517,6 +519,13 @@ export async function getPlugin(
 ): Promise<ChannelPlugin | undefined> {
   await ensureBuiltins();
   return registry.get(channelType);
+}
+
+export async function isBuiltinChannelType(
+  channelType: string,
+): Promise<boolean> {
+  await ensureBuiltins();
+  return builtinChannelTypes.has(channelType);
 }
 
 export async function supportedTypes(): Promise<string[]> {

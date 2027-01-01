@@ -17,6 +17,7 @@ import { buildRuntimeFetchOptions } from '../../../utils/runtimeFetchOptions.js'
 import { createDebugLogger } from '../../../utils/debugLogger.js';
 import {
   isQwenFamilyWireModel,
+  isQwenReasoningModel,
   isTieredEffortWireModel,
 } from '../../modalityDefaults.js';
 import type { ReasoningEffort } from '../../reasoning-effort.js';
@@ -580,7 +581,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       }
       return { reasoning_effort: this.clampTieredEffort(reasoning.effort) };
     }
-    if (isQwenFamilyWireModel(wireModel)) {
+    if (isQwenReasoningModel(wireModel)) {
       return { enable_thinking: true };
     }
     return {};
@@ -650,7 +651,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
     selectedThinkingKnob?: DashScopeThinkingKnobSelection,
   ): string[] {
     const wireModel = this.resolveWireModel(model);
-    if (!isQwenFamilyWireModel(wireModel)) {
+    if (!isQwenReasoningModel(wireModel)) {
       return [];
     }
     const isTieredEffortModel = this.isTieredEffortModel(model);

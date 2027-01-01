@@ -260,7 +260,7 @@ describe('Web Shell /pr unbind', () => {
         { number: 42, url: 'https://GITHUB.COM/qwenlm/qwen-code/pull/42/' },
       ],
     });
-    ackWithoutRemoval.scopedUpdateSessionMetadata.mockResolvedValueOnce({
+    ackWithoutRemoval.scopedUpdateSessionMetadata.mockResolvedValue({
       prs: [
         { number: 42, url: 'https://GITHUB.COM/qwenlm/qwen-code/pull/42/' },
       ],
@@ -374,5 +374,26 @@ describe('Web Shell /pr unbind', () => {
       message:
         'PR #42 is bound to a different URL on this session: https://github.com/acme/api/pull/42',
     });
+  });
+
+  it('retries URL unbind with the stored www spelling', async () => {
+    const stored = 'https://www.github.com/qwenlm/qwen-code/pull/42';
+    const harness = createHarness({
+      prs: [{ number: 42, url: stored }],
+    });
+    expect(
+      await executeDirectPrCommand({
+        rawArgs: '~https://github.com/QwenLM/qwen-code/pull/42',
+        sessionId: 'sess-1',
+        workspaceCwd: '/work/repo',
+        client: harness.client,
+        capabilities: harness.capabilities,
+        t,
+      }),
+    ).toEqual({
+      message: `Unbound PR #42 from this session: ${stored}`,
+      boundPrs: [],
+    });
+    expect(harness.scopedUpdateSessionMetadata).toHaveBeenCalledTimes(2);
   });
 });

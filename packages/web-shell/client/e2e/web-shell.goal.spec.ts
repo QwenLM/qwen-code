@@ -76,6 +76,11 @@ test('runs the canonical Goal and active-turn queue interaction chain @smoke', a
   expect(daemon.promptRequests()).toHaveLength(0);
   await capture(page, testInfo, '01-goal-active.png');
 
+  const toggle = strip.getByTitle('Goal details');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(strip.getByTestId('goal-active-elapsed')).toBeHidden();
+  await toggle.press('Enter');
+  await expect(strip.getByTestId('goal-active-elapsed')).toBeVisible();
   await strip.getByRole('button', { name: 'Edit goal' }).click();
   const editDialog = page.getByRole('dialog', { name: 'Edit goal' });
   await editDialog.getByRole('textbox').fill('ship after complete review');
@@ -130,7 +135,15 @@ test('runs the canonical Goal and active-turn queue interaction chain @smoke', a
     confirmationOpened = true;
     await dialog.dismiss();
   });
+  await toggle.press('Space');
+  await page.setViewportSize({ width: 375, height: 740 });
+  await expect(strip.getByTestId('goal-active-elapsed')).toBeHidden();
+  await toggle.click();
+  await expect(strip.getByTestId('goal-active-elapsed')).toBeVisible();
   await strip.getByRole('button', { name: 'Clear goal' }).click();
+  const confirm = page.getByRole('alertdialog', { name: 'Clear goal' });
+  await expect(confirm).toContainText('ship after complete review');
+  await confirm.getByRole('button', { name: 'Clear goal' }).click();
   await expect(strip).toHaveCount(0);
   expect(confirmationOpened).toBe(false);
   expect(goalControlRequests(daemon).at(-1)?.body).toMatchObject({
@@ -139,7 +152,7 @@ test('runs the canonical Goal and active-turn queue interaction chain @smoke', a
   await capture(page, testInfo, '03-goal-cleared.png');
 });
 
-test('keeps local queue actions inline on a narrow screen @smoke', async ({
+test('keeps local queue actions inline on a narrow screen', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 800 });

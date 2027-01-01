@@ -116,6 +116,7 @@ public final class WorkspaceMigrationStore {
         transaction.executeWithoutResult(status -> {
             lockAuthority();
             guard.migrationSource(tenant, storage, revision, fence);
+            StorageOwnerMembership.rejectGitHolder(jdbc, LocalStorageOwners.key(jdbc, tenant, storage), " FOR UPDATE");
             requireCommittedAdmissionState();
             var raced = row(true);
             if (raced != null) {
@@ -368,6 +369,9 @@ public final class WorkspaceMigrationStore {
     }
 
     private void requireIdle(JdbcTemplate reader) {
+        check(!existsIn(reader, "SELECT 1 FROM ma_session WHERE tenant_id = ?"
+                + " AND workspace_storage_id = ? AND status = 'IMPORTING'"),
+                "migration_work_unsettled");
         check(!existsIn(reader, "SELECT 1 FROM ma_session s JOIN ma_turn t"
                 + " ON t.tenant_id = s.tenant_id AND t.session_id = s.session_id WHERE s.tenant_id = ?"
                 + " AND s.workspace_storage_id = ? AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')"),

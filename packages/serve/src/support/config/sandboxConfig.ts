@@ -237,13 +237,6 @@ export async function loadSandboxConfig(
   const sandboxOption = argv.sandbox ?? settings.tools?.sandbox;
   const command = getSandboxCommand(sandboxOption);
 
-  const defaultImage = await getServeHost().getDefaultSandboxImage?.();
-  const image =
-    argv.sandboxImage ??
-    process.env['QWEN_SANDBOX_IMAGE'] ??
-    settings.tools?.sandboxImage ??
-    defaultImage;
-
   if (!command) {
     return undefined;
   }
@@ -252,6 +245,11 @@ export async function loadSandboxConfig(
   // gating them on one would drop confinement the user explicitly asked for
   // whenever the packaged image URI is unreadable — a silent fail-open.
   if (isContainerSandboxCommand(command)) {
+    const image =
+      argv.sandboxImage ??
+      process.env['QWEN_SANDBOX_IMAGE'] ??
+      settings.tools?.sandboxImage ??
+      (await getServeHost().getDefaultSandboxImage?.());
     return image ? { command, image } : undefined;
   }
   return { command };

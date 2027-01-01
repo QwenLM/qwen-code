@@ -51,7 +51,7 @@ it('separates same-name routes and downgrades pending success when validation fa
     observation('failed-attempt')?.finish('error', new Error(endpoint));
     return observation('successful-attempt');
   });
-  stream?.update(undefined, 'provider-alias', { ttftMs: 123 });
+  stream?.update(undefined, { ttftMs: 123 });
   stream?.finish('success');
   expect(emit).toHaveBeenCalledTimes(1);
   expect(emit).toHaveBeenLastCalledWith({
@@ -72,7 +72,7 @@ it('separates same-name routes and downgrades pending success when validation fa
   const failedEmit = vi.fn();
   const failedAttempt = createModelChannelAttempt(key, failedEmit);
   const failedStream = observeModelChannel('s', failedAttempt, observation);
-  failedStream?.update(undefined, undefined, { ttftMs: 321 });
+  failedStream?.update(undefined, { ttftMs: 321 });
   failedStream?.finish('success');
   expect(failedEmit).not.toHaveBeenCalled();
   failedAttempt.fail();
@@ -101,7 +101,7 @@ it('defers error observations until validation commits the attempt', () => {
   const emit = vi.fn();
   const attempt = createModelChannelAttempt(key, emit);
   const stream = observeModelChannel('s', attempt, observation);
-  stream?.update(undefined, undefined, { ttftMs: 456 });
+  stream?.update(undefined, { ttftMs: 456 });
   stream?.finish('error', new Error('terminated'));
   expect(emit).not.toHaveBeenCalled();
   attempt.confirm();
@@ -115,7 +115,7 @@ it('defers error observations until validation commits the attempt', () => {
   const failedEmit = vi.fn();
   const failedAttempt = createModelChannelAttempt(key, failedEmit);
   const failedStream = observeModelChannel('s', failedAttempt, observation);
-  failedStream?.update(undefined, undefined, { ttftMs: 789 });
+  failedStream?.update(undefined, { ttftMs: 789 });
   failedStream?.finish('error', new Error('boom'));
   expect(failedEmit).not.toHaveBeenCalled();
   failedAttempt.fail();

@@ -14,14 +14,12 @@ import {
   ServiceUnavailableError,
   type ServiceAvailabilityController,
   type ServiceAvailabilityState,
+  type ServiceUnavailableReason,
 } from '../utils/service-availability.js';
 
 export type DaemonAvailabilityState = ServiceAvailabilityState;
-
-export type DaemonUnavailableReason =
-  | 'offline'
-  | 'unreachable'
-  | 'auth-required';
+export type DaemonUnavailableReason = ServiceUnavailableReason;
+export type { ServiceUnavailableReason };
 
 export const DEFAULT_PROBE_TIMEOUTS_MS = [6_000, 10_000, 15_000] as const;
 
@@ -42,6 +40,26 @@ export class DaemonUnavailableError extends ServiceUnavailableError {
     super('The daemon is unavailable. Automatic refresh is paused.');
     this.name = 'DaemonUnavailableError';
   }
+}
+
+export function normalizeCapabilityFeatures(
+  raw: unknown,
+): string[] | undefined {
+  if (Array.isArray(raw)) {
+    return raw.every((feature) => typeof feature === 'string')
+      ? raw
+      : undefined;
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const entries = Object.entries(raw);
+    if (!entries.every(([, enabled]) => typeof enabled === 'boolean')) {
+      return undefined;
+    }
+    return entries
+      .filter(([, enabled]) => enabled === true)
+      .map(([feature]) => feature);
+  }
+  return undefined;
 }
 
 export function isDaemonUnavailableError(error: unknown): boolean {
@@ -105,7 +123,7 @@ function retryAfterMsFrom(response: Response): number | undefined {
 /** One recovery loop for all requests owned by an active daemon connection. */
 export class DaemonAvailability implements ServiceAvailabilityController {
   private state: DaemonAvailabilityState = 'available';
-  private reason: DaemonUnavailableReason | undefined;
+  private reason: ServiceUnavailableReason | undefined;
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
   private probe?: Promise<void>;
@@ -175,7 +193,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
 
   getSnapshot = (): DaemonAvailabilityState => this.state;
 
-  getReason = (): DaemonUnavailableReason | undefined => this.reason;
+  getReason = (): ServiceUnavailableReason | undefined => this.reason;
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -212,7 +230,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
 
   private publish(
     state: DaemonAvailabilityState,
-    reason?: DaemonUnavailableReason,
+    reason?: ServiceUnavailableReason,
     notifyWhenUnchanged = false,
   ) {
     if (this.disposed) return;
@@ -535,12 +553,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         this.recoveredCapabilities === undefined;
       this.pendingFullProbe = false;
       if (!needsCapabilities) {
-        this.browserOffline = false;
-        this.attempt = 0;
-        this.reprobeImmediate = false;
-        this.probeSettling = true;
-        this.publish('available', undefined, false);
-        superseded = generation !== this.generation;
+        superseded = this.markRecovered(generation, false);
         return;
       }
       const sentEtag =
@@ -586,18 +599,24 @@ export class DaemonAvailability implements ServiceAvailabilityController {
             }
             throw parseError;
           }
-          if (
-            !parsed ||
-            typeof parsed !== 'object' ||
-            !Array.isArray((parsed as { features?: unknown }).features)
-          ) {
+          const normalizedFeatures =
+            parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+              ? normalizeCapabilityFeatures(
+                  (parsed as { features?: unknown }).features,
+                )
+              : undefined;
+          if (!normalizedFeatures) {
             if (isCurrent()) {
               this.capabilitiesEtag = undefined;
               this.cachedCapabilities = undefined;
             }
             throw new Error('Invalid daemon capabilities');
           }
-          const valid = parsed as DaemonCapabilities;
+          const rawCaps = parsed as DaemonCapabilities;
+          const valid: DaemonCapabilities =
+            normalizedFeatures === rawCaps.features
+              ? rawCaps
+              : { ...rawCaps, features: normalizedFeatures };
           if (!isCurrent()) return undefined;
           const etag = response.headers?.get?.('etag')?.trim();
           if (etag) {
@@ -612,12 +631,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       );
       if (!capabilities || !isCurrent()) return;
       this.recoveredCapabilities = capabilities;
-      this.browserOffline = false;
-      this.attempt = 0;
-      this.reprobeImmediate = false;
-      this.probeSettling = true;
-      this.publish('available', undefined, true);
-      superseded = generation !== this.generation;
+      superseded = this.markRecovered(generation, true);
     } catch {
       if (this.reprobeImmediate) return;
       if (!isCurrent()) return;
@@ -653,6 +667,18 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         }
       }
     }
+  }
+
+  private markRecovered(
+    generation: number,
+    notifyWhenUnchanged: boolean,
+  ): boolean {
+    this.browserOffline = false;
+    this.attempt = 0;
+    this.reprobeImmediate = false;
+    this.probeSettling = true;
+    this.publish('available', undefined, notifyWhenUnchanged);
+    return generation !== this.generation;
   }
 
   dispose() {

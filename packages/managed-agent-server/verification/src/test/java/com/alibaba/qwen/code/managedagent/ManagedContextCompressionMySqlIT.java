@@ -55,6 +55,28 @@ class ManagedContextCompressionMySqlIT extends ManagedContextCompressionOperatio
     }
 
     @Test
+    void compressionAndAnIncomingTurnOnIdleSuspendedSessionSerializeOnMySql() throws Exception {
+        sealCleanIdleSuspension("writer-token-mysql-race-0123456789abcdef", true, false);
+        var start = new CyclicBarrier(2);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var compression = executor.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return attempt(() -> admit("suspended-concurrent", "suspended-concurrent", 0, true));
+            });
+            var input = executor.submit(() -> {
+                start.await(10, TimeUnit.SECONDS);
+                return attempt(() -> tx(() -> store.insertTurnCommand("tenant", "SUBMIT", "suspended-incoming",
+                        "suspended-incoming-digest", session, List.of(), "payload")));
+            });
+            assertThat(List.of(compression.get(20, TimeUnit.SECONDS), input.get(20, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder("accepted", "session_context_busy");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_operation WHERE operation_kind ="
+                    + " 'CONTEXT_COMPRESSION'", Integer.class)
+                    + jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn", Integer.class)).isEqualTo(1);
+        }
+    }
+
+    @Test
     void projectionBackfillAndNativeCompactionCommitRemainMonotonic() throws Exception {
         var records = new JdbcManagedExtensionRecordStore(jdbc, store);
         var nativeStore = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedSessionStore(jdbc, records);

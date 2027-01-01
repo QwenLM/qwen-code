@@ -263,12 +263,6 @@ export class ToolSchemaCache<T> {
       evicted: false,
     };
 
-    const replaced = this.byJson.get(json);
-    if (replaced !== undefined) {
-      replaced.evicted = true;
-      this.byJson.delete(json);
-    }
-
     while (this.byJson.size >= this.maxEntries) {
       const oldestKey = this.byJson.keys().next().value;
       if (oldestKey === undefined) break;

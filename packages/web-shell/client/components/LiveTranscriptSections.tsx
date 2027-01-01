@@ -11,7 +11,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type ReactNode,
 } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
@@ -20,6 +19,7 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import type { getTranslator } from '../i18n';
 import {
+  filterHiddenModelSwitchSlice,
   getMessageProjectionDelta,
   isModelSwitchMessage,
   type MessageProjectionDelta,
@@ -28,10 +28,6 @@ import {
   resolveTodoProjection,
   type TodoProjectionCache,
 } from '../utils/todos';
-import {
-  buildWaitingActivity,
-  buildWaitingTokenUsage,
-} from '../utils/waitingActivity';
 import { TodoContextsProvider } from '../WebShellContexts';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import type { MessageListHandle } from './MessageList';
@@ -40,7 +36,6 @@ import {
   type TranscriptViewportProps,
 } from './TranscriptViewport';
 import { RewindDialog } from './dialogs/RewindDialog';
-import { WaitingMinigame } from './WaitingMinigame';
 
 export interface LocalAnchoredMessage {
   anchorAfterId?: string;
@@ -79,36 +74,45 @@ function buildDisplayMessagesFull(
 ): DisplayMessagesCache {
   const includeRecap =
     recapMessage !== null && !isModelSwitchMessage(recapMessage.message);
-  const recapRawInsertIndex = includeRecap
-    ? resolveRecapInsertIndex(sourceMessages, recapMessage)
-    : -1;
-  let hiddenCount = 0;
-  let lastHiddenIndex = -1;
-  let displayMessages: Message[] | undefined = includeRecap ? [] : undefined;
+  if (!includeRecap) {
+    const { filtered, hiddenCount, lastHiddenIndex } =
+      filterHiddenModelSwitchSlice(sourceMessages);
+    return {
+      sourceMessages,
+      recapMessage,
+      displayMessages: filtered ?? sourceMessages,
+      hiddenCount,
+      lastHiddenIndex,
+      recapRawInsertIndex: -1,
+    };
+  }
 
-  for (let i = 0; i < sourceMessages.length; i += 1) {
-    if (includeRecap && i === recapRawInsertIndex) {
-      displayMessages!.push(recapMessage.message);
-    }
-    const message = sourceMessages[i]!;
-    if (isModelSwitchMessage(message)) {
-      hiddenCount += 1;
-      lastHiddenIndex = i;
-      displayMessages ??= sourceMessages.slice(0, i);
-    } else if (displayMessages) {
-      displayMessages.push(message);
-    }
-  }
-  if (includeRecap && recapRawInsertIndex === sourceMessages.length) {
-    displayMessages!.push(recapMessage.message);
-  }
+  const recapRawInsertIndex = resolveRecapInsertIndex(
+    sourceMessages,
+    recapMessage,
+  );
+  const displayMessages: Message[] = [];
+  const before = filterHiddenModelSwitchSlice(
+    sourceMessages,
+    0,
+    recapRawInsertIndex,
+    displayMessages,
+  );
+  displayMessages.push(recapMessage.message);
+  const after = filterHiddenModelSwitchSlice(
+    sourceMessages,
+    recapRawInsertIndex,
+    sourceMessages.length,
+    displayMessages,
+  );
 
   return {
     sourceMessages,
     recapMessage,
-    displayMessages: displayMessages ?? sourceMessages,
-    hiddenCount,
-    lastHiddenIndex,
+    displayMessages,
+    hiddenCount: before.hiddenCount + after.hiddenCount,
+    lastHiddenIndex:
+      after.hiddenCount > 0 ? after.lastHiddenIndex : before.lastHiddenIndex,
     recapRawInsertIndex,
   };
 }
@@ -189,23 +193,14 @@ export function resolveDisplayMessages(
       delta.appendedStartIndex === previous.sourceMessages.length &&
       sourceMessages.length >= delta.appendedStartIndex
     ) {
-      let appendedHiddenCount = 0;
-      let nextLastHiddenIndex = previous.lastHiddenIndex;
-      let filteredTail: Message[] | undefined;
-      for (
-        let i = delta.appendedStartIndex;
-        i < sourceMessages.length;
-        i += 1
-      ) {
-        const message = sourceMessages[i]!;
-        if (isModelSwitchMessage(message)) {
-          appendedHiddenCount += 1;
-          nextLastHiddenIndex = i;
-          filteredTail ??= sourceMessages.slice(delta.appendedStartIndex, i);
-        } else if (filteredTail) {
-          filteredTail.push(message);
-        }
-      }
+      const {
+        filtered: filteredTail,
+        hiddenCount: appendedHiddenCount,
+        lastHiddenIndex: appendedLastHiddenIndex,
+      } = filterHiddenModelSwitchSlice(
+        sourceMessages,
+        delta.appendedStartIndex,
+      );
       const nextHiddenCount = previous.hiddenCount + appendedHiddenCount;
       if (nextHiddenCount === 0) {
         return {
@@ -217,6 +212,10 @@ export function resolveDisplayMessages(
           recapRawInsertIndex: -1,
         };
       }
+      const nextLastHiddenIndex =
+        appendedHiddenCount > 0
+          ? appendedLastHiddenIndex
+          : previous.lastHiddenIndex;
       const tailToAppend =
         filteredTail ?? sourceMessages.slice(delta.appendedStartIndex);
       const displayMessages =
@@ -328,70 +327,6 @@ export const LiveMessageList = memo(
     );
   }),
 );
-
-export interface LiveWaitingMinigameProps {
-  open: boolean;
-  onClose: () => void;
-  onSelectActivity: (messageId: string) => void;
-  gamesEnabled: boolean;
-  t: ReturnType<typeof getTranslator>;
-  tokenUsageInput: Parameters<typeof buildWaitingTokenUsage>[1];
-  tokenCount: Parameters<typeof buildWaitingTokenUsage>[2];
-  contextWindow: Parameters<typeof buildWaitingTokenUsage>[3];
-}
-
-/** Stable fallback so the memo boundary survives a turn with no usage yet. */
-export const EMPTY_TOKEN_USAGE_INPUT: LiveWaitingMinigameProps['tokenUsageInput'] =
-  {};
-
-const MountedLiveWaitingMinigame = memo(function MountedLiveWaitingMinigame({
-  open,
-  onClose,
-  onSelectActivity,
-  gamesEnabled,
-  t,
-  tokenUsageInput,
-  tokenCount,
-  contextWindow,
-}: LiveWaitingMinigameProps) {
-  const { blocks, blockChangeSummary } = useAnimationFrameTranscriptSnapshot({
-    structuralOnly: true,
-  });
-  const messages = useMessagesFromBlocks(t, blocks, blockChangeSummary);
-  const activity = useMemo(() => buildWaitingActivity(messages), [messages]);
-  const tokenUsage = useMemo(
-    () =>
-      buildWaitingTokenUsage(
-        messages,
-        tokenUsageInput,
-        tokenCount,
-        contextWindow,
-      ),
-    [contextWindow, messages, tokenCount, tokenUsageInput],
-  );
-  return (
-    <WaitingMinigame
-      open={open}
-      onClose={onClose}
-      activity={activity}
-      tokenUsage={tokenUsage}
-      onSelectActivity={onSelectActivity}
-      gamesEnabled={gamesEnabled}
-    />
-  );
-});
-
-export const LiveWaitingMinigame = memo(function LiveWaitingMinigame(
-  props: LiveWaitingMinigameProps,
-) {
-  // Defer mounting the second transcript pipeline until the user opens the card
-  // during this wait, then keep it mounted across close/reopen so
-  // WaitingMinigame preserves its paused boards until the turn finishes.
-  const [everOpened, setEverOpened] = useState(props.open);
-  if (props.open && !everOpened) setEverOpened(true);
-  if (!props.open && !everOpened) return null;
-  return <MountedLiveWaitingMinigame {...props} />;
-});
 
 export type LiveRewindDialogProps = Omit<
   Parameters<typeof RewindDialog>[0],

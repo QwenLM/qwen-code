@@ -2874,6 +2874,7 @@ describe('DaemonSessionProvider', () => {
     expect(sdkMocks.daemonClientOptions).toContainEqual({
       baseUrl: 'http://127.0.0.1:4171',
       token: undefined,
+      clientType: 'unknown',
     });
     expect(
       sdkMocks.MockDaemonSessionClient.createStandalone,
@@ -7966,6 +7967,7 @@ describe('DaemonSessionProvider', () => {
       agentsVersion: 1,
       toolsVersion: 1,
       settingsVersion: 1,
+      voiceSettingsVersion: 0,
       mcpVersion: 1,
       artifactsVersion: 1,
       initVersion: 0,
@@ -8238,6 +8240,32 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('counts voice invalidations even when followed by unrelated settings', async () => {
+    const session = createMockSession({
+      async *events() {
+        yield { v: 1, type: 'settings_reloaded', data: {} };
+        for (const [key, value] of [
+          ['general.voice.enabled', false],
+          ['general.vimMode', false],
+          ['general.voice', {}],
+          ['general', {}],
+          ['voiceModel', 'qwen3-asr-flash'],
+        ]) {
+          yield {
+            v: 1,
+            type: 'settings_changed',
+            data: { key, scope: 'workspace', value },
+          };
+        }
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let signals: DaemonWorkspaceEventSignals | undefined;
+    const H = () => ((signals = useDaemonWorkspaceEventSignals()), null);
+    await renderWithProvider(<H />, { autoConnect: true });
+    expect(signals).toMatchObject({ voiceSettingsVersion: 5 });
+  });
+
   it('logs settings reloads without inserting daemon debug blocks', async () => {
     const debug = vi
       .spyOn(console, 'debug')
@@ -8274,6 +8302,7 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(signals?.settingsVersion).toBe(1);
+    expect(signals?.voiceSettingsVersion).toBe(1);
     expect(blocks).not.toContainEqual(
       expect.objectContaining({
         kind: 'debug',
@@ -9883,7 +9912,8 @@ describe('DaemonSessionProvider', () => {
       v: 1,
       sessionId: session.sessionId,
       events: [],
-      hasMore: false,
+      hasMore: true,
+      nextCursor: 'before:older',
     });
     let history: ReturnType<typeof useDaemonTranscriptHistory> | undefined;
 
@@ -9917,8 +9947,15 @@ describe('DaemonSessionProvider', () => {
     // ...and the pagination state initialized by the replay injection
     // survives the reconnect even though the snapshot was consumed.
     expect(history?.hasMore).toBe(true);
-    await act(async () => history?.loadMore());
-    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await history?.loadMore();
+      // The next read starts before React flushes the new list to the screen.
+      expect(sdkMocks.getSessionTranscriptPage).toHaveBeenLastCalledWith(
+        session.sessionId,
+        { cursor: 'before:older', limit: 100, clientId: session.clientId },
+      );
+    });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(2);
     expect(session.hydrateTranscriptPage).toHaveBeenCalledTimes(1);
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledWith(
       session.sessionId,
@@ -19838,6 +19875,36 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('parks a retained worktree on the requested workspace without retrying', async () => {
+    const target = { sessionId: 'session-b', workspaceCwd: '/secondary' };
+    sdkMocks.MockDaemonSessionClient.load.mockRejectedValueOnce(
+      new DaemonHttpError(
+        409,
+        { code: 'worktree_restore_unavailable', sessionId: target.sessionId },
+        'retained',
+      ),
+    );
+    let connection: DaemonConnectionState | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+    await renderWithProvider(<Harness />, {
+      ...target,
+      baseUrl: 'https://retained.invalid',
+      autoConnect: true,
+      reconnectDelayMs: 1,
+      maxReconnectDelayMs: 1,
+    });
+    await act(async () => wait(50));
+    expect(sdkMocks.MockDaemonSessionClient.load).toHaveBeenCalledOnce();
+    expect(connection).toMatchObject({
+      ...target,
+      status: 'error',
+      retainedWorktree: target,
+    });
+  });
+
   it('parks an archived session on its 409 session_archived error instead of retrying', async () => {
     sdkMocks.capabilities.mockResolvedValue({
       v: 1,
@@ -20442,6 +20509,128 @@ describe('DaemonSessionProvider', () => {
       efforts: ['low', 'medium', 'xhigh'],
       defaultEffort: 'xhigh',
     });
+  });
+
+  it('updates the current model reasoning preview on a persisted config_option_update', async () => {
+    sdkMocks.workspaceProviders.mockResolvedValue(
+      workspaceProvidersWithReasoningPreview(),
+    );
+    const push = createDeferred<void>();
+    const session = createMockSession({
+      context: vi.fn(async () => sessionContextWithModels('session-1')),
+      async *events(opts: { signal?: AbortSignal } = {}) {
+        yield {
+          v: 1,
+          id: 1,
+          type: 'session_snapshot',
+          data: { sessionId: 'session-1' },
+        };
+        await push.promise;
+        yield {
+          v: 1,
+          id: 2,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: reasoningConfigOptions('low'),
+              _meta: { 'qwenCode/reasoningSelectionPersisted': true },
+            },
+          },
+        };
+        await untilAborted(opts.signal);
+        yield* [];
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      autoReconnect: false,
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(connection?.models?.[0]?.reasoningPreview).toMatchObject({
+      effort: 'xhigh',
+    });
+
+    await act(async () => {
+      push.resolve();
+      await flushPromises();
+    });
+
+    expect(connection?.reasoning?.effort).toBe('low');
+    expect(connection?.models?.[0]?.reasoningPreview).toMatchObject({
+      enabled: true,
+      effort: 'low',
+    });
+  });
+
+  it('refreshes session reasoning after a model preference settings_changed event', async () => {
+    sdkMocks.workspaceProviders.mockResolvedValue(
+      workspaceProvidersWithReasoningPreview(),
+    );
+    let reasoningValue = 'xhigh';
+    const context = vi.fn(async () => ({
+      ...sessionContextWithModels('session-1'),
+      state: {
+        ...sessionContextWithModels('session-1').state,
+        configOptions: reasoningConfigOptions(reasoningValue),
+      },
+    }));
+    const push = createDeferred<void>();
+    const session = createMockSession({
+      context,
+      async *events(opts: { signal?: AbortSignal } = {}) {
+        yield {
+          v: 1,
+          id: 1,
+          type: 'session_snapshot',
+          data: { sessionId: 'session-1' },
+        };
+        await push.promise;
+        reasoningValue = 'low';
+        yield {
+          v: 1,
+          id: 2,
+          type: 'settings_changed',
+          data: { key: 'model.preferences', scope: 'workspace', value: [] },
+        };
+        await untilAborted(opts.signal);
+        yield* [];
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let connection: DaemonConnectionState | undefined;
+
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+
+    await renderWithProvider(<Harness />, {
+      autoConnect: true,
+      autoReconnect: false,
+    });
+    await act(async () => {
+      await flushPromises();
+    });
+    expect(connection?.reasoning?.effort).toBe('xhigh');
+
+    await act(async () => {
+      push.resolve();
+      await flushPromises();
+    });
+
+    expect(connection?.reasoning?.effort).toBe('low');
+    expect(context.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
   it.each([401, 403])(

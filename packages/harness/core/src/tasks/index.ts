@@ -10,6 +10,7 @@ export {
   type TaskStatus,
   type UnifiedTaskBase,
   type BashUnifiedTask,
+  type WebSocketMonitorTask,
   type AgentUnifiedTask,
   type WorkflowUnifiedTask,
   type InternalAgentUnifiedTask,

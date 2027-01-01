@@ -77,7 +77,7 @@
 
 - 把不同 command 的事件放进同一个日志事务。
 - 跨 Session 合并。
-- Turn 开始和结束时的提交（未决问题 1）。
+- Turn 结束时的提交（未决问题 1）。
 - 进一步减少单个事务内的语句。
 - 本地 JSONL 日志以及其他 `ManagedSessionJournal` 实现。
 
@@ -108,7 +108,7 @@
   - `user-messages:claim` 读写 `ma_user_message`、`ma_turn` 和 `ma_session.context_revision`。若某个暂存事务提交的是排队用户消息，它仍先发出暂存事务，因为正是这次日志提交把该消息标记为已消费。
   - `writers:renew` 延长租约并返回 head。普通租约续期保留 Harness 已有的 head。激活续租会把返回的 head 与已持久化的 grant 比较：暂存事务不会改变这个 grant，但正在发送的批次会。因此激活续租先等正在发送的批次完成，并在它返回之前不发出新批次。若某个在 authority 之外发出的批次结果未知，先结算它（#21802）。
 - 正在发送的批次不会被超车。新提交以及每个会发出暂存事务的请求，都先等它完成。原型第一次运行就因为缺少这一点而失败：一个请求发出了暂存事务，同时有一次提交正以它们为基础构建，于是那次提交延伸的是 Store 还没有的 head。
-- 若之前某次追加的结果未知，暂存事务先等它结算（§4.5）。
+- 若之前某次追加的结果未知，暂存事务先等它结算（§4.5）。某次提交等待一个正在发送的批次、而该批次以结果未知结束时，这次提交也一样：先结算该批次，再构建或发送自己，而不是延伸一个 Store 可能还没有的 head。
 - 一个批次最多 8 个事务，且不超过现有请求大小上限。会超出任一上限的提交先发出暂存事务。
 
 ### 4.3 暂存哪些提交
@@ -119,12 +119,14 @@
 | G2  | #4, #5     | #6       | 工具准入和批次资源。Turn 中第一个需要 Runtime 的工具在发 Runtime Broker 请求前先发出 #4，所以那一轮分为 {#4} 和 {#5, #6}                                                                                                                                                                                                       |
 | G3  | #7         | #8       | 循环顶部的 claim；若领到消息，再执行它们的 Hook、召回和消息提交，该消息提交像 #2 一样暂存                                                                                                                                                                                                                                      |
 
+Turn 开始处另有一组（#21907）：暂存本 Turn 自己的输入记录，随下一次提交发出，通常是第一次模型尝试。两者之间会运行循环顶部的 claim、memory 召回、工具声明，以及触发时上下文压缩的模型请求，与 G1 相同。输入本身已经持久化，因为 `submitInput` 在 prompt 被接纳之前就已提交。只有一种情况不暂存该记录：workflow Turn 会在下一次提交之前运行工作流。带 Hook 的 Session 会把该记录随第一个首字前 Hook 提交一并发出；若之前先有 Store 或 Broker 请求，则会单独发出。
+
 暂存点的规则：
 
 - 只在成功路径上暂存，即同一条代码路径会在任何模型请求、工具执行或 Hook 派发之前到达下一次提交。失败路径照常提交。
-- 只暂存 tool turn 逐个运行的最后一个调用的结果，此时批次中其他调用都已结束（#7）。其他调用仍在运行时提交的结果一律不暂存。
+- 只暂存 tool turn 逐个运行的最后一个调用的结果，此时批次中其他调用都已结束，且下一次提交就是随后的模型尝试（#7）。其他调用仍在运行时提交的结果，以及紧接着还要提交不可合并 checkpoint 或文件历史记录的调用（Runtime Broker 工具、前台子任务、会话命令以及带有文件备份的批次），一律不暂存。配置了 Hook 的 Session 也不暂存：PostToolUse 派发会先读 Store，这会把该结果单独发出。
 - 若助手消息未提交，#6 拒绝写入批次计划。合并后这一点依然成立：#5 和 #6 在同一个数据库事务中按顺序落库。
-- 带标记的调用点有：hosted 模型尝试的输出（`managed-hook-activation.ts`，#0 和 #4）；`commitAssistant` 和排队消息的提交（`hosted-harness-session/turn.ts`，#1 和 #2）；tool turn 的助手消息及其最后一个逐个运行的工具结果（`hosted-workspace-tool-turn.ts`，#5 和 #7）。
+- 带标记的调用点有：hosted 模型尝试的输出（`managed-hook-activation.ts`，#0 和 #4）；`commitAssistant` 和排队消息的提交（`hosted-harness-session/turn.ts`，#1 和 #2）；Turn 的输入记录（同一文件）；tool turn 的助手消息及其最后一个逐个运行的工具结果（`hosted-workspace-tool-turn.ts`，#5 和 #7）。
 - Runtime Broker 客户端在每次请求前运行一个钩子，tool turn 把它设为发出本 Session 的暂存事务（§4.2）。
 
 ### 4.4 服务端：`POST /transactions:commit-batch`
@@ -145,8 +147,8 @@
 
 ### 4.5 Harness 看到的失败
 
-- **结果未知**（超时或连接中断）：客户端像对单次提交一样，间隔 250 ms 把相同字节重试两次。之后，现有的结算机制（[2026-11-16 设计](2026-11-16-hosted-journal-append-settlement.zh-CN.md)）覆盖整个批次，store 保留批次的原始字节。head 未变则批次未落库，重新提交相同字节；head 前进了批次大小且已存记录摘要一致，则批次已落库；其他情况一律视为被 fence，与现在相同。结果未知后重试相同字节，会得到 replay 应答（§4.4 第 2 步）。
-- **明确拒绝**一个带有暂存事务的批次：authority 已经应用了这些事务，所以它停止写入（`ManagedSessionWritesStoppedError`），Session 从持久化日志恢复。因此，对单次提交可回滚的拒绝（例如 `workspace_lifecycle_claim_fenced`）对批次是致命的。所有暂存点都是运行中 Turn 内的消息或尝试提交，出现这类拒绝时，这个 Turn 本来就正在被停止。报告这次拒绝时不做单次提交会做的 head 探测：那次探测是一个 Store 请求，而 Store 请求会等待被拒绝的这个批次本身。
+- **结果未知**（超时或连接中断）：客户端像对单次提交一样，间隔 250 ms 把相同字节重试两次。之后，现有的结算机制（[2026-11-16 设计](2026-11-16-hosted-journal-append-settlement.zh-CN.md)）覆盖整个批次，store 保留批次的原始字节。head 未变则批次未落库，重新提交相同字节；head 前进了批次大小且已存记录摘要一致，则批次已落库；其他情况一律视为被 fence，与现在相同。结果未知后重试相同字节，会得到 replay 应答（§4.4 第 2 步）。在一个不能并入批次的提交之前发出的暂存事务，或者在构建某次提交期间由 Store 请求发出的暂存事务，都不包含那次提交：它从未发出。因此结算这样的批次时，无论批次结果如何，那次提交都按未落库回答，authority 在暂存事务之后重新提交它。authority 绝不会把批次已落库当作它自己的提交已落库。
+- **明确拒绝**一个带有暂存事务的批次：authority 已经应用了这些事务，所以它停止写入（`ManagedSessionWritesStoppedError`），Session 从持久化日志恢复。它的已提交序号退回到最后保存的位置，因此事件读取和事件推送不再返回被拒绝的事务，而恢复判断仍能在内存中看到它们。如果 Session 没有未结算的 Turn，下一条 prompt 会把它从内存中移除，控制面随后用新的写入者重新加载它。对单次提交可回滚的拒绝（例如 `workspace_lifecycle_claim_fenced`）对批次是致命的。所有暂存点都是运行中 Turn 内的消息或尝试提交，出现这类拒绝时，这个 Turn 本来就正在被停止。报告这次拒绝时不做单次提交会做的 head 探测：那次探测是一个 Store 请求，而 Store 请求会等待被拒绝的这个批次本身。
 
 ### 4.6 崩溃后的结果
 
@@ -155,6 +157,7 @@
 - **G1：**上一段回复的模型尝试已开始但没有输出。恢复时放弃这次尝试、撤回已流式输出的文本，并重新发出保存的请求。代价是崩溃落在这个窗口时多一次模型请求；这个窗口现在还包含 claim 和召回。已领取的消息保持已领取状态，会被再次领取。召回回执会 replay。
 - **G2：**与模型流式输出期间崩溃的状态相同。暂存 #4 期间不发 Runtime Broker 请求。
 - **G3：**批次计划和每个工具的持久化结果已存在，工具响应消息不存在：与现在工具刚完成时崩溃的状态相同。恢复时从它们重建响应，不重新运行工具。
+- **Turn 开始：**输入已被接纳，但输入记录和模型尝试都未存下：与现在在 `submitInput` 和输入记录之间崩溃的状态相同。
 
 暂存的提交不会在恢复无法重复的动作之后丢失。主模型请求和工具执行都在一次发出之后（#3、#6、#8）。Hook 在派发前先提交 intent 记录，Runtime Broker 请求也在一次发出之后。暂存期间可能运行的步骤（claim、召回、工具声明和压缩的模型请求），现在崩溃后同样会重做。
 
@@ -251,6 +254,27 @@
 
 ### 未决问题
 
-1. **Turn 开始和结束。**探针显示 Turn 第一次召回之前有两次提交，结束时是 final output 之后接 `turn_result`。它们能否暂存、能否改变 100 QPS 下提交的占比，需要同样逐个调用点分析。
+1. **Turn 结束。**Turn 以 final output 之后接 `turn_result` 结束。`settleTurn` 不可合并，且带有 checkpoint，因此要为它暂存 final output，需要修改服务端并新增独立的能力声明。Turn 开始的问题已在 #21907 解决（§4.3）。
 2. **服务端开关。**一个停止声明 `commitBatches` 的设置，可以不发布 Harness 就关闭合并。本设计没有加：回滚靠 revert。若运维需要再加。
 3. **每个批次只更新一次 head。**在批次末尾只写一次 head、而不是每个事务后都写，可以让每次被合并的提交再省一条语句。前提是没有任何逐事务步骤从数据库读取 `ma_session_head`。
+
+## 10. 附录：冷/热 Turn 首字前（pre-model）状态转移合并（#22879）
+
+冷/热 Managed Agent Turn 的生产 trace 显示，当配置了 Hook、MCP Server 或扩展时，在 Turn 开始前与 Turn 进行中会出现 25–40 次串行 `transactions:commit` HTTP 往返。在不改变落盘日志格式、不削弱任何崩溃恢复持久化边界的前提下，将上述批处理机制扩展到 pre-model 链路：
+
+### 扩展可合并操作与能力协商
+
+- `JournalCommit.BATCHABLE` 扩展支持 `commitHookRecord`、`commitMcpRecord`、`applyExtensions.apply.prepared` 和 `applyExtensions.apply.committed`，且限定 `domain.committed` 仅允许 `hook_registration`、`hook_execution`、`mcp_configuration`、`mcp_operation`、`config_install` 域（`activation.changed`、`input.accepted`、`wake.requested` 与 `hosted.cleanup` 仍被拒绝）。这些提交都不持有 Session 根锁之外的任何锁。
+- `WriterGrant` 独立声明 `extendedCommitBatches: true`（与 `commitBatches: true` 解耦），确保新 Harness 连接旧 Store 时对扩展操作自动回退到单次提交，不会发送旧版拒绝的批次。
+- `CommitBatcher.beforeRequest` 同步豁免首字前的只读 Store 查询（`/approval:query`、`/skill-grants:query`、`/model-config:query`），避免首字前元数据查询过早冲刷已暂存提交。三者都不会解析出被已暂存首字前提交改变过的日志记录：审批选择与模型配置读取各自的表行，而 skill grant 查询只沿已提交的 `config_install` 链回溯到最后一条 `active` 记录，且 Harness 唯一会暂存的 `config_install` 记录是 `apply.prepared`。
+- `HostedHookSession`、`HostedMcpSession` 与 `HostedExtensionSession` 在发出各自首字前 prepare、activate、configure 与 dispatch 调用的 broker 上，将 `broker.beforeRequest` 接入 `authority.sendHeldCommits()`，使这些请求先发送 §4.2 的暂存提交。该 hook 为可选且默认无操作：在其他位置构造的 broker（Turn 清理、lifecycle 与 configuration 路由、runtime 恢复、会话挂起、automation gate）不会冲刷，因此不得在有暂存提交时运行。
+
+### 首字前（pre-model）分组
+
+只有首字前的分发流程会启用 Hook 执行记录的批量提交。执行工具时，分发写入被拒后必须保留子 Hook 的执行意图，计划完成记录写入被拒后必须保留子 Hook 的执行结果。当工具需要读取实时审批设置时，Harness 会先提交助手消息，确保工具参数写入失败时这条消息仍然存在。
+
+| 分组                            | 暂存的提交                                                                                                                                                                                                                                                | 随哪次提交一起发出                                                                                                                                      | 保持的持久化边界                                                                                                |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| G0（冷启动引导）                | `applyExtensions.apply.prepared`；`hook_registration` 的 `admitted` 与 `running`；`mcp_configuration` 的 `admitted`/`intent`                                                                                                                              | `applyExtensions.apply.committed`；`hook_registration` 的 `settled`；`mcp_configuration` 的 `running`/`dispatch_started`（或 Broker `beforeRequest`）   | 每次 Broker prepare/activate/configure 调用前，前置日志状态均已持久化                                           |
+| G0b（带 Hook 的 Turn 启动）     | Turn 输入记录（`commitMessage`）、首字前 `hook_execution` `__plan__`（`admitted`、`running`，以及非阻断的 `SessionStart` / `InstructionsLoaded` / `UserPromptSubmit` 的 `settled`）、单个 Hook 的 `admitted`/`intent`，以及单 Hook/串行 Hook 的 `settled` | 首个 Command/HTTP/Function Hook 的 `running`/`dispatch_started`、Prompt Hook 的 `hostedModelAttempt` `started`，或主循环的 `beginMainAttempt` `started` | 每次 Hook 分发与模型请求前均已落盘；携带 `RuntimeLifecycleAuthority` 的生命周期 Hook 永不合并                   |
+| G0c（Turn 内 Prompt Hook 完成） | Prompt Hook 的 `hostedModelAttempt` `output_committed`（`runTurn` 成功路径）                                                                                                                                                                              | `hook_execution` `settled` -> `__plan__` `settled` -> 下一个 Hook 分发或 `beginMainAttempt`                                                             | Prompt Hook 的 `started` 仍在 `evaluate()` 前立即持久化，确保执行中崩溃（FG13c）不会重放该 Prompt Hook 模型请求 |

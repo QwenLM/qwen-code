@@ -58,7 +58,23 @@ export const DIST_PREREQUISITES = {
     'packages/channels/wecom',
     'packages/channels/weixin',
   ],
-  'packages/serve': ['packages/acp-bridge', 'packages/web-templates'],
+  'packages/serve': [
+    'packages/acp-bridge',
+    'packages/web-templates',
+    'packages/channels/base',
+    'packages/channels/dingtalk',
+    'packages/channels/dws',
+    'packages/channels/email',
+    'packages/channels/feishu',
+    'packages/channels/generic-webhook',
+    'packages/network-policy',
+    'packages/channels/github',
+    'packages/channels/gitlab',
+    'packages/channels/qqbot',
+    'packages/channels/telegram',
+    'packages/channels/wecom',
+    'packages/channels/weixin',
+  ],
 };
 
 // Generated files that unit tests import but that a fresh checkout does
@@ -139,6 +155,22 @@ export function distEntryFiles(manifest, packageDir) {
  * when everything is in place (or the package has no known prerequisites).
  */
 export function findMissingPrerequisites(packageRelPath, root = repoRoot) {
+  return prerequisiteFailures(packageRelPath, root).map(
+    ({ message }) => message,
+  );
+}
+
+export function findMissingPrerequisiteFiles(root = repoRoot) {
+  const consumers = new Set([
+    ...Object.keys(DIST_PREREQUISITES),
+    ...Object.keys(GENERATED_PREREQUISITES),
+  ]);
+  return [...consumers].flatMap((key) =>
+    prerequisiteFailures(key, root).map(({ file }) => file),
+  );
+}
+
+function prerequisiteFailures(packageRelPath, root) {
   const key = normalizePackageKey(packageRelPath);
   const distPackages = DIST_PREREQUISITES[key];
   const generatedFiles = GENERATED_PREREQUISITES[key];
@@ -160,9 +192,10 @@ export function findMissingPrerequisites(packageRelPath, root = repoRoot) {
       // A missing directory or unreadable manifest is itself a missing
       // prerequisite; report it through the normal exit path instead of
       // crashing the guard with a raw filesystem stack trace.
-      missing.push(
-        `  - ${rel}: package directory or package.json is missing/unreadable`,
-      );
+      missing.push({
+        file: `${rel}/package.json`,
+        message: `  - ${rel}: package directory or package.json is missing/unreadable`,
+      });
       continue;
     }
     if (enumerated.length === 0) {
@@ -170,10 +203,12 @@ export function findMissingPrerequisites(packageRelPath, root = repoRoot) {
       // probe understands (e.g. a require-only or nested-condition entry).
       // Fail loud instead of silently passing — a stale probe must not
       // resurrect the raw resolution error this guard exists to replace.
-      missing.push(
-        `  - ${rel}: package.json exposes no dist/ entry files to check` +
+      missing.push({
+        file: `${rel}/package.json`,
+        message:
+          `  - ${rel}: package.json exposes no dist/ entry files to check` +
           ' (guard probe may be stale)',
-      );
+      });
       continue;
     }
     // Entries served by a source alias in the consumer's vitest config never
@@ -187,22 +222,27 @@ export function findMissingPrerequisites(packageRelPath, root = repoRoot) {
     }
     const absent = entryFiles.find((file) => !existsSync(file));
     if (absent) {
+      const file = path.relative(root, absent);
       const partiallyBuilt = entryFiles.some((file) => existsSync(file));
-      missing.push(
-        partiallyBuilt
+      missing.push({
+        file: normalizePackageKey(file),
+        message: partiallyBuilt
           ? `  - ${rel}: workspace package "${name}" build output is` +
-              ' incomplete or package.json exports points at a file the' +
-              ` build does not emit (missing ${path.relative(root, absent)})` +
-              ' — re-run "npm run build"; if it still fails, check the' +
-              " package's exports entries"
+            ' incomplete or package.json exports points at a file the' +
+            ` build does not emit (missing ${file})` +
+            ' — re-run "npm run build"; if it still fails, check the' +
+            " package's exports entries"
           : `  - ${rel}: workspace package "${name}" has not been built` +
-              ` (missing ${path.relative(root, absent)})`,
-      );
+            ` (missing ${file})`,
+      });
     }
   }
   for (const rel of generatedFiles ?? []) {
     if (!existsSync(path.join(root, rel))) {
-      missing.push(`  - ${rel}: generated file does not exist`);
+      missing.push({
+        file: rel,
+        message: `  - ${rel}: generated file does not exist`,
+      });
     }
   }
   return missing;

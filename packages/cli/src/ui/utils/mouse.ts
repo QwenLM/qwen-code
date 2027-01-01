@@ -9,6 +9,8 @@
  * incomplete-sequence detection, enable/disable helpers).
  */
 
+import semver from 'semver';
+
 // `\x1b` text escape rather than the raw 0x1B byte — the byte form is
 // fragile against transports that silently strip control chars (terminal
 // copies, some code-review viewers, certain linters). A previous draft
@@ -236,4 +238,41 @@ export function disableMouseEvents(
   tracking: MouseTracking = 'button',
 ): void {
   stdout.write(DISABLE_SGR_MOUSE[tracking]);
+}
+
+// Node.js on Windows only switched `process.stdin.setRawMode(true)` from
+// libuv's `UV_TTY_MODE_RAW` (ENABLE_WINDOW_INPUT only) to `UV_TTY_MODE_RAW_VT`
+// (which also sets ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200) in PR #58358, first
+// shipped in v22.17.0 and v24.2.0 (never backported to v20.x or v23.x).
+// Without ENABLE_VIRTUAL_TERMINAL_INPUT, ConPTY translates SGR mouse sequences
+// into Win32 MOUSE_EVENT records that libuv discards, so writing ?1002h/?1006h
+// suppresses native Windows Terminal selection and scrolling while delivering
+// zero mouse events to the TUI.
+const WINDOWS_VT_MOUSE_NODE_RANGE = '>=22.17.0 <23.0.0 || >=24.2.0';
+
+export function supportsWindowsVtMouseInput(
+  platform: NodeJS.Platform = process.platform,
+  versions: Partial<NodeJS.ProcessVersions> = process.versions,
+): boolean {
+  if (platform !== 'win32') return true;
+  if (versions['bun']) return true;
+  const parsed = semver.coerce(versions.node);
+  if (!parsed) return true;
+  return semver.satisfies(parsed, WINDOWS_VT_MOUSE_NODE_RANGE);
+}
+
+export function getWindowsUnsupportedMouseTrackingWarning(
+  platform: NodeJS.Platform = process.platform,
+  versions: Partial<NodeJS.ProcessVersions> = process.versions,
+): string | null {
+  if (supportsWindowsVtMouseInput(platform, versions)) return null;
+  const runtime = versions.node
+    ? `Node.js ${versions.node}`
+    : 'this Node.js version';
+  return (
+    `In-app mouse tracking is disabled on Windows because ${runtime} ` +
+    'does not enable terminal VT input (ENABLE_VIRTUAL_TERMINAL_INPUT) in raw mode, ' +
+    'so mouse events cannot reach the TUI. Native terminal selection remains active; ' +
+    'upgrade to Node.js >=22.17.0 (or >=24.2.0) to enable in-app mouse wheel, selection, and clicks.'
+  );
 }

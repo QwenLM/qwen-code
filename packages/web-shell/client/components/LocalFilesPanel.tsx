@@ -108,7 +108,7 @@ function localFilesBlockerKey(
   return BLOCKER_KEY[blocker];
 }
 
-function localFilesStatusKey(
+export function localFilesStatusKey(
   status: LocalFilesStatus,
   mobile: boolean,
 ): string {
@@ -141,6 +141,8 @@ export interface LocalFilesPanelProps {
   sessionName?: string;
   /** Offered in needs-session when the host can create a session. */
   onNewSession?: () => void;
+  onInsertPrompt?: (prompt: string) => void;
+  onOpenBrowser?: () => void;
   /** Copies a concrete fix command; absent hosts render no copy buttons. */
   onCopyCommand?: (command: string) => void;
   /** SSH tunnel command for the insecure-context blocker, when derivable. */
@@ -165,6 +167,8 @@ export function LocalFilesPanel({
   onChangeDirectory,
   sessionName,
   onNewSession,
+  onInsertPrompt,
+  onOpenBrowser,
   onCopyCommand,
   tunnelCommand,
   tunnelLocalPort,
@@ -177,7 +181,11 @@ export function LocalFilesPanel({
     status.phase === 'connected' || status.phase === 'held-elsewhere';
   // A grant worth releasing: a directory is bound, or a bridge is running.
   const granted = status.rootName !== undefined || busy || active;
-  const canConnect = status.phase !== 'unavailable' && !busy && !active;
+  const canConnect =
+    status.phase !== 'unavailable' &&
+    status.phase !== 'needs-session' &&
+    !busy &&
+    !active;
   // The one transient blocker: pairing it with the permanent "Unavailable
   // here" header would assert impossibility next to a promise of progress.
   const resolving = status.blocker === 'workspace-resolving';
@@ -290,20 +298,42 @@ export function LocalFilesPanel({
         </p>
       ) : null}
 
-      <div className="flex gap-2">
+      {status.phase === 'connected' && onInsertPrompt ? (
+        <div className="flex flex-col gap-1 border-t pt-2">
+          <span className="text-xs text-muted-foreground">
+            {t('localFiles.examples')}
+          </span>
+          {['localFiles.analyze', 'localFiles.search', 'localFiles.readme'].map(
+            (key) => (
+              <Button
+                key={key}
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-auto justify-start whitespace-normal px-2 py-1.5 text-start text-xs"
+                onClick={() => onInsertPrompt(t(key))}
+              >
+                {t(key)}
+              </Button>
+            ),
+          )}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
         {canConnect ? (
-          <Button type="button" variant="outline" size="sm" onClick={onConnect}>
+          <Button type="button" size="sm" onClick={onConnect}>
             {connectLabel}
           </Button>
         ) : null}
         {status.phase === 'needs-session' && onNewSession ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onNewSession}
-          >
+          <Button type="button" size="sm" onClick={onNewSession}>
             {t('localFiles.newSession')}
+          </Button>
+        ) : null}
+        {status.phase === 'connected' && onOpenBrowser ? (
+          <Button type="button" size="sm" onClick={onOpenBrowser}>
+            {t('localFiles.browser.title')}
           </Button>
         ) : null}
         {status.phase === 'connected' && onChangeDirectory ? (

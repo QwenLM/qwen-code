@@ -11,7 +11,10 @@ import { CronCreateTool } from './cron-create.js';
 import { CronScheduler } from '../services/cronScheduler.js';
 import { readCronTasks } from '../services/cronTasksFile.js';
 import { Storage } from '../config/storage.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  todoWorkChainContext,
+} from '../utils/promptIdContext.js';
 import type { CurrentSessionScheduledTaskCreator } from '../config/config.js';
 
 let tmpDir: string;
@@ -219,6 +222,20 @@ describe('CronCreateTool', () => {
 
     const tasks = await readCronTasks(tmpDir);
     expect(tasks).toHaveLength(0);
+  });
+
+  it('records the creating work chain on session-only jobs', async () => {
+    const create = (durable: boolean) =>
+      todoWorkChainContext.run('chain-1', () =>
+        tool
+          .build({ cron: '*/5 * * * *', prompt: 'check the batch', durable })
+          .execute(new AbortController().signal),
+      );
+    await create(true);
+    expect(config._scheduler.hasWorkFromChain('chain-1')).toBe(false);
+
+    await create(false);
+    expect(config._scheduler.hasWorkFromChain('chain-1')).toBe(true);
   });
 
   it('creates a durable task in the current daemon session', async () => {

@@ -31,8 +31,8 @@ on:
       - 'packages/core/src/services/session-transcript-reader.ts'
       - 'packages/core/src/services/session-export-scanner.ts'
       - 'packages/core/src/services/session-export-scanner.test.ts'
-      - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
-      - 'packages/cli/src/serve/server/session-list.ts'
+      - 'packages/serve/src/routes/session-pr-backfill.ts'
+      - 'packages/serve/src/server/session-list.ts'
   push:
     branches:
       - 'main'
@@ -65,8 +65,8 @@ on:
       - 'packages/core/src/services/session-transcript-reader.ts'
       - 'packages/core/src/services/session-export-scanner.ts'
       - 'packages/core/src/services/session-export-scanner.test.ts'
-      - 'packages/cli/src/serve/routes/session-pr-backfill.ts'
-      - 'packages/cli/src/serve/server/session-list.ts'
+      - 'packages/serve/src/routes/session-pr-backfill.ts'
+      - 'packages/serve/src/server/session-list.ts'
   workflow_dispatch:
 
 permissions:

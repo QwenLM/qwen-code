@@ -160,7 +160,7 @@ test('compact overview distinguishes states and filters checkbox selection @smok
   await expect(panel.locator('[data-web-shell-session-title]')).toHaveCount(4);
 });
 
-test('title hover exposes full metadata, permits copy, and links keep overview open @smoke', async ({
+test('title hover exposes full metadata, permits copy, and links keep overview open', async ({
   page,
   context,
 }) => {
@@ -204,7 +204,7 @@ test('title hover exposes full metadata, permits copy, and links keep overview o
   ).toHaveAttribute('href', 'https://github.com/example/repo/issues/1234');
 });
 
-test('details button supports keyboard and Escape restores focus without navigating @smoke', async ({
+test('details button supports keyboard and Escape restores focus without navigating', async ({
   page,
 }) => {
   const panel = page.locator('[data-web-shell-session-panel]');
@@ -303,7 +303,7 @@ test('row opens an interactive side session without selecting it and supports fu
   await expect(page).toHaveURL(/\/session\/idle-session/);
 });
 
-test('Escape closes only the side pane and keeps the overview mounted @smoke', async ({
+test('Escape closes only the side pane and keeps the overview mounted', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -324,7 +324,7 @@ test('Escape closes only the side pane and keeps the overview mounted @smoke', a
   ).toBeVisible();
 });
 
-test('compact queue fits without horizontal scroll at the narrowest split shell @smoke', async ({
+test('compact queue fits without horizontal scroll at the narrowest split shell', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1100, height: 820 });
@@ -360,7 +360,7 @@ test('compact queue fits without horizontal scroll at the narrowest split shell 
     .toBe(0);
 });
 
-test('toggling side panel off restores direct full-page navigation @smoke', async ({
+test('toggling side panel off restores direct full-page navigation', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -378,7 +378,7 @@ test('toggling side panel off restores direct full-page navigation @smoke', asyn
   await expect(page).toHaveURL(/\/session\/idle-session/);
 });
 
-test('narrow viewport opens side session as an overlay and preserves filters on back @smoke', async ({
+test('narrow viewport opens side session as an overlay and preserves filters on back', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 760, height: 820 });
@@ -407,7 +407,7 @@ test('narrow viewport opens side session as an overlay and preserves filters on 
   ]);
 });
 
-test('keeps text selection and rename drafts in the overview @smoke', async ({
+test('keeps text selection and rename drafts in the overview', async ({
   page,
 }) => {
   const panel = page.locator('[data-web-shell-session-panel]');
@@ -461,7 +461,7 @@ test('keeps text selection and rename drafts in the overview @smoke', async ({
   await expect(editor).toHaveCount(0);
 });
 
-test('reopened details yield focus when another title replaces them @smoke', async ({
+test('reopened details yield focus when another title replaces them', async ({
   page,
 }) => {
   const panel = page.locator('[data-web-shell-session-panel]');
@@ -517,7 +517,7 @@ test('reopened details yield focus when another title replaces them @smoke', asy
 });
 
 for (const footerPosition of ['static', 'sticky'] as const) {
-  test(`keeps footer Archive clickable when canceling a rename with a ${footerPosition} footer @smoke`, async ({
+  test(`keeps footer Archive clickable when canceling a rename with a ${footerPosition} footer`, async ({
     page,
   }) => {
     await page.setViewportSize({
@@ -589,7 +589,7 @@ test.describe('sorting during rename', () => {
   test.describe.configure({ timeout: 120_000 });
 
   for (const count of [4, 11]) {
-    test(`sorting during rename preserves keyboard navigation with ${count} sessions @smoke`, async ({
+    test(`sorting during rename preserves keyboard navigation with ${count} sessions`, async ({
       page,
     }, testInfo) => {
       const scenario = createWebShellDaemonScenario({
@@ -649,9 +649,7 @@ test.describe('sorting during rename', () => {
   }
 });
 
-test('hover details preserve a focused search field @smoke', async ({
-  page,
-}) => {
+test('hover details preserve a focused search field', async ({ page }) => {
   const panel = page.locator('[data-web-shell-session-panel]');
   const search = panel.getByRole('textbox', {
     name: 'Search title, branch, PR or ID…',
@@ -680,7 +678,7 @@ test.describe('shadow portal details', () => {
   // can resolve outside the shadow root (#17547).
   test.describe.configure({ timeout: 120_000 });
 
-  test('shadow portal details keep focus in the overview after hover replacement @smoke', async ({
+  test('shadow portal details keep focus in the overview after hover replacement', async ({
     page,
   }) => {
     await page.goto('/e2e/session-overview-shadow-dom.html');
@@ -726,9 +724,7 @@ test.describe('shadow portal details', () => {
   });
 });
 
-test('overview details stay inside an embedded shell @smoke', async ({
-  page,
-}) => {
+test('overview details stay inside an embedded shell', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   const shell = page.locator('[data-web-shell-root]');
   await shell.evaluate((element) =>
@@ -769,7 +765,7 @@ test('overview details stay inside an embedded shell @smoke', async ({
   ).toBe(true);
 });
 
-test('compact mobile list keeps attention cues visible without horizontal scrolling at narrow widths @smoke', async ({
+test('compact mobile list keeps attention cues visible without horizontal scrolling at narrow widths', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 499, height: 720 });

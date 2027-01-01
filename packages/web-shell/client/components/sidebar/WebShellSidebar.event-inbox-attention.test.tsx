@@ -738,4 +738,95 @@ describe('WebShellSidebar Event Inbox attention badge', () => {
       ),
     ).not.toBeNull();
   });
+
+  it('adds grouped awaiting scheduler decisions across pages to manual attention and falls back when off', async () => {
+    const manualBlocker = makeSidebarSession('manual-perm', {
+      isWaitingForPermission: true,
+    });
+    setSessions([manualBlocker]);
+    const prevCaps = mocks.connection.capabilities;
+    const prevWsCaps = mocks.workspace.capabilities;
+    const client = mocks.workspace.client as Record<string, unknown>;
+    const prevStatus = client['getInboxAgentStatus'];
+    const prevList = client['listInboxCases'];
+    mocks.connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_organization'],
+      workspaces: [
+        { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+        { id: 'beta', cwd: '/repo/beta', primary: false, trusted: true },
+      ],
+    };
+    mocks.workspace.capabilities = mocks.connection.capabilities;
+    const baseCase = (
+      id: string,
+      workspaceId: string,
+      correlationKey: string,
+      revision = 3,
+    ) => ({
+      id,
+      workspaceId,
+      correlationKey,
+      eventRefs: [{ id: `e-${id}`, version: 'v1' }],
+      policyIds: ['triage'],
+      state: 'awaiting_user',
+      title: `Case ${id}`,
+      summary: 'Needs review',
+      revision,
+      attempts: 0,
+      createdAt: 1000,
+      updatedAt: 2000,
+    });
+    const getInboxAgentStatus = vi
+      .fn()
+      .mockResolvedValueOnce({ mode: 'assist' })
+      .mockResolvedValueOnce({ mode: 'off' });
+    const listInboxCases = vi
+      .fn()
+      .mockResolvedValueOnce({
+        items: [
+          baseCase('c0', 'alpha', 'pr:1', 3),
+          baseCase('c1', 'alpha', 'pr:1', 3),
+          baseCase('c2', 'beta', 'pr:1', 3),
+        ],
+        nextCursor: 'p2',
+      })
+      .mockResolvedValueOnce({
+        items: [baseCase('c0', 'alpha', 'pr:1', 2)],
+      });
+    client['getInboxAgentStatus'] = getInboxAgentStatus;
+    client['listInboxCases'] = listInboxCases;
+    try {
+      const { container, rerender } = mountSidebar({
+        primaryNav: { items: ['newTask', 'eventInbox'] },
+        onOpenEventInbox: vi.fn(),
+      });
+      await act(async () => {
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+      // 2 decision groups (alpha:pr:1 + beta:pr:1, with stale c0 r2 deduped) + 1 manual permission = 3
+      expect(
+        container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Event Inbox · 3 needing attention"]',
+        ),
+      ).not.toBeNull();
+
+      // Disable and re-enable navigation when mode is off: falls back to manual-only count (1).
+      rerender({ primaryNav: { items: ['newTask'] } });
+      rerender({ primaryNav: { items: ['newTask', 'eventInbox'] } });
+      await act(async () => {
+        for (let i = 0; i < 20; i += 1) await Promise.resolve();
+      });
+      expect(
+        container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Event Inbox · 1 needing attention"]',
+        ),
+      ).not.toBeNull();
+    } finally {
+      mocks.connection.capabilities = prevCaps;
+      mocks.workspace.capabilities = prevWsCaps;
+      client['getInboxAgentStatus'] = prevStatus;
+      client['listInboxCases'] = prevList;
+    }
+  });
 });

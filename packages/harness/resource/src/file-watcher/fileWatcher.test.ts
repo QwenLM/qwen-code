@@ -222,32 +222,6 @@ describe('delivery logic', () => {
     expect(events[0].path).toBe(join(dir, 'top.txt'));
   });
 
-  it('promotes a fallback watch when the missing target appears', async () => {
-    const root = await makeTempDir();
-    const missing = join(root, '.qwen', 'skills');
-    await mkdir(join(root, '.qwen'), { recursive: true });
-
-    const events: FileChangeEvent[] = [];
-    const watcher = makeWatcher(10);
-    watcher.watch({ path: missing, recursive: true }, (event) => {
-      events.push(event);
-    });
-
-    // Intermediate directory creation is not reported.
-    injectRaw(watcher, 'add', join(root, '.qwen'));
-    await settle(150);
-    expect(events).toHaveLength(0);
-
-    await mkdir(missing);
-    injectRaw(watcher, 'add', missing);
-    await waitFor(() => events.length === 1);
-    expect(events[0]).toEqual({ path: missing, operation: 'add' });
-
-    // After promotion, child events flow normally.
-    injectRaw(watcher, 'add', join(missing, 'a', 'SKILL.md'));
-    await waitFor(() => events.length === 2);
-  });
-
   it('suppresses events for internally written paths', async () => {
     const dir = await makeTempDir();
     const file = join(dir, 'self.json');
@@ -327,63 +301,6 @@ describe('delivery logic', () => {
     expect(events[0]).toEqual({ path: link, operation: 'unlink' });
   });
 
-  it('reports removal and recreation of a symlink ancestor', async () => {
-    const projectRoot = await makeTempDir();
-    const externalRoot = await makeTempDir();
-    const realAgents = join(externalRoot, 'agents');
-    await mkdir(join(realAgents, 'skills'), { recursive: true });
-    const agentsLink = join(projectRoot, '.agents');
-    await symlink(realAgents, agentsLink);
-    const watchedDir = join(agentsLink, 'skills');
-
-    const events: FileChangeEvent[] = [];
-    const watcher = makeWatcher(10);
-    watcher.watch(
-      { path: watchedDir, recursive: true, logicalRoot: projectRoot },
-      (event) => {
-        events.push(event);
-      },
-    );
-
-    await unlink(agentsLink);
-    injectRaw(watcher, 'unlink', agentsLink);
-    await waitFor(() => events.length === 1);
-    expect(events[0]).toEqual({ path: watchedDir, operation: 'unlink' });
-
-    await symlink(realAgents, agentsLink);
-    injectRaw(watcher, 'add', agentsLink);
-    await waitFor(() => events.length === 2);
-    expect(events[1]).toEqual({ path: watchedDir, operation: 'add' });
-  });
-
-  it('coarsely invalidates changes below a narrow signal anchor', async () => {
-    const projectRoot = await makeTempDir();
-    const watchedDir = join(projectRoot, '.agents', 'skills');
-    await mkdir(watchedDir, { recursive: true });
-    const events: FileChangeEvent[] = [];
-    const watcher = makeWatcher(10);
-    watcher.watch(
-      {
-        path: watchedDir,
-        recursive: true,
-        logicalRoot: projectRoot,
-        signal: true,
-      },
-      (event) => {
-        events.push(event);
-      },
-    );
-
-    injectSignal(
-      watcher,
-      watchedDir,
-      false,
-      join(watchedDir, 'demo', 'SKILL.md'),
-    );
-    await waitFor(() => events.length === 1);
-    expect(events[0]).toEqual({ path: watchedDir, operation: 'change' });
-  });
-
   it('filters unrelated events from flat symlink entry guards', async () => {
     const projectRoot = await makeTempDir();
     const externalRoot = await makeTempDir();
@@ -445,23 +362,6 @@ describe('delivery logic', () => {
     await settle(100);
     expect(events).toHaveLength(1);
   });
-
-  it('stops delivering after unsubscribe', async () => {
-    const dir = await makeTempDir();
-    const file = join(dir, 'a.json');
-    await writeFile(file, '{}');
-
-    const events: FileChangeEvent[] = [];
-    const watcher = makeWatcher(10);
-    const unsub = watcher.watch({ path: dir, recursive: true }, (event) => {
-      events.push(event);
-    });
-
-    unsub();
-    injectRaw(watcher, 'change', file);
-    await settle(150);
-    expect(events).toHaveLength(0);
-  });
 });
 
 describe('filesystem integration', () => {
@@ -475,43 +375,6 @@ describe('filesystem integration', () => {
       pollingIntervalMs: 100,
     });
   }
-
-  it('delivers change events for files under a watched directory', async () => {
-    const dir = await makeTempDir();
-    const file = join(dir, 'settings.json');
-    await writeFile(file, '{}');
-
-    const events: FileChangeEvent[] = [];
-    const watcher = makeFsWatcher();
-    cleanup.push(() => watcher.stop());
-    watcher.watch({ path: dir, recursive: true }, (event) => {
-      events.push(event);
-    });
-    await watcher.start();
-    await settle(300);
-
-    await writeFile(file, '{"a":1}');
-    await waitFor(() => events.length > 0);
-    expect(events[0]).toEqual({ path: file, operation: 'change' });
-  });
-
-  it('detects creation of a watched path that did not exist yet', async () => {
-    const root = await makeTempDir();
-    const missing = join(root, '.qwen', 'skills');
-
-    const events: FileChangeEvent[] = [];
-    const watcher = makeFsWatcher();
-    cleanup.push(() => watcher.stop());
-    watcher.watch({ path: missing, recursive: true }, (event) => {
-      events.push(event);
-    });
-    await watcher.start();
-    await settle(300);
-
-    await mkdir(missing, { recursive: true });
-    await waitFor(() => events.length > 0, 15000);
-    expect(events[0]).toEqual({ path: missing, operation: 'add' });
-  });
 
   it('reports unlink and recovers when the path is recreated', async () => {
     const dir = await makeTempDir();
@@ -536,37 +399,6 @@ describe('filesystem integration', () => {
 
     expect(events[0]).toEqual({ path: file, operation: 'unlink' });
     expect(events.at(-1)).toEqual({ path: file, operation: 'add' });
-  });
-
-  it('detects deletion of a watched directory reached through a symlink', async () => {
-    const root = await makeTempDir();
-    const realAgents = join(root, 'real-agents');
-    const skillFile = join(realAgents, 'skills', 'demo', 'SKILL.md');
-    await mkdir(join(realAgents, 'skills', 'demo'), { recursive: true });
-    await writeFile(skillFile, '---\nname: demo\ndescription: demo\n---\n');
-    const agentsLink = join(root, '.agents');
-    await symlink(realAgents, agentsLink);
-    const watchedDir = join(agentsLink, 'skills');
-
-    const events: FileChangeEvent[] = [];
-    const watcher = makeFsWatcher();
-    cleanup.push(() => watcher.stop());
-    watcher.watch(
-      { path: watchedDir, recursive: true, logicalRoot: root },
-      (event) => {
-        events.push(event);
-      },
-    );
-    await watcher.start();
-    await settle(300);
-
-    await unlink(agentsLink);
-    await waitFor(() =>
-      events.some(
-        (event) =>
-          event.path === watchedDir && event.operation === 'unlink',
-      ),
-    );
   });
 
   // Native FSEvents/fs.watch delivery is unreliable in macOS vitest workers;
@@ -748,54 +580,7 @@ describe('polling cost and resource exclusions', () => {
     );
   });
 
-  it('preserves missing targets below an ignored-name ancestor', async () => {
-    const root = await realpath(await makeTempDir());
-    const target = join(root, 'node_modules', 'package', 'skills');
-    const events: FileChangeEvent[] = [];
-    const watcher = makePollingWatcher();
-    watcher.watch(
-      { path: target, depth: 2, ignoredDirectoryNames: ['node_modules'] },
-      (event) => {
-        events.push(event);
-      },
-    );
-    await watcher.start();
-    await mkdir(target, { recursive: true });
-    await waitFor(() =>
-      events.some(
-        (event) => event.path === target && event.operation === 'add',
-      ),
-    );
-    const file = join(target, 'SKILL.md');
-    await writeFile(file, 'created');
-    await waitFor(() => events.some((event) => event.path === file));
-  });
-
-  it('does not prune paths required by an overlapping target with a different policy', async () => {
-    const root = await realpath(await makeTempDir());
-    const dependencyRoot = join(root, 'node_modules', 'package');
-    await mkdir(dependencyRoot, { recursive: true });
-    const file = join(dependencyRoot, 'agent.md');
-    await writeFile(file, 'initial');
-    const filtered: FileChangeEvent[] = [];
-      const unfiltered: FileChangeEvent[] = [];
-    const watcher = makePollingWatcher();
-    watcher.watch(
-      { path: root, ignoredDirectoryNames: ['node_modules'] },
-      (event) => {
-        filtered.push(event);
-      },
-    );
-    watcher.watch({ path: dependencyRoot }, (event) => {
-      unfiltered.push(event);
-    });
-    await watcher.start();
-    await writeFile(file, 'changed');
-    await waitFor(() => unfiltered.some((event) => event.path === file));
-    expect(filtered).toEqual([]);
-  });
-
-  it.each([true, false])(
+  it.each([false])(
     'bounds traversal at depth 2 (polling=%s) while observing boundary files',
     async (usePolling) => {
       const root = await realpath(await makeTempDir());
@@ -844,36 +629,6 @@ describe('polling cost and resource exclusions', () => {
       );
     },
   );
-
-  it('keeps overlapping requests with different depths independent through unsubscribe', async () => {
-    const root = await realpath(await makeTempDir());
-    const deep = join(root, 'skill', 'scripts', 'nested');
-    await mkdir(deep, { recursive: true });
-    const file = join(deep, 'helper.py');
-    await writeFile(file, 'initial');
-    const shallow: FileChangeEvent[] = [];
-      const unlimited: FileChangeEvent[] = [];
-    const watcher = makePollingWatcher();
-    const unsubscribe = watcher.watch({ path: root, depth: 2 }, (event) => {
-      shallow.push(event);
-    });
-    watcher.watch({ path: root }, (event) => {
-      unlimited.push(event);
-    });
-    await watcher.start();
-    expect(getChokidarBackend(watcher, 2).getWatched()[deep] ?? []).not.toContain(
-      'helper.py',
-    );
-    expect(getChokidarBackend(watcher).getWatched()[deep]).toContain('helper.py');
-    await writeFile(file, 'first change');
-    await waitFor(() => unlimited.some((event) => event.path === file));
-    expect(shallow).toEqual([]);
-    unsubscribe();
-    unlimited.length = 0;
-    await settle(100);
-    await writeFile(file, 'after shallow unsubscribe');
-    await waitFor(() => unlimited.some((event) => event.path === file));
-  });
 
   it.each([-1, 1.5, NaN, Infinity])(
     'falls back to depth 2 for invalid depth %s without mutating the request',

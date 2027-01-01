@@ -17,6 +17,11 @@ import {
   resolveNamespaceName,
   type SearchableTool,
 } from '../../codemode/tool-search.js';
+import { DiscoveredMCPTool } from '../../mcp/tools/mcp-tool.js';
+import {
+  resolveMaxMcpDynamicDescriptionLength,
+  truncateMcpToolDescription,
+} from '../../mcp/mcp-instructions-budget.js';
 
 export { MCP_LIST_TOOL_NAME };
 
@@ -43,8 +48,11 @@ function searchIndex(
   manager: McpManager,
   entries: readonly McpEntry[],
 ): ToolSearchIndex<SearchableEntry> {
+  const rawSnapshot =
+    manager.getMetaCallableMcpServerSnapshot?.() ??
+    manager.getLazyMcpServerSnapshot?.();
   const snapshot =
-    manager.getLazyMcpServerSnapshot?.()?.map((server) => ({
+    rawSnapshot?.map((server) => ({
       name: server.serverName,
       description: server.description,
       instructions: server.instructions,
@@ -176,7 +184,9 @@ export const McpListTool = defineDeclarativeTool<
       };
     }
     const server = params.server?.trim();
-    const entries = manager.getLazyDiscoveredMcpTools();
+    const entries =
+      manager.getMetaCallableMcpTools?.() ??
+      manager.getLazyDiscoveredMcpTools();
     const keyword = params.keyword?.trim();
     const includeDesc = params.includeDescription === true;
 
@@ -203,9 +213,22 @@ export const McpListTool = defineDeclarativeTool<
       );
     else recordDiscovery(sessionId, ctx.promptId);
 
+    const maxDescLen = includeDesc
+      ? resolveMaxMcpDynamicDescriptionLength()
+      : 0;
     const tools = filtered.map((e) =>
       includeDesc
-        ? { name: e.qualifiedName, description: e.description ?? '' }
+        ? {
+            name: e.qualifiedName,
+            description:
+              e.tool instanceof DiscoveredMCPTool
+                ? e.tool.getDynamicDescription()
+                : truncateMcpToolDescription(
+                    e.description ?? '',
+                    maxDescLen,
+                    e.qualifiedName,
+                  ).text,
+          }
         : { name: e.qualifiedName },
     );
 

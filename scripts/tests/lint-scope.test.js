@@ -250,6 +250,92 @@ describe.skipIf(process.platform === 'win32')(
       expect((await scope()).shellcheck).toBe(true);
     });
 
+    it('does not stage the shell lane for unsourced extensionless non-shell files', async () => {
+      put(
+        'entry.sh',
+        `#!/bin/sh
+# source ./Dockerfile
+echo source LICENSE
+find . -name Makefile
+source ./real.sh Dockerfile
+printf '%s\\n' 'Setup (optional) source ./Dockerfile before continuing'
+`,
+      );
+      put('Dockerfile', 'FROM node:22\n');
+      put('LICENSE', 'Apache-2.0\n');
+      put('Makefile', 'all:\n\techo ok\n');
+      put('vendor/tool', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]));
+      baseSha = commit();
+
+      put('Dockerfile', 'FROM node:22-slim\n');
+      put('LICENSE', 'Apache-2.0 updated\n');
+      put('Makefile', 'all:\n\techo done\n');
+      put('vendor/tool', Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x02]));
+      commit();
+
+      expect(await scope()).toMatchObject({ full: false, shellcheck: false });
+    });
+
+    it('detects env-shebang extensionless shell scripts even when file(1) reports text/plain', async () => {
+      put(
+        'distribution/bin/bootstrap',
+        '#!/usr/bin/env sh\nset -eu\necho hi\n',
+      );
+      commit();
+      expect(await scope()).toMatchObject({ full: false, shellcheck: true });
+    });
+
+    it.each([
+      [
+        'indented dot source',
+        'entry.sh',
+        '#!/bin/sh\nif true; then\n  . ./helper\nfi\n',
+      ],
+      [
+        'dirname-prefixed source',
+        'scripts/entry.sh',
+        '#!/usr/bin/env bash\nsource "$(dirname "$0")/helper"\n',
+      ],
+      [
+        'shellcheck source directive',
+        'entry.sh',
+        '#!/bin/sh\n# shellcheck source=./helper\n. "$DYNAMIC"\n',
+      ],
+      [
+        'dot-free shebang entrypoint',
+        'bin/entry',
+        '#!/usr/bin/env sh\nfoo && source "${DIR}/helper" arg1\n',
+      ],
+      [
+        'case-arm source',
+        'entry.sh',
+        '#!/bin/sh\ncase "$1" in prod) . ./helper ;; esac\n',
+      ],
+      [
+        'indented case-arm source',
+        'entry.sh',
+        '#!/bin/sh\ncase "$1" in\n  prod | stage) . ./helper ;;\nesac\n',
+      ],
+    ])(
+      'escalates when an extensionless helper is referenced via %s',
+      async (_, entryPath, entryContent) => {
+        put(entryPath, entryContent);
+        put('sub/helper', 'value=old\n');
+        baseSha = commit();
+        put('sub/helper', 'value=new\n');
+        commit();
+        expect(await scope()).toMatchObject({ full: false, shellcheck: true });
+      },
+    );
+
+    it('keeps deleted extensionless paths as a shell fail-safe even when unsourced', async () => {
+      put('legacy', 'value=1\n');
+      baseSha = commit();
+      rmSync(join(repo, 'legacy'));
+      commit();
+      expect(await scope()).toMatchObject({ full: false, shellcheck: true });
+    });
+
     it('rejects shallow alternate ancestry when merge base is older than baseSha', async () => {
       const olderBase = baseSha;
       put('main.ts');

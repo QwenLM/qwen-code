@@ -100,8 +100,8 @@ publish（ubuntu-latest，environment: production-release，按渠道并发串�
    - `publish-managed-runtime-oss` 在私有 `mktemp -d` 中下载经 SHA-256 校验的 `ossutil 1.7.19`，在 `umask 077` 下写入 `.ossutilconfig`，并在调用 Node/上传前**立即将全部 9 个 `ALIBABA_CLOUD_*` / `ALICLOUD_*` / `ALIBABACLOUD_*` 别名从 `GITHUB_ENV` 与当前进程环境中擦除**，退出时经 `EXIT` trap 删除临时目录。后续 `Publish npm packages` 绝不继承 Aliyun 凭证。`setup_pinned_ossutil` 有意保留由 `scripts/tests/publish-export-renderer-oss.test.js` 钉死的既有 `ossutil config -i/-k/-t` 调用方式（`publish-managed-runtime-oss` 仅运行在一次性 GitHub 托管 `publish` VM 内，无并发租户；将双路径统一改为直接写 INI 文件待在具备真实 `ossutil 1.7.19` Linux 环境校验的独立 follow-up 中推进，避免未经实测改动既有渲染器上传路径）。
    - 上传前缀严格限定为 `releases/qwen-code/${RELEASE_TAG}`（落入 `production-release` RAM 策略白名单前缀 `releases/qwen-code/` 内）。
 3. **`CI_BOT_PAT` 最小化**：
-   - `Stage Draft GitHub Release` 使用作业级 `github.token`（`contents: write`），因为创建草稿不会触发下游 `release: published` 工作流。
-   - `CI_BOT_PAT` 仍仅限定在 `Conditionally push release branch`、`Create GitHub Release and Tag`（必须触发 `finalize-release.yml` 与 `sync-release-to-oss.yml` 的原子 `PATCH draft=false`）与 `Trigger ECS runner qwen update` 三个步骤中。
+   - `Stage Draft GitHub Release` 使用 `CI_BOT_PAT` 调用 `POST /repos/.../releases`，避免默认集成令牌 `github.token` 触发 `403 Resource not accessible by integration` 失败（#18496、#22263）；创建草稿本身不会触发下游 `release: published` 工作流。
+   - `CI_BOT_PAT` 仍仅限定在 `Conditionally push release branch`、`Stage Draft GitHub Release`、`Create GitHub Release and Tag`（必须触发 `finalize-release.yml` 与 `sync-release-to-oss.yml` 的原子 `PATCH draft=false`）与 `Trigger ECS runner qwen update` 四个写步骤中。
 4. **受信任脚本重钉死**：
    - 凡执行或调用含 `npm` 的步骤（`Build Bundle and Prepare Package`、`Build Standalone Archives`、`Verify Standalone Archives`、`Publish npm packages`）之后，均先执行 `*reset_release_workflow_scripts` + `*checkout_release_workflow_scripts` 从 `github.workflow_sha` 重建 `.release-workflow`，防止目标分支代码污染受信任发布脚本。
 

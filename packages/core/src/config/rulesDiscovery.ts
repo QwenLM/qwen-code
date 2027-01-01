@@ -23,6 +23,7 @@ import { QWEN_DIR } from '../utils/paths.js';
 import { Storage } from './storage.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { resolveSymlinkAwareRelativePaths } from '../utils/projectPath.js';
+import { escapeSystemReminderTags } from '../utils/xml.js';
 
 const logger = createDebugLogger('RULES_DISCOVERY');
 
@@ -228,30 +229,65 @@ export function formatRules(rules: RuleFile[], projectRoot: string): string {
 
 interface CompiledRule {
   rule: RuleFile;
-  matchers: picomatch.Matcher[];
+  matches: (relativePath: string) => boolean;
+}
+
+/** Whether a project-relative path matches one of the rule's `paths:`. */
+export function compileRulePaths(
+  rule: RuleFile,
+): (relativePath: string) => boolean {
+  const matchers = (rule.paths ?? []).map((p) => picomatch(p, { dot: true }));
+  return (relativePath) => matchers.some((m) => m(relativePath));
 }
 
 /**
  * Registry that holds conditional rules and injects them on-demand when
  * the model accesses a file matching a rule's `paths:` patterns.
  *
- * Each rule is injected at most once per session. Patterns are pre-compiled
+ * Each rule is injected at most once per context. Patterns are pre-compiled
  * with picomatch for efficient repeated matching.
  */
 export class ConditionalRulesRegistry {
   private readonly compiledRules: CompiledRule[];
   private readonly injected = new Set<string>();
   private readonly projectRoot: string;
+  private readonly matchRoot: string;
 
-  constructor(rules: RuleFile[], projectRoot: string) {
-    this.projectRoot = projectRoot;
+  constructor(
+    ...args:
+      | [rules: RuleFile[], projectRoot: string]
+      | [source: ConditionalRulesRegistry, matchRoot?: string]
+  ) {
+    if (!Array.isArray(args[0])) {
+      // A linked worktree changes matching, but the source labels still
+      // describe the trusted rules loaded by the parent.
+      this.projectRoot = args[0].projectRoot;
+      this.matchRoot = args[1] ?? args[0].matchRoot;
+      this.compiledRules = args[0].compiledRules;
+      return;
+    }
+    const [rules, projectRoot] = args;
+    this.projectRoot = projectRoot!;
+    this.matchRoot = this.projectRoot;
     this.compiledRules = rules.map((rule) => ({
       rule,
-      matchers: (rule.paths ?? []).map((p) => picomatch(p, { dot: true })),
+      matches: compileRulePaths(rule),
     }));
     logger.debug(
       `ConditionalRulesRegistry created with ${rules.length} rule(s)`,
     );
+  }
+
+  /** Seed only rules whose current source and content survived in this agent's history. */
+  restoreReminders(reminders: readonly string[]): void {
+    for (const { rule } of this.compiledRules) {
+      const block = escapeSystemReminderTags(
+        formatRules([rule], this.projectRoot),
+      );
+      if (reminders.some((reminder) => reminder.includes(block))) {
+        this.injected.add(rule.filePath);
+      }
+    }
   }
 
   /**
@@ -262,22 +298,25 @@ export class ConditionalRulesRegistry {
    * @param filePath - Absolute path of the file being accessed.
    * @returns Formatted rule content, or undefined if no new rules match.
    */
-  async matchAndConsume(filePath: string): Promise<string | undefined> {
+  async matchAndConsume(
+    filePath: string,
+    onClaim?: (release: () => void) => void,
+  ): Promise<string | undefined> {
     if (this.compiledRules.length === 0) return undefined;
 
     // Resolve symlinks and check both original and realpath-resolved paths
     const relativePaths = await resolveSymlinkAwareRelativePaths(
       filePath,
-      this.projectRoot,
+      this.matchRoot,
     );
     if (relativePaths.length === 0) {
       return undefined;
     }
 
-    const newMatches = this.compiledRules.filter(({ rule, matchers }) => {
-      if (this.injected.has(rule.filePath)) return false;
-      return relativePaths.some((relPath) => matchers.some((m) => m(relPath)));
-    });
+    const newMatches = this.compiledRules.filter(
+      ({ rule, matches }) =>
+        !this.injected.has(rule.filePath) && relativePaths.some(matches),
+    );
 
     if (newMatches.length === 0) return undefined;
 
@@ -285,6 +324,10 @@ export class ConditionalRulesRegistry {
       this.injected.add(rule.filePath);
       logger.debug(`Injecting conditional rule: ${rule.filePath}`);
     }
+
+    onClaim?.(() => {
+      for (const { rule } of newMatches) this.injected.delete(rule.filePath);
+    });
 
     return formatRules(
       newMatches.map((m) => m.rule),

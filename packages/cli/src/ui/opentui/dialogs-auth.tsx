@@ -377,7 +377,11 @@ function FieldText({
       );
     return (
       <>
-        <text id={`screen-reader-caret-active-${caret}`} bg={C.accent}>
+        <text
+          id={`screen-reader-caret-active-${caret}`}
+          fg={C.hover}
+          bg={C.accent}
+        >
           {placeholder.slice(0, 1)}
         </text>
         <text fg={C.dim}>{placeholder.slice(1)}</text>
@@ -394,7 +398,11 @@ function FieldText({
           highlight says which field the caret is in. Dropping it while inactive
           would print a value one character shorter than the one held. */}
       {active ? (
-        <text id={`screen-reader-caret-active-${caret}`} bg={C.accent}>
+        <text
+          id={`screen-reader-caret-active-${caret}`}
+          fg={C.hover}
+          bg={C.accent}
+        >
           {sanitizeTerminalText(spans.at) || ' '}
         </text>
       ) : (

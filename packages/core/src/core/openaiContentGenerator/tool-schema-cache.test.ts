@@ -106,6 +106,50 @@ describe('ToolSchemaCache', () => {
     expect(JSON.stringify(outA)).not.toBe(JSON.stringify(outB));
   });
 
+  it('invalidates when keys on the same cached schema object are reordered in place', () => {
+    const cache = new ToolSchemaCache<Record<string, unknown>>();
+    const schema: Record<string, unknown> = {
+      a: 1,
+      b: 2,
+      nested: { first: 'x', second: 'y' },
+    };
+    const compute = vi.fn(() => JSON.parse(JSON.stringify(schema)));
+
+    const initial = cache.getOrCompute(schema, 'm1', compute);
+    expect(JSON.stringify(initial)).toBe(
+      '{"a":1,"b":2,"nested":{"first":"x","second":"y"}}',
+    );
+    expect(compute).toHaveBeenCalledTimes(1);
+
+    // Reorder top-level keys on the same object reference
+    const nested = schema['nested'];
+    delete schema['a'];
+    delete schema['b'];
+    delete schema['nested'];
+    schema['b'] = 2;
+    schema['a'] = 1;
+    schema['nested'] = nested;
+
+    const afterTopReorder = cache.getOrCompute(schema, 'm1', compute);
+    expect(compute).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(afterTopReorder)).toBe(
+      '{"b":2,"a":1,"nested":{"first":"x","second":"y"}}',
+    );
+
+    // Reorder keys on a nested object inside the same cached root reference
+    const nestedRecord = schema['nested'] as Record<string, unknown>;
+    delete nestedRecord['first'];
+    delete nestedRecord['second'];
+    nestedRecord['second'] = 'y';
+    nestedRecord['first'] = 'x';
+
+    const afterNestedReorder = cache.getOrCompute(schema, 'm1', compute);
+    expect(compute).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(afterNestedReorder)).toBe(
+      '{"b":2,"a":1,"nested":{"second":"y","first":"x"}}',
+    );
+  });
+
   it('isolates outputs across mode keys while sharing per-schema validation context', () => {
     const cache = new ToolSchemaCache<Record<string, unknown>>();
     const schema = { type: 'object', properties: { x: { type: 'string' } } };

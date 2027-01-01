@@ -17,6 +17,7 @@ describe('oauth-login-url helpers', () => {
       { id: 'github', type: 'github', label: 'GitHub' },
       { id: 'corp', type: 'oidc', label: 'Corp SSO' },
       { id: 'dingtalk', type: 'dingtalk', label: 'DingTalk' },
+      { id: 'wechat', type: 'wechat', label: 'WeChat' },
       { id: 'wecom_prod', type: 'wecom-corp', label: 'WeCom' },
       { id: '../evil', type: 'dingtalk', label: 'Bad ID' },
       { id: 'upper', type: 'DingTalk', label: 'Uppercase Type' },
@@ -35,6 +36,7 @@ describe('oauth-login-url helpers', () => {
       { id: 'github', type: 'github', label: 'GitHub' },
       { id: 'corp', type: 'oidc', label: 'Corp SSO' },
       { id: 'dingtalk', type: 'dingtalk', label: 'DingTalk' },
+      { id: 'wechat', type: 'wechat', label: 'WeChat' },
       { id: 'wecom_prod', type: 'wecom-corp', label: 'WeCom' },
     ]);
     expect(parsePublicOAuthProviders(null)).toEqual([]);

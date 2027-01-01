@@ -69,9 +69,10 @@ but keeps identity records, so recovery cannot silently restart them. Deletion,
 rewind, epoch changes, eviction, expiry, and changed resources likewise preserve
 released records. Only actual scope retirement forgets its records.
 
-Released eligible cards offer **Reopen interactive view**. **Reopen and reset**
-also resets retained, stopped, or failed cards. Both create a fresh activation
-from the saved original content and display the interaction-loss notice.
+Released eligible cards offer **Reopen interactive view** with the
+interaction-loss notice. **Reset view**, in the card's own menu, also resets
+retained, stopped, or failed cards and carries the notice as its tooltip. Both
+create a fresh activation from the saved original content.
 
 ## Validation and acceptance
 

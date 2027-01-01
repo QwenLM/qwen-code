@@ -26,10 +26,8 @@ import {
   MANAGED_MESSAGE_INLINE_BYTES,
   publishManagedMessageBody,
 } from './managed-message-chunks.js';
-import type {
-  ManagedSessionDurableRef,
-  ManagedSessionEvent,
-} from './managed-session-records.js';
+import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import type { ManagedSessionEventOutline } from './managed-session-event-log.js';
 import type {
   ManagedSessionAppendOptions,
   ManagedSessionResourceStore,
@@ -356,9 +354,17 @@ export class ManagedSessionRecordSink {
     ) {
       throw new ManagedSessionUnmappedRecordError(record);
     }
+    const usage = getManagedSessionDiagnostics(this.authority)?.turnUsage(
+      turnId,
+    );
     const resultRef = await this.resources.publish(
       'managed-turn-result',
-      Buffer.from(JSON.stringify(record), 'utf8'),
+      Buffer.from(
+        JSON.stringify(
+          usage ? { ...record, systemPayload: { ...payload, usage } } : record,
+        ),
+        'utf8',
+      ),
     );
     const actor = this.actor();
     const held = actor.activation;
@@ -545,7 +551,7 @@ export class ManagedSessionRecordSink {
 
   projectTurnRecords(
     throughSequence?: number,
-    events?: readonly ManagedSessionEvent[],
+    events?: readonly ManagedSessionEventOutline[],
     options?: { fromLastCompaction?: ManagedCompactionSkipOption },
   ): Promise<ProjectedManagedTurnRecords> {
     return this.projection.projectTurnRecords(throughSequence, events, options);

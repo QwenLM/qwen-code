@@ -119,6 +119,12 @@ describe('commandUtils', () => {
       expect(isSlashCommand(' /help')).toBe(false);
     });
 
+    it('should return false when / is followed by whitespace', () => {
+      expect(isSlashCommand('/ 前后别有空格了')).toBe(false);
+      expect(isSlashCommand('/ help')).toBe(false);
+      expect(isSlashCommand('/\nhelp')).toBe(false);
+    });
+
     it('should return false for line comments starting with //', () => {
       expect(isSlashCommand('// This is a comment')).toBe(false);
       expect(isSlashCommand('// check if variants base info all filled.')).toBe(

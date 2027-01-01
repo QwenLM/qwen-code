@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { boundWorkflowPath } from '../release-script-utils.js';
 
 const script = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -35,21 +36,46 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-// A Maven module holding the two migration locations that share one Flyway
-// version sequence: SQL under resources, BaseJavaMigration classes under the
-// db.migration package.
-function module(name, { sql = [], java = [] } = {}) {
+function writeFiles(baseDir, relDir, files) {
+  for (const file of files) {
+    const target = join(baseDir, relDir, file);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, '');
+  }
+}
+
+// A Maven module holding active db/managed-schema SQL migrations and optional
+// retired db/migration files (SQL or Java, module-root or persistence/ layout).
+function module(
+  name,
+  {
+    sql = [],
+    persistenceSql = [],
+    retiredSql = [],
+    retiredJava = [],
+    persistenceRetiredSql = [],
+    persistenceRetiredJava = [],
+  } = {},
+) {
   const dir = join(root, name);
-  for (const file of sql) {
-    const target = join(dir, 'src/main/resources/db/migration', file);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, '');
-  }
-  for (const file of java) {
-    const target = join(dir, 'src/main/java/db/migration', file);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, '');
-  }
+  writeFiles(dir, 'src/main/resources/db/managed-schema', sql);
+  writeFiles(
+    dir,
+    'persistence/src/main/resources/db/managed-schema',
+    persistenceSql,
+  );
+  writeFiles(dir, 'src/main/resources/db/migration', retiredSql);
+  writeFiles(dir, 'src/main/java/db/migration', retiredJava);
+  writeFiles(
+    dir,
+    'persistence/src/main/resources/db/migration',
+    persistenceRetiredSql,
+  );
+  writeFiles(
+    dir,
+    'persistence/src/main/java/db/migration',
+    persistenceRetiredJava,
+  );
   return dir;
 }
 
@@ -90,6 +116,10 @@ function snapshot() {
   baseRef = git('rev-parse', 'HEAD');
 }
 
+function errorLinesOf(output) {
+  return output.split('\n').filter((line) => line.startsWith('::error::'));
+}
+
 // The forgery fixtures below create filenames only the POSIX lanes allow
 // (LF, `:`) — both un-creatable on the Windows lane, where this suite still
 // runs. Gate on the CAPABILITY, not the platform, probing once at module
@@ -118,7 +148,7 @@ describe('check-flyway-migrations', () => {
   });
 
   it.each(['workflow_dispatch', 'push'])(
-    'makes the uniqueness-only scope explicit for %s',
+    'reports skipped ordering on %s',
     (event) => {
       vi.stubEnv('GITHUB_EVENT_NAME', event);
       const dir = module('server', { sql: ['V58__new.sql'] });
@@ -128,15 +158,15 @@ describe('check-flyway-migrations', () => {
       expect(result.output).toContain('all versions unique');
       expect(
         result.output.includes(
-          '::warning::Flyway migration ordering was not checked: workflow_dispatch has no PR or merge-queue baseline; this run checks version uniqueness only.',
+          '::warning::Flyway migration ordering was not checked: workflow_dispatch has no PR or merge-queue baseline. This run checks migration placement and version uniqueness only.',
         ),
       ).toBe(event === 'workflow_dispatch');
     },
   );
 
-  it('enforces an explicit baseline on workflow_dispatch without a uniqueness-only warning', () => {
+  it('enforces an explicit baseline on workflow_dispatch without warning about skipped ordering', () => {
     vi.stubEnv('GITHUB_EVENT_NAME', 'workflow_dispatch');
-    module('broker', { java: ['V64__published.java'] });
+    module('broker', { persistenceSql: ['V64__published.sql'] });
     snapshot();
     module('server', { sql: ['V58__new.sql'] });
 
@@ -159,7 +189,7 @@ describe('check-flyway-migrations', () => {
     'ordering against published V%s checks newly added V%s',
     (published, added, status) => {
       module('server', { sql: ['V1__historical.sql'] });
-      module('broker', { java: [`V${published}__published.java`] });
+      module('broker', { persistenceSql: [`V${published}__published.sql`] });
       snapshot();
       module('server', { sql: [`V${added}__new.sql`] });
       const result = check('server', 'broker');
@@ -174,14 +204,13 @@ describe('check-flyway-migrations', () => {
   );
 
   it.each([
-    ['src/main/resources/db/migration', 'sql', 'server'],
-    ['src/main/resources/db/migration', 'sql', 'broker'],
-    ['src/main/java/db/migration', 'java', 'server'],
-    ['persistence/src/main/resources/db/managed-schema', 'sql', 'server'],
+    ['src/main/resources/db/managed-schema', 'server'],
+    ['src/main/resources/db/managed-schema', 'broker'],
+    ['persistence/src/main/resources/db/managed-schema', 'server'],
   ])(
-    'ordering permits an unchanged %s migration moved to %s in %s',
-    (location, suffix, destinationModule) => {
-      const filename = `V64__published.${suffix}`;
+    'ordering permits an unchanged migration from %s moved into an archive in %s',
+    (location, destinationModule) => {
+      const filename = 'V64__published.sql';
       const original = join(root, 'server', location, filename);
       mkdirSync(dirname(original), { recursive: true });
       writeFileSync(original, 'published migration\n');
@@ -209,7 +238,7 @@ describe('check-flyway-migrations', () => {
       const dir = module('server', { sql: ['V64__published.sql'] });
       const original = join(
         dir,
-        'src/main/resources/db/migration/V64__published.sql',
+        'src/main/resources/db/managed-schema/V64__published.sql',
       );
       writeFileSync(original, 'published migration\n');
       snapshot();
@@ -219,7 +248,7 @@ describe('check-flyway-migrations', () => {
           : 'V64__published.sql';
       const moved = join(
         dir,
-        'src/main/resources/db/migration/archive',
+        'src/main/resources/db/managed-schema/archive',
         filename,
       );
       mkdirSync(dirname(moved), { recursive: true });
@@ -242,16 +271,37 @@ describe('check-flyway-migrations', () => {
   );
 
   it('ordering rejects reusing a normalized published version even after its file is deleted', () => {
-    const broker = module('broker', { java: ['V10_2__published.java'] });
+    const broker = module('broker', {
+      persistenceSql: ['V10_2__published.sql'],
+    });
     snapshot();
     unlinkSync(
-      join(broker, 'src/main/java/db/migration/V10_2__published.java'),
+      join(
+        broker,
+        'persistence/src/main/resources/db/managed-schema/V10_2__published.sql',
+      ),
     );
     module('server', { sql: ['V010.02.0__replacement.sql'] });
     const result = check('server', 'broker');
     expect(result.status).toBe(1);
     expect(result.output).toContain('V10.2 is not above V10.2');
     expect(result.output).not.toContain('migrations claim version');
+  });
+
+  it('excludes retired migration roots from the published maximum', () => {
+    const dir = module('server', {
+      sql: ['V64__published.sql'],
+      retiredSql: ['V99__legacy.sql'],
+      retiredJava: ['V100__legacy.java'],
+    });
+    snapshot();
+    unlinkSync(join(dir, 'src/main/resources/db/migration/V99__legacy.sql'));
+    unlinkSync(join(dir, 'src/main/java/db/migration/V100__legacy.java'));
+    module('server', { sql: ['V65__new.sql'] });
+    const result = check('server');
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).toContain('2 migrations, all versions unique');
+    expect(result.output).not.toContain('ordering not checked');
   });
 
   it('ordering rejects an unreadable baseline instead of checking uniqueness alone', () => {
@@ -293,7 +343,7 @@ describe('check-flyway-migrations', () => {
   it('ordering allows the first migration when the baseline contains none', () => {
     module('server', { sql: ['README.md'] });
     snapshot();
-    module('server', { java: ['V1__first.java'] });
+    module('server', { persistenceSql: ['V1__first.sql'] });
     const result = check('server');
     expect(result.status).toBe(0);
     expect(result.output).toContain(
@@ -306,7 +356,7 @@ describe('check-flyway-migrations', () => {
     writeFileSync(join(root, 'README.md'), '');
     snapshot();
     module('server', { sql: ['V1__first.sql'] });
-    module('broker', { java: ['V2__first.java'] });
+    module('broker', { persistenceSql: ['V2__first.sql'] });
     const result = check('server', 'broker');
     expect(result.status).toBe(1);
     expect(result.output).toContain('has no files under');
@@ -323,7 +373,7 @@ describe('check-flyway-migrations', () => {
     );
     vi.stubEnv('GIT_CONFIG_GLOBAL', gitConfig);
     module('server', { sql: ['V1__historical.sql'] });
-    module('broker', { java: ['V64__published.java'] });
+    module('broker', { persistenceSql: ['V64__published.sql'] });
     snapshot();
     module('server', { sql: ['V58__new.sql'] });
     const result = check('server', 'broker');
@@ -331,14 +381,29 @@ describe('check-flyway-migrations', () => {
     expect(result.output).toContain('V58 is not above V64 (newest on base)');
   });
 
-  it('passes when every version is claimed once across both locations', () => {
+  it('passes when every version is claimed once in db/managed-schema', () => {
     const dir = module('server', {
       sql: ['V1__core.sql', 'V2__store.sql', 'V16__evidence.sql'],
-      java: ['V15__event_identity.java'],
     });
     const result = check(dir);
-    expect(result.output).toContain('4 migrations, all versions unique');
+    expect(result.output).toContain('3 migrations, all versions unique');
     expect(result.status).toBe(0);
+  });
+
+  it('checks persistence/src/main/resources/db/managed-schema migrations', () => {
+    const unique = module('managed-agent-server', {
+      persistenceSql: ['V1__managed_schema.sql', 'V2__delivery.sql'],
+    });
+    const ok = check(unique);
+    expect(ok.status).toBe(0);
+    expect(ok.output).toContain('2 migrations, all versions unique');
+
+    const dup = module('managed-agent-server-dup', {
+      persistenceSql: ['V2__a.sql', 'V2__b.sql'],
+    });
+    const bad = check(dup);
+    expect(bad.status).toBe(1);
+    expect(bad.output).toContain('2 migrations claim version 2');
   });
 
   it('names both files when two migrations claim one version', () => {
@@ -353,26 +418,30 @@ describe('check-flyway-migrations', () => {
     expect(result.status).toBe(1);
   });
 
-  it('sees a collision between the SQL and the Java location', () => {
-    const dir = module('server', {
-      sql: ['V15__event_identity.sql'],
-      java: ['V15__event_identity.java'],
-    });
-    const result = check(dir);
-    expect(result.output).toContain('2 migrations claim version 15');
-    expect(result.status).toBe(1);
-  });
-
   it('sees a collision between two modules of one invocation', () => {
-    // Flyway resolves classpath:db/migration across every jar on the
+    // Flyway resolves classpath:db/managed-schema across every jar on the
     // classpath, so a version claimed in two modules collides exactly like
     // two files in one module do.
-    const first = module('first', { sql: ['V1__x.sql'] });
+    const first = module('first', { persistenceSql: ['V1__x.sql'] });
     const second = module('second', { sql: ['V1__y.sql'] });
     const result = check(first, second);
     expect(result.output).toContain('2 migrations claim version 1');
     expect(result.output).toContain('V1__x.sql');
     expect(result.output).toContain('V1__y.sql');
+    expect(result.status).toBe(1);
+  });
+
+  it('sees a collision between the module-root and persistence locations', () => {
+    // One module's registered locations share the classpath namespace too, so
+    // scanning only the first populated one reproduces #12940 on the merge.
+    const dir = module('broker', {
+      sql: ['V14__root.sql'],
+      persistenceSql: ['V14__persistence.sql'],
+    });
+    const result = check(dir);
+    expect(result.output).toContain('2 migrations claim version 14');
+    expect(result.output).toContain('V14__root.sql');
+    expect(result.output).toContain('V14__persistence.sql');
     expect(result.status).toBe(1);
   });
 
@@ -389,12 +458,9 @@ describe('check-flyway-migrations', () => {
     expect(check(distinct).status).toBe(0);
   });
 
-  it('equates the underscore a Java migration uses for a dotted version', () => {
-    // A Java class name cannot contain a dot, so a Java migration writes
-    // V1_1 for what SQL writes as V1.1; Flyway equates the two.
+  it('equates underscores and dots in dotted versions', () => {
     const dir = module('server', {
-      sql: ['V1.1__a.sql'],
-      java: ['V1_1__b.java'],
+      sql: ['V1.1__a.sql', 'V1_1__b.sql'],
     });
     const result = check(dir);
     expect(result.output).toContain('2 migrations claim version 1.1');
@@ -430,32 +496,101 @@ describe('check-flyway-migrations', () => {
         'R__refresh_view.sql',
         'V2_missing_a_separator.sql',
       ],
-      java: ['package-info.java'],
+      retiredJava: ['package-info.java'],
     });
     const result = check(dir);
     expect(result.output).toContain('1 migrations, all versions unique');
     expect(result.status).toBe(0);
   });
 
-  it('checks the shared fresh managed-schema baseline', () => {
-    const dir = module('broker', {});
-    const baseline = join(dir, 'src/main/resources/db/managed-schema');
-    mkdirSync(baseline, { recursive: true });
-    writeFileSync(join(baseline, 'V1__managed_schema.sql'), '');
-    const result = check(dir);
-    expect(result.status).toBe(0);
-    expect(result.output).toContain('1 migrations, all versions unique');
+  it('rejects SQL migrations placed in the retired db/migration directory', () => {
+    const persistenceDir = module('managed-agent-server', {
+      persistenceSql: ['V1__managed_schema.sql', 'V2__delivery.sql'],
+      persistenceRetiredSql: ['V3__legacy.sql'],
+    });
+    const persistenceResult = check(persistenceDir);
+    expect(persistenceResult.status).toBe(1);
+    expect(errorLinesOf(persistenceResult.output)).toHaveLength(1);
+    expect(persistenceResult.output).toContain(
+      'found migration files outside persistence/src/main/resources/db/managed-schema',
+    );
+    expect(persistenceResult.output).toContain(
+      boundWorkflowPath(join('db', 'migration', 'V3__legacy.sql')),
+    );
+    expect(persistenceResult.output).not.toContain('all versions unique');
+
+    const rootDir = module('server', {
+      sql: ['V1__managed_schema.sql'],
+      retiredSql: ['V3__legacy.SQL'],
+    });
+    const rootResult = check(rootDir);
+    expect(rootResult.status).toBe(1);
+    expect(errorLinesOf(rootResult.output)).toHaveLength(1);
+    expect(rootResult.output).toContain(
+      'found migration files outside src/main/resources/db/managed-schema',
+    );
+    expect(rootResult.output).toContain(
+      boundWorkflowPath(join('db', 'migration', 'V3__legacy.SQL')),
+    );
   });
 
-  it('detects a baseline collision across registered SQL locations', () => {
-    const dir = module('broker', { sql: ['V1__legacy.sql'] });
-    const baseline = join(dir, 'src/main/resources/db/managed-schema');
-    mkdirSync(baseline, { recursive: true });
-    writeFileSync(join(baseline, 'V1__managed_schema.sql'), '');
+  it('rejects Java migrations in retired db/migration without counting them as version claimants', () => {
+    const populated = module('managed-agent-server', {
+      persistenceSql: ['V1__managed_schema.sql'],
+      persistenceRetiredJava: ['V1__legacy_java.java'],
+    });
+    const populatedResult = check(populated);
+    expect(populatedResult.status).toBe(1);
+    expect(errorLinesOf(populatedResult.output)).toHaveLength(1);
+    expect(populatedResult.output).toContain(
+      'found migration files outside persistence/src/main/resources/db/managed-schema',
+    );
+    expect(populatedResult.output).toContain('V1__legacy_java.java');
+    // Following this line must not silently kill the migration, so it says
+    // what to do with a .java stray instead of only naming where it is not.
+    expect(populatedResult.output).toContain(
+      'must become a versioned .sql file under ' +
+        'persistence/src/main/resources/db/managed-schema',
+    );
+    expect(populatedResult.output).not.toContain('claim version 1');
+    expect(populatedResult.output).not.toContain('all versions unique');
+
+    const javaOnly = module('java-only', {
+      retiredJava: ['V4__legacy_java.JAVA'],
+    });
+    const javaOnlyResult = check(javaOnly);
+    expect(javaOnlyResult.status).toBe(1);
+    expect(errorLinesOf(javaOnlyResult.output)).toHaveLength(1);
+    expect(javaOnlyResult.output).toContain(
+      'found no migration under src/main/resources/db/managed-schema',
+    );
+    expect(javaOnlyResult.output).toContain('V4__legacy_java.JAVA');
+    expect(javaOnlyResult.output).toContain(
+      'must become a versioned .sql file under ' +
+        'src/main/resources/db/managed-schema',
+    );
+    expect(javaOnlyResult.output).not.toContain('all versions unique');
+  });
+
+  it('reports strays from several source roots as one line per module', () => {
+    // The consumer derives one issue identity per module from this line, so
+    // strays spread over every probed source root must still be aggregated
+    // into exactly one ::error:: line naming all of them.
+    const dir = module('managed-agent-server', {
+      persistenceSql: ['V1__managed_schema.sql'],
+      persistenceRetiredSql: ['V2__legacy.sql'],
+      persistenceRetiredJava: ['V3__legacy.java'],
+      retiredSql: ['V4__legacy.sql'],
+    });
     const result = check(dir);
     expect(result.status).toBe(1);
-    expect(result.output).toContain('2 migrations claim version 1');
-    expect(result.output).not.toContain('found no migration under');
+    expect(errorLinesOf(result.output)).toHaveLength(1);
+    expect(result.output).toContain(
+      'found migration files outside persistence/src/main/resources/db/managed-schema',
+    );
+    expect(result.output).toContain('V2__legacy.sql');
+    expect(result.output).toContain('V3__legacy.java');
+    expect(result.output).toContain('V4__legacy.sql');
   });
 
   it('scans subdirectories, which Flyway scans too', () => {
@@ -479,84 +614,56 @@ describe('check-flyway-migrations', () => {
   it('fails when a location rename would empty the guard', () => {
     const dir = module('server', { sql: ['V1__a.sql'] });
     rmSync(join(dir, 'src'), { recursive: true });
-    mkdirSync(join(dir, 'src/main/resources/db/migrations'), {
+    mkdirSync(join(dir, 'src/main/resources/db/managed-schemas'), {
       recursive: true,
     });
     const result = check(dir);
-    expect(result.output).toContain('found no migration under');
-    expect(result.status).toBe(1);
-  });
-
-  it('fails when the SQL location moved but the Java location stayed', () => {
-    // Only one of the two locations moving must not pass vacuously: the
-    // aggregate count still sees the Java migration, but the renamed-away
-    // SQL population — the one #12940 collided in — is no longer scanned.
-    const dir = module('server', { java: ['V15__event_identity.java'] });
-    const moved = join(dir, 'src/main/resources/db/migrations');
-    mkdirSync(moved, { recursive: true });
-    writeFileSync(join(moved, 'V16__a.sql'), '');
-    writeFileSync(join(moved, 'V16__b.sql'), '');
-    const result = check(dir);
+    expect(errorLinesOf(result.output)).toHaveLength(1);
     expect(result.output).toContain(
-      'found no migration under src/main/resources/db/migration',
+      'found no migration under src/main/resources/db/managed-schema',
     );
-    // A moved location is an error, not a smaller scan: no clean summary.
-    expect(result.output).not.toContain('all versions unique');
     expect(result.status).toBe(1);
   });
 
-  it('fails when the Java location moved but the SQL location stayed', () => {
-    // The twin of the case above, and the live layout: managed-agent-server
-    // really carries its V15 under src/main/java/db/migration, so a package
-    // rename there must fail rather than print "all versions unique" from a
-    // scan that skipped it.
-    const dir = module('server', { sql: ['V15__a.sql'] });
-    const moved = join(dir, 'src/main/java/db/migrations');
-    mkdirSync(moved, { recursive: true });
-    writeFileSync(join(moved, 'V15__b.java'), '');
-    const result = check(dir);
-    expect(result.output).toContain(
-      'found no migration under src/main/java/db/migration',
-    );
-    expect(result.output).not.toContain('all versions unique');
-    expect(result.status).toBe(1);
-  });
-
-  it('fails when the location was renamed outside the migration* family', () => {
-    // The ownership predicate cannot key on the two exact directory names:
-    // db/changelog holds the whole sequence, no db/migration* sibling exists
-    // anywhere, and a name-keyed probe passes silently on exactly the
-    // collision the guard exists for.
+  it('fails when the location was renamed outside the managed-schema* family', () => {
     const dir = module('server', { sql: ['V16__a.sql', 'V16__b.sql'] });
-    rmSync(join(dir, 'src/main/resources/db/migration'), { recursive: true });
+    rmSync(join(dir, 'src/main/resources/db/managed-schema'), {
+      recursive: true,
+    });
     const moved = join(dir, 'src/main/resources/db/changelog');
     mkdirSync(moved, { recursive: true });
     writeFileSync(join(moved, 'V16__a.sql'), '');
     writeFileSync(join(moved, 'V16__b.sql'), '');
     const result = check(dir);
-    expect(result.output).toContain('found no migration under');
+    expect(errorLinesOf(result.output)).toHaveLength(1);
+    expect(result.output).toContain(
+      'found no migration under src/main/resources/db/managed-schema',
+    );
     expect(result.status).toBe(1);
   });
 
-  it('names a stray migration file without claiming the location is empty', () => {
+  it('names a stray migration file once without claiming the location is empty', () => {
     // A populated location plus a migration-shaped stray elsewhere under the
-    // source root (a dev-seed or example SQL named like a migration): the
-    // error must name the stray as the cause, not assert the location has
-    // no migration — the consumer titles the auto-filed issue from this
-    // line.
+    // source root (such as a mistyped directory or dev seed): the error must
+    // name the active location once without claiming it is empty, because the
+    // downstream log parser derives one issue identity per ::error:: line.
     const dir = module('server', { sql: ['V1__a.sql'] });
-    const scratch = join(dir, 'src/main/resources/scratch');
+    const scratch = join(dir, 'src/main/resources/db/managed-schema-new');
     mkdirSync(scratch, { recursive: true });
     writeFileSync(join(scratch, 'V2__b.sql'), '');
     const result = check(dir);
     expect(result.status).toBe(1);
+    expect(errorLinesOf(result.output)).toHaveLength(1);
     expect(result.output).toContain(
-      'found migration files outside src/main/resources/db/migration',
+      'found migration files outside src/main/resources/db/managed-schema',
     );
+    // boundWorkflowPath percent-encodes backslashes on Windows; compare using
+    // the same helper so this assertion stays portable across POSIX and Windows.
     expect(result.output).toContain(
-      join('scratch', 'V2__b.sql').replaceAll('\\', '%255C'),
+      boundWorkflowPath(join('managed-schema-new', 'V2__b.sql')),
     );
     expect(result.output).not.toContain('found no migration under');
+    expect(result.output).not.toContain('db/migration');
   });
 
   it.skipIf(!newlineNamesWork)(
@@ -579,30 +686,6 @@ describe('check-flyway-migrations', () => {
       expect(result.output).not.toContain('claim version 99');
     },
   );
-
-  it('scans a Java-only module for collisions instead of misreading it as moved', () => {
-    // No src/main/resources at all: a module carrying only BaseJavaMigration
-    // classes owns a sequence like any other, so one class passes and two
-    // classes claiming one version fail by name.
-    const single = module('single', { java: ['V15__event_identity.java'] });
-    const one = check(single);
-    expect(one.output).toContain('1 migrations, all versions unique');
-    expect(one.status).toBe(0);
-    const dup = module('dup', { java: ['V15__a.java', 'V15__b.java'] });
-    const two = check(dup);
-    expect(two.output).toContain('2 migrations claim version 15');
-    expect(two.status).toBe(1);
-  });
-
-  it('passes a module whose only SQL file is not a versioned migration', () => {
-    const dir = module('server', {
-      sql: ['R__view.sql'],
-      java: ['V1__x.java'],
-    });
-    const result = check(dir);
-    expect(result.output).toContain('1 migrations, all versions unique');
-    expect(result.status).toBe(0);
-  });
 
   it('counts a module once when it is passed twice', () => {
     // A repeated argument must not fabricate a collision of a file with
@@ -700,9 +783,7 @@ describe('check-flyway-migrations', () => {
     const third = module('third', { sql: ['V1__z.sql'] });
     const result = check(first, second, third);
     expect(result.status).toBe(1);
-    const errorLines = result.output
-      .split('\n')
-      .filter((line) => line.startsWith('::error::'));
+    const errorLines = errorLinesOf(result.output);
     expect(errorLines).toHaveLength(1);
     expect(errorLines[0]).toContain('3 migrations claim version 1');
     expect(errorLines[0]).toContain('V1__x.sql');

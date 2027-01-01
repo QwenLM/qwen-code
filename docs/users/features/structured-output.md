@@ -44,11 +44,10 @@ mirrored to stderr either — text mode discards it; reach for
 In `--output-format json` and `stream-json`, the failure result
 message is emitted on **stdout** alongside the success path (as the
 final element of the JSON array, or the terminating `result` line on
-the JSONL stream). Not all failure modes emit a result to stdout —
-max-session-turns (exit 53) and signal interrupts (exit 130) exit with
-stderr output only. Check the exit code first; `is_error` on the
-result object disambiguates within the subset of failures that do
-produce a result event.
+the JSONL stream). This includes a run that reaches the turn limit
+(exit 53) or a run budget (exit 55), or is interrupted (exit 130 or
+143). Read to the last message: an earlier `result` can belong to a
+subagent that failed.
 
 > **Empty schema:** Passing `{}` produces `{}` (an empty JSON object)
 > on stdout. The model calls `structured_output` with no arguments;
@@ -187,17 +186,21 @@ The session ends on the first valid call. Until then:
   `structured_output`.** Exit code `1`. The error message includes
   the turn count and a truncated preview of the model's output so
   you can see what it actually said.
+- **The foreground answer remains truncated after recovery.** Exit code `1`.
+  The error is `Response truncated due to token limits.` Text mode leaves
+  stdout empty. JSON and stream-JSON emit `error_during_execution` without
+  a structured payload.
 - **Run reaches `maxSessionTurns`.** Exit code `53`. Standard
   "Reached max session turns" exit, plus a `--json-schema`-specific
   hint that points at the three common stuck-run causes: model never
   called the tool, `structured_output` is denied by permission rules,
   or the schema is unsatisfiable.
-- **Run is interrupted (SIGINT / Ctrl-C).** Exit code `130`. The
-  structured result is normally not emitted, but the shutdown
-  holdback loop does not poll the abort signal, so a SIGINT that
-  arrives after a successful call has been captured but before the
-  result reaches stdout may still land on stdout. Treat the exit
-  code as the source of truth.
+- **Run is interrupted (SIGINT / Ctrl-C, or SIGTERM).** Exit code `130`
+  for SIGINT and `143` for SIGTERM. The structured result is normally
+  not emitted, but the shutdown holdback loop does not poll the abort
+  signal, so it may still land on stdout when the signal arrives after
+  a successful call has been captured. Treat the exit code as the
+  source of truth.
 
 ## Privacy
 

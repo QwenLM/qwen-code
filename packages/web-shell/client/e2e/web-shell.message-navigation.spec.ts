@@ -69,10 +69,7 @@ for (const theme of ['light', 'dark']) {
   }
 }
 
-test('does not navigate behind a covering panel @smoke', async ({
-  page,
-  baseURL,
-}) => {
+test('does not navigate behind a covering panel', async ({ page, baseURL }) => {
   await setupConversationSearch(page, baseURL, {
     history: true,
     externalNavigation: true,
@@ -99,7 +96,7 @@ test('does not navigate behind a covering panel @smoke', async ({
   expect(result).toEqual({ status: 'not_ready' });
 });
 
-test('closes conversation search when a host panel covers chat @smoke', async ({
+test('closes conversation search when a host panel covers chat', async ({
   page,
   baseURL,
 }) => {

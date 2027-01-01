@@ -183,6 +183,27 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     expect(emptyApprovalRules).toHaveLength(1);
     expect(emptyApprovalRules[0]?.get('position')).toBe('relative');
   });
+
+  it('centers the bottom-composer welcome header on the scroll container, not on .content', () => {
+    const layout =
+      ".appChatEmpty[data-web-shell-welcome-layout='bottom-composer']";
+    const contentRules = findRules(appCss, `${layout} .content`);
+    expect(contentRules).toHaveLength(1);
+    expect(contentRules[0]?.get('flex')).toBe('1 1 0%');
+    // `.content`'s only layout child `.listFrame` is `flex: 1`, so it fills
+    // `.content` and any alignment declared here is inert.
+    expect(contentRules[0]?.has('justify-content')).toBe(false);
+    expect(contentRules[0]?.has('overflow-y')).toBe(false);
+
+    const scrollerRules = findRules(
+      appCss,
+      `${layout} .content [data-web-shell-message-list]`,
+    );
+    expect(scrollerRules).toHaveLength(1);
+    expect(scrollerRules[0]?.get('display')).toBe('flex');
+    expect(scrollerRules[0]?.get('flex-direction')).toBe('column');
+    expect(scrollerRules[0]?.get('justify-content')).toBe('safe center');
+  });
 });
 
 describe('touch follow-up chip theme tokens', () => {
@@ -411,7 +432,7 @@ describe('Collapsed composer FAB contract', () => {
       );
       if (
         normalized.includes(
-          ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']:not(:has([data-web-shell-mobile-collapse-composer]))",
+          ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']:not([data-has-collapse-composer='true'])",
         )
       ) {
         welcomeHideIdleActions.push(declarations(rule));

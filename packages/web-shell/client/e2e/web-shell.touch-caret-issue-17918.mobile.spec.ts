@@ -69,7 +69,7 @@ const cases: CaretCase[] = [
 ];
 
 for (const caretCase of cases) {
-  test(`@smoke touch caret: ${caretCase.name}`, async ({ page }, testInfo) => {
+  test(`touch caret: ${caretCase.name}`, async ({ page }, testInfo) => {
     if (caretCase.width) {
       await page.setViewportSize({ width: caretCase.width, height: 839 });
     }
@@ -173,7 +173,7 @@ test('@smoke touch caret uses the active end of a backward selection', async ({
   });
 });
 
-test('@smoke touch caret accounts for fractional layout widths', async ({
+test('touch caret accounts for fractional layout widths', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -207,7 +207,7 @@ test('@smoke touch caret accounts for fractional layout widths', async ({
   expect(Math.abs(second.mirror! - second.source)).toBeLessThan(1 / 16);
 });
 
-test('@smoke touch caret separates layout width from painted transforms', async ({
+test('touch caret separates layout width from painted transforms', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -225,7 +225,7 @@ test('@smoke touch caret separates layout width from painted transforms', async 
   expect(await caretAtStart(textarea)).toBe(10);
 });
 
-test('@smoke touch caret copies inherited text indentation', async ({
+test('touch caret copies inherited text indentation', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -254,7 +254,7 @@ test('@smoke touch caret copies inherited text indentation', async ({
   expect(await caretAtStart(textarea)).toBe(13);
 });
 
-test('@smoke touch caret reveal uses the target among consecutive empty lines', async ({
+test('touch caret reveal uses the target among consecutive empty lines', async ({
   page,
 }, testInfo) => {
   await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -317,7 +317,7 @@ test('@smoke touch caret reveal uses the target among consecutive empty lines', 
   await control.evaluate((el: HTMLTextAreaElement) => el.remove());
 });
 
-test('@smoke touch caret reveals a blank-line caret inside a capped scrollport', async ({
+test('touch caret reveals a blank-line caret inside a capped scrollport', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -399,7 +399,7 @@ test('@smoke touch caret reveals a blank-line caret inside a capped scrollport',
   expect(Math.abs(affinityScroll - 46)).toBeLessThanOrEqual(1);
 });
 
-test('@smoke touch caret recalculates after font size changes at fixed width', async ({
+test('touch caret recalculates after font size changes at fixed width', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -443,7 +443,7 @@ test('@smoke touch caret recalculates after font size changes at fixed width', a
   expect(cached).toEqual(fresh);
 });
 
-test('@smoke touch caret recalculates word spacing under cached layout', async ({
+test('touch caret recalculates word spacing under cached layout', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -475,7 +475,7 @@ test('@smoke touch caret recalculates word spacing under cached layout', async (
   expect(touch).toBe(await caretAtStart(textarea));
 });
 
-test('@smoke touch caret accounts for horizontal textarea borders', async ({
+test('touch caret accounts for horizontal textarea borders', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -510,7 +510,13 @@ const nativeTrackTest = test.extend({
     });
     const context = await browser.newContext();
     try {
-      await providePage(await context.newPage());
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        if (typeof performance.setResourceTimingBufferSize === 'function') {
+          performance.setResourceTimingBufferSize(2000);
+        }
+      });
+      await providePage(page);
     } finally {
       await browser.close();
     }
@@ -608,7 +614,7 @@ test.describe('native scrollbar geometry', () => {
   );
 });
 
-test('@smoke touch caret reveal includes the top padding', async ({
+test('touch caret reveal includes the top padding', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -633,7 +639,7 @@ test('@smoke touch caret reveal includes the top padding', async ({
   ).toBe(20);
 });
 
-test('@smoke touch caret drops expanded textarea mirrors on close', async ({
+test('touch caret drops expanded textarea mirrors on close', async ({
   page,
 }, testInfo) => {
   await openLayoutComposer(page, testInfo.project.use.baseURL);
@@ -703,7 +709,7 @@ test('touch caret right reveals a caret that programmatic selection alone leaves
   );
 });
 
-test('@smoke touch caret reuses one layout read while focused and re-measures on focus style changes', async ({
+test('touch caret reuses one layout read while focused and re-measures on focus style changes', async ({
   page,
 }, testInfo) => {
   const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);

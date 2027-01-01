@@ -269,7 +269,8 @@ describe('TUI product evidence', () => {
     ['packages/cli/src/llm.tsx', lanes],
     ['packages/cli/src/utils/tui-runtime.ts', lanes],
     ['packages/cli/src/utils/npm-runtime.ts', lanes],
-    ['packages/cli/src/ui/opentui/opentui-assets.ts', lanes],
+    ['packages/cli/src/utils/opentui-assets.ts', lanes],
+    ['packages/cli/src/ui/opentui/opentui-assets-init.ts', lanes],
     ['scripts/tests/unrelated.test.js', ['component']],
     [
       'packages/core/src/tools/write-file.ts',
@@ -331,6 +332,14 @@ describe('TUI product evidence', () => {
     ['scripts/tui-parity/component-parity.sh', lanes],
     ['integration-tests/test-helper.ts', lanes],
     ['.github/workflows/tui-parity.yml', lanes],
+    ['.github/actions/pnpm-store-cache/action.yml', lanes],
+    ['.github/actions/self-hosted-node/action.yml', lanes],
+    ['.github/scripts/check-disk-floor.sh', lanes],
+    ['.github/scripts/tui-parity-acceptance.sh', lanes],
+    ['.github/actions/verify-desktop-rpm/action.yml', []],
+    ['.github/scripts/ci/select-scripts-tests.mjs', []],
+    ['.github/scripts/approval-gate.mjs', []],
+    ['.github/scripts/check-disk-floor.test.mjs', []],
     ['docs/design/unrelated.md', []],
     ['packages/web-shell/client/App.tsx', []],
     ['packages/chrome-extension/package.json', []],
@@ -383,7 +392,11 @@ describe('TUI product evidence', () => {
         );
       }
       if (selected.length === 0)
-        expect(outputs.reason).toBe('Outside the TUI build/test closure');
+        expect(outputs.reason).toBe(
+          filename.startsWith('.github/')
+            ? 'No TUI impact'
+            : 'Outside the TUI build/test closure',
+        );
       if (selected.length === 1)
         expect(outputs.reason).toContain(
           'maintainers should consider manual full',
@@ -1114,8 +1127,10 @@ describe('TUI product evidence', () => {
         '!packages/vscode-ide-companion/**',
         '!packages/web-shell/**',
         '!scripts/tests/**',
-        '.github/actions/**',
-        '.github/scripts/**',
+        '.github/actions/pnpm-store-cache/**',
+        '.github/actions/self-hosted-node/**',
+        '.github/scripts/check-disk-floor.sh',
+        '.github/scripts/tui-parity-acceptance.sh',
         '.github/workflows/tui-parity.yml',
         '.npmrc',
         '.nvmrc',

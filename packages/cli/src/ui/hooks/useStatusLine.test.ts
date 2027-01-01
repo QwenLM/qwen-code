@@ -250,7 +250,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
       expect(child_process.exec).not.toHaveBeenCalled();
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -260,7 +260,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
 
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Test Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -271,7 +271,7 @@ describe('useStatusLine', () => {
       const { result } = renderHook(() => useStatusLine());
 
       expect(result.current.lines).toEqual([
-        '\u279c dir \u00b7 git:(main) \u00b7 Main Model \u00b7 131.1k Context 0.1% used',
+        '\u279c dir \u00b7 main \u00b7 Main Model \u00b7 131.1k Context 0.1% used',
       ]);
     });
 
@@ -523,7 +523,7 @@ describe('useStatusLine', () => {
         } else if (savedConfig === null) {
           expect(result.current.lines).toEqual([]);
         } else {
-          expect(result.current.lines[0]).toContain('git:(main)');
+          expect(result.current.lines[0]).toContain('main');
         }
         expect(mockSettings.merged).toEqual(before);
       },
@@ -957,6 +957,101 @@ describe('useStatusLine', () => {
 
       const input = JSON.parse(stdinWrittenData);
       expect(input.model.display_name).toBe('Main Model');
+    });
+
+    it('omits model.reasoning_effort when the model has no reasoning effort', () => {
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect('reasoning_effort' in input.model).toBe(false);
+    });
+
+    it('omits model.reasoning_effort when reasoning has no effort field', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: {},
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect('reasoning_effort' in input.model).toBe(false);
+    });
+
+    it('includes model.reasoning_effort when reasoning effort is configured', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'high' },
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect(input.model.reasoning_effort).toBe('high');
+    });
+
+    it('sets model.reasoning_effort to "off" when reasoning is disabled', () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: false,
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      renderHook(() => useStatusLine());
+
+      const input = JSON.parse(stdinWrittenData);
+      expect(input.model.reasoning_effort).toBe('off');
+    });
+
+    it('re-runs the command with updated model.reasoning_effort when effort changes mid-session', async () => {
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'medium' },
+      });
+      setStatusLineConfig({ type: 'command', command: 'cat' });
+      const { rerender } = renderHook(() => useStatusLine());
+
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe(
+        'medium',
+      );
+      expect(child_process.exec).toHaveBeenCalledTimes(1);
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: { effort: 'high' },
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe('high');
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+        reasoning: false,
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(3);
+      expect(JSON.parse(stdinWrittenData).model.reasoning_effort).toBe('off');
+
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        contextWindowSize: 131072,
+      });
+      rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+
+      expect(child_process.exec).toHaveBeenCalledTimes(4);
+      expect('reasoning_effort' in JSON.parse(stdinWrittenData).model).toBe(
+        false,
+      );
     });
   });
 

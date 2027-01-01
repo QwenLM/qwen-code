@@ -2,8 +2,8 @@
 
 [English](web-shell-weak-network-connection-recovery.md) | [简体中文](web-shell-weak-network-connection-recovery.zh-CN.md)
 
-- **Status**: Implemented on branch `feat/web-shell-weak-net-s2-sse-watchdog-availability` (base `a4cd82606bdb`); unit, typecheck, build, lint, and real-Chromium A/B verification completed.
-- **Date**: 2026-12-20
+- **Status**: Merged into `main` via PR [#21606](https://github.com/QwenLM/qwen-code/pull/21606) (`ea3752f814bf`).
+- **Date**: 2026-12-21
 - **Scope**: `@qwen-code/sdk` SSE client transport layer and `@qwen-code/web-shell` availability, session event stream, terminal reconnect, and connection banner layers.
 
 ## 1. Problem Statement

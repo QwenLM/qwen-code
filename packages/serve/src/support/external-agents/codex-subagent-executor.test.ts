@@ -7,6 +7,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { attachJsonlTranscriptWriter } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import {
+  createVirtualSubagentSessionId,
+  VirtualSubagentSessions,
+} from '../../virtual-subagent-sessions.js';
+import type { WorkspaceRuntime } from '../../workspace-registry.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
@@ -104,6 +110,24 @@ createInterface({input:process.stdin}).on('line', line => {
       writeFileSync(process.argv[2], 'ready');
       if (scenario === 'slow-error') process.stdout.write('invalid json\n');
       if (scenario === 'slow-finish') finish();
+      return;
+    }
+    if (scenario.startsWith('stream')) {
+      const item = (method, params) => notify('item/'+method,{turnId:'turn',...params});
+      item('agentMessage/delta',{itemId:'m',delta:'foreign',turnId:'old'});
+      item('agentMessage/delta',{itemId:'m',delta:'other',threadId:'elsewhere'});
+      item('reasoning/textDelta',{itemId:'r',delta:'secret'});
+      item('reasoning/summaryTextDelta',{itemId:'r',summaryIndex:0,delta:'public'});
+      item('completed',{item:{type:'reasoning',id:'r',summary:['public'],content:['secret']}});
+      item('agentMessage/delta',{itemId:'m',delta:'pre'});
+      const tools = [{id:'c',type:'commandExecution',command:'ls'},{id:'f',type:'fileChange',changes:[{}]},{id:'s',type:'mcpToolCall',tool:'search',arguments:{private:'secret'}}];
+      for (const tool of tools) item('started',{item:tool});
+      if (scenario === 'stream-hold') return;
+      if (scenario === 'stream-fail') notify('error',{turnId:'turn',willRetry:false});
+      for (const tool of tools) item('completed',{item:{...tool,status:tool.id==='f'?'failed':'completed'}});
+      item('completed',{item:{id:'m',type:'agentMessage',phase:'final_answer',text:'prefix'}});
+      notify('turn/completed',{turn:{id:'turn',status:'completed'}});
+      item('agentMessage/delta',{itemId:'late',delta:'late'});
       return;
     }
     if (scenario === 'hold') return;
@@ -375,6 +399,133 @@ describe.skipIf(process.platform === 'win32')('Codex subagent executor', () => {
     expect(executor.getTerminateMode()).toBe(AgentTerminateMode.ERROR);
     expect(executor.getFinalText()).toMatch(error);
   });
+
+  it('feeds the Web Shell virtual detail snapshot before the turn completes', async () => {
+    const options = params('stream-hold');
+    const cwd = process.env['QWEN_HOME']!;
+    const outputFile = join(cwd, 'agent.jsonl');
+    const agentId = 'codex-fixture';
+    const sessionId = 'parent-session';
+    const writer = attachJsonlTranscriptWriter(
+      options.eventEmitter!,
+      outputFile,
+      {
+        agentId,
+        sessionId,
+        cwd,
+        version: 'test',
+        initialUserPrompt: 'inspect',
+      },
+    );
+    const runtime = {
+      workspaceId: 'fixture',
+      workspaceCwd: cwd,
+      bridge: {
+        getSessionTasksStatus: async () => ({
+          tasks: [
+            {
+              kind: 'agent',
+              id: agentId,
+              label: 'codex',
+              outputFile,
+              status: 'running',
+              startTime: Date.now(),
+            },
+          ],
+        }),
+      },
+    } as unknown as WorkspaceRuntime;
+    const sessions = new VirtualSubagentSessions();
+    const target = createVirtualSubagentSessionId(sessionId, agentId);
+    const controller = new AbortController();
+    const executor = await create(options);
+    const running = executor.execute(context(), controller.signal);
+    try {
+      await vi.waitFor(
+        async () => {
+          const snapshot = JSON.stringify(
+            (await sessions.load(runtime, target))?.compactedReplay,
+          );
+          expect(snapshot).toContain('public');
+          expect(snapshot).toContain('"pre"');
+          expect(snapshot).toContain('exec_command: ls');
+          expect(snapshot).toContain('patch_apply: 1 file');
+          expect(snapshot).toContain('search');
+          expect(snapshot).not.toMatch(/secret|foreign/);
+        },
+        { timeout: 4000 },
+      );
+    } finally {
+      controller.abort();
+      await running;
+      writer.cleanup();
+    }
+    const replay = (await sessions.load(runtime, target))!.compactedReplay;
+    expect(
+      replay.filter(
+        (event) =>
+          event.type === 'session_update' &&
+          (event.data as { status?: string }).status === 'failed',
+      ),
+    ).toHaveLength(3);
+    expect(JSON.stringify(replay)).not.toMatch(/secret|foreign/);
+  });
+
+  it.each(['stream', 'stream-hold', 'stream-fail'])(
+    'pairs live tools and limits public text for %s',
+    async (scenario) => {
+      const options = params(scenario);
+      const stream = vi.fn();
+      const calls = vi.fn();
+      const results = vi.fn();
+      const finalized = vi.fn();
+      options.eventEmitter!.on(AgentEventType.STREAM_TEXT, stream);
+      options.eventEmitter!.on(AgentEventType.TOOL_CALL, calls);
+      options.eventEmitter!.on(AgentEventType.TOOL_RESULT, results);
+      options.eventEmitter!.on(
+        AgentEventType.TOOL_RESPONSES_FINALIZED,
+        finalized,
+      );
+      const executor = await create(options);
+      const controller = new AbortController();
+      const running = executor.execute(context(), controller.signal);
+      if (scenario === 'stream-hold') {
+        await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(3));
+        expect(stream).toHaveBeenCalledTimes(2);
+        expect(results).not.toHaveBeenCalled();
+        controller.abort();
+      }
+      if (scenario === 'stream-fail')
+        await expect(running).rejects.toThrow(/turn failed/);
+      else await running;
+      const success = scenario === 'stream';
+      if (success) expect(executor.getFinalText()).toBe('prefix');
+      expect(stream.mock.calls.map(([e]) => [e.thought, e.text])).toEqual([
+        [true, 'public'],
+        [false, 'pre'],
+        ...(success ? [[false, 'fix']] : []),
+      ]);
+      expect(calls.mock.calls.map(([e]) => e.description)).toEqual([
+        'exec_command: ls',
+        'patch_apply: 1 file',
+        'search',
+      ]);
+      expect(JSON.stringify(calls.mock.calls)).not.toContain('secret');
+      expect(results.mock.calls.map(([e]) => e.callId)).toEqual(
+        calls.mock.calls.map(([e]) => e.callId),
+      );
+      expect(results.mock.calls.map(([e]) => e.success)).toEqual([
+        success,
+        false,
+        success,
+      ]);
+      expect(finalized).toHaveBeenCalledTimes(3);
+      expect(executor.getExecutionSummary()).toMatchObject({
+        totalToolCalls: 3,
+        failedToolCalls: success ? 1 : 3,
+      });
+    },
+  );
 
   it('reports a missing executable', async () => {
     const options = params();

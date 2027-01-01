@@ -138,6 +138,36 @@ describe('createTranscriptReplayMachine', () => {
     ]);
   });
 
+  it('replays only the pathless marker on the user turn of an omitted artifact', () => {
+    const [update] = updates(
+      createTranscriptReplayMachine(),
+      record('user-1', 'user', {
+        daemonPromptId: 'daemon-turn',
+        message: { role: 'user', parts: [{ text: 'visible input' }] },
+        systemPayload: {
+          omittedArtifacts: [
+            {
+              title: 'Report',
+              artifactId: 'old',
+              reason: 'missing',
+              workspacePath: 'hidden.md',
+            },
+            null,
+            { title: 'Unknown' },
+          ],
+        },
+      }),
+    );
+    expect(update?.sessionUpdate).toBe('user_message_chunk');
+    expect(update?._meta?.['promptId']).toBe('daemon-turn');
+    expect(update?._meta?.['sessionArtifacts']).toEqual([
+      {
+        title: 'Report',
+        metadata: { artifactId: 'old', portableStatus: 'missing' },
+      },
+    ]);
+  });
+
   it('projects the daemon identity on every user block before a turn result', () => {
     const projected = updates(
       createTranscriptReplayMachine(),

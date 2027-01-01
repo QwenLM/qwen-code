@@ -12,6 +12,8 @@ import {
   DISPATCHED_TODOS_LIMIT,
   MANAGED_GITLAB_PENDING_LIMIT,
   ManagedGitlabStateStore,
+  SKIPPED_TODOS_LIMIT,
+  computeTodoScanSignature,
   validManagedGitlabState,
   type ManagedGitlabState,
 } from './managed-state.js';
@@ -235,6 +237,48 @@ describe('ManagedGitlabStateStore', () => {
           lastTodoId: 10,
           dispatchedTodos: [],
           skippedTodos: [9, 7],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          initialized: true,
+          initialTodoId: 5,
+          lastTodoId: 10,
+          dispatchedTodos: [],
+          skippedTodos: Array.from(
+            { length: SKIPPED_TODOS_LIMIT + 1 },
+            (_, i) => i + 1,
+          ),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          ...valid.cursor,
+          lastScanSignature: computeTodoScanSignature([{ id: 10 }, { id: 9 }]),
+        },
+      }),
+    ).toBe(true);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          ...valid.cursor,
+          lastScanSignature: 'not-a-sha256',
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          ...valid.cursor,
+          lastScanSignature: 'A'.repeat(64),
         },
       }),
     ).toBe(false);

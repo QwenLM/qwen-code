@@ -39,12 +39,25 @@ export interface ServeCapabilityDescriptor {
 export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
 export const SESSION_PR_ACTIONS_CAPABILITY = 'session_pr_actions' as const;
 export const SESSION_PR_MERGE_CAPABILITY = 'session_pr_merge' as const;
+export const SESSION_PR_RETARGET_CAPABILITY = 'session_pr_retarget' as const;
 export const WORKSPACE_GITHUB_PR_DECISION_CAPABILITY =
   'workspace_github_pr_decision' as const;
 export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
+export const WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY =
+  'workspace_github_pr_retarget' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const SCHEDULED_TASK_WEBHOOKS_CAPABILITY =
+  'scheduled_task_webhooks' as const;
+export const WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY =
+  'workspace_github_pr_discussion_actions' as const;
+export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
+  'workspace_github_pr_file_diff' as const;
+export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
+  'workspace_github_pr_viewed_files' as const;
+export const WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY =
+  'workspace_github_pr_review_guide' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -126,6 +139,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   workspace_artifact_library: { since: 'v1' },
   workspace_artifact_library_stream: { since: 'v1' },
   session_sources: { since: 'v1' },
+  // Opt into delegated sessions on GET /session/:id/sources?includeSessions=true.
+  session_source_sessions: { since: 'v1' },
   generated_ui_state: { since: 'v1' },
   // Daemon emits `slow_client_warning` synthetic frames at 75% queue
   // fill and honors `?maxQueued=N` (range [16, 2048]) on
@@ -218,6 +233,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_archive: { since: 'v1' },
   session_archive_idle_guard: { since: 'v1' },
   session_delete_idle_guard: { since: 'v1' },
+  session_delete_include_children: { since: 'v1' },
   session_storage_conflict_repair: { since: 'v1' },
   session_metadata: { since: 'v1' },
   session_organization: { since: 'v1' },
@@ -276,8 +292,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `workspace_file_read`). The advertised upload byte cap is surfaced via
   // `limits.maxWorkspaceFileUploadBytes`.
   workspace_file_upload: { since: 'v1' },
-  turn_skill_file_snapshot: { since: 'v1' },
-  turn_skill_session_effects_check: { since: 'v1' },
+  turn_extension_lease_only: { since: 'v1' },
   turn_extension_store_lease: { since: 'v1' },
   session_retire_if_idle: { since: 'v1' },
   // Lossless compaction of a historical transcript that outgrew the index cap:
@@ -315,6 +330,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // Native archive sources also support owner-scoped installation receipts.
   skill_archive_install: { since: 'v1' },
   skill_zip_file_source: { since: 'v1' },
+  // Inline multi-file Skill browsing/editing, creation from template, and
+  // GitHub source refresh on /workspace/config/skills and
+  // /workspaces/:workspace/config/skills.
+  workspace_skill_files: { since: 'v1' },
   // `GET /brand` — the Web Shell's product name and logo, resolved from the
   // operator settings scopes. Unconditional because the route is registered
   // unconditionally. Advertised so a host can preflight rather than issue the
@@ -375,6 +394,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // than probing it optimistically; runtime `gh` availability is reported
   // per-request through `github_cli_unavailable` / `github_pr_files_failed`.
   workspace_github_pr_files: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/discussion-summary`
+  // fetches a bounded on-demand summary of one PR's verification report,
+  // unresolved inline review threads, and recent comments through the host
+  // `gh` channel (read-only, short TTL cached, zero background polling).
+  workspace_github_pr_discussion_summary: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/resolve?ref=<number|url>` resolves
   // one pull request reference (open, merged, or closed) via `gh pr view` in
   // the workspace or session worktree repository (read-only), enabling Web
@@ -389,11 +413,32 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // (`review`, `state`, `labels`, `rerun-failed-checks`, `merge-info`,
   // `merge`, `auto-merge`, `update-branch`, `blocking-reviews`, `dismiss`).
   workspace_github_pr_actions: { since: 'v1' },
+  // Workspace-scoped GitHub PR base-branch retarget inspection and mutation
+  // (`GET`/`POST /workspaces/:workspace/github/prs/:number/retarget-info` and
+  // `/retarget`) with live `expectedBaseRefName` concurrency verification.
+  workspace_github_pr_retarget: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/:number/discussion` returns one PR's
   // bounded full discussion (description, issue comments, reviews, and review
   // threads with cursor pagination), and `POST .../comments` posts a new issue
   // comment in place.
   workspace_github_pr_discussion: { since: 'v1' },
+  // Inline review-thread replies (`POST .../review-threads/:threadId/replies`),
+  // thread resolve/unresolve (`POST .../review-threads/:threadId/resolution`),
+  // and emoji reactions (`POST .../reactions`) for PR discussion items.
+  workspace_github_pr_discussion_actions: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/files/diff?path=...` loads
+  // one changed file's bounded unified diff patch on demand so the Changes tab
+  // never fetches all patches upfront for large PRs.
+  workspace_github_pr_file_diff: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/files` includes GitHub's
+  // per-file `viewedState` (`VIEWED` / `UNVIEWED` / `DISMISSED`), `prNodeId`,
+  // and `viewedStateStatus`, and `POST .../files/viewed` marks or unmarks a
+  // PR file as viewed via GitHub GraphQL within the trusted workspace boundary.
+  workspace_github_pr_viewed_files: { since: 'v1' },
+  // `GET`/`POST /workspaces/:workspace/github/prs/:number/review-guide`
+  // provides an on-demand AI-generated, headSha-cached, single-flight PR
+  // review guide backed by workspace stateless generation.
+  workspace_github_pr_review_guide: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -434,6 +479,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // admin directory and with it that worktree's HEAD, reflog and any
   // submodule repository.
   workspace_git_worktrees: { since: 'v1' },
+  // Preview-then-confirm release of disposable build outputs in a linked
+  // worktree (`POST /workspaces/:workspace/git/worktrees/artifacts/release/preview`
+  // and `POST /workspaces/:workspace/git/worktrees/artifacts/release`).
+  // Linux-only (requires `/proc` owner-process probing) and suppressed under
+  // execution sandbox; non-Linux hosts omit this tag and fail closed.
+  workspace_git_worktree_artifact_release: { since: 'v1' },
   // Read-only, bounded Git ignore classification for per-turn file summaries.
   workspace_git_check_ignore: { since: 'v1' },
   // Workspace-scoped composer prompt and shell input history (`GET`/`POST`
@@ -552,6 +603,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   prompt_absolute_deadline: { since: 'v1' },
   writer_idle_timeout: { since: 'v1' },
   non_blocking_prompt: { since: 'v1' },
+  caller_prompt_id: { since: 'v1' },
   session_language: { since: 'v1' },
   // Sessionless user-level language sync (`POST /language`) for hosts that
   // switch language before any session exists (issue #10234). Advertised
@@ -634,6 +686,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // the tag so clients hide the Open-locally affordance instead of
   // surfacing a guaranteed launch failure.
   workspace_local_open: { since: 'v1' },
+  workspace_local_file_open: { since: 'v1' },
   // The daemon host can open a terminal window in a workspace directory
   // (`open -a Terminal` on macOS, wt.exe/cmd.exe on Windows, a common
   // terminal emulator on a Linux host with a display). Headless hosts omit
@@ -682,6 +735,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // route from the legacy primary-workspace export capability.
   workspace_session_export: { since: 'v1' },
   workspace_session_bundle_export_v1: { since: 'v1' },
+  workspace_session_bundle_export_files_v1: { since: 'v1' },
+  workspace_session_import_v1: { since: 'v1' },
+  workspace_session_import_files_v1: { since: 'v1' },
+  workspace_session_transfer_v1: { since: 'v1' },
   // Workspace-qualified full session export from archived persisted storage.
   // This remains independent from active export so older daemons cannot ignore
   // archive intent and return an active transcript with the same session id.
@@ -730,6 +787,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // enable auto-merge (`POST .../prs/:number/auto-merge`), and disable
   // auto-merge (`POST .../prs/:number/auto-merge/disable`).
   session_pr_merge: { since: 'v1' },
+  // Workspace-qualified GitHub PR base-branch retarget inspection and mutation
+  // on a session's bound pull request (`GET .../prs/:number/retarget-info` and
+  // `POST .../prs/:number/retarget`) with live `expectedBaseRefName` check.
+  session_pr_retarget: { since: 'v1' },
   // Explicit removal of a bound pull request via `unbindPr` on the session
   // metadata PATCH routes and ACP `_qwen/session/update_metadata`. Clients
   // gate unbind UI and `/pr` unbind commands on this tag so older daemons
@@ -755,6 +816,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /session/:id/move` moves an idle session's storage into another
   // registered workspace, which then lists, loads and runs it.
   session_move_v1: { since: 'v1' },
+  // `POST /session/:id/move` also moves idle worktree-bound sessions across
+  // workspaces (migrating branch/commits/uncommitted changes when source and
+  // target belong to the same repository, or detaching to target root across
+  // different repositories).
+  session_move_worktree_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and
@@ -820,6 +886,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `experimental.agentCollaboration`. Managed sessions refuse these writes
   // explicitly (`managed_session_unsupported`).
   session_external_records: { since: 'v1' },
+  // Scheduled-task external webhook triggers (per-task high-entropy Bearer or
+  // HMAC-SHA256 secret, lightweight event/payload filtering, per-task rate and
+  // concurrency limits, and bounded redacted delivery history).
+  scheduled_task_webhooks: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;

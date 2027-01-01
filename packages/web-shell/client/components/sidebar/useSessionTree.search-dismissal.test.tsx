@@ -106,6 +106,23 @@ afterEach(() => {
 });
 
 describe('useSessionTree search-forced expansion', () => {
+  it('keeps the active child in preview but never clips search hits', () => {
+    const sessions = [
+      parent,
+      ...Array.from({ length: 54 }, (_, i) =>
+        makeSession(`task-${i}`, { parentSessionId: 'parent' }),
+      ),
+    ];
+    render(sessions, false, 'task-47');
+    expect(container.querySelectorAll('[data-row]')).toHaveLength(6);
+    expect(container.querySelector('[data-row="task-47"]')).not.toBeNull();
+    render(sessions, true, 'task-47');
+    expect(container.querySelectorAll('[data-row]')).toHaveLength(55);
+    render(sessions, false, 'task-47');
+    expect(container.querySelectorAll('[data-row]')).toHaveLength(6);
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+  });
+
   it('collapses a search-forced parent for the current hit set without persisting expansion', () => {
     render([parent, childA], true);
     expect(container.querySelector('[data-row="child-a"]')).not.toBeNull();

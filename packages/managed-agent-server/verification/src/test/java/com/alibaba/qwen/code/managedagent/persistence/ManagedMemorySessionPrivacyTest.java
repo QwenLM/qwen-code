@@ -113,6 +113,10 @@ public class ManagedMemorySessionPrivacyTest {
         notFound(() -> service.renameSession(tenant, "other", "rename", session, "renamed"));
         notFound(() -> new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
                 .authorizeUserMessageActor(tenant, "other", session));
+        notFound(() -> new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
+                .authorizeUserMessageRead(tenant, "other", session));
+        assertThat(new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
+                .authorizeUserMessageRead(tenant, "owner", session).sessionId()).isEqualTo(session);
         notFound(() -> transaction.execute(status -> store.changeSessionModel(
                 tenant, "other", session, "model", "digest", "model", 0, true)));
         notFound(() -> transaction.execute(status -> store.changeSessionApproval(

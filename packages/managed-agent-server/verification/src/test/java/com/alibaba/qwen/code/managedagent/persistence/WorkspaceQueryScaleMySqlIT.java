@@ -54,7 +54,7 @@ class WorkspaceQueryScaleMySqlIT {
                 assertThat(source.path("sessionId").asText()).isEqualTo(session);
                 assertBounded(jdbc, jdbc.blocker, "idx_ma_operation_session_state", 5);
                 assertBounded(jdbc, jdbc.deleteIntent, "idx_ma_resource_delete_intent", 5);
-                assertThat(children.findDue(10, 5)).hasSize(5);
+                assertThat(children.findDue(5)).hasSize(5);
                 assertBounded(jdbc, jdbc.due, "idx_ma_operation_due", 5);
                 source.putObject("head").put("tenantId", "tenant").put("workspaceId", "root")
                         .put("sessionId", session).put("journalRevision", 1);

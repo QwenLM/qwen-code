@@ -4,7 +4,6 @@ import {
 } from '../../daemon/availability-context.js';
 import { isDaemonUnavailableError } from '../../daemon/availability.js';
 import {
-  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -27,7 +26,6 @@ import type {
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
 import {
-  CalendarClockIcon,
   FolderClosedIcon,
   FolderOpenIcon,
   Globe2Icon,
@@ -42,7 +40,9 @@ import {
   SIDEBAR_SESSION_PREVIEW_LIMIT,
 } from '../../constants/sessions';
 import {
+  isSessionSectionExpanded,
   readWorkspaceCollapsedGroupIds,
+  toggleSessionSectionId,
   writeWorkspaceCollapsedGroupIds,
 } from './collapsedSessionSections';
 import {
@@ -58,6 +58,12 @@ import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
 import { orderSessionFamilies } from './session-family-time';
 import { useSidebarOrderFreeze } from './use-sidebar-order-freeze';
 import { SessionGroupSection } from './SessionGroupSection';
+import {
+  groupedScheduledTaskWaiting,
+  scheduledTaskGroupHeader,
+} from './ScheduledTaskGroupHeader';
+import { WorkingSessionsFold } from './WorkingSessionsFold';
+import { partitionWorkingSessions } from './working-fold';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
   mergeSessionContentHits,
@@ -70,14 +76,18 @@ import {
   type SessionTreeRenderOptions,
 } from './sessionTree';
 import { useSessionTree } from './useSessionTree';
-import { buildSessionTreeSection } from './SessionTreeControls';
 import {
-  collectScheduledTaskSession,
-  type ScheduledTaskSessionSection,
+  buildSessionTreeSection,
+  renderSessionTreeRows,
+} from './SessionTreeControls';
+import {
+  partitionScheduledTaskSessions,
+  withScheduledTaskRoots,
 } from './scheduled-task-session-groups';
 import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
+import { BranchPickerPopover } from '../BranchPickerPopover';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
@@ -213,6 +223,9 @@ interface WorkspaceSectionProps {
     options?: {
       searchSnippet?: string | undefined;
       tree?: SessionTreeRenderOptions;
+      stackPageSessions?: readonly DaemonSessionSummary[];
+      /** Title of the scheduled-task group the row is listed under. */
+      taskLabel?: string;
     },
   ) => ReactNode;
   creations?: SidebarCreations;
@@ -280,6 +293,11 @@ interface WorkspaceSectionProps {
    */
   editingSessionId?: string;
   /**
+   * Workspace cwd owning the active rename editor. When present, this section
+   * only matches `editingSessionId` for its own workspace.
+   */
+  editingSessionWorkspaceCwd?: string;
+  /**
    * Whether the sidebar-level Pinned section renders this session. Pinned
    * rows have one owner: a pinned content-search ghost is kept in this
    * list only when the Pinned section does not carry it.
@@ -325,6 +343,8 @@ interface WorkspaceSectionProps {
    * selectable session rendered under this workspace.
    */
   selectionToggle?: WorkspaceSelectionToggle;
+  /** Fold autonomously running sessions without attention needs into a collapsible Working section. */
+  foldWorking?: boolean;
 }
 
 export interface WorkspaceSelectionToggle {
@@ -396,6 +416,7 @@ export function WorkspaceSection({
   activeSessionId,
   isSessionUnread,
   editingSessionId,
+  editingSessionWorkspaceCwd,
   isPinnedSectionMember,
   onOpenPathLocally,
   onOpenTerminalLocally,
@@ -408,6 +429,7 @@ export function WorkspaceSection({
   isTouchActions = false,
   onGroupMenuOpenChange,
   selectionToggle,
+  foldWorking = false,
 }: WorkspaceSectionProps) {
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -1016,14 +1038,17 @@ export function WorkspaceSection({
   const renderSessionWithSnippet = (
     session: DaemonSessionSummary,
     tree?: SessionTreeRenderOptions,
+    taskLabel?: string,
   ) =>
     renderSession(session, {
+      stackPageSessions,
       // Explicit options override renderSessionRow's guarded default, so
       // gate the lookup on an active query the same way.
       searchSnippet: searchQuery.trim()
         ? contentSearchHits.get(session.sessionId)?.snippet
         : undefined,
       ...(tree ? { tree } : {}),
+      ...(taskLabel ? { taskLabel } : {}),
     });
   const visibleSessions = useMemo(() => {
     if (!excludePinned) return searchedSessions;
@@ -1052,15 +1077,12 @@ export function WorkspaceSection({
   // group sections pass the raw catalog against the fixed preview bound (their
   // expansion count lives inside SessionGroupSection), while the flat list
   // passes rendered tree rows against its live visible count below.
-  const editingIndexBeyond = (index: number, bound: number): boolean =>
-    editingSessionId !== undefined && index >= bound;
-  const revealsEditingSession = (
-    items: readonly DaemonSessionSummary[],
-  ): boolean =>
-    editingIndexBeyond(
-      items.findIndex((session) => session.sessionId === editingSessionId),
-      SIDEBAR_SESSION_PREVIEW_LIMIT,
-    );
+  const editingSessionIdForWorkspace =
+    editingSessionId !== undefined &&
+    (editingSessionWorkspaceCwd === undefined ||
+      editingSessionWorkspaceCwd === workspace.cwd)
+      ? editingSessionId
+      : undefined;
 
   const sessionTree = useSessionTree(
     storageId,
@@ -1068,15 +1090,30 @@ export function WorkspaceSection({
     searchActive,
     {
       activeSessionId,
+      editingSessionId: editingSessionIdForWorkspace,
+      isTouchActions,
       isSessionUnread,
       stackPageSessions,
     },
   );
   const buildSessionTreeRows = (
     treeSessions: readonly DaemonSessionSummary[],
+    {
+      runsAsRoots = false,
+      taskLabel,
+      continuationByRun,
+    }: {
+      runsAsRoots?: boolean;
+      taskLabel?: string;
+      continuationByRun?: ReadonlyMap<string, number>;
+    } = {},
   ) =>
-    buildSessionTreeSection(sessionTree, treeSessions, (row, tree) =>
-      renderSessionWithSnippet(row.session, tree),
+    buildSessionTreeSection(
+      runsAsRoots
+        ? withScheduledTaskRoots(sessionTree, continuationByRun)
+        : sessionTree,
+      treeSessions,
+      (row, tree) => renderSessionWithSnippet(row.session, tree, taskLabel),
     );
   const renderReadOnlySessionRow = (session: DaemonSessionSummary) => {
     const label = getSessionLabel(session, untitledSessionLabel);
@@ -1114,10 +1151,63 @@ export function WorkspaceSection({
       row
     );
   };
+  const isEditingSessionRow = useMemo(
+    () =>
+      editingSessionIdForWorkspace
+        ? (session: DaemonSessionSummary) =>
+            session.sessionId === editingSessionIdForWorkspace
+        : undefined,
+    [editingSessionIdForWorkspace],
+  );
+  const isGroupExpanded = (
+    id: string,
+    sessions: readonly DaemonSessionSummary[],
+  ): boolean =>
+    isSessionSectionExpanded(collapsedGroupIds, id) ||
+    Boolean(
+      isEditingSessionRow &&
+        sessions.some((session) => isEditingSessionRow(session)),
+    );
+  const workingFoldActive =
+    Boolean(foldWorking) && !readOnly && !selectionToggle;
+  const workingPartitionOptions = useMemo(
+    () => ({
+      enabled: workingFoldActive,
+      isCurrentSession: activeSessionId
+        ? (session: DaemonSessionSummary) =>
+            session.sessionId === activeSessionId
+        : undefined,
+      isSessionUnread,
+      isPinnedSession: isPinnedSectionMember,
+      isEditingSession: isEditingSessionRow,
+    }),
+    [
+      activeSessionId,
+      isEditingSessionRow,
+      isPinnedSectionMember,
+      isSessionUnread,
+      workingFoldActive,
+    ],
+  );
+  const searchedPartition = useMemo(
+    () => partitionWorkingSessions(searchedSessions, workingPartitionOptions),
+    [searchedSessions, workingPartitionOptions],
+  );
+  const visibleSessionIds = useMemo(
+    () => new Set(visibleSessions.map((session) => session.sessionId)),
+    [visibleSessions],
+  );
+  const visibleActiveSessions = useMemo(
+    () =>
+      searchedPartition.active.filter((session) =>
+        visibleSessionIds.has(session.sessionId),
+      ),
+    [searchedPartition.active, visibleSessionIds],
+  );
   // Untrusted secondary workspaces render their own read-only rows, which have
   // no hover actions and no chevron, so they keep the flat list.
   const directTreeRows = readOnly
-    ? visibleSessions.map((session) => ({
+    ? visibleActiveSessions.map((session) => ({
         session,
         depth: 0 as const,
         childCount: 0,
@@ -1125,14 +1215,13 @@ export function WorkspaceSection({
         isLastChild: false,
         childStatus: null,
       }))
-    : sessionTree.buildRows(visibleSessions);
-  const isEditingSessionRow = editingSessionId
-    ? (session: DaemonSessionSummary) => session.sessionId === editingSessionId
-    : undefined;
+    : sessionTree.buildRows(visibleActiveSessions);
   const directPreview = resolveSessionTreePreview({
     rows: directTreeRows,
     baseRootLimit: visibleSessionCount,
     activeSessionId,
+    focusedSessionId: sessionTree.focusedSessionId ?? undefined,
+    menuAnchorSessionId: sessionTree.menuAnchorSessionId ?? undefined,
     canLimit: limitSessions && !searchActive,
     isEditingSession: isEditingSessionRow,
   });
@@ -1144,7 +1233,7 @@ export function WorkspaceSection({
     // workspaces keep the flat branch's read-only "trust to open" rows.
     if (channelGroupingEnabled || readOnly) return null;
     const { colorSections, remainingSessions } = partitionSessionsByColor(
-      searchedSessions,
+      searchedPartition.active,
       organizationEnabled,
     );
     const assigned = new Set<string>();
@@ -1165,27 +1254,32 @@ export function WorkspaceSection({
           return { group, sessions: items };
         })
       : [];
-    const scheduledSections = new Map<string, ScheduledTaskSessionSection>();
-    for (const session of remainingSessions) {
-      if (assigned.has(session.sessionId)) continue;
-      if (collectScheduledTaskSession(scheduledSections, session)) {
-        assigned.add(session.sessionId);
-      }
+    const { scheduledSections } = partitionScheduledTaskSessions(
+      remainingSessions.filter((session) => !assigned.has(session.sessionId)),
+      [...colorSections, ...sections],
+    );
+    for (const section of [
+      ...colorSections,
+      ...sections,
+      ...scheduledSections,
+    ]) {
+      for (const session of section.sessions) assigned.add(session.sessionId);
     }
     if (
       colorSections.length === 0 &&
       sections.length === 0 &&
-      scheduledSections.size === 0
+      scheduledSections.length === 0
     ) {
       return null;
     }
     return {
       colorSections,
       sections,
-      scheduledSections: [...scheduledSections.values()],
+      scheduledSections,
+      hideUngroupedHeader: colorSections.length === 0 && sections.length === 0,
       // Pinned sessions without a group stay Pinned-section-only; they never
       // spill into Ungrouped.
-      ungrouped: visibleSessions.filter(
+      ungrouped: visibleActiveSessions.filter(
         (session) => !assigned.has(session.sessionId),
       ),
     };
@@ -1194,8 +1288,8 @@ export function WorkspaceSection({
     groups,
     organizationEnabled,
     readOnly,
-    searchedSessions,
-    visibleSessions,
+    searchedPartition.active,
+    visibleActiveSessions,
   ]);
 
   const ungroupedTree = groupedSessions
@@ -1206,17 +1300,21 @@ export function WorkspaceSection({
     () =>
       channelGroupingEnabled && channelCatalog
         ? groupSessionsByChannelType(
-            visibleSessions,
+            visibleActiveSessions,
             channelCatalog.catalog,
             channelCatalog.snapshot.instances,
             t('sidebar.channelType.other'),
           )
         : null,
-    [channelCatalog, channelGroupingEnabled, t, visibleSessions],
+    [channelCatalog, channelGroupingEnabled, t, visibleActiveSessions],
   );
-
   const rendersSessionBody =
     renderSessions && (expanded || searchActive) && !loadError;
+
+  const workingTree =
+    rendersSessionBody && searchedPartition.working.length > 0
+      ? buildSessionTreeRows(searchedPartition.working)
+      : null;
 
   const resolveGroupTreePreview = (
     groupKey: string,
@@ -1227,6 +1325,8 @@ export function WorkspaceSection({
       baseRootLimit:
         groupVisibleCounts.get(groupKey) ?? SIDEBAR_SESSION_PREVIEW_LIMIT,
       activeSessionId,
+      focusedSessionId: sessionTree.focusedSessionId ?? undefined,
+      menuAnchorSessionId: sessionTree.menuAnchorSessionId ?? undefined,
       canLimit: limitSessions && !searchActive,
       isEditingSession: isEditingSessionRow,
     });
@@ -1246,34 +1346,61 @@ export function WorkspaceSection({
         })
       : null;
 
+  const buildOrganizedGroup = (
+    key: string,
+    sessions: readonly DaemonSessionSummary[],
+  ) => {
+    const { hint, continuationByRun } = groupedScheduledTaskWaiting(
+      sessions,
+      t,
+    );
+    const tree = buildSessionTreeRows(sessions, {
+      runsAsRoots: true,
+      continuationByRun,
+    });
+    const preview = resolveGroupTreePreview(key, tree.rows);
+    return {
+      sessions,
+      tree,
+      hint,
+      preview,
+      groupLimited:
+        limitSessions && !searchActive && !preview.editingBeyondBound,
+    };
+  };
+
   const groupedColorEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
-      ? groupedSessions.colorSections.map(({ id, color, sessions }) => {
-          const tree = buildSessionTreeRows(sessions);
-          const preview = resolveGroupTreePreview(id, tree.rows);
-          return {
-            id,
-            color,
-            sessions,
-            tree,
-            preview,
-            groupLimited:
-              limitSessions && !searchActive && !preview.editingBeyondBound,
-          };
-        })
+      ? groupedSessions.colorSections.map(({ id, color, sessions }) => ({
+          id,
+          color,
+          ...buildOrganizedGroup(id, sessions),
+        }))
       : null;
 
   const groupedSectionEntries =
     rendersSessionBody && groupedSessions && !channelGroupingEnabled
-      ? groupedSessions.sections.map(({ group, sessions }) => {
-          const tree = buildSessionTreeRows(sessions);
-          const key = `group:${group.id}`;
-          const preview = resolveGroupTreePreview(key, tree.rows);
+      ? groupedSessions.sections.map(({ group, sessions }) => ({
+          group,
+          ...buildOrganizedGroup(`group:${group.id}`, sessions),
+        }))
+      : null;
+
+  const groupedScheduledEntries =
+    rendersSessionBody && groupedSessions
+      ? groupedSessions.scheduledSections.map((section) => {
+          const tree = buildSessionTreeRows(section.sessions, {
+            runsAsRoots: true,
+            taskLabel: section.label,
+          });
+          const preview = resolveGroupTreePreview(section.id, tree.rows);
           return {
-            group,
-            sessions,
+            ...section,
             tree,
             preview,
+            // A search keeps its matches in view even in a folded task.
+            expanded:
+              searchActive || isGroupExpanded(section.id, section.sessions),
             groupLimited:
               limitSessions && !searchActive && !preview.editingBeyondBound,
           };
@@ -1299,41 +1426,32 @@ export function WorkspaceSection({
     } else if (channelGroupEntries) {
       const collected: DaemonSessionSummary[] = [];
       for (const { group, preview } of channelGroupEntries) {
-        if (collapsedGroupIds.has(group.id)) continue;
+        if (!isGroupExpanded(group.id, group.sessions)) continue;
         for (const row of preview.displayedRows) collected.push(row.session);
       }
       raw = collected;
     } else if (groupedSessions && groupedSectionEntries) {
       const collected: DaemonSessionSummary[] = [];
-      for (const { id, preview } of groupedColorEntries ?? []) {
-        if (collapsedGroupIds.has(id)) continue;
+      for (const { id, sessions, preview } of groupedColorEntries ?? []) {
+        if (!isGroupExpanded(id, sessions)) continue;
         for (const row of preview.displayedRows) collected.push(row.session);
       }
-      for (const { group, preview } of groupedSectionEntries) {
-        if (collapsedGroupIds.has(group.id)) continue;
+      for (const { group, sessions, preview } of groupedSectionEntries) {
+        if (!isGroupExpanded(group.id, sessions)) continue;
         for (const row of preview.displayedRows) collected.push(row.session);
-      }
-      for (const section of groupedSessions.scheduledSections) {
-        if (collapsedGroupIds.has(section.id)) continue;
-        const sectionLimited =
-          limitSessions &&
-          !searchActive &&
-          !revealsEditingSession(section.sessions);
-        const limit =
-          groupVisibleCounts.get(section.id) ?? SIDEBAR_SESSION_PREVIEW_LIMIT;
-        const items = sectionLimited
-          ? section.sessions.slice(0, limit)
-          : section.sessions;
-        collected.push(...items);
       }
       if (
-        groupedSessions.ungrouped.length > 0 &&
         ungroupedPreview &&
-        !collapsedGroupIds.has('ungrouped')
+        (groupedSessions.hideUngroupedHeader ||
+          isGroupExpanded('ungrouped', groupedSessions.ungrouped))
       ) {
         for (const row of ungroupedPreview.displayedRows) {
           collected.push(row.session);
         }
+      }
+      for (const { expanded, preview } of groupedScheduledEntries ?? []) {
+        if (!expanded) continue;
+        for (const row of preview.displayedRows) collected.push(row.session);
       }
       raw = collected;
     } else {
@@ -1463,6 +1581,7 @@ export function WorkspaceSection({
               // fallback has no real cwd to scope the picker's routes with.
               onOpenGitDiff && workspace.trusted && gitPollCwd && !workspace.ssh
                 ? {
+                    BranchPickerPopover,
                     workspaceCwd: workspace.cwd,
                     onOpenDiff: () => onOpenGitDiff(workspace.cwd),
                     onOpenCommit: onOpenCommit
@@ -1617,6 +1736,7 @@ export function WorkspaceSection({
         },
       }}
       sectionProps={{
+        'data-web-shell-workspace-section': '',
         className: [!renderSessions && headerSticky && styles.stickyHeader]
           .filter(Boolean)
           .join(' '),
@@ -1675,6 +1795,22 @@ export function WorkspaceSection({
               }
             : undefined
       }
+      footer={
+        !loadError &&
+        !emptyCondition &&
+        workingTree &&
+        searchedPartition.workingRootCount > 0 ? (
+          <WorkingSessionsFold
+            scopeId={`ws:${storageId}`}
+            count={searchedPartition.workingRootCount}
+            itemCount={workingTree.rootCount}
+            focusedRootIndex={workingTree.focusedRootIndex}
+            forceExpanded={searchActive}
+            limitSessions={limitSessions}
+            renderChildren={(limit) => workingTree.renderNodes(limit)}
+          />
+        ) : undefined
+      }
     >
       {pending}
       {pendingSession &&
@@ -1710,7 +1846,7 @@ export function WorkspaceSection({
               onVisibleCountChange={(next) =>
                 setGroupVisibleCount(group.id, next)
               }
-              expanded={!collapsedGroupIds.has(group.id)}
+              expanded={isGroupExpanded(group.id, group.sessions)}
               onToggle={() => {
                 setCollapsedGroupIds((current) => {
                   const next = new Set(current);
@@ -1725,7 +1861,7 @@ export function WorkspaceSection({
       ) : groupedSessions && groupedSectionEntries ? (
         <>
           {(groupedColorEntries ?? []).map(
-            ({ id, color, tree, preview, groupLimited }) => (
+            ({ id, color, sessions, tree, hint, preview, groupLimited }) => (
               <SessionGroupSection
                 id={id}
                 key={`${id}:${sourceType ?? ''}`}
@@ -1737,7 +1873,8 @@ export function WorkspaceSection({
                 visibleCount={preview.visibleCount}
                 onVisibleCountChange={(next) => setGroupVisibleCount(id, next)}
                 color={color}
-                expanded={!collapsedGroupIds.has(id)}
+                expanded={isGroupExpanded(id, sessions)}
+                hint={hint}
                 onToggle={() => {
                   setCollapsedGroupIds((current) => {
                     const next = new Set(current);
@@ -1750,7 +1887,7 @@ export function WorkspaceSection({
             ),
           )}
           {groupedSectionEntries.map(
-            ({ group, tree, preview, groupLimited }) => {
+            ({ group, sessions, tree, hint, preview, groupLimited }) => {
               const groupKey = `group:${group.id}`;
               return (
                 <SessionGroupSection
@@ -1766,7 +1903,8 @@ export function WorkspaceSection({
                     setGroupVisibleCount(groupKey, next)
                   }
                   color={group.color}
-                  expanded={!collapsedGroupIds.has(group.id)}
+                  expanded={isGroupExpanded(group.id, sessions)}
+                  hint={hint}
                   onToggle={() => {
                     setCollapsedGroupIds((current) => {
                       const next = new Set(current);
@@ -1794,38 +1932,6 @@ export function WorkspaceSection({
               );
             },
           )}
-          {groupedSessions.scheduledSections.map((section) => (
-            <SessionGroupSection
-              id={section.id}
-              key={`${section.id}:${sourceType ?? ''}`}
-              label={section.label}
-              count={section.sessions.length}
-              limitSessions={
-                limitSessions &&
-                !searchActive &&
-                !revealsEditingSession(section.sessions)
-              }
-              visibleCount={
-                groupVisibleCounts.get(section.id) ??
-                SIDEBAR_SESSION_PREVIEW_LIMIT
-              }
-              onVisibleCountChange={(next) =>
-                setGroupVisibleCount(section.id, next)
-              }
-              icon={<CalendarClockIcon data-web-shell-scheduled-task-group />}
-              expanded={!collapsedGroupIds.has(section.id)}
-              onToggle={() => {
-                setCollapsedGroupIds((current) => {
-                  const next = new Set(current);
-                  if (next.has(section.id)) next.delete(section.id);
-                  else next.add(section.id);
-                  return next;
-                });
-              }}
-            >
-              {section.sessions.map((session) => renderSession(session))}
-            </SessionGroupSection>
-          ))}
           {groupedSessions.ungrouped.length > 0 &&
             ungroupedTree &&
             ungroupedPreview && (
@@ -1845,7 +1951,11 @@ export function WorkspaceSection({
                 onVisibleCountChange={(next) =>
                   setGroupVisibleCount('ungrouped', next)
                 }
-                expanded={!collapsedGroupIds.has('ungrouped')}
+                hideHeader={groupedSessions.hideUngroupedHeader}
+                expanded={
+                  groupedSessions.hideUngroupedHeader ||
+                  isGroupExpanded('ungrouped', groupedSessions.ungrouped)
+                }
                 onToggle={() => {
                   setCollapsedGroupIds((current) => {
                     const next = new Set(current);
@@ -1856,21 +1966,44 @@ export function WorkspaceSection({
                 }}
               />
             )}
+          {(groupedScheduledEntries ?? []).map(
+            ({
+              id,
+              label,
+              sessions,
+              tree,
+              preview,
+              expanded,
+              groupLimited,
+            }) => (
+              <SessionGroupSection
+                id={id}
+                key={`${id}:${sourceType ?? ''}`}
+                label={label}
+                count={tree.rootCount}
+                itemCount={tree.rootCount}
+                renderChildren={(limit) => tree.renderNodes(limit)}
+                limitSessions={groupLimited}
+                visibleCount={preview.visibleCount}
+                onVisibleCountChange={(next) => setGroupVisibleCount(id, next)}
+                {...scheduledTaskGroupHeader(sessions)}
+                expanded={expanded}
+                onToggle={() => {
+                  if (searchActive) return;
+                  setCollapsedGroupIds((current) =>
+                    toggleSessionSectionId(current, id),
+                  );
+                }}
+              />
+            ),
+          )}
         </>
       ) : (
-        <>
-          {directSessions.map((row) => {
-            if (readOnly) return renderReadOnlySessionRow(row.session);
-            return (
-              <Fragment key={row.session.sessionId}>
-                {renderSessionWithSnippet(
-                  row.session,
-                  sessionTree.renderOptions(row),
-                )}
-              </Fragment>
-            );
-          })}
-        </>
+        renderSessionTreeRows(sessionTree, directSessions, (row, tree) =>
+          readOnly
+            ? renderReadOnlySessionRow(row.session)
+            : renderSessionWithSnippet(row.session, tree),
+        )
       )}
       {canShowLoadMoreServerPage && pagedWorkspaceSessions.loadMoreError && (
         <div className={styles.error} role="status">

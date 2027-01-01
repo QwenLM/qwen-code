@@ -11,15 +11,12 @@
 // main that way). This script runs against a checkout of main after every
 // push that touches a migration, and on a schedule. It reads each open PR's
 // changed paths from the API — no PR code is fetched — and sets a commit
-// status on every PR head that adds a migration: failure when a version it
-// adds is taken in the merge result or is not above main's newest version,
-// success otherwise, naming the other open
-// PRs that claim the same version, so the second of them turns red as soon as
-// the first one lands. A PR whose file list could not be read in full gets
-// error unless the files read already prove a failure. A head that already carries
-// the status is re-evaluated even when it no longer adds a migration, so a
-// stale failure is cleared; a head whose status already says the same is
-// left alone, so a schedule does not pile statuses onto it.
+// status on each PR head that adds a migration. A misplaced migration, a
+// version collision or a new version at or below the newest one on main
+// fails the check. A successful check names other open PRs claiming the same
+// version. An incomplete file list yields an error unless the known files
+// already prove a failure. Re-evaluate heads that carry the status to clear
+// stale failures and skip posting unchanged verdicts.
 
 import { appendFileSync, existsSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
@@ -28,7 +25,9 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   LOCATIONS,
+  MIGRATION_SOURCES,
   compareMigrationVersions,
+  isMigrationFile,
   isMigrationPath,
   migrationFiles,
   migrationVersion,
@@ -88,6 +87,18 @@ const nameOf = (file) =>
   path.posix.basename(file).replace(/[^A-Za-z0-9._-]/g, '?');
 const neutralize = (text) =>
   text.replace(/\s+/g, ' ').replace(/::/g, ';;').replace(/##\[/g, '##［');
+
+// Migration-shaped files inside a watched module's source roots but outside
+// the active Flyway locations (including the retired db/migration roots).
+const isMisplaced = (modules, file) =>
+  !isMigrationPath(modules, file) &&
+  modules.some((module) =>
+    MIGRATION_SOURCES.some(
+      (source) =>
+        file.startsWith(`${[module, ...source.root].join('/')}/`) &&
+        isMigrationFile(path.posix.basename(file), source.suffix),
+    ),
+  );
 
 // Repository-relative paths, the same shape as the API's PR file paths.
 export function mainMigrations(root, modules) {
@@ -258,12 +269,23 @@ export function evaluate(modules, mainFiles, prs) {
     .sort(compareMigrationVersions)
     .at(-1);
   const claims = prs.map((pr) => {
-    const touched = pr.files
-      .map((file) => ({
-        ...file,
-        path: normalizeMigrationPath(file.path, modules),
-      }))
-      .filter((file) => isMigrationPath(modules, file.path));
+    const normalizedFiles = pr.files.map((file) => ({
+      ...file,
+      path: normalizeMigrationPath(file.path, modules),
+    }));
+    const touched = normalizedFiles.filter((file) =>
+      isMigrationPath(modules, file.path),
+    );
+    const misplaced = [
+      ...new Set(
+        normalizedFiles
+          .filter(
+            (file) =>
+              file.changeType !== 'DELETED' && isMisplaced(modules, file.path),
+          )
+          .map((file) => file.path),
+      ),
+    ];
     const deleted = new Set(
       touched
         .filter((file) => file.changeType === 'DELETED')
@@ -303,6 +325,7 @@ export function evaluate(modules, mainFiles, prs) {
         ]),
       ],
       added,
+      misplaced,
       outOfOrder,
     };
   });
@@ -317,14 +340,18 @@ export function evaluate(modules, mainFiles, prs) {
     }
   }
   return claims
-    .filter(({ pr, added }) => pr.incomplete || pr.current || added.length > 0)
-    .map(({ pr, merged, added, outOfOrder }) => {
+    .filter(
+      ({ pr, added, misplaced }) =>
+        pr.incomplete || pr.current || added.length > 0 || misplaced.length > 0,
+    )
+    .map(({ pr, merged, added, misplaced, outOfOrder }) => {
       const versions = [...new Set(added.map(versionOf))];
       return {
         number: pr.number,
         sha: pr.sha,
         incomplete: pr.incomplete,
         current: pr.current,
+        misplaced,
         missingRenameSource: pr.missingRenameSource,
         outOfOrder,
         newestVersion,
@@ -372,6 +399,16 @@ function statusFor(verdict) {
           `V${version} = ${files.map(nameOf).join(' + ')}`,
       )
       .join('; ')}`;
+    if (verdict.misplaced.length > 0) {
+      text += `; outside db/managed-schema: ${verdict.misplaced
+        .map(nameOf)
+        .join(', ')}`;
+    }
+  } else if (verdict.misplaced.length > 0) {
+    state = 'failure';
+    text = `Migration outside db/managed-schema: ${verdict.misplaced
+      .map(nameOf)
+      .join(', ')}`;
   } else if (verdict.outOfOrder.length > 0) {
     state = 'failure';
     text = `Out of order when merged into main: ${verdict.outOfOrder

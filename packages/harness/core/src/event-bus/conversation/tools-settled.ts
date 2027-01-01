@@ -24,6 +24,7 @@ import { logLoopFinished, logToolResults } from '../../core/query-diagnostics.js
 import type { Terminal } from '../../core/query-event.js';
 import { createContinuationState } from '../../core/query-runtime-state.js';
 import { classifyStopFailureError } from '../../core/stream-errors.js';
+import { MaxOutputTokensError } from '../../core/max-output-tokens.js';
 import type { ToolUseContext } from '../../tools/tool-types.js';
 import {
   prepareMainModelRequest,
@@ -31,7 +32,10 @@ import {
   resolveThinkingBudget,
 } from '../llm/request-preparation.js';
 import type { ConversationContext } from './context.js';
-import { waitBeforeContinuation } from './model-settled.js';
+import {
+  recoverOutputTokenLimit,
+  waitBeforeContinuation,
+} from './model-settled.js';
 import { createUserInterruptionMessage } from './presentation.js';
 
 /** Writes tool results and decides between continuing and finishing. */
@@ -197,6 +201,9 @@ export async function handleToolResults(
         ...(interrupted.failure.kind === 'refusal'
           ? { modelStopReason: 'refusal' as const }
           : {}),
+        ...(interrupted.failure.error instanceof MaxOutputTokensError
+          ? { modelStopReason: 'max_tokens' as const }
+          : {}),
         error: toError(interrupted.failure.error),
         ...ctx.terminalBase(nextTurnCount),
       });
@@ -246,6 +253,8 @@ export async function handleToolResults(
     if (await waitBeforeContinuation(ctx, interrupted.failure.error)) return;
   }
 
+  if (await recoverOutputTokenLimit(ctx)) return;
+
   // The next request carries the tool results; inter-turn input is drained
   // while it is prepared.
   state.runtime = createContinuationState(
@@ -255,7 +264,6 @@ export async function handleToolResults(
       pendingUserMessageUuid: undefined,
       stopHookActive: stateAfterAssistant.stopHookActive,
       maxOutputTokensOverride: undefined,
-      maxOutputTokensRecoveryCount: 0,
     },
     { reason: 'next_turn' },
   );

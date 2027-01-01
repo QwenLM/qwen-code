@@ -17,6 +17,7 @@ import {
   ArrowDownIcon,
   ArrowUpIcon,
   CloudUploadIcon,
+  FolderInputIcon,
   CopyIcon,
   EllipsisVerticalIcon,
   ExternalLinkIcon,
@@ -233,6 +234,21 @@ export function WorkspaceMenuSheet({
         <span className="min-w-0 flex-1 truncate">
           {t('sidebar.openWorkspaceTerminal')}
         </span>
+      </button>,
+    );
+  }
+  if (actions.importSessions) {
+    const importSessions = actions.importSessions;
+    primary.push(
+      <button
+        key="import-sessions"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        onClick={() => runAction(importSessions, true)}
+      >
+        <FolderInputIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t('portable.import')}</span>
       </button>,
     );
   }

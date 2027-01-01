@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ChildHeapReport } from '../bridgeTypes.js';
+import type { ChildHeapReport, LegacyWorkerSample } from '../bridgeTypes.js';
+import type { ShellRootSample } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import { parseShellRoots } from './process-ownership.js';
 import { maxChildHeap } from './child-heap-report.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import { requestChild } from './request-child.js';
 import { SERVE_STATUS_EXT_METHODS } from '../status.js';
 import { raceLongLived } from '../utils/race-long-lived.js';
 import { withTimeout } from '../utils/with-timeout.js';
@@ -100,21 +103,69 @@ export function createChannelResourceTracker<
   boundWorkspace: string;
   initTimeoutMs: number;
   liveChannelInfos: () => T[];
+  sessions: (info: T) => Map<string, object>;
   primaryChannel: () => HarnessChannel | undefined;
   getChannelClosedReject: (info: T) => Promise<never>;
   withWorkspaceStatusRead: <R>(info: T, fn: () => Promise<R>) => Promise<R>;
   onDebugLine: (line: string) => void;
 }) {
   const refreshing = new WeakSet<HarnessChannel>();
+  const samples = new WeakMap<
+    HarnessChannel,
+    {
+      sampledAt: number;
+      owners: Map<string, WeakRef<object>>;
+      rssBytes?: number;
+      shellRoots?: ShellRootSample[];
+    }
+  >();
+
+  function legacyWorkers(): LegacyWorkerSample[] {
+    const now = Date.now();
+    const workers: LegacyWorkerSample[] = [];
+    for (const info of options.liveChannelInfos()) {
+      const sample = samples.get(info.harness);
+      const pid = info.harness.channel.pid;
+      if (
+        !pid ||
+        !sample ||
+        now < sample.sampledAt ||
+        now - sample.sampledAt > STALE_CHILD_RESOURCE_MS
+      )
+        continue;
+      const current = options.sessions(info);
+      const sessionIds = [...current]
+        .filter(([id, entry]) => sample.owners.get(id)?.deref() === entry)
+        .map(([id]) => id);
+      workers.push({
+        pid,
+        sampledAt: sample.sampledAt,
+        rssBytes: sample.rssBytes,
+        sessionIds,
+        shellRoots: sample.shellRoots?.filter((root) =>
+          sessionIds.includes(root.sessionId),
+        ),
+      });
+    }
+    return workers;
+  }
 
   const refreshChannelResource = async (info: T): Promise<void> => {
     if (refreshing.has(info.harness)) return;
     refreshing.add(info.harness);
     try {
+      const sampledAt = Date.now();
+      const owners = new Map(
+        [...options.sessions(info)].map(([id, entry]) => [
+          id,
+          new WeakRef(entry),
+        ]),
+      );
       const request = () =>
         withTimeout(
           raceLongLived(
-            info.connection.extMethod(
+            requestChild(
+              info.connection,
               SERVE_STATUS_EXT_METHODS.workspaceResource,
               { cwd: options.boundWorkspace },
             ),
@@ -129,11 +180,7 @@ export function createChannelResourceTracker<
       const isPrimaryLegacy =
         info.harness.executionEngine !== 'managed' &&
         info.harness === options.primaryChannel();
-      const res: {
-        rssBytes?: unknown;
-        cpuPercent?: unknown;
-        heap?: unknown;
-      } = isPrimaryLegacy
+      const res = isPrimaryLegacy
         ? await options.withWorkspaceStatusRead(info, request)
         : await request();
       if (!options.liveChannelInfos().includes(info)) return;
@@ -148,6 +195,20 @@ export function createChannelResourceTracker<
           100,
           Math.max(0, res.cpuPercent),
         );
+      }
+      if (
+        info.harness.executionEngine !== 'managed' &&
+        info.harness.channel.pid
+      ) {
+        samples.set(info.harness, {
+          sampledAt,
+          owners,
+          rssBytes:
+            Number.isSafeInteger(res.rssBytes) && res.rssBytes > 0
+              ? res.rssBytes
+              : undefined,
+          shellRoots: parseShellRoots(res.shellRoots),
+        });
       }
       const heap = parseChildHeapReport(res.heap);
       if (heap) info.harness.childHeap = heap;
@@ -196,5 +257,5 @@ export function createChannelResourceTracker<
     return totals.children > 0 ? totals : undefined;
   };
 
-  return { refreshChildResource, getChildResourceSnapshot };
+  return { refreshChildResource, getChildResourceSnapshot, legacyWorkers };
 }

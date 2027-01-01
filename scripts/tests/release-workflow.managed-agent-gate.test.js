@@ -62,6 +62,7 @@ function mkRun(
     head_sha,
     event,
     head_branch,
+    run_attempt: 1,
     status,
     conclusion,
     created_at,
@@ -75,6 +76,9 @@ describe.skipIf(process.platform === 'win32')(
     function runGateCheck({
       releaseSha = '1111111111111111111111111111111111111111',
       shaRuns = [],
+      polledRun,
+      pendingPolls = 0,
+      runAfterJobs,
       mainRuns = [],
       runsBySha = {},
       commitsByCursor = null,
@@ -85,6 +89,7 @@ describe.skipIf(process.platform === 'win32')(
       compareResponses = {},
       commitMessage = 'feat: normal commit',
       releaseRef = 'main',
+      eventName = 'workflow_dispatch',
       isDryRun = 'false',
       forceSkipTests = 'false',
       apiExitCode = 0,
@@ -126,6 +131,25 @@ describe.skipIf(process.platform === 'win32')(
         join(fxDir, 'runs', `${releaseSha}.json`),
         JSON.stringify({ workflow_runs: shaRuns }),
       );
+      if (polledRun) {
+        writeFileSync(
+          join(fxDir, 'polled-run.json'),
+          JSON.stringify(polledRun),
+        );
+        if (pendingPolls > 0 && shaRuns[0]) {
+          writeFileSync(
+            join(fxDir, 'pending-run.json'),
+            JSON.stringify(shaRuns[0]),
+          );
+        }
+        writeExecutable(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
+      }
+      if (runAfterJobs) {
+        writeFileSync(
+          join(fxDir, 'run-after-jobs.json'),
+          JSON.stringify(runAfterJobs),
+        );
+      }
       for (const [sha, runs] of Object.entries(runsBySha)) {
         writeFileSync(
           join(fxDir, 'runs', `${sha}.json`),
@@ -184,6 +208,20 @@ case "$url" in
       cat "${fxDir}/jobs/\${id}.json"
     else
       cat "${fxDir}/default-jobs.json"
+    fi
+    ;;
+  */actions/runs/[0-9]*)
+    if [[ -f "${fxDir}/run-after-jobs.json" ]] && grep -Fq '/jobs?' "${ghLog}"; then
+      cat "${fxDir}/run-after-jobs.json"
+    elif [[ -f "${fxDir}/pending-run.json" ]]; then
+      poll_count="$(grep -Ec '/actions/runs/[0-9]+$' "${ghLog}" || true)"
+      if (( poll_count <= ${pendingPolls} )); then
+        cat "${fxDir}/pending-run.json"
+      else
+        cat "${fxDir}/polled-run.json"
+      fi
+    else
+      cat "${fxDir}/polled-run.json"
     fi
     ;;
   */compare/*)
@@ -246,6 +284,7 @@ cat "${join(dir, 'commit-msg.txt')}"
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             RELEASE_SHA: releaseSha,
             RELEASE_REF: releaseRef,
+            GITHUB_EVENT_NAME: eventName,
             IS_DRY_RUN: isDryRun,
             FORCE_SKIP_TESTS: forceSkipTests,
             GATE_API_RETRY_SECONDS: '0',
@@ -292,6 +331,107 @@ cat "${join(dir, 'commit-msg.txt')}"
       });
       expect(running.status).toBe(1);
       expect(running.stdout).toContain('status=in_progress');
+    });
+
+    it('waits for a pending scheduled release gate and accepts Java jobs retained by a partial rerun', () => {
+      const sha = '1111111111111111111111111111111111111111';
+      const pending = {
+        ...mkRun(12, sha, 'in_progress', null, '2026-12-21T00:00:00Z'),
+        run_attempt: 2,
+      };
+      const green = { ...pending, status: 'completed', conclusion: 'success' };
+      const options = {
+        eventName: 'schedule',
+        shaRuns: [pending],
+        polledRun: green,
+      };
+      const res = runGateCheck(options);
+      expect(res.status, res.stderr + res.stdout).toBe(0);
+      expect(res.stdout).toContain('Managed Agent Java gate passed');
+      expect(res.calls).toContain('/actions/runs/12/jobs?');
+
+      const rerun = runGateCheck({
+        ...options,
+        runAfterJobs: {
+          ...green,
+          run_attempt: 3,
+          status: 'queued',
+          conclusion: null,
+        },
+      });
+      expect(rerun.status).toBe(1);
+      expect(rerun.stdout).toContain('changed while verifying Java jobs');
+    });
+
+    it('waits past 10 minutes up to the 25-minute cap for queued scheduled gates and still fails closed past 50 polls', () => {
+      const sha = '1111111111111111111111111111111111111111';
+      const pending = mkRun(
+        12,
+        sha,
+        'in_progress',
+        null,
+        '2026-12-29T16:57:30Z',
+      );
+      const green = { ...pending, status: 'completed', conclusion: 'success' };
+
+      const pastTenMin = runGateCheck({
+        eventName: 'schedule',
+        shaRuns: [pending],
+        polledRun: green,
+        pendingPolls: 20,
+      });
+      expect(pastTenMin.status, pastTenMin.stderr + pastTenMin.stdout).toBe(0);
+      expect(pastTenMin.stdout).toContain('Managed Agent Java gate passed');
+
+      const onFinalPoll = runGateCheck({
+        eventName: 'schedule',
+        shaRuns: [pending],
+        polledRun: green,
+        pendingPolls: 49,
+      });
+      expect(onFinalPoll.status, onFinalPoll.stderr + onFinalPoll.stdout).toBe(
+        0,
+      );
+
+      const timedOut = runGateCheck({
+        eventName: 'schedule',
+        shaRuns: [pending],
+        polledRun: green,
+        pendingPolls: 50,
+      });
+      expect(timedOut.status).toBe(1);
+      expect(timedOut.stdout).toContain('status=in_progress');
+      expect(timedOut.calls).not.toContain('/jobs?');
+      const pollCalls = timedOut.calls
+        .split('\n')
+        .filter((line) => /\/actions\/runs\/12$/.test(line));
+      expect(pollCalls).toHaveLength(50);
+    });
+
+    it.each([
+      [
+        'failed',
+        { status: 'completed', conclusion: 'failure' },
+        'conclusion=failure',
+      ],
+      [
+        'rerun',
+        { run_attempt: 2, status: 'completed', conclusion: 'success' },
+        'changed identity',
+      ],
+      ['still queued', {}, 'status=queued'],
+    ])('does not publish when a polled gate is %s', (_, update, error) => {
+      const sha = '1111111111111111111111111111111111111111';
+      const pending = mkRun(12, sha, 'queued', null, '2026-12-21T00:00:00Z');
+      const res = runGateCheck({
+        eventName: 'schedule',
+        shaRuns: [pending],
+        polledRun: { ...pending, ...update },
+      });
+      expect(res.status).toBe(1);
+      expect(res.stdout + res.stderr).toContain(error);
+      expect(res.calls).toContain('/actions/runs/12');
+      expect(res.calls).not.toContain('/jobs?');
     });
 
     it('fails closed immediately when /jobs query fails instead of treating it as tier=none', () => {

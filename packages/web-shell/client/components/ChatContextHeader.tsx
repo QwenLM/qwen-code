@@ -5,6 +5,8 @@ import {
   EllipsisIcon,
   FolderClosedIcon,
   GaugeIcon,
+  FileChartColumnIcon,
+  Globe2Icon,
   LayoutListIcon,
   LayersIcon,
   PackageIcon,
@@ -12,6 +14,7 @@ import {
   QrCodeIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import { reportLabels } from './table-analysis/session-report';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
 import styles from './ChatContextHeader.module.css';
@@ -101,6 +104,8 @@ interface ChatContextHeaderProps {
   workspaceName?: string;
   /** Full workspace path, shown as the leading icon's hover tooltip. */
   workspacePath?: string;
+  /** Marks the header workspace icon with a remote globe indicator when backed by a remote worker. */
+  workspaceRemote?: boolean;
   /**
    * Hides the leading workspace icon when the new-task composer's workspace
    * selector is visible and already names the workspace.
@@ -108,6 +113,8 @@ interface ChatContextHeaderProps {
   hideWorkspaceIcon?: boolean;
   environmentOpen: boolean;
   environmentAvailable: boolean;
+  /** Tooltip and accessible name for the environment toggle; defaults to the environment label. */
+  environmentLabel?: string;
   /** Whether the panel holds an in-progress subagent or background task. */
   environmentRunning?: boolean;
   rightPanelOpen: boolean;
@@ -118,6 +125,7 @@ interface ChatContextHeaderProps {
   onOpenFiles?: () => void;
   /** Opens the session token-usage panel; hidden when omitted. */
   onOpenTokenUsage?: () => void;
+  onOpenReport?: () => void;
   /** Opens the session context panel; hidden when omitted. */
   onOpenContextUsage?: () => void;
   /** Session artifact count; the artifact entry shows when greater than 0. */
@@ -145,6 +153,8 @@ interface ChatContextHeaderProps {
   ) => ReactNode;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
+  /** Renders an optional trailing action button at the end of header actions. */
+  renderTrailingAction?: (actionClassName: string) => ReactNode;
 }
 
 export function ChatContextHeader({
@@ -155,9 +165,11 @@ export function ChatContextHeader({
   location,
   workspaceName,
   workspacePath,
+  workspaceRemote = false,
   hideWorkspaceIcon,
   environmentOpen,
   environmentAvailable,
+  environmentLabel,
   environmentRunning,
   rightPanelOpen,
   rightPanelAvailable,
@@ -165,6 +177,7 @@ export function ChatContextHeader({
   onToggleRightPanel,
   onOpenFiles,
   onOpenTokenUsage,
+  onOpenReport,
   onOpenContextUsage,
   artifactCount,
   onOpenArtifacts,
@@ -176,8 +189,9 @@ export function ChatContextHeader({
   compactActions,
   renderMobileAccess,
   renderLeadingAction,
+  renderTrailingAction,
 }: ChatContextHeaderProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const header = useRef<HTMLElement>(null);
   const more = useRef<HTMLButtonElement>(null);
   const afterMenuClose = useRef<'qr' | 'artifacts' | null>(null);
@@ -203,6 +217,11 @@ export function ChatContextHeader({
       open: onOpenContextUsage,
     },
     { icon: GaugeIcon, label: t('tokenUsage.open'), open: onOpenTokenUsage },
+    {
+      icon: FileChartColumnIcon,
+      label: reportLabels[language][0],
+      open: onOpenReport,
+    },
     {
       icon: PanelRightIcon,
       label: t('chatHeader.toggleRightPanel'),
@@ -253,6 +272,8 @@ export function ChatContextHeader({
       aria-hidden="true"
     />
   );
+  const environmentToggleLabel =
+    environmentLabel ?? t('chatHeader.toggleEnvironment');
   const workspaceLabel = workspaceName ?? t('sidebar.noWorkspace');
   const WorkspaceIcon = onOpenFiles ? 'button' : 'span';
   const workspaceAriaLabel = workspaceName
@@ -276,13 +297,30 @@ export function ChatContextHeader({
                 onClick={onOpenFiles}
                 className={styles.workspaceIcon}
                 data-testid="chat-header-workspace"
+                data-workspace-execution={
+                  workspaceRemote ? 'remote-worker' : undefined
+                }
                 aria-label={
                   onOpenFiles
                     ? `${t('files.description')}: ${workspaceAriaLabel}`
                     : workspaceAriaLabel
                 }
               >
-                <FolderClosedIcon />
+                {workspaceRemote ? (
+                  <span className={styles.workspaceRemoteWrap}>
+                    <FolderClosedIcon
+                      className={styles.workspaceIconFolder}
+                      aria-hidden="true"
+                    />
+                    <Globe2Icon
+                      className={styles.workspaceRemoteBadge}
+                      data-testid="chat-header-workspace-remote-icon"
+                      aria-hidden="true"
+                    />
+                  </span>
+                ) : (
+                  <FolderClosedIcon />
+                )}
               </WorkspaceIcon>
             </TooltipTrigger>
             <TooltipContent side="bottom">
@@ -392,9 +430,9 @@ export function ChatContextHeader({
             type="button"
             className={styles.action}
             data-web-shell-environment-toggle
-            aria-label={t('chatHeader.toggleEnvironment')}
+            aria-label={environmentToggleLabel}
             aria-pressed={environmentOpen}
-            title={t('chatHeader.toggleEnvironment')}
+            title={environmentToggleLabel}
             onClick={onToggleEnvironment}
           >
             <LayoutListIcon />
@@ -447,7 +485,7 @@ export function ChatContextHeader({
                   onSelect={onToggleEnvironment}
                 >
                   <LayoutListIcon />
-                  {t('chatHeader.toggleEnvironment')}
+                  {environmentToggleLabel}
                 </DropdownMenuItem>
               )}
               {showTasks && (
@@ -543,6 +581,7 @@ export function ChatContextHeader({
             </span>
           </button>
         )}
+        {renderTrailingAction?.(styles.action)}
       </div>
     </header>
   );

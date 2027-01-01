@@ -123,7 +123,12 @@ export type GithubEnvelope = Envelope & {
   ciFailure?: PrCiFailure & { origin: string; number: number; sender: string };
 };
 
-function trusted(envelope: Envelope, login: unknown): boolean {
+export type GithubNoticeInput = Pick<
+  GithubEnvelope,
+  'senderId' | 'isExplicitMention' | 'ciFailure'
+>;
+
+function trusted(envelope: GithubNoticeInput, login: unknown): boolean {
   return (
     typeof login === 'string' &&
     !!login &&
@@ -142,7 +147,7 @@ export function validateTrustedCiBotLogin(
 }
 
 export function identifyNotice(
-  envelope: GithubEnvelope,
+  envelope: GithubNoticeInput,
   login: unknown,
   body: string,
   number: number,
@@ -150,13 +155,14 @@ export function identifyNotice(
 ): void {
   if (!trusted(envelope, login)) return;
   const failure = patrolFailure(body, number);
-  if (failure)
+  if (failure) {
     envelope.ciFailure = {
       ...failure,
       origin,
       number,
       sender: envelope.senderId,
     };
+  }
 }
 
 export function singleNoticeFields(batch: Array<{ envelope: GithubEnvelope }>) {

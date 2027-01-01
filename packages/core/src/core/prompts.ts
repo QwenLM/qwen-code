@@ -273,6 +273,8 @@ export function getCustomSystemPrompt(
 export interface PromptToolSurface {
   declaredTools?: ReadonlySet<string>;
   agentReachable?: boolean;
+  localSubSessionReachable?: boolean;
+  goalStagesEnabled?: boolean;
   executionSandboxFilesystem?: 'read-only' | 'workspace-write';
   executionSandboxBackend?: 'bwrap' | 'landlock';
   executionSandboxNetwork?: 'open' | 'closed';
@@ -433,11 +435,15 @@ When requested to perform tasks like fixing bugs, adding features, refactoring, 
 function getToolGuidanceSection(
   codeModeOnly: boolean,
   todoWriteEnabled: boolean,
-  surface?: PromptToolSurface,
+  surface?: CoreSystemPromptOptions,
 ): string {
   const taskManagementToolGuidance = todoWriteEnabled
     ? `- **Task Management:** Use '${ToolNames.TODO_WRITE}' to keep user-visible progress on multi-step work; '# Task Management' governs its use.\n`
     : '';
+  const goalStagesToolGuidance =
+    surface?.goalStagesEnabled === true && surface?.mainSession !== false
+      ? `- **Goal Stages:** For multi-stage or long-running Goal work, decompose work into 3-8 coarse stages upfront with '${ToolNames.TASK_CREATE}' (passing 'blockedBy' for dependent stages), record completed stage outcomes via '${ToolNames.TASK_UPDATE}' with 'metadata: { summary, artifactIds }' (using durable workspace file paths or published artifact URLs/IDs), and keep a stage 'in_progress' with 'metadata.pendingAction' when waiting for user approval before calling '${ToolNames.UPDATE_GOAL}' with 'status: "blocked"'.\n`
+      : '';
   const directControls = todoWriteEnabled
     ? `'${ToolNames.TODO_WRITE}', '${ToolNames.AGENT}' and the other direct controls`
     : `'${ToolNames.AGENT}' and the other direct controls`;
@@ -455,7 +461,7 @@ function getToolGuidanceSection(
   - Reserve \`tools.${ToolNames.SHELL}\` for system commands and terminal operations that require shell execution.
 - **Batch Into One Program:** Put independent searches and reads in a single '${ToolNames.EXEC}' program with \`await Promise.allSettled([...])\`. Inspect every result: print fulfilled outputs and rejected reasons with \`String(result.reason)\`. The runtime runs safe calls concurrently within its limit; one rejected promise leaves the other results available. Keep dependent actions, mutations, and approvals sequential. Whatever you need to see must be passed to \`text()\` — a result you only assign is never reported back to you. User cancellation still stops unfinished calls.
 - **Tool Fallback:** If a tool returns empty, unhelpful, or unexpected results, try an alternative tool that can accomplish the same goal before telling the user it cannot be done. Never give up after a single tool failure.
-${taskManagementToolGuidance}- **File Paths:** Always use absolute paths when referring to files with tools like \`tools.${ToolNames.READ_FILE}\` or \`tools.${ToolNames.WRITE_FILE}\`. Relative paths are not supported.
+${taskManagementToolGuidance}${goalStagesToolGuidance}- **File Paths:** Always use absolute paths when referring to files with tools like \`tools.${ToolNames.READ_FILE}\` or \`tools.${ToolNames.WRITE_FILE}\`. Relative paths are not supported.
 - **Background Processes:** Use background execution with \`is_background: true\` for commands that are unlikely to stop on their own, e.g. \`node server.js\`. Do not append a trailing \`&\` when using the shell tool's managed background mode. If unsure, follow the active interaction mode's question guidance.
 - **Interactive Commands:** Try to avoid shell commands that are likely to require user interaction (e.g. \`git rebase -i\`). Use non-interactive versions of commands (e.g. \`npm init -y\` instead of \`npm init\`) when available, and otherwise remind the user that interactive shell commands are not supported and may cause hangs until canceled by the user.
 - **Subagent Delegation:** Use the '${ToolNames.AGENT}' tool with specialized agents when the task at hand matches the agent's description. Do not duplicate work a subagent is already doing — if you delegate research to a subagent, do not perform the same searches yourself. A background subagent's result arrives as a task notification in a later turn; while waiting, do not read its transcript, predict its findings, or launch a replacement for the same task.
@@ -466,11 +472,26 @@ ${taskManagementToolGuidance}- **File Paths:** Always use absolute paths when re
   // CodeModeOnly is deliberately not gated above: there the declared surface is
   // `exec` plus a few direct controls, while the tools this section names are
   // reached as `tools.<jsName>` inside `exec` and are not declarations at all.
+  const orchestration = surface?.mainSession
+    ? surface.localSubSessionReachable
+      ? `- **Task Orchestration:** When ${ToolNames.CREATE_SUB_SESSION} is available:\n` +
+        `  - Prefer ${ToolNames.CREATE_SUB_SESSION} for independent features, fixes, and PRs.\n` +
+        '  - Prefer isolation: "worktree" over manually creating Git worktrees for delegated development.\n' +
+        '  - Use completion: "sent" with notifyOnCompletion: true for independent asynchronous work.\n' +
+        '  - For dependent changes, verify the upstream commit first, then use baseSessionId or baseRef.\n' +
+        '  - Do not substitute parallel file edits or manual Git worktrees for independent delegation.\n' +
+        '  - Keep small, tightly coupled, or explicitly solo work local.\n'
+      : surface.agentReachable ||
+          surface.declaredTools?.has(ToolNames.AGENT) ||
+          surface.declaredTools?.has(ToolNames.CREATE_SUB_SESSION)
+        ? `- **Task Orchestration:** Proactively parallelize substantial independent tasks within tool and user limits. Keep small, coupled or solo tasks local. Assign disjoint edits and verify results. Prefer persistent sessions for separate owners where supported.\n`
+        : ''
+    : '';
   const directGuidance = `
 ## Using Your Tools
-- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.
+${orchestration}- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.
 - **Tool Fallback:** If a tool returns empty, unhelpful, or unexpected results, try an alternative tool that can accomplish the same goal before telling the user it cannot be done. Never give up after a single tool failure.
-${taskManagementToolGuidance}- **Parallel Tool Calls:** Call independent tools in parallel; run dependent calls sequentially, using earlier results to supply later arguments.
+${taskManagementToolGuidance}${goalStagesToolGuidance}- **Parallel Tool Calls:** Call independent tools in parallel; run dependent calls sequentially, using earlier results to supply later arguments.
 - **File Paths:** Always use absolute paths when referring to files with tools like '${ToolNames.READ_FILE}' or '${ToolNames.WRITE_FILE}'. Relative paths are not supported.
 - **Background Processes:** Use background execution with \`is_background: true\` for commands that are unlikely to stop on their own, e.g. \`node server.js\`. Do not append a trailing \`&\` when using the shell tool's managed background mode. If unsure, follow the active interaction mode's question guidance.
 - **Monitor Processes:** Use the '${ToolNames.MONITOR}' tool with \`command: "tail -f log.txt"\` when a long-running command's output should stream back to you as events, e.g. a log file or a \`--watch\` build. Keep using \`is_background: true\` instead when the command produces no output, or when you only need its result at the end.

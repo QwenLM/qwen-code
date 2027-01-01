@@ -19,7 +19,7 @@ import {
 } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 
-vi.mock('./sdk.js', () => ({
+vi.mock('./sdk-state.js', () => ({
   isTelemetrySdkInitialized: () => true,
 }));
 import {

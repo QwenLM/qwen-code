@@ -70,8 +70,9 @@ missing after five pages, show live content as before.
 
 ## One-page prefetch experiment
 
-After the chat commits a 100-record page, request the next older page if one
-is available. Keep only the response promise. Scrolling up can use it while
+Once the chat accepts a 100-record page and advances its cursor, request the
+next older page without waiting for the list to render. Keep only the
+response promise. Scrolling up can use it while
 it is pending or after it resolves. Only the regular page loader renders the
 records, checks retention limits and advances the cursor. A completed
 prefetch alone must never trigger another request.
@@ -88,4 +89,62 @@ page. A live retention trim invalidates it without fetching on every trim.
 The SDK cannot cancel a request already on the
 wire, so switching chats can waste bandwidth. Verify the extra transfer on
 visits without scrolling, the delay at the top of the list, and that the
-last page stops prefetching. Other page sizes and timeline reads are unchanged.
+last page stops prefetching. Other page sizes and timeline reads do not use
+this speculative cache.
+
+## Reading across page boundaries
+
+Keep the viewport offsets of several visible messages while loading history.
+Use the latest reading position if the reader keeps scrolling. A tool group
+at the page boundary may merge with earlier calls and change identity. Before
+painting the longer list, align a surviving message whose height is unchanged.
+Only correct the displacement that remains after browser or virtual list
+anchoring. Explicit navigation cancels the pending correction.
+
+When a long prompt leaves the virtual window, remember whether it needed a
+collapse control for the lifetime of that message. Start at the collapsed
+height on remount and let the resize observer recheck the available space.
+This prevents the full and collapsed heights from repeatedly moving the
+row in and out of the window.
+
+Scroll rapidly to the top of a conversation with tool calls spanning a page
+boundary. Repeat for consecutive pages in both plain and virtual lists.
+Check each frame after the scroll stops. The same unchanged messages should
+stay within two CSS pixels of their previous positions.
+Stop with a long prompt just outside the window. Check that the scrollbar
+settles and that widening the view can still remove the collapse control.
+
+## Scrolling down after a timeline jump
+
+The historical view reads 200 records at a time. On downward wheel input,
+it can load the next cursor within one viewport of the end, with a minimum
+distance of 200 CSS pixels. This lets a split turn finish before the reader
+reaches it. The same read-ahead applies to a gap with a saved forward cursor.
+Keep the 200-pixel threshold for other gaps, switching ranges and returning to
+live messages. Keep the existing five-page and byte limits.
+
+As the window moves, retain the default expansion state and prompt measurement
+key for each remaining turn. Explicit toggles still take precedence. Recompute
+which edge turns may have incomplete totals. The historical view restores the
+source row itself, with browser scroll anchoring disabled. A new scroll gesture
+cancels the correction.
+
+When scrolling back to an evicted page, keep any previously visible steps
+expanded as their prompt returns. Preserve the visible tool call or an unchanged
+neighbour if a tool group changes its key. Keep those rows mounted while the
+virtualizer measures them and correct late layout changes before paint.
+Paging and continuing into live messages must not flash a search highlight.
+Explicit timeline and search jumps retain their location feedback.
+
+When the first page leaves the window, keep its forward cursor in the range
+budget. A later reversal can then recover the next records from that cursor
+even when the initial timeline target precedes the entire window. If the
+reader is still on the oldest of five pages, defer forward read-ahead until
+it can release that page.
+
+Jump from the latest turn to the first one. Scroll down across five or more
+pages. Check the answer below a long prompt on every frame as the list starts
+virtualizing. Verify that eviction neither expands an interior turn nor folds
+steps the reader can see. Reverse direction across the evicted page, then
+continue to the live messages. Check that the original answer stays visible
+within two CSS pixels of its prior position when each page arrives.

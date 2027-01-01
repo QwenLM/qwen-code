@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { text } from 'node:stream/consumers';
 import type { ChildProcess } from 'node:child_process';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -43,15 +44,9 @@ describe('ShellCommand', () => {
           release = resolve;
         }),
     );
-    const command = wrapSpawn(
-      child,
-      new AbortController().signal,
-      0,
-      false,
-      undefined,
-      'bash',
+    const command = wrapSpawn(child, new AbortController().signal, 0, {
       terminate,
-    );
+    });
     let completed = false;
     void command.result.then(() => {
       completed = true;
@@ -80,15 +75,9 @@ describe('ShellCommand', () => {
       child.emit('exit', 130, null);
       throw new Error('descendant remains');
     });
-    const command = wrapSpawn(
-      child,
-      new AbortController().signal,
-      0,
-      false,
-      undefined,
-      'bash',
+    const command = wrapSpawn(child, new AbortController().signal, 0, {
       terminate,
-    );
+    });
     await Promise.all([
       expect(command.result).rejects.toThrow('descendant remains'),
       expect(command.kill()).rejects.toThrow('descendant remains'),
@@ -398,15 +387,9 @@ describe('ShellCommand', () => {
         if (!recovers) {
           terminate.mockRejectedValueOnce(new Error('retry failed'));
         }
-        const command = wrapSpawn(
-          child,
-          new AbortController().signal,
-          0,
-          false,
-          undefined,
-          'bash',
+        const command = wrapSpawn(child, new AbortController().signal, 0, {
           terminate,
-        );
+        });
         const onStopFailed = vi.fn();
         try {
           expect(command.background('background-task', 20, onStopFailed)).toBe(true);
@@ -444,15 +427,10 @@ describe('ShellCommand', () => {
       const terminate = vi.fn(async () => {
         child.emit('exit', 0, null);
       });
-      const cmd = wrapSpawn(
-        child,
-        new AbortController().signal,
-        10,
-        true,
-        undefined,
-        'bash',
+      const cmd = wrapSpawn(child, new AbortController().signal, 10, {
+        shouldAutoBackground: true,
         terminate,
-      );
+      });
       const onForegroundTimeout = vi.fn();
       cmd.onTimeout?.(onForegroundTimeout);
       try {
@@ -618,7 +596,10 @@ describe('ShellCommand', () => {
         });
         expect(await kill).toEqual(new Error('termination denied'));
         await expect(cmd.kill()).rejects.toThrow('termination denied');
-        expect(processUtils.killProcessGroup).toHaveBeenCalledOnce();
+        // Windows retries once while the original leader is still live.
+        expect(processUtils.killProcessGroup).toHaveBeenCalledTimes(
+          isWindows && !rootExitsFirst ? 2 : 1,
+        );
         cmd.cleanup();
       },
     );
@@ -724,13 +705,9 @@ describe('ShellCommand', () => {
           return true;
         });
 
-      const cmd = wrapSpawn(
-        child,
-        new AbortController().signal,
-        0,
-        false,
+      const cmd = wrapSpawn(child, new AbortController().signal, 0, {
         taskOutput,
-      );
+      });
 
       try {
         expect(cmd.status).toBe('running');
@@ -777,7 +754,9 @@ describe('ShellCommand', () => {
       const child = spawn('sleep', ['30'], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
-      const cmd = wrapSpawn(child, ac.signal, 100, true);
+      const cmd = wrapSpawn(child, ac.signal, 100, {
+        shouldAutoBackground: true,
+      });
 
       const timeoutPromise = new Promise<void>((resolve) => {
         cmd.onTimeout!((backgroundFn) => {
@@ -832,6 +811,61 @@ describe('ShellCommand', () => {
       expect(result.stdout.trim()).toBe('ok');
       expect(result.code).toBe(0);
 
+      cmd.cleanup();
+    });
+  });
+
+  describe('stdin startup input', () => {
+    function start(stdin: PassThrough, stdinInput = 'echo hi\0') {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 12345,
+        stdin,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      }) as unknown as ChildProcess;
+      const cmd = wrapSpawn(child, new AbortController().signal, 0, {
+        stdinInput,
+        terminate: async () => {
+          child.emit('exit', 126, null);
+        },
+      });
+      return { child, cmd };
+    }
+
+    it('writes stdinInput verbatim and closes stdin', async () => {
+      const stdin = new PassThrough();
+      const payload = "print(f.split('\\\\')[-1]) 中文\0";
+      const { child, cmd } = start(stdin, payload);
+      expect(await text(stdin)).toBe(payload);
+      expect(stdin.writableEnded).toBe(true);
+      child.emit('exit', 0, null);
+      expect((await cmd.result).code).toBe(0);
+      cmd.cleanup();
+    });
+
+    it('handles stdin EPIPE errors without crashing or masking exit code', async () => {
+      const stdin = new PassThrough();
+      const endSpy = vi.spyOn(stdin, 'end').mockReturnValue(stdin);
+      const { child, cmd } = start(stdin);
+      expect(endSpy).toHaveBeenCalledWith('echo hi\0', 'utf8');
+      stdin.emit(
+        'error',
+        Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }),
+      );
+      expect(stdin.destroyed).toBe(true);
+      child.emit('exit', 1, null);
+      expect((await cmd.result).code).toBe(1);
+      cmd.cleanup();
+    });
+
+    it('destroys stdin when kill() is requested during startup input delivery', async () => {
+      const stdin = new PassThrough();
+      // Keep the write pending until kill() destroys stdin.
+      vi.spyOn(stdin, 'end').mockReturnValue(stdin);
+      const { cmd } = start(stdin);
+      await cmd.kill();
+      expect(stdin.destroyed).toBe(true);
+      expect((await cmd.result).interrupted).toBe(true);
       cmd.cleanup();
     });
   });

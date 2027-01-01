@@ -959,13 +959,7 @@ describe('TokenUsagePanel', () => {
       stats.models = {
         model: {
           api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 10 },
-          tokens: {
-            prompt: 40,
-            candidates,
-            total: 0,
-            cached: 5,
-            thoughts,
-          },
+          tokens: { prompt: 40, candidates, total: 0, cached: 5, thoughts },
         },
       };
       const container = await renderLoaded(stats);
@@ -1931,6 +1925,16 @@ describe('TokenUsagePanel', () => {
     expect(container.querySelector('[data-color]')?.textContent).toContain(
       'Failed: 429 ×2 · timeout ×1',
     );
+
+    const s2 = timedStats();
+    s2.models['qwen-plus::hybrid'].failures = {
+      ...s2.models['qwen-plus::hybrid'].failures!,
+      truncated: true,
+    };
+    const html2 = (await renderLoaded(s2)).querySelector(
+      '[data-color]',
+    )?.textContent;
+    expect(html2).toContain('Failed: ≥429 ×2 · ≥timeout ×1');
 
     await openSpeedDetails(container);
     expect(

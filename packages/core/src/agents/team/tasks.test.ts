@@ -475,6 +475,74 @@ describe('tasks', () => {
         true,
       );
     });
+
+    it('does not reuse the ID of a deleted highest-numbered task', async () => {
+      const t1 = await create('Task 1', 'First');
+      const t2 = await create('Task 2', 'Second');
+      expect(t1.id).toBe('1');
+      expect(t2.id).toBe('2');
+
+      expect(await deleteTask('team', t2.id)).toBe(true);
+
+      const t3 = await create('Run security review', 'New task');
+      expect(t3.id).toBe('3');
+      expect(await read('2')).toBeUndefined();
+    });
+
+    it('does not reuse IDs even after all tasks are deleted', async () => {
+      const t1 = await create('Task 1', 'First');
+      const t2 = await create('Task 2', 'Second');
+      expect(await deleteTask('team', t2.id)).toBe(true);
+      expect(await deleteTask('team', t1.id)).toBe(true);
+
+      const t3 = await create('Task 3', 'After empty board');
+      expect(t3.id).toBe('3');
+    });
+
+    it('records the high-water mark when deleting from a legacy directory without one', async () => {
+      const dir = tasksDir();
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, '1.json'),
+        JSON.stringify({
+          id: '1',
+          subject: 'Legacy 1',
+          description: '',
+          status: 'in_progress',
+          blocks: [],
+          blockedBy: [],
+        }),
+      );
+      await fs.writeFile(
+        path.join(dir, '2.json'),
+        JSON.stringify({
+          id: '2',
+          subject: 'Legacy 2',
+          description: '',
+          status: 'in_progress',
+          blocks: [],
+          blockedBy: [],
+        }),
+      );
+
+      expect(await deleteTask('team', '2')).toBe(true);
+
+      const next = await create('After legacy delete', '');
+      expect(next.id).toBe('3');
+    });
+
+    it('falls back to existing task files when .highwatermark is corrupt', async () => {
+      await create('Task 1', 'First');
+      await create('Task 2', 'Second');
+      await fs.writeFile(
+        path.join(tasksDir(), '.highwatermark'),
+        'corrupt\n',
+        'utf-8',
+      );
+
+      const t3 = await create('Task 3', 'Third');
+      expect(t3.id).toBe('3');
+    });
   });
 
   // ─── listTasks ─────────────────────────────────────────────
@@ -565,12 +633,16 @@ describe('tasks', () => {
   // ─── resetTaskList ─────────────────────────────────────────
 
   describe('resetTaskList', () => {
-    it('deletes all tasks', async () => {
+    it('deletes all tasks and restarts numbering at 1', async () => {
       await create('A', 'A');
-      await create('B', 'B');
+      const b = await create('B', 'B');
+      await deleteTask('team', b.id);
 
       await resetTaskList('team');
       expect(await listTasks('team')).toEqual([]);
+
+      const fresh = await create('Fresh', 'After reset');
+      expect(fresh.id).toBe('1');
     });
 
     it('does not throw for nonexistent team', async () => {
@@ -835,6 +907,14 @@ describe('tasks', () => {
       const final = await read(task.id);
       expect(final!.status).toBe('in_progress');
       expect(final!.owner).toBeDefined();
+    });
+
+    it('assigns distinct monotonic IDs under concurrent createTask calls', async () => {
+      const created = await Promise.all(
+        Array.from({ length: 12 }, (_, i) => create(`Task ${i}`, `Desc ${i}`)),
+      );
+      const ids = created.map((t) => Number(t.id)).sort((a, b) => a - b);
+      expect(ids).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     });
   });
 });

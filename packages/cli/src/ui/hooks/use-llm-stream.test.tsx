@@ -22,10 +22,8 @@ import { promises as fsPromises } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {
-  INTERIM_MONITOR_MIN_TURN_INTERVAL_MS,
-  useLlmStream,
-} from './use-llm-stream.js';
+import { INTERIM_MONITOR_MIN_TURN_INTERVAL_MS } from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
+import { useLlmStream } from './use-llm-stream.js';
 import * as atCommandProcessor from './atCommandProcessor.js';
 import type {
   TrackedToolCall,
@@ -144,6 +142,7 @@ const MockedLlmClientClass = vi.hoisted(() =>
     this.getChat = vi.fn().mockReturnValue({ addHistory: this.addHistory });
     this.consumePendingMemoryTaskPromises = vi.fn().mockReturnValue([]);
     this.recordCompletedToolCall = vi.fn();
+    this.clearToolCallCap = vi.fn();
     // Default to the fast-path accessor returning an empty Set so the
     // dedup dispatcher in `handleCompletedTools` takes the
     // `getHistoryFunctionResponseIds` branch by default (matching
@@ -546,6 +545,30 @@ describe('useLlmStream', () => {
     vi.unstubAllEnvs();
   });
 
+  const waitForAbort = (signal: AbortSignal) =>
+    signal.aborted
+      ? Promise.resolve()
+      : new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true }),
+        );
+
+  const holdStreamUntilAbort =
+    (...events: unknown[]) =>
+    (_req: unknown, signal: AbortSignal) =>
+      (async function* () {
+        yield* events;
+        await waitForAbort(signal);
+      })();
+
+  const cancelAndSettle = (
+    result: { current: ReturnType<typeof useLlmStream> },
+    settled: Promise<unknown>,
+  ) =>
+    act(async () => {
+      result.current.cancelOngoingRequest();
+      await settled;
+    });
+
   const mockLoadedSettings: LoadedSettings = {
     merged: { preferredEditor: 'vscode' },
     user: { path: '/user/settings.json', settings: {} },
@@ -786,6 +809,30 @@ describe('useLlmStream', () => {
     }
     return { turn };
   };
+
+  it('forwards resolved skill metadata to the first model send', async () => {
+    const skillInvocation = {
+      displayText: '/probe sample',
+      skillActivation: {
+        trigger: 'manual' as const,
+        source: 'project' as const,
+      },
+    };
+    mockHandleSlashCommand.mockResolvedValue({
+      type: 'submit_prompt',
+      content: [{ text: 'expanded' }],
+      skillInvocation,
+    });
+    const { result } = renderTestHook();
+    await act(async () => {
+      await result.current.submitQuery('/probe sample');
+    });
+    expect(mockSendMessageStream).toHaveBeenCalledOnce();
+    expect(mockSendMessageStream.mock.calls[0]![3]).toMatchObject({
+      type: SendMessageType.UserQuery,
+      skillInvocation,
+    });
+  });
 
   describe('Mod startup admission', () => {
     it.each([
@@ -1127,6 +1174,34 @@ describe('useLlmStream', () => {
         goalOrigin: 'user',
       }),
     );
+  });
+
+  it('displays a preempted shell result without starting an ordinary turn', async () => {
+    let waiting: string | undefined = 'bg_paused';
+    const current = {
+      getWaitingShellId: () => waiting,
+      peekNextUserBatchKey: () => undefined,
+    };
+    const { result, mockSendMessageStream } = renderTestHook(
+      [],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { current },
+    );
+    const notify =
+      mockBackgroundShellRegistry.setNotificationCallback.mock.calls[0][0];
+    await act(async () => {
+      result.current.preemptGoalTurn('Goal pause');
+      waiting = undefined;
+      notify('job finished', 'paused output', { shellId: 'bg_paused' });
+    });
+    expect(mockAddItem).toHaveBeenCalledWith(
+      { type: 'notification', text: 'job finished' },
+      expect.any(Number),
+    );
+    expect(mockSendMessageStream).not.toHaveBeenCalled();
   });
 
   it('queues background shell terminal notifications for the model loop', async () => {
@@ -1473,15 +1548,14 @@ describe('useLlmStream', () => {
   });
 
   it('lights the workflow indicator only on actual application and ignores cancelled callbacks', async () => {
-    const stream = (async function* () {
-      yield { type: 'content', value: 'working' };
-      await new Promise<void>(() => {});
-    })();
-    mockSendMessageStream.mockReturnValue(stream);
+    mockSendMessageStream.mockImplementation(
+      holdStreamUntilAbort({ type: 'content', value: 'working' }),
+    );
     const { result } = renderTestHook();
     const humanInput = { text: 'ultracode inspect' };
+    let submission!: Promise<void>;
     await act(async () => {
-      void result.current.submitQuery(
+      submission = result.current.submitQuery(
         'expanded payload',
         SendMessageType.UserQuery,
         undefined,
@@ -1501,6 +1575,7 @@ describe('useLlmStream', () => {
     expect(result.current.workflowKeywordActive).toBe(false);
     act(() => options.onWorkflowIntentApplied?.('ultracode'));
     expect(result.current.workflowKeywordActive).toBe(false);
+    await act(() => submission);
   });
 
   it.each(['side query', 'detached tool continuation'])(
@@ -2216,17 +2291,15 @@ describe('useLlmStream', () => {
     const pasteExpansions = new Map([[placeholder, body]]);
     const logMessage = vi.fn();
     const cancel = vi.fn();
-    mockSendMessageStream.mockReturnValue(
-      (async function* () {
-        yield { type: 'content', value: 'working' };
-        await new Promise<void>(() => {});
-      })(),
+    mockSendMessageStream.mockImplementation(
+      holdStreamUntilAbort({ type: 'content', value: 'working' }),
     );
     const { result } = renderTestHook([], undefined, undefined, cancel, {
       logMessage,
     } as unknown as NonNullable<Parameters<typeof useLlmStream>[20]>);
+    let submission!: Promise<void>;
     await act(async () => {
-      void result.current.submitQuery(
+      submission = result.current.submitQuery(
         modelText,
         SendMessageType.UserQuery,
         undefined,
@@ -2260,6 +2333,7 @@ describe('useLlmStream', () => {
       'hasUnknownInput',
     );
     act(() => result.current.cancelOngoingRequest());
+    await act(() => submission);
     expect(cancel.mock.calls[0]?.[0]?.lastTurnUserItem).toMatchObject({
       text: literal,
       modelText,
@@ -10647,6 +10721,7 @@ describe('useLlmStream', () => {
       expect(mockEndInteractionSpan).toHaveBeenCalledWith('cancelled', {
         promptId: 'prompt-id-3',
       });
+      expect(client.clearToolCallCap).toHaveBeenCalledWith('prompt-id-3');
       // Ensure we do NOT call back to the API after the initial tool request.
       expect(mockSendMessageStream).toHaveBeenCalledOnce();
       expect(result.current.streamingState).toBe(StreamingState.Idle);
@@ -15181,10 +15256,12 @@ describe('useLlmStream', () => {
         return { turn, startTurn, submitPrompt };
       };
       // Admits the prompt as core does once UserPromptSubmit lets it through.
-      const admitted = (events: () => AsyncGenerator<unknown>) =>
+      const admitted = (
+        events: (signal: AbortSignal) => AsyncGenerator<unknown>,
+      ) =>
         mockSendMessageStream.mockImplementation((...args: unknown[]) => {
           (args[3] as { onPromptAdmitted?: () => void })?.onPromptAdmitted?.();
-          return events();
+          return events(args[1] as AbortSignal);
         });
 
       it('leaves the work an Esc spared when a Mod aborts the cancelled turn', async () => {
@@ -15389,10 +15466,10 @@ describe('useLlmStream', () => {
             },
           };
           let snapshot: unknown = { goal: null, activity: 'idle' };
-          const goalListeners = new Set<() => void>();
+          const goalListeners = new Set<(state: unknown) => void>();
           mockConfig.getGoalRuntime = vi.fn(() => ({
             getSnapshot: () => snapshot,
-            subscribe: (listener: () => void) => {
+            subscribe: (listener: (state: unknown) => void) => {
               goalListeners.add(listener);
               return () => goalListeners.delete(listener);
             },
@@ -15401,7 +15478,7 @@ describe('useLlmStream', () => {
           // accepts after the session went idle.
           const broadcast = () =>
             act(() => {
-              for (const listener of goalListeners) listener();
+              for (const listener of goalListeners) listener(snapshot);
             });
           renderTestHook(
             [],
@@ -15484,7 +15561,10 @@ describe('useLlmStream', () => {
           });
           expect(mods.stopSubmittedPrompts).toHaveBeenCalledOnce();
           expect(queued).toEqual([]);
-          release();
+          await act(async () => {
+            release();
+            await mockRunAgentLoop.mock.results.at(-1)?.value;
+          });
         });
 
         it('drops the queued prompts when the person declines every tool the turn asked for', async () => {
@@ -15699,8 +15779,8 @@ describe('useLlmStream', () => {
         it('tells the cancel handler the person stopped a Mod’s prompt, not their own', async () => {
           const { mods, queue } = installQueue();
           // A stream that never ends until the person stops it.
-          admitted(async function* () {
-            await new Promise(() => {});
+          admitted(async function* (signal) {
+            await waitForAbort(signal);
             yield* finished();
           });
           const onCancelSubmit = vi.fn();
@@ -15713,9 +15793,10 @@ describe('useLlmStream', () => {
           await queue({ plugin: 'lint', text: 'next' });
           await waitFor(() => expect(mods.startTurn).toHaveBeenCalledOnce());
 
-          act(() => {
-            result.current.cancelOngoingRequest();
-          });
+          await cancelAndSettle(
+            result,
+            mockRunAgentLoop.mock.results.at(-1)?.value,
+          );
 
           expect(onCancelSubmit).toHaveBeenLastCalledWith(
             expect.objectContaining({
@@ -15728,8 +15809,8 @@ describe('useLlmStream', () => {
         it('does not mark the person’s own cancelled turn as a Mod’s', async () => {
           installQueue();
           // A stream that never ends until the person stops it.
-          admitted(async function* () {
-            await new Promise(() => {});
+          admitted(async function* (signal) {
+            await waitForAbort(signal);
             yield* finished();
           });
           const onCancelSubmit = vi.fn();
@@ -15739,8 +15820,9 @@ describe('useLlmStream', () => {
             undefined,
             onCancelSubmit,
           );
+          let submission!: Promise<void>;
           await act(async () => {
-            void result.current.submitQuery('Fix it');
+            submission = result.current.submitQuery('Fix it');
           });
           await waitFor(() =>
             expect(result.current.streamingState).toBe(
@@ -15748,9 +15830,7 @@ describe('useLlmStream', () => {
             ),
           );
 
-          act(() => {
-            result.current.cancelOngoingRequest();
-          });
+          await cancelAndSettle(result, submission);
 
           expect(onCancelSubmit).toHaveBeenLastCalledWith(
             expect.objectContaining({ wasModPromptTurn: false }),
@@ -16212,9 +16292,9 @@ describe('useLlmStream', () => {
           (mockConfig.getCronScheduler as unknown as Mock).mockReturnValue({
             cancelAllWakeups,
           });
-          admitted(async function* () {
+          admitted(async function* (signal) {
             yield { type: ServerLlmEventType.Content, value: 'Part 1' };
-            await new Promise(() => {});
+            await waitForAbort(signal);
           });
           const onCancelSubmit = vi.fn();
           const { result } = renderTestHook(
@@ -16223,8 +16303,9 @@ describe('useLlmStream', () => {
             undefined,
             onCancelSubmit,
           );
+          let submission!: Promise<void>;
           await act(async () => {
-            void result.current.submitQuery('Fix it');
+            submission = result.current.submitQuery('Fix it');
           });
           await waitFor(() => expect(startTurn).toHaveBeenCalledOnce());
           await waitFor(() =>
@@ -16242,6 +16323,7 @@ describe('useLlmStream', () => {
           // A cancelled turn has nothing left for a Mod to end.
           act(() => expect(startTurn.mock.calls[0][2]()).toBe(false));
 
+          await act(() => submission);
           await waitFor(() =>
             expect(turn.complete).toHaveBeenCalledExactlyOnceWith('aborted'),
           );
@@ -16277,12 +16359,12 @@ describe('useLlmStream', () => {
           aborted = startTurn.mock.calls[0][2]();
           return (async function* () {
             yield { type: ServerLlmEventType.Content, value: 'Part' };
-            await new Promise(() => {});
+            await waitForAbort(args[1] as AbortSignal);
           })();
         });
         const { result } = renderTestHook();
         await act(async () => {
-          void result.current.submitQuery('Fix it', SendMessageType.Retry);
+          await result.current.submitQuery('Fix it', SendMessageType.Retry);
         });
 
         await waitFor(() => expect(startTurn).toHaveBeenCalledOnce());
@@ -16545,18 +16627,16 @@ describe('useLlmStream', () => {
     });
 
     it('should cancel an in-progress stream when cancelOngoingRequest is called', async () => {
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        // Keep the stream open
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderTestHook();
 
       // Start a query
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery('test query');
+        submission = result.current.submitQuery('test query');
       });
 
       // Wait for the first part of the response
@@ -16565,9 +16645,7 @@ describe('useLlmStream', () => {
       });
 
       // Call cancelOngoingRequest directly
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, submission);
 
       // Verify cancellation message is added
       await waitFor(() => {
@@ -16670,11 +16748,9 @@ describe('useLlmStream', () => {
       // `lastTurnUserItemRef.current = { text: trimmedQuery }` cannot
       // sneak through.
       const cancelSubmitSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderTestHook(
         [],
@@ -16686,8 +16762,9 @@ describe('useLlmStream', () => {
         >[20],
       );
 
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery(
+        submission = result.current.submitQuery(
           '<system-reminder>managed</system-reminder>\n\nwhat time is it?',
           SendMessageType.UserQuery,
           undefined,
@@ -16695,9 +16772,7 @@ describe('useLlmStream', () => {
         );
       });
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, submission);
 
       expect(cancelSubmitSpy).toHaveBeenCalledTimes(1);
       const info = cancelSubmitSpy.mock.calls[0][0];
@@ -16726,11 +16801,9 @@ describe('useLlmStream', () => {
       const envelopeQuery =
         '<system-reminder>managed</system-reminder>\n\nFirst query';
       const cancelSubmitSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderTestHook(
         [],
@@ -16739,8 +16812,12 @@ describe('useLlmStream', () => {
         cancelSubmitSpy,
       );
 
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery(envelopeQuery, SendMessageType.UserQuery);
+        submission = result.current.submitQuery(
+          envelopeQuery,
+          SendMessageType.UserQuery,
+        );
       });
 
       expect(mockSendMessageStream.mock.calls[0][0]).toBe(envelopeQuery);
@@ -16749,9 +16826,7 @@ describe('useLlmStream', () => {
         expect.any(Number),
       );
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, submission);
 
       const info = cancelSubmitSpy.mock.calls[0][0];
       expect(info?.lastTurnUserItem).toEqual({
@@ -16789,11 +16864,9 @@ describe('useLlmStream', () => {
       // null so AppContainer's auto-restore guard can't wrongly target
       // an older user prompt on top of a non-USER turn cancel.
       const cancelSubmitSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {});
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderHook(() =>
         useLlmStream(
@@ -16819,16 +16892,15 @@ describe('useLlmStream', () => {
         ),
       );
 
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery(
+        submission = result.current.submitQuery(
           'background agent done',
           SendMessageType.Notification,
         );
       });
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, submission);
 
       expect(cancelSubmitSpy).toHaveBeenCalledTimes(1);
       const info = cancelSubmitSpy.mock.calls[0][0];
@@ -16847,13 +16919,9 @@ describe('useLlmStream', () => {
       // Two held-open streams; require-yield wants at least one yield.
       // (Stream type 'content' is harmless here — these tests only
       // assert on lastTurnUserItem, not on the content flag.)
-      const heldStream = () =>
-        (async function* () {
-          yield { type: ServerLlmEventType.Content, value: 'x' };
-          await new Promise(() => {});
-        })();
-      mockSendMessageStream.mockReturnValueOnce(heldStream());
-      mockSendMessageStream.mockReturnValueOnce(heldStream());
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: ServerLlmEventType.Content, value: 'x' }),
+      );
 
       const { result } = renderHook(() =>
         useLlmStream(
@@ -16880,16 +16948,15 @@ describe('useLlmStream', () => {
       );
 
       // Original UserQuery — populates `lastTurnUserItemRef`.
+      let firstSubmission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery('first prompt');
+        firstSubmission = result.current.submitQuery('first prompt');
       });
       expect(cancelSubmitSpy).not.toHaveBeenCalled();
 
       // Cancel the first turn so streamingState drops back to Idle and
       // submitQuery's responding-state guard doesn't block the retry.
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, firstSubmission);
       expect(cancelSubmitSpy).toHaveBeenCalledTimes(1);
       // Sanity: the first cancel correctly reported ownership of the
       // user item from the original UserQuery.
@@ -16903,13 +16970,15 @@ describe('useLlmStream', () => {
       // reset, so the submit-level reset at the top of submitQuery is
       // the only thing that clears the stale ref carried over from the
       // first turn.
+      let retrySubmission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery('first prompt', SendMessageType.Retry);
+        retrySubmission = result.current.submitQuery(
+          'first prompt',
+          SendMessageType.Retry,
+        );
       });
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, retrySubmission);
 
       // The most recent cancelSubmit call corresponds to the retry, and
       // it must report `lastTurnUserItem: null` — Retry didn't add a
@@ -16989,11 +17058,9 @@ describe('useLlmStream', () => {
 
     it('should call setShellInputFocused(false) when cancelOngoingRequest is called', async () => {
       const setShellInputFocusedSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // Keep stream open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderHook(() =>
         useLlmStream(
@@ -17020,13 +17087,12 @@ describe('useLlmStream', () => {
       );
 
       // Start a query
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery('test query');
+        submission = result.current.submitQuery('test query');
       });
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, submission);
 
       expect(setShellInputFocusedSpy).toHaveBeenCalledWith(false);
     });
@@ -17123,11 +17189,9 @@ describe('useLlmStream', () => {
       // guarantees setIsResponding(false) and setShellInputFocused(false)
       // both run.
       const setShellInputFocusedSpy = vi.fn();
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // keep stream open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderHook(() =>
         useLlmStream(
@@ -17155,8 +17219,9 @@ describe('useLlmStream', () => {
         ),
       );
 
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery('test query');
+        submission = result.current.submitQuery('test query');
       });
 
       expect(result.current.streamingState).toBe(StreamingState.Responding);
@@ -17174,9 +17239,7 @@ describe('useLlmStream', () => {
       }
       expect((caught as Error)?.message).toBe('boom');
 
-      await act(async () => {
-        await Promise.resolve();
-      });
+      await act(() => submission);
 
       expect(result.current.streamingState).toBe(StreamingState.Idle);
       expect(setShellInputFocusedSpy).toHaveBeenCalledWith(false);
@@ -17207,22 +17270,19 @@ describe('useLlmStream', () => {
         cancelAllWakeups,
       });
 
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // keep the tick open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderTestHook();
 
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery('keep checking the deploy');
+        submission = result.current.submitQuery('keep checking the deploy');
       });
       expect(result.current.streamingState).toBe(StreamingState.Responding);
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, submission);
 
       expect(cancelAllWakeups).toHaveBeenCalledTimes(1);
       expect(mockAddItem).toHaveBeenCalledWith(
@@ -17242,22 +17302,19 @@ describe('useLlmStream', () => {
         cancelAllWakeups,
       });
 
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // keep the tick open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderTestHook();
 
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery('keep checking the deploy');
+        submission = result.current.submitQuery('keep checking the deploy');
       });
       expect(result.current.streamingState).toBe(StreamingState.Responding);
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, submission);
 
       expect(mockAddItem).toHaveBeenCalledWith(
         {
@@ -17275,22 +17332,19 @@ describe('useLlmStream', () => {
         cancelAllWakeups,
       });
 
-      const mockStream = (async function* () {
-        yield { type: 'content', value: 'Part 1' };
-        await new Promise(() => {}); // keep the tick open
-      })();
-      mockSendMessageStream.mockReturnValue(mockStream);
+      mockSendMessageStream.mockImplementation(
+        holdStreamUntilAbort({ type: 'content', value: 'Part 1' }),
+      );
 
       const { result } = renderTestHook();
 
+      let submission!: Promise<void>;
       await act(async () => {
-        result.current.submitQuery('ordinary request');
+        submission = result.current.submitQuery('ordinary request');
       });
       expect(result.current.streamingState).toBe(StreamingState.Responding);
 
-      act(() => {
-        result.current.cancelOngoingRequest();
-      });
+      await cancelAndSettle(result, submission);
 
       // Always attempted; only the user-facing notice and the telemetry
       // annotation are gated on a positive count.
@@ -18364,13 +18418,17 @@ describe('useLlmStream', () => {
         expect(capturedRuntimeView).toBeUndefined();
       });
 
-      it('defers a cron notification while a Goal owns queued user messages, then delivers it exactly once', async () => {
+      it('delivers deferred cron work when the Goal completes during a shell wait', async () => {
         let queuedUserMessages = true;
-        let pendingSubmissionCount = 2;
+        Object.assign(mockBackgroundShellRegistry, {
+          get: () => ({ status: 'running' }),
+        });
         const goalQueueRef = {
           current: {
+            getWaitingShellId: () =>
+              queuedUserMessages ? undefined : 'bg_running',
             hasQueuedUserMessages: vi.fn(() => queuedUserMessages),
-            getPendingSubmissionCount: vi.fn(() => pendingSubmissionCount),
+            getPendingSubmissionCount: vi.fn(() => 2),
             claimGoalTurn: vi.fn(() => undefined),
           },
         };
@@ -18378,9 +18436,13 @@ describe('useLlmStream', () => {
           goal: { status: 'active' },
           activity: 'running',
         };
+        let onChange!: (next: typeof snapshot) => void;
         const runtime = {
-          getSnapshot: vi.fn(() => snapshot),
-          subscribe: vi.fn(() => vi.fn()),
+          getSnapshot: () => snapshot,
+          subscribe: (listener: typeof onChange) => {
+            onChange = listener;
+            return vi.fn();
+          },
         } as unknown as ReturnType<Config['getGoalRuntime']>;
         mockConfig.getGoalRuntime = vi.fn(() => runtime);
 
@@ -18401,7 +18463,7 @@ describe('useLlmStream', () => {
           scheduler,
         );
 
-        const { rerender, client } = renderTestHook(
+        renderTestHook(
           [],
           undefined,
           undefined,
@@ -18432,23 +18494,10 @@ describe('useLlmStream', () => {
         // Phase 2: the user messages drain and the Goal completes, so the gate
         // admits the turn. The single queued notification is delivered once.
         queuedUserMessages = false;
-        snapshot = { goal: null, activity: 'idle' };
-        pendingSubmissionCount = 1;
+        snapshot = { goal: { status: 'complete' }, activity: 'idle' };
         mockSendMessageStream.mockClear();
         mockAddItem.mockClear();
-        rerender({
-          client,
-          history: [],
-          addItem: mockAddItem as unknown as UseHistoryManagerReturn['addItem'],
-          config: mockConfig,
-          onDebugMessage: mockOnDebugMessage,
-          handleSlashCommand: mockHandleSlashCommand as unknown as (
-            cmd: PartListUnion,
-          ) => Promise<SlashCommandProcessorResult | false>,
-          shellModeActive: false,
-          loadedSettings: mockLoadedSettings,
-          toolCalls: [],
-        });
+        act(() => onChange(snapshot));
 
         await waitFor(() =>
           expect(mockSendMessageStream).toHaveBeenCalledOnce(),
@@ -18482,6 +18531,7 @@ describe('useLlmStream', () => {
             };
           const goalQueueRef = {
             current: {
+              peekNextUserBatchKey: () => undefined,
               hasQueuedUserMessages: vi.fn(() => queuedUserMessages),
               getPendingSubmissionCount: vi.fn(() => 1),
               claimGoalTurn: vi.fn(() => {
@@ -18516,6 +18566,18 @@ describe('useLlmStream', () => {
           };
         };
 
+        const renderQueuedNotifications = (
+          goalQueueRef: Parameters<typeof useLlmStream>[24],
+        ) =>
+          renderTestHook(
+            [],
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            goalQueueRef,
+          );
+
         const rerenderProps = (client: unknown) => ({
           client,
           history: [],
@@ -18537,16 +18599,36 @@ describe('useLlmStream', () => {
             )
             .map(([item]) => (item as { text: string }).text);
 
+        it('isolates recorded video notifications from each other', async () => {
+          const hosts = await import('./video-task-host.js');
+          const host = vi.spyOn(hosts, 'createCliVideoHost');
+          const delivered = vi.fn();
+          Object.assign(mockConfig, {
+            getVideoTaskManager: () => ({ setHost: vi.fn() }),
+            getChatRecordingService: () => ({
+              recordBackgroundNotificationDelivery: delivered,
+            }),
+          });
+          renderTestHook([]);
+          const show = host.mock.calls[0]![1];
+          act(() => {
+            show('first:completed', 'first video');
+            show('second:completed', 'second video');
+          });
+          await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalled());
+          expect(delivered).toHaveBeenNthCalledWith(1, 'first:completed', true);
+          const first = mockSendMessageStream.mock.calls[0];
+          expect(JSON.stringify(first[0])).toContain('first video');
+          expect(JSON.stringify(first[0])).not.toContain('second video');
+          expect(first).toContainEqual(
+            expect.objectContaining({ userTurn: expect.anything() }),
+          );
+          host.mockRestore();
+        });
+
         it('evicts a queued monitor pulse before any other notification', async () => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockBackgroundShellRegistry.setNotificationCallback,
@@ -18854,14 +18936,7 @@ describe('useLlmStream', () => {
 
         it('keeps a terminal monitor result ahead of an interim pulse', async () => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockMonitorRegistry.setNotificationCallback,
@@ -18945,14 +19020,7 @@ describe('useLlmStream', () => {
           );
           mockHandleSlashCommand.mockResolvedValue({ type: 'handled' });
 
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() => expect(schedulerCallback).not.toBeNull());
           const workflowCallback = mockWorkflowRunRegistry.setCompletionCallback
             .mock.calls[0][0] as (
@@ -19056,14 +19124,7 @@ describe('useLlmStream', () => {
           );
           mockHandleSlashCommand.mockResolvedValue({ type: 'handled' });
 
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          const { rerender, client } = renderQueuedNotifications(goalQueueRef);
           await waitFor(() => expect(schedulerCallback).not.toBeNull());
           mockAddItem.mockClear();
 
@@ -19096,16 +19157,21 @@ describe('useLlmStream', () => {
           expect(mockSendMessageStream).not.toHaveBeenCalled();
         });
 
-        it('drops an incoming notification rather than evict a protected one', async () => {
+        it.each(['early', 'late'])('keeps %s shell results', async (when) => {
           const { goalQueueRef, release } = blockedDrain();
-          const { rerender, client } = renderTestHook(
-            [],
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            goalQueueRef as never,
-          );
+          Object.assign(mockConfig.getGoalRuntime(), {
+            getPendingShellWait: () =>
+              when === 'early' ? 'bg_main' : undefined,
+          });
+          Object.assign(goalQueueRef.current, {
+            getWaitingShellId: () => (when === 'late' ? 'bg_main' : undefined),
+          });
+          let status = 'running';
+          Object.assign(mockBackgroundShellRegistry, {
+            get: () => ({ status }),
+          });
+          const { result, rerender, client } =
+            renderQueuedNotifications(goalQueueRef);
           await waitFor(() =>
             expect(
               mockWorkflowRunRegistry.setCompletionCallback,
@@ -19134,13 +19200,22 @@ describe('useLlmStream', () => {
               });
             }
           });
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(true);
+          status = 'completed';
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(false);
           await act(async () => {
+            shellCallback('awaited', '<awaited />', {
+              shellId: 'bg_main',
+              status: 'completed',
+            });
             shellCallback('shell done', '<shell-late />', {
               shellId: 'bg_late',
               status: 'completed',
             });
           });
 
+          expect(result.current.shouldHoldShellWait('bg_main')).toBe(true);
+          expect(result.current.shouldHoldShellWait('bg_late')).toBe(false);
           release();
           rerender(rerenderProps(client));
           await waitFor(() => expect(mockSendMessageStream).toHaveBeenCalled());
@@ -19148,8 +19223,10 @@ describe('useLlmStream', () => {
           const submitted = JSON.stringify(
             mockSendMessageStream.mock.calls[0][0],
           );
-          // Workflow results are irreplaceable, so the late shell is the one
-          // that gives way.
+          expect(submitted.match(/<awaited \/>/g)).toHaveLength(1);
+          expect(submitted.indexOf('<awaited />')).toBeLessThan(
+            submitted.indexOf('<wf-0 />'),
+          );
           for (let i = 0; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
             expect(submitted).toContain(`<wf-${i} />`);
           }
@@ -22606,6 +22683,10 @@ describe('useLlmStream', () => {
     });
 
     it('does not run host review-worktree cleanup in the tool sandbox', async () => {
+      // A turn that an earlier case cancelled may clean up only ten seconds
+      // later, during this case. Its own session tells the two apart.
+      const sessionId = 'sandbox-session-id';
+      mockConfig.getSessionId = () => sessionId;
       mockConfig.getShellExecutionSandbox = vi
         .fn()
         .mockReturnValue({ network: 'closed' });
@@ -22632,7 +22713,9 @@ describe('useLlmStream', () => {
         ),
       );
       expect(mockConfig.getShellExecutionSandbox).toHaveBeenCalled();
-      expect(mockCleanupReviewWorktreeLeases).not.toHaveBeenCalled();
+      expect(mockCleanupReviewWorktreeLeases).not.toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId }),
+      );
     });
 
     it('should clean up review lease when the stream throws', async () => {
@@ -26970,8 +27053,9 @@ describe('useLlmStream', () => {
       rounds([toolRequest('read_a')]);
       const { result, client, rerenderWithClient } = renderTestHook();
 
+      let submission!: Promise<void>;
       await act(async () => {
-        void result.current.submitQuery('Read the file.');
+        submission = result.current.submitQuery('Read the file.');
       });
       await waitFor(() => expect(pending).toHaveLength(1));
       // The TUI takes a new client (an auth refresh) while the tool runs.
@@ -26986,11 +27070,10 @@ describe('useLlmStream', () => {
       });
       await act(async () => {
         pending[0]();
+        await submission;
       });
 
-      await waitFor(() => {
-        expect(nextSendMessageStream).toHaveBeenCalledTimes(1);
-      });
+      expect(nextSendMessageStream).toHaveBeenCalledTimes(1);
       expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
       expect(
         (nextSendMessageStream.mock.calls[0] as unknown[])[3],
@@ -27019,6 +27102,9 @@ describe('useLlmStream', () => {
           expect(result.current.streamingState).toBe(StreamingState.Idle);
         });
         expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+        expect(client.clearToolCallCap).toHaveBeenCalledWith(
+          mockSendMessageStream.mock.calls[0]![2],
+        );
         expect(
           mockAddItem.mock.calls.filter(
             ([item]) => (item as { type?: string }).type === 'tool_group',
@@ -27109,7 +27195,13 @@ describe('useLlmStream', () => {
       const submitted = vi.fn();
 
       await act(async () => {
-        void result.current.submitQuery('Read the file.').then(submitted);
+        void result.current
+          .submitQuery(
+            'Read the file.',
+            SendMessageType.UserQuery,
+            'prompt-shared',
+          )
+          .then(submitted);
       });
       await waitFor(() => expect(pending).toHaveLength(1));
       rerenderWithToolCalls([
@@ -27124,6 +27216,9 @@ describe('useLlmStream', () => {
         expect(result.current.cancelOngoingRequest()).toBe(true);
       });
       await waitFor(() => expect(submitted).toHaveBeenCalledOnce());
+      expect(client.clearToolCallCap).toHaveBeenCalledExactlyOnceWith(
+        'prompt-shared',
+      );
 
       await act(async () => {
         rerenderWithToolCalls([]);

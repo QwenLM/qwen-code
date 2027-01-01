@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import {
   MANAGED_OUTBOUND_LIMIT,
   MANAGED_PENDING_LIMIT,
@@ -20,6 +21,20 @@ import {
 
 export const MANAGED_GITLAB_PENDING_LIMIT = MANAGED_PENDING_LIMIT;
 export const DISPATCHED_TODOS_LIMIT = 500;
+export const SKIPPED_TODOS_LIMIT = 2000;
+
+const SCAN_SIGNATURE_PATTERN = /^[0-9a-f]{64}$/;
+
+export function computeTodoScanSignature(items: readonly unknown[]): string {
+  const ids = items.map((item) => {
+    const id =
+      item !== null && typeof item === 'object'
+        ? (item as { id?: unknown }).id
+        : undefined;
+    return typeof id === 'number' || typeof id === 'string' ? id : null;
+  });
+  return createHash('sha256').update(JSON.stringify(ids)).digest('hex');
+}
 
 export interface ManagedGitlabPendingEvent {
   eventId: string;
@@ -40,6 +55,7 @@ export interface ManagedGitlabCursor {
   lastTodoId: number;
   dispatchedTodos: string[];
   skippedTodos: number[];
+  lastScanSignature?: string;
 }
 
 export interface ManagedGitlabState {
@@ -127,6 +143,7 @@ function validCursor(cursor: unknown): boolean {
   const lastTodoId = cursor['lastTodoId'];
   const dispatchedTodos = cursor['dispatchedTodos'];
   const skippedTodos = cursor['skippedTodos'];
+  const lastScanSignature = cursor['lastScanSignature'];
   return (
     typeof initialized === 'boolean' &&
     typeof initialTodoId === 'number' &&
@@ -141,13 +158,17 @@ function validCursor(cursor: unknown): boolean {
       (entry) => typeof entry === 'string' && entry.length > 0,
     ) &&
     Array.isArray(skippedTodos) &&
+    skippedTodos.length <= SKIPPED_TODOS_LIMIT &&
     skippedTodos.every(
       (entry, index) =>
         typeof entry === 'number' &&
         Number.isSafeInteger(entry) &&
         entry >= 1 &&
         (index === 0 || entry > skippedTodos[index - 1]!),
-    )
+    ) &&
+    (lastScanSignature === undefined ||
+      (typeof lastScanSignature === 'string' &&
+        SCAN_SIGNATURE_PATTERN.test(lastScanSignature)))
   );
 }
 

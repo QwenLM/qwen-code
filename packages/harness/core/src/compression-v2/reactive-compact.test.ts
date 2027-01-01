@@ -14,10 +14,6 @@ import { emptySnapshotSource } from '../test-utils/listed-model.js';
 import { makeUser } from './test-helpers.js';
 import type { Message } from '../protocol/transcript/message.js';
 
-vi.mock('./compaction-observation.js', () => ({
-  buildContextWindowExceededAttributes: vi.fn(),
-}));
-
 function createParams(
   compress: CompressionPipeline['compress'],
   abortSignal?: AbortSignal,
@@ -33,6 +29,7 @@ function createParams(
     compressOptions: {
       modelResolution: testProviderModelResolution('test-model', {}),
       promptId: 'prompt-reactive',
+      rootSessionId: 'root-session',
       requestPrefixMessages,
       config: emptySnapshotSource,
       abortSignal,

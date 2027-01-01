@@ -46,7 +46,12 @@ import type {
   AgentHooks,
 } from '../agents/runtime/agent-events.js';
 import type { Config, MCPServerConfig } from '../config/config.js';
-import { APPROVAL_MODES, deriveConfig } from '../config/config.js';
+import { APPROVAL_MODES } from '../config/approval-mode.js';
+import {
+  createAgentRulesGetter,
+  deriveConfig,
+} from '../config/config-derive.js';
+import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import type { ReasoningEffort } from '../core/reasoning-effort.js';
@@ -67,7 +72,10 @@ import {
   type ResolvedModelId,
 } from '../utils/modelId.js';
 const debugLogger = createDebugLogger('SUBAGENT_MANAGER');
-import { BuiltinAgentRegistry } from './builtin-agents.js';
+import {
+  BuiltinAgentRegistry,
+  DEFAULT_BUILTIN_SUBAGENT_TYPE,
+} from './builtin-agents.js';
 import {
   COLOR_VALUES,
   isColor,
@@ -938,6 +946,8 @@ export class SubagentManager {
       taskName?: string;
       /** Stable id used to keep one invocation grouped across resume. */
       subagentId?: string;
+      /** Intact reminders from this agent's restored tool results. */
+      ruleReminders?: string[];
     },
   ): Promise<{ subagent: SubagentExecutor; dispose: () => Promise<void> }> {
     const hookSessionId = runtimeContext.getSessionId();
@@ -1165,6 +1175,18 @@ export class SubagentManager {
         ),
       };
 
+      if (
+        config.level === 'builtin' &&
+        config.name === DEFAULT_BUILTIN_SUBAGENT_TYPE &&
+        !config.tools?.length &&
+        options?.toolConfigOverride === undefined &&
+        promptConfig.initialMessages === undefined &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_SEARCH) &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_CALL)
+      ) {
+        toolConfig.deferMcpTools = true;
+      }
+
       // When the model selector specifies a different provider, or the
       // caller asked for a per-agent reasoning effort, build a dedicated
       // ContentGenerator + view so the subagent talks to the right API with
@@ -1191,6 +1213,11 @@ export class SubagentManager {
       disposeSubagentRegistry = cleanup;
 
       try {
+        if (options?.ruleReminders?.length) {
+          subagentContext
+            .getConditionalRulesRegistry()
+            ?.restoreReminders(options.ruleReminders);
+        }
         const subagentId =
           options?.subagentId ??
           `${config.name}-${randomUUID().replace(/-/g, '').slice(0, 8)}`;
@@ -1309,6 +1336,7 @@ export class SubagentManager {
   }> {
     const subagentContext = deriveConfig(runtimeContext, {
       getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+      getConditionalRulesRegistry: createAgentRulesGetter(runtimeContext),
     });
 
     // Session Workflow plan-revision state is session-global on the base
@@ -1350,6 +1378,11 @@ export class SubagentManager {
         `Skipping per-agent MCP servers for subagent "${config.name}": safe mode disables agent-declared MCP servers`,
       );
     }
+    exposeAgentMcpServers(
+      subagentContext,
+      runtimeContext,
+      (config.mcpServers ?? {}) as Record<string, MCPServerConfig>,
+    );
     if (hasAgentMcpServers) {
       const sessionServers = runtimeContext.getMcpServers() ?? {};
       // Cast: per-frontmatter specs share the same record-of-records shape as
@@ -1999,6 +2032,25 @@ export class SubagentManager {
   }
 }
 
+export function parseExtensionSubagentFile(
+  content: string,
+  filePath: string,
+  refusals?: Map<string, SubagentError>,
+): SubagentConfig | undefined {
+  try {
+    return parseSubagentContent(
+      content,
+      filePath,
+      'extension',
+      new SubagentValidator(),
+    );
+  } catch (error) {
+    warnInvalidSubagentFile(filePath, error);
+    if (refusals) recordExecutionRefusal(refusals, error);
+    return undefined;
+  }
+}
+
 export async function loadSubagentFromDir(
   baseDir: string,
   // R10-2: when provided, execution refusals (an agent file that declares
@@ -2018,16 +2070,10 @@ export async function loadSubagentFromDir(
 
       try {
         const content = await fs.readFile(filePath, 'utf8');
-        const config = parseSubagentContent(
-          content,
-          filePath,
-          'extension',
-          new SubagentValidator(),
-        );
-        subagents.push(config);
+        const config = parseExtensionSubagentFile(content, filePath, refusals);
+        if (config) subagents.push(config);
       } catch (error) {
         warnInvalidSubagentFile(filePath, error);
-        if (refusals) recordExecutionRefusal(refusals, error);
         continue;
       }
     }

@@ -48,12 +48,18 @@ type PromptSessionActions = {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: SessionStartupConfig;
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
     displayName?: string;
     titleSource?: 'manual' | 'auto';
-    worktree?: { slug?: string; baseRef?: string; branch?: string };
+    worktree?: {
+      slug?: string;
+      baseRef?: string;
+      branch?: string;
+      lazy?: boolean;
+    };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -92,6 +98,7 @@ export async function createAndAttachSessionForPrompt({
   startupConfig,
   supportsSessionStartupConfig,
   reasoningEffort,
+  persistWelcomeReasoning,
   modeId,
   planMode = false,
   workspaceCwd,
@@ -116,11 +123,22 @@ export async function createAndAttachSessionForPrompt({
   startupConfig?: SessionStartupConfig;
   supportsSessionStartupConfig?: boolean;
   reasoningEffort?: ReasoningSelection;
+  /**
+   * True only when `reasoningEffort` came from the user's pending Welcome
+   * selection, never from a resolved policy. Controls both create-time and
+   * fallback reasoning persistence.
+   */
+  persistWelcomeReasoning?: boolean;
   modeId?: string;
   planMode?: boolean;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
-  worktree?: { slug?: string; baseRef?: string; branch?: string };
+  worktree?: {
+    slug?: string;
+    baseRef?: string;
+    branch?: string;
+    lazy?: boolean;
+  };
   branch?: { name: string };
   /**
    * Creator attribution recorded on the session. Embedded hosts pass their own
@@ -223,6 +241,11 @@ export async function createAndAttachSessionForPrompt({
     planMode &&
     approvalMode !== undefined &&
     approvalMode !== 'plan';
+  const persistEffortPreference =
+    !isStandalone && persistWelcomeReasoning === true;
+  const persistReasoningPreferenceAtCreate =
+    persistEffortPreference &&
+    resolvedStartupConfig?.reasoningEffort !== undefined;
   const createDisplayName = !isStandalone
     ? sanitizeCreateDisplayName(displayName)
     : undefined;
@@ -256,6 +279,9 @@ export async function createAndAttachSessionForPrompt({
             : sendWorkspaceModelAtCreate
               ? { modelServiceId: normalizedModelId }
               : {}),
+          ...(persistReasoningPreferenceAtCreate
+            ? { persistReasoningPreference: true }
+            : {}),
           ...(approvalMode ? { approvalMode } : {}),
           ...(sendPlanModeAtCreate ? { planMode: true } : {}),
           ...(worktree ? { worktree } : {}),
@@ -409,7 +435,7 @@ export async function createAndAttachSessionForPrompt({
       preparationStep = 'set reasoning effort';
       const detachedSession = getDetachedSession();
       const reasoningOptions = {
-        persistIfUnset: sessionContext?.kind !== 'standalone',
+        persistModelPreference: persistEffortPreference,
       };
       if (detachedSession) {
         await detachedSession.setConfigOption(

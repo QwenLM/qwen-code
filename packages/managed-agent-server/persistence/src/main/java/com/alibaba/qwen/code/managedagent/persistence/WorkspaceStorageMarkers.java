@@ -106,6 +106,14 @@ final class WorkspaceStorageMarkers {
         }
     }
 
+    String markerJson(Path root) {
+        try {
+            return json.writeValueAsString(read(root));
+        } catch (JsonProcessingException error) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
+
     record Marker(int version, String tenantId, String storageId, String root,
             String hostId, String device, String inode, String birthTime, String registrationId) {
     }

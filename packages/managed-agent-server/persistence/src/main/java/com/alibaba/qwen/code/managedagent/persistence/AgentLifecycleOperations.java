@@ -92,7 +92,8 @@ final class AgentLifecycleOperations {
                         // against the creator-keyed facts alone.
                         AgentStoreRows.hasColumn(result, "actor_id")
                                 ? actorBytes(result.getString("actor_id")) : null,
-                        AgentStoreRows.additiveString(result, "task_id"), AgentStoreRows.readTraceContext(result));
+                        AgentStoreRows.additiveString(result, "task_id"), AgentStoreRows.readTraceContext(result),
+                        AgentStoreRows.hasColumn(result, "gmt_create") ? result.getLong("gmt_create") : 0L);
         this.operationTargetMapper = (result, row) -> new OperationTarget(
                         result.getString("tenant_id"),
                         result.getString("session_id"),
@@ -721,6 +722,9 @@ final class AgentLifecycleOperations {
                             + " gmt_modified = ?, version = version + 1 WHERE"
                             + " tenant_id = ? AND session_id = ?",
                     now, now, tenantId, sessionId);
+        }
+        if (operation.kind() == OperationKind.CLOSE || operation.kind() == OperationKind.DELETE) {
+            JdbcHarnessPlacementStore.expireLifecycleClaim(jdbc, tenantId, sessionId);
         }
         JdbcManagedUserMessageStore.retireQueued(jdbc, tenantId, sessionId);
         jdbc.update(

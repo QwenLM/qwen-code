@@ -45,7 +45,7 @@ Your directive: inspect the failing tests`,
 describe('agent tool schema registry', () => {
   it.each(['full', 'lean'] as const)(
     'preserves the parent %s request schema independently of child defaults',
-    (bundle) => {
+    async (bundle) => {
       const config = {} as never;
       const childSchemas = [{ name: 'Read', description: 'child tools' }];
       const child = new ToolRegistry(config, false, {
@@ -71,22 +71,24 @@ describe('agent tool schema registry', () => {
       ];
       const fork = wrapWithParentToolSchemas(parentSchemas, config, child)!;
 
-      expect(fork.getSchema('different-model')).toEqual(parentSchemas);
-      expect(child.getSchema()).toEqual(childSchemas);
+      await expect(fork.getSchema('different-model')).resolves.toEqual(
+        parentSchemas,
+      );
+      await expect(child.getSchema()).resolves.toEqual(childSchemas);
     },
   );
 
-  it('inherits an empty parent surface and only falls back when no snapshot exists', () => {
+  it('inherits an empty parent surface and only falls back when no snapshot exists', async () => {
     const config = {} as never;
     const child = new ToolRegistry(config, false, {
       schemaOverride: [{ name: 'Read' }],
     });
 
     expect(wrapWithParentToolSchemas(undefined, config, child)).toBe(child);
-    expect(wrapWithParentToolSchemas([], config, child)!.getSchema()).toEqual(
-      [],
-    );
-    expect(child.getSchema()).toEqual([{ name: 'Read' }]);
+    await expect(
+      wrapWithParentToolSchemas([], config, child)!.getSchema(),
+    ).resolves.toEqual([]);
+    await expect(child.getSchema()).resolves.toEqual([{ name: 'Read' }]);
   });
 
   it('advertises overridden parent schemas and rejects schema-only execution', async () => {
@@ -118,10 +120,10 @@ describe('agent tool schema registry', () => {
       schemaOverride: parentSchemas,
     });
 
-    expect(registry.getSchema()).toEqual(parentSchemas);
-    expect(
+    await expect(registry.getSchema()).resolves.toEqual(parentSchemas);
+    await expect(
       new ToolRegistry(config, false, { schemaOverride: [] }).getSchema(),
-    ).toEqual([]);
+    ).resolves.toEqual([]);
     const executor = new StreamingToolExecutor();
     await expect(
       executor.execute(block, { ...ctx, executionDisabled: true }),

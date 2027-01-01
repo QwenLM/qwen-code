@@ -14,6 +14,7 @@ import { classifyJevAutoModeAction } from './jev-classifier.js';
 import type { JevQuestionMode } from './jev-settings.js';
 import type { Judge } from '../../../judgment/types.js';
 import type { ClassifierConversation } from './classifier-conversation.js';
+import type { JevContextBudget } from './jev-context-budget.js';
 
 export interface AutoJudge {
   judge(
@@ -21,6 +22,7 @@ export interface AutoJudge {
     signal: AbortSignal,
     collectRequestMetadata?: boolean,
     conversation?: ClassifierConversation,
+    startStage?: 'fast' | 'thinking',
   ): Promise<AutoModeClassifierResult>;
 }
 
@@ -37,6 +39,7 @@ export class LlmAutoJudge implements AutoJudge {
     signal: AbortSignal,
     collectRequestMetadata = false,
     conversation?: ClassifierConversation,
+    startStage: 'fast' | 'thinking' = 'fast',
   ) {
     return classifyAutoModeAction(
       {
@@ -46,6 +49,7 @@ export class LlmAutoJudge implements AutoJudge {
       signal,
       collectRequestMetadata,
       conversation,
+      startStage,
     );
   }
 }
@@ -56,6 +60,8 @@ export class JevAutoJudge implements AutoJudge {
   constructor(
     private readonly options: {
       createJudge: () => Promise<Judge | undefined>;
+      /** Optional product-managed route used only for hybrid approvals. */
+      hybrid?: { createJudge: (model: string) => Promise<Judge> };
       getSessionId: () => string;
       getWorkspace: () => string;
       getQuestionMode?: () => JevQuestionMode | undefined;
@@ -74,6 +80,24 @@ export class JevAutoJudge implements AutoJudge {
       this.judges.set(sessionId, judge);
     }
     return judge;
+  }
+
+  judgeHybrid(
+    snapshot: ClassifierSnapshot,
+    signal: AbortSignal,
+    model: string,
+    budget?: Partial<JevContextBudget>,
+  ) {
+    const hybrid = this.options.hybrid;
+    return classifyJevAutoModeAction(
+      hybrid ? () => hybrid.createJudge(model) : () => this.getJudge(),
+      snapshot,
+      signal,
+      this.options.getWorkspace(),
+      this.options.getQuestionMode?.(),
+      this.options.executionMode,
+      { model, budget },
+    );
   }
 
   judge(snapshot: ClassifierSnapshot, signal: AbortSignal) {

@@ -78,6 +78,7 @@ class ManagedSchemaTest {
             Map.entry("ma_channel_segment", List.of("tenant_id", "channel_id", "delivery_id", "segment_id")),
             Map.entry("ma_schedule", List.of("tenant_id", "schedule_id")),
             Map.entry("ma_schedule_occurrence", List.of("tenant_id", "schedule_id", "occurrence_key")),
+            Map.entry("ma_automation_scheduler", List.of("node_id")),
             Map.entry("ma_session_worktree", List.of("tenant_id", "session_id")),
             Map.entry("ma_client_files_binding", List.of("tenant_id", "session_id")),
             Map.entry("ma_client_files_request", List.of("tenant_id", "session_id", "binding_generation", "request_id")),
@@ -92,7 +93,25 @@ class ManagedSchemaTest {
             Map.entry("ma_hosted_cleanup_retry", List.of("tenant_id", "owner_ref")),
             Map.entry("ma_wake_recovery_proof", List.of("tenant_id", "session_id")),
             Map.entry("ma_recovery_image", List.of("tenant_id", "session_id", "image_id")),
-            Map.entry("ma_journal_pack", List.of("pack_id")));
+            Map.entry("ma_journal_pack", List.of("pack_id")),
+            Map.entry("ma_tenant_quota", List.of("tenant_id")),
+            Map.entry(
+                    "ma_usage_rollup_hourly",
+                    List.of(
+                            "tenant_id",
+                            "bucket_hour_ms",
+                            "workspace_id",
+                            "source_kind",
+                            "model_key",
+                            "owner_actor_key")),
+            Map.entry("ma_ops_audit_log", List.of("audit_id")),
+            Map.entry("ma_ops_harness_drain", List.of("instance_id")),
+            Map.entry("ma_ops_tenant_throttle", List.of("tenant_id")),
+            Map.entry("ma_workspace_git_journal", List.of("operation_id")),
+            Map.entry("ma_model_catalog", List.of("tenant_id")),
+            Map.entry("ma_clone_gate", List.of("domain_id")),
+            Map.entry("ma_clone_claim", List.of("generation")),
+            Map.entry("ma_actor_workspace_order", List.of("tenant_id", "actor_key")));
 
     @Test
     void journalPackRangesRemainUniqueUntilRetired() throws Exception {
@@ -164,6 +183,10 @@ class ManagedSchemaTest {
                 assertTrue(uniqueKeys.values().stream()
                         .anyMatch(columns -> List.copyOf(columns.values()).equals(BUSINESS_KEYS.get(table))),
                         table + " business key " + BUSINESS_KEYS.get(table));
+                if (table.equals("ma_workspace_git_journal")) {
+                    assertTrue(uniqueKeys.values().stream().anyMatch(columns -> List.copyOf(columns.values())
+                            .equals(List.of("tenant_id", "actor_id", "request_id"))), table + " request key");
+                }
                 for (String column : BUSINESS_KEYS.get(table)) {
                     try (var columns = connection.getMetaData().getColumns(null, null, table, column)) {
                         assertTrue(columns.next(), table + "." + column);
@@ -219,7 +242,7 @@ class ManagedSchemaTest {
     void preservesSessionAndTurnModelsAcrossRestart() throws Exception {
         DataSource source = source();
         ManagedSchema.initialize(source);
-        assertEquals(7, ManagedSchema.schemaVersion(source));
+        assertEquals(31, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             statement.execute("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
                     + " VALUES ('tenant','session','qwen-code',1,1)");
@@ -228,24 +251,68 @@ class ManagedSchemaTest {
                     + "'prompt','[]','digest','COMPLETED',1,1)");
         }
         ManagedSchema.initialize(source);
-        assertEquals(7, ManagedSchema.schemaVersion(source));
+        assertEquals(31, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
-            try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_session")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,"
+                    + "is_model_config_reasoning,is_ask_user_question_enabled,model_context_window,"
+                    + "model_reasoning_efforts,is_host_catalog_model FROM ma_session")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertEquals(0, row.getLong(2));
+                assertNull(row.getObject(3));
+                assertFalse(row.getBoolean(4));
+                assertTrue(row.getBoolean(5));
+                assertNull(row.getObject(6));
+                assertNull(row.getObject(7));
+                assertEquals(0, row.getInt(8));
             }
-            try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_turn")) {
+            try (var row = statement.executeQuery("SELECT model_id,model_revision,reasoning_effort,"
+                    + "model_context_window,model_reasoning_efforts,is_host_catalog_model FROM ma_turn")) {
                 assertTrue(row.next());
                 assertNull(row.getObject(1));
                 assertNull(row.getObject(2));
+                assertNull(row.getObject(3));
+                assertNull(row.getObject(4));
+                assertNull(row.getObject(5));
+                assertEquals(0, row.getInt(6));
             }
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_id='m'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='high'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET is_host_catalog_model=1"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_context_window=32768"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_reasoning_efforts='low'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_id='m'"));
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_revision=1"));
-            statement.execute("UPDATE ma_session SET model_id='m',model_revision=1");
-            statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='high'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET is_host_catalog_model=1"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_context_window=32768"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_reasoning_efforts='low'"));
+            statement.execute("UPDATE ma_session SET model_id='m',model_revision=1,reasoning_effort='high',"
+                    + "model_context_window=32768,model_reasoning_efforts='low,high',is_host_catalog_model=1");
+            statement.execute("UPDATE ma_turn SET model_id='m',model_revision=1,reasoning_effort='high',"
+                    + "model_context_window=32768,model_reasoning_efforts='low,high',is_host_catalog_model=1");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='none'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='none'"));
+            statement.execute("UPDATE ma_session SET reasoning_effort='none',"
+                    + "model_reasoning='{\"profile\":\"openai-effort\"}',model_grant_actor_key='actor'");
+            statement.execute("UPDATE ma_turn SET reasoning_effort='none',model_reasoning='{}'");
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET reasoning_effort='extreme'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET reasoning_effort='extreme'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_context_window=0"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_context_window=0"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_reasoning_efforts='ab'"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_turn SET model_reasoning_efforts='ab'"));
+            assertThrows(SQLException.class, () -> statement.execute(
+                    "INSERT INTO ma_model_catalog (tenant_id,revision,catalog_json,gmt_create,gmt_modified)"
+                            + " VALUES ('t-zero',0,'[]',1,1)"));
+            assertThrows(SQLException.class, () -> statement.execute(
+                    "INSERT INTO ma_model_catalog (tenant_id,revision,catalog_json,gmt_create,gmt_modified)"
+                            + " VALUES ('t-big',9007199254740992,'[]',1,1)"));
+            statement.execute("INSERT INTO ma_model_catalog (tenant_id,revision,catalog_json,gmt_create,gmt_modified)"
+                    + " VALUES ('t-ok',1,'[]',1,1)");
             assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET model_revision=9007199254740992"));
+            assertThrows(SQLException.class, () -> statement.execute("UPDATE ma_session SET is_ask_user_question_enabled=2"));
+            statement.execute("UPDATE ma_session SET is_ask_user_question_enabled=0");
         }
         ManagedSchema.validate(source);
     }
@@ -256,7 +323,7 @@ class ManagedSchemaTest {
         ManagedSchema.initialize(source);
         ManagedSchema.initialize(source);
         ManagedSchema.validate(source);
-        assertEquals(7, ManagedSchema.schemaVersion(source));
+        assertEquals(31, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection()) {
             assertEquals(
                     ManagedSchemaContract.TABLES, ManagedSchemaCatalog.tables(connection).keySet());
@@ -272,7 +339,7 @@ class ManagedSchemaTest {
             receipt(connection, "workspace", "WORKSPACE_CREATE");
         }
         ManagedSchema.initialize(source);
-        assertEquals(7, ManagedSchema.schemaVersion(source));
+        assertEquals(31, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT COUNT(*) FROM ma_request_receipt")) {
                 assertTrue(row.next());
@@ -462,9 +529,7 @@ class ManagedSchemaTest {
                 Set.of(
                         "idx_ma_runtime_storage_alias_state",
                         "idx_ma_session_storage_scope",
-                        "idx_ma_head_workspace",
-                        "idx_ma_work_evidence",
-                        "idx_ma_storage_owner_binding")) {
+                        "idx_ma_head_workspace")) {
             DataSource source = initialized();
             try (var connection = source.getConnection();
                     var statement = connection.createStatement()) {

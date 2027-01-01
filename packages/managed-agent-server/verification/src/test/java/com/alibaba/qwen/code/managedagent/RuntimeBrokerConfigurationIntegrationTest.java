@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent;
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
@@ -25,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 @SpringBootTest(properties = {
@@ -100,6 +102,17 @@ class RuntimeBrokerConfigurationIntegrationTest {
         assertThat(columnCount("provision_seed_ciphertext")).isEqualTo(1);
         assertThat(columnCount("runtime_credential_ciphertext")).isEqualTo(1);
         assertThat(columnCount("runtime_token")).isZero();
+    }
+
+    @Test
+    void forwardsTheRetryToTheBrokerForTheOriginalSession() {
+        jdbcTemplate.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                + " VALUES ('retry-tenant', 'retry-session', 'qwen-code', 1, 1)");
+        jdbcTemplate.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id, gmt_modified)"
+                + " VALUES ('retry-tenant', 'retry-session', 'SESSION', '', 1)");
+        assertThatThrownBy(() -> runtimeWarmer.retryInitialWorkspaceRuntime("retry-tenant", "retry-session")
+                .toCompletableFuture().join()).cause().isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("runtime_broker_recovery_blocked"));
     }
 
     @Test

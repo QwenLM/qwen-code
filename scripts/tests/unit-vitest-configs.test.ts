@@ -5,15 +5,22 @@
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, matchesGlob, resolve } from 'node:path';
+import { join, matchesGlob, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+import {
+  collectTestFiles,
+  findPerTestTimeoutCaps,
+  findSetConfigTimeoutOverrides,
+  parseTestSource,
+} from './vitest-timeout-guard.js';
 
 import externalContextConfig from '../../integrations/external-context/vitest.config.js';
 import externalContextMem0Config from '../../integrations/external-context-mem0/vitest.config.js';
 import generatedUiConfig from '../../integrations/generated-ui/vitest.config.js';
 import acpBridgeConfig from '../../packages/acp-bridge/vitest.config.js';
+import acpProtocolConfig from '../../packages/acp-protocol/vitest.config.js';
 import audioCaptureConfig from '../../packages/audio-capture/vitest.config.js';
 import browserUseConfig from '../../packages/browser-use/vitest.config.js';
 import aoneConfig from '../../packages/channels/aone/vitest.config.js';
@@ -37,10 +44,14 @@ import networkPolicyConfig from '../../packages/network-policy/vitest.config.js'
 import nodeReplConfig from '../../packages/node-repl/vitest.config.js';
 import qwenConfig from '../../packages/qwen/vitest.config.js';
 import sdkTypescriptConfig from '../../packages/sdk-typescript/vitest.config.js';
-import serveConfig from '../../packages/serve/vitest.config.js';
+import serveConfig, {
+  resolveServeWorkspaceAliases,
+} from '../../packages/serve/vitest.config.js';
 import settingsConfig from '../../packages/settings/vitest.config.js';
 import vscodeCompanionConfig from '../../packages/vscode-ide-companion/vitest.config.js';
 import webShellConfig from '../../packages/web-shell/vitest.config.js';
+import webTemplatesConfig from '../../packages/web-templates/vitest.config.js';
+import workerGatewayConfig from '../../packages/worker-gateway/vitest.config.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
 import scriptsTestsConfig from './vitest.config.js';
 
@@ -109,6 +120,7 @@ const configs: Record<string, ExemptionConfig> = {
   'integrations/external-context-mem0': externalContextMem0Config,
   'integrations/generated-ui': generatedUiConfig,
   'packages/acp-bridge': acpBridgeConfig,
+  'packages/acp-protocol': acpProtocolConfig,
   'packages/audio-capture': audioCaptureConfig,
   'packages/browser-use': browserUseConfig,
   'packages/channels/aone': aoneConfig,
@@ -136,6 +148,8 @@ const configs: Record<string, ExemptionConfig> = {
   'packages/settings': settingsConfig,
   'packages/vscode-ide-companion': vscodeCompanionConfig,
   'packages/web-shell': webShellConfig,
+  'packages/web-templates': webTemplatesConfig,
+  'packages/worker-gateway': workerGatewayConfig,
   'scripts/tests': scriptsTestsConfig,
 };
 
@@ -309,6 +323,8 @@ const configModules: Record<
     import('../../integrations/generated-ui/vitest.config.js'),
   'packages/acp-bridge': () =>
     import('../../packages/acp-bridge/vitest.config.js'),
+  'packages/acp-protocol': () =>
+    import('../../packages/acp-protocol/vitest.config.js'),
   'packages/audio-capture': () =>
     import('../../packages/audio-capture/vitest.config.js'),
   'packages/browser-use': () =>
@@ -363,6 +379,10 @@ const configModules: Record<
     import('../../packages/vscode-ide-companion/vitest.config.js'),
   'packages/web-shell': () =>
     import('../../packages/web-shell/vitest.config.js'),
+  'packages/web-templates': () =>
+    import('../../packages/web-templates/vitest.config.js'),
+  'packages/worker-gateway': () =>
+    import('../../packages/worker-gateway/vitest.config.js'),
   'scripts/tests': () => import('./vitest.config.js'),
 };
 
@@ -420,6 +440,7 @@ describe('shared-pool test timeout', () => {
     'integrations/test-failure-explorer',
     'integrations/generated-ui',
     'packages/acp-bridge',
+    'packages/acp-protocol',
     'packages/audio-capture',
     'packages/browser-use',
     'packages/channels/aone',
@@ -441,6 +462,8 @@ describe('shared-pool test timeout', () => {
     'packages/qwen',
     'packages/settings',
     'packages/web-shell',
+    'packages/web-templates',
+    'packages/worker-gateway',
   ] as const;
 
   // cli and core gate the same way but pin 15s off the pool instead of the
@@ -506,42 +529,55 @@ describe('shared-pool test timeout', () => {
     }
   });
 
-  it('keys the cli hook and test ceilings on the macOS runner, not the host platform', async () => {
-    // cli gives the contended macOS nightly hosts the pool's hook AND test
-    // ceilings (the test ceiling moved here from a runtime vi.setConfig so it
-    // cannot outrank the autofix gate's --testTimeout; R4-1). Sample the
-    // runner signal against the host platform in both directions so this
-    // reads the config's logic on any host: dropping, inverting or flattening
-    // either arm fails here, and so does keying it on process.platform, which
-    // cannot tell a 3-core nightly runner from an idle laptop. The ECS arm
-    // stays pinned by `autofix gate load clamps`.
-    const originalPlatform = process.platform;
-    const setPlatform = (platform: NodeJS.Platform) =>
-      Object.defineProperty(process, 'platform', {
-        configurable: true,
-        enumerable: true,
-        value: platform,
-      });
-    vi.stubEnv('RUNNER_NAME', undefined);
-    try {
-      for (const [runnerOs, platform, hookTimeout, testTimeout] of [
-        ['macOS', 'linux', 60_000, 60_000],
-        ['Linux', 'darwin', undefined, 15_000],
-        [undefined, 'darwin', undefined, 15_000],
-      ] as const) {
-        vi.stubEnv('RUNNER_OS', runnerOs);
-        setPlatform(platform);
-        vi.resetModules();
-        const cli = await configModules['packages/cli']!();
-        const label = `RUNNER_OS=${runnerOs} platform=${platform}`;
-        expect(cli.default.test?.hookTimeout, label).toBe(hookTimeout);
-        expect(cli.default.test?.testTimeout, label).toBe(testTimeout);
+  it.each([
+    ['cli', ['macOS']],
+    ['serve', ['macOS', 'Windows']],
+  ])(
+    'keys the %s hook and test ceilings on the %s runners, not the host platform',
+    async (workspace, raised) => {
+      // These give the contended nightly hosts the pool's hook AND test
+      // ceilings (the test ceiling moved here from a runtime vi.setConfig so it
+      // cannot outrank the autofix gate's --testTimeout; R4-1). Sample the
+      // runner signal against the host platform in both directions so this
+      // reads the config's logic on any host: dropping, inverting or flattening
+      // either arm fails here, and so does keying it on process.platform, which
+      // cannot tell a 3-core nightly runner from an idle laptop. The ECS arm
+      // stays pinned by `autofix gate load clamps`.
+      const originalPlatform = process.platform;
+      const setPlatform = (platform: NodeJS.Platform) =>
+        Object.defineProperty(process, 'platform', {
+          configurable: true,
+          enumerable: true,
+          value: platform,
+        });
+      vi.stubEnv('RUNNER_NAME', undefined);
+      try {
+        for (const [runnerOs, platform] of [
+          ['macOS', 'linux'],
+          ['Windows', 'linux'],
+          ['Linux', 'darwin'],
+          [undefined, 'darwin'],
+          [undefined, 'win32'],
+        ] as const) {
+          vi.stubEnv('RUNNER_OS', runnerOs);
+          setPlatform(platform);
+          vi.resetModules();
+          const config = await configModules[`packages/${workspace}`]!();
+          const label = `RUNNER_OS=${runnerOs} platform=${platform}`;
+          const slow = raised.includes(runnerOs ?? '');
+          expect(config.default.test?.hookTimeout, label).toBe(
+            slow ? 60_000 : undefined,
+          );
+          expect(config.default.test?.testTimeout, label).toBe(
+            slow ? 60_000 : 15_000,
+          );
+        }
+      } finally {
+        setPlatform(originalPlatform);
+        vi.unstubAllEnvs();
       }
-    } finally {
-      setPlatform(originalPlatform);
-      vi.unstubAllEnvs();
-    }
-  });
+    },
+  );
 
   it('registers every guarded config in exactly one off-pool arm', () => {
     // OFF_POOL_DEFAULT and OFF_POOL_PINNED are hand-maintained: dropping a
@@ -788,12 +824,16 @@ describe('scripts suite timeout', () => {
     // recording and the timeout surfaced as a content mismatch. The config
     // above owns testTimeout; a per-file override of it can only lower it.
     const tests = fileURLToPath(new URL('.', import.meta.url));
-    for (const file of readdirSync(tests)) {
-      if (!/\.test\.[jt]s$/.test(file)) continue;
+    for (const filePath of collectTestFiles(tests)) {
+      const sf = parseTestSource(readFileSync(filePath, 'utf8'), filePath);
       expect(
-        readFileSync(join(tests, file), 'utf8'),
-        `${file} overrides the suite testTimeout`,
-      ).not.toMatch(/vi\.setConfig\(\{[^}]*testTimeout/);
+        findSetConfigTimeoutOverrides(sf, filePath),
+        `${filePath} overrides the suite testTimeout via setConfig`,
+      ).toEqual([]);
+      expect(
+        findPerTestTimeoutCaps(sf, 90_000, filePath),
+        `${filePath} clamps a test below the 90s suite testTimeout`,
+      ).toEqual([]);
     }
     expect(
       readFileSync(join(tests, 'qwen-autofix-fixtures.js'), 'utf8'),
@@ -816,17 +856,17 @@ describe('autofix-gate per-file ceiling floor', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const guarded = [
     'packages/cli/src/ui/auth/SubscriptionDialog.test.tsx',
-    'packages/cli/src/serve/server/session-pr-refresh.test.ts',
-    'packages/cli/src/serve/managed-runtime-terminal.test.ts',
+    'packages/serve/src/server/session-pr-refresh.test.ts',
+    'packages/serve/src/managed-runtime-terminal.test.ts',
     'packages/core/src/hooks/file-changed-watcher.test.ts',
   ];
   it('keeps the tuned suites from overriding the granted testTimeout', () => {
     for (const file of guarded) {
       const src = readFileSync(join(root, file), 'utf8');
       expect(
-        src,
+        findSetConfigTimeoutOverrides(src, file),
         `${file} overrides the testTimeout the lane grants`,
-      ).not.toMatch(/vi\.setConfig\(\{[^}]*testTimeout/);
+      ).toEqual([]);
       // A describe-level `{ timeout }` outranks --testTimeout exactly like a
       // runtime setConfig (vitest resolves options.timeout ?? config.testTimeout),
       // so the floor must cover that spelling too (R5-1). Check every ceiling
@@ -861,5 +901,198 @@ describe('autofix-gate per-file ceiling floor', () => {
         ).toBe(60_000);
       }
     }
+  });
+});
+
+describe('serve built-workspace alias fast path', () => {
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const findAlias = (
+    aliases: ReturnType<typeof resolveServeWorkspaceAliases>,
+    specifier: string,
+  ): string | undefined => {
+    for (const entry of aliases) {
+      if (typeof entry.find === 'string') {
+        if (entry.find === specifier) return entry.replacement;
+      } else if (entry.find.test(specifier)) {
+        // Regex entries concatenate `${ROOT}/$1`, which mixes `\` and `/` on
+        // win32 while every expectation below is a resolve() value.
+        return normalize(specifier.replace(entry.find, entry.replacement));
+      }
+    }
+    return undefined;
+  };
+
+  it('defaults to source aliases even when CI=true without QWEN_CI_USE_BUILT_CORE=1', () => {
+    const aliases = resolveServeWorkspaceAliases({
+      env: { CI: 'true' },
+      existsSync: () => true,
+    });
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core')).toBe(
+      resolve(repoRoot, 'packages/core/index.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core/omni')).toBe(
+      resolve(repoRoot, 'packages/core/src/omni/index.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core/storage')).toBe(
+      resolve(repoRoot, 'packages/core/src/config/storage.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/acp-bridge/spawnChannel')).toBe(
+      resolve(repoRoot, 'packages/acp-bridge/src/channel/spawnChannel.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/settings/config/settings.js')).toBe(
+      resolve(repoRoot, 'packages/settings/src/config/settings.js'),
+    );
+  });
+
+  it('resolves built dist JS targets when QWEN_CI_USE_BUILT_CORE=1 and dist exists', () => {
+    const aliases = resolveServeWorkspaceAliases({
+      env: { QWEN_CI_USE_BUILT_CORE: '1' },
+      existsSync: () => true,
+    });
+    const corePkg = JSON.parse(
+      readFileSync(join(repoRoot, 'packages/core/package.json'), 'utf8'),
+    ) as { exports: Record<string, string | { import?: string }> };
+
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core')).toBe(
+      resolve(repoRoot, 'packages/core/dist/index.js'),
+    );
+    for (const [subpath, entry] of Object.entries(corePkg.exports)) {
+      if (
+        subpath === '.' ||
+        subpath === './package.json' ||
+        subpath === './board' ||
+        subpath.includes('*')
+      )
+        continue;
+      const target = typeof entry === 'string' ? entry : entry.import;
+      if (!target) continue;
+      const specifier = `@qwen-code/qwen-code-core/${subpath.slice(2)}`;
+      expect(findAlias(aliases, specifier), specifier).toBe(
+        resolve(repoRoot, 'packages/core', target),
+      );
+    }
+    expect(
+      findAlias(aliases, '@qwen-code/qwen-code-core/atomicFileWrite'),
+    ).toBe(
+      findAlias(aliases, '@qwen-code/qwen-code-core/utils/atomicFileWrite.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core/noFollowOpen')).toBe(
+      findAlias(aliases, '@qwen-code/qwen-code-core/utils/no-follow-open.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/acp-bridge/spawnChannel')).toBe(
+      resolve(repoRoot, 'packages/acp-bridge/dist/channel/spawnChannel.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/settings/config/settings.js')).toBe(
+      resolve(repoRoot, 'packages/settings/dist/config/settings.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/acp-protocol/child/methods.js')).toBe(
+      resolve(repoRoot, 'packages/acp-protocol/dist/child/methods.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/network-policy')).toBe(
+      resolve(repoRoot, 'packages/network-policy/dist/index.js'),
+    );
+    const inline = (
+      serveConfig as { test?: { server?: { deps?: { inline?: unknown[] } } } }
+    ).test?.server?.deps?.inline;
+    expect(
+      inline?.some(
+        (pattern) =>
+          pattern instanceof RegExp &&
+          pattern.test('@qwen-code/qwen-code-core/config/storage.js'),
+      ),
+    ).toBe(true);
+  });
+
+  it('falls back to source aliases when QWEN_CI_USE_BUILT_CORE=1 but dist is absent', () => {
+    const aliases = resolveServeWorkspaceAliases({
+      env: { QWEN_CI_USE_BUILT_CORE: '1' },
+      existsSync: () => false,
+    });
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core')).toBe(
+      resolve(repoRoot, 'packages/core/index.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/acp-bridge/spawnChannel')).toBe(
+      resolve(repoRoot, 'packages/acp-bridge/src/channel/spawnChannel.ts'),
+    );
+  });
+});
+
+describe('scripts suite core source aliases', () => {
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const aliases =
+    (
+      scriptsTestsConfig as {
+        resolve?: {
+          alias?: Array<{ find: string | RegExp; replacement: string }>;
+        };
+      }
+    ).resolve?.alias ?? [];
+
+  const findAlias = (specifier: string): string | undefined => {
+    for (const entry of aliases) {
+      if (typeof entry.find === 'string') {
+        if (entry.find === specifier) return entry.replacement;
+      } else if (entry.find.test(specifier)) {
+        return normalize(specifier.replace(entry.find, entry.replacement));
+      }
+    }
+    return undefined;
+  };
+
+  it('resolves every core export and subpath from TypeScript source without packages/core/dist', () => {
+    const corePkg = JSON.parse(
+      readFileSync(join(repoRoot, 'packages/core/package.json'), 'utf8'),
+    ) as { exports: Record<string, string | { import?: string }> };
+    for (const [subpath, entry] of Object.entries(corePkg.exports)) {
+      if (
+        subpath === '.' ||
+        subpath === './package.json' ||
+        subpath.includes('*')
+      ) {
+        continue;
+      }
+      const target = typeof entry === 'string' ? entry : entry.import;
+      if (!target || !target.startsWith('./dist/') || !target.endsWith('.js')) {
+        continue;
+      }
+      const specifier = `@qwen-code/qwen-code-core/${subpath.slice(2)}`;
+      const expected = resolve(
+        repoRoot,
+        'packages/core',
+        target.slice('./dist/'.length).replace(/\.js$/, '.ts'),
+      );
+      expect(findAlias(specifier), specifier).toBe(expected);
+    }
+
+    expect(
+      findAlias(
+        '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js',
+      ),
+    ).toBe(
+      resolve(
+        repoRoot,
+        'packages/core/src/managed-runtime/managed-shell-environment.js',
+      ),
+    );
+    expect(findAlias('@qwen-code/qwen-code-core/omni/sub.js')).toBe(
+      resolve(repoRoot, 'packages/core/src/omni/sub.js'),
+    );
+    expect(findAlias('@qwen-code/qwen-code-core')).toBe(
+      resolve(repoRoot, 'packages/core/index.ts'),
+    );
+    expect(findAlias('@qwen-code/qwen-code-core/package.json')).toBeUndefined();
+    expect(
+      findAlias('@qwen-code/qwen-code-core/dist/index.js'),
+    ).toBeUndefined();
+    expect(findAlias('@qwen-code/qwen-code-core/src/index.ts')).toBeUndefined();
+  });
+
+  it('loads hosted-harness-contract.ts when packages/core/dist is absent', async () => {
+    const mod = await import(
+      '../../packages/serve/src/hosted-harness-contract.js'
+    );
+    expect(mod.HOSTED_HARNESS_CAPABILITY_DIGEST_ENV).toBe(
+      'QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST',
+    );
   });
 });

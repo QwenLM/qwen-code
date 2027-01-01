@@ -58,7 +58,7 @@ describe('modelCommand', () => {
   it('should have the correct name and description', () => {
     expect(modelCommand.name).toBe('model');
     expect(modelCommand.description).toBe(
-      'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
+      'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).',
     );
   });
 
@@ -416,6 +416,12 @@ describe('modelCommand', () => {
       modelId: 'qwen-max',
       authType: AuthType.QWEN_OAUTH,
     });
+
+    const recordModelChange = vi.fn().mockResolvedValue(undefined);
+    mockContext.session.recordModelChange = recordModelChange;
+    await modelCommand.action!(mockContext, 'qwen-max');
+    expect(recordModelChange).toHaveBeenCalledOnce();
+    expect(recordSessionModel).toHaveBeenCalledOnce();
   });
 
   it('switches the standalone session model without persisting defaults', async () => {

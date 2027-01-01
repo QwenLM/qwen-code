@@ -156,6 +156,7 @@ function setupCleanBuildWorkspace(prefix, jarBytes) {
   );
   for (const rel of [
     '.github/scripts/run-release-step.sh',
+    '.github/scripts/managed-runtime-manifest.mjs',
     'scripts/managed-runtime-release.js',
     'scripts/release-script-utils.js',
   ]) {

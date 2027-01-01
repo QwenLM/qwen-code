@@ -8,6 +8,15 @@ import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
+import {
+  collectStackCandidates,
+  exactDeclaredDependency,
+  hasConflictingStackSnapshots,
+  isDelivery,
+  isStackTrunkBranch,
+  prBindingIdentity,
+  prRepoKey,
+} from './session-stack';
 
 /**
  * Stack lifecycle derivation for sibling sessions whose delivery units form a
@@ -43,16 +52,13 @@ export type StackBlockedReason =
 export interface StackLifecycle {
   state: StackLifecycleState;
   upstream: StackSession;
-  /**
-   * The binding the decision was made on — always the one whose head names the
-   * edge. Absent when no delivered binding names it (a dependency edge, or a Git
-   * edge whose branch no PR head matches), which degrades the verdict to
-   * `unknown` rather than substituting an unrelated PR.
-   */
+  /** The branch-matched delivery or the sole delivery of a single dependency. */
   upstreamPr?: StackPrInfo;
   targetPr?: StackPrInfo;
   upstreamHeadSha?: string;
   targetBaseCommit?: string;
+  /** The evidence is an explicit dependency, so blockers never carry a sync action. */
+  dependencyOnly?: boolean;
   blockedReasons: readonly StackBlockedReason[];
 }
 
@@ -62,23 +68,12 @@ export interface StackDownstream {
 }
 
 const SHA_PATTERN = /^[0-9a-f]{7,64}$/;
-// Prefix match, like `prRepoKey` in session-stack.ts: a binding may carry a
-// `/files` or `/commits` suffix, and both derivations must accept the same URLs
-// or the pill and the sync card disagree about whether a stack exists.
-const PR_PATH_PATTERN = /^\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
-const TRUNK_BRANCH_NAMES = new Set([
-  'main',
-  'master',
-  'HEAD',
-  'origin/main',
-  'origin/master',
-]);
 // eslint-disable-next-line no-control-regex -- stripping C0/C1 control chars
 const CONTROL_OR_BACKTICK = /[\u0000-\u001f\u007f-\u009f`]/g;
 const MAX_PROMPT_TOKEN = 80;
 
 function isTrunkBranch(value: string | undefined): boolean {
-  return value !== undefined && TRUNK_BRANCH_NAMES.has(value);
+  return isStackTrunkBranch(value);
 }
 
 /**
@@ -90,44 +85,29 @@ function shortBranchName(value: string): string {
   return value.startsWith('origin/') ? value.slice('origin/'.length) : value;
 }
 
-function nonEmpty(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
+function nonEmpty(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
   return trimmed ? trimmed : undefined;
 }
 
 /**
  * A stack edge must come from a binding that is this session's own delivery
- * unit. A `review` binding is a PR the session merely reviewed, so letting it
- * define the edge would stack unrelated work. Active bindings outrank terminal
- * ones, matching every other PR summary surface.
+ * unit. Review and verification bindings belong to somebody else's PR, so
+ * letting them define the edge would stack unrelated work. Active bindings
+ * outrank terminal ones, matching every other PR summary surface.
  */
 function stackPr(session: StackSession): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review' && pr.state === 'open') return pr;
+    if (isDelivery(pr) && isActivePr(pr)) return pr;
   }
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source !== 'review') return pr;
+    if (isDelivery(pr)) return pr;
   }
   return undefined;
-}
-
-/** `origin/owner/repo` for a GitHub PR URL, so same-named branches in different repos never match. */
-function prRepository(url: string): string | undefined {
-  try {
-    const parsed = new URL(url.trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return undefined;
-    }
-    const path = parsed.pathname.replace(/\/+$/, '');
-    const match = PR_PATH_PATTERN.exec(path);
-    if (!match) return undefined;
-    return `${parsed.origin}${match[0].slice(0, match[0].lastIndexOf('/pull/'))}`.toLowerCase();
-  } catch {
-    return undefined;
-  }
 }
 
 function ownBranch(session: StackSession): string | undefined {
@@ -153,8 +133,9 @@ function baseCommit(session: StackSession): string | undefined {
   );
 }
 
-function normalizeSha(value: string | undefined): string | undefined {
-  const trimmed = value?.trim().toLowerCase();
+function normalizeSha(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim().toLowerCase();
   return trimmed && SHA_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
@@ -179,6 +160,38 @@ function branchBaseMatches(
   );
 }
 
+export function conflictingUpstreamPrs(matches: StackPrInfo[]): boolean {
+  const first = matches[0];
+  if (first?.state !== 'merged') return hasConflictingStackSnapshots(matches);
+  // A merged PR's checks and declarations can drift between refreshes without
+  // changing the retarget destination. Active PRs still need the full snapshot.
+  const identity = prBindingIdentity(first)?.url ?? first.url;
+  const head = shortBranchName(nonEmpty(first.headRefName) ?? '');
+  const base = shortBranchName(nonEmpty(first.baseRefName) ?? '');
+  return matches.some(
+    (pr) =>
+      pr.state !== 'merged' ||
+      pr.number !== first.number ||
+      (prBindingIdentity(pr)?.url ?? pr.url) !== identity ||
+      shortBranchName(nonEmpty(pr.headRefName) ?? '') !== head ||
+      shortBranchName(nonEmpty(pr.baseRefName) ?? '') !== base,
+  );
+}
+
+function hasConflictingDeliverySnapshots(session: StackSession): boolean {
+  const byIdentity = new Map<string, StackPrInfo[]>();
+  for (const pr of deliveryPrs(session)) {
+    const key = prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+    const list = byIdentity.get(key) ?? [];
+    list.push(pr);
+    byIdentity.set(key, list);
+  }
+  for (const list of byIdentity.values()) {
+    if (hasConflictingStackSnapshots(list)) return true;
+  }
+  return false;
+}
+
 /**
  * The delivered binding of `candidate` whose head branch is `targetBase`. A
  * session may hold several delivered PRs — a merged one plus a newer open one —
@@ -186,50 +199,149 @@ function branchBaseMatches(
  * open-first pick. `deriveSessionStacks` matches every delivered head the same
  * way, so the pill and the sync card cannot disagree about a stack existing.
  */
-function matchingUpstreamPr(
+function matchingUpstreamPrs(
   candidate: StackSession,
   targetBase: string,
-  targetRepo: string,
-): StackPrInfo | undefined {
-  const prs = (candidate.prs ?? []) as readonly StackPrInfo[];
+  targetRepo?: string,
+): StackPrInfo[] {
+  const prs = sessionPrs(candidate);
+  const matched: StackPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
-    const head = pr.headRefName?.trim();
+    if (!isDelivery(pr)) continue;
+    const head = nonEmpty(pr.headRefName);
     if (!head || isTrunkBranch(shortBranchName(head))) continue;
     if (shortBranchName(head) !== targetBase) continue;
-    if (prRepository(pr.url) !== targetRepo) continue;
-    return pr;
+    if (targetRepo && prRepoKey(pr) !== targetRepo) continue;
+    matched.push(pr);
   }
-  return undefined;
+  return matched;
 }
 
 interface UpstreamEdge {
   upstream: StackSession;
-  /** The binding that named the edge, when the PR tier resolved it. */
   matchedPr?: StackPrInfo;
+  targetPr?: StackPrInfo;
+  dependencyOnly?: boolean;
+  dependencyAmbiguous?: boolean;
+}
+
+function isStackSession(value: unknown): value is StackSession {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      typeof (value as { sessionId?: unknown }).sessionId === 'string',
+  );
+}
+
+function sessionPrs(session: StackSession): readonly StackPrInfo[] {
+  return (
+    Array.isArray(session?.prs) ? session.prs : []
+  ) as readonly StackPrInfo[];
+}
+
+function isActivePr(pr: StackPrInfo): boolean {
+  const state: unknown = pr.state;
+  return state === undefined || state === 'open' || state === 'draft';
+}
+
+function deliveryPrs(session: StackSession): StackPrInfo[] {
+  return sessionPrs(session).filter(isDelivery);
+}
+
+function pickDeliveryPr(session: StackSession): StackPrInfo | undefined {
+  const prs = deliveryPrs(session);
+  let fallback: StackPrInfo | undefined;
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (isActivePr(pr)) return pr;
+    fallback ??= pr;
+  }
+  return fallback;
+}
+
+function dependencyPr(
+  upstream: StackSession,
+  target: StackSession,
+): StackPrInfo | undefined {
+  const deliveries = deliveryPrs(upstream);
+  if (deliveries.length !== 1) return undefined;
+  const pr = deliveries[0]!;
+  const repo = prRepoKey(pr);
+  if (!repo) return undefined;
+  if (deliveryPrs(target).some((other) => prRepoKey(other) !== repo)) {
+    return undefined;
+  }
+  return pr;
+}
+
+function inferredEdge(
+  candidates: readonly StackSession[],
+  branch: string,
+  repo?: string,
+): UpstreamEdge | undefined {
+  const edges = candidates
+    .map((upstream) => ({
+      upstream,
+      matches: matchingUpstreamPrs(upstream, branch, repo),
+    }))
+    .filter(({ matches }) => matches.length > 0);
+  if (!edges.length) {
+    return !repo && candidates.length
+      ? { upstream: lowestId(candidates) }
+      : undefined;
+  }
+  // Session IDs break navigation ties, never ties between sync destinations.
+  const { upstream, matches } = edges.reduce((best, edge) =>
+    edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
+  );
+  const snapshotConflict = conflictingBranchUpstreamSnapshots(
+    candidates,
+    branch,
+    repo,
+  );
+  if (
+    snapshotConflict ||
+    conflictingUpstreamPrs(edges.flatMap((edge) => edge.matches))
+  ) {
+    return { upstream, dependencyAmbiguous: true };
+  }
+  return { upstream, matchedPr: matches[0] };
 }
 
 /**
- * The delivered binding of `session` whose head names `branch`. A Git edge has
- * no target PR to take a repository from, and the candidate is already scoped to
- * the target's workspace, so the branch name alone identifies the binding —
- * deriving a repo from the session's newest open PR would reintroduce the very
- * borrow this avoids.
+ * A matching head only identifies an upstream PR if every delivery snapshot
+ * for that binding agrees across sessions. Filtering by head first would hide
+ * a conflicting snapshot with a different head from the ambiguity check.
  */
-function bindingForBranch(
-  session: StackSession,
+export function conflictingBranchUpstreamSnapshots(
+  sessions: readonly StackSession[],
   branch: string,
-): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
-  for (let i = prs.length - 1; i >= 0; i -= 1) {
-    const pr = prs[i]!;
-    if (pr.source === 'review') continue;
-    const head = pr.headRefName?.trim();
-    if (!head || isTrunkBranch(shortBranchName(head))) continue;
-    if (shortBranchName(head) === branch) return pr;
+  repo?: string,
+): boolean {
+  const byIdentity = new Map<string, StackPrInfo[]>();
+  const matchingIdentities = new Set<string>();
+  for (const session of sessions) {
+    for (const pr of deliveryPrs(session)) {
+      const identity =
+        prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+      const list = byIdentity.get(identity) ?? [];
+      list.push(pr);
+      byIdentity.set(identity, list);
+      const head = nonEmpty(pr.headRefName);
+      if (
+        head &&
+        shortBranchName(head) === branch &&
+        (!repo || prRepoKey(pr) === repo)
+      ) {
+        matchingIdentities.add(identity);
+      }
+    }
   }
-  return undefined;
+  return [...matchingIdentities].some((identity) =>
+    conflictingUpstreamPrs(byIdentity.get(identity)!),
+  );
 }
 
 /**
@@ -240,14 +352,183 @@ function bindingForBranch(
  * binding — the pill would show a stack the sync card cannot see.
  */
 function baseNamingPr(session: StackSession): StackPrInfo | undefined {
-  const prs = (session.prs ?? []) as readonly StackPrInfo[];
+  const prs = sessionPrs(session);
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (pr.source === 'review') continue;
-    if (!pr.baseRefName?.trim()) continue;
+    if (!isDelivery(pr)) continue;
+    if (!nonEmpty(pr.baseRefName)) continue;
+    if (!prRepoKey(pr)) return undefined;
     return pr;
   }
   return undefined;
+}
+
+function explicitEdgeHasGitEvidence(
+  targetPr: StackPrInfo,
+  upstreamPr: StackPrInfo,
+): boolean {
+  const targetRepo = prRepoKey(targetPr);
+  if (!targetRepo || targetRepo !== prRepoKey(upstreamPr)) return false;
+  const base = nonEmpty(targetPr.baseRefName);
+  const head = nonEmpty(upstreamPr.headRefName);
+  if (!base || !head) return false;
+  const shortBase = shortBranchName(base);
+  const shortHead = shortBranchName(head);
+  return (
+    !isTrunkBranch(shortBase) &&
+    !isTrunkBranch(shortHead) &&
+    shortBase === shortHead
+  );
+}
+
+function activeTargetPr(
+  deliveries: readonly StackPrInfo[],
+  matchedPr: StackPrInfo,
+) {
+  return [...deliveries]
+    .reverse()
+    .find((pr) => isActivePr(pr) && explicitEdgeHasGitEvidence(pr, matchedPr));
+}
+
+// A checkout or a sibling delivery can identify a session, but only the
+// selected delivery's own declaration can disambiguate a reused PR head.
+function ambiguousHead(candidates: readonly StackSession[], pr: StackPrInfo) {
+  const head = nonEmpty(pr.headRefName);
+  const repo = prRepoKey(pr);
+  if (!head || !repo) return false;
+  return inferredEdge(candidates, shortBranchName(head), repo)
+    ?.dependencyAmbiguous;
+}
+
+function hasDeclaration(pr: StackPrInfo) {
+  return (
+    pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined
+  );
+}
+
+function explicitPrDependency(
+  candidates: readonly StackSession[],
+  target: StackSession,
+): UpstreamEdge | null | undefined {
+  if (hasConflictingDeliverySnapshots(target)) return null;
+  const deliveries = deliveryPrs(target);
+  const allDeclaring = deliveries.filter(hasDeclaration);
+  if (allDeclaring.length === 0) return undefined;
+  if (!target.workspaceCwd) return null;
+  const activeDeclaring = allDeclaring.filter(isActivePr);
+  const terminalDeclaring = allDeclaring.filter((pr) => !isActivePr(pr));
+  const hasActiveDeclaration = activeDeclaring.length > 0;
+  const declaring = hasActiveDeclaration ? activeDeclaring : terminalDeclaring;
+  const validEntries: Array<{ pr: StackPrInfo; refKey: string }> = [];
+  for (const declaringPr of declaring) {
+    const declared = exactDeclaredDependency(declaringPr);
+    if (declared)
+      validEntries.push({ pr: declaringPr, refKey: declared.refKey });
+  }
+  if (validEntries.length === 0) {
+    return null;
+  }
+  const targetOwnedRefs = new Set(
+    deliveryPrs(target)
+      .map((pr) => prBindingIdentity(pr)?.url)
+      .filter((url): url is string => Boolean(url)),
+  );
+  const remainingEntries = validEntries.filter(
+    (entry) => !targetOwnedRefs.has(entry.refKey),
+  );
+  if (remainingEntries.length === 0) {
+    return null;
+  }
+  const refs = remainingEntries.map((entry) => entry.refKey);
+  const validDeclaring = remainingEntries.map((entry) => entry.pr);
+  const uniqueRefs = new Set(refs);
+  if (uniqueRefs.size !== 1) {
+    const owners = new Map<string, StackSession>();
+    for (const upstream of candidates) {
+      for (const pr of deliveryPrs(upstream)) {
+        const identity = prBindingIdentity(pr);
+        if (identity && uniqueRefs.has(identity.url)) {
+          owners.set(upstream.sessionId, upstream);
+        }
+      }
+    }
+    if (owners.size === 0) return null;
+    return {
+      upstream: lowestId([...owners.values()]),
+      targetPr: pickDeliveryPr(target),
+      dependencyOnly: true,
+      dependencyAmbiguous: true,
+    };
+  }
+  const refUrl = [...uniqueRefs][0]!;
+  const declaringTargetPr =
+    [...validDeclaring].reverse().find(isActivePr) ??
+    validDeclaring[validDeclaring.length - 1]!;
+  const ownerGroups = new Map<
+    string,
+    { upstream: StackSession; prs: StackPrInfo[] }
+  >();
+  for (const upstream of candidates) {
+    for (const pr of deliveryPrs(upstream)) {
+      const identity = prBindingIdentity(pr);
+      if (identity?.url !== refUrl) continue;
+      const key = `${upstream.sessionId}\u0000${identity.url}`;
+      const group = ownerGroups.get(key) ?? { upstream, prs: [] };
+      group.prs.push(pr);
+      ownerGroups.set(key, group);
+    }
+  }
+  const groups = [...ownerGroups.values()];
+  if (groups.length === 0) return null;
+  if (groups.some((group) => conflictingUpstreamPrs(group.prs))) {
+    return {
+      upstream: lowestId(groups.map((group) => group.upstream)),
+      targetPr: pickDeliveryPr(target),
+      dependencyOnly: true,
+      dependencyAmbiguous: true,
+    };
+  }
+  const matches = groups.map((group) => ({
+    upstream: group.upstream,
+    matchedPr: group.prs[0]!,
+  }));
+  if (matches.length === 1) {
+    const matchedPr = matches[0]!.matchedPr;
+    let targetPr = activeTargetPr(validDeclaring, matchedPr);
+    if (!targetPr && !ambiguousHead(candidates, matchedPr)) {
+      targetPr = activeTargetPr(
+        deliveries.filter((pr) => !hasDeclaration(pr)),
+        matchedPr,
+      );
+    }
+    targetPr ??= declaringTargetPr;
+    return {
+      ...matches[0],
+      targetPr,
+      ...(explicitEdgeHasGitEvidence(targetPr, matchedPr)
+        ? {}
+        : { dependencyOnly: true }),
+    };
+  }
+  return {
+    upstream: lowestId(matches.map((match) => match.upstream)),
+    targetPr: pickDeliveryPr(target),
+    dependencyOnly: true,
+    dependencyAmbiguous: true,
+  };
+}
+
+function declaredDependencyIds(session: StackSession): string[] {
+  const value = session.dependsOnSessionIds;
+  if (!Array.isArray(value)) return [];
+  return [
+    ...new Set(
+      value.filter(
+        (id): id is string =>
+          typeof id === 'string' && id.length > 0 && id !== session.sessionId,
+      ),
+    ),
+  ];
 }
 
 /**
@@ -261,53 +542,68 @@ function resolveUpstreamEdge(
   target: StackSession,
 ): UpstreamEdge | undefined {
   const targetPr = baseNamingPr(target);
-  const targetBase = targetPr?.baseRefName?.trim();
-  const targetRepo = targetPr ? prRepository(targetPr.url) : undefined;
-  const candidates = sessions.filter(
-    (session) =>
-      session.sessionId !== target.sessionId &&
-      session.workspaceCwd === target.workspaceCwd,
-  );
+  const targetBase = nonEmpty(targetPr?.baseRefName);
+  const targetRepo = targetPr ? prRepoKey(targetPr) : undefined;
+  const candidates = sessions
+    .filter(isStackSession)
+    .filter(
+      (session) =>
+        session.sessionId !== target.sessionId &&
+        session.workspaceCwd === target.workspaceCwd,
+    );
 
-  if (targetBase && !isTrunkBranch(shortBranchName(targetBase)) && targetRepo) {
-    const shortBase = shortBranchName(targetBase);
-    const byRef = candidates
-      .map((session) => ({
-        upstream: session,
-        matchedPr: matchingUpstreamPr(session, shortBase, targetRepo),
-      }))
-      .filter((edge) => edge.matchedPr !== undefined);
-    if (byRef.length > 0) {
-      return byRef.reduce((best, edge) =>
-        edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
-      );
+  const explicitPr = explicitPrDependency(candidates, target);
+  const suppressInferred = explicitPr === null;
+  if (explicitPr) return explicitPr;
+
+  if (
+    !suppressInferred &&
+    targetBase &&
+    !isTrunkBranch(shortBranchName(targetBase)) &&
+    targetRepo
+  ) {
+    const byRef = inferredEdge(
+      candidates,
+      shortBranchName(targetBase),
+      targetRepo,
+    );
+    if (byRef?.matchedPr?.state === 'merged') {
+      return {
+        ...byRef,
+        targetPr:
+          activeTargetPr(deliveryPrs(target), byRef.matchedPr) ?? targetPr,
+      };
     }
+    if (byRef) return byRef;
   }
 
-  const byBranch = candidates.filter((session) =>
-    branchBaseMatches(target, session),
-  );
-  if (byBranch.length > 0) {
-    const upstream = lowestId(byBranch);
-    // A Git edge names a branch, not a PR. Attach a binding only when its head
-    // actually names that branch; otherwise `upstreamPr` stays absent and the
-    // verdict degrades to `unknown` rather than borrowing the upstream's newest
-    // open PR, which may sit on unrelated work.
-    const base = baseBranch(target);
-    return {
-      upstream,
-      matchedPr: base
-        ? bindingForBranch(upstream, shortBranchName(base))
-        : undefined,
-    };
+  const base = baseBranch(target);
+  if (!suppressInferred && base) {
+    const byBranch = inferredEdge(
+      candidates.filter((session) => branchBaseMatches(target, session)),
+      shortBranchName(base),
+    );
+    if (byBranch?.matchedPr && ambiguousHead(candidates, byBranch.matchedPr)) {
+      return { upstream: byBranch.upstream, dependencyAmbiguous: true };
+    }
+    if (byBranch) return byBranch;
   }
 
-  const dependsOn = target.dependsOnSessionIds;
-  if (dependsOn?.length) {
+  const dependsOn = declaredDependencyIds(target);
+  if (dependsOn.length) {
     const byDependency = candidates.filter((session) =>
       dependsOn.includes(session.sessionId),
     );
-    if (byDependency.length > 0) return { upstream: lowestId(byDependency) };
+    if (byDependency.length > 0) {
+      const upstream = lowestId(byDependency);
+      const unique = dependsOn.length === 1 && byDependency.length === 1;
+      return {
+        upstream,
+        dependencyOnly: true,
+        dependencyAmbiguous: !unique,
+        matchedPr: unique ? dependencyPr(upstream, target) : undefined,
+      };
+    }
   }
   return undefined;
 }
@@ -330,7 +626,7 @@ function blockedReasons(
   pr: StackPrInfo | undefined,
 ): StackBlockedReason[] {
   const reasons: StackBlockedReason[] = [];
-  const activity = pr?.activity;
+  const activity = pr && isActivePr(pr) ? pr.activity : undefined;
   if (activity?.checks === 'failing') reasons.push('checks-failing');
   if (activity?.reviewDecision === 'changes_requested') {
     reasons.push('changes-requested');
@@ -366,10 +662,14 @@ export function deriveStackLifecycle(
   // newest open PR would drive the verdict, the blockers and the rebase prompt
   // from a branch that has nothing to do with this chain.
   const upstreamPr = edge.matchedPr;
-  const targetPr = stackPr(target);
+  const targetPr =
+    edge.targetPr ??
+    (edge.dependencyOnly ? pickDeliveryPr(target) : stackPr(target));
   const upstreamHeadSha = normalizeSha(upstreamPr?.activity?.headSha);
   const targetBaseCommit = normalizeSha(baseCommit(target));
-  const reasons = blockedReasons(upstream, upstreamPr);
+  const reasons = edge.dependencyAmbiguous
+    ? []
+    : blockedReasons(upstream, upstreamPr);
   const base: StackLifecycle = {
     state: 'unknown',
     upstream,
@@ -377,6 +677,7 @@ export function deriveStackLifecycle(
     ...(targetPr ? { targetPr } : {}),
     ...(upstreamHeadSha ? { upstreamHeadSha } : {}),
     ...(targetBaseCommit ? { targetBaseCommit } : {}),
+    ...(edge.dependencyOnly ? { dependencyOnly: true } : {}),
     blockedReasons: reasons,
   };
 
@@ -386,13 +687,20 @@ export function deriveStackLifecycle(
   // its base is behind, or offering another sync, is a false signal. The
   // non-actionable `up-to-date` verdict stays reachable either way.
   const downstreamInFlight = targetPr
-    ? targetPr.state === 'open'
+    ? isActivePr(targetPr)
     : branchBaseMatches(target, upstream);
+  // A dependency names work, not a Git base. Only blockers transfer.
+  if (edge.dependencyOnly) {
+    const active = targetPr ? isActivePr(targetPr) : !!upstreamPr;
+    return active && reasons.length > 0
+      ? { ...base, state: 'upstream-blocked' }
+      : base;
+  }
   // A retarget request is satisfied once the downstream PR no longer targets
   // the upstream branch. Without this the merged prompt keeps asking for a
   // retarget the operator already performed.
-  const downstreamBase = targetPr?.baseRefName?.trim();
-  const upstreamHead = upstreamPr?.headRefName?.trim();
+  const downstreamBase = nonEmpty(targetPr?.baseRefName);
+  const upstreamHead = nonEmpty(upstreamPr?.headRefName);
   // An absent upstream head removes this evidence tier; it must not make the
   // request permanent. A merged binding never re-enters the refresh sweep, so
   // its head ref can stay absent forever.
@@ -405,7 +713,8 @@ export function deriveStackLifecycle(
   }
   if (
     downstreamInFlight &&
-    upstreamPr?.state === 'open' &&
+    upstreamPr &&
+    isActivePr(upstreamPr) &&
     upstreamHeadSha &&
     targetBaseCommit &&
     !sameCommit(upstreamHeadSha, targetBaseCommit)
@@ -417,7 +726,8 @@ export function deriveStackLifecycle(
   }
   if (
     reasons.length === 0 &&
-    upstreamPr?.state === 'open' &&
+    upstreamPr &&
+    isActivePr(upstreamPr) &&
     upstreamHeadSha &&
     targetBaseCommit &&
     sameCommit(upstreamHeadSha, targetBaseCommit)
@@ -433,6 +743,25 @@ const ACTIONABLE_STATES: readonly StackLifecycleState[] = [
   'upstream-blocked',
 ];
 
+// Display ordering drops cycle edges. Both sync entry points need all paths,
+// including weaker evidence and the current header snapshot outside the page.
+function stackUpstreams(
+  workspace: readonly StackSession[],
+  current: StackSession,
+) {
+  const { edges } = collectStackCandidates(
+    workspace.includes(current) ? workspace : [...workspace, current],
+  );
+  const upstreamOf = new Map<string, string[]>();
+  for (const { downstream, upstream } of edges) {
+    if (downstream === upstream) continue;
+    const ids = upstreamOf.get(downstream);
+    if (ids) ids.push(upstream);
+    else upstreamOf.set(downstream, [upstream]);
+  }
+  return upstreamOf;
+}
+
 /**
  * Sessions in `anchor`'s workspace that sit directly downstream of it and need
  * attention. The anchor's own upstream chain is excluded, so a dependency cycle
@@ -443,23 +772,19 @@ export function collectStackDownstream(
   sessions: readonly StackSession[],
   anchor: StackSession,
 ): StackDownstream[] {
-  const ancestors = new Set<string>([anchor.sessionId]);
-  let current: StackSession | undefined = anchor;
-  while (current) {
-    const next: StackSession | undefined = resolveStackUpstream(
-      sessions,
-      current,
-    );
-    if (!next || ancestors.has(next.sessionId)) break;
-    ancestors.add(next.sessionId);
-    current = next;
+  const workspace = sessions
+    .filter(isStackSession)
+    .filter((session) => session.workspaceCwd === anchor.workspaceCwd);
+  const upstreamOf = stackUpstreams(workspace, anchor);
+  const excluded = new Set([anchor.sessionId]);
+  for (const id of excluded) {
+    for (const upstream of upstreamOf.get(id) ?? []) excluded.add(upstream);
   }
 
   const items: StackDownstream[] = [];
-  for (const target of sessions) {
-    if (ancestors.has(target.sessionId)) continue;
-    if (target.workspaceCwd !== anchor.workspaceCwd) continue;
-    const lifecycle = deriveStackLifecycle(sessions, target);
+  for (const target of workspace) {
+    if (excluded.has(target.sessionId)) continue;
+    const lifecycle = deriveStackLifecycle(workspace, target);
     if (!lifecycle || lifecycle.upstream.sessionId !== anchor.sessionId) {
       continue;
     }
@@ -476,11 +801,9 @@ export function collectStackDownstream(
 }
 
 /** Strip control characters and backticks, collapse whitespace. */
-function cleanToken(value: string | undefined): string {
-  return (value ?? '')
-    .replace(CONTROL_OR_BACKTICK, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+function cleanToken(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(CONTROL_OR_BACKTICK, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function promptToken(value: string | undefined): string {
@@ -495,8 +818,12 @@ function promptToken(value: string | undefined): string {
 const SAFE_REF = /^[A-Za-z0-9._/+-]+$/;
 
 function refToken(value: string | undefined): string {
-  const token = cleanToken(value);
-  return token.length <= MAX_PROMPT_TOKEN && SAFE_REF.test(token) ? token : '';
+  const token = value ?? '';
+  return token.length <= MAX_PROMPT_TOKEN &&
+    !token.startsWith('-') &&
+    SAFE_REF.test(token)
+    ? token
+    : '';
 }
 
 /**
@@ -504,12 +831,74 @@ function refToken(value: string | undefined): string {
  * prompt adds `origin/` itself. Strip the prefix here so the instruction never
  * reads `origin/origin/main`.
  */
-function branchRefToken(value: string | undefined): string {
-  return value === undefined ? '' : refToken(shortBranchName(value));
+export function branchRefToken(value: string | undefined): string {
+  if (typeof value !== 'string' || value.search(CONTROL_OR_BACKTICK) >= 0)
+    return '';
+  const trimmed = nonEmpty(value);
+  return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
-function shortId(sessionId: string): string {
-  return sessionId.slice(0, 8);
+export function upstreamChainCycles(
+  sessions: readonly StackSession[],
+  target: StackSession,
+  upstream: StackSession,
+): boolean {
+  const workspace = sessions
+    .filter(isStackSession)
+    .filter((session) => session.workspaceCwd === target.workspaceCwd);
+  const upstreamOf = stackUpstreams(workspace, target);
+  const direct = new Set(upstreamOf.get(target.sessionId) ?? []);
+  direct.add(upstream.sessionId);
+  const reachesTarget = (startId: string): boolean => {
+    const visited = new Set<string>();
+    const pending = [startId];
+    while (pending.length) {
+      const id = pending.pop()!;
+      if (id === target.sessionId) return true;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      pending.push(...(upstreamOf.get(id) ?? []));
+    }
+    return false;
+  };
+  return [...direct].some(reachesTarget);
+}
+
+export function pendingRetarget(
+  sessions: readonly StackSession[],
+  target: StackSession,
+) {
+  if (
+    !target.prs?.some(
+      (pr) => isDelivery(pr) && isActivePr(pr) && pr.baseRefName,
+    )
+  )
+    return;
+  const lifecycle = deriveStackLifecycle(sessions, target);
+  if (lifecycle?.state !== 'upstream-merged-retarget') return;
+  const { upstreamPr, targetPr } = lifecycle;
+  if (!upstreamPr || !targetPr?.state) return;
+  const repo = prRepoKey(targetPr);
+  const from = branchRefToken(targetPr.baseRefName);
+  const to = branchRefToken(upstreamPr.baseRefName);
+  const targetHead = branchRefToken(targetPr.headRefName);
+  if (
+    !repo ||
+    repo !== prRepoKey(upstreamPr) ||
+    !from ||
+    !to ||
+    from === to ||
+    from !== branchRefToken(upstreamPr.headRefName) ||
+    (targetHead !== '' && to === targetHead) ||
+    targetPr.number === upstreamPr.number ||
+    upstreamChainCycles(sessions, target, lifecycle.upstream)
+  )
+    return;
+  return { lifecycle, from, to, repo, upstreamPr, targetPr };
+}
+
+function shortId(sessionId: unknown): string {
+  return typeof sessionId === 'string' ? sessionId.slice(0, 8) : '';
 }
 
 function describeSession(session: StackSession): string {
@@ -541,9 +930,9 @@ export function buildStackSyncFollowUpPrompt(
   // A matched binding owns the instruction. When its head is unusable in a
   // command position, drop the branch clause instead of naming the upstream's
   // current checkout, which may have moved off the branch this edge depends on.
-  const upstreamRef =
-    refToken(upstreamPr?.headRefName) ||
-    (upstreamPr ? '' : branchRefToken(ownBranch(upstream)));
+  const upstreamRef = branchRefToken(
+    upstreamPr ? upstreamPr.headRefName : ownBranch(upstream),
+  );
   const upstreamPrLabel = upstreamPr ? `PR #${upstreamPr.number}` : 'no PR';
   const targetBase = refToken(baseBranch(target));
   const targetCommit = lifecycle.targetBaseCommit;
@@ -556,28 +945,40 @@ export function buildStackSyncFollowUpPrompt(
     }.`,
   ];
   let step: string;
+  let checksStep =
+    '4. Run the targeted checks for the files this branch changes.';
+  let finalStep =
+    '5. Report the result. Do not force-push without explicit human approval and do not skip conflict checks: if the rebase conflicts, stop and list the conflicting files.';
+  const fetchStep =
+    state === 'upstream-updated-stale' && upstreamRef
+      ? `Run git fetch origin refs/heads/${upstreamRef}. If it fails, stop and report.`
+      : 'Run git fetch origin. If it fails, stop and report.';
   if (state === 'upstream-merged-retarget') {
-    const declaredBase = nonEmpty(upstreamPr?.baseRefName);
-    const mergedBase = declaredBase
-      ? refToken(declaredBase)
-      : branchRefToken(baseBranch(upstream));
+    const mergedBase = branchRefToken(
+      nonEmpty(upstreamPr?.baseRefName) ?? baseBranch(upstream),
+    );
     lines.push(
       `Upstream state: merged${headSha ? ` at commit ${headSha}` : ''}.`,
     );
+    step = mergedBase
+      ? `Rebase this branch onto origin/${mergedBase}.`
+      : `Read the base branch of upstream ${upstreamPrLabel} and rebase this branch onto it.`;
+    checksStep =
+      '4. Run the targeted checks for the files this branch changes. If the rebase conflicts or the checks fail, stop and report the conflicting files or failures before continuing.';
     // The state also fires for a downstream with no PR at all (its checkout is
     // still on the upstream branch). Naming a retarget there would instruct an
     // action on a PR the session never opened.
     const retarget = lifecycle.targetPr
-      ? `, then retarget this PR's base to ${mergedBase || 'it'}`
+      ? ` and retarget this PR's base to ${mergedBase || 'the new base branch'}`
       : '';
-    step = mergedBase
-      ? `Rebase this branch onto origin/${mergedBase}${retarget}.`
-      : `Read the base branch of upstream ${upstreamPrLabel} and rebase this branch onto it${retarget}.`;
+    finalStep = `5. Report the result and stop. Wait for explicit human confirmation before pushing or changing any GitHub PR base; once the user confirms, push the rebased branch${retarget}. Do not force-push without explicit human approval and do not skip conflict checks.`;
   } else {
-    lines.push(`Upstream state: new commits at ${headSha}.`);
+    lines.push(
+      `Observed upstream head: ${headSha}. The creation base does not establish current ancestry.`,
+    );
     step = upstreamRef
-      ? `Rebase this branch onto origin/${upstreamRef} so it includes upstream commit ${headSha}.`
-      : `Rebase this branch so it includes upstream commit ${headSha}.`;
+      ? `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git rev-parse --verify ${headSha}^{commit} and git rev-parse --verify FETCH_HEAD^{commit}. If either fails or their commit ids differ, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch onto ${headSha} to include it.`
+      : `Run git rev-parse --is-shallow-repository. Unless it returns false, stop and report. Run git merge-base --is-ancestor ${headSha} HEAD. On exit 0 (already included) or error, stop and report. Only on exit 1, rebase this branch to include ${headSha}.`;
   }
   lines.push(
     `Downstream (you): ${describeSession(target)}${
@@ -586,10 +987,10 @@ export function buildStackSyncFollowUpPrompt(
     '',
     'Do this in order:',
     '1. Run git status. If the worktree is dirty, stop and report; do not stash or discard changes.',
-    '2. Run git fetch origin.',
+    `2. ${fetchStep}`,
     `3. ${step}`,
-    '4. Run the targeted checks for the files this branch changes.',
-    '5. Report the result. Do not force-push without explicit human approval and do not skip conflict checks: if the rebase conflicts, stop and list the conflicting files.',
+    checksStep,
+    finalStep,
   );
   return lines.join('\n');
 }

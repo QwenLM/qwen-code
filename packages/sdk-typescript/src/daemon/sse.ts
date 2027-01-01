@@ -122,7 +122,7 @@ export function normalizeSseReadIdleTimeoutMs(
  * `DaemonEvent`s.
  *
  * Field handling follows the EventSource spec subset the daemon emits
- * (`packages/cli/src/serve/server.ts` `formatSseFrame`):
+ * (`packages/serve/src/server.ts` `formatSseFrame`):
  *   - Frames are separated by a blank line. Both `\n\n` and `\r\n\r\n`
  *     are accepted; CRLF can show up when an intermediary (corporate
  *     proxy, some Node http servers) normalizes line endings.

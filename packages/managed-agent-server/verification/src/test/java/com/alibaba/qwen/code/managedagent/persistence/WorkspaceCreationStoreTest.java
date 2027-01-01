@@ -1,27 +1,40 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.api.ApiExceptionHandler;
+import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
+import com.alibaba.qwen.code.managedagent.api.RequestIdFilter;
+import com.alibaba.qwen.code.managedagent.api.TenantContextArgumentResolver;
+import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ManagedArtifactReader;
+import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
@@ -33,7 +46,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class WorkspaceCreationStoreTest {
     @TempDir
@@ -46,7 +63,7 @@ class WorkspaceCreationStoreTest {
 
     protected DataSource dataSource() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000", "sa", "");
         ManagedSchema.initialize(source);
         return source;
     }
@@ -61,9 +78,13 @@ class WorkspaceCreationStoreTest {
         properties.getRuntimeBroker().setVerifiedWorkspaceRecoveryEnabled(true);
         registry = new JdbcManagedWorkspaceRegistry(jdbc);
         guard = new WorkspaceStorageGuard(jdbc, new DataSourceTransactionManager(source), properties,
-                path -> new StorageIdentityReader.Identity(path.toString(), "test-host", "device",
-                        Files.readAttributes(path, BasicFileAttributes.class).fileKey().toString(),
-                        "2026-10-15T00:00:00.123456789Z"));
+                path -> {
+                    var attributes = Files.readAttributes(path, "unix:dev,ino");
+                    return new StorageIdentityReader.Identity(path.toString(), "a".repeat(64),
+                            Long.toUnsignedString(((Number) attributes.get("dev")).longValue()),
+                            Long.toUnsignedString(((Number) attributes.get("ino")).longValue()),
+                            "2026-10-15T00:00:00.123456789Z");
+                });
     }
 
     protected WorkspaceCreationStore store(WorkspaceStorageGuard storage) {
@@ -96,6 +117,211 @@ class WorkspaceCreationStoreTest {
         guard.verify(binding(first.workspaceId()));
         jdbc.update("UPDATE ma_workspace SET state = 'REMOVED' WHERE workspace_id = ?", first.workspaceId());
         assertThat(guard.createdStorageRoot("tenant", storage)).isEqualTo(root);
+    }
+
+    @Test
+    void webShellActionsKeepFilesAndClosedHistoryButHideTheRetiredGroup() throws Exception {
+        var json = new ObjectMapper();
+        var creation = store(guard);
+        var controller = new WorkspaceDiscoveryController(new WorkspaceDiscoveryService(registry, json), creation,
+                properties, mock(ManagedArtifactReader.class));
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver())
+                .setControllerAdvice(new ApiExceptionHandler())
+                .addFilters(new RequestIdFilter(), new TenantContextFilter(json)).build();
+        String id = creation.create("tenant", "actor", "Before", "one").workspaceId();
+        String storage = storage(id);
+        Path file = Files.writeString(guard.createdStorageRoot("tenant", storage).resolve("kept"), "data");
+        String body = "{\"workspaceId\":\"" + id + "\"}";
+        mvc.perform(action("query", "{}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].capabilities.remove").value(true));
+        mvc.perform(action("rename", "{\"workspaceId\":\"" + id + "\",\"displayName\":true}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(action("rename", "{\"workspaceId\":\"" + id + "\",\"displayName\":\"  After  \"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(true));
+        mvc.perform(action("get", body)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayName").value("After"))
+                .andExpect(jsonPath("$.capabilities.rename").value(true));
+        assertThat(store(guard).create("tenant", "actor", "Before", "one").displayName()).isEqualTo("After");
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, workspace_id, workspace_storage_id, status,"
+                + " workspace_generation, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref,"
+                + " gmt_create, gmt_modified) VALUES ('tenant', 'history', 'qwen-code', ?, ?, 'CLOSED', 1, '.', 'context', 1, 'config', 'policy', 1, 1)", id, storage);
+        String list = "SELECT session_id FROM ma_session" + AgentStoreRows.AUTHORIZED_SESSION_WHERE;
+        assertThat(jdbc.queryForList(list, String.class, "tenant", "actor", "actor")).containsExactly("history");
+        mvc.perform(action("remove", "{\"workspaceId\":\"" + id + "\",\"force\":true}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(action("remove", body)).andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(true));
+        mvc.perform(action("query", "{}")).andExpect(jsonPath("$.data.length()").value(0));
+        mvc.perform(action("get", body)).andExpect(status().isNotFound());
+        assertThat(jdbc.queryForList(list, String.class, "tenant", "actor", "actor")).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT status FROM ma_session WHERE session_id = 'history'", String.class)).isEqualTo("CLOSED");
+        assertThat(Files.readString(file)).isEqualTo("data");
+        assertThatThrownBy(() -> new TransactionTemplate(new DataSourceTransactionManager(source)).execute(status ->
+                registry.resolveForCreation("tenant", "actor", new WorkspaceSelection(id, "."))))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        mvc.perform(action("removed/query", "{}"))
+                .andExpect(jsonPath("$.data[0].workspaceId").value(id));
+        mvc.perform(action("restore", body)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.displayName").value("After"))
+                .andExpect(jsonPath("$.state").value("active"));
+        assertThat(jdbc.queryForList(list, String.class, "tenant", "actor", "actor")).containsExactly("history");
+        assertThat(Files.readString(file)).isEqualTo("data");
+    }
+
+    @Test
+    void restoresOnlyTheOriginalImportedProjectAfterExplicitConfirmation() throws Exception {
+        Path project = localProject("first");
+        Path sibling = localProject("second");
+        var creation = store(guard);
+        var original = importProject(project, "import");
+        String id = original.workspaceId();
+        creation.remove("tenant", "actor", id);
+        assertThat(creation.removed("tenant", "actor", project.toString()))
+                .containsExactly(new WorkspaceCreationStore.RemovedWorkspace(id, original.displayName()));
+        assertThat(creation.removed("tenant", "actor", sibling.toString())).isEmpty();
+        assertThat(creation.removed("tenant", "other", null)).isEmpty();
+        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, sibling.toString()))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        assertThatThrownBy(() -> creation.restore("foreign", "actor", id, null))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_not_found"));
+        jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR'");
+        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, null))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_not_found"));
+        jdbc.update("UPDATE ma_workspace_access SET role = 'OWNER'");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = ?", StorageOwnerMembership.gitHolder("a".repeat(64)));
+        assertThatThrownBy(() -> creation.restore("tenant", "actor", id, null))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        assertThat(registry.findReadable("tenant", "actor", id).state()).isEqualTo("REMOVED");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = NULL");
+        assertThat(creation.restore("tenant", "actor", id, project.toString())).isEqualTo(original);
+        assertThat(creation.removed("tenant", "actor", null)).isEmpty();
+        assertThat(Files.readString(project.resolve("README.md"))).isEqualTo("existing content");
+    }
+
+    private static MockHttpServletRequestBuilder action(String verb, String body) {
+        return post("/api/agent/web-shell/v1/workspaces/" + verb).header(TenantContextFilter.HEADER, "tenant")
+                .contentType(MediaType.APPLICATION_JSON).content(body).principal(new AuthenticatedTenantActor() {
+                    public String getName() { return "actor"; }
+                    public String tenantId() { return "tenant"; }
+                    public String actorId() { return "actor"; }
+                });
+    }
+
+    @Test
+    void actionsRecheckOwnershipDefaultAndFencesAfterDiscovery() {
+        var creation = store(guard);
+        String id = creation.create("tenant", "actor", "Before", "one").workspaceId();
+        assertThat(creation.actions("tenant", "actor", List.of(id)).get(id).remove()).isTrue();
+        assertThatThrownBy(() -> creation.rename("foreign", "actor", id, "After"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_not_found"));
+        assertThatThrownBy(() -> creation.rename("tenant", "actor", id, "bad\nname"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("invalid_workspace_name"));
+        jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR'");
+        assertThat(creation.actions("tenant", "actor", List.of(id))).isEmpty();
+        assertThatThrownBy(() -> creation.rename("tenant", "actor", id, "After")).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id)).isInstanceOf(ManagedAgentException.class);
+        jdbc.update("UPDATE ma_workspace_access SET role = 'OWNER'");
+        jdbc.update("UPDATE ma_workspace SET is_default = TRUE");
+        assertThat(creation.actions("tenant", "actor", List.of(id)).get(id).remove()).isFalse();
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id)).isInstanceOf(ManagedAgentException.class);
+        jdbc.update("UPDATE ma_workspace SET is_default = FALSE");
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = ?", StorageOwnerMembership.gitHolder("a".repeat(64)));
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id)).isInstanceOf(ManagedAgentException.class);
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = NULL");
+        creation.create("tenant", "actor", "Alias", "two", id, ".");
+        var shared = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(shared.sharedStorage()).isTrue();
+        assertThat(shared.remove()).isFalse();
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id)).isInstanceOf(ManagedAgentException.class);
+        assertThat(registry.findReadable("tenant", "actor", id).displayName()).isEqualTo("Before");
+    }
+
+    @Test
+    void actionsReportBusySeparatelyAndTerminalHistoryDoesNotBlock() {
+        var creation = store(guard);
+        String id = creation.create("tenant", "actor", "Before", "terminal").workspaceId();
+        String storage = storage(id);
+        assertThat(creation.actions("tenant", "actor", List.of(id)).get(id))
+                .isEqualTo(new WorkspaceCreationStore.Actions(true, true, false, false));
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, workspace_id, workspace_storage_id, status,"
+                + " workspace_generation, cwd_relative, context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref,"
+                + " gmt_create, gmt_modified) VALUES ('tenant', 'live', 'qwen-code', ?, ?, 'ACTIVE', 1, '.', 'context', 1, 'config', 'policy', 1, 1)",
+                id, storage);
+        var busy = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(busy.remove()).isFalse();
+        assertThat(busy.blocked()).isTrue();
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE session_id = 'live'");
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind, tenant_id,"
+                + " workspace_id, session_id, target_kind, target_id, execution_call_id, request_json, request_digest, phase,"
+                + " state, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'scope', 'projection', 'TOOL_RESULT_PROJECTION',"
+                + " 'tenant', ?, 'live', 'TOOL_EXECUTION', 'target', 'call', '{}', 'digest', 'PROJECTING', 'READY', 1, 1)",
+                ManagedSchemaKeys.key("projection"), id);
+        jdbc.update("INSERT INTO ma_schedule (tenant_id, schedule_id, session_id, workspace_id, actor_id, record_revision,"
+                + " definition_revision, definition_digest, goal, cron, timezone, session_mode, overlap, catch_up, is_enabled,"
+                + " state, armed_at, gmt_create, gmt_modified) VALUES ('tenant', 'retired', 'live', ?, 'actor', 1, 1, ?,"
+                + " 'goal', '* * * * *', 'UTC', 'reuse', 'skip', 'skip', 0, 'retired', 1, 1, 1)", id, "a".repeat(64));
+        for (String[] settled : List.of(
+                new String[] {"upload", "WORKSPACE_UPLOAD", "completed"},
+                new String[] {"watch", "PR_WATCH_INJECT", "admitted"},
+                new String[] {"quarantined", "TOOL_RESULT_PROJECTION", "QUARANTINED"},
+                new String[] {"recovery", "WORKSPACE_RECOVERY", "SEALED"},
+                new String[] {"invalidated", "WORKSPACE_RECOVERY", "INVALIDATED"},
+                new String[] {"import-expired", "SESSION_IMPORT", "EXPIRED"})) {
+            jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                    + " tenant_id, workspace_id, session_id, target_kind, target_id, execution_call_id, request_json,"
+                    + " request_digest, phase, state, gmt_create, gmt_modified) VALUES (?, 'SESSION', 'scope', ?, ?,"
+                    + " 'tenant', ?, 'live', 'TOOL_EXECUTION', 'target', 'call', '{}', 'digest', 'DONE', ?, 1, 1)",
+                    ManagedSchemaKeys.key(settled[0]), settled[0], settled[1], id, settled[2]);
+        }
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                + " error_code, gmt_create, gmt_modified) VALUES ('tenant', 'live', 'frozen', 'prompt', '[]', ?,"
+                + " 'RUNNING', 'hosted_workflow_recovery_blocked', 1, 1)", "d".repeat(71));
+        jdbc.update("UPDATE ma_storage_owner SET member_count = 1");
+        var member = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(member.remove()).isFalse();
+        assertThat(member.blocked()).isTrue();
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        jdbc.update("UPDATE ma_storage_owner SET member_count = 0");
+        jdbc.update("INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id, tenant_id, workspace_id,"
+                + " workspace_generation, canonical_cwd, capability_digest, isolation_class,"
+                + " provisioner_kind, runtime_generation, binding_state, provision_seed_ciphertext,"
+                + " runtime_credential_ciphertext, attestation_generation, is_drain_requested,"
+                + " operation_generation, observation_generation, record_version, last_active_at)"
+                + " VALUES ('tool-binding', ?, ?, 'tenant', ?, 1, '/tmp/ws', ?, 'SESSION', 'local-process',"
+                + " 1, 'RELEASED', ?, ?, 1, 0, 1, 0, 1, 1)",
+                "req-tool".getBytes(StandardCharsets.UTF_8), "scope-tool".getBytes(StandardCharsets.UTF_8), id,
+                "cap-tool".getBytes(StandardCharsets.UTF_8), "seed".getBytes(StandardCharsets.UTF_8),
+                "cred".getBytes(StandardCharsets.UTF_8));
+        jdbc.update("INSERT INTO ma_tool_execution (execution_call_id, idempotency_key, binding_id,"
+                + " runtime_generation, harness_session_id, runtime_session_id, turn_id, tool_call_id,"
+                + " request_digest, reference_json, execution_state, last_sequence, is_cancel_requested,"
+                + " dispatch_generation, record_version) VALUES ('exec-open', 'idem-open', 'tool-binding',"
+                + " 1, 'live', 'rt-open', 'turn-1', 'cmd-1', 'sha256:digest', '{}', 'EXECUTING', 0, 0, 0, 0)");
+        var executing = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(executing.remove()).isFalse();
+        assertThat(executing.blocked()).isTrue();
+        assertThatThrownBy(() -> creation.remove("tenant", "actor", id))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        jdbc.update("UPDATE ma_tool_execution SET execution_state = 'SETTLED' WHERE execution_call_id = 'exec-open'");
+        var idle = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(idle.remove()).isTrue();
+        assertThat(idle.blocked()).isFalse();
+        creation.remove("tenant", "actor", id);
+        assertThat(creation.restore("tenant", "actor", id, null).state()).isEqualTo("ACTIVE");
+        jdbc.update("DELETE FROM ma_storage_owner WHERE tenant_id = 'tenant'");
+        var damaged = creation.actions("tenant", "actor", List.of(id)).get(id);
+        assertThat(damaged.remove()).isFalse();
+        assertThat(damaged.blocked()).isTrue();
     }
 
     @Test
@@ -154,8 +380,17 @@ class WorkspaceCreationStoreTest {
     }
 
     @Test
+    void createsWorkspaceWithCodePointBoundaryDisplayName() {
+        String emojiName = "a".repeat(127) + "😀";
+        assertThat(emojiName.length()).isEqualTo(129);
+        var created = store(guard).create("tenant", "actor", emojiName, "emoji-name");
+        assertThat(created.displayName()).isEqualTo(emojiName);
+        assertThat(store(guard).create("tenant", "actor", emojiName, "emoji-name")).isEqualTo(created);
+    }
+
+    @Test
     void validatesNamesAndDisabledConfiguration() {
-        for (String name : List.of(" ", "a\nb", "x".repeat(129))) {
+        for (String name : List.of(" ", "a\nb", "x".repeat(129), "a".repeat(128) + "😀")) {
             assertThatThrownBy(() -> store(guard).create("tenant", "actor", name, UUID.randomUUID().toString()))
                     .isInstanceOf(ManagedAgentException.class);
         }
@@ -198,6 +433,9 @@ class WorkspaceCreationStoreTest {
                         .selection(new WorkspaceSelection(created.workspaceId(), "."))
                         .build()));
         assertThat(admitted.sessionId()).isNotBlank();
+        assertThatThrownBy(() -> store(guard).remove("tenant", "actor", created.workspaceId()))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_unavailable"));
+        assertThat(registry.findReadable("tenant", "actor", created.workspaceId()).state()).isEqualTo("ACTIVE");
     }
 
     @Test
@@ -428,6 +666,74 @@ class WorkspaceCreationStoreTest {
     }
 
     @Test
+    void importsPlainDirectoryBesidePrivateStateWithoutRegisteringItsParent() throws Exception {
+        properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
+        Path project = Files.createDirectory(temp.resolve("Work")).toRealPath();
+        var created = importProject(project, "work");
+        String storage = storage(created.workspaceId());
+        assertThat(created.defaultCwdRelative()).isEqualTo(".");
+        assertThat(new WorkspaceCreationRoots(jdbc, properties).resolve("tenant", storage, false)).isEqualTo(project);
+        guard.verify(new ContextBinding("tenant", created.workspaceId(), 1, storage, ".", "config", 1));
+        assertThat(importProject(project, "work")).isEqualTo(created);
+        assertThatThrownBy(() -> importProject(project.getParent(), "parent"))
+                .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+        for (boolean gitFile : List.of(false, true)) {
+            Path worktree = Files.createDirectory(temp.resolve("git-worktree-" + gitFile)).toRealPath();
+            if (gitFile) {
+                Files.writeString(worktree.resolve(".git"), "gitdir: /elsewhere\n");
+            } else {
+                Files.createDirectory(worktree.resolve(".git"));
+            }
+            assertThatThrownBy(() -> importProject(worktree, "worktree-" + gitFile))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+            Path child = Files.createDirectory(worktree.resolve("sub")).toRealPath();
+            assertThatThrownBy(() -> importProject(child, "worktree-child-" + gitFile))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+        }
+    }
+
+    @Test
+    void importsWritableProjectBesidePrivateStateInsideReadOnlyParent() throws Exception {
+        properties.getRuntimeBroker().setLocalDirectoryImportEnabled(true);
+        Path parent = Files.createDirectory(temp.resolve("parent")).toRealPath();
+        Path project = Files.createDirectory(parent.resolve("Work")).toRealPath();
+        Path second = Files.createDirectory(parent.resolve("Work2")).toRealPath();
+        Path readOnlyProject = Files.createDirectory(parent.resolve("ReadOnlyWork")).toRealPath();
+        Path privateRuntime = Files.createDirectory(parent.resolve("runtime"));
+        Path privateCreated = Files.createDirectory(parent.resolve("created"));
+        properties.getRuntimeBroker().setStateDirectory(privateRuntime.toString());
+        properties.getRuntimeBroker().setWorkspaceCreationRoot(privateCreated.toString());
+        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(parent));
+            var created = importProject(project, "work");
+            assertThat(created.defaultCwdRelative()).isEqualTo(".");
+            assertThat(new WorkspaceCreationRoots(jdbc, properties)
+                    .resolve("tenant", storage(created.workspaceId()), false)).isEqualTo(project);
+
+            Path otherState = Files.createDirectory(temp.resolve("other-state")).toRealPath();
+            Path otherCreated = Files.createDirectory(temp.resolve("other-created")).toRealPath();
+            properties.getRuntimeBroker().setStateDirectory(otherState.toString());
+            properties.getRuntimeBroker().setWorkspaceCreationRoot(otherCreated.toString());
+            assertThatThrownBy(() -> importProject(second, "public-parent"))
+                    .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+
+            properties.getRuntimeBroker().setStateDirectory(privateRuntime.toString());
+            properties.getRuntimeBroker().setWorkspaceCreationRoot(privateCreated.toString());
+            Files.setPosixFilePermissions(readOnlyProject, PosixFilePermissions.fromString("r-xr-xr-x"));
+            try {
+                org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(readOnlyProject));
+                assertThatThrownBy(() -> importProject(readOnlyProject, "readonly-project"))
+                        .hasFieldOrPropertyWithValue("code", "invalid_local_directory");
+            } finally {
+                Files.setPosixFilePermissions(readOnlyProject, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+        } finally {
+            Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxr-xr-x"));
+        }
+    }
+
+    @Test
     void importsASecondProjectWithoutRegisteringHeldParentAgain() throws Exception {
         Path first = localProject("first");
         Path second = localProject("second");
@@ -453,6 +759,35 @@ class WorkspaceCreationStoreTest {
         assertThatThrownBy(() -> importProject(first, "same")).hasFieldOrPropertyWithValue("code", "workspace_not_found");
         assertThatThrownBy(() -> importProject(first, "new")).isInstanceOf(RuntimeException.class);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace_access", Integer.class)).isZero();
+    }
+
+    @Test
+    void webShellCreateRefusesRemovedReplayAndSiblingImportWithStorageRemovedConflict() throws Exception {
+        Path first = localProject("first");
+        Path second = localProject("second");
+        var json = new ObjectMapper();
+        var creation = store(guard);
+        var mvc = MockMvcBuilders.standaloneSetup(new WorkspaceDiscoveryController(
+                new WorkspaceDiscoveryService(registry, json), creation, properties, mock(ManagedArtifactReader.class)))
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver())
+                .setControllerAdvice(new ApiExceptionHandler())
+                .addFilters(new RequestIdFilter(), new TenantContextFilter(json)).build();
+        String body = "{\"displayName\":\"first\",\"idempotencyKey\":\"same-key\",\"localPath\":\"" + first + "\"}";
+        String createdBody = mvc.perform(action("create", body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String removedId = json.readTree(createdBody).get("workspaceId").asText();
+        creation.remove("tenant", "actor", removedId);
+
+        mvc.perform(action("create", body))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("workspace_storage_removed"))
+                .andExpect(jsonPath("$.error.message").value("A removed workspace still owns this folder's storage. Restore it before importing another folder from the same parent directory."))
+                .andExpect(jsonPath("$.error.removedWorkspaceId").value(removedId));
+        mvc.perform(action("create", "{\"displayName\":\"second\",\"idempotencyKey\":\"sibling-key\",\"localPath\":\""
+                        + second + "\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("workspace_storage_removed"))
+                .andExpect(jsonPath("$.error.removedWorkspaceId").value(removedId));
     }
 
     @Test
@@ -563,6 +898,69 @@ class WorkspaceCreationStoreTest {
         properties.getRuntimeBroker().setStateDirectory(project.getParent().resolve("private-runtime").toString());
         assertThatThrownBy(() -> new WorkspaceCreationRoots(jdbc, properties).resolve("tenant", storage(created.workspaceId()), false))
                 .hasFieldOrPropertyWithValue("code", "workspace_unavailable");
+    }
+
+    @Test
+    void siblingImportAfterRemovingOwnerGuidesRestoreWithoutLeakingOrCreatingReceipts() throws Exception {
+        Path first = localProject("first");
+        Path second = localProject("second");
+        var creation = store(guard);
+        var original = importProject(first, "first-a");
+        creation.remove("tenant", "actor", original.workspaceId());
+        int receipts = jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt", Integer.class);
+        int workspaces = jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class);
+
+        assertThatThrownBy(() -> importProject(second, "second-b"))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_storage_removed");
+                    assertThat(error.getDetails()).containsEntry("removedWorkspaceId", original.workspaceId());
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt", Integer.class))
+                .isEqualTo(receipts);
+        assertThatThrownBy(() -> store(guard).create("tenant", "other", "second", "other-b", null, null,
+                second.toString()))
+                .isInstanceOfSatisfying(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isEqualTo(workspaces);
+        assertThat(creation.removed("tenant", "actor", second.toString())).isEmpty();
+
+        assertThat(creation.restore("tenant", "actor", original.workspaceId(), first.toString()))
+                .isEqualTo(original);
+        var sibling = importProject(second, "second-b");
+        assertThat(sibling.defaultCwdRelative()).isEqualTo("second");
+        assertThat(storage(sibling.workspaceId())).isEqualTo(storage(original.workspaceId()));
+    }
+
+    @Test
+    void pendingLocalRootRetryCannotAliasOverRestoredOwnerStorage() throws Exception {
+        Path first = localProject("first");
+        Path second = localProject("second");
+        var interrupted = spy(guard);
+        org.mockito.Mockito.doThrow(new IllegalStateException("interrupted"))
+                .when(interrupted).registerCreated(anyString(), anyString(), anyString());
+        assertThatThrownBy(() -> store(interrupted).create("tenant", "actor", "first", "pending-k1", null, null,
+                first.toString())).isInstanceOf(IllegalStateException.class);
+        String pendingJson = jdbc.queryForObject(
+                "SELECT result_json FROM ma_request_receipt WHERE state = 'PENDING'", String.class);
+        String pendingStorage = new ObjectMapper().readTree(pendingJson).get("storageId").asText();
+
+        var owner = importProject(second, "completed-owner");
+        var creation = store(guard);
+        creation.remove("tenant", "actor", owner.workspaceId());
+        assertThatThrownBy(() -> importProject(first, "pending-k1"))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_storage_removed"));
+        assertThat(creation.restore("tenant", "actor", owner.workspaceId(), second.toString())).isEqualTo(owner);
+
+        assertThatThrownBy(() -> guard.registerCreated("tenant", pendingStorage, UUID.randomUUID().toString()))
+                .isInstanceOf(RuntimeException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage", Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_workspace", Integer.class)).isEqualTo(1);
+        creation.remove("tenant", "actor", owner.workspaceId());
+        assertThat(creation.restore("tenant", "actor", owner.workspaceId(), second.toString())).isEqualTo(owner);
     }
 
     private ContextBinding binding(String workspace) {

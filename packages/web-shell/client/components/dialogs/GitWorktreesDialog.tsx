@@ -43,6 +43,7 @@ import {
   DEFAULT_CLEANUP_CONCURRENCY,
   runBatchWorktreeCleanup,
 } from './worktree-cleanup/worktree-cleanup-runner';
+import { WorktreeFacts } from './worktree-cleanup/WorktreeFacts';
 import { WorktreeCleanupBar } from './worktree-cleanup/WorktreeCleanupBar';
 import {
   WorktreeCleanupWizard,
@@ -56,6 +57,14 @@ import {
   sameWorkspacePath,
   type WorktreeScope,
 } from './worktree-cleanup/worktree-ownership-scope';
+import { WorktreeReleasePanel } from './WorktreeReleasePanel';
+import type {
+  WorktreeReleaseExecuteRequest,
+  WorktreeReleasePreview,
+  WorktreeReleasePreviewRequest,
+  WorktreeReleaseResult,
+  WorktreeReleaseState,
+} from './worktree-release';
 import cleanupStyles from './worktree-cleanup/WorktreeCleanup.module.css';
 import styles from './GitWorktreesDialog.module.css';
 
@@ -133,6 +142,12 @@ function errorBody(error: unknown): Record<string, unknown> | null {
   return body && typeof body === 'object'
     ? (body as Record<string, unknown>)
     : null;
+}
+
+function errorMessage(error: unknown): string {
+  const detail = errorBody(error)?.['error'];
+  if (typeof detail === 'string' && detail.length > 0) return detail;
+  return error instanceof Error ? error.message : String(error);
 }
 
 function baseName(target: string): string {
@@ -265,8 +280,10 @@ const WorktreeRow = memo(function WorktreeRow({
   batchBusy,
   removal,
   busy,
+  releaseBusy,
   onToggleSelect,
   onOpenSession,
+  onPreviewRelease,
   onRemove,
   onCancelRemove,
 }: {
@@ -280,8 +297,11 @@ const WorktreeRow = memo(function WorktreeRow({
   removal: RemoveState | null;
   /** A removal of THIS worktree is in flight, whichever row is confirming. */
   busy: boolean;
+  /** An artifact release preview, confirmation, or execution is in flight. */
+  releaseBusy: boolean;
   onToggleSelect: (path: string) => void;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+  onPreviewRelease?: (path: string) => void;
   onRemove: (path: string, force: boolean) => void;
   onCancelRemove: () => void;
 }) {
@@ -613,6 +633,20 @@ const WorktreeRow = memo(function WorktreeRow({
         )}
         {statusNode}
         <span className={styles.spacer} />
+        {onPreviewRelease && removable && !removal && (
+          <button
+            type="button"
+            className={styles.releaseBtn}
+            disabled={batchBusy || busy || releaseBusy}
+            onClick={() => onPreviewRelease(worktree.path)}
+            aria-label={t('worktreeOps.release.previewLabel', {
+              name: worktree.slug ?? baseName(worktree.path),
+            })}
+            data-testid="worktree-release-preview-trigger"
+          >
+            {t('worktreeOps.release.preview')}
+          </button>
+        )}
         {removable && !removal && !busy && (
           <button
             type="button"
@@ -627,6 +661,7 @@ const WorktreeRow = memo(function WorktreeRow({
         )}
       </div>
       <div className={styles.path}>{worktree.path}</div>
+      <WorktreeFacts entry={governance} />
       {hasSessionRow && (
         <div className={styles.sessions}>
           {sessionDisplay.chips.map((chip) => (
@@ -683,8 +718,16 @@ export function GitWorktreesContent({
   onOpenSession,
   onNewWorktreeSession,
   onSubtitleChange,
+  onPreviewRelease,
+  onExecuteRelease,
 }: {
   workspaceCwd: string;
+  onPreviewRelease?: (
+    request: WorktreeReleasePreviewRequest,
+  ) => Promise<WorktreeReleasePreview>;
+  onExecuteRelease?: (
+    request: WorktreeReleaseExecuteRequest,
+  ) => Promise<WorktreeReleaseResult>;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onNewWorktreeSession?: () => void;
   onSubtitleChange?: (subtitle: string | undefined) => void;
@@ -713,6 +756,8 @@ export function GitWorktreesContent({
     () => new Set(),
   );
   const [wizard, setWizard] = useState<WorktreeWizardState>({ stage: 'idle' });
+  const [release, setRelease] = useState<WorktreeReleaseState | null>(null);
+  const releaseRequestSeq = useRef(0);
   const batchAbortRef = useRef<AbortController | null>(null);
   const [removal, setRemoval] = useState<RemoveState | null>(null);
   // Outlives the row it is about: the removal succeeded, so the refresh that
@@ -749,6 +794,7 @@ export function GitWorktreesContent({
   );
   const governanceCacheRef = useRef(new Map<string, GovernanceCacheRecord>());
   const batchUnsupportedRef = useRef(false);
+  const statusEpochRef = useRef(0);
 
   const updateStatuses = useCallback(
     (update: Record<string, DaemonGitWorktreeStatus | null>) => {
@@ -759,16 +805,19 @@ export function GitWorktreesContent({
   );
 
   const resetStatuses = useCallback(() => {
+    statusEpochRef.current += 1;
     statusesRef.current = {};
     setStatuses({});
   }, []);
 
-  const pruneStatuses = useCallback((keep: ReadonlySet<string>) => {
+  // Clear failed probes with the list update so a retry is pending from the
+  // first render, before the status effect starts its request.
+  const pruneStatuses = useCallback((keep: (path: string) => boolean) => {
     const prev = statusesRef.current;
     const next: Record<string, DaemonGitWorktreeStatus | null> = {};
     let changed = false;
     for (const [key, value] of Object.entries(prev)) {
-      if (keep.has(key)) next[key] = value;
+      if (value !== null && keep(key)) next[key] = value;
       else changed = true;
     }
     if (!changed) return;
@@ -776,36 +825,30 @@ export function GitWorktreesContent({
     setStatuses(next);
   }, []);
 
-  const removePathsLocally = useCallback((paths: ReadonlySet<string>) => {
-    if (paths.size === 0) return;
-    setList((prev) =>
-      prev
-        ? {
-            ...prev,
-            worktrees: prev.worktrees.filter((w) => !paths.has(w.path)),
-          }
-        : prev,
-    );
-    const prevStatuses = statusesRef.current;
-    const nextStatuses: Record<string, DaemonGitWorktreeStatus | null> = {};
-    let statusesChanged = false;
-    for (const [key, value] of Object.entries(prevStatuses)) {
-      if (paths.has(key)) statusesChanged = true;
-      else nextStatuses[key] = value;
-    }
-    if (statusesChanged) {
-      statusesRef.current = nextStatuses;
-      setStatuses(nextStatuses);
-    }
-    setSelectedPaths((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      for (const path of paths) {
-        if (next.delete(path)) changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, []);
+  const removePathsLocally = useCallback(
+    (paths: ReadonlySet<string>) => {
+      if (paths.size === 0) return;
+      statusEpochRef.current += 1;
+      setList((prev) =>
+        prev
+          ? {
+              ...prev,
+              worktrees: prev.worktrees.filter((w) => !paths.has(w.path)),
+            }
+          : prev,
+      );
+      pruneStatuses((path) => !paths.has(path));
+      setSelectedPaths((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const path of paths) {
+          if (next.delete(path)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+    },
+    [pruneStatuses],
+  );
 
   const canBatchProbeStatuses = useCallback((): boolean => {
     const ws = client.workspaceByCwd(workspaceCwd);
@@ -837,6 +880,8 @@ export function GitWorktreesContent({
     setGovernanceFilter('all');
     setSelectedPaths(new Set());
     setWizard({ stage: 'idle' });
+    setRelease(null);
+    releaseRequestSeq.current += 1;
   }, [client, workspaceCwd, resetStatuses]);
 
   useEffect(
@@ -860,21 +905,21 @@ export function GitWorktreesContent({
     ])
       .then(([result, sessionList]) => {
         if (cancelled) return;
+        statusEpochRef.current += 1;
         listWorkspaceRef.current = workspaceCwd;
         setList(result);
         // Read after every removal that has succeeded — each one restarts
         // this read — so it already leaves out what they took.
         setGone(new Set());
         setSessions(sessionList);
-        pruneStatuses(
-          new Set(
-            result.available
-              ? result.worktrees
-                  .filter((w) => w.prunable === undefined && !w.bare)
-                  .map((w) => w.path)
-              : [],
-          ),
+        const keep = new Set(
+          result.available && canBatchProbeStatuses()
+            ? result.worktrees
+                .filter((w) => w.prunable === undefined && !w.bare)
+                .map((w) => w.path)
+            : [],
         );
+        pruneStatuses((path) => keep.has(path));
       })
       .catch(() => {
         if (!cancelled) setError(true);
@@ -885,7 +930,7 @@ export function GitWorktreesContent({
     return () => {
       cancelled = true;
     };
-  }, [client, workspaceCwd, generation, pruneStatuses]);
+  }, [client, workspaceCwd, generation, canBatchProbeStatuses, pruneStatuses]);
 
   // Working-tree state is one git process per worktree when probed singly;
   // fetch it after the list renders so a repository with hundreds of
@@ -896,6 +941,8 @@ export function GitWorktreesContent({
   useEffect(() => {
     if (!list?.available || listWorkspaceRef.current !== workspaceCwd) return;
     let cancelled = false;
+    const epoch = statusEpochRef.current;
+    const isCurrent = () => !cancelled && epoch === statusEpochRef.current;
     const ws = client.workspaceByCwd(workspaceCwd);
     const liveWorktrees = list.worktrees.filter(
       (w) => w.prunable === undefined && !w.bare,
@@ -908,7 +955,7 @@ export function GitWorktreesContent({
     const probeSinglePaths = async (paths: readonly string[]) => {
       const queue = [...paths];
       const worker = async () => {
-        while (!cancelled) {
+        while (isCurrent()) {
           const next = queue.shift();
           if (next === undefined) return;
           let status: DaemonGitWorktreeStatus | null;
@@ -917,7 +964,7 @@ export function GitWorktreesContent({
           } catch {
             status = null;
           }
-          if (cancelled) return;
+          if (!isCurrent()) return;
           updateStatuses({ [next]: status });
         }
       };
@@ -937,9 +984,7 @@ export function GitWorktreesContent({
     }
 
     const missingPaths = orderedPaths.filter(
-      (path) =>
-        statusesRef.current[path] === undefined ||
-        statusesRef.current[path] === null,
+      (path) => statusesRef.current[path] === undefined,
     );
     const runBatches = async () => {
       for (
@@ -947,15 +992,15 @@ export function GitWorktreesContent({
         index < missingPaths.length;
         index += STATUS_BATCH_SIZE
       ) {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         const chunk = missingPaths.slice(index, index + STATUS_BATCH_SIZE);
         let update: Record<string, DaemonGitWorktreeStatus | null>;
         try {
           const result = await ws.workspaceGitWorktreeStatuses(chunk);
-          if (cancelled) return;
+          if (!isCurrent()) return;
           update = batchStatusUpdates(chunk, result.items);
         } catch (err) {
-          if (cancelled) return;
+          if (!isCurrent()) return;
           if (isBatchStatusUnsupported(err)) {
             batchUnsupportedRef.current = true;
             await probeSinglePaths(missingPaths.slice(index));
@@ -963,7 +1008,7 @@ export function GitWorktreesContent({
           }
           update = Object.fromEntries(chunk.map((path) => [path, null]));
         }
-        if (cancelled) return;
+        if (!isCurrent()) return;
         updateStatuses(update);
       }
     };
@@ -1273,29 +1318,45 @@ export function GitWorktreesContent({
     return map;
   }, [governanceEntries]);
 
-  const governanceCounts = useMemo(
+  const q = filter.trim().toLowerCase();
+  const searchedEntries = useMemo(() => {
+    if (!q) return governanceEntries;
+    const matches = (text?: string | null) => text?.toLowerCase().includes(q);
+    return governanceEntries.filter(
+      ({ worktree, sessions }) =>
+        matches(worktree.path) ||
+        matches(worktree.branch) ||
+        matches(worktree.slug) ||
+        matches(worktree.ownerWorkspaceCwd) ||
+        matches(worktree.sessionSummary?.primarySessionTitle) ||
+        matches(worktree.sessionSummary?.primarySessionId) ||
+        sessions.some(
+          (session) =>
+            matches(session.sessionId) ||
+            matches(session.displayName) ||
+            session.prs?.some(
+              (pr) => matches(`#${pr.number}`) || matches(pr.url),
+            ),
+        ),
+    );
+  }, [governanceEntries, q]);
+  const scopeCounts = useMemo(
     () => computeGovernanceCounts(governanceEntries),
     [governanceEntries],
   );
-
-  const q = filter.trim().toLowerCase();
+  const governanceCounts = useMemo(
+    () =>
+      searchedEntries === governanceEntries
+        ? scopeCounts
+        : computeGovernanceCounts(searchedEntries),
+    [searchedEntries, governanceEntries, scopeCounts],
+  );
   const visibleEntries = useMemo(
     () =>
-      governanceEntries.filter(
-        (entry) =>
-          matchesGovernanceFilter(entry, governanceFilter) &&
-          (!q ||
-            entry.worktree.path.toLowerCase().includes(q) ||
-            (entry.worktree.branch ?? '').toLowerCase().includes(q) ||
-            (entry.worktree.slug ?? '').toLowerCase().includes(q) ||
-            (entry.worktree.ownerWorkspaceCwd ?? '')
-              .toLowerCase()
-              .includes(q) ||
-            (entry.worktree.sessionSummary?.primarySessionTitle ?? '')
-              .toLowerCase()
-              .includes(q)),
+      searchedEntries.filter((entry) =>
+        matchesGovernanceFilter(entry, governanceFilter),
       ),
-    [governanceEntries, governanceFilter, q],
+    [searchedEntries, governanceFilter],
   );
   const visible = useMemo(
     () => visibleEntries.map((entry) => entry.worktree),
@@ -1361,11 +1422,20 @@ export function GitWorktreesContent({
     if (targetPaths.length === 0) return;
     confirmPathRef.current = null;
     setRemoval(null);
-    setWizard({ stage: 'preview', targetPaths });
+    setWizard({
+      stage: 'preview',
+      targetPaths,
+      protectedCount:
+        effectiveSelectedSafePaths.size > 0
+          ? scopeCounts.blocked
+          : visibleEntries.length - visibleSafeEntries.length,
+    });
   }, [
     batchBusy,
     removing.length,
     effectiveSelectedSafePaths,
+    scopeCounts.blocked,
+    visibleEntries.length,
     visibleSafeEntries,
   ]);
 
@@ -1544,6 +1614,95 @@ export function GitWorktreesContent({
 
   const previewTargetPaths =
     wizard.stage === 'preview' ? new Set(wizard.targetPaths) : null;
+  const releaseBusy =
+    release?.phase === 'previewing' ||
+    release?.phase === 'confirming' ||
+    release?.phase === 'executing';
+  const previewRelease = useCallback(
+    (worktreePath: string) => {
+      if (!onPreviewRelease || releaseBusy || batchBusy) {
+        return;
+      }
+      const id = (releaseRequestSeq.current += 1);
+      setRelease({ path: worktreePath, phase: 'previewing' });
+      void onPreviewRelease({ workspaceCwd, worktreePath })
+        .then((preview) => {
+          if (releaseRequestSeq.current !== id) return;
+          setRelease({ path: worktreePath, phase: 'previewed', preview });
+        })
+        .catch((error: unknown) => {
+          if (releaseRequestSeq.current !== id) return;
+          setRelease({
+            path: worktreePath,
+            phase: 'error',
+            message: errorMessage(error),
+          });
+        });
+    },
+    [batchBusy, onPreviewRelease, releaseBusy, workspaceCwd],
+  );
+
+  const requestReleaseConfirmation = useCallback(() => {
+    setRelease((prev) =>
+      prev?.phase === 'previewed' ? { ...prev, phase: 'confirming' } : prev,
+    );
+  }, []);
+
+  const cancelReleaseConfirmation = useCallback(() => {
+    setRelease((prev) =>
+      prev?.phase === 'confirming' ? { ...prev, phase: 'previewed' } : prev,
+    );
+  }, []);
+
+  const executeRelease = useCallback(() => {
+    if (
+      !onExecuteRelease ||
+      !release?.preview ||
+      release.phase !== 'confirming'
+    ) {
+      return;
+    }
+    const { path, preview } = release;
+    const id = releaseRequestSeq.current;
+    setRelease({ ...release, phase: 'executing' });
+    void onExecuteRelease({
+      workspaceCwd,
+      worktreePath: path,
+      planId: preview.planId,
+    })
+      .then((result) => {
+        if (releaseRequestSeq.current !== id) return;
+        setRelease({
+          path,
+          phase: 'success',
+          preview,
+          result,
+        });
+      })
+      .catch((error: unknown) => {
+        if (releaseRequestSeq.current !== id) return;
+        const body = errorBody(error);
+        const blockReason =
+          typeof body?.['blockReason'] === 'string' ? body['blockReason'] : '';
+        const code =
+          blockReason === 'release_plan_stale'
+            ? blockReason
+            : typeof body?.['code'] === 'string'
+              ? body['code']
+              : blockReason;
+        setRelease({
+          path,
+          phase: code.includes('stale') ? 'stale' : 'error',
+          preview,
+          message: errorMessage(error),
+        });
+      });
+  }, [onExecuteRelease, release, workspaceCwd]);
+
+  const closeRelease = useCallback(() => {
+    releaseRequestSeq.current += 1;
+    setRelease(null);
+  }, []);
   // A refusal or failure being shown keeps the list on screen for it to be
   // read in, even when the refresh behind it failed.
   const answerOnScreen = Boolean(
@@ -1594,8 +1753,10 @@ export function GitWorktreesContent({
               batchBusy={batchBusy}
               removal={removal?.path === worktree.path ? removal : null}
               busy={removing.includes(worktree.path) || batchBusy}
+              releaseBusy={releaseBusy}
               onToggleSelect={toggleSelectPath}
               onOpenSession={onOpenSession}
+              onPreviewRelease={onPreviewRelease ? previewRelease : undefined}
               onRemove={remove}
               onCancelRemove={cancelRemove}
             />
@@ -1613,8 +1774,8 @@ export function GitWorktreesContent({
           <input
             className={styles.filterInput}
             type="search"
-            placeholder={t('gitWorktrees.filter')}
-            aria-label={t('gitWorktrees.filter')}
+            placeholder={t('worktreeOps.search')}
+            aria-label={t('worktreeOps.search')}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
@@ -1624,7 +1785,11 @@ export function GitWorktreesContent({
             scope={scope}
             thisWorkspaceCount={thisWorkspaceEntries.length}
             allInRepoCount={allGovernanceEntries.length}
-            onChange={setScope}
+            onChange={(next) => {
+              if (next === scope) return;
+              if (wizard.stage === 'preview') cancelPreview();
+              setScope(next);
+            }}
           />
         )}
         {onNewWorktreeSession && list?.available && (
@@ -1638,10 +1803,24 @@ export function GitWorktreesContent({
           </button>
         )}
       </div>
+      {release && (
+        <WorktreeReleasePanel
+          state={release}
+          executeAvailable={
+            Boolean(onExecuteRelease) && !batchBusy && removing.length === 0
+          }
+          onRequestConfirmation={requestReleaseConfirmation}
+          onCancelConfirmation={cancelReleaseConfirmation}
+          onExecute={executeRelease}
+          onRetryPreview={() => previewRelease(release.path)}
+          onClose={closeRelease}
+        />
+      )}
       {list?.available && governanceEntries.length > 0 && (
         <WorktreeCleanupBar
           activeFilter={governanceFilter}
           counts={governanceCounts}
+          scopeSafeCount={scopeCounts.safe}
           selectedSafeCount={effectiveSelectedSafePaths.size}
           visibleSafeCount={visibleSafeEntries.length}
           forceEligibleCount={visibleForceEntries.length}
@@ -1657,7 +1836,6 @@ export function GitWorktreesContent({
       <WorktreeCleanupWizard
         state={wizard}
         entryByPath={entryByPath}
-        protectedCount={governanceCounts.all - governanceCounts.safe}
         onTogglePreviewPath={togglePreviewPath}
         onToggleForceOptIn={toggleForceOptIn}
         onCancelPreview={cancelPreview}

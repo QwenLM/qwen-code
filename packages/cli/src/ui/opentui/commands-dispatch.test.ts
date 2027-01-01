@@ -2014,7 +2014,16 @@ describe('stacked skills (ink merge parity)', () => {
       { text: 'beta content ' },
       { text: 'do the thing' },
     ]);
-    expect(host.updates).toEqual([{ id: 0, updates: { sentToModel: true } }]);
+    expect(host.updates).toEqual([
+      {
+        id: 0,
+        updates: { sentToModel: true, skillActivation: { trigger: 'manual' } },
+      },
+    ]);
+    expect(outcome.skillInvocation).toEqual({
+      displayText: '/alpha /beta do the thing',
+      skillActivation: { trigger: 'manual' },
+    });
   });
 });
 
@@ -3027,7 +3036,7 @@ describe('durable slash recall admission', () => {
   it.each([
     '/quit extra',
     '/exit --help',
-    '/ quit',
+    '/exit extra',
     '/help',
     '/clear',
     '/reset',

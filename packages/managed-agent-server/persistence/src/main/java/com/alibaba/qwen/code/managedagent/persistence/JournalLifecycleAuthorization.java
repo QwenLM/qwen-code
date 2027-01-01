@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
@@ -15,17 +16,22 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 final class JournalLifecycleAuthorization {
+    private static final Set<String> IMPORT_ALLOWED_DOMAINS = Set.of(
+            "session_metadata", "goal_state", "file_history", "session_source");
     private final JournalFencing fencing;
     private final JournalStoreRows storeRows;
     private final HarnessRules harnessRules;
@@ -145,6 +151,33 @@ final class JournalLifecycleAuthorization {
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(), writerToken, storeRows.databaseNow(), true);
         return root == null ? null : root.status();
+    }
+
+    void authorizeResourceWrite(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request,
+            @Nullable RuntimeLifecycleAuthority authority) {
+        if (authority != null) {
+            JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
+            fencing.requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
+            var root = fencing.lockRegisteredRoot(tenantId, sessionId);
+            fencing.requirePlacement(root, tenantId, request.workspaceId(), sessionId, writerToken, request.writerId());
+            if (SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+                JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(
+                        root, storeRows.lockHead(tenantId, sessionId, false), tenantId, sessionId);
+                storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
+                fencing.requireWriter(head, request.writerId(), request.writerGeneration(),
+                        writerToken, storeRows.databaseNow(), true);
+                return;
+            }
+            if (root != null && "IMPORTING".equals(root.status())) {
+                throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_claim_fenced");
+            }
+        }
+        String status = authorizeOrdinary(tenantId, sessionId, writerToken, request);
+        if ("IMPORTING".equals(status)) {
+            throw JournalStoreRows.conflict("managed_session_not_writable",
+                    "The Session is importing and requires an active import authority.");
+        }
     }
 
     private static final String APPROVAL_COLUMNS = ", m.session_id AS session_row_id, m.agent_id,"
@@ -289,6 +322,7 @@ final class JournalLifecycleAuthorization {
         }
         String mode = row.selectedApprovalMode() != null ? row.selectedApprovalMode() : row.approvalMode();
         if (!WorkspaceToolProfiles.supportsApprovalMode(mode)
+                || !WorkspaceToolProfiles.admitsExternalApprovalMode(row.toolProfile(), mode)
                 || row.approvalRevision() < 0 || row.approvalRevision() > 9_007_199_254_740_991L) {
             throw JournalStoreRows.conflict("approval_selection_conflict", "The approval selection is invalid.");
         }
@@ -310,6 +344,10 @@ final class JournalLifecycleAuthorization {
     void authorizeNewLifecycleDispatch(String tenantId, String sessionId,
             RuntimeLifecycleAuthority authority,
             byte[] recordBytes, Function<String, StoredResource> reader) {
+        if (authority != null && SessionImportRows.hasLiveImportClaim(jdbc, tenantId, sessionId, authority)) {
+            requireImportJournalRecords(recordBytes);
+            return;
+        }
         boolean v2 = authority != null && jdbc.queryForObject(
                                         "SELECT lifecycle_protocol_version FROM ma_operation WHERE"
                                             + " operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE')"
@@ -333,6 +371,29 @@ final class JournalLifecycleAuthorization {
                     throw new ManagedAgentException(409, refusal.getCode(), refusal.getMessage());
                 }
                 throw refusal;
+            }
+        }
+    }
+
+    private static void requireImportJournalRecords(byte[] recordBytes) {
+        for (String line : new String(recordBytes, StandardCharsets.UTF_8).split("\n")) {
+            JsonNode parsed = ManagedExtensionRecordStore.parse(line);
+            if (parsed == null) {
+                throw new ManagedAgentException(400,
+                        ManagedSessionStoreModels.ERROR_INVALID_REQUEST,
+                        "Record line is not a JSON object the Session authority can read.");
+            }
+            JsonNode event = parsed.path("managedSession");
+            String kind = event.path("kind").asText();
+            JsonNode payload = event.path("payload");
+            if ("input.accepted".equals(kind)
+                    || "tool.intent".equals(kind)
+                    || ("model.attempt".equals(kind) && "started".equals(payload.path("state").asText()))) {
+                throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_admission_closed");
+            }
+            if ("domain.committed".equals(kind)
+                    && !IMPORT_ALLOWED_DOMAINS.contains(payload.path("domain").asText())) {
+                throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_admission_closed");
             }
         }
     }

@@ -19,6 +19,11 @@ import { WORKSPACE_GITHUB_PR_DECISION_CAPABILITY } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { PrPanelMetadata } from './PrPanelView';
 import {
+  PrPanelDraftStoreContext,
+  createPrPanelDraftStore,
+  type PrPanelDraftStore,
+} from './pr-panel-drafts';
+import {
   OPEN_PR_PANEL_EVENT,
   PrChatInsertContext,
   PrLinkOpenerContext,
@@ -72,6 +77,8 @@ export interface PrPanelIntegrationValue {
   openPrLink: PrLinkOpener | null;
   insertChatText: PrChatInserter | null;
   updateTabMeta: PrPanelTabMetaUpdater;
+  /** Survives the desktop-dock / mobile-drawer remount so drafts are kept. */
+  draftStore?: PrPanelDraftStore | null;
 }
 
 export function PrPanelIntegrationProvider({
@@ -85,7 +92,9 @@ export function PrPanelIntegrationProvider({
     <PrLinkOpenerContext.Provider value={value.openPrLink}>
       <PrChatInsertContext.Provider value={value.insertChatText}>
         <PrPanelTabMetaContext.Provider value={value.updateTabMeta}>
-          {children}
+          <PrPanelDraftStoreContext.Provider value={value.draftStore ?? null}>
+            {children}
+          </PrPanelDraftStoreContext.Provider>
         </PrPanelTabMetaContext.Provider>
       </PrChatInsertContext.Provider>
     </PrLinkOpenerContext.Provider>
@@ -119,7 +128,6 @@ export interface UsePrPanelIntegrationOptions<
 > {
   managedMode: boolean;
   activeWorkspaceCwd: string | undefined;
-  activeSessionId: string | undefined;
   features?: readonly string[] | undefined;
   resolveWorkspaceId?: (workspaceCwd: string) => string | undefined;
   artifactPanelOpenRef: { current: boolean };
@@ -141,7 +149,6 @@ export function usePrPanelIntegration<
 >({
   managedMode,
   activeWorkspaceCwd,
-  activeSessionId,
   features: featuresOverride,
   resolveWorkspaceId: resolveWorkspaceIdOverride,
   artifactPanelOpenRef,
@@ -168,8 +175,6 @@ export function usePrPanelIntegration<
   capabilitiesRef.current = capabilities;
   const activeWorkspaceCwdRef = useRef(activeWorkspaceCwd);
   activeWorkspaceCwdRef.current = activeWorkspaceCwd;
-  const activeSessionIdRef = useRef(activeSessionId);
-  activeSessionIdRef.current = activeSessionId;
   const resolveWorkspaceIdOverrideRef = useRef(resolveWorkspaceIdOverride);
   resolveWorkspaceIdOverrideRef.current = resolveWorkspaceIdOverride;
   const getDefaultPanelWidthRef = useRef(getDefaultPanelWidth);
@@ -182,6 +187,11 @@ export function usePrPanelIntegration<
   onReturnToEditorRef.current = onReturnToEditor;
   const getComposerTextBeforeCaretRef = useRef(getComposerTextBeforeCaret);
   getComposerTextBeforeCaretRef.current = getComposerTextBeforeCaret;
+  const draftStoreRef = useRef<PrPanelDraftStore | null>(null);
+  if (!draftStoreRef.current) {
+    draftStoreRef.current = createPrPanelDraftStore();
+  }
+  const draftStore = draftStoreRef.current;
 
   const openPrTab = useCallback<PrLinkOpener>(
     (request) => {
@@ -195,11 +205,6 @@ export function usePrPanelIntegration<
           (entry) => entry.cwd === workspaceCwd,
         )?.id;
       const id = makePrTabId(request.prNumber, request.repo);
-      const gitSessionId =
-        request.gitSessionId ??
-        (workspaceCwd === activeWorkspaceCwdRef.current
-          ? activeSessionIdRef.current
-          : undefined);
 
       setArtifactPanelTabs((tabs) => {
         const existing = tabs.find(
@@ -229,16 +234,6 @@ export function usePrPanelIntegration<
               : {}),
           ...(request.fragment ? { initialFragment: request.fragment } : {}),
           navigationSeq: (existing?.navigationSeq ?? 0) + 1,
-          ...(request.gitCwd
-            ? { gitCwd: request.gitCwd }
-            : existing?.gitCwd
-              ? { gitCwd: existing.gitCwd }
-              : {}),
-          ...(gitSessionId
-            ? { gitSessionId }
-            : existing?.gitSessionId
-              ? { gitSessionId: existing.gitSessionId }
-              : {}),
         };
         return upsertPrTab(tabs, nextTab as unknown as TTab);
       });
@@ -320,7 +315,8 @@ export function usePrPanelIntegration<
       openPrLink: decisionSupported ? openPrTab : null,
       insertChatText: decisionSupported ? insertChatText : null,
       updateTabMeta,
+      draftStore,
     }),
-    [decisionSupported, insertChatText, openPrTab, updateTabMeta],
+    [decisionSupported, draftStore, insertChatText, openPrTab, updateTabMeta],
   );
 }

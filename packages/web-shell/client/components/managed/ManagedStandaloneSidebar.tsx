@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import {
   ActivityIcon,
@@ -42,9 +43,12 @@ import {
 } from '../ui/dialog';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
 import type {
+  ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedSessionSearchMatch,
 } from './managed-agent-provider';
+import { useManagedStatusLauncher } from './status/ManagedStatusLauncher';
+import { useManagedDialogFocus } from './use-managed-dialog-focus';
 import {
   computeManagedStandaloneSearchItems,
   ManagedStandaloneSearchResults,
@@ -53,13 +57,28 @@ import {
 } from './ManagedStandaloneSearchResults';
 
 export const ManagedGatewayContext = createContext(false);
+export const ManagedGatewayDraftContext = createContext<{
+  workspaceId?: string;
+  guardedWorkspaceRef: RefObject<string | null>;
+  selectWorkspace: (workspaceId: string) => void;
+  confirmWorkspace: (workspaceId: string) => void;
+} | null>(null);
 export const ManagedSheetContext = createContext(false);
 export const ManagedLocalOpsContext = createContext<
   (() => ReactNode) | undefined
 >(undefined);
+export const ManagedLocalOpsOpenContext = createContext<
+  (() => void) | undefined
+>(undefined);
+export const ManagedLocalUpdateContext = createContext<
+  ((props: { collapsed: boolean }) => ReactNode) | undefined
+>(undefined);
 
 export function ManagedStandaloneSidebar({
   navigation,
+  mobileTriggerRef,
+  listScrollRef,
+  primaryNavigation,
   children,
   busy,
   onNew,
@@ -69,6 +88,7 @@ export function ManagedStandaloneSidebar({
   loading,
   open,
   onOpenChange,
+  statusContext,
   searchSessions,
   unfilteredSessions,
   settledSearchQuery,
@@ -76,6 +96,7 @@ export function ManagedStandaloneSidebar({
   searchTruncated = false,
   contentSearch = false,
   workspaceLabelMap,
+  workspaceSearchLabels,
   archiveState,
   onArchiveStateChange,
   searchError,
@@ -83,6 +104,9 @@ export function ManagedStandaloneSidebar({
   onSelectSession,
 }: {
   navigation: ReactNode;
+  mobileTriggerRef?: RefObject<HTMLButtonElement | null>;
+  listScrollRef?: RefObject<HTMLDivElement | null>;
+  primaryNavigation?: ReactNode;
   children: ReactNode;
   busy: boolean;
   onNew: () => void;
@@ -92,6 +116,11 @@ export function ManagedStandaloneSidebar({
   loading: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  statusContext?: {
+    provider: ManagedAgentProvider;
+    clientId: string;
+    onSelectSession?: (sessionId: string) => void;
+  };
   searchSessions?: readonly ManagedAgentSessionSummary[];
   unfilteredSessions?: readonly ManagedAgentSessionSummary[];
   settledSearchQuery?: string;
@@ -99,6 +128,7 @@ export function ManagedStandaloneSidebar({
   searchTruncated?: boolean;
   contentSearch?: boolean;
   workspaceLabelMap?: ReadonlyMap<string, string>;
+  workspaceSearchLabels?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
   onArchiveStateChange?: (state: 'unarchived' | 'archived') => void;
   searchError?: ManagedStandaloneSearchError;
@@ -108,11 +138,20 @@ export function ManagedStandaloneSidebar({
   const { t } = useI18n();
   const theme = useTheme();
   const renderLocalOps = useContext(ManagedLocalOpsContext);
+  const statusSlot = useManagedStatusLauncher({
+    enabled: Boolean(statusContext?.provider.status) && !renderLocalOps,
+    provider: statusContext?.provider,
+    clientId: statusContext?.clientId ?? '',
+    onSelectSession: statusContext?.onSelectSession,
+  });
+  const renderLocalUpdate = useContext(ManagedLocalUpdateContext);
   const id = useId();
   const searchListId = useId();
   const sidebarRef = useRef<HTMLElement>(null);
   const searchPanelRef = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const fallbackTrigger = useRef<HTMLButtonElement>(null);
+  const trigger = mobileTriggerRef ?? fallbackTrigger;
+  const localOpsFocus = useManagedDialogFocus();
   const search = useRef<HTMLButtonElement>(null);
   const [width, setWidth] = useState(window.innerWidth);
   const [collapsed, setCollapsed] = useState(false);
@@ -121,10 +160,10 @@ export function ManagedStandaloneSidebar({
   const compact = width <= 760;
   const mobileOpen = compact && open;
   const folded = !compact && collapsed;
-  const openLocalOps = () => {
+  const openLocalOps = useCallback(() => {
     if (mobileOpen) onOpenChange(false);
     setLocalOpsOpen(true);
-  };
+  }, [mobileOpen, onOpenChange]);
   const searchOpen = query !== undefined && onSearch !== undefined;
   const trimmedQuery = (query ?? '').trim();
   const effectiveSearchLoading =
@@ -151,6 +190,7 @@ export function ManagedStandaloneSidebar({
             unfilteredSessions: unfilteredSessions ?? [],
             settledQuery: settledSearchQuery,
             workspaceLabelMap,
+            workspaceSearchLabels,
             archiveState,
             searchMatches,
           })
@@ -162,6 +202,7 @@ export function ManagedStandaloneSidebar({
       unfilteredSessions,
       settledSearchQuery,
       workspaceLabelMap,
+      workspaceSearchLabels,
       archiveState,
       searchMatches,
     ],
@@ -215,232 +256,254 @@ export function ManagedStandaloneSidebar({
       ?.querySelector<HTMLButtonElement>('[data-web-shell-sidebar-collapse]')
       ?.focus();
     return () => button?.focus();
-  }, [mobileOpen]);
+  }, [mobileOpen, trigger]);
   const list = (
     <ManagedSheetContext.Provider value={useActionSheet}>
       {navigation}
     </ManagedSheetContext.Provider>
   );
   return (
-    <div className={shellStyles.appShell}>
-      <div
-        id={id}
-        className={
-          mobileOpen ? shellStyles.mobileDrawerForced : shellStyles.mobileDrawer
-        }
-        onKeyDownCapture={(event) => {
-          if (
-            mobileOpen &&
-            event.key === 'Escape' &&
-            !event.defaultPrevented &&
-            !event.nativeEvent.isComposing &&
-            event.nativeEvent.keyCode !== 229 &&
-            event.currentTarget.contains(event.target as Node)
-          ) {
-            event.preventDefault();
-            onOpenChange(false);
+    <ManagedLocalOpsOpenContext.Provider
+      value={renderLocalOps ? openLocalOps : undefined}
+    >
+      <div className={shellStyles.appShell}>
+        <div
+          id={id}
+          className={
+            mobileOpen
+              ? shellStyles.mobileDrawerForced
+              : shellStyles.mobileDrawer
           }
-        }}
-      >
-        {mobileOpen && (
-          <div
-            className={shellStyles.mobileBackdrop}
-            onClick={() => onOpenChange(false)}
-          />
-        )}
-        <SidebarShell
-          asideRef={sidebarRef}
-          railLayout={false}
-          withVersion={false}
-          collapsed={folded}
-          mobileOpen={mobileOpen}
-          containerWidth={width}
-          isResizing={resize.isResizing}
-          width={resize.sidebarWidth}
-          minWidth={resize.sidebarMinWidth}
-          onResizePointerDown={resize.startResize}
-          actionSheet={useActionSheet}
-          ultraNarrow={isUltraNarrowSidebarHost(width, false)}
-          narrow={isNarrowSidebarColumn({
-            containerWidth: width,
-            mobileOpen,
-            railLayout: false,
-            railWidth: 0,
-            drawerMinWidth: resize.sidebarMinWidth,
-            drawerMaxWidth: getSidebarMaxWidth(),
-          })}
-        >
-          <SidebarHeader
-            theme={theme}
-            brandingRender={folded ? () => null : undefined}
-            showBrandName={!folded}
-            actions={
-              <>
-                {!folded && (
-                  <FontSizeQuickSwitcher
-                    compact
-                    buttonClassName={sidebarStyles.collapseButton}
-                  />
-                )}
-                <SidebarCollapseButton
-                  railLayout={false}
-                  mobileOpen={mobileOpen}
-                  navigationExpanded={!folded}
-                  onMobileClose={() => onOpenChange(false)}
-                  onCollapsedChange={setCollapsed}
-                />
-              </>
+          onKeyDownCapture={(event) => {
+            if (
+              mobileOpen &&
+              event.key === 'Escape' &&
+              !event.defaultPrevented &&
+              !event.nativeEvent.isComposing &&
+              event.nativeEvent.keyCode !== 229 &&
+              event.currentTarget.contains(event.target as Node)
+            ) {
+              event.preventDefault();
+              onOpenChange(false);
             }
-          />
-          <div
-            className={folded ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-2'}
-          >
-            <div className="flex items-center gap-1">
-              <Button
-                className="min-w-0 flex-1"
-                variant="ghost"
-                disabled={busy}
-                onClick={onNew}
-              >
-                <SquarePenIcon />
-                <span className="truncate">{t('managed.new')}</span>
-              </Button>
-              {onSearch && (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={
-                    contentSearch
-                      ? t('sidebar.search')
-                      : t('managed.titleSearch')
-                  }
-                  title={
-                    contentSearch
-                      ? t('sidebar.search')
-                      : t('managed.titleSearch')
-                  }
-                  ref={search}
-                  onClick={() => onSearch('')}
-                >
-                  <SearchIcon />
-                </Button>
-              )}
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label={t('managed.refresh')}
-                title={t('managed.refresh')}
-                onClick={onRefresh}
-              >
-                <RefreshCwIcon />
-              </Button>
-              {renderLocalOps && (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={t('managedLocalOps.openDialogButton')}
-                  title={t('managedLocalOps.openDialogButton')}
-                  onClick={openLocalOps}
-                >
-                  <ActivityIcon />
-                </Button>
-              )}
-            </div>
-            {list}
-            {searchOpen && (
-              <SearchDialogShell
-                query={query}
-                onQueryChange={(value) => {
-                  setSelectedIndex(0);
-                  onSearch(value.slice(0, 512));
-                }}
-                onClose={() => onSearch(undefined)}
-                restoreFocus={search.current}
-                loading={effectiveSearchLoading}
-                showNavigateHints
-                contentRef={searchPanelRef}
-                inputAriaControls={searchListId}
-                inputActiveDescendant={activeDescendant}
-              >
-                <ManagedStandaloneSearchResults
-                  listId={searchListId}
-                  query={query}
-                  items={searchItems}
-                  activeIndex={activeIndex}
-                  keyboardMode={keyboardMode}
-                  loading={effectiveSearchLoading}
-                  error={searchError}
-                  truncated={searchTruncated}
-                  archiveState={archiveState}
-                  onArchiveStateChange={onArchiveStateChange}
-                  onActiveIndexChange={setSelectedIndex}
-                  onSelectItem={handleSelectSearchItem}
-                  onRetry={onRetrySearch}
-                />
-              </SearchDialogShell>
-            )}
-          </div>
-          {folded && (
-            <div className="mt-auto flex flex-col items-center gap-1 pt-2">
-              {renderLocalOps && (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className={sidebarStyles.collapseButton}
-                  aria-label={t('managedLocalOps.openDialogButton')}
-                  title={t('managedLocalOps.openDialogButton')}
-                  onClick={openLocalOps}
-                >
-                  <ActivityIcon />
-                </Button>
-              )}
-              <FontSizeQuickSwitcher
-                compact
-                buttonClassName={sidebarStyles.collapseButton}
-              />
-            </div>
+          }}
+        >
+          {mobileOpen && (
+            <div
+              className={shellStyles.mobileBackdrop}
+              onClick={() => onOpenChange(false)}
+            />
           )}
-        </SidebarShell>
-      </div>
-      {renderLocalOps && (
-        // The primitive caps width at sm:max-w-sm, so the wider dialog has to
-        // override it at the same breakpoint. Keep the primitive's side gutter
-        // inside that override: a bare 48rem cap wins over the base
-        // max-w-[calc(100%-2rem)] and goes edge-to-edge between 640 and 800px.
-        <Dialog open={localOpsOpen} onOpenChange={setLocalOpsOpen}>
-          <DialogContent className="max-h-[85vh] sm:max-w-[min(48rem,calc(100%-2rem))] overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>{t('managedLocalOps.title')}</DialogTitle>
-              <DialogDescription>
-                {t('managedLocalOps.dialogDescription')}
-              </DialogDescription>
-            </DialogHeader>
-            {localOpsOpen ? renderLocalOps() : null}
-          </DialogContent>
-        </Dialog>
-      )}
-      <div
-        className={shellStyles.contextShell}
-        ref={(node) => {
-          if (node) node.inert = mobileOpen;
-        }}
-      >
-        {compact && (
-          <Button
-            ref={trigger}
-            className="self-start"
-            size="icon"
-            variant="ghost"
-            aria-controls={id}
-            aria-expanded={mobileOpen}
-            aria-label={t('sidebar.expand')}
-            onClick={() => onOpenChange(true)}
+          <SidebarShell
+            asideRef={sidebarRef}
+            railLayout={false}
+            withVersion={false}
+            collapsed={folded}
+            mobileOpen={mobileOpen}
+            containerWidth={width}
+            isResizing={resize.isResizing}
+            width={resize.sidebarWidth}
+            minWidth={resize.sidebarMinWidth}
+            onResizePointerDown={resize.startResize}
+            actionSheet={useActionSheet}
+            ultraNarrow={isUltraNarrowSidebarHost(width, false)}
+            narrow={isNarrowSidebarColumn({
+              containerWidth: width,
+              mobileOpen,
+              railLayout: false,
+              railWidth: 0,
+              drawerMinWidth: resize.sidebarMinWidth,
+              drawerMaxWidth: getSidebarMaxWidth(),
+            })}
           >
-            <MenuIcon />
-          </Button>
+            <SidebarHeader
+              theme={theme}
+              brandingRender={folded ? () => null : undefined}
+              showBrandName={!folded}
+              actions={
+                <>
+                  {!folded && (
+                    <FontSizeQuickSwitcher
+                      compact
+                      buttonClassName={sidebarStyles.collapseButton}
+                    />
+                  )}
+                  <SidebarCollapseButton
+                    railLayout={false}
+                    mobileOpen={mobileOpen}
+                    navigationExpanded={!folded}
+                    onMobileClose={() => onOpenChange(false)}
+                    onCollapsedChange={setCollapsed}
+                  />
+                </>
+              }
+            />
+            <div
+              className={
+                folded ? 'hidden' : 'flex min-h-0 flex-1 flex-col gap-2'
+              }
+            >
+              <div className="flex items-center gap-1">
+                <Button
+                  className="min-w-0 flex-1"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={onNew}
+                >
+                  <SquarePenIcon />
+                  <span className="truncate">{t('managed.new')}</span>
+                </Button>
+                {onSearch && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={
+                      contentSearch
+                        ? t('sidebar.search')
+                        : t('managed.titleSearch')
+                    }
+                    title={
+                      contentSearch
+                        ? t('sidebar.search')
+                        : t('managed.titleSearch')
+                    }
+                    ref={search}
+                    onClick={() => onSearch('')}
+                  >
+                    <SearchIcon />
+                  </Button>
+                )}
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('managed.refresh')}
+                  title={t('managed.refresh')}
+                  onClick={onRefresh}
+                >
+                  <RefreshCwIcon />
+                </Button>
+                {renderLocalOps && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={t('managedLocalOps.openDialogButton')}
+                    title={t('managedLocalOps.openDialogButton')}
+                    onClick={openLocalOps}
+                  >
+                    <ActivityIcon />
+                  </Button>
+                )}
+              </div>
+              <div
+                ref={listScrollRef}
+                className="min-h-0 space-y-2 overflow-y-auto"
+              >
+                {primaryNavigation}
+                {list}
+              </div>
+              {searchOpen && (
+                <SearchDialogShell
+                  query={query}
+                  onQueryChange={(value) => {
+                    setSelectedIndex(0);
+                    onSearch(value.slice(0, 512));
+                  }}
+                  onClose={() => onSearch(undefined)}
+                  restoreFocus={search.current}
+                  loading={effectiveSearchLoading}
+                  showNavigateHints
+                  contentRef={searchPanelRef}
+                  inputAriaControls={searchListId}
+                  inputActiveDescendant={activeDescendant}
+                >
+                  <ManagedStandaloneSearchResults
+                    listId={searchListId}
+                    query={query}
+                    items={searchItems}
+                    activeIndex={activeIndex}
+                    keyboardMode={keyboardMode}
+                    loading={effectiveSearchLoading}
+                    error={searchError}
+                    truncated={searchTruncated}
+                    archiveState={archiveState}
+                    onArchiveStateChange={onArchiveStateChange}
+                    onActiveIndexChange={setSelectedIndex}
+                    onSelectItem={handleSelectSearchItem}
+                    onRetry={onRetrySearch}
+                  />
+                </SearchDialogShell>
+              )}
+            </div>
+            {!folded && statusSlot?.footer}
+            {folded && (
+              <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+                {statusSlot?.collapsed}
+                {renderLocalOps && (
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className={sidebarStyles.collapseButton}
+                    aria-label={t('managedLocalOps.openDialogButton')}
+                    title={t('managedLocalOps.openDialogButton')}
+                    onClick={openLocalOps}
+                  >
+                    <ActivityIcon />
+                  </Button>
+                )}
+                <FontSizeQuickSwitcher
+                  compact
+                  buttonClassName={sidebarStyles.collapseButton}
+                />
+              </div>
+            )}
+            {renderLocalUpdate?.({ collapsed: folded })}
+          </SidebarShell>
+        </div>
+        {renderLocalOps && (
+          // The primitive caps width at sm:max-w-sm, so the wider dialog has to
+          // override it at the same breakpoint. Keep the primitive's side gutter
+          // inside that override: a bare 48rem cap wins over the base
+          // max-w-[calc(100%-2rem)] and goes edge-to-edge between 640 and 800px.
+          <Dialog open={localOpsOpen} onOpenChange={setLocalOpsOpen}>
+            <DialogContent
+              {...localOpsFocus}
+              className="max-h-[85vh] sm:max-w-[min(48rem,calc(100%-2rem))] overflow-y-auto"
+            >
+              <DialogHeader>
+                <DialogTitle>{t('managedLocalOps.title')}</DialogTitle>
+                <DialogDescription>
+                  {t('managedLocalOps.dialogDescription')}
+                </DialogDescription>
+              </DialogHeader>
+              {localOpsOpen ? renderLocalOps() : null}
+            </DialogContent>
+          </Dialog>
         )}
-        {children}
+        <div
+          className={shellStyles.contextShell}
+          ref={(node) => {
+            if (node) node.inert = mobileOpen;
+          }}
+        >
+          {compact && (
+            <Button
+              ref={trigger}
+              className="self-start"
+              size="icon"
+              variant="ghost"
+              aria-controls={id}
+              aria-expanded={mobileOpen}
+              aria-label={t('sidebar.expand')}
+              onClick={() => onOpenChange(true)}
+            >
+              <MenuIcon />
+            </Button>
+          )}
+          {compact && statusSlot?.mobileAlert}
+          {children}
+        </div>
+        {statusSlot?.dialog}
       </div>
-    </div>
+    </ManagedLocalOpsOpenContext.Provider>
   );
 }

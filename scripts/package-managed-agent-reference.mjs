@@ -201,6 +201,20 @@ export const DOCUMENTATION = Object.freeze([
     'docs/users/managed-agent-configuration-reference.zh-CN.md',
     'docs/configuration.zh-CN.md',
   ],
+  ...[
+    'docs/design/managed-git-d30b-local-wiring.md',
+    'docs/design/managed-git-d30b-local-wiring.zh-CN.md',
+    'docs/design/managed-git-d30b-clone.md',
+    'docs/design/managed-git-d30b-clone.zh-CN.md',
+    'docs/design/managed-git-d31.md',
+    'docs/design/managed-git-d31.zh-CN.md',
+    'docs/design/managed-git-d45-egress.md',
+    'docs/design/managed-git-d45-egress.zh-CN.md',
+    'docs/design/managed-git-d47-capacity.md',
+    'docs/design/managed-git-d47-capacity.zh-CN.md',
+    'docs/design/managed-git-d48-wiring.md',
+    'docs/design/managed-git-d48-wiring.zh-CN.md',
+  ].map((source) => [source, source]),
   ['packages/managed-agent-server/README.md', 'docs/server-reference.md'],
   [
     'docs/users/hosted-workspace-recovery.md',
@@ -409,7 +423,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const brokerClient = await readFile(
-    path.join(root, 'packages/cli/src/serve/managed-runtime-broker-client.ts'),
+    path.join(root, 'packages/serve/src/managed-runtime-broker-client.ts'),
     'utf8',
   );
   const applicationConfiguration = await readFile(
@@ -420,7 +434,7 @@ export async function createReferenceDistribution({
     'utf8',
   );
   const hostedHarnessContract = await readFile(
-    path.join(root, 'packages/cli/src/serve/hosted-harness-contract.ts'),
+    path.join(root, 'packages/serve/src/hosted-harness-contract.ts'),
     'utf8',
   );
   const serverPomText = await readFile(serverPom, 'utf8');

@@ -42,6 +42,35 @@ export const READ_ALOUD_MESSAGES_EN: Record<string, ReadAloudMessage> = {
     'Speech synthesis is not available in this browser.',
   'readAloud.settings.temporary': 'Preference applies to this session only.',
 };
+export const READ_ALOUD_MESSAGES_JA: Record<string, ReadAloudMessage> = {
+  'readAloud.play': '読み上げ',
+  'readAloud.stop': '読み上げを停止',
+  'readAloud.error.unsupported': 'このブラウザは読み上げに対応していません。',
+  'readAloud.error.noLocalVoice':
+    'このデバイスではローカル/オフライン音声を利用できません。OS の音声をインストールするか、設定でローカル音声のみをオフにしてください。',
+  'readAloud.error.emptyText': 'このメッセージには読み取れる内容がありません。',
+  'readAloud.error.synthesisFailed': '現在、音声を再生できません。',
+  'readAloud.settings.title': '読み上げ',
+  'readAloud.settings.description':
+    'ブラウザまたは OS のテキスト読み上げ機能を使って、アシスタントの応答を音声で読み上げます。',
+  'readAloud.settings.saved': 'このブラウザサイトのみに保存されました。',
+  'readAloud.settings.localOnly': 'ローカル / オフラインの音声のみ',
+  'readAloud.settings.localOnlyHint':
+    'ローカルのシステム音声のみを使用し、テキストをこのデバイス内に保持します。',
+  'readAloud.settings.voice': '音声',
+  'readAloud.settings.voiceAuto': '自動 (メッセージの言語に合わせる)',
+  'readAloud.settings.voiceRemoteTag': 'オンライン',
+  'readAloud.settings.rate': '速度',
+  'readAloud.settings.statusLocalCount': (v) =>
+    `${v?.count ?? 0} 件のローカル音声が利用可能です。`,
+  'readAloud.settings.statusLocalOne': 'ローカル音声が 1 件利用可能です。',
+  'readAloud.settings.statusNoLocal':
+    'このデバイスでローカル音声は検出されませんでした。',
+  'readAloud.settings.statusUnavailable':
+    'このブラウザでは音声合成を利用できません。',
+  'readAloud.settings.temporary':
+    'この設定はこのセッションにのみ適用されます。',
+};
 
 export const READ_ALOUD_MESSAGES_ZH: Record<string, ReadAloudMessage> = {
   'readAloud.play': '朗读',

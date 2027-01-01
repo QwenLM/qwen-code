@@ -395,15 +395,19 @@ describe('ACP child session sharding (single-factory)', () => {
       ),
     ).toBe(true);
 
-    const skillsRes = await bridge.invokeWorkspaceCommand<{
-      sessionsRefreshed: number;
-      configsRefreshed: number;
-    }>(SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh, { reason: 'all' });
-    expect(skillsRes.sessionsRefreshed).toBe(2);
-    expect(skillsRes.configsRefreshed).toBe(2);
+    const skillsRes = await bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+      { cwd: WS_A, reason: 'all' },
+    );
+    expect(skillsRes).toMatchObject({
+      sessionsRefreshed: 2,
+      configsRefreshed: 2,
+    });
 
     await bridge.invokeWorkspaceCommand('qwen/permissions/setRules', {
+      cwd: WS_A,
       scope: 'workspace',
+      ruleType: 'allow',
       rules: [],
     });
     expect(
@@ -778,7 +782,7 @@ describe('ACP child session sharding (single-factory)', () => {
 
     await bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-      { action: 'remove', path: '/srv/revoked', cwd: WS_A },
+      { action: 'remove', path: '/srv/revoked' },
     );
     expect(
       ch2.agent.extMethodCalls.some(
@@ -797,7 +801,7 @@ describe('ACP child session sharding (single-factory)', () => {
 
     await bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
-      { cwd: WS_A, decision: 'reject' },
+      { decision: 'reject' },
     );
     expect(
       ch2.agent.extMethodCalls.some(
@@ -857,12 +861,12 @@ describe('ACP child session sharding (single-factory)', () => {
         kind === 'directories'
           ? bridge.invokeWorkspaceCommand(
               SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
-              { action: 'remove', path: '/srv/revoked', cwd: WS_A },
+              { action: 'remove', path: '/srv/revoked' },
             )
           : kind === 'hooks'
             ? bridge.invokeWorkspaceCommand(
                 SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
-                { cwd: WS_A, decision: 'reject' },
+                { decision: 'reject' },
               )
             : bridge.manageMcpServer('server-a', 'disable', 'sharding-test');
       await expect(mutation).rejects.toBeInstanceOf(
@@ -1074,23 +1078,19 @@ describe('ACP child session sharding (single-factory)', () => {
     await bridge.spawnOrAttach({ workspaceCwd: WS_A });
     await bridge.spawnOrAttach({ workspaceCwd: WS_A });
 
-    const providers = await bridge.invokeWorkspaceCommand<{
-      configsRefreshed: number;
-      configsFailed: number;
-      errors: string[];
-    }>(SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload, {
-      cwd: WS_A,
-    });
+    const providers = await bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload,
+      { cwd: WS_A },
+    );
     expect(providers).toMatchObject({
       configsRefreshed: 3,
       configsFailed: 1,
       errors: ['sibling provider'],
     });
-    const reload = await bridge.invokeWorkspaceCommand<{
-      sessionsRefreshed: number;
-      sessionsSkipped: string[];
-      warnings: string[];
-    }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, { cwd: WS_A });
+    const reload = await bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: WS_A },
+    );
     expect(reload).toMatchObject({
       sessionsRefreshed: 2,
       sessionsSkipped: ['busy-sibling'],

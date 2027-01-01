@@ -55,12 +55,8 @@ describe('TurnSummaryTooltip transcript stub contract', () => {
     function Probe() {
       enabled = stubModule.useTurnTooltipEnabled();
       return (
-        <stubModule.TurnSummaryTooltip
-          executionDetailText="1 file read"
-          metricsDetailText="3s · ↑1.0k ↓100"
-          forceOpen
-        >
-          <span data-testid="stub-child">summary</span>
+        <stubModule.TurnSummaryTooltip text="搜索 4 · 智能体 2" forceOpen>
+          <span data-testid="stub-child">+2</span>
         </stubModule.TurnSummaryTooltip>
       );
     }
@@ -79,7 +75,7 @@ describe('TurnSummaryTooltip transcript stub contract', () => {
 
     expect(enabled).toBe(false);
     expect(host.querySelector('[data-testid="stub-child"]')?.textContent).toBe(
-      'summary',
+      '+2',
     );
     expect(document.querySelector('[data-turn-summary-tooltip]')).toBeNull();
   });

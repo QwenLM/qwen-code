@@ -24,6 +24,7 @@ export type LiveMonitorStatus =
 export type LiveMonitorViewMode =
   | 'active'
   | 'attention'
+  | 'background'
   | 'workspace'
   | 'lineage';
 
@@ -133,14 +134,13 @@ export function deriveLiveMonitorStatus(
   if (session.isWaitingForPermission) return 'needsApproval';
   if (session.isWaitingForUserQuestion) return 'askUserQuestion';
   if (session.hasTurnError || Boolean(session.turnError)) return 'error';
-  if (
-    session.hasActivePrompt ||
-    session.activeWorkState === 'active' ||
-    (session.pendingPromptCount ?? 0) > 0
-  ) {
+  if (session.hasActivePrompt || (session.pendingPromptCount ?? 0) > 0) {
     return 'running';
   }
-  if (session.hasRunningBackgroundTasks || Boolean(session.backgroundTurn)) {
+  // A background shell alone can keep the ACP session active.
+  if (session.hasRunningBackgroundTasks) return 'background';
+  if (session.activeWorkState === 'active') return 'running';
+  if (session.backgroundTurn) {
     return 'background';
   }
   return 'idle';
@@ -290,6 +290,9 @@ export function deriveLiveMonitorCards(
   const cards: LiveMonitorCard[] = [];
   for (const { summary, isStandalone } of byId.values()) {
     const status = deriveLiveMonitorStatus(summary);
+    const hasCancelableTurn =
+      (summary.hasActivePrompt === true && !summary.backgroundTurn) ||
+      (summary.pendingPromptCount ?? 0) > 0;
     const label = summary.displayName?.trim() || summary.sessionId.slice(0, 8);
     const activityAt =
       summary.recencyAt || summary.updatedAt || summary.createdAt;
@@ -322,9 +325,7 @@ export function deriveLiveMonitorCards(
       activityMs: parseTimestamp(activityAt),
       queuedCount: deriveQueuedPromptCount(summary),
       pendingInteractionCount: summary.pendingInteractionCount ?? 0,
-      hasBackgroundTasks:
-        Boolean(summary.hasRunningBackgroundTasks) ||
-        Boolean(summary.backgroundTurn),
+      hasBackgroundTasks: summary.hasRunningBackgroundTasks === true,
       parentSessionId: summary.parentSessionId,
       parentLabel,
       childCount: childCounts.get(summary.sessionId) ?? 0,
@@ -332,10 +333,7 @@ export function deriveLiveMonitorCards(
       prs: summary.prs,
       prSignal: derivePrQuickSignal(summary.prs),
       isCurrent,
-      canCancel:
-        status === 'running' ||
-        status === 'needsApproval' ||
-        status === 'askUserQuestion',
+      canCancel: hasCancelableTurn,
     });
   }
 
@@ -358,7 +356,7 @@ export function summarizeLiveMonitorCounts(
     if (isMonitorCardAttention(card)) attention += 1;
     if (card.status === 'error') error += 1;
     if (card.status === 'running') running += 1;
-    if (card.status === 'background') background += 1;
+    if (card.hasBackgroundTasks) background += 1;
   }
   return {
     total: cards.length,
@@ -404,6 +402,8 @@ export function filterLiveMonitorCards(
   return cards.filter((card) => {
     if (options.viewMode === 'attention') {
       if (!isMonitorCardAttention(card)) return false;
+    } else if (options.viewMode === 'background') {
+      if (!card.hasBackgroundTasks) return false;
     } else if (!options.includeIdle && !isMonitorCardActive(card)) {
       return false;
     }

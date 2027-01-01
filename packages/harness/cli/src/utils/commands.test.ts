@@ -98,6 +98,24 @@ describe('parseSlashCommand', () => {
     expect(result.isAlias).toBe(true);
   });
 
+  it('keeps a root alias ahead of a spaced directory skill and respects name boundaries', () => {
+    const scoped = { ...mockCommands[1], name: 'mem admin:deploy' };
+    const query = '/mem admin:deploy staging  now';
+    expect(parseSlashCommand(query, [...mockCommands, scoped])).toMatchObject({
+      canonicalPath: ['memory'],
+      args: 'admin:deploy staging now',
+      isAlias: true,
+    });
+    expect(parseSlashCommand(query, [scoped])).toMatchObject({
+      canonicalPath: [scoped.name],
+      args: 'staging  now',
+      isAlias: false,
+    });
+    expect(
+      parseSlashCommand('/mem admin:deployX', [scoped]).commandToExecute,
+    ).toBeUndefined();
+  });
+
   it('should handle a subcommand alias', () => {
     const result = parseSlashCommand('/memory c', mockCommands);
     expect(result.commandToExecute?.name).toBe('clear');

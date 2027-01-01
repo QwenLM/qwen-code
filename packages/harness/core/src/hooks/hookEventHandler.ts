@@ -5,12 +5,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { getClientMetadata } from '../config/brand.js';
-import type {
-  HookRequestAttribution,
-  SkillHookContext,
-  SubagentHookContext,
-} from './types.js';
+import { getClientMetadata } from '../config/clientIdentity.js';
+import type { HookRequestAttribution } from './types.js';
 import {
   getCustomContextFromContext,
   getRequestSetIdFromContext,
@@ -285,30 +281,31 @@ export class HookEventHandler {
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
-    const config = this.context.config;
-    const key = input.modelKey ?? config.getModel();
-    const route = config.getCustomProviderRegistry().getModelDescriptor(key);
-    const identity = config.getModelRequestIdentity();
-    const model = route
-      ? undefined
-      : await config.getModelProviderManager().getModel(key);
-    signal?.throwIfAborted();
-    if (
-      (!input.modelKey && key !== config.getModel()) ||
-      identity !== config.getModelRequestIdentity()
-    ) {
-      throw new Error('Session model changed while preparing input.');
+    let imageModel = input.imageModel;
+    if (!imageModel) {
+      const config = this.context.config;
+      const key = input.modelKey ?? config.getModel();
+      const route = config.getCustomProviderRegistry().getModelDescriptor(key);
+      const identity = config.getModelRequestIdentity();
+      const model = route
+        ? undefined
+        : await config.getModelProviderManager().getModel(key);
+      signal?.throwIfAborted();
+      if (
+        (!input.modelKey && key !== config.getModel()) ||
+        identity !== config.getModelRequestIdentity()
+      ) {
+        throw new Error('Session model changed while preparing input.');
+      }
+      imageModel = route ? { source: route.providerId, key } : model;
+      if (!imageModel) {
+        throw new Error('ImagePrepare model is not available');
+      }
     }
-    if (!route && !model) {
-      throw new Error('ImagePrepare model is not available');
-    }
-    const imageModel: ImagePrepareInput['imageModel'] = route
-      ? { source: route.providerId, key }
-      : { source: model!.source, key: model!.key };
     const hookInput: HookInput & ImagePrepareInput = {
       ...(await this.createBaseInput(HookEventName.ImagePrepare)),
       images: input.images,
-      imageModel,
+      imageModel: { source: imageModel.source, key: imageModel.key },
       failureMode: input.failureMode,
     };
     const result = await this.executeHooks(
@@ -455,16 +452,10 @@ export class HookEventHandler {
     originalRequestName?: string,
     signal?: AbortSignal,
     model?: string,
-    skillContext?: SkillHookContext,
+    requestAttribution?: HookRequestAttribution,
   ): Promise<AggregatedHookResult> {
     const input: PreToolUseInput = {
       ...(await this.createBaseInput(HookEventName.PreToolUse, model)),
-      ...(skillContext && {
-        skill_context: {
-          ...skillContext,
-          ...(skillContext.plugin && { plugin: { ...skillContext.plugin } }),
-        },
-      }),
       tool_use_id: toolUseId,
       tool_name: toolName,
       tool_input: toolInput,
@@ -485,6 +476,7 @@ export class HookEventHandler {
       context,
       signal,
       toolUseId,
+      requestAttribution,
     );
   }
 
@@ -502,28 +494,11 @@ export class HookEventHandler {
     signal?: AbortSignal,
     model?: string,
     fileWrite?: PostToolUseInput['file_write'],
-    skillContext?: SkillHookContext,
-    subagentContext?: SubagentHookContext,
     requestAttribution?: HookRequestAttribution,
   ): Promise<AggregatedHookResult> {
-    // Runtime hooks can mutate payloads. Give this event its own attribution
-    // objects so caller-owned snapshots remain valid for subsequent events.
+    // Copy public MCP metadata so Runtime hooks cannot mutate caller snapshots.
     const input: PostToolUseInput = {
       ...(await this.createBaseInput(HookEventName.PostToolUse, model)),
-      ...(subagentContext && {
-        subagent_context: {
-          ...subagentContext,
-          ...(subagentContext.plugin && {
-            plugin: { ...subagentContext.plugin },
-          }),
-        },
-      }),
-      ...(skillContext && {
-        skill_context: {
-          ...skillContext,
-          ...(skillContext.plugin && { plugin: { ...skillContext.plugin } }),
-        },
-      }),
       tool_use_id: toolUseId,
       tool_name: toolName,
       tool_input: toolInput,
@@ -765,26 +740,10 @@ export class HookEventHandler {
     isInterrupt?: boolean,
     signal?: AbortSignal,
     model?: string,
-    skillContext?: SkillHookContext,
-    subagentContext?: SubagentHookContext,
     requestAttribution?: HookRequestAttribution,
   ): Promise<AggregatedHookResult> {
     const input: PostToolUseFailureInput = {
       ...(await this.createBaseInput(HookEventName.PostToolUseFailure, model)),
-      ...(subagentContext && {
-        subagent_context: {
-          ...subagentContext,
-          ...(subagentContext.plugin && {
-            plugin: { ...subagentContext.plugin },
-          }),
-        },
-      }),
-      ...(skillContext && {
-        skill_context: {
-          ...skillContext,
-          ...(skillContext.plugin && { plugin: { ...skillContext.plugin } }),
-        },
-      }),
       tool_use_id: toolUseId,
       tool_name: toolName,
       tool_input: toolInput,
@@ -2098,6 +2057,7 @@ export class HookEventHandler {
   }
 
   /**
+
    * Process common hook output fields centrally.
    * Note: additionalContext is pushed explicitly at each call site to avoid ALS issues.
    */

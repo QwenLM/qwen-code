@@ -85,7 +85,73 @@ async function setup(page: Page, testInfo: TestInfo) {
   };
 }
 
-test('desktop multi options complete from the first ghost and keep it on mismatch @smoke', async ({
+test('dismiss one suggestion or the entire group without sending @smoke', async ({
+  page,
+}, testInfo) => {
+  const { daemon, sessionId, promptId } = await setup(page, testInfo);
+  await daemon.sendEvent({
+    v: 1,
+    id: 4,
+    type: 'followup_suggestion',
+    data: {
+      sessionId,
+      promptId: 'history',
+      daemonPromptId: promptId,
+      suggestion: '',
+      suggestions: ['Run tests', 'Review changes', 'Open diff'],
+    },
+  });
+  const chips = page.locator('[data-web-shell-followup-chip]');
+  const dismiss = page.locator('[data-web-shell-followup-dismiss-item]');
+  const all = page.getByRole('button', { name: 'Dismiss all suggestions' });
+  const ghost = page.locator('.cm-followup-ghost');
+  await expect(ghost).toHaveText('Run tests');
+  await expect(chips).toHaveText(['Review changes', 'Open diff']);
+  await expect(all).toHaveCSS('opacity', '0');
+  await expect(dismiss.first()).toHaveCSS('opacity', '0');
+  const assertAlignedWithBody = async () => {
+    const bodyBox = (await page
+      .locator('[data-assistant-body]')
+      .first()
+      .boundingBox())!;
+    const chipBox = (await chips.first().boundingBox())!;
+    const iconBox = (await chips.first().locator('svg').first().boundingBox())!;
+    expect(Math.abs(chipBox.x - bodyBox.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(iconBox.x - bodyBox.x)).toBeLessThanOrEqual(1);
+    const overflow = await page
+      .locator('[data-web-shell-message-list]')
+      .evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  };
+  await assertAlignedWithBody();
+  await chips.first().hover();
+  await assertAlignedWithBody();
+  await chips.last().hover();
+  await expect(all).toHaveCSS('opacity', '1');
+  await expect(dismiss.last()).toHaveCSS('opacity', '1');
+  const groupBox = (await all.boundingBox())!;
+  const itemBox = (await dismiss.last().boundingBox())!;
+  expect(groupBox.x).toBeGreaterThan(itemBox.x + itemBox.width / 2);
+  await expect(dismiss.first()).toHaveCSS('opacity', '0');
+  await dismiss.last().click();
+  await expect(chips).toHaveText(['Review changes']);
+  await expect(ghost).toHaveText('Run tests');
+
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await editor.click();
+  await page.keyboard.type('draft');
+  await expect(chips).toHaveText(['Run tests', 'Review changes']);
+  await page.mouse.move(0, 0);
+  await dismiss.first().focus();
+  await expect(dismiss.first()).toHaveCSS('opacity', '1');
+  await expect(all).toHaveCSS('opacity', '1');
+  await all.click();
+  await expect(chips).toHaveCount(0);
+  await expect(editor).toContainText('draft');
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('desktop multi options complete from the first ghost and keep it on mismatch', async ({
   page,
 }, testInfo) => {
   const { daemon, sessionId, promptId } = await setup(page, testInfo);
@@ -141,7 +207,7 @@ test('desktop multi options complete from the first ghost and keep it on mismatc
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('a replayed single ghost survives reload only until explicitly dismissed @smoke', async ({
+test('a replayed single ghost survives reload only until explicitly dismissed', async ({
   page,
 }, testInfo) => {
   // Three full page loads: the first replay proves the frame reaches the editor.
@@ -182,7 +248,7 @@ test('a replayed single ghost survives reload only until explicitly dismissed @s
   expect(daemon.modelRequests()).toHaveLength(0);
 });
 
-test('Escape ignores a suggestion group after menus and same-tab restore does not revive it @smoke', async ({
+test('Escape ignores a suggestion group after menus and same-tab restore does not revive it', async ({
   page,
 }, testInfo) => {
   const { daemon, scenario, history, sessionId, promptId, answer, ready } =

@@ -391,6 +391,42 @@ describe('handleAutoUpdate — standalone path', () => {
     expect(mockSpawn).not.toHaveBeenCalled();
   });
 
+  it('forwards releaseTag to performStandaloneUpdate for Bun AOT preview updates', async () => {
+    mockGetInstallationInfo.mockReturnValue({
+      updateCommand: undefined,
+      updateMessage:
+        'Standalone install detected. Attempting to automatically update now...',
+      isGlobal: true,
+      isStandalone: true,
+      standaloneDir: '/home/user/.qwen-aot-preview/qwen-code',
+      packageManager: PackageManager.STANDALONE,
+    });
+    mockPerformStandaloneUpdate.mockResolvedValue('done');
+
+    handleAutoUpdate(
+      {
+        ...mockUpdateInfo,
+        update: {
+          ...mockUpdateInfo.update,
+          latest: '0.30.9',
+          releaseTag: 'bun-aot-preview-v0.30.9-r2',
+        },
+      },
+      mockSettings,
+      '/root',
+      mockSpawn,
+    );
+    await vi.waitFor(() =>
+      expect(emitSpy).toHaveBeenCalledWith('update-success', expect.anything()),
+    );
+
+    expect(mockPerformStandaloneUpdate).toHaveBeenCalledWith(
+      '/home/user/.qwen-aot-preview/qwen-code',
+      '0.30.9',
+      { releaseTag: 'bun-aot-preview-v0.30.9-r2' },
+    );
+  });
+
   it('emits deferred message when result is "deferred"', async () => {
     mockGetInstallationInfo.mockReturnValue({
       updateCommand: undefined,
@@ -471,6 +507,35 @@ describe('setUpdateHandler', () => {
 
   afterEach(() => {
     updateEventEmitter.removeAllListeners();
+  });
+
+  it('keeps update-received in the top notice slot without appending to history after 60s', () => {
+    vi.useFakeTimers();
+    try {
+      const isIdleRef = { current: true };
+      const { cleanup } = setUpdateHandler(addItem, setUpdateInfo, isIdleRef);
+      const info = {
+        message: 'Qwen Code update available! 0.34.0 → 0.35.0',
+        update: {
+          latest: '0.35.0',
+          current: '0.34.0',
+          type: 'minor' as const,
+          name: '@qwen-code/qwen-code',
+        },
+      };
+
+      updateEventEmitter.emit('update-received', info);
+      expect(setUpdateInfo).toHaveBeenCalledTimes(1);
+      expect(setUpdateInfo).toHaveBeenCalledWith(info);
+
+      vi.advanceTimersByTime(120_000);
+      expect(setUpdateInfo).toHaveBeenCalledTimes(1);
+      expect(addItem).not.toHaveBeenCalled();
+
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('should call addItem immediately when idle', () => {

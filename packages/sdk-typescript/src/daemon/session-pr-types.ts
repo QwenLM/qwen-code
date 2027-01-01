@@ -11,6 +11,11 @@ export interface DaemonSessionPrCommentActivity {
   excerpt?: string;
 }
 
+export interface DaemonSessionPrUnresolvedReviewThreadAuthor {
+  author: string;
+  count: number;
+}
+
 export type DaemonSessionPrVerificationStatus =
   | 'running'
   | 'passed'
@@ -58,8 +63,24 @@ export type DaemonSessionPrMergeStateStatus =
   | 'unknown'
   | 'unstable';
 
+export type PrAttentionReason = {
+  kind: 'review' | 'thread' | 'ci' | 'conflict' | 'behind';
+  key: string;
+  state: 'action' | 'waiting' | 'unknown' | 'cleared';
+  evidence: string;
+};
+
+export type PrAttention = {
+  headSha: string;
+  observedAt: string;
+  validUntil: string;
+  complete: boolean;
+  reasons: PrAttentionReason[];
+};
+
 export interface DaemonSessionPrActivity {
   observedAt: string;
+  inboxAttention?: PrAttention;
   commentsObservedAt?: string;
   headSha?: string;
   isDraft?: boolean;
@@ -73,16 +94,23 @@ export interface DaemonSessionPrActivity {
   reviewDecision?: DaemonSessionPrReviewDecision | null;
   approvedBy?: string[];
   approvedByTotal?: number;
+  changesRequestedBy?: string[];
+  changesRequestedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;
   verification?: DaemonSessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
+  unresolvedReviewThreadAuthors?: DaemonSessionPrUnresolvedReviewThreadAuthor[];
+  unresolvedReviewThreadAuthorsTotal?: number;
 }
 
 export type DaemonSessionPrRole = 'review' | 'verify' | 'fix';
 
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
 export interface DaemonSessionPrInfo {
+  dependsOnPrs?: ReadonlyArray<{ number: number; url: string }>;
+  /** Last explicit dependency set/clear write; orders stale snapshot merges. */
+  dependsOnPrsUpdatedAt?: string;
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
@@ -236,6 +264,33 @@ export interface DaemonSessionPrEnableAutoMergeResult {
 
 export interface DaemonSessionPrDisableAutoMergeResult {
   autoMergeDisabled: boolean;
+  /** Refreshed binding snapshot when post-action refresh succeeded. */
+  pr?: DaemonSessionPrInfo;
+}
+
+export interface DaemonSessionPrRetargetInfo {
+  state: 'open' | 'merged' | 'closed';
+  isCrossRepository?: boolean;
+  title?: string;
+  headRefName?: string;
+  baseRefName?: string;
+  defaultBranch?: string;
+  branches: string[];
+  branchesTruncated?: boolean;
+  viewerLogin?: string;
+  viewerCanUpdate?: boolean;
+}
+
+export interface DaemonSessionPrRetargetOptions {
+  baseBranch: string;
+  expectedBaseRefName: string;
+}
+
+export interface DaemonSessionPrRetargetResult {
+  retargeted: true;
+  previousBaseRefName: string;
+  baseRefName: string;
+  headRefName?: string;
   /** Refreshed binding snapshot when post-action refresh succeeded. */
   pr?: DaemonSessionPrInfo;
 }

@@ -713,7 +713,7 @@ function isWorkflowCall(value: unknown): value is WorkflowCallTrace {
   );
 }
 
-function isWorkflowSnapshot(value: unknown): value is WorkflowSnapshot {
+export function isWorkflowSnapshot(value: unknown): value is WorkflowSnapshot {
   if (!isRecord(value)) return false;
   const status = value['status'];
   const workflowCalls = value['workflowCalls'];

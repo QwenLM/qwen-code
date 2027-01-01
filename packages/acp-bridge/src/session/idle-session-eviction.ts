@@ -590,13 +590,17 @@ export function createSessionIdleControls<
   readonly getUsedSlots: () => number;
   readonly isAutoCloseCandidate: (
     entry: T,
-    allowChannelSubscribers: boolean,
+    channelSubscribers: 'all' | 'worker-only',
   ) => boolean;
   readonly hasLocalBlocker: (
     entry: T,
     ignoreParkedDeferredRestore?: boolean,
   ) => boolean;
-  readonly closeForReason: (entry: T, reason: string) => Promise<void>;
+  readonly closeForReason: (
+    entry: T,
+    reason: string,
+    options?: { recheckCapacitySubscribers?: boolean },
+  ) => Promise<void>;
   readonly reclaimDetachedForCapacity: (
     excludeSessionId?: string,
     shouldStop?: () => boolean,
@@ -615,7 +619,7 @@ export function createSessionIdleControls<
     isStopped: deps.isStopped,
     getEntries: deps.getEntries,
     isAutoCloseCandidate: (entry) =>
-      deps.isAutoCloseCandidate(entry, true) &&
+      deps.isAutoCloseCandidate(entry, 'all') &&
       !deps.hasLocalBlocker(entry, true),
     onReap: (entry) => void deps.closeForReason(entry, 'idle_timeout'),
     writeLog: deps.writeLog,
@@ -638,11 +642,14 @@ export function createSessionIdleControls<
         ),
       getCandidates: () => deps.getEntries().values(),
       isEligible: (entry) =>
-        deps.isAutoCloseCandidate(entry, false) && !deps.hasLocalBlocker(entry),
-      evictCandidate: async (entry) => (
-        await deps.closeForReason(entry, 'max_sessions_eviction'),
-        deps.getEntries().get(entry.sessionId) !== entry
-      ),
+        deps.isAutoCloseCandidate(entry, 'worker-only') &&
+        !deps.hasLocalBlocker(entry),
+      evictCandidate: async (entry) => {
+        await deps.closeForReason(entry, 'max_sessions_eviction', {
+          recheckCapacitySubscribers: true,
+        });
+        return deps.getEntries().get(entry.sessionId) !== entry;
+      },
       minIdleMs: resolveEffectiveIdleEvictionMinIdleMs(
         deps.sessionIdleTimeoutMs,
       ),

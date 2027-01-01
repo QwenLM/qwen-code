@@ -348,6 +348,7 @@ export class QwenCodeAdaptor implements BackendAdaptor {
     this.client =
       options.client ??
       (new DaemonClient({
+        clientType: 'unknown',
         baseUrl: options.baseUrl,
         ...(options.token ? { token: options.token } : {}),
       }) as unknown as DaemonClientLike);

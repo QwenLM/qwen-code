@@ -208,4 +208,80 @@ describe('SessionDetailsContent PR row console entry', () => {
     expect(openPrLink.mock.calls[0]?.[0]).not.toHaveProperty('gitCwd');
     expect(openPrLink.mock.calls[0]?.[0]).not.toHaveProperty('gitSessionId');
   });
+
+  it('renders open-in-panel and refresh as compact icon-xs buttons in desktop popovers while preserving sm buttons in sheets', () => {
+    const openPrLink = vi.fn(() => true);
+    const onRefreshPr = vi.fn(async () => pr);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <PrLinkOpenerContext.Provider value={openPrLink}>
+            <SessionDetailsContent
+              session={session}
+              label="Popover PR row"
+              time=""
+              completedUnread={false}
+              onOpenPrConsole={vi.fn(() => true)}
+              onRefreshPr={onRefreshPr}
+              variant="popover"
+            />
+          </PrLinkOpenerContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const toolsGroup = container.querySelector<HTMLElement>(
+      '[data-web-shell-session-pr-tools="42"]',
+    );
+    expect(toolsGroup).not.toBeNull();
+    const popoverOpenPanel = toolsGroup!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-open-panel="42"]',
+    )!;
+    const popoverRefresh = toolsGroup!.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-refresh="${pr.url}"]`,
+    )!;
+    expect(popoverOpenPanel.getAttribute('data-size')).toBe('icon-xs');
+    expect(popoverOpenPanel.getAttribute('title')).toContain('#42');
+    expect(popoverOpenPanel.querySelector('span')?.className).toBe('sr-only');
+    expect(popoverRefresh.getAttribute('data-size')).toBe('icon-xs');
+    expect(popoverRefresh.getAttribute('title')).toContain('#42');
+    expect(popoverRefresh.querySelector('span')?.className).toBe('sr-only');
+
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <PrLinkOpenerContext.Provider value={openPrLink}>
+            <SessionDetailsContent
+              session={session}
+              label="Sheet PR row"
+              time=""
+              completedUnread={false}
+              onOpenPrConsole={vi.fn(() => true)}
+              onRefreshPr={onRefreshPr}
+              variant="sheet"
+            />
+          </PrLinkOpenerContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const sheetOpenPanel = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-open-panel="42"]',
+    )!;
+    const sheetRefresh = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-refresh="${pr.url}"]`,
+    )!;
+    expect(sheetOpenPanel.getAttribute('data-size')).toBe('sm');
+    expect(sheetOpenPanel.querySelector('span')?.className).toBe(
+      'max-sm:sr-only',
+    );
+    expect(sheetRefresh.getAttribute('data-size')).toBe('sm');
+    expect(sheetRefresh.querySelector('span')?.className).toBe(
+      'max-sm:sr-only',
+    );
+  });
 });

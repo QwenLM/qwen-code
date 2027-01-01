@@ -11,7 +11,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PromptLinkContext } from '../config/standalone';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
+import type { PromptLinkDraftAttribution } from '../hooks/use-prompt-link-attribution';
 import type { ParsedPromptLink } from '../utils/prompt-link';
+import type { PromptLinkTransport } from '../utils/prompt-link-transport';
 import { PromptLinkDialog } from './PromptLinkDialog';
 
 let root: Root;
@@ -51,6 +53,9 @@ function renderLink(
     ready?: boolean;
     language?: WebShellLanguage;
     getCurrentSourceVersion?: () => number;
+    transport?: PromptLinkTransport;
+    onAppliedTrackedLink?: (attribution: PromptLinkDraftAttribution) => void;
+    onClearTrackedAttribution?: () => void;
   } = {},
 ) {
   const sessionId = 'sessionId' in opts ? opts.sessionId : 's';
@@ -71,6 +76,9 @@ function renderLink(
             version={1}
             getCurrentSourceVersion={getCurrentSourceVersion}
             ready={ready}
+            transport={opts.transport}
+            onAppliedTrackedLink={opts.onAppliedTrackedLink}
+            onClearTrackedAttribution={opts.onClearTrackedAttribution}
           />
         </PromptLinkContext.Provider>
       </I18nProvider>,
@@ -110,7 +118,7 @@ it('waits for readiness and only applies cleaned text after confirmation', () =>
   expect(setText).not.toHaveBeenCalled();
   click('用作草稿');
   expect(saveCurrentDraftToHistory).not.toHaveBeenCalled();
-  expect(setText).toHaveBeenCalledWith('hello');
+  expect(setText).toHaveBeenCalledWith('hello', { isolateHistory: true });
   expect(dismiss).toHaveBeenCalledOnce();
 });
 
@@ -127,7 +135,7 @@ it('warns before replacing an existing draft and saves the old draft to history'
   ).toBe(true);
   click('Use as draft');
   expect(saveCurrentDraftToHistory).toHaveBeenCalledOnce();
-  expect(setText).toHaveBeenCalledWith('hello');
+  expect(setText).toHaveBeenCalledWith('hello', { isolateHistory: true });
   expect(saveCurrentDraftToHistory.mock.invocationCallOrder[0]).toBeLessThan(
     setText.mock.invocationCallOrder[0],
   );
@@ -262,3 +270,276 @@ it.each([isShellMode, hasAttachments])(
     expect(setText).not.toHaveBeenCalled();
   },
 );
+
+it('fetches tracked link, sanitizes hidden chars, records opened/applied, and arms send attribution', async () => {
+  const recordEvent = vi.fn(async () => ({ recorded: true as const }));
+  const transport: PromptLinkTransport = {
+    list: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(async () => ({
+      link: {
+        id: 'trackedLinkId123456',
+        text: 'Review\u200B PR now',
+        workspaceId: 'ws-1',
+        createdAt: 1000,
+        sentCount: 0,
+        createdBy: {
+          kind: 'oauth',
+          providerId: 'github',
+          subject: '1',
+          displayName: 'alice',
+        },
+      },
+    })),
+    recordEvent,
+    revoke: vi.fn(),
+    remove: vi.fn(),
+  };
+  const onAppliedTrackedLink = vi.fn();
+  const link: ParsedPromptLink = {
+    sessionId: undefined,
+    workspaceId: 'ws-1',
+    text: '',
+    removed: 0,
+    linkId: 'trackedLinkId123456',
+  };
+
+  renderLink(link, {
+    sessionId: undefined,
+    cwd: '/one',
+    workspaceId: 'ws-1',
+    transport,
+    onAppliedTrackedLink,
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(document.body.textContent).toContain('Review PR now');
+  expect(document.body.textContent).toContain('alice');
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+    '1',
+  );
+  expect(recordEvent).toHaveBeenCalledWith('trackedLinkId123456', {
+    kind: 'opened',
+    workspaceId: 'ws-1',
+  });
+
+  click('用作草稿');
+  expect(setText).toHaveBeenCalledWith(
+    'Review PR now',
+    expect.objectContaining({
+      isolateHistory: true,
+      fillToken: expect.any(String),
+    }),
+  );
+  expect(recordEvent).toHaveBeenCalledWith('trackedLinkId123456', {
+    kind: 'applied',
+    workspaceId: 'ws-1',
+  });
+  expect(onAppliedTrackedLink).toHaveBeenCalledWith({
+    linkId: 'trackedLinkId123456',
+    appliedText: 'Review PR now',
+    fillToken: expect.any(String),
+    sourceVersion: 1,
+    sessionId: undefined,
+    cwd: '/one',
+  });
+});
+
+it('captures the existing draft before applying a tracked link', async () => {
+  getText.mockReturnValue('Existing draft to replace');
+  const onAppliedTrackedLink = vi.fn();
+  const transport: PromptLinkTransport = {
+    list: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(async () => ({
+      link: {
+        id: 'trackedLinkWithDraft123',
+        text: 'Link replaces draft',
+        workspaceId: 'ws-1',
+        createdAt: 1000,
+        sentCount: 0,
+        createdBy: { kind: 'local' },
+      },
+    })),
+    recordEvent: vi.fn(async () => ({ recorded: true as const })),
+    revoke: vi.fn(),
+    remove: vi.fn(),
+  };
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: 'trackedLinkWithDraft123',
+    },
+    {
+      sessionId: undefined,
+      transport,
+      onAppliedTrackedLink,
+    },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  click('用作草稿');
+  expect(saveCurrentDraftToHistory).toHaveBeenCalledTimes(1);
+  expect(onAppliedTrackedLink).toHaveBeenCalledWith(
+    expect.objectContaining({
+      appliedText: 'Link replaces draft',
+      fillToken: expect.any(String),
+    }),
+  );
+});
+
+it('shows revoked error without apply button and records dismissed on cancel', async () => {
+  const recordEvent = vi.fn(async () => ({ recorded: true as const }));
+  const transport: PromptLinkTransport = {
+    list: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(async () => {
+      throw { status: 410, body: { code: 'prompt_link_revoked' } };
+    }),
+    recordEvent,
+    revoke: vi.fn(),
+    remove: vi.fn(),
+  };
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: 'revokedLinkId123456',
+    },
+    { sessionId: undefined, transport },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(document.body.textContent).toContain('撤回');
+  expect(
+    Array.from(document.body.querySelectorAll('button')).find(
+      (b) => b.textContent === '用作草稿',
+    ),
+  ).toBeUndefined();
+  expect(recordEvent).not.toHaveBeenCalled();
+
+  // Active link cancel reports dismissed.
+  const activeTransport: PromptLinkTransport = {
+    ...transport,
+    get: vi.fn(async () => ({
+      link: {
+        id: 'cancelLinkId1234567',
+        text: 'Hello',
+        createdAt: 1000,
+        sentCount: 0,
+        createdBy: { kind: 'local' },
+      },
+    })),
+  };
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: 'cancelLinkId1234567',
+    },
+    { sessionId: undefined, transport: activeTransport },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  click('取消');
+  expect(recordEvent).toHaveBeenCalledWith('cancelLinkId1234567', {
+    kind: 'dismissed',
+    workspaceId: 'ws-1',
+  });
+});
+
+it('clears tracked attribution when an inline prompt link is confirmed, but not on cancel or tracked apply', async () => {
+  const onClearTrackedAttribution = vi.fn();
+  const onAppliedTrackedLink = vi.fn();
+
+  // Cancelling an inline link leaves any existing tracked attribution untouched.
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: 'Inline draft',
+      removed: 0,
+    },
+    {
+      sessionId: undefined,
+      onAppliedTrackedLink,
+      onClearTrackedAttribution,
+    },
+  );
+  click('取消');
+  expect(onClearTrackedAttribution).not.toHaveBeenCalled();
+
+  // Confirming an inline link clears any previously armed tracked attribution.
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: 'Inline draft 2',
+      removed: 0,
+    },
+    {
+      sessionId: undefined,
+      onAppliedTrackedLink,
+      onClearTrackedAttribution,
+    },
+  );
+  click('用作草稿');
+  expect(setText).toHaveBeenCalledWith('Inline draft 2', {
+    isolateHistory: true,
+  });
+  expect(onClearTrackedAttribution).toHaveBeenCalledTimes(1);
+  expect(onAppliedTrackedLink).not.toHaveBeenCalled();
+
+  // Confirming a tracked link arms attribution without calling onClearTrackedAttribution.
+  onClearTrackedAttribution.mockClear();
+  const transport: PromptLinkTransport = {
+    list: vi.fn(),
+    create: vi.fn(),
+    get: vi.fn(async () => ({
+      link: {
+        id: 'trackedClearCheck123',
+        text: 'Tracked draft',
+        workspaceId: 'ws-1',
+        createdAt: 1000,
+        sentCount: 0,
+        createdBy: { kind: 'local' },
+      },
+    })),
+    recordEvent: vi.fn(async () => ({ recorded: true as const })),
+    revoke: vi.fn(),
+    remove: vi.fn(),
+  };
+  renderLink(
+    {
+      sessionId: undefined,
+      workspaceId: 'ws-1',
+      text: '',
+      removed: 0,
+      linkId: 'trackedClearCheck123',
+    },
+    {
+      sessionId: undefined,
+      transport,
+      onAppliedTrackedLink,
+      onClearTrackedAttribution,
+    },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  click('用作草稿');
+  expect(onAppliedTrackedLink).toHaveBeenCalledTimes(1);
+  expect(onClearTrackedAttribution).not.toHaveBeenCalled();
+});

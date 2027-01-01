@@ -8,7 +8,7 @@ import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import { describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
 import type { AcpChannel } from './channel.js';
-import { BridgeTimeoutError } from '../status.js';
+import { BridgeTimeoutError, PREPARE_SHUTDOWN_EXT_METHOD } from '../status.js';
 import {
   SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
   SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
@@ -19,6 +19,35 @@ import {
 } from '../bridgeTypes.js';
 
 describe('channel startup', () => {
+  it.each([true, false])(
+    'negotiates shutdown preparation only with supporting children: %s',
+    async (supported) => {
+      const handle = makeChannel({
+        initializeImpl: async () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          _meta: supported ? { [PREPARE_SHUTDOWN_EXT_METHOD]: 1 } : {},
+        }),
+      });
+      const register =
+        vi.fn<NonNullable<AcpChannel['setShutdownPreparation']>>();
+      handle.channel.setShutdownPreparation = register;
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        await bridge.preheat();
+        expect(register).toHaveBeenCalledTimes(supported ? 1 : 0);
+        if (supported) {
+          await register.mock.calls[0][0]();
+          expect(handle.agent.extMethodCalls).toContainEqual({
+            method: PREPARE_SHUTDOWN_EXT_METHOD,
+            params: {},
+          });
+        }
+      } finally {
+        await bridge.shutdown();
+      }
+    },
+  );
+
   it('uses the remaining factory budget for initialize', async () => {
     vi.useFakeTimers();
     let finishInitialize!: () => void;
@@ -168,7 +197,7 @@ describe('channel startup', () => {
       channelLifecycle: lifecycle,
       initialRuntimeEpoch: 0,
       runtimeEpochSource: { current: () => 0, allocate: () => 1 },
-      delegateReadTextFileToClient: false,
+      fileCapabilities: { readTextFile: false, writeTextFile: true },
       getSameHostStaging: () => new Promise(() => {}),
       isExternalToolGuardRequired: () => false,
       isShuttingDown: () => false,
@@ -275,6 +304,49 @@ describe('channel startup', () => {
     } finally {
       await bridge.shutdown();
       vi.restoreAllMocks();
+    }
+  });
+
+  it('invokes startup.onStartupSettled only after initialize/publication and reports initialize failure', async () => {
+    const out: Array<{ ok: boolean; pid?: number; live?: boolean }> = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const okCh = makeChannel({
+      initializeImpl: async () => (
+        await gate,
+        { protocolVersion: PROTOCOL_VERSION }
+      ),
+    });
+    okCh.channel.pid = 4321;
+    const failCh = makeChannel({
+      initializeImpl: async () => Promise.reject(new Error('init-boom')),
+    });
+    let n = 0;
+    const bridge = makeBridge({
+      channelFactory: async (_ws, _env, _sig, s) => {
+        s!.onStartupSettled = (o) =>
+          out.push(
+            o.ok
+              ? { ok: true, pid: o.channel.pid, live: bridge.isChannelLive() }
+              : { ok: false },
+          );
+        return n++ === 0 ? failCh.channel : okCh.channel;
+      },
+    });
+    try {
+      await expect(bridge.preheat()).rejects.toThrow();
+      expect(out).toEqual([{ ok: false }]);
+      const p = bridge.preheat();
+      await vi.waitFor(() =>
+        expect(okCh.agent.initializeCalls).toHaveLength(1),
+      );
+      expect(out).toHaveLength(1);
+      release();
+      await p;
+      expect(out[1]).toEqual({ ok: true, pid: 4321, live: true });
+    } finally {
+      release();
+      await bridge.shutdown();
     }
   });
 });

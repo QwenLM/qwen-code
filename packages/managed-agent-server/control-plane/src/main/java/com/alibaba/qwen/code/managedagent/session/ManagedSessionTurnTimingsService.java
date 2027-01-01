@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -90,29 +91,15 @@ public class ManagedSessionTurnTimingsService {
 
         String subject = subject(tenantId, actorId, sessionId);
         String afterTurnId = decodeCursor(subject, cursor);
-        List<TurnPhaseDiagnostics> all = store.listTurnPhaseDiagnostics(tenantId, sessionId);
-        int start = 0;
-        if (afterTurnId != null) {
-            int found = -1;
-            for (int i = 0; i < all.size(); i++) {
-                if (afterTurnId.equals(all.get(i).turnId())) {
-                    found = i;
-                    break;
-                }
-            }
-            if (found < 0) {
-                throw new ManagedAgentException(
-                        400, "invalid_cursor", "Turn timings cursor is invalid.");
-            }
-            start = found + 1;
-        }
-        int end = Math.min(all.size(), start + effectiveLimit);
-        List<TurnPhaseDiagnostics> slice = start >= all.size() ? List.of() : all.subList(start, end);
-        boolean hasMore = end < all.size();
-        String nextCursor = hasMore && !slice.isEmpty()
+        TurnPhaseDiagnosticsPage page = store.listTurnPhaseDiagnosticsPage(
+                        tenantId, sessionId, afterTurnId, effectiveLimit)
+                .orElseThrow(() -> new ManagedAgentException(
+                        400, "invalid_cursor", "Turn timings cursor is invalid."));
+        List<TurnPhaseDiagnostics> slice = page.items();
+        String nextCursor = page.hasMore() && !slice.isEmpty()
                 ? encodeCursor(subject, slice.getLast().turnId())
                 : null;
-        return buildResponse(sessionId, slice, hasMore, nextCursor);
+        return buildResponse(sessionId, slice, page.hasMore(), nextCursor);
     }
 
     private List<TurnPhaseDiagnostics> findByTurnIds(
@@ -126,9 +113,7 @@ public class ManagedSessionTurnTimingsService {
                     .map(List::of)
                     .orElse(List.of());
         }
-        return store.listTurnPhaseDiagnostics(tenantId, sessionId).stream()
-                .filter(entry -> requested.contains(entry.turnId()))
-                .toList();
+        return store.findTurnPhaseDiagnosticsByTurnIds(tenantId, sessionId, requested);
     }
 
     private ObjectNode buildResponse(

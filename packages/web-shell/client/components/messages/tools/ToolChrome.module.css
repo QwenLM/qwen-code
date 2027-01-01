@@ -273,8 +273,15 @@
   width: calc(100% - 22px);
 }
 
+.groupWrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .chatSummary {
   width: 100%;
+  max-width: 100%;
+  overflow: hidden;
   margin: 0;
   border: none;
   border-radius: 0;
@@ -379,12 +386,23 @@
   flex: 1;
 }
 
-.chatSummaryIcon:has([data-slot='spinner']) {
+.chatSummaryIcon:has([data-slot='spinner']),
+.chatSummaryIcon:has(+ .liveCommands) {
   align-self: flex-start;
   margin-top: calc(
     var(--web-shell-text-sm, calc(13px * var(--web-shell-font-scale, 1))) *
       0.75 - 7px
   );
+}
+
+.chatSummaryTextFailed {
+  color: var(--error-color);
+}
+
+.chatSummary:not([aria-disabled='true']):hover .chatSummaryTextFailed,
+.chatSummary:focus-visible .chatSummaryTextFailed,
+.chatSummary[aria-expanded='true'] .chatSummaryTextFailed {
+  color: var(--error-color);
 }
 
 .chatSummaryInline {
@@ -395,6 +413,10 @@
   max-width: 100%;
   color: inherit;
   vertical-align: bottom;
+}
+
+.chatSummaryInline .lineArg {
+  flex: 0 1 auto;
 }
 
 .chatSummaryTextActive {
@@ -430,7 +452,7 @@
   height: 14px;
   position: relative;
   flex-shrink: 0;
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 120ms ease;
 }
 
@@ -451,6 +473,11 @@
 .chatSummary:focus-visible .chatChevronRight,
 .chatSummary:focus-visible .chatChevronDown {
   opacity: 1;
+}
+
+.chatSummary:is(:disabled, [aria-disabled='true']) .chatChevronRight,
+.chatSummary:is(:disabled, [aria-disabled='true']) .chatChevronDown {
+  display: none;
 }
 
 .chatChevronRight {
@@ -520,6 +547,15 @@
   );
   line-height: 1.45;
   font-weight: 400;
+}
+
+.lineMainFailed {
+  color: var(--error-color);
+}
+
+.lineExpandable.lineMainFailed:not([aria-disabled='true']):hover,
+.lineExpandable.lineMainFailed:focus-visible {
+  color: var(--error-color);
 }
 
 .icon {
@@ -599,7 +635,7 @@
   height: 12px;
   display: inline-block;
   flex-shrink: 0;
-  opacity: 0;
+  opacity: 0.55;
   transition: opacity 120ms ease;
 }
 
@@ -617,6 +653,10 @@
 
 .lineChevronRight::before {
   transform: rotate(-45deg);
+}
+
+.lineChevronDown {
+  opacity: 1;
 }
 
 .lineChevronDown::before {
@@ -998,7 +1038,131 @@
   overflow-wrap: anywhere;
 }
 
+.shellWaitTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shellWaitBody {
+  gap: 10px;
+}
+
+.shellWaitReason {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.shellWaitProgress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.shellWaitTrack {
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  overflow: hidden;
+}
+
+.shellWaitFill {
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+}
+
+.shellWaitProgressMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
+.shellWaitFacts {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.shellWaitFact {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.shellWaitFact dt {
+  margin: 0;
+  color: var(--muted-foreground);
+}
+
+.shellWaitFact dd {
+  margin: 0;
+  color: var(--foreground);
+}
+
 :global([data-transcript-render-mode='document']) .shellDetails dl {
   max-height: none;
   overflow: visible;
+}
+
+.teamOpenRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-inline-start: 22px;
+}
+
+.teamOpenButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 6px);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.teamOpenButton:hover {
+  background: var(--accent);
+}
+
+.teamOpenButtonInline {
+  margin-inline-start: auto;
+  flex: none;
+}
+
+.teamOpenButton svg {
+  width: 13px;
+  height: 13px;
 }

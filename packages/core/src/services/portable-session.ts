@@ -5,8 +5,10 @@
  */
 
 import type { Content } from '@google/genai';
+import { LITE_READ_BUF_SIZE } from '../utils/sessionStorageUtils.js';
 import { PERMISSION_CONTEXT_METADATA } from '../core/permission-context.js';
 import { AUTO_MEMORY_SNAPSHOT_METADATA } from '../memory/request-context.js';
+import { SKILL_RESTORE_EFFECTS_METADATA } from '../tools/skill-utils.js';
 import {
   restoreToolResultDisplayEnvelope,
   isToolResultDisplayEnvelope,
@@ -40,7 +42,12 @@ import {
 } from './session-api-history.js';
 import { SESSION_ARTIFACT_PERSISTENCE_VERSION } from './session-artifact-persistence.js';
 import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import { recordedSkillActivation } from './user-input-record-payloads.js';
 import { remapForkPromptId } from './session-fork-record-remap.js';
+
+// Versioned references use the source tool's path rules to identify the file.
+const PORTABLE_TOOL_ARTIFACT_METADATA =
+  'qwen-code:portable-tool-artifact-id-v1';
 
 function pick<T extends object, K extends keyof T>(
   value: T,
@@ -183,13 +190,27 @@ function portableMessage(
       ) {
         throw new Error('Invalid session tool call.');
       }
+      const portableArgs =
+        args &&
+        refs.toolArguments(
+          args,
+          cwd,
+          name,
+          id,
+          part.partMetadata?.[PORTABLE_TOOL_ARTIFACT_METADATA],
+        );
       return {
         ...next,
         functionCall: {
           name,
           id: id && remap(id),
-          args: args && refs.toolArguments(args, cwd, name),
+          args: portableArgs?.args,
         },
+        ...(portableArgs?.artifactId && {
+          partMetadata: {
+            [PORTABLE_TOOL_ARTIFACT_METADATA]: portableArgs.artifactId,
+          },
+        }),
       };
     }
     if (part.functionResponse) {
@@ -197,9 +218,17 @@ function portableMessage(
       if (message.role !== 'user' || typeof name !== 'string' || !name) {
         throw new Error('Invalid session tool response.');
       }
+      const skillRestoreEffects =
+        part.partMetadata?.[SKILL_RESTORE_EFFECTS_METADATA];
       return {
         ...next,
         functionResponse: { ...part.functionResponse, id: id && remap(id) },
+        ...((skillRestoreEffects === false ||
+          typeof skillRestoreEffects === 'string') && {
+          partMetadata: {
+            [SKILL_RESTORE_EFFECTS_METADATA]: skillRestoreEffects,
+          },
+        }),
       };
     }
     if (!Object.keys(next).length)
@@ -232,16 +261,19 @@ function portableToolResult(
       tool,
     );
   }
-  if (cards.length) {
+  const omitted = cards.flatMap(({ title, metadata }) => {
+    const artifactId = metadata?.['artifactId'];
+    const reason = metadata?.['portableStatus'];
+    return typeof artifactId === 'string' && typeof reason === 'string'
+      ? [{ title, artifactId, reason }]
+      : [];
+  });
+  if (omitted.length) {
     display = {
       ...(typeof display === 'object' && display !== null
         ? display
         : { returnDisplay: display }),
-      _portableArtifacts: cards.map(({ title, metadata }) => ({
-        title,
-        artifactId: metadata.artifactId,
-        reason: metadata.portableStatus,
-      })),
+      _portableArtifacts: omitted,
     };
   }
   return {
@@ -442,8 +474,23 @@ function portableRecord(
   }
   const display =
     type === 'user' && typeof payload?.displayText === 'string'
-      ? { displayText: payload.displayText, hookContext: payload.hookContext }
+      ? {
+          displayText: payload.displayText,
+          hookContext: payload.hookContext,
+          ...(!subtype && recordedSkillActivation(payload)),
+        }
       : undefined;
+  // The daemon uses this ID to place output cards on replay. Older local
+  // prompts may have only their native ID. Never infer a turn from its order.
+  if (
+    type === 'user' &&
+    !subtype &&
+    !daemonPromptId &&
+    promptId &&
+    refs.hasRestoredTurn(promptId)
+  ) {
+    base.daemonPromptId = base.promptId;
+  }
   const omittedArtifacts =
     type === 'user' && !subtype ? refs.omittedForPrompt(record) : [];
   let systemPayload: ChatRecord['systemPayload'] = omittedArtifacts.length
@@ -506,6 +553,7 @@ export function preparePortableSession(
   jsonl: string,
   sourceSessionId: string,
   options?: PortableSessionTarget,
+  fallbackTitle?: CustomTitleRecordPayload,
 ) {
   const sessionId = options?.sessionId ?? sourceSessionId;
   if (
@@ -523,7 +571,7 @@ export function preparePortableSession(
   const refs = new PortableArtifactReferences(
     journal.artifacts,
     sourceSessionId,
-    options?.skippedReasons,
+    options,
   );
   const cwd = options?.cwd ?? '.';
   const taskIds = new Map<string, string>();
@@ -597,8 +645,7 @@ export function preparePortableSession(
       parentUuid: messages.at(-1)!.uuid,
     });
   }
-  const title = sessionTitle(messages, sourceSessionId);
-  // Export a pathless inventory for the manifest. Never register it in the destination.
+  // Only the destination can provide registered files. Export a pathless inventory.
   const artifacts = options
     ? []
     : journal.artifacts.map((a) =>
@@ -614,8 +661,38 @@ export function preparePortableSession(
           'toolCallId',
         ),
       );
-  if (journal.last && artifacts.length) {
-    const tail = messages.at(-1)!;
+  const remap = (id: string) =>
+    remapForkPromptId(id, sourceSessionId, sessionId);
+  const snapshot = options
+    ? journal.artifacts.flatMap(({ id }) => {
+        const file = options.restoredArtifacts?.get(id);
+        if (!file) return [];
+        return [
+          {
+            ...file,
+            turnId: file.turnId && remap(file.turnId),
+            toolCallId: file.toolCallId && remap(file.toolCallId),
+            turnAttributions: file.turnAttributions?.map((entry) => ({
+              ...entry,
+              turnId: remap(entry.turnId),
+              toolCallId: entry.toolCallId && remap(entry.toolCallId),
+            })),
+          },
+        ];
+      })
+    : artifacts.map((a, index) => ({
+        ...a,
+        source: journal.artifacts[index]!.source,
+        status: 'missing' as const,
+        createdAt: journal.artifacts[index]!.createdAt,
+        updatedAt: journal.artifacts[index]!.updatedAt,
+        retention: 'restorable' as const,
+        clientRetained: false,
+      }));
+  // The artifact journal is a side record. A later title must still point
+  // at the last record on the active conversation branch.
+  const tail = messages.at(-1)!;
+  if (journal.last && snapshot.length) {
     messages.push({
       uuid: journal.last.uuid,
       parentUuid: tail.uuid,
@@ -624,28 +701,67 @@ export function preparePortableSession(
       cwd: tail.cwd,
       version: tail.version,
       type: 'system',
-      subtype: 'session_artifact_snapshot',
+      subtype: options ? 'session_artifact_event' : 'session_artifact_snapshot',
       systemPayload: {
         v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
         sessionId,
         sequence: 1,
         recordedAt: journal.last.timestamp,
-        artifacts: artifacts.map((a, index) => ({
-          ...a,
-          source: journal.artifacts[index]!.source,
-          status: 'missing',
-          createdAt: journal.artifacts[index]!.createdAt,
-          updatedAt: journal.artifacts[index]!.updatedAt,
-          retention: 'restorable',
-          clientRetained: false,
-        })),
+        // Register only files restored by the destination. A portable snapshot
+        // alone cannot attest to the contents of a local workspace file.
+        ...(options
+          ? {
+              changes: snapshot.map((artifact) => ({
+                action: 'created' as const,
+                artifactId: artifact.id,
+                artifact,
+                ...(artifact.storage === 'workspace' && {
+                  workspaceContentRegisteredBy: 'import' as const,
+                }),
+              })),
+            }
+          : { artifacts: snapshot }),
       },
+    });
+  }
+  // The native list reader checks only the head and tail. Restoring files can
+  // put a long artifact event after the last rename, beyond either window.
+  let anchorTitle: ChatRecord['systemPayload'] = latestTitle
+    ? undefined
+    : fallbackTitle;
+  if (
+    options &&
+    latestTitle &&
+    messages.at(-1)!.uuid !== latestTitle.uuid &&
+    Buffer.byteLength(jsonl) > LITE_READ_BUF_SIZE
+  ) {
+    anchorTitle = messages.findLast(
+      (m) => m.subtype === 'custom_title',
+    )?.systemPayload;
+  }
+  if (anchorTitle) {
+    // Retries must reproduce the same bytes, including the added record ID.
+    const ids = new Set(records.map((r) => r.uuid));
+    let index = records.length;
+    while (ids.has('portable-title-' + index)) index++;
+    messages.push({
+      uuid: 'portable-title-' + index,
+      parentUuid: tail.uuid,
+      sessionId,
+      timestamp: tail.timestamp,
+      cwd: tail.cwd,
+      version: tail.version,
+      type: 'system',
+      subtype: 'custom_title',
+      systemPayload: anchorTitle,
     });
   }
   return {
     jsonl: messages.map((record) => JSON.stringify(record)).join('\n') + '\n',
-    title,
+    title: sessionTitle(messages, sourceSessionId),
     artifacts,
+    // Local registrations only. The manifest and exported JSONL stay pathless.
+    registeredArtifacts: journal.artifacts,
     ...(journal.incomplete && { artifactsIncomplete: true }),
   };
 }

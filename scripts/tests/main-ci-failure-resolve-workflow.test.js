@@ -134,14 +134,19 @@ describe('main CI failure resolver', () => {
     expect(script).toContain('startswith($name + " on ")');
   });
 
-  it('routes checkout-free resolver jobs to ecs-qwen with hosted fallback and isolated gh config', () => {
-    const expectedRunsOn =
+  it('routes check_pr to ecs-qwen and keeps lock-holding resolve on the hosted runner', () => {
+    const expectedEcsRunsOn =
       '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\') && fromJSON(\'["self-hosted", "linux", "x64", "ecs-qwen"]\') || fromJSON(\'["ubuntu-latest"]\') }}';
+    expect(checkPr['runs-on']).toBe(expectedEcsRunsOn);
+    // resolve shares file_issue's concurrency group (queue: max); queuing it on
+    // the ECS pool holds the writer lock behind ECS backlog and stalls hosted
+    // failure reports.
+    expect(job['runs-on']).toBe('ubuntu-latest');
+    expect(job['runs-on']).toBe(reporter.jobs.file_issue['runs-on']);
     for (const [name, target] of [
       ['check_pr', checkPr],
       ['resolve', job],
     ]) {
-      expect(target['runs-on'], name).toBe(expectedRunsOn);
       expect(
         target.steps.some((step) => step.uses?.startsWith('actions/checkout@')),
         name,

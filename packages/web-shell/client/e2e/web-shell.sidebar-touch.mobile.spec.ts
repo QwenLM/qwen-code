@@ -4,6 +4,7 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import { openRecentActivity, selectSidebarView } from './utils/sidebar';
 
 const workspaceCwd = '/tmp/touch-sidebar-workspace';
 
@@ -38,6 +39,11 @@ test('tablet grip spans the divider without covering session menus @smoke', asyn
     exact: true,
   });
   await expect(more).toHaveCount(12);
+  // During the entrance fade the column stacks below the resize grip.
+  await expect(sidebar.locator('[data-web-shell-home-column]')).toHaveCSS(
+    'opacity',
+    '1',
+  );
   const nearby = await more.evaluateAll(
     (buttons, mid) =>
       buttons.flatMap((button) => {
@@ -60,7 +66,7 @@ test('tablet grip spans the divider without covering session menus @smoke', asyn
   await expect(grip).toBeHidden();
 });
 
-test('supports touch single-trigger Action Sheet, details, group subpage, dialog rename, long press, and workspace menu @smoke', async ({
+test('supports touch single-trigger Action Sheet, details, group subpage, dialog rename, long press, and workspace menu', async ({
   page,
 }, testInfo) => {
   const renamedRequests: Array<{ sessionId: string; displayName: string }> = [];
@@ -72,6 +78,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   const scenario = createWebShellDaemonScenario({
     workspaceCwd,
     sessionId: 'sess-current',
+    displayName: 'Current conversation',
     capabilities: {
       features: [
         'session_events',
@@ -177,8 +184,8 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await expect(targetRow).toBeVisible();
 
   // Recent sessions row also converges to a single More button on touch.
-  const recentRow = sidebar
-    .getByTestId('recent-sessions')
+  const recent = await openRecentActivity(page);
+  const recentRow = recent
     .locator('[class*="sessionRow"]')
     .filter({ hasText: 'Long title for touch sidebar actions testing' });
   await expect(
@@ -187,6 +194,15 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await expect(
     recentRow.getByRole('button', { name: 'Archive', exact: true }),
   ).toHaveCount(0);
+
+  await expect(targetRow).toBeHidden();
+  await selectSidebarView(page, 'Recently visited');
+  await expect(recent.locator('[data-web-shell-session-title]')).toHaveText([
+    'Current conversation',
+  ]);
+  await selectSidebarView(page, 'Workspace');
+  await expect(targetRow).toBeVisible();
+  await expect(recent).toHaveCount(0);
 
   // Single More button only (no inline Pin) with enlarged touch dimensions.
   await expect(
@@ -273,7 +289,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   const wsActions = sidebar.locator('[data-workspace-actions]').first();
   await expect(wsActions).toBeVisible();
   const wsNewSession = wsActions.getByRole('button', {
-    name: 'New session',
+    name: 'New session: touch-sidebar-workspace',
     exact: true,
   });
   await expect(wsNewSession).toBeVisible();
@@ -294,7 +310,7 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   await expect(sidebar).not.toHaveAttribute('role', 'dialog');
 });
 
-test('branches the current chat and dismisses the mobile sidebar @smoke', async ({
+test('branches the current chat and dismisses the mobile sidebar', async ({
   page,
 }, testInfo) => {
   const sessionId = 'mobile-branch-source';

@@ -4,12 +4,11 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceStream;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimingCollector;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
@@ -20,7 +19,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
-import com.alibaba.qwen.code.managedagent.session.HarnessEventProjector;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -33,12 +31,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -127,9 +125,58 @@ class PhaseTimingsPersistenceAndControlPlaneTest {
 
         assertThat(store.listTurnPhaseDiagnostics("tenant-a", created.sessionId()))
                 .containsExactly(found);
+        assertThat(store.listTurnPhaseDiagnosticsPage("tenant-a", created.sessionId(), null, 10))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(found), false));
+        assertThat(store.listTurnPhaseDiagnosticsPage(
+                "tenant-a", created.sessionId(), created.turnId(), 10))
+                .contains(new TurnPhaseDiagnosticsPage(List.of(), false));
+        assertThat(store.listTurnPhaseDiagnosticsPage(
+                "tenant-a", created.sessionId(), "non-existent", 10))
+                .isEmpty();
+        assertThat(store.findTurnPhaseDiagnosticsByTurnIds(
+                "tenant-a", created.sessionId(), List.of(created.turnId(), "missing-turn")))
+                .containsExactly(found);
         assertThat(store.findTurnPhaseDiagnosticsByPromptIds(
                 "tenant-a", created.sessionId(), List.of(found.promptId(), "missing-prompt")))
                 .containsExactly(found);
+    }
+
+    @Test
+    void findTurnPhaseDiagnosticsByTurnIdsKeepsGlobalOrderAcrossMultiChunkBatches() {
+        JdbcDataSource source = newH2("turn-phase-timings-multi-chunk");
+        ManagedSchema.initialize(source);
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        ObjectMapper mapper = new ObjectMapper();
+        ManagedAgentStore store = new ManagedAgentStore(
+                jdbc, mapper, Clock.systemUTC(), events -> {},
+                new JdbcManagedWorkspaceRegistry(jdbc),
+                new ManagedAgentProperties(), mock(HarnessRules.class), null,
+                new JdbcManagedSessionSkills(jdbc, mapper, new RequestDigests(), null),
+                null, null, null, null, null, null, null, null, null);
+
+        String sessionId = "sess-multi-chunk";
+        jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,status,"
+                        + "approval_mode,gmt_create,gmt_modified) VALUES ('tenant-a',?,'agent','ACTIVE','manual',0,0)",
+                sessionId);
+        List<String> requested = new ArrayList<>();
+        // Request newest-first across >200 items so chunk 2 contains earlier gmt_create rows.
+        for (int i = 205; i >= 1; i--) {
+            String turnId = String.format("turn-%03d", i);
+            long createdAt = (i >= 100 && i <= 104) ? 5000L : 1000L + i * 10L;
+            jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,"
+                            + "input_json,payload_digest,status,gmt_create,gmt_modified,version)"
+                            + " VALUES ('tenant-a',?,?,?,'[]','sha256:" + "a".repeat(64)
+                            + "','COMPLETED',?,?,1)",
+                    sessionId, turnId, "prompt-" + turnId, createdAt, createdAt);
+            requested.add(turnId);
+        }
+        requested.add("turn-001 ");
+
+        List<TurnPhaseDiagnostics> batch =
+                store.findTurnPhaseDiagnosticsByTurnIds("tenant-a", sessionId, requested);
+        List<TurnPhaseDiagnostics> all = store.listTurnPhaseDiagnostics("tenant-a", sessionId);
+        assertThat(batch).containsExactlyElementsOf(all);
+        assertThat(batch).hasSize(205);
     }
 
     @Test
@@ -225,9 +272,9 @@ class PhaseTimingsPersistenceAndControlPlaneTest {
         doAnswer(invocation -> {
             submittedHolder[0] = true;
             epochHolder[0] = "epoch-1";
-            return null;
-        }).when(store).recordAdmission(eq("tenant"), eq("session"), eq("turn-1"), anyString(),
-                eq("epoch-1"), eq(0L));
+            return true;
+        }).when(store).recordAdmissionHandOff(eq("tenant"), eq("session"), eq("turn-1"), anyString(),
+                eq("epoch-1"), eq(0L), eq("harness:boot-1"), any(Duration.class));
         doAnswer(invocation -> {
             TurnPhaseTimingCollector.recordClaimWaitMs(17L);
             TurnPhaseTimingCollector.recordHarnessExchange(5L, 19L);
@@ -236,38 +283,9 @@ class PhaseTimingsPersistenceAndControlPlaneTest {
         doAnswer(invocation -> {
             TurnPhaseTimingCollector.recordHarnessExchange(3L, 11L);
             return new Admission(0L, "epoch-1");
-        }).when(harness).submit(eq("tenant"), eq("session"), eq("prompt-1"), any(), anyString());
-        SourceStream terminalStream = new SourceStream() {
-            private boolean emitted;
-
-            @Override
-            public String eventEpoch() {
-                return "epoch-1";
-            }
-
-            @Override
-            public SourceEvent next() {
-                if (emitted) {
-                    return null;
-                }
-                emitted = true;
-                return new SourceEvent(1L, "turn_complete", Map.of("stopReason", "end_turn"),
-                        "prompt-1", Map.of());
-            }
-
-            @Override
-            public void close() {
-            }
-        };
-        when(harness.stream("tenant", "session", 0L, "epoch-1")).thenReturn(terminalStream);
+        }).when(harness).submit(eq("tenant"), eq("session"), eq("prompt-1"), any(), anyString(), eq("turn-1"), any());
 
         // Even if phase-timing persistence throws, Turn dispatch completes without failure.
-        CountDownLatch recordedTerminal = new CountDownLatch(1);
-        doAnswer(invocation -> {
-            recordedTerminal.countDown();
-            return true;
-        }).when(store).recordHarnessEvents(eq("tenant"), eq("session"), eq("turn-1"),
-                anyString(), eq("epoch-1"), any());
         doThrow(new IllegalStateException("diagnostic write failed"))
                 .when(store).mergeTurnPhaseTimings(eq("tenant"), eq("session"), eq("turn-1"), any());
 
@@ -280,15 +298,12 @@ class PhaseTimingsPersistenceAndControlPlaneTest {
             pool.execute(task);
             return null;
         }).when(capturingExecutor).execute(any(Runnable.class));
-        doAnswer(invocation -> pool.submit((Runnable) invocation.getArgument(0)))
-                .when(capturingExecutor).submit(any(Runnable.class));
 
         HarnessCoordinator coordinator = new HarnessCoordinator(
-                store, harness, new HarnessEventProjector(), warmer,
+                store, harness, warmer,
                 capturingExecutor, Clock.systemUTC(), new ManagedAgentProperties());
         try {
             coordinator.dispatch("tenant", "session", "turn-1");
-            assertThat(recordedTerminal.await(10, TimeUnit.SECONDS)).isTrue();
             assertThat(driveFuture.get()).isNotNull();
             driveFuture.get().get(10, TimeUnit.SECONDS);
         } finally {

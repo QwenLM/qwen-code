@@ -790,7 +790,54 @@ describe('SettingsMessage user-scope editing', () => {
     );
   });
 
-  it('edits the model output language through the language callback, user scope only', async () => {
+  it('saves workspace output language through the selected settings bridge', async () => {
+    const setValue = vi.fn().mockResolvedValue(true);
+    const onOutputLanguageChange = vi.fn();
+    const container = renderPanel(
+      makeState(
+        [
+          {
+            ...outputLanguageSetting('English'),
+            values: {
+              effective: 'English',
+              workspace: 'English',
+              userEffective: 'auto',
+            },
+            writableScopes: ['workspace'],
+          },
+        ],
+        setValue,
+      ),
+      { onOutputLanguageChange },
+    );
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="general.outputLanguage"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'French');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'general.outputLanguage',
+      'French',
+    );
+    expect(onOutputLanguageChange).not.toHaveBeenCalled();
+    clickUserTab(container);
+    expect(
+      container.querySelector<HTMLInputElement>(
+        'input[name="general.outputLanguage"]',
+      )?.value,
+    ).toBe('');
+  });
+
+  it('keeps output language user-only for older daemons', async () => {
     const onOutputLanguageChange = vi.fn();
     const setValue = vi.fn();
     const container = renderPanel(
@@ -1761,6 +1808,12 @@ describe('SettingsMessage user-scope editing', () => {
     ['builtin:chat-width', 'UI', 'Chat width', 'Task notifications'],
     ['builtin:browser-notifications', 'UI', 'Task notifications', 'Chat width'],
     ['builtin:read-aloud', 'UI', 'Read aloud', 'Chat width'],
+    [
+      'builtin:markdown-selection-actions',
+      'UI',
+      'Markdown selection actions',
+      'Chat width',
+    ],
     ['builtin:live-setup', 'Experimental', 'Qwen Live', undefined],
     ['builtin:local-control', 'Daemon', 'Local Control', undefined],
     ['builtin:model-management', 'Model', 'model-management', undefined],

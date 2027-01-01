@@ -8,26 +8,14 @@ import { randomUUID } from 'node:crypto';
 import { HookEventName } from '../hooks/types.js';
 import type { Message } from './message-types.js';
 
-export function getCompactionReplayMessages(
-  history: readonly Message[],
+export function getPostCompactMessages(
+  priorHistory: readonly Message[],
+  newHistory: readonly Message[],
 ): readonly Message[] {
-  const boundary = history.find(
-    (message) =>
-      message.type === 'system' && message.subtype === 'compact_boundary',
-  );
-  const messageUuids =
-    boundary?.type === 'system'
-      ? boundary.compactMetadata?.preservedSegment?.messageUuids
-      : undefined;
-  if (!messageUuids?.length) return history;
-
-  const preservedUuids = new Set(messageUuids);
-  // 仅标记交付副本，原始历史仍供持久化、恢复和模型上下文使用。
-  return history.map((message) =>
-    message.type === 'assistant' && preservedUuids.has(message.uuid)
-      ? { ...message, isVisibleInTranscriptOnly: true }
-      : message,
-  );
+  // Retained messages stay in model context but have already been delivered.
+  // Full-summary fallbacks can retain messages without preservedSegment, too.
+  const priorUuids = new Set(priorHistory.map((message) => message.uuid));
+  return newHistory.filter((message) => !priorUuids.has(message.uuid));
 }
 
 export function isSessionStartHookOutput(message: Message): boolean {
@@ -47,8 +35,10 @@ const PREFIX_ATTACHMENTS = new Set([
   'skill_listing',
   'agent_listing_delta',
   'environment',
+  'model',
   'session_context',
   'date',
+  'date_change',
   'hook_additional_context',
   'hook_success',
   'hook_output',

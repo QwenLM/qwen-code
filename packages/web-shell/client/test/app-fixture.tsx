@@ -37,6 +37,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 
 import type { ArtifactPanel } from '../components/artifacts/ArtifactPanel';
+import type { RestoredPromptLinkAttribution } from '../utils/prompt-link-restore';
 import type { WebShellSettingsOptions } from '../settings';
 import type { WebShellModelManagementOptions } from '../modelManagement';
 import type { WebShellModelPickerOptions } from '../model-picker';
@@ -103,11 +104,15 @@ const editorCarryDraft = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
   const { createPortal } = await import('react-dom');
+  const { ModelHealthEnabledContext } = await import(
+    '../ModelHealthEnabledContext'
+  );
   return {
     ManagedSessionsPage: (props: {
       sessionId?: string;
       onSelectSession: (id: string | undefined, workspaceId?: string) => void;
       onOpenSession?: (id: string, workspaceId?: string) => void;
+      onOpenExtensions?: () => void;
       workspaceId?: string;
       onSelectWorkspace?: (workspaceId: string) => void;
       daemonWorkspaces?: WorkspaceSelectorOption[];
@@ -132,12 +137,19 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
       onWorkspaceCreationOpenChange?: (open: boolean) => void;
       onOpenLocalWorkspace?: () => void;
       onWorkspaceCreated?: (workspaceId: string) => void;
+      onSidebarSnapshotChange?: (snapshot: {
+        workspaces: unknown[];
+        canCreateWorkspace?: boolean;
+      }) => void;
     }) => {
+      testState.onSidebarSnapshotChange = props.onSidebarSnapshotChange;
       const [draft, setDraft] = React.useState('');
+      const modelHealthEnabled = React.useContext(ModelHealthEnabledContext);
       return (
         <section
           data-testid="managed-conversation"
           data-session={props.sessionId ?? 'new'}
+          data-model-health-enabled={String(modelHealthEnabled)}
           data-navigation-target={String(props.navigationTarget)}
           data-interactive={props.interactive}
           data-enable-upgrade={String(props.enableDeploymentUpgrade)}
@@ -205,6 +217,9 @@ vi.mock('../components/managed/ManagedSessionsPage', async () => {
           >
             Resolve Managed workspace
           </button>
+          {props.onOpenExtensions && (
+            <button onClick={props.onOpenExtensions}>Managed extensions</button>
+          )}
           <button onClick={() => props.onSessionWorkspaceChange?.(null)}>
             Resolve unbound Managed workspace
           </button>
@@ -278,6 +293,7 @@ type StreamingState = 'idle' | 'responding';
 type MockConnection = {
   status: 'connected' | 'connecting' | 'disconnected' | 'error';
   sessionId: string | undefined;
+  retainedWorktree?: { sessionId: string; workspaceCwd: string };
   runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
   clientId: string;
@@ -361,7 +377,9 @@ function activeGoalSnapshot(
 }
 
 type ChatEditorTestProps = {
+  continueAction?: { label: string; pending: boolean; onClick: () => void };
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
+  onDraftReplaced?: () => void;
   btwEnabled?: boolean;
   contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
@@ -401,6 +419,9 @@ type ChatEditorTestProps = {
     text?: string;
   }) => void;
   onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (
+    markers: readonly { token: string; active: boolean }[],
+  ) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   onCollapseComposer?: () => void;
   onStartNewSessionSuggestion?: () => void;
@@ -424,6 +445,7 @@ type ChatEditorTestProps = {
   onSelectModel?: (modelId: string) => void;
   currentModel?: string;
   availableModels?: Array<{ id: string; label: string }>;
+  modelPolicyHint?: string;
   onConnectModel?: () => void;
   onSelectReasoningEffort?: (value: string) => Promise<void> | void;
   voiceTarget?: VoiceWorkspaceTarget;
@@ -509,7 +531,10 @@ type MockComposerHandle = {
   insertText: (text: string) => void;
   selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   getText: () => string;
-  setText: (text: string) => void;
+  setText: (
+    text: string,
+    options?: { isolateHistory?: boolean; fillToken?: string },
+  ) => void;
   isShellMode: () => boolean;
   editShellCommand: (command: string) => void;
   saveCurrentDraftToHistory: () => void;
@@ -580,6 +605,18 @@ function sessionWorkflowSetting(): DaemonSettingDescriptor {
     label: 'Session Workflow Plan & Review',
     category: 'Experimental',
     requiresRestart: false,
+    default: false,
+    values: { effective: true },
+  };
+}
+
+function goalStagesSetting(): DaemonSettingDescriptor {
+  return {
+    key: 'experimental.goalStages',
+    type: 'boolean',
+    label: 'Goal Stages Workflow',
+    category: 'Experimental',
+    requiresRestart: true,
     default: false,
     values: { effective: true },
   };
@@ -668,6 +705,12 @@ const {
       modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
       getSessionToolCalls: vi.fn(),
       getSessionTurnIndexPage: vi.fn(),
+      getSessionTranscriptPage: vi.fn().mockResolvedValue({
+        v: 1,
+        sessionId: 'session-1',
+        events: [],
+        hasMore: false,
+      }),
       workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
       workspaceSkills: loadSkillsStatus,
       workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
@@ -715,6 +758,13 @@ const {
     sessionStatus: vi.fn(() =>
       Promise.resolve({ workspaceCwd: '/tmp/project' }),
     ),
+    sessionReport: {
+      get: vi.fn().mockResolvedValue({ revision: 0, document: null }),
+      put: vi.fn(),
+      delete: vi.fn(),
+      discard: vi.fn(),
+      preview: vi.fn(),
+    },
     sessionSupportedCommands: vi.fn(),
     startLive: vi.fn().mockResolvedValue({
       v: 1,
@@ -843,6 +893,7 @@ const {
   const mockSessionActions = {
     getContext: vi.fn(),
     refreshModels: vi.fn().mockResolvedValue(undefined),
+    restoreWorktreeSession: vi.fn(),
     setDaemonActivePrompt: vi.fn(),
     sendPrompt: vi.fn().mockResolvedValue(undefined),
     sendDetachedPrompt: vi.fn().mockResolvedValue({ promptId: 'prompt-1' }),
@@ -893,6 +944,12 @@ const {
     getGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
+    getGoalStages: vi.fn().mockResolvedValue({ stages: [] }),
+    getTeam: vi.fn().mockResolvedValue({ state: 'not_found', team: null }),
+    getSwarm: vi
+      .fn()
+      .mockResolvedValue({ state: 'not_found', unchanged: false, swarm: null }),
+    acknowledgeGoalStage: vi.fn().mockResolvedValue({ stages: [] }),
     controlGoal: vi.fn().mockResolvedValue({
       snapshot: { v: 2, activity: 'idle', goal: null },
     }),
@@ -1068,6 +1125,9 @@ const {
     },
     testState: {
       transcriptListeners,
+      sessionAgentListRuns: vi.fn(() =>
+        Promise.resolve({ frames: [], authoritative: true }),
+      ),
       turnChoices:
         [] as import('@qwen-code/sdk/daemon').DaemonSessionTurnIndexEntry[],
       turnLocations: new Map<
@@ -1093,7 +1153,6 @@ const {
         | undefined,
       streamingState: 'idle' as StreamingState,
       sessionHasActivePrompt: false,
-      renderStreamingTrailing: false,
       blocks: [] as unknown[],
       liveBlocks: undefined as unknown[] | undefined,
       snapshotCallOptions: [] as Array<
@@ -1120,6 +1179,25 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestCommandPalette: null as
+        | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
+        | null,
+      latestSidebarSelectedWorkspaceCwd: undefined as string | undefined,
+      onSidebarSnapshotChange: undefined as
+        | ((snapshot: {
+            workspaces: unknown[];
+            canCreateWorkspace?: boolean;
+          }) => void)
+        | undefined,
+      latestSidebarOnLoadSession: undefined as
+        | ((id: string, cwd: string) => Promise<void> | void)
+        | undefined,
+      latestSidebarOnSelectWorkspace: undefined as
+        | ((workspaceCwd: string | undefined) => void)
+        | undefined,
+      lastChatEditorSetTextOptions: undefined as
+        | { isolateHistory?: boolean; fillToken?: string }
+        | undefined,
       latestModelPicker: undefined as WebShellModelPickerOptions | undefined,
       latestArtifactCustomization: undefined as
         | WebShellArtifactCustomization
@@ -1177,6 +1255,9 @@ const {
       capturedAssistantFeedback: undefined as
         | WebShellAssistantFeedbackOptions
         | undefined,
+      messageListIsMessageSettled: undefined as
+        | ((messageId: string) => boolean | undefined)
+        | undefined,
       latestMessageListProps: null as {
         sessionViewportComponent?: unknown;
         onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -1224,12 +1305,14 @@ const {
           workspaceCwd?: string,
           sessionContext?: DaemonProductSessionContext,
           restoredSession?: DaemonSessionClient,
-        ) => void;
+          options?: { onRestoreAccepted?: () => void },
+        ) => void | Promise<void>;
         onOpenSplit?: (sessionIds: string[]) => void;
         onCurrentSessionRemoved?: (session: {
           sessionId: string;
           workspaceCwd: string;
         }) => Promise<boolean | void> | boolean | void;
+        onSessionsDeleted?: (sessionIds: readonly string[]) => void;
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
         hostLiveStateWorkspaceCwds?: readonly string[];
@@ -1247,6 +1330,9 @@ const {
         typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
       > | null,
       onOpenGitPrs: undefined as ((workspaceCwd: string) => void) | undefined,
+      sendStackSyncFollowUp: undefined as
+        | import('../components/sidebar/session-pr-stack-context').StackSyncFollowUpHandler
+        | undefined,
       openPrConsole: undefined as
         | import('../components/SessionPrBadge').OpenPrConsoleHandler
         | undefined,
@@ -1375,7 +1461,25 @@ const {
       latestArtifactPanelProps: null as React.ComponentProps<
         typeof ArtifactPanel
       > | null,
+      terminalPanelProps: new Map<
+        string,
+        {
+          terminalId: string;
+          cwd?: string;
+          enabled?: boolean;
+          unavailable?: boolean;
+          onUnavailable?: (
+            id: string,
+            unavailable: boolean,
+            replayedExit?: boolean,
+          ) => void;
+          onLive?: (id: string) => () => void;
+        }
+      >(),
+      splitPaneWorkspaces: {} as Record<string, string | undefined>,
       latestSplitViewProps: null as {
+        sessionIds?: string[];
+        onPanesChange?: (ids: string[]) => void;
         onRightPanelOpen?: (request: unknown) => void;
         registerContextUsageControls?: RegisterContextUsageControls;
         onBeforeContextCompress?: (sessionId: string) => void;
@@ -1385,6 +1489,9 @@ const {
         ) => void;
         onPendingPanesChange?: (ids: string[]) => void;
         onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
+        onActivePaneChange?: (
+          pane: { sessionId: string; workspaceCwd?: string } | undefined,
+        ) => void;
         onOpenGoals?: () => void;
         onOpenSessionInChat?: (
           sessionId: string,
@@ -1543,6 +1650,9 @@ const {
     queuedTexts: [] as string[],
     editLastQueuedPrompt: vi.fn(() => false),
     clearQueuedPrompts: vi.fn(() => false),
+    onRestorePromptLink: undefined as
+      | ((restore: RestoredPromptLinkAttribution) => void)
+      | undefined,
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
     editorFocus: vi.fn(),
@@ -1810,7 +1920,6 @@ vi.mock('../components/ConversationSearch', () => ({
 }));
 
 vi.mock('../hooks/useMessages', () => ({
-  projectStreamingTailMessages: () => testState.streamingTailMessages,
   useMessages: () => testState.messages,
   useMessagesFromBlocks: (_t: unknown, blocks?: unknown) =>
     blocks === testState.liveBlocks && testState.streamingTailMessages
@@ -1897,6 +2006,7 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     writeBlocked?: boolean;
     streamingState: string;
     sessionHasActivePrompt?: boolean;
+    onRestorePromptLink?: (restore: RestoredPromptLinkAttribution) => void;
   }) => {
     testState.queuedPromptDispatchError = args.getPromptDispatchError;
     testState.queuedPromptWriteBlocked = args.writeBlocked === true;
@@ -1906,6 +2016,7 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     testState.queuedPromptStreamingState = args.streamingState;
     testState.queuedPromptSessionHasActivePrompt =
       args.sessionHasActivePrompt === true;
+    testState.onRestorePromptLink = args.onRestorePromptLink;
     return {
       queuedPrompts: testState.queuedPrompts,
       queuedTexts,
@@ -2071,11 +2182,18 @@ vi.mock('../components/ChatEditor', async () => {
               return true;
             },
             getText: () => testState.prompt,
-            setText: (text) => {
+            setText: (text, options) => {
               testState.prompt = text;
+              testState.lastChatEditorSetTextOptions = options;
+              if (options?.fillToken) {
+                latestPropsRef.current.onPromptLinkFillMarkers?.([
+                  { token: options.fillToken, active: true },
+                ]);
+              }
             },
             isShellMode: () => testState.chatEditorShellMode,
             editShellCommand: (command) => {
+              latestPropsRef.current.onDraftReplaced?.();
               editorSaveDraftHistory();
               const draft = testState.prompt.trim();
               if (draft) {
@@ -2271,6 +2389,8 @@ vi.mock('../components/TranscriptViewport', async () => {
       React.useImperativeHandle(ref, () => ({
         scrollToBottom: notificationScrollToBottom,
         scrollToMessage: messageListScrollToMessage,
+        isMessageSettled: (messageId: string) =>
+          testState.messageListIsMessageSettled?.(messageId),
       }));
       return React.createElement(
         'div',
@@ -2408,6 +2528,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
           'modelFallbacks',
           'advisorModel',
           'imageModel',
+          'videoModel',
         ].flatMap((key) =>
           (['user', 'workspace'] as const).map((scope) =>
             React.createElement(
@@ -2552,6 +2673,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
                 (m) => m.id !== '' && !m.disabled,
               )?.id;
               const id =
+                props.mode === 'video' ||
                 props.mode === 'image' ||
                 props.mode === 'advisor' ||
                 props.mode === 'compaction' ||
@@ -2664,6 +2786,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
     '../components/autofixPr/AutofixPrContext'
   );
   const prConsoleContext = await import('../components/SessionPrBadge');
+  const stackContext = await import(
+    '../components/sidebar/session-pr-stack-context'
+  );
   const actual =
     await importOriginal<
       typeof import('../components/sidebar/WebShellSidebar')
@@ -2730,6 +2855,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         meta?: { attachedSessionId?: string },
       ) => void;
       onOpenAddWorkspace?: () => void;
+      newWorkspaceLabeled?: boolean;
       onOpenGitDiff?: (workspaceCwd: string) => void;
       onOpenCommit?: (workspaceCwd: string) => void;
       onOpenGitPrs?: (workspaceCwd: string) => void;
@@ -2746,13 +2872,21 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       managedWorkspaces?: ReactNode;
       onSearchQueryChange?: (query: string) => void;
       currentSessionActive?: boolean;
+      selectedWorkspaceCwd?: string;
+      commandPalette?: import('../components/sidebar/command-palette-items').CommandPaletteContextProps;
     }) => {
+      testState.latestCommandPalette = props.commandPalette ?? null;
+      testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
+      testState.latestSidebarOnLoadSession = props.onLoadSession;
+      testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
       testState.onOpenGitPrs = props.onOpenGitPrs;
       // The real menu is not rendered here, so capture the context App provides
       // to let tests drive the production in-session dispatch and its catch.
       testState.autofixCtx = autofixContext.useAutofixPrOptional();
       testState.openPrConsole = prConsoleContext.usePrConsoleOpener();
+      testState.sendStackSyncFollowUp =
+        stackContext.useStackSyncFollowUpHandler();
       // Expose the Daemon Status / Session Overview openers so tests can
       // exercise those activePanel branches (neither has a slash command).
       return React.createElement(
@@ -2831,6 +2965,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
           {
             'data-testid': 'open-add-workspace',
             'data-has-add-workspace': String(Boolean(props.onOpenAddWorkspace)),
+            'data-new-workspace-labeled': String(
+              Boolean(props.newWorkspaceLabeled),
+            ),
             type: 'button',
             onClick: props.onOpenAddWorkspace,
           },
@@ -3307,7 +3444,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt,
       backgroundLabel,
       backgroundKind,
-      trailing,
       onCancel,
       cancelArmed,
     }: {
@@ -3315,7 +3451,6 @@ vi.doMock('../components/StreamingStatus', async () => {
       hasActivePrompt?: boolean;
       backgroundLabel?: string;
       backgroundKind?: string;
-      trailing?: import('react').ReactNode;
       onCancel?: () => void;
       cancelArmed?: boolean;
     }) =>
@@ -3335,7 +3470,6 @@ vi.doMock('../components/StreamingStatus', async () => {
           onClick: onCancel,
           disabled: !onCancel,
         }),
-        testState.renderStreamingTrailing ? trailing : null,
       ),
   };
 });
@@ -3494,7 +3628,8 @@ vi.doMock('../components/SessionOverviewPanel', async () => {
         workspaceCwd?: string,
         sessionContext?: DaemonProductSessionContext,
         restoredSession?: DaemonSessionClient,
-      ) => void;
+        options?: { onRestoreAccepted?: () => void },
+      ) => void | Promise<void>;
       onOpenSplit?: (sessionIds: string[]) => void;
       onCurrentSessionRemoved?: (session: {
         sessionId: string;
@@ -3558,6 +3693,9 @@ vi.doMock('../components/SplitView', async () => {
       onPanesChange?: (ids: string[]) => void;
       onPendingPanesChange?: (ids: string[]) => void;
       onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
+      onActivePaneChange?: (
+        pane: { sessionId: string; workspaceCwd?: string } | undefined,
+      ) => void;
       onOpenGoals?: () => void;
       includeOtherWorkspaces?: boolean;
       workspaceCwd?: string;
@@ -3581,6 +3719,34 @@ vi.doMock('../components/SplitView', async () => {
       voiceWorkspaces?: readonly unknown[];
     }) => {
       testState.latestSplitViewProps = props;
+      const { onActivePaneChange, sessionIds } = props;
+      const paneIds =
+        sessionIds && sessionIds.length > 0
+          ? sessionIds
+          : [mockConnection.sessionId ?? 'session-1'];
+      const [selectedPaneId, setSelectedPaneId] = React.useState<
+        string | undefined
+      >(undefined);
+      const activePaneId =
+        selectedPaneId && paneIds.includes(selectedPaneId)
+          ? selectedPaneId
+          : paneIds[0]!;
+      const activeWorkspace = Object.prototype.hasOwnProperty.call(
+        testState.splitPaneWorkspaces,
+        activePaneId,
+      )
+        ? testState.splitPaneWorkspaces[activePaneId]
+        : mockConnection.workspaceCwd;
+      React.useEffect(() => {
+        onActivePaneChange?.({
+          sessionId: activePaneId,
+          workspaceCwd: activeWorkspace,
+        });
+      }, [activePaneId, activeWorkspace, onActivePaneChange]);
+      React.useEffect(
+        () => () => onActivePaneChange?.(undefined),
+        [onActivePaneChange],
+      );
       const artifact = {
         id: 'pane-artifact',
         kind: 'report',
@@ -3633,6 +3799,19 @@ vi.doMock('../components/SplitView', async () => {
       return React.createElement(
         'div',
         { 'data-testid': 'split-view-mock' },
+        ...paneIds.map((paneId) =>
+          React.createElement(
+            'button',
+            {
+              key: paneId,
+              'data-testid': `split-pane-${paneId}`,
+              'data-pane-active': paneId === activePaneId ? '' : undefined,
+              type: 'button',
+              onClick: () => setSelectedPaneId(paneId),
+            },
+            paneId,
+          ),
+        ),
         // Surface the seed so a test can assert the App preserved / restored it.
         React.createElement(
           'span',
@@ -4184,13 +4363,27 @@ vi.doMock('../components/terminal/TerminalPanel', async () => {
   return {
     releaseDetachedWebTerminal: mockReleaseDetachedWebTerminal,
     releaseWebTerminal: mockReleaseWebTerminal,
-    TerminalPanel: (props: { terminalId: string; enabled?: boolean }) =>
-      React.createElement('div', {
+    TerminalPanel: (props: {
+      terminalId: string;
+      cwd?: string;
+      enabled?: boolean;
+      unavailable?: boolean;
+      onUnavailable?: (
+        id: string,
+        unavailable: boolean,
+        replayedExit?: boolean,
+      ) => void;
+      onLive?: (id: string) => () => void;
+    }) => {
+      testState.terminalPanelProps.set(props.terminalId, props);
+      return React.createElement('div', {
         'data-testid': 'terminal-panel',
         'data-web-terminal': '',
         'data-terminal-id': props.terminalId,
         'data-enabled': String(props.enabled !== false),
-      }),
+        'data-unavailable': String(Boolean(props.unavailable)),
+      });
+    },
   };
 });
 vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
@@ -4212,7 +4405,7 @@ vi.doMock('../components/QueuedPromptDisplay', async (importOriginal) => {
 const mentionApiSpy = vi.fn(() => Promise.resolve({ recordId: '', runs: [] }));
 vi.doMock('../components/workspace-agents/session-agents-api', () => ({
   createSessionAgentsHttpApi: () => ({
-    listRuns: () => Promise.resolve({ frames: [] }),
+    listRuns: () => testState.sessionAgentListRuns(),
     mention: mentionApiSpy,
     cancelRun: () => Promise.resolve({}),
     stopAll: () => Promise.resolve({}),
@@ -4640,6 +4833,7 @@ beforeEach(() => {
   mockConnection.context = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
+  mockConnection.retainedWorktree = undefined;
   mockConnection.runtimeStopped = false;
   mockConnection.displayName = 'Session One';
   mockConnection.titleSource = undefined;
@@ -4722,6 +4916,7 @@ beforeEach(() => {
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
     getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
     getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+    getSessionTranscriptPage: mockWorkspace.client.getSessionTranscriptPage,
     workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
     workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
     workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
@@ -4862,6 +5057,13 @@ beforeEach(() => {
   mockWorkspace.client.sessionStats.mockResolvedValue({});
   mockWorkspace.client.sessionContextUsage.mockReset();
   mockWorkspace.client.sessionContextUsage.mockResolvedValue({});
+  mockWorkspace.client.sessionReport.get
+    .mockReset()
+    .mockResolvedValue({ revision: 0, document: null });
+  mockWorkspace.client.sessionReport.put.mockReset();
+  mockWorkspace.client.sessionReport.delete.mockReset();
+  mockWorkspace.client.sessionReport.discard.mockReset();
+  mockWorkspace.client.sessionReport.preview.mockReset();
   mockPaneSessionActions.getStats.mockReset();
   mockPaneSessionActions.getStats.mockResolvedValue({});
   mockPaneSessionActions.getContextUsage.mockReset();
@@ -4904,7 +5106,6 @@ beforeEach(() => {
   testState.promptImages = undefined;
   testState.streamingState = 'idle';
   testState.sessionHasActivePrompt = false;
-  testState.renderStreamingTrailing = false;
   testState.blocks = [];
   testState.liveBlocks = undefined;
   testState.snapshotCallOptions = [];
@@ -4921,6 +5122,10 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestCommandPalette = null;
+  testState.latestSidebarSelectedWorkspaceCwd = undefined;
+  testState.latestSidebarOnLoadSession = undefined;
+  testState.latestSidebarOnSelectWorkspace = undefined;
   testState.latestModelPicker = undefined;
   testState.latestArtifactCustomization = undefined;
   testState.onChatEditorLayout = null;
@@ -4945,13 +5150,16 @@ beforeEach(() => {
   testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;
   testState.capturedAssistantFeedback = undefined;
+  testState.messageListIsMessageSettled = undefined;
   testState.latestBtwMessageProps = null;
   testState.latestAddWorkspaceDialogProps = null;
+  testState.onSidebarSnapshotChange = undefined;
   testState.latestSessionOverviewProps = null;
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
   testState.onOpenGitPrs = undefined;
   testState.openPrConsole = undefined;
+  testState.sendStackSyncFollowUp = undefined;
   testState.onOpenWorkspaceManagement = undefined;
   testState.latestToolApprovalKeyboardActive = null;
   testState.toolApprovalKeyboardActiveHistory = [];
@@ -5018,6 +5226,8 @@ beforeEach(() => {
   testState.latestWorkflowRunsProps = null;
   testState.latestSplitViewProps = null;
   testState.latestArtifactPanelProps = null;
+  testState.terminalPanelProps.clear();
+  testState.splitPaneWorkspaces = {};
   testState.artifactPanelExtra = null;
   testState.captureArtifactPanelOnly = false;
   rawEnqueuePrompt.mockClear();
@@ -5123,6 +5333,12 @@ beforeEach(() => {
   mockSessionActions.getGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
+  mockSessionActions.getGoalStages.mockResolvedValue({ stages: [] });
+  mockSessionActions.getTeam.mockResolvedValue({
+    state: 'not_found',
+    team: null,
+  });
+  mockSessionActions.acknowledgeGoalStage.mockResolvedValue({ stages: [] });
   mockSessionActions.controlGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
@@ -5383,6 +5599,7 @@ export {
   voiceSetting,
   voiceWorkspaceStatus,
   sessionWorkflowSetting,
+  goalStagesSetting,
   mockCollectSystemInfo,
   mockConnection,
   mockPaneSessionActions,

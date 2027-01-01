@@ -707,6 +707,7 @@ describe('Session', () => {
           nonInteractiveCliCommands.handleSlashCommand,
         ).mockImplementationOnce(
           async (_query, _abort, _config, _settings, hooks) => {
+            hooks?.beforeNonSkillAction?.();
             callOrder.push('action-start');
             hooks?.startNewSession?.('new-session-id');
             callOrder.push('action-end');
@@ -2744,7 +2745,10 @@ describe('Session', () => {
         cancelClose?.();
       });
 
-      it('does not restart a failed Goal when recording its pause fails', async () => {
+      it.each([
+        undefined,
+        { type: 'subscription_quota', memberType: 'plus', resetAt: 1800000000 },
+      ])('no retry on failed pause (%j)', async (subscriptionQuota) => {
         const permit: core.GoalTurnPermit = {
           goalId: 'goal-1',
           revision: 1,
@@ -2773,7 +2777,9 @@ describe('Session', () => {
         mockChat.sendMessageStream = vi.fn().mockResolvedValue(
           (async function* () {
             yield* [];
-            throw new Error('provider stream failed');
+            throw Object.assign(new Error('provider stream failed'), {
+              subscriptionQuota,
+            });
           })(),
         );
         // A failed record write latches the writer, so the turn's finish
@@ -2793,6 +2799,16 @@ describe('Session', () => {
             expectedRevision: permit.revision,
             reason: goalPauseReasonForFailure('provider stream failed'),
           });
+        });
+        await vi.waitFor(() => {
+          expect(mockClient.extNotification).toHaveBeenCalledWith(
+            '_qwencode/end_turn',
+            expect.objectContaining({
+              source: 'goal',
+              turnId: permit.turnId,
+              ...(subscriptionQuota ? { subscriptionQuota } : {}),
+            }),
+          );
         });
         expect(mockGoalRuntime.releaseTurn).toHaveBeenCalledWith(turnKey, {
           requeue: false,

@@ -5,11 +5,13 @@
  */
 
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ToolArtifact } from '@qwen-code/qwen-code-core';
 import { backgroundTurnContext } from '@qwen-code/qwen-code-core/utils/background-turn-context.js';
 import { getInvocationContext } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { notifyDaemon } from '../child-protocol.js';
 
 export async function emitHookArtifactsNotification(
   client: Pick<AgentSideConnection, 'extNotification'>,
@@ -36,7 +38,7 @@ export async function emitHookArtifactsNotification(
   const promptId = promptIdContext.getStore();
 
   try {
-    await client.extNotification('qwen/notify/session/artifact-event', {
+    await notifyDaemon(client, CHILD_NOTIFICATIONS.artifactEvent, {
       v: 1,
       sessionId,
       source: 'hook',

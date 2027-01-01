@@ -18,22 +18,22 @@ const SERVE_PRE_LISTEN_ROOTS = [
   {
     label: 'serve fast path entry',
     suffixes: [
-      'packages/cli/src/serve/fast-path.ts',
-      'packages/cli/dist/src/serve/fast-path.js',
+      'packages/serve/src/fast-path.ts',
+      'packages/serve/dist/fast-path.js',
     ],
   },
   {
     label: 'serve fast path settings',
     suffixes: [
-      'packages/cli/src/serve/fast-path-settings.ts',
-      'packages/cli/dist/src/serve/fast-path-settings.js',
+      'packages/serve/src/fast-path-settings.ts',
+      'packages/serve/dist/fast-path-settings.js',
     ],
   },
   {
     label: 'run qwen serve entry',
     suffixes: [
-      'packages/cli/src/serve/run-qwen-serve.ts',
-      'packages/cli/dist/src/serve/run-qwen-serve.js',
+      'packages/serve/src/run-qwen-serve.ts',
+      'packages/serve/dist/run-qwen-serve.js',
     ],
   },
 ];
@@ -88,8 +88,8 @@ const FORBIDDEN_SOURCE_INPUTS = [
   {
     label: 'Serve ACP compatibility shim',
     suffixes: [
-      'packages/cli/src/serve/acp-session-bridge.ts',
-      'packages/cli/dist/src/serve/acp-session-bridge.js',
+      'packages/serve/src/acp-session-bridge.ts',
+      'packages/serve/dist/acp-session-bridge.js',
     ],
   },
   {
@@ -277,28 +277,52 @@ const FORBIDDEN_ENTRY_BOOTSTRAP_PACKAGES = [
 const MANAGED_RUNTIME_WORKER_ROOT = {
   label: 'Managed Runtime attestation worker',
   suffixes: [
-    'packages/cli/src/serve/managed-runtime-attestation-worker.ts',
-    'packages/cli/dist/src/serve/managed-runtime-attestation-worker.js',
+    'packages/serve/src/managed-runtime-attestation-worker.ts',
+    'packages/serve/dist/managed-runtime-attestation-worker.js',
   ],
 };
 
 const MANAGED_WORKER_TOOLSET_ROOT = {
   label: 'Managed Runtime lazy toolset',
   suffixes: [
-    'packages/cli/src/serve/managed-runtime-toolset.ts',
-    'packages/cli/dist/src/serve/managed-runtime-toolset.js',
+    'packages/serve/src/managed-tool-set-cache.ts',
+    'packages/serve/dist/managed-tool-set-cache.js',
+    'packages/serve/src/managed-worker-tool-config.ts',
+    'packages/serve/dist/managed-worker-tool-config.js',
+    'packages/serve/src/managed-runtime-toolset.ts',
+    'packages/serve/dist/managed-runtime-toolset.js',
   ],
 };
+
+const MANAGED_CSI_FILE_COMPOSER_ROOT = {
+  label: 'Managed CSI file composer',
+  suffixes: [
+    'packages/serve/src/managed-csi-file-composer.ts',
+    'packages/serve/dist/managed-csi-file-composer.js',
+  ],
+};
+
+const MANAGED_CSI_WORKER_ROOT = {
+  label: 'Managed CSI worker routes',
+  suffixes: [
+    'packages/serve/src/managed-csi-worker.ts',
+    'packages/serve/dist/managed-csi-worker.js',
+  ],
+};
+
+const FORBIDDEN_MANAGED_CSI_WORKER_PACKAGES = [
+  ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'Express HTTP framework', packageName: 'express' },
+  { label: 'iconv-lite encoding tables', packageName: 'iconv-lite' },
+  { label: 'mime-db media-type tables', packageName: 'mime-db' },
+  { label: 'qs query-string parser', packageName: 'qs' },
+  { label: 'body-parser body middleware', packageName: 'body-parser' },
+];
 
 const CORE_BARREL_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[0];
 const CORE_CONFIG_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[1];
 
-const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
-  CORE_BARREL_INPUT,
-  CORE_CONFIG_INPUT,
-  GEMINI_RUNTIME_INPUT,
-  ACP_RUNTIME_ROOT,
-  MANAGED_WORKER_TOOLSET_ROOT,
+const FORBIDDEN_EAGER_CORE_TOOL_INPUTS = [
   {
     label: 'Core shell tool runtime',
     suffixes: [
@@ -342,45 +366,75 @@ const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
     ],
   },
   {
+    label: 'Core todoWrite tool runtime',
+    suffixes: [
+      'packages/core/src/tools/todoWrite.ts',
+      'packages/core/dist/src/tools/todoWrite.js',
+    ],
+  },
+  {
+    label: 'Core record-artifact tool runtime',
+    suffixes: [
+      'packages/core/src/tools/record-artifact.ts',
+      'packages/core/dist/src/tools/record-artifact.js',
+    ],
+  },
+  {
+    label: 'Managed automation-gate tool runtime',
+    suffixes: [
+      'packages/serve/src/managed-automation-gate-tool.ts',
+      'packages/serve/dist/managed-automation-gate-tool.js',
+    ],
+  },
+];
+
+const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
+  CORE_BARREL_INPUT,
+  CORE_CONFIG_INPUT,
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+  MANAGED_WORKER_TOOLSET_ROOT,
+  ...FORBIDDEN_EAGER_CORE_TOOL_INPUTS,
+  {
     label: 'Managed CSI worker runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-csi-file-worker.ts',
-      'packages/cli/dist/src/serve/managed-csi-file-worker.js',
-      'packages/cli/src/serve/managed-csi-mount.ts',
-      'packages/cli/dist/src/serve/managed-csi-mount.js',
-      'packages/cli/src/serve/managed-csi-worker.ts',
-      'packages/cli/dist/src/serve/managed-csi-worker.js',
+      'packages/serve/src/managed-csi-file-worker.ts',
+      'packages/serve/dist/managed-csi-file-worker.js',
+      'packages/serve/src/managed-csi-mount.ts',
+      'packages/serve/dist/managed-csi-mount.js',
+      'packages/serve/src/managed-csi-worker.ts',
+      'packages/serve/dist/managed-csi-worker.js',
     ],
   },
   {
     label: 'Managed external storage/publication runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-external-storage.ts',
-      'packages/cli/dist/src/serve/managed-external-storage.js',
-      'packages/cli/src/serve/managed-external-publication.ts',
-      'packages/cli/dist/src/serve/managed-external-publication.js',
+      'packages/serve/src/managed-external-storage.ts',
+      'packages/serve/dist/managed-external-storage.js',
+      'packages/serve/src/managed-external-publication.ts',
+      'packages/serve/dist/managed-external-publication.js',
     ],
   },
   {
     label: 'Managed interactive terminal runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-runtime-terminal.ts',
-      'packages/cli/dist/src/serve/managed-runtime-terminal.js',
-      'packages/cli/src/serve/managed-terminal-routes.ts',
-      'packages/cli/dist/src/serve/managed-terminal-routes.js',
-      'packages/cli/src/serve/managed-user-shell-routes.ts',
-      'packages/cli/dist/src/serve/managed-user-shell-routes.js',
+      'packages/serve/src/managed-runtime-terminal.ts',
+      'packages/serve/dist/managed-runtime-terminal.js',
+      'packages/serve/src/managed-terminal-routes.ts',
+      'packages/serve/dist/managed-terminal-routes.js',
+      'packages/serve/src/managed-user-shell-routes.ts',
+      'packages/serve/dist/managed-user-shell-routes.js',
     ],
   },
   {
     label: 'Managed extension runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-extension-runtime.ts',
-      'packages/cli/dist/src/serve/managed-extension-runtime.js',
-      'packages/cli/src/serve/managed-extension-command-runtime.ts',
-      'packages/cli/dist/src/serve/managed-extension-command-runtime.js',
-      'packages/cli/src/serve/managed-extension-context-setup.ts',
-      'packages/cli/dist/src/serve/managed-extension-context-setup.js',
+      'packages/serve/src/managed-extension-runtime.ts',
+      'packages/serve/dist/managed-extension-runtime.js',
+      'packages/serve/src/managed-extension-command-runtime.ts',
+      'packages/serve/dist/managed-extension-command-runtime.js',
+      'packages/serve/src/managed-extension-context-setup.ts',
+      'packages/serve/dist/managed-extension-context-setup.js',
       'packages/core/src/extension/managed-package.ts',
       'packages/core/dist/src/extension/managed-package.js',
     ],
@@ -388,28 +442,32 @@ const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
   {
     label: 'Managed MCP runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-mcp-runtime.ts',
-      'packages/cli/dist/src/serve/managed-mcp-runtime.js',
+      'packages/serve/src/managed-mcp-runtime.ts',
+      'packages/serve/dist/managed-mcp-runtime.js',
     ],
   },
   {
     label: 'Managed Hook runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-hook-runtime.ts',
-      'packages/cli/dist/src/serve/managed-hook-runtime.js',
+      'packages/serve/src/managed-hook-runtime.ts',
+      'packages/serve/dist/managed-hook-runtime.js',
     ],
   },
   {
     label: 'Managed provider worker runtime',
     suffixes: [
-      'packages/cli/src/serve/managed-runtime-provider-worker.ts',
-      'packages/cli/dist/src/serve/managed-runtime-provider-worker.js',
+      'packages/serve/src/managed-runtime-provider-worker.ts',
+      'packages/serve/dist/managed-runtime-provider-worker.js',
     ],
   },
 ];
 
 const FORBIDDEN_MANAGED_WORKER_PACKAGES = [
   ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'Express HTTP framework', packageName: 'express' },
+  { label: 'iconv-lite encoding tables', packageName: 'iconv-lite' },
+  { label: 'mime-db media-type tables', packageName: 'mime-db' },
+  { label: 'qs query-string parser', packageName: 'qs' },
   { label: 'OpenAI SDK', packageName: 'openai' },
   { label: 'Google GenAI SDK', packageName: '@google/genai' },
   { label: 'Google auth library', packageName: 'google-auth-library' },
@@ -426,9 +484,30 @@ const FORBIDDEN_MANAGED_TOOLSET_SOURCE_INPUTS = [
   CORE_CONFIG_INPUT,
   GEMINI_RUNTIME_INPUT,
   ACP_RUNTIME_ROOT,
+  ...FORBIDDEN_EAGER_CORE_TOOL_INPUTS,
 ];
 
 const FORBIDDEN_MANAGED_TOOLSET_PACKAGES = [
+  ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'OpenAI SDK', packageName: 'openai' },
+  { label: 'Google GenAI SDK', packageName: '@google/genai' },
+  { label: 'Google auth library', packageName: 'google-auth-library' },
+  { label: 'MCP SDK', packageName: '@modelcontextprotocol/sdk' },
+  { label: 'zod schema runtime', packageName: 'zod' },
+  { label: 'ajv schema validator', packageName: 'ajv' },
+  { label: 'yaml parser', packageName: 'yaml' },
+  { label: 'marked markdown parser', packageName: 'marked' },
+  { label: 'entities HTML codec', packageName: 'entities' },
+];
+
+const FORBIDDEN_MANAGED_CSI_COMPOSER_SOURCE_INPUTS = [
+  CORE_BARREL_INPUT,
+  CORE_CONFIG_INPUT,
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+];
+
+const FORBIDDEN_MANAGED_CSI_COMPOSER_PACKAGES = [
   ...FORBIDDEN_ACP_UI_PACKAGES,
   { label: 'OpenAI SDK', packageName: 'openai' },
   { label: 'Google GenAI SDK', packageName: '@google/genai' },
@@ -622,13 +701,15 @@ export function findEntryBootstrapOffenders(metafile) {
   );
 }
 
-function findSingleRootOutput(outputs, root) {
+function findRootOutputs(outputs, root) {
+  const matches = [];
   for (const [outputPath, output] of outputs) {
     const inputs = Object.keys(output.inputs ?? {});
     if (inputs.some((input) => inputMatchesAnySuffix(input, root.suffixes))) {
-      return outputPath;
+      matches.push(outputPath);
     }
   }
+  if (matches.length) return matches;
   throw new Error(
     `Could not find bundled output for ${root.label} ` +
       `(${root.suffixes.join(' or ')}).\n` +
@@ -638,13 +719,9 @@ function findSingleRootOutput(outputs, root) {
 
 export function findManagedRuntimeWorkerOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
-  const entryOutput = findSingleRootOutput(
-    outputs,
-    MANAGED_RUNTIME_WORKER_ROOT,
-  );
   return collectClosureOffenders(
     outputs,
-    [entryOutput],
+    findRootOutputs(outputs, MANAGED_RUNTIME_WORKER_ROOT),
     FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS,
     FORBIDDEN_MANAGED_WORKER_PACKAGES,
   );
@@ -652,15 +729,31 @@ export function findManagedRuntimeWorkerOffenders(metafile) {
 
 export function findManagedWorkerToolsetOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
-  const entryOutput = findSingleRootOutput(
-    outputs,
-    MANAGED_WORKER_TOOLSET_ROOT,
-  );
   return collectClosureOffenders(
     outputs,
-    [entryOutput],
+    findRootOutputs(outputs, MANAGED_WORKER_TOOLSET_ROOT),
     FORBIDDEN_MANAGED_TOOLSET_SOURCE_INPUTS,
     FORBIDDEN_MANAGED_TOOLSET_PACKAGES,
+  );
+}
+
+export function findManagedCsiFileComposerOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  return collectClosureOffenders(
+    outputs,
+    findRootOutputs(outputs, MANAGED_CSI_FILE_COMPOSER_ROOT),
+    FORBIDDEN_MANAGED_CSI_COMPOSER_SOURCE_INPUTS,
+    FORBIDDEN_MANAGED_CSI_COMPOSER_PACKAGES,
+  );
+}
+
+export function findManagedCsiWorkerOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  return collectClosureOffenders(
+    outputs,
+    findRootOutputs(outputs, MANAGED_CSI_WORKER_ROOT),
+    [],
+    FORBIDDEN_MANAGED_CSI_WORKER_PACKAGES,
   );
 }
 
@@ -811,6 +904,22 @@ export function checkManagedWorkerToolsetBoundary({
   return { ok: offenders.length === 0, offenders };
 }
 
+export function checkManagedCsiFileComposerBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findManagedCsiFileComposerOffenders(
+    readMetafile(metafilePath),
+  );
+  return { ok: offenders.length === 0, offenders };
+}
+
+export function checkManagedCsiWorkerBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findManagedCsiWorkerOffenders(readMetafile(metafilePath));
+  return { ok: offenders.length === 0, offenders };
+}
+
 /**
  * `cli.ts` bootstraps only when it is the main module, comparing
  * `import.meta.url` against `process.argv[1]`. The bundle is built with
@@ -908,6 +1017,26 @@ function main() {
       process.exitCode = 1;
     }
 
+    const managedCsiComposerResult = checkManagedCsiFileComposerBoundary();
+    if (!managedCsiComposerResult.ok) {
+      console.error(
+        'Managed CSI file composer static closure includes forbidden heavy modules:\n' +
+          formatServeFastPathBundleOffenders(
+            managedCsiComposerResult.offenders,
+          ),
+      );
+      process.exitCode = 1;
+    }
+
+    const managedCsiWorkerResult = checkManagedCsiWorkerBoundary();
+    if (!managedCsiWorkerResult.ok) {
+      console.error(
+        'Managed CSI worker routes static closure includes forbidden heavy modules:\n' +
+          formatServeFastPathBundleOffenders(managedCsiWorkerResult.offenders),
+      );
+      process.exitCode = 1;
+    }
+
     if (
       serveResult.ok &&
       acpResult.ok &&
@@ -915,7 +1044,9 @@ function main() {
       entryResult.ok &&
       entryBoundaryResult.ok &&
       managedWorkerResult.ok &&
-      managedToolsetResult.ok
+      managedToolsetResult.ok &&
+      managedCsiComposerResult.ok &&
+      managedCsiWorkerResult.ok
     ) {
       console.log('Startup bundle closure checks passed.');
     }

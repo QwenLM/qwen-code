@@ -44,6 +44,7 @@ import {
 } from './bundled/index.js';
 import ignore from 'ignore';
 import { sameSkillDefinition } from './skillActivationState.js';
+import { isSafeDirectorySkillScope } from './skill-presentation.js';
 import {
   getSkillStateLocks,
   resolveSkillState,
@@ -66,8 +67,11 @@ const FIND_SKILLS_MANDATORY_FIRST_STEP_INSTRUCTION =
 function isFindSkillsWithMandatoryFirstStepInstruction(
   skill: SkillDefinition,
 ): boolean {
+  const name = skill.directoryScope
+    ? (skill.unqualifiedName ?? skill.name)
+    : skill.name;
   return (
-    skill.name.toLowerCase() === FIND_SKILLS_NAME &&
+    name.toLowerCase() === FIND_SKILLS_NAME &&
     skill.description
       .replace(/\s+/g, ' ')
       .trim()
@@ -236,6 +240,15 @@ export interface SkillDiscoveryOptions {
 export interface DynamicSkillMetadata {
   ancestorDepth: number;
   source: 'configured' | 'legacy-agents';
+}
+
+function invokedSkillKey(name: string, location?: string): string {
+  return location ? `${name}\0${location}` : name;
+}
+
+function conditionalSkillKey(skill: SkillDefinition): string {
+  // Directory skills always carry a scope-qualified name; key by file path for parity.
+  return skill.directoryScope ? skill.location : skill.name;
 }
 
 /**
@@ -1103,9 +1116,7 @@ export class SkillManager {
 
   /**
    * Adds dynamically discovered skills from a monorepo subdirectory.
-   * These are stored separately from static skills and survive `clearSkills()`
-   * (reload). Dynamic skills have higher precedence than static skills when
-   * names collide.
+   * These are stored separately from static skills and survive `clearSkills()`.
    *
    * @param dir - The skill directory path (e.g. `packages/foo/${CONFIG_DIR}/skills/`).
    * @param skills - The skills loaded from that directory.
@@ -1117,12 +1128,25 @@ export class SkillManager {
     metadata?: DynamicSkillMetadata,
   ): void {
     if (skills.length === 0 || this.dynamicSkills.has(dir)) return;
+    const registered: SkillDefinition[] = [];
     for (const skill of skills) {
-      skill.source = 'project';
-      skill.plugin = normalizePluginMarketplaceMetadata();
-      this.discoveredList.push(skill);
+      let entry = skill;
+      if (skill.directoryScope) {
+        const unqualifiedName = skill.unqualifiedName ?? skill.name;
+        const name = `${skill.directoryScope}:${unqualifiedName}`;
+        if (!isSafeDirectorySkillScope(name)) continue;
+        // displayName is also a callable alias. Never claim a sibling's bare name.
+        entry = { ...skill, name, displayName: name, unqualifiedName };
+      }
+      entry.source = 'project';
+      entry.plugin = normalizePluginMarketplaceMetadata();
+      registered.push(entry);
     }
-    this.dynamicSkills.set(dir, skills);
+    if (!registered.length) return;
+    // Registration is append-only. Only a settings change or reload needs a full pass.
+    this.applyDisabledSkills([registered]);
+    this.discoveredList.push(...registered);
+    this.dynamicSkills.set(dir, registered);
     this.dynamicSkillMetadata.set(
       dir,
       metadata ?? {
@@ -1130,17 +1154,13 @@ export class SkillManager {
         source: 'configured',
       },
     );
-    this.applyDisabledSkills();
     this.invalidateMergedCache();
     runLogger.debug(
-      `Added ${skills.length} dynamic skill(s) from ${dir}: ${skills.map((s) => s.name).join(', ')}`,
+      `Added ${registered.length} dynamic skill(s) from ${dir}: ${registered.map((s) => s.name).join(', ')}`,
     );
   }
 
-  /**
-   * Merges static and dynamic skills, with dynamic skills taking precedence
-   * over static skills with the same name. Result is cached until invalidated.
-   */
+  /** Merges discovered definitions into their current callable names. */
   private getMergedSkills(): SkillDefinition[] {
     // Runtime gates can change without skill rediscovery. Preserve the merge
     // cache while making its key include each bundled skill's live eligibility.
@@ -1169,9 +1189,8 @@ export class SkillManager {
       skillMap.set(skill.name, skill);
     }
 
-    // Dynamic skills override static skills. Shallower ancestors are applied
-    // first so deeper ancestors win; at the same depth, the configured
-    // directory is applied after the legacy `.agents` compatibility source.
+    // Within a directory, prefer the configured source over legacy .agents.
+    // Preserve depth precedence for registrations without a directory scope.
     const sortedDynamicEntries = [...this.dynamicSkills.entries()].sort(
       ([dirA], [dirB]) => {
         const metadataA = this.dynamicSkillMetadata.get(dirA);
@@ -1185,12 +1204,22 @@ export class SkillManager {
         return sourcePriority(metadataA) - sourcePriority(metadataB);
       },
     );
-    for (const [_dir, skills] of sortedDynamicEntries) {
+    const directorySkills = new Map<string, SkillDefinition>();
+    for (const [, skills] of sortedDynamicEntries) {
       for (const skill of skills) {
-        skillMap.set(skill.name, skill);
+        const target = skill.directoryScope ? directorySkills : skillMap;
+        target.set(skill.name, skill);
       }
     }
 
+    for (const [qualifiedName, skill] of directorySkills) {
+      // A qualified project name can overlap with an existing plugin name.
+      if (!skillMap.has(qualifiedName)) {
+        skillMap.set(qualifiedName, skill);
+      }
+    }
+    // Managed names win case-insensitively over every ordinary source,
+    // including directory-qualified skills discovered during this session.
     if (this.managedSkills.length > 0) {
       const managedByName = new Map<string, SkillDefinition>();
       for (const skill of this.managedSkills) {
@@ -1256,28 +1285,20 @@ export class SkillManager {
     );
   }
 
-  /**
-   * Derive the runtime disabled flag for every collection, including bundled
-   * and dynamically discovered skills.
-   */
-  private applyDisabledSkills(): void {
-    const stamp = (skill: SkillDefinition): void => {
-      skill.disabled = skill.managed
-        ? !isManagedResourceLocked(skill.managed) && skill.managed.disabled
-        : skill.source === 'plugin'
-          ? skill.disabled
-          : this.getSkillState(skill).state === 'off';
-    };
-    for (const skill of this.managedSkills) stamp(skill);
-    for (const skill of this.skills) {
-      stamp(skill);
-    }
-    for (const skill of this.bundledSkills) {
-      stamp(skill);
-    }
-    for (const skills of this.dynamicSkills.values()) {
+  private applyDisabledSkills(
+    groups = [
+      this.managedSkills,
+      this.skills,
+      this.bundledSkills,
+      ...this.dynamicSkills.values(),
+    ],
+  ): void {
+    for (const skills of groups) {
       for (const skill of skills) {
-        stamp(skill);
+        if (skill.source === 'plugin' && !skill.managed) continue;
+        skill.disabled = skill.managed
+          ? !isManagedResourceLocked(skill.managed) && skill.managed.disabled
+          : this.getSkillState(skill).state === 'off';
       }
     }
   }
@@ -1361,27 +1382,53 @@ export class SkillManager {
    *   the rendered content instead of the raw template.
    * @param agentId Agent context identifier (defaults to 'main'). Fork-scoped
    *   keys prevent cache pollution between fork and main agent.
+   * @param location Persisted definition path when restoring before discovery.
    */
   activateSkill(
     name: string,
     renderedBody?: string,
     agentId: string = 'main',
+    location?: string,
   ): void {
     let agentSet = this.activeSkillNames.get(agentId);
     if (!agentSet) {
       agentSet = new Set();
       this.activeSkillNames.set(agentId, agentSet);
     }
-    agentSet.add(name);
-    this.activatedAt.set(`${agentId}:${name}`, Date.now());
+    const key = invokedSkillKey(
+      name,
+      location ?? this.getSkill(name)?.location,
+    );
+    agentSet.add(key);
+    this.activatedAt.set(`${agentId}:${key}`, Date.now());
     if (renderedBody !== undefined) {
-      this.setRenderedBody(name, renderedBody, agentId);
+      this.renderedBodies.set(`${agentId}:${key}`, renderedBody);
     }
+  }
+
+  private getInvokedSkillKey(
+    name: string,
+    agentId: string,
+    skill = this.getSkill(name),
+  ): string {
+    const key = invokedSkillKey(name, skill?.location);
+    const active = this.activeSkillNames.get(agentId);
+    if (!active || active.has(key)) return key;
+    // Older transcripts stored directory skills under their bare names.
+    // Only the file that produced the body may claim it after JIT discovery.
+    if (skill?.directoryScope && skill.unqualifiedName && skill.location) {
+      const legacy = invokedSkillKey(skill.unqualifiedName, skill.location);
+      if (active.has(legacy)) return legacy;
+    }
+    return active.has(name) ? name : key;
   }
 
   /** Update the recoverable body without changing the invocation timestamp. */
   setRenderedBody(name: string, content: string, agentId = 'main'): void {
-    this.renderedBodies.set(`${agentId}:${name}`, content);
+    this.renderedBodies.set(
+      `${agentId}:${this.getInvokedSkillKey(name, agentId)}`,
+      content,
+    );
   }
 
   /**
@@ -1391,7 +1438,9 @@ export class SkillManager {
    * @param agentId Agent context identifier (defaults to 'main').
    */
   getRenderedBody(name: string, agentId: string = 'main'): string | undefined {
-    return this.renderedBodies.get(`${agentId}:${name}`);
+    return this.renderedBodies.get(
+      `${agentId}:${this.getInvokedSkillKey(name, agentId)}`,
+    );
   }
 
   /**
@@ -1414,6 +1463,15 @@ export class SkillManager {
   }
 
   /**
+   * Reset main-session invoked and conditional skill activations when the
+   * conversation switches to a new or resumed session.
+   */
+  resetSessionSkillActivations(): void {
+    this.clearInvokedSkillsForAgent('main');
+    this.activatedConditionalSkillNames.clear();
+  }
+
+  /**
    * Returns all active skills (model-activated or conditionally-activated)
    * together with the timestamp of most-recent activation. Used by the
    * post-compact recovery path to re-inject previously invoked skills in
@@ -1427,15 +1485,20 @@ export class SkillManager {
     const results: Array<{ skill: SkillDefinition; invokedAt: number }> = [];
     for (const skill of this.getMergedSkills()) {
       if (skill.disabled) continue;
+      const invokedKey = this.getInvokedSkillKey(skill.name, agentId, skill);
+      const conditionalKey = conditionalSkillKey(skill);
       if (
-        !agentActiveNames?.has(skill.name) &&
-        (!this.activatedConditionalSkillNames.has(skill.name) ||
+        !agentActiveNames?.has(invokedKey) &&
+        (!this.activatedConditionalSkillNames.has(conditionalKey) ||
           !this.canModelActivateSkill(skill))
       )
         continue;
       results.push({
         skill,
-        invokedAt: this.activatedAt.get(`${agentId}:${skill.name}`) ?? 0,
+        invokedAt:
+          this.activatedAt.get(`${agentId}:${invokedKey}`) ??
+          this.activatedAt.get(`${agentId}:${conditionalKey}`) ??
+          0,
       });
     }
     return results;
@@ -1445,7 +1508,11 @@ export class SkillManager {
    * Checks if a skill is active.
    */
   isSkillActive(name: string, agentId: string = 'main'): boolean {
-    return this.activeSkillNames.get(agentId)?.has(name) ?? false;
+    return (
+      this.activeSkillNames
+        .get(agentId)
+        ?.has(this.getInvokedSkillKey(name, agentId)) ?? false
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1475,9 +1542,14 @@ export class SkillManager {
    * Uses gitignore-style matching (via the `ignore` library).
    *
    * @param filePaths Relative file paths (relative to workspace root).
+   * @param directoryVariantOf Limit verification discovery to variants of
+   * the requested skill with changes in their own subtree.
    * @returns Matching conditional skills that should be activated/shown.
    */
-  getMatchingConditionalSkills(filePaths: string[]): SkillDefinition[] {
+  getMatchingConditionalSkills(
+    filePaths: string[],
+    directoryVariantOf?: string,
+  ): SkillDefinition[] {
     if (filePaths.length === 0) return [];
 
     const conditionalSkills = this.getConditionalSkills();
@@ -1486,14 +1558,25 @@ export class SkillManager {
     const matching: SkillDefinition[] = [];
 
     for (const skill of conditionalSkills) {
-      let ig = this.ignoreCache.get(skill.name);
+      if (
+        directoryVariantOf &&
+        (!skill.directoryScope || skill.unqualifiedName !== directoryVariantOf)
+      )
+        continue;
+      const key = conditionalSkillKey(skill);
+      let ig = this.ignoreCache.get(key);
       if (!ig) {
         ig = ignore().add(skill.paths!);
-        this.ignoreCache.set(skill.name, ig);
+        this.ignoreCache.set(key, ig);
       }
 
       const hasMatch = filePaths.some((fp) => {
         const normalized = fp.replace(/^\.?\//, '');
+        if (
+          directoryVariantOf &&
+          !normalized.startsWith(`${skill.directoryScope}/`)
+        )
+          return false;
         return ig.ignores(normalized);
       });
 
@@ -1520,9 +1603,10 @@ export class SkillManager {
     const newlyActivated: string[] = [];
 
     for (const skill of matches) {
-      if (!this.activatedConditionalSkillNames.has(skill.name)) {
-        this.activatedConditionalSkillNames.add(skill.name);
-        this.activatedAt.set(`main:${skill.name}`, Date.now());
+      const key = conditionalSkillKey(skill);
+      if (!this.activatedConditionalSkillNames.has(key)) {
+        this.activatedConditionalSkillNames.add(key);
+        this.activatedAt.set(`main:${key}`, Date.now());
         newlyActivated.push(skill.name);
       }
     }
@@ -1539,7 +1623,7 @@ export class SkillManager {
     return (
       !skill.paths ||
       skill.paths.length === 0 ||
-      this.activatedConditionalSkillNames.has(skill.name)
+      this.activatedConditionalSkillNames.has(conditionalSkillKey(skill))
     );
   }
 
@@ -1554,13 +1638,21 @@ export class SkillManager {
    * pass `isMainSession: false` so they do not inherit an SDK session filter.
    */
   getModelVisibleSkills(
-    options: { isMainSession?: boolean } = {},
+    options: {
+      isMainSession?: boolean;
+      /** Match verification reminders without committing an activation to session history. */
+      directoryChanges?: { name: string; paths: string[] };
+    } = {},
   ): SkillDefinition[] {
     const isMainSession = options.isMainSession ?? true;
+    const changes = options.directoryChanges;
+    const matching =
+      changes &&
+      new Set(this.getMatchingConditionalSkills(changes.paths, changes.name));
     return this.getMergedSkills().filter((s) => {
       if (!this.canModelActivateSkill(s)) return false;
       if (isFindSkillsWithMandatoryFirstStepInstruction(s)) return false;
-      if (!this.isConditionallyVisible(s)) return false;
+      if (!this.isConditionallyVisible(s) && !matching?.has(s)) return false;
       if (isMainSession && !this.isSkillAllowedForMainSession(s.name)) {
         return false;
       }

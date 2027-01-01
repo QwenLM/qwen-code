@@ -13,30 +13,30 @@ import path from 'node:path';
 
 export const BREAKING_RESET_LABEL = 'breaking-managed-schema-reset';
 
-// Registered locations cover the legacy upgrades and the fresh managed-schema
-// baseline in Managed Agent Server; versions are checked across dependencies.
-// Flyway scans each location AND its subdirectories, and nowhere else — a
-// versioned-migration file anywhere
-// else under the source root is invisible to it, so finding one there means
-// the location moved and check-flyway-migrations.js must say so instead of
-// passing on what is left. Its probes derive the db roots and source roots
-// from this table, so editing it cannot silently blind them.
+// Registered locations match the runtime Flyway scan path
+// (`classpath:db/managed-schema`) in Managed Agent Server; versions are
+// checked across dependencies. Flyway scans each location AND its
+// subdirectories, and nowhere else — a versioned-migration file anywhere
+// else under the source roots below (including the retired db/migration
+// directories) is invisible to it, so finding one there must fail closed
+// instead of passing on what is left.
 export const LOCATIONS = [
-  {
-    dir: ['persistence', 'src', 'main', 'resources', 'db', 'migration'],
-    suffix: '.sql',
-  },
-  {
-    dir: ['persistence', 'src', 'main', 'java', 'db', 'migration'],
-    suffix: '.java',
-  },
   {
     dir: ['persistence', 'src', 'main', 'resources', 'db', 'managed-schema'],
     suffix: '.sql',
   },
-  { dir: ['src', 'main', 'resources', 'db', 'migration'], suffix: '.sql' },
-  { dir: ['src', 'main', 'java', 'db', 'migration'], suffix: '.java' },
   { dir: ['src', 'main', 'resources', 'db', 'managed-schema'], suffix: '.sql' },
+];
+
+// Source roots probed for out-of-place migrations, including Java roots even
+// though no Java migration location is scanned at runtime. Keeping them
+// separate from LOCATIONS lets retired db/migration directories fail closed
+// without counting their files as live version claimants.
+export const MIGRATION_SOURCES = [
+  { root: ['persistence', 'src', 'main', 'resources'], suffix: '.sql' },
+  { root: ['persistence', 'src', 'main', 'java'], suffix: '.java' },
+  { root: ['src', 'main', 'resources'], suffix: '.sql' },
+  { root: ['src', 'main', 'java'], suffix: '.java' },
 ];
 
 // A versioned migration is V<version>__<description>; the version is numeric

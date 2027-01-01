@@ -43,6 +43,46 @@ export const MANAGED_MCP_MESSAGES_EN: Record<string, ManagedMcpMessage> = {
   'managed.mcp.noCatalog': 'No catalog has been published for this server.',
   'managed.mcp.empty': 'No MCP servers are configured for this Session.',
 };
+export const MANAGED_MCP_MESSAGES_JA: Record<string, ManagedMcpMessage> = {
+  'managed.mcp.manage': 'MCP を管理',
+  'managed.mcp.selectSession':
+    'マネージドセッションを選択して、その MCP サーバーを管理します。',
+  'managed.mcp.workspaceUnavailable':
+    '選択した Session Workspace は利用できません。',
+  'managed.mcp.unsupported': 'このセッションでは MCP 管理を利用できません。',
+  'managed.mcp.sessionRevision': (v) =>
+    `セッション ${v?.sessionId} · 設定リビジョン ${v?.revision}`,
+  'managed.mcp.sessionSettings':
+    '変更はこのセッションに適用されます。元のエージェント定義はそのまま固定されます。',
+  'managed.mcp.publishedOnly':
+    'このランタイムとワークスペース向けに公開されている正確な定義を選択してください。',
+  'managed.mcp.definition': '公開済みの定義',
+  'managed.mcp.noPublished': 'この選択では公開済みの定義を利用できません。',
+  'managed.mcp.apply': '適用',
+  'managed.mcp.action.add': 'サーバーを追加',
+  'managed.mcp.action.edit': '定義を変更',
+  'managed.mcp.action.remove': '削除',
+  'managed.mcp.action.enable': '有効化',
+  'managed.mcp.action.disable': '無効化',
+  'managed.mcp.action.reload': '再読み込み',
+  'managed.mcp.action.restart': '再起動',
+  'managed.mcp.state.enabled': '設定済み',
+  'managed.mcp.state.disabled': '無効',
+  'managed.mcp.state.removed': '削除済み',
+  'managed.mcp.drained': 'ドレイン済み',
+  'managed.mcp.operation.pending': '保留中',
+  'managed.mcp.operation.settled': '完了済み',
+  'managed.mcp.operation.failed': '失敗',
+  'managed.mcp.operation.recovery_required': '復旧が必要です',
+  'managed.mcp.unconfirmed':
+    '元のコマンドはまだ確認が必要です。別の変更を始める前に確認してください。',
+  'managed.mcp.checkOperation': '元のコマンドを確認',
+  'managed.mcp.retryCommand': '元のコマンドを再試行',
+  'managed.mcp.metadataOnly':
+    'カタログのメタデータは保存されたスナップショットです。ここではリソース本体とプロンプトの展開は利用できません。',
+  'managed.mcp.noCatalog': 'このサーバーには公開されたカタログがありません。',
+  'managed.mcp.empty': 'このセッションには MCP サーバーが設定されていません。',
+};
 
 export const MANAGED_MCP_MESSAGES_ZH: Record<string, ManagedMcpMessage> = {
   'managed.mcp.manage': '管理 MCP',

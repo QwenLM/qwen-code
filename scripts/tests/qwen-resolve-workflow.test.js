@@ -360,11 +360,11 @@ describe('qwen resolve workflow', () => {
     expect(workflow).toContain('push_failed=false');
     expect(workflow).toContain('push_failed=true');
     expect(workflow).toContain('Check the [workflow run]');
-    // Report-skipped-request must run even when the prepare step crashes — its
-    // always() gate is what lets the EXIT-trap decision=failed actually report.
-    expect(resolveJob).toContain('Report skipped request');
-    expect(resolveJob).toContain(
-      "always() && (steps.prepare.outputs.decision == 'skip'",
+    // Report-skipped-request runs in publish-resolution under always() so the
+    // prepare EXIT-trap decision=failed still posts even when resolve-pr fails.
+    expect(publishJob).toContain('Report skipped request');
+    expect(publishJob).toContain(
+      "always() && (needs.resolve-pr.outputs.decision == 'skip'",
     );
   });
 
@@ -1107,19 +1107,16 @@ describe('qwen resolve workflow', () => {
     expect(agentStep).not.toContain('GITHUB_TOKEN');
     expect(agentStep).not.toContain('CI_BOT_PAT');
     expect(agentStep).not.toContain('CI_DEV_BOT_PAT');
-    // Once the agent has run, no step of its job may carry a secret: the
-    // runner is agent-written (config, hooks, refs, PATH, the real
-    // $GITHUB_ENV, live processes), and an in-job scrub cannot enumerate
-    // every entrance. 'Report skipped request' is the one exception, and it
-    // runs only when the agent did not (decision != run).
+    // No step anywhere in resolve-pr after the agent (or anywhere in resolve-pr
+    // for GitHub PATs) may carry a secret: Report skipped request moved to
+    // publish-resolution so the agent job holds zero GitHub write PATs.
     const afterAgent = resolveJob.slice(
       resolveJob.indexOf("- name: 'Package resolution'"),
     );
-    const skipStart = afterAgent.indexOf("- name: 'Report skipped request'");
-    expect(skipStart).toBeGreaterThan(-1);
-    expect(afterAgent.slice(0, skipStart)).not.toContain('secrets.');
-    const skipStep = step(resolveJob, 'Report skipped request');
-    expect(skipStep).toContain("steps.prepare.outputs.decision == 'skip'");
+    expect(afterAgent).not.toContain('secrets.');
+    expect(resolveJob).not.toContain('CI_BOT_PAT');
+    const skipStep = step(publishJob, 'Report skipped request');
+    expect(skipStep).toContain("needs.resolve-pr.outputs.decision == 'skip'");
     expect(skipStep).not.toContain("decision == 'run'");
   });
 
@@ -1134,7 +1131,7 @@ describe('qwen resolve workflow', () => {
     expect(publishJob.length).toBeGreaterThan(0);
     expect(publishJob).toContain("needs: ['resolve-pr']");
     expect(publishJob).toContain(
-      'if: "${{ always() && needs.resolve-pr.outputs.decision == \'run\' }}"',
+      "if: \"${{ always() && (needs.resolve-pr.outputs.decision == 'run' || needs.resolve-pr.outputs.decision == 'skip' || needs.resolve-pr.outputs.decision == 'unsupported' || needs.resolve-pr.outputs.decision == 'failed') }}\"",
     );
     // The token-bearing step lives in the publish job, and that job runs no
     // agent: no `id: 'resolve_conflicts'`, no qwen invocation.
@@ -2062,7 +2059,9 @@ describe('qwen resolve workflow: recovering requests that used to be lost', () =
     expect(pushedUpload).toContain("path: '${{ env.WORKDIR }}/pushed/'");
     // always() (not the resolve-pr prepare gate, which has no meaning here);
     // quote style is the workflow author's choice, so match either.
-    expect(pushedUpload).toMatch(/if:\s*['"]\$\{\{ always\(\) \}\}['"]/);
+    expect(pushedUpload).toMatch(
+      /if:\s*['"]\$\{\{ always\(\) && needs\.resolve-pr\.outputs\.decision == 'run' \}\}['"]/,
+    );
     expect(pushedUpload).not.toContain('steps.prepare.outputs.decision');
     expect(publishJob.indexOf("- name: 'Upload pushed tree'")).toBeGreaterThan(
       publishJob.indexOf("- name: 'Report result'"),

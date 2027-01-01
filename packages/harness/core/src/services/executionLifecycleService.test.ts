@@ -86,6 +86,58 @@ describe('ExecutionLifecycleService', () => {
     }
   });
 
+  it('reports a reaped Bash task to the host without waking its finished owner', async () => {
+    ExecutionLifecycleService.attachExecution(231, {
+      executionMethod: 'child_process',
+      taskKind: 'bash',
+      taskId: 'b-child-work',
+      sessionId: 'finished-child',
+      ownerAgentId: 'child',
+      toolUseId: 'launch',
+      label: 'Run child fixture',
+    });
+    ExecutionLifecycleService.background(231, 'model');
+    await ExecutionLifecycleService.stopShellsForAgent('finished-child', 'child');
+    expect(drainSubagentSdkEvents('finished-child', () => true)).toContainEqual(
+      expect.objectContaining({
+        subtype: 'task_notification',
+        task_id: 'b-child-work',
+        tool_use_id: 'launch',
+        status: 'stopped',
+        summary: 'Run child fixture',
+      }),
+    );
+    expect(getCommandQueueSnapshot()).toHaveLength(0);
+  });
+
+  it('clears shellStopNotice alongside killReason and stopToolUseId when an OS kill callback rejects', async () => {
+    let attempts = 0;
+    ExecutionLifecycleService.attachExecution(236, {
+      executionMethod: 'child_process',
+      taskKind: 'bash',
+      taskId: 'b-retry-stop',
+      sessionId: 'retry-stop-session',
+      ownerAgentId: 'child',
+      toolUseId: 'launch-retry',
+      label: 'Child shell',
+      kill: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error('transient EPERM');
+        }
+      },
+    });
+    ExecutionLifecycleService.background(236, 'model');
+
+    await expect(
+      ExecutionLifecycleService.stopShellForUser(236, 'stop-1', 'owner'),
+    ).rejects.toThrow('transient EPERM');
+
+    // A subsequent non-owner stop must not inherit stale shellStopNotice='owner'.
+    await ExecutionLifecycleService.stopShellForUser(236, 'stop-2', undefined);
+    expect(getCommandQueueSnapshot()).toHaveLength(0);
+  });
+
   it('completes managed executions in the foreground and notifies exit subscribers', async () => {
     const handle = ExecutionLifecycleService.createExecution();
     if (handle.pid === undefined) {
@@ -980,7 +1032,7 @@ describe('ExecutionLifecycleService', () => {
       ['user_shell_stop', { signal: 15, aborted: true }, 'killed', false],
       ['user_shell_stop', { signal: 15 }, 'killed', true],
       ['user_shell_stop', { exitCode: 0 }, 'completed', true],
-      ['user_shell_stop', { timedOut: true, signal: 15 }, 'failed', true],
+      ['user_shell_stop', { timedOut: true, signal: 15, aborted: true }, 'killed', true],
       ['user_shell_stop', { outputLimitExceeded: true, signal: 15, aborted: true }, 'killed', true],
       [undefined, { signal: 15 }, 'killed', true],
     ] as const)(
@@ -1065,6 +1117,46 @@ describe('ExecutionLifecycleService', () => {
       expect(snapshot[0]?.prompt).toContain(
         'Background command "npm test" completed (exit code 0)',
       );
+    });
+
+    it('routes descendant exit separately from the foreground Bash SDK completion', async () => {
+      const sessionId = 'bash-descendant-session';
+      const pid = 9901;
+      const customContext = { tenant: 'alpha' };
+      const handle = ExecutionLifecycleService.attachExecution(pid, {
+        executionMethod: 'child_process',
+        taskKind: 'bash',
+        taskId: 'shell-task',
+        sessionId,
+        toolUseId: 'tool-bash',
+        ownerAgentId: 'worker',
+        customContext,
+        backgroundControlType: 'local_bash',
+        completionBehavior: 'notify',
+        descendantsExited: Promise.resolve(true),
+      });
+      ExecutionLifecycleService.completeWithResult(pid, createResult({ pid }));
+      await handle.result;
+
+      expect(drainSubagentSdkEvents(sessionId, () => true)).toEqual([
+        expect.objectContaining({
+          subtype: 'task_notification',
+          task_id: 'shell-task',
+          status: 'completed',
+        }),
+      ]);
+      const notices = getCommandQueueSnapshot();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        sessionId,
+        targetAgentId: 'worker',
+        customContext,
+        prompt: expect.stringContaining('<task-id>bash-descendants-'),
+      });
+      expect(notices[0]?.origin).toEqual({
+        kind: 'task-notification',
+        taskType: 'local_bash',
+      });
     });
 
     it('carries the originating customContext on the completion notification', async () => {
@@ -1203,10 +1295,120 @@ describe('ExecutionLifecycleService', () => {
 
       expect(getCommandQueueSnapshot()[0]).toMatchObject({
         priority: 'next',
+        origin: { kind: 'task-notification', taskType: 'monitor' },
         prompt: expect.stringContaining(
           'Monitor "service readiness" stream ended',
         ),
       });
+    });
+
+    it('attaches final buffered Monitor output on natural exit and reports silent exit when hasStdout is false', async () => {
+      const handleWithTail = ExecutionLifecycleService.createExecution(
+        '',
+        undefined,
+        'child_process',
+        undefined,
+        'chrome extract',
+        'notify',
+        {
+          taskId: 'b11111111',
+          taskKind: 'monitor',
+          finishMonitor: (attachToStatus) =>
+            attachToStatus ? 'CHROME_READY' : undefined,
+        },
+      );
+      ExecutionLifecycleService.background(handleWithTail.pid!);
+      await handleWithTail.result;
+
+      ExecutionLifecycleService.completeWithResult(
+        handleWithTail.pid!,
+        createResult({
+          pid: handleWithTail.pid!,
+          exitCode: 0,
+          hasStdout: true,
+        }),
+      );
+
+      expect(getCommandQueueSnapshot()).toHaveLength(1);
+      expect(getCommandQueueSnapshot()[0].prompt).toContain(
+        '<summary>Monitor "chrome extract" stream ended</summary>\n<event>CHROME_READY</event>',
+      );
+
+      _resetQueueForTest();
+
+      const silentHandle = ExecutionLifecycleService.createExecution(
+        '',
+        undefined,
+        'child_process',
+        undefined,
+        'empty watch',
+        'notify',
+        {
+          taskId: 'b22222222',
+          taskKind: 'monitor',
+          finishMonitor: () => undefined,
+        },
+      );
+      ExecutionLifecycleService.background(silentHandle.pid!);
+      await silentHandle.result;
+
+      ExecutionLifecycleService.completeWithResult(
+        silentHandle.pid!,
+        createResult({
+          pid: silentHandle.pid!,
+          exitCode: 0,
+          hasStdout: false,
+        }),
+      );
+
+      expect(getCommandQueueSnapshot()).toHaveLength(1);
+      expect(getCommandQueueSnapshot()[0].prompt).toContain(
+        '<summary>Monitor "empty watch" ended without producing output (exit 0)</summary>',
+      );
+    });
+
+    it('emits SDK stopped task_notification without re-waking the model when a Monitor is stopped or WebSocket closes abnormally', async () => {
+      const sessionId = 'sess-monitor-ws';
+      drainSubagentSdkEvents(sessionId, () => true);
+      const handle = ExecutionLifecycleService.createExecution(
+        '',
+        undefined,
+        'websocket',
+        undefined,
+        'ws feed',
+        'notify',
+        {
+          taskId: 's12345678',
+          sessionId,
+          taskKind: 'monitor',
+          toolUseId: 'toolu_ws_1',
+        },
+      );
+      const executionId = handle.pid!;
+      ExecutionLifecycleService.background(executionId);
+      await handle.result;
+
+      ExecutionLifecycleService.completeExecution(executionId, {
+        aborted: true,
+        exitCode: 130,
+      });
+
+      expect(getCommandQueueLength()).toBe(0);
+      const events = drainSubagentSdkEvents(sessionId, () => true);
+      expect(events).toEqual([
+        expect.objectContaining({
+          subtype: 'task_updated',
+          task_id: 's12345678',
+          patch: expect.objectContaining({ status: 'killed' }),
+        }),
+        expect.objectContaining({
+          subtype: 'task_notification',
+          task_id: 's12345678',
+          tool_use_id: 'toolu_ws_1',
+          status: 'stopped',
+          summary: 'ws feed',
+        }),
+      ]);
     });
 
     it('deduplicates: only enqueues one notification per execution', async () => {
@@ -1313,6 +1515,132 @@ describe('ExecutionLifecycleService', () => {
       expect(snapshot[0]?.prompt).toContain(
         '<output-file>/tmp/tasks/task-7777.output</output-file>',
       );
+    });
+  });
+
+  describe('isTaskExecutionActive', () => {
+    it('matches only active executions with the same sessionId and taskId', () => {
+      const handle = ExecutionLifecycleService.createExecution(
+        '',
+        undefined,
+        'none',
+        undefined,
+        'agent-task',
+        'notify',
+        { sessionId: 'session-a', taskId: 'task-a' },
+      );
+      const executionId = handle.pid!;
+
+      expect(
+        ExecutionLifecycleService.isTaskExecutionActive(executionId, {
+          sessionId: 'session-a',
+          taskId: 'task-a',
+        }),
+      ).toBe(true);
+      expect(
+        ExecutionLifecycleService.isTaskExecutionActive(executionId, {
+          sessionId: 'session-b',
+          taskId: 'task-a',
+        }),
+      ).toBe(false);
+      expect(
+        ExecutionLifecycleService.isTaskExecutionActive(executionId, {
+          sessionId: 'session-a',
+          taskId: 'task-other',
+        }),
+      ).toBe(false);
+      expect(
+        ExecutionLifecycleService.isTaskExecutionActive(undefined, {
+          sessionId: 'session-a',
+          taskId: 'task-a',
+        }),
+      ).toBe(true);
+      expect(
+        ExecutionLifecycleService.isTaskExecutionActive(undefined, {
+          sessionId: 'session-b',
+          taskId: 'task-missing',
+        }),
+      ).toBe(false);
+
+      ExecutionLifecycleService.completeExecution(executionId);
+
+      expect(
+        ExecutionLifecycleService.isTaskExecutionActive(executionId, {
+          sessionId: 'session-a',
+          taskId: 'task-a',
+        }),
+      ).toBe(false);
+    });
+  });
+
+  describe('terminateSession', () => {
+    it('terminates foreground, background, and subagent executions only for the target session and awaits async kills', async () => {
+      let finishAsyncKill!: () => void;
+      const targetForegroundKill = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finishAsyncKill = resolve;
+          }),
+      );
+      const targetBackgroundKill = vi.fn(async () => {});
+      const targetSubagentKill = vi.fn(async () => {});
+      const otherSessionKill = vi.fn(async () => {});
+      const unattributedKill = vi.fn(async () => {});
+
+      ExecutionLifecycleService.attachExecution(3101, {
+        executionMethod: 'child_process',
+        sessionId: 'session-target',
+        taskKind: 'bash',
+        kill: targetForegroundKill,
+      });
+      ExecutionLifecycleService.attachExecution(3102, {
+        executionMethod: 'child_process',
+        sessionId: 'session-target',
+        taskKind: 'bash',
+        kill: targetBackgroundKill,
+      });
+      ExecutionLifecycleService.background(3102, 'user');
+      ExecutionLifecycleService.attachExecution(3103, {
+        executionMethod: 'child_process',
+        sessionId: 'session-target',
+        ownerAgentId: 'agent-1',
+        taskKind: 'monitor',
+        kill: targetSubagentKill,
+      });
+      ExecutionLifecycleService.attachExecution(3104, {
+        executionMethod: 'child_process',
+        sessionId: 'session-other',
+        taskKind: 'bash',
+        kill: otherSessionKill,
+      });
+      ExecutionLifecycleService.background(3104, 'user');
+      ExecutionLifecycleService.attachExecution(3105, {
+        executionMethod: 'child_process',
+        taskKind: 'bash',
+        kill: unattributedKill,
+      });
+
+      let settled = false;
+      const terminating = ExecutionLifecycleService.terminateSession(
+        'session-target',
+      ).then(() => {
+        settled = true;
+      });
+
+      await vi.waitFor(() => {
+        expect(targetForegroundKill).toHaveBeenCalledWith('session_shutdown');
+        expect(targetBackgroundKill).toHaveBeenCalledWith('session_shutdown');
+        expect(targetSubagentKill).toHaveBeenCalledWith('session_shutdown');
+      });
+      expect(settled).toBe(false);
+      expect(otherSessionKill).not.toHaveBeenCalled();
+      expect(unattributedKill).not.toHaveBeenCalled();
+
+      finishAsyncKill();
+      await terminating;
+      expect(settled).toBe(true);
+      expect(otherSessionKill).not.toHaveBeenCalled();
+      expect(unattributedKill).not.toHaveBeenCalled();
     });
   });
 });

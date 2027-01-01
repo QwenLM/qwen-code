@@ -18,9 +18,11 @@ import {
 import type {
   GitlabSendFailure,
   GitlabSettings,
+  ListPendingTodosOptions,
   ManagedGitlabAdapterDeps,
   ManagedGitlabClient,
 } from './managed-gitlab-adapter.js';
+import { computeTodoScanSignature } from './managed-state.js';
 
 export interface ManagedGitlabFetchHandle {
   readonly fetch: typeof fetch;
@@ -316,7 +318,9 @@ export async function createManagedGitlabClient(
       return username.trim();
     },
 
-    async listPendingTodos(): Promise<GitlabTodo[]> {
+    async listPendingTodos(
+      listOptions?: ListPendingTodosOptions,
+    ): Promise<GitlabTodo[]> {
       if (lifecycle.signal.aborted) {
         throw new Error('GitLab client disconnected during todo poll.');
       }
@@ -507,7 +511,7 @@ export async function createManagedGitlabClient(
         }
         return {
           todos,
-          signature: todoPageSignature(todos),
+          signature: computeTodoScanSignature(todos),
           pages,
           totalObservedEverywhere,
         };
@@ -518,25 +522,34 @@ export async function createManagedGitlabClient(
       // means any real completion above a boundary is offset by a head
       // insertion (which changes the first page) rather than a net up-shift
       // into an already-read page. GitLab omits X-Total above 10,000 items,
-      // so repeat multi-page scans there and require identical results before
-      // committing the cursor.
+      // so multi-page scans there require either an exact match against the
+      // persisted last-committed scan signature (steady state, ~2N GETs) or
+      // a second identical confirmation scan (~4N GETs) before committing.
       //
-      // Budget / starvation: without X-Total this is ~4N GETs per poll (two
-      // full scans with per-page rechecks). Any churn between the two scans
-      // aborts fail-safe with zero cursor progress, so sustained churn at
-      // >10k scale can starve admission while each attempt spends the full
-      // request budget against the token's rate limit. A persisted
-      // last-committed signature or anomaly-gated confirmation is tracked in
-      // #21810; do not weaken the zero-loss confirmation here.
-      if (firstScan.pages > 1 && !firstScan.totalObservedEverywhere) {
+      // Remaining budget/starvation mode: when the pending list changes
+      // without X-Total, confirmation still requires two matching scans and
+      // aborts fail-safe on churn between scans. Sustained concurrent churn
+      // can therefore starve admission while spending ~4N GETs per attempt.
+      const needsConfirmation =
+        firstScan.pages > 1 && !firstScan.totalObservedEverywhere;
+      if (needsConfirmation) {
+        if (
+          listOptions?.lastScanSignature !== undefined &&
+          firstScan.signature === listOptions.lastScanSignature
+        ) {
+          listOptions.onScanSignature?.(firstScan.signature);
+          return firstScan.todos;
+        }
         const confirmation = await scan();
         if (confirmation.signature !== firstScan.signature) {
           throw new Error(
             'GitLab todo poll observed a changing pending list across confirmation scans; retrying next poll.',
           );
         }
+        listOptions?.onScanSignature?.(confirmation.signature);
         return confirmation.todos;
       }
+      listOptions?.onScanSignature?.(undefined);
       return firstScan.todos;
     },
 

@@ -99,7 +99,7 @@
 
 - **审批模式和 `permissions.allow` 不省 token。** `permission-manager.ts:798-801` 原文："`permissions.allow` is pure auto-approval: it never demotes, hides, or removes a tool"。
 - **`tools.eager` 不是禁用。** 白名单外的工具仍然注册、仍然可用，只是首轮不发 schema，模型通过 `tool_search` 取。
-- **`tools.eager` 有一组豁免**（判据是 `permission-manager.ts` 的 `isExemptFromEagerAllowList`）：`structured_output`、plan 生命周期三件（`enter_plan_mode` / `exit_plan_mode` / `ask_user_question`）、`task_stop`、`tool_search`、**`tool_call`（#10410 新增的桥接另一半，2026-09-20 就地补上）**、`mcp__*`、`computer_use__*`。**豁免 ≠ 常驻**：豁免只说明"写进白名单也无效"，而 `task_stop`、`mcp__*`、`computer_use__*` 自身 `shouldDefer=true`，本来就不进首轮请求，所以也不占常驻地板。要真去掉某个豁免工具，用整工具 `permissions.deny`、`tools.disabled` 或 `--exclude-tools`；桥接那一对还可以用 `tools.toolSearch.enabled: false` 一次摘掉两半，代价见上表最后一行。
+- **`tools.eager` 有一组豁免**（判据是 `permission-manager.ts` 的 `isExemptFromEagerAllowList`）：`structured_output`、plan 生命周期三件（`enter_plan_mode` / `exit_plan_mode` / `ask_user_question`）、`task_stop`、`tool_search`、**`tool_call`（#10410 新增的桥接另一半，2026-09-20 就地补上）**、`mcp__*`、`computer_use__*`。**豁免 ≠ 常驻**：豁免只说明"写进白名单也无效"，`mcp__*`、`computer_use__*` 自身 `shouldDefer=true`，不进首轮请求；`task_stop` 在本计划测量时也按需加载，现已改为首轮声明。要真去掉某个豁免工具，用整工具 `permissions.deny`、`tools.disabled` 或 `--exclude-tools`；桥接那一对还可以用 `tools.toolSearch.enabled: false` 一次摘掉两半，代价见上表最后一行。
 - **被 `tools.eager` 降级的工具会同时被排除出预加载候选集**（`tool-registry.ts:1061`）。因此**在没有 MCP 工具时，`tools.eager` 一个开关就够了，不必再设 `threshold`**；MCP 豁免于 eager 降级，只受 threshold 管。
 
 ### skill 的三层（外加条件激活）

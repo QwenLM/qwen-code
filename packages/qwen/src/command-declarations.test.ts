@@ -20,35 +20,29 @@ describe('createCommandDeclarations', () => {
     vi.restoreAllMocks();
   });
 
-  it('declares only the serve and channel placeholders', () => {
+  it('lists serve, daemon and the channel placeholder', () => {
     expect(terminalCommands().map((command) => command.name())).toEqual([
       'serve',
+      'daemon',
       'channel',
     ]);
   });
 
   it.each([
-    ['serve', ['--port', '8080', 'extra']],
-    ['channel', ['start', 'telegram']],
-    ['serve', ['--help']],
-  ])(
-    '`qwen %s %s` explains it is unsupported and exits 1',
-    async (name, args) => {
-      const stderr = vi
-        .spyOn(process.stderr, 'write')
-        .mockImplementation(() => true);
-      const program = new Command('qwen').exitOverride();
-      for (const command of terminalCommands()) program.addCommand(command);
+    ['channel', ['start', 'telegram'], '`qwen channel` is not supported'],
+    ['channel', ['daemon-worker'], 'npm i -g @qwen-code/qwen-code@0'],
+    ['serve', ['--port', '8080'], 'Put `serve` first'],
+    ['daemon', ['--help'], 'Put `daemon` first'],
+  ])('`qwen %s %s` explains itself and exits 1', async (name, args, text) => {
+    const stderr = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    const program = new Command('qwen').exitOverride();
+    for (const command of terminalCommands()) program.addCommand(command);
 
-      await program.parseAsync([name, ...args], { from: 'user' });
+    await program.parseAsync([name, ...args], { from: 'user' });
 
-      expect(process.exitCode).toBe(1);
-      expect(stderr).toHaveBeenCalledWith(
-        expect.stringContaining(`\`qwen ${name}\` is not supported`),
-      );
-      expect(stderr).toHaveBeenCalledWith(
-        expect.stringContaining('npm i -g @qwen-code/qwen-code@0'),
-      );
-    },
-  );
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining(text));
+  });
 });

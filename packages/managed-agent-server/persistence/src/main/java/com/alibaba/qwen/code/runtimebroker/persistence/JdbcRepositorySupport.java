@@ -72,6 +72,26 @@ public final class JdbcRepositorySupport {
     private JdbcRepositorySupport() {
     }
 
+    static void setScope(PreparedStatement statement, int start,
+            RuntimeScope scope) throws SQLException {
+        setIdentity(statement, start, scope.getTenantId());
+        setIdentity(statement, start + 1, scope.getWorkspaceId());
+        setIdentity(statement, start + 2, scope.getWorkspaceGeneration());
+        statement.setString(start + 3, scope.getCanonicalCwd());
+        setIdentity(statement, start + 4, scope.getCapabilityDigest());
+        statement.setString(start + 5, scope.getIsolationClass());
+    }
+
+    static RuntimeScope mapScope(ResultSet result)
+            throws SQLException {
+        return new RuntimeScope(result.getString("tenant_id"),
+                result.getString("workspace_id"),
+                result.getString("workspace_generation"),
+                result.getString("canonical_cwd"),
+                result.getString("capability_digest"),
+                result.getString("isolation_class"));
+    }
+
     static DataSource requireDataSource(DataSource dataSource) {
         if (dataSource == null) {
             throw new IllegalArgumentException("dataSource is required");

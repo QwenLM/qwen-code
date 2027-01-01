@@ -221,31 +221,63 @@ describe('fileWriteUtils', () => {
       expect(fs.readFileSync(filePath, 'utf8')).toBe('new');
     });
 
-    it('最终失败记录覆盖阶段并原样传播异常', () => {
+    it('最终失败记录覆盖阶段并原样传播异常，且临时写满磁盘不清空原文件', () => {
       const filePath = path.join(tempDir, 'state.json');
       fs.writeFileSync(filePath, 'old');
-      const events: SyncAtomicWriteDiagnostic[] = [];
-      const failure = Object.assign(new Error('full'), { code: 'ENOSPC' });
+
+      // 1. 允许回退的阶段（如 write-temp EACCES）退回直写后若再次失败，记录 fallback + write-direct failed。
+      const fallbackEvents: SyncAtomicWriteDiagnostic[] = [];
+      const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
       vi.mocked(writeFileSync).mockImplementation(() => {
-        throw failure;
+        throw denied;
       });
       expect(() =>
         writeFileSyncAtomic(filePath, 'new', {
           encoding: 'utf8',
-          onDiagnostic: (event) => events.push(event),
+          onDiagnostic: (event) => fallbackEvents.push(event),
         }),
-      ).toThrow(failure);
-      expect(events).toContainEqual(
+      ).toThrow(denied);
+      expect(fallbackEvents).toContainEqual(
         expect.objectContaining({
           event: 'fallback',
           stage: 'write-temp',
-          errorCode: 'ENOSPC',
+          errorCode: 'EACCES',
         }),
       );
-      expect(events).toContainEqual(
+      expect(fallbackEvents).toContainEqual(
         expect.objectContaining({
           event: 'failed',
           stage: 'write-direct',
+          errorCode: 'EACCES',
+        }),
+      );
+
+      // 2. 临时文件 ENOSPC/EIO 严禁回退直写截断原文件，必须保留原有内容。
+      const enospcEvents: SyncAtomicWriteDiagnostic[] = [];
+      const full = Object.assign(new Error('full'), { code: 'ENOSPC' });
+      const originalWrite = fs.writeFileSync;
+      vi.mocked(writeFileSync).mockImplementation((target, data, options) => {
+        if (String(target) !== filePath) {
+          originalWrite(target, 'partial');
+          throw full;
+        }
+        return originalWrite(target, data, options);
+      });
+      expect(() =>
+        writeFileSyncAtomic(filePath, 'new', {
+          encoding: 'utf8',
+          onDiagnostic: (event) => enospcEvents.push(event),
+        }),
+      ).toThrow(full);
+      expect(fs.readFileSync(filePath, 'utf8')).toBe('old');
+      expect(fs.readdirSync(tempDir)).toEqual(['state.json']);
+      expect(enospcEvents).not.toContainEqual(
+        expect.objectContaining({ event: 'fallback' }),
+      );
+      expect(enospcEvents).toContainEqual(
+        expect.objectContaining({
+          event: 'failed',
+          stage: 'write-temp',
           errorCode: 'ENOSPC',
         }),
       );
@@ -357,6 +389,55 @@ describe('fileWriteUtils', () => {
         expect(fs.readdirSync(tempDir)).toEqual(['fallback.txt']);
       },
     );
+
+    it('retries transient EPERM/EBUSY rename locks atomically before falling back to direct write', async () => {
+      const filePath = path.join(tempDir, 'transient-lock.txt');
+      fs.writeFileSync(filePath, 'original');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let attempts = 0;
+      const renameSpy = vi
+        .spyOn(fs.promises, 'rename')
+        .mockImplementation(async (oldPath, newPath) => {
+          attempts++;
+          if (attempts <= 2) {
+            throw Object.assign(new Error('transient lock'), { code: 'EBUSY' });
+          }
+          return realRename(oldPath, newPath);
+        });
+      const writeSpy = vi.spyOn(fs.promises, 'writeFile');
+      const beforeWrite = vi.fn();
+
+      await writeFileAtomic(filePath, 'atomic-replacement', {
+        encoding: 'utf8',
+        beforeWrite,
+      });
+
+      expect(renameSpy).toHaveBeenCalledTimes(3);
+      expect(beforeWrite).toHaveBeenCalledTimes(3);
+      // Only the temp file was written via writeFile; targetPath was never truncated directly.
+      expect(writeSpy).toHaveBeenCalledTimes(1);
+      expect(writeSpy.mock.calls[0]?.[0]).not.toBe(filePath);
+      expect(fs.readFileSync(filePath, 'utf8')).toBe('atomic-replacement');
+      expect(fs.readdirSync(tempDir)).toEqual(['transient-lock.txt']);
+
+      // When every retry still fails with EPERM (e.g. encryption filter), fall back cleanly.
+      renameSpy.mockRejectedValue(
+        Object.assign(new Error('permanent filter'), { code: 'EPERM' }),
+      );
+      writeSpy.mockClear();
+      beforeWrite.mockClear();
+
+      await writeFileAtomic(filePath, 'fallback-replacement', {
+        encoding: 'utf8',
+        beforeWrite,
+      });
+
+      expect(beforeWrite).toHaveBeenCalledTimes(5);
+      expect(writeSpy).toHaveBeenCalledTimes(2);
+      expect(writeSpy.mock.calls[1]?.[0]).toBe(filePath);
+      expect(fs.readFileSync(filePath, 'utf8')).toBe('fallback-replacement');
+      expect(fs.readdirSync(tempDir)).toEqual(['transient-lock.txt']);
+    });
 
     it('preserves external changes when the fallback guard fails', async () => {
       const filePath = path.join(tempDir, 'fallback-conflict.txt');

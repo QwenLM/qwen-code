@@ -150,23 +150,21 @@ public final class JdbcToolExecutionRepository
     @Override
     public ToolExecutionRecord findOrCreate(ToolExecutionRecord candidate) {
         requireCandidate(candidate);
-        ToolExecutionRecord existing = findByIdempotencyKey(
-                candidate.getIdempotencyKey());
-        if (existing != null) {
-            return existing;
-        }
         try {
-            return JdbcRepositorySupport.transaction(dataSource,
-                    connection -> {
-                        insertExecution(connection, candidate);
-                        return candidate;
-                    });
+            return JdbcRepositorySupport.transaction(dataSource, connection -> {
+                ToolExecutionRecord existing = RuntimeAdmissionFences.admittedReceipt(connection, candidate);
+                if (existing != null) {
+                    return existing;
+                }
+                RuntimeAdmissionFences.requireBindingStorage(connection, candidate.getBindingId());
+                insertExecution(connection, candidate);
+                return candidate;
+            });
         } catch (IllegalStateException failure) {
             if (!JdbcRepositorySupport.isConstraintViolation(failure)) {
                 throw failure;
             }
-            ToolExecutionRecord winner = findByIdempotencyKey(
-                    candidate.getIdempotencyKey());
+            ToolExecutionRecord winner = RuntimeAdmissionFences.admittedReceipt(dataSource, candidate);
             if (winner != null) {
                 return winner;
             }
@@ -300,6 +298,32 @@ public final class JdbcToolExecutionRepository
     }
 
     @Override
+    public ToolExecutionRecord adoptDispatch(String executionCallId,
+            String owner, Duration leaseDuration) {
+        String id = BrokerValues.requireId(executionCallId, "executionCallId");
+        String ownerId = BrokerValues.requireId(owner, "owner");
+        Duration duration = JdbcRepositorySupport.requireDuration(leaseDuration);
+        return JdbcRepositorySupport.transaction(
+                dataSource,
+                connection -> {
+                    ToolExecutionRecord current = selectByExecutionId(connection, id, true);
+                    Instant now = JdbcRepositorySupport.databaseNowPrecise(connection);
+                    if (current == null
+                            || current.getState() != ToolExecutionRecord.State.EXECUTING
+                                    && current.getState() != ToolExecutionRecord.State.CANCEL_REQUESTED
+                            || current.getDispatchLeaseUntil().isAfter(now)) {
+                        return null;
+                    }
+                    ToolExecutionRecord adopted = current.withDispatch(ownerId,
+                                    JdbcRepositorySupport.leaseUntil(now, duration),
+                                    current.getDispatchGeneration(), current.getState())
+                            .withVersion(current.getVersion() + 1);
+                    updateExecution(connection, adopted);
+                    return adopted;
+                });
+    }
+
+    @Override
     public ToolExecutionRecord claimDispatch(String executionCallId,
             String owner, Duration leaseDuration) {
         return claimValidatedDispatch(executionCallId, owner, leaseDuration, null);
@@ -330,7 +354,7 @@ public final class JdbcToolExecutionRepository
                     // would strand it behind any in-flight shared read.
                     if (payload != null) {
                         boolean verifiedRead = payload.readOnly();
-                        if (!claimSharedExternalSlot(connection, hint, verifiedRead)) {
+                        if (!SharedExternalSlot.claim(connection, hint, verifiedRead)) {
                             return null;
                         }
                     }
@@ -406,50 +430,6 @@ public final class JdbcToolExecutionRepository
                     updateExecution(connection, claimed);
                     return claimed;
                 });
-    }
-
-    private static boolean claimSharedExternalSlot(Connection connection,
-            ToolExecutionRecord candidate, boolean sharedRead) throws SQLException {
-        try (var binding = connection.prepareStatement(
-                "SELECT provisioner_kind, isolation_class, runtime_generation"
-                        + " FROM ma_runtime_binding WHERE binding_id = ? FOR UPDATE")) {
-            JdbcRepositorySupport.setIdentity(
-                    binding, 1, candidate.getBindingId());
-            try (var row = binding.executeQuery()) {
-                if (!row.next()
-                        || !"external-workspace".equals(
-                                row.getString("provisioner_kind"))
-                        || !"workspace".equals(
-                                row.getString("isolation_class"))) {
-                    return true;
-                }
-                if (row.getLong("runtime_generation")
-                        != candidate.getRuntimeGeneration()) {
-                    return false;
-                }
-            }
-        }
-        try (var active = connection.prepareStatement(
-                "SELECT execution_call_id FROM ma_tool_execution"
-                        + " WHERE binding_id = ? AND runtime_generation = ?"
-                        + " AND execution_call_id <> ?"
-                        + " AND execution_state NOT IN"
-                        + " ('PREPARED', 'SETTLED', 'ABANDONED')"
-                        + (sharedRead
-                                ? " AND (shared_dispatch_class IS NULL"
-                                        + " OR shared_dispatch_class <> 'READ'"
-                                        + " OR execution_state = 'UNKNOWN')"
-                                : "")
-                        + " LIMIT 1 FOR UPDATE")) {
-            JdbcRepositorySupport.setIdentity(
-                    active, 1, candidate.getBindingId());
-            active.setLong(2, candidate.getRuntimeGeneration());
-            JdbcRepositorySupport.setIdentity(
-                    active, 3, candidate.getExecutionCallId());
-            try (var rows = active.executeQuery()) {
-                return !rows.next();
-            }
-        }
     }
 
     @Override
@@ -559,6 +539,11 @@ public final class JdbcToolExecutionRepository
     public ToolExecutionRecord resolveUnsettled(ToolExecutionRecord expected,
             Map<String, Object> resolutionResult, Instant resolutionTime) {
         return JdbcToolExecutionObservations.resolve(dataSource, expected, resolutionResult, resolutionTime, false);
+    }
+
+    @Override
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected, String evidenceId, Instant time) {
+        return JdbcToolExecutionObservations.abandonFenced(dataSource, expected, evidenceId, time);
     }
 
     private static String scanCursor(RuntimeSessionRecord session, String afterExecutionCallId, int limit) {
@@ -732,6 +717,35 @@ public final class JdbcToolExecutionRepository
         }
         return JdbcRepositorySupport.read(dataSource, connection ->
                 hasActiveByBinding(connection, id, runtimeGeneration));
+    }
+
+    @Override
+    public boolean hasActiveNonTerminalByBinding(String bindingId,
+            long runtimeGeneration) {
+        String id = BrokerValues.requireBindingId(bindingId, "bindingId");
+        if (runtimeGeneration <= 0) {
+            throw new IllegalArgumentException(
+                    "runtimeGeneration must be positive");
+        }
+        String sql = "SELECT binding_id FROM ma_tool_execution "
+                + "WHERE binding_id = ? AND runtime_generation = ? "
+                + "AND execution_state NOT IN ('SETTLED', 'ABANDONED') "
+                + "AND NOT (execution_state = 'PREPARED'"
+                + " AND execution_call_id LIKE 'terminal-attach:%:process')";
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                JdbcRepositorySupport.setIdentity(statement, 1, id);
+                statement.setLong(2, runtimeGeneration);
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) {
+                        if (id.equals(result.getString("binding_id"))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        });
     }
 
     @Override

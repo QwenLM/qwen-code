@@ -68,6 +68,7 @@ import {
   type PromptTimeScanLimits,
   type WarmPromptPrefixState,
 } from './session-prompt-time-scanner.js';
+import * as harnessReader from './session-transcript-reader-harness.js';
 import {
   estimatePrefixHashMetadataBytes,
   isValidPrefixChunkDigest,
@@ -103,6 +104,7 @@ import {
   mergeReplayTelemetry,
   readActiveTelemetry,
   readProjectedHookTurn,
+  resolveTelemetryBeforeRecordPosition,
 } from './session-transcript-telemetry.js';
 import {
   assertTranscriptSnapshotIndexable,
@@ -111,6 +113,7 @@ import {
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
+  isIndexBudgetRefusal,
   type SessionTranscriptLimitDimension,
 } from './session-transcript-limits.js';
 import {
@@ -130,15 +133,17 @@ import {
   isValidSessionModelPayload,
   isTurnResultRecordPayload,
   normalizeSessionApprovalModePayload,
-  type AttributionSnapshotPayload,
-  type ChatRecord,
-  type ParentSessionRecordPayload,
   type SessionModelRecordPayload,
   type SessionApprovalModeRecordPayload,
   type SessionWorkflowModeRecordPayload,
-  type SessionSourceRecordPayload,
-  type TitleSource,
-  type UiTelemetryRecordPayload,
+} from './chat-record-validators.js';
+import type {
+  AttributionSnapshotPayload,
+  ChatRecord,
+  ParentSessionRecordPayload,
+  SessionSourceRecordPayload,
+  TitleSource,
+  UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import {
   getBackgroundNotificationReplayTaskId,
@@ -217,6 +222,7 @@ import {
   type BranchPointRecord,
 } from './branch-points.js';
 import {
+  beginTurnProjectionWarm,
   getPersistedTranscriptIndexCacheMinBytes,
   isPersistedTranscriptIndexCacheDisabled,
   lookupPersistedTranscriptIndex,
@@ -283,6 +289,21 @@ import {
   tryReadPageWithRustSelect,
   tryReadRestoreProjectionWithRustSelect,
 } from './session-transcript-native-select.js';
+import {
+  getSessionTranscriptBuildSemaphoreStatsForTest,
+  prefetchTranscriptPromptTime,
+  setSessionTranscriptMaxConcurrentBuildsForTest,
+  transcriptBuildSemaphore,
+} from './session-transcript-build-semaphore.js';
+import {
+  hasColdNativeSelectAccess,
+  isColdNativeSelectAccessSuppressed,
+  noteColdNativeAdmissionRefusal,
+  noteColdNativeIndexRefusal,
+  noteColdNativeRestoreAndWarm,
+  noteColdNativeSelectAccess,
+  resetColdNativeSelectWarmStateForTest,
+} from './session-transcript-native-warm.js';
 import { readRestoredPageRecords } from './transcript-page-restored-budget.js';
 
 export {
@@ -339,7 +360,7 @@ export class SessionTranscriptSnapshotUnavailableError extends Error {
   }
 }
 
-class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
+export class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
 
 export { SESSION_TRANSCRIPT_MAX_INDEX_BYTES, SessionTranscriptTooLargeError };
 export type { SessionTranscriptLimitDimension };
@@ -807,7 +828,6 @@ const pendingIncrementalIndexStates = new WeakMap<
 >();
 
 const MAX_TAIL_HASH_BUFFER_BYTES = 1024 * 1024;
-const DEFAULT_MAX_CONCURRENT_TRANSCRIPT_BUILDS = 2;
 
 export type TranscriptIndexBuildModeEvent = {
   filePath: string;
@@ -898,79 +918,6 @@ function createSharedAbortableTask<T>(
   };
 }
 
-class TranscriptBuildSemaphore {
-  private active = 0;
-  private readonly waiters: Array<{
-    resolve: (release: () => void) => void;
-    reject: (error: unknown) => void;
-    signal?: AbortSignal;
-    onAbort?: () => void;
-  }> = [];
-
-  private limit(): number {
-    return (
-      maxConcurrentTranscriptBuildsForTest ??
-      DEFAULT_MAX_CONCURRENT_TRANSCRIPT_BUILDS
-    );
-  }
-
-  acquire(signal?: AbortSignal): Promise<() => void> {
-    signal?.throwIfAborted();
-    if (this.active < this.limit()) {
-      this.active += 1;
-      return Promise.resolve(this.makeRelease());
-    }
-    return new Promise<() => void>((resolve, reject) => {
-      const waiter: (typeof this.waiters)[number] = {
-        resolve,
-        reject,
-        signal,
-      };
-      if (signal) {
-        const onAbort = () => {
-          const index = this.waiters.indexOf(waiter);
-          if (index >= 0) this.waiters.splice(index, 1);
-          reject(signal.reason);
-        };
-        waiter.onAbort = onAbort;
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      this.waiters.push(waiter);
-    });
-  }
-
-  stats(): { active: number; queued: number } {
-    return { active: this.active, queued: this.waiters.length };
-  }
-
-  private makeRelease(): () => void {
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.active = Math.max(0, this.active - 1);
-      this.drain();
-    };
-  }
-
-  private drain(): void {
-    while (this.active < this.limit() && this.waiters.length > 0) {
-      const next = this.waiters.shift()!;
-      if (next.signal && next.onAbort) {
-        next.signal.removeEventListener('abort', next.onAbort);
-      }
-      if (next.signal?.aborted) {
-        next.reject(next.signal.reason);
-        continue;
-      }
-      this.active += 1;
-      next.resolve(this.makeRelease());
-    }
-  }
-}
-
-const transcriptBuildSemaphore = new TranscriptBuildSemaphore();
-
 interface LastUserPromptCacheEntry {
   fileIdentity: SessionTranscriptFileIdentity;
   size: number;
@@ -1035,7 +982,6 @@ let selectedLineReadHookForTest:
 let indexBuildCompleteHookForTest:
   | ((filePath: string) => void | Promise<void>)
   | undefined;
-let maxConcurrentTranscriptBuildsForTest: number | undefined;
 let indexBuildModeHookForTest:
   | ((event: TranscriptIndexBuildModeEvent) => void)
   | undefined;
@@ -1883,8 +1829,15 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
       estimateStringBytes(assistantUuid) +
       estimateStringBytes(checkpointUuid);
   }
-
-  return total;
+  return (
+    total +
+    harnessReader.estimateProjectedRecordsCacheBytes(
+      index,
+      INDEX_CONTAINER_BASE_BYTES,
+      INDEX_MAP_ENTRY_BYTES,
+      estimateStringBytes,
+    )
+  );
 }
 
 function getIndexCacheBytes(): number {
@@ -2484,6 +2437,11 @@ async function forEachAggregatedRecord(
     context.signal?.throwIfAborted();
     const entry = index.byUuid.get(uuid);
     if (!entry) continue;
+    const projectedRecord = index.projectedRecords?.get(uuid);
+    if (projectedRecord) {
+      if ((await onRecord(projectedRecord)) === false) return;
+      continue;
+    }
     const preloadedRecord = context.preloadedRecords?.get(uuid);
     if (preloadedRecord) {
       context.preloadedRecords?.delete(uuid);
@@ -2759,6 +2717,27 @@ async function buildIndex(params: {
     : await transcriptBuildSemaphore.acquire(signal);
   try {
     signal?.throwIfAborted();
+    const harnessIndex = await harnessReader.tryBuildHarnessIndex(
+      params,
+      sessionId,
+      SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+      newIndexEntry,
+      managedNavigationTurns,
+      computeIndexHeapBudgets,
+      assertIndexWithinHeapBudget,
+      hasSnapshotSignature,
+    );
+    if (harnessIndex) {
+      indexBuildModeHookForTest?.({
+        filePath,
+        mode: 'full',
+        startOffset: 0,
+        snapshotSize,
+      });
+      await indexBuildCompleteHookForTest?.(filePath);
+      return harnessIndex;
+    }
+
     let verifiedBase: VerifiedIncrementalPrefix | undefined;
     if (
       params.base &&
@@ -3350,12 +3329,12 @@ async function canUseColdNativeSelect(
   if (
     snapshotSize > SESSION_TRANSCRIPT_MAX_INDEX_BYTES ||
     !isNativeTranscriptSelectEligible(snapshotSize) ||
-    computeIndexHeapBudgets().maxIndexBuildBytes <
-      SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES
+    computeIndexHeapBudgets().maxIndexBuildBytes < getMaxIndexEstimateBytes()
   ) {
     return false;
   }
   const now = Date.now();
+  if (hasColdNativeSelectAccess(filePath, fileIdentity, now)) return false;
   const cached = indexCache.get(
     makeCacheKey(filePath, fileIdentity, snapshotSize, lastUpdated),
   );
@@ -3367,6 +3346,9 @@ async function canUseColdNativeSelect(
   ) {
     return false;
   }
+  // A prefix would keep rebuilding the same rejected index after an append.
+  if (isColdNativeSelectAccessSuppressed(filePath, fileIdentity, now))
+    return true;
   if (findExtendableBaseIndex(filePath, fileIdentity, snapshotSize, now))
     return false;
   if (
@@ -3470,6 +3452,7 @@ async function getCachedIndexOnce(params: {
     }
   };
   const task = createSharedAbortableTask(async (taskSignal) => {
+    let finishWarm: (() => Promise<void>) | undefined;
     try {
       const diskEligible =
         params.allowPersistedIndexCache === true &&
@@ -3552,6 +3535,21 @@ async function getCachedIndexOnce(params: {
               `index disk cache prefix base ${key} baseSize=${diskLookup.base.index.snapshotSize}`,
             );
           }
+          // Advertise the actual cold build, including one started by a
+          // foreground reader before the warm timer fires. Debounced writes
+          // can outlive this task, so they cannot signal publication here.
+          if (
+            diskEligible &&
+            !effectiveBase &&
+            getPersistedTranscriptWriteDebounceMs() === 0 &&
+            hasColdNativeSelectAccess(params.filePath, params.fileIdentity)
+          ) {
+            finishWarm = await beginTurnProjectionWarm({
+              ...params,
+              runtimeBaseDir: params.runtimeBaseDir!,
+            });
+            taskSignal.throwIfAborted();
+          }
           params.onCacheState?.('miss');
           // Carry the same permit through prefix decode + buildIndex so queued
           // incremental requests do not accumulate decoded prefixes in memory.
@@ -3627,6 +3625,7 @@ async function getCachedIndexOnce(params: {
       // and the reclaim uses the length the signature was verified against
       // instead of a second stat that could fail or observe a newer file.
       let admittedOrHandledInMemory = false;
+      let admissionRefusedByBudget = false;
       if (indexCache.get(key)?.task !== owner.task) {
         noteAdmission('stale', value.byUuid.size);
         debugLogger.debug(`index cache skipped stale completion ${key}`);
@@ -3639,6 +3638,10 @@ async function getCachedIndexOnce(params: {
         if (byteSize > classBudget) {
           clearIfOwned();
           noteAdmission('budget_rejected_index', value.byUuid.size);
+          noteColdNativeAdmissionRefusal(params.filePath, params.fileIdentity, {
+            permanent: true,
+          });
+          admissionRefusedByBudget = true;
           debugLogger.debug(
             `index cache skipped oversized entry ${key} byteSize=${byteSize}`,
           );
@@ -3672,6 +3675,12 @@ async function getCachedIndexOnce(params: {
             ) {
               indexCache.delete(key);
               noteAdmission('budget_rejected_index', value.byUuid.size);
+              noteColdNativeAdmissionRefusal(
+                params.filePath,
+                params.fileIdentity,
+                { permanent: false, ttlMs: INDEX_CACHE_TTL_MS },
+              );
+              admissionRefusedByBudget = true;
               debugLogger.debug(
                 `index cache skipped byte-budget admission ${key} byteSize=${byteSize}`,
               );
@@ -3713,6 +3722,7 @@ async function getCachedIndexOnce(params: {
       if (
         !hydratedFromDisk &&
         diskEligible &&
+        !admissionRefusedByBudget &&
         value.projectedRecords === undefined
       ) {
         await persistTranscriptIndex({
@@ -3736,12 +3746,15 @@ async function getCachedIndexOnce(params: {
       return value;
     } catch (error) {
       clearIfOwned();
+      noteColdNativeIndexRefusal(error, params.filePath, params.fileIdentity);
       debugLogger.debug(
         `index cache completion rejected ${key}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
       throw error;
+    } finally {
+      if (finishWarm) await finishWarm();
     }
   }, clearIfOwned);
   owner.task = task;
@@ -3913,52 +3926,19 @@ export async function readSessionTranscriptSnapshot(
     }
   | undefined
 > {
-  let stats: fs.Stats;
-  try {
-    stats = await fsp.stat(filePath);
-  } catch (error) {
-    if (isFileMissingError(error)) return undefined;
-    throw error;
-  }
-  if (!stats.isFile()) {
-    throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-  }
-  const fileIdentity = fileIdentityFromStats(stats);
-  const lastUpdated = new Date(stats.mtimeMs).toISOString();
-  const owner = new SessionExecutionEngineAccumulator(sessionId);
-  const records: ChatRecord[] = [];
-  let firstRecord: ChatRecord | undefined;
-  await forEachLineInSnapshot(filePath, stats.size, sessionId, (line) => {
-    for (const { value } of owner.parseLine(
-      line.toString('utf8').trim(),
-      filePath,
-    )) {
-      firstRecord ??= value as ChatRecord;
-      if (collectRecords) records.push(value as ChatRecord);
-    }
-  });
-  if (
-    !(await hasSnapshotSignature(
-      filePath,
-      fileIdentity,
-      stats.size,
-      lastUpdated,
-    ))
-  ) {
-    throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-  }
-  return {
-    records,
-    firstRecord,
-    stats,
-    sourceReadComplete: owner.sourceComplete,
-    executionEngine: owner.finish({
-      filePath,
-      ...fileIdentity,
-      size: stats.size,
-      lastUpdated,
-    }),
-  };
+  return harnessReader.readTranscriptSnapshotWithHarness(
+    filePath,
+    sessionId,
+    collectRecords,
+    {
+      isFileMissingError,
+      fileIdentityFromStats,
+      hasSnapshotSignature,
+      forEachLineInSnapshot,
+      createEngineAccumulator: (sid) =>
+        new SessionExecutionEngineAccumulator(sid),
+    },
+  );
 }
 
 // A fresh read of the live file length for frozen-prefix growth reclaim.
@@ -4282,11 +4262,10 @@ export class SessionTranscriptReader {
       debugLogger.debug(`invalid session id for transcript read: ${sessionId}`);
       throw makeSessionTranscriptNotFoundError(sessionId);
     }
-    return path.join(
-      this.storage.getProjectDir(),
-      'chats',
-      ...(archiveState === 'archived' ? ['archive'] : []),
-      `${sessionId}.jsonl`,
+    return harnessReader.resolveReaderSessionFilePath(
+      this.storage,
+      sessionId,
+      archiveState,
     );
   }
 
@@ -4860,6 +4839,14 @@ export class SessionTranscriptReader {
     } = params;
     signal.throwIfAborted();
 
+    const harnessPromptTime =
+      await harnessReader.tryResolveHarnessPromptTimeCold(
+        params,
+        SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES,
+        hasSnapshotSignature,
+      );
+    if (harnessPromptTime) return harnessPromptTime;
+
     // Reuse an already warm exact-match dense index before touching disk.
     const indexKey = makeCacheKey(
       filePath,
@@ -5083,6 +5070,9 @@ export class SessionTranscriptReader {
       stats.size <= 0 ||
       stats.size > SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES
     ) {
+      return undefined;
+    }
+    if (await harnessReader.isHarnessFile(filePath, options.signal)) {
       return undefined;
     }
     const fileIdentity = fileIdentityFromStats(stats);
@@ -5447,7 +5437,11 @@ export class SessionTranscriptReader {
       warmIndexEntry.expiresAt > Date.now();
 
     let projection: CompactTurnHookProjection | undefined;
-    if (snapshotSize > 0 && !hasWarmFullIndex) {
+    if (
+      snapshotSize > 0 &&
+      !hasWarmFullIndex &&
+      !(await harnessReader.isHarnessFile(filePath, signal))
+    ) {
       const scheduler = new CooperativeReadScheduler();
       projection = await resolveCompactTurnProjectionSnapshot({
         sessionId,
@@ -5574,6 +5568,7 @@ export class SessionTranscriptReader {
     if (
       index &&
       !indexHasManagedHeader(index) &&
+      index.projectedRecords === undefined &&
       this.allowPersistedIndexCache &&
       index.snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
       !getCachedTurnProjection({
@@ -5910,18 +5905,21 @@ export class SessionTranscriptReader {
     }
     const fileIdentity = fileIdentityFromStats(stats);
     const lastUpdated = new Date(stats.mtimeMs).toISOString();
-    if (
-      await canUseColdNativeSelect(
-        filePath,
-        fileIdentity,
-        stats.size,
-        lastUpdated,
-        this.allowPersistedIndexCache
-          ? this.storage.getRuntimeBaseDir()
-          : undefined,
-      )
-    ) {
-      const nativeResult = await tryReadRestoreProjectionWithRustSelect({
+    const indexBase = {
+      filePath,
+      fileIdentity,
+      snapshotSize: stats.size,
+      lastUpdated,
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+      allowPersistedIndexCache: this.allowPersistedIndexCache,
+    };
+    const tryNativeRestore = () =>
+      tryReadRestoreProjectionWithRustSelect({
+        runtimeBaseDir:
+          this.allowPersistedIndexCache &&
+          process.env['QWEN_CODE_SERVE'] === '1'
+            ? indexBase.runtimeBaseDir
+            : undefined,
         sessionId,
         filePath,
         fileIdentity,
@@ -5941,19 +5939,50 @@ export class SessionTranscriptReader {
         onSelectedLineRead: selectedLineReadHookForTest,
         ...makeNativeSelectErrorFactories(),
       });
-      if (nativeResult.kind === 'ok') return nativeResult.projection;
+    let triedNativeRestore = false;
+    if (
+      !(await harnessReader.isHarnessFile(filePath, readOptions.signal)) &&
+      (await canUseColdNativeSelect(
+        filePath,
+        fileIdentity,
+        stats.size,
+        lastUpdated,
+        this.allowPersistedIndexCache
+          ? this.storage.getRuntimeBaseDir()
+          : undefined,
+      ))
+    ) {
+      triedNativeRestore = true;
+      const nativeResult = await tryNativeRestore();
+      if (nativeResult.kind === 'ok') {
+        if (nativeResult.projection !== undefined) {
+          noteColdNativeRestoreAndWarm(indexBase, INDEX_CACHE_TTL_MS, (p) =>
+            getCachedIndex(p, { allowAutoCompact: false }),
+          );
+        }
+        return nativeResult.projection;
+      }
     }
+    const nowBeforeIndex = Date.now();
+    const cachedBeforeIndex = indexCache.get(
+      makeCacheKey(filePath, fileIdentity, stats.size, lastUpdated),
+    );
+    const divertedFromNative =
+      !triedNativeRestore &&
+      (hasColdNativeSelectAccess(filePath, fileIdentity, nowBeforeIndex) ||
+        Boolean(
+          cachedBeforeIndex &&
+            cachedBeforeIndex.expiresAt > nowBeforeIndex &&
+            cachedBeforeIndex.value === undefined &&
+            cachedBeforeIndex.pending !== undefined &&
+            !cachedBeforeIndex.task?.aborted(),
+        ));
     let index: TranscriptIndex;
     const indexStartedAt = performance.now();
     try {
       index = await getCachedIndex(
         {
-          filePath,
-          fileIdentity,
-          snapshotSize: stats.size,
-          lastUpdated,
-          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          ...indexBase,
           onCacheState: (state) =>
             addDaemonRequestAttribute(
               'qwen-code.daemon.session_restore.index_cache_state',
@@ -5973,6 +6002,20 @@ export class SessionTranscriptReader {
           )
         ) {
           return undefined;
+        }
+      }
+      // If a cold access marker or in-flight warm diverted this restore away
+      // from native selection and the index build exceeded its budget, recover
+      // once via bounded native selection without re-warming.
+      if (
+        divertedFromNative &&
+        isIndexBudgetRefusal(error) &&
+        stats.size <= SESSION_TRANSCRIPT_MAX_INDEX_BYTES &&
+        isNativeTranscriptSelectEligible(stats.size)
+      ) {
+        const nativeFallback = await tryNativeRestore();
+        if (nativeFallback.kind === 'ok') {
+          return nativeFallback.projection;
         }
       }
       throw error;
@@ -6324,15 +6367,12 @@ export class SessionTranscriptReader {
     }
     recordRestoreSelectionAttributes(index, selectedReadSet, replaySet);
 
-    let persistedTitle: ReturnType<typeof readSessionTitleInfoFromFileSync>;
-    try {
-      persistedTitle = readSessionTitleInfoFromFileSync(index.filePath);
-    } catch (error) {
-      if (isFileMissingError(error)) {
-        throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-      }
-      throw error;
-    }
+    const persistedTitle = harnessReader.readPersistedTitleSync(
+      index,
+      sessionId,
+      readSessionTitleInfoFromFileSync,
+      isFileMissingError,
+    );
     const customTitle = persistedTitle.title;
     const titleSource = persistedTitle.source;
 
@@ -7097,6 +7137,7 @@ export class SessionTranscriptReader {
       snapshot?.lastUpdated ??
       new Date(stats.mtimeMs).toISOString();
     if (
+      !(await harnessReader.isHarnessFile(filePath, options.signal)) &&
       !options.validateFirstRecord &&
       !options.includeCurrentCursor &&
       (await canUseColdNativeSelect(
@@ -7114,6 +7155,9 @@ export class SessionTranscriptReader {
         options.direction ??
         (options.beforeRecordId !== undefined ? 'backward' : 'forward');
       const nativePage = await tryReadPageWithRustSelect({
+        runtimeBaseDir: this.allowPersistedIndexCache
+          ? this.storage.getRuntimeBaseDir()
+          : undefined,
         sessionId,
         filePath,
         fileIdentity,
@@ -7133,9 +7177,13 @@ export class SessionTranscriptReader {
         onSelectedLineRead: selectedLineReadHookForTest,
         ...makeNativeSelectErrorFactories(),
       });
-      if (nativePage.kind === 'ok') return nativePage.page;
+      if (nativePage.kind === 'ok') {
+        noteColdNativeSelectAccess(filePath, fileIdentity, INDEX_CACHE_TTL_MS);
+        return nativePage.page;
+      }
     }
 
+    const divertedByMarker = hasColdNativeSelectAccess(filePath, fileIdentity);
     const physicalIndex = await getCachedIndex({
       filePath,
       fileIdentity,
@@ -7144,7 +7192,12 @@ export class SessionTranscriptReader {
       runtimeBaseDir: this.storage.getRuntimeBaseDir(),
       allowPersistedIndexCache: this.allowPersistedIndexCache,
       signal: options.signal,
+    }).catch((error: unknown) => {
+      // The refusal note cleared the diverting marker: retry once natively.
+      if (!divertedByMarker || !isIndexBudgetRefusal(error)) throw error;
+      return undefined;
     });
+    if (physicalIndex === undefined) return this.readPage(sessionId, options);
     options.signal?.throwIfAborted();
     if (options.validateFirstRecord) {
       const [first] = await readAggregatedRecords(
@@ -7185,11 +7238,32 @@ export class SessionTranscriptReader {
     let position =
       cursor?.position ??
       (direction === 'backward' ? index.replayUuids.length : 0);
+    let activeTelemetry:
+      | Awaited<ReturnType<typeof readActiveTelemetry>>
+      | undefined;
+    const getActiveTelemetry = async () => {
+      if (activeTelemetry === undefined) {
+        activeTelemetry = await readActiveTelemetry(
+          this.storage,
+          sessionId,
+          index,
+        );
+        options.signal?.throwIfAborted();
+      }
+      return activeTelemetry;
+    };
     if (!cursor && options.beforeRecordId !== undefined) {
       if (options.beforeRecordId.length === 0) {
         throw new InvalidSessionTranscriptCursorError();
       }
       position = index.replayUuids.indexOf(options.beforeRecordId);
+      if (position < 0) {
+        position = resolveTelemetryBeforeRecordPosition(
+          (await getActiveTelemetry()).sidecar,
+          index,
+          options.beforeRecordId,
+        );
+      }
       if (position < 0) {
         throw new InvalidSessionTranscriptCursorError();
       }
@@ -7258,6 +7332,7 @@ export class SessionTranscriptReader {
       sessionId,
       index,
       restoredPage.records,
+      activeTelemetry,
     );
     options.signal?.throwIfAborted();
     const pageBranchPoints = branchPointsForRecords(index, records);
@@ -7336,6 +7411,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   clearTurnProjectionCache();
   clearSideRecordUnavailableCache();
   resetNativeTranscriptSelectForTest();
+  resetColdNativeSelectWarmStateForTest();
   setTurnProjectionModeHookForTest(undefined);
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
@@ -7352,7 +7428,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   cooperativeYieldHookForTest = undefined;
   selectedLineReadHookForTest = undefined;
   indexBuildCompleteHookForTest = undefined;
-  maxConcurrentTranscriptBuildsForTest = undefined;
+  setSessionTranscriptMaxConcurrentBuildsForTest(undefined);
   indexBuildModeHookForTest = undefined;
   promptTimeScanModeHookForTest = undefined;
   readStreamBytesHookForTest = undefined;
@@ -7377,11 +7453,11 @@ export {
   type TurnProjectionModeEvent,
 };
 
-export function setSessionTranscriptMaxConcurrentBuildsForTest(
-  maxConcurrent: number | undefined,
-): void {
-  maxConcurrentTranscriptBuildsForTest = maxConcurrent;
-}
+export {
+  getSessionTranscriptBuildSemaphoreStatsForTest,
+  prefetchTranscriptPromptTime,
+  setSessionTranscriptMaxConcurrentBuildsForTest,
+};
 
 export function setSessionTranscriptIndexBuildModeHookForTest(
   hook: ((event: TranscriptIndexBuildModeEvent) => void) | undefined,
@@ -7405,13 +7481,6 @@ export function setSessionTranscriptMaxPromptTailRecordsForTest(
   maxRecords: number | undefined,
 ): void {
   maxPromptTailRecordsForTest = maxRecords;
-}
-
-export function getSessionTranscriptBuildSemaphoreStatsForTest(): {
-  active: number;
-  queued: number;
-} {
-  return transcriptBuildSemaphore.stats();
 }
 
 export function clearSessionTranscriptIndexCacheEntriesForTest(): void {

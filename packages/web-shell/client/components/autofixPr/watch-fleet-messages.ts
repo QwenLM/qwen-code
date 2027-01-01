@@ -86,6 +86,22 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.badge.verificationFailed': 'Verification failed',
   'watchFleet.badge.blocked': 'Blocked',
   'watchFleet.badge.failed': 'Failed',
+  'watchFleet.stackAdvice.regionLabel': 'Stack watch conflict advice',
+  'watchFleet.stackAdvice.upstreamConflicts': (v) =>
+    `Upstream conflict: ${v?.['prs'] ?? ''}`,
+  'watchFleet.stackAdvice.upstreamMixed': (v) =>
+    `Upstream conflict: ${v?.['prs'] ?? ''}; other upstream unconfirmed`,
+  'watchFleet.stackAdvice.upstreamClear': 'Upstream conflict: none known',
+  'watchFleet.stackAdvice.upstreamUnknown': 'Upstream conflict: unconfirmed',
+  'watchFleet.stackAdvice.currentConflict': 'This PR conflict: conflicts',
+  'watchFleet.stackAdvice.currentClear': 'This PR conflict: none known',
+  'watchFleet.stackAdvice.currentUnknown': 'This PR conflict: unconfirmed',
+  'watchFleet.stackAdvice.checkUpstream':
+    'Check the upstream PR first; keep independent checks on this PR.',
+  'watchFleet.stackAdvice.inspectIndependently':
+    'Inspect this PR independently; do not infer inheritance from blocked status, shared files, or dirty state.',
+  'watchFleet.stackAdvice.readOnly':
+    'Read-only advice; nothing is paused or merged.',
   'watchFleet.action.merge': 'Merge',
   'watchFleet.batchMerge.action': (v) => `Batch merge (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.titleSingle': (v) => `Merge PR #${v?.['pr'] ?? ''}`,
@@ -99,6 +115,16 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': 'Rebase',
   'watchFleet.batchMerge.autoMergeFallback':
     'Enable Auto-Merge if blocked by branch protection',
+  'watchFleet.batchMerge.collisionSafeFirst': 'Merge collision-free PRs first',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `Collision · ${v?.['prs'] ?? 2} PRs${v?.['files'] ? ` · shared: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `Likely conflicted after sibling PR #${v?.['pr'] ?? ''} merged in this batch`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `Collision group follow-up (${v?.['count'] ?? 0} affected PRs)`,
+  'watchFleet.batchMerge.cascadeRefresh': 'Refresh list to check conflicts',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `Watch affected PRs (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': 'Confirm merge',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `Confirm merge (${v?.['count'] ?? 0})`,
@@ -170,6 +196,192 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.empty.filtered': 'No open PRs match this decision view.',
   'watchFleet.action.startDirectHint': (v) =>
     `Start watching PR #${v?.['number'] ?? ''} in the background without leaving this view`,
+};
+export const WATCH_FLEET_MESSAGES_JA: Record<string, MessageEntry> = {
+  'watchFleet.regionLabel': 'Watch & Fix フリートコントロール',
+  'watchFleet.selection.actionsLabel': 'PR 選択アクション',
+  'watchFleet.selection.selectPr': (v) =>
+    `PR #${v?.['pr']} を選択${v?.['repo'] ? ` (${v?.['repo']})` : ''}`,
+  'watchFleet.selection.selectAll': (v) => `すべて選択 (${v?.['count'] ?? 0})`,
+  'watchFleet.selection.selectedCount': (v) =>
+    `${v?.['selected'] ?? 0}/${v?.['total'] ?? 0} 選択中`,
+  'watchFleet.selection.startSelected': (v) =>
+    `選択中の監視 (${v?.['count'] ?? 0})`,
+  'watchFleet.selection.clear': '選択をクリア',
+  'watchFleet.selection.retryFailed': (v) =>
+    `再試行に失敗しました (${v?.['count'] ?? 0})`,
+  'watchFleet.filterLabel': '決定状態で PR をフィルター',
+  'watchFleet.filter.all': 'すべてオープン',
+  'watchFleet.filter.readyToMerge': 'マージ可能',
+  'watchFleet.filter.needsHuman': '人間の対応が必要',
+  'watchFleet.filter.auditing': '監査中',
+  'watchFleet.filter.active': 'アクティブ',
+  'watchFleet.filter.unwatched': '未監視',
+  'watchFleet.queue.status': (v) =>
+    `実行中 ${v?.['running'] ?? 0}/${v?.['max'] ?? 0} · キュー待ち ${v?.['queued'] ?? 0}`,
+  'watchFleet.queue.auditing': (v) => `監査中 ${v?.['count'] ?? 0}`,
+  'watchFleet.queue.paused': '一時停止中',
+  'watchFleet.action.watchAll': (v) =>
+    `オープン中の PR をすべて監視 (${v?.['count'] ?? 0})`,
+  'watchFleet.action.watchAllEmpty': 'オープン中のすべての PR を監視中',
+  'watchFleet.action.watchAllUnavailable': '開始可能なオープン PR はありません',
+  'watchFleet.action.watchAllRunning': (v) =>
+    `開始中: ${v?.['completed'] ?? 0}/${v?.['total'] ?? 0}…`,
+  'watchFleet.action.pauseAll': 'すべて一時停止',
+  'watchFleet.action.pausing': '一時停止しています…',
+  'watchFleet.action.resumeAll': 'すべて再開',
+  'watchFleet.action.resuming': '再開中…',
+  'watchFleet.mode.label': '監視の自動化モード',
+  'watchFleet.mode.auto': '自動',
+  'watchFleet.mode.autoHint': '確認を待たずに修正ラウンドを自律的に実行する',
+  'watchFleet.mode.ask': '質問',
+  'watchFleet.mode.askHint': '各ラウンドで変更を適用する前に確認を求める',
+  'watchFleet.mode.directStartUnavailableHint':
+    'このデーモンではバックグラウンドの直接起動は利用できません。Auto/Ask と起動時の監査は、直接起動がサポートされている場合にのみ適用されます',
+  'watchFleet.option.strict': '厳格',
+  'watchFleet.option.strictHint':
+    '現在の HEAD に対してクリーンな監査と実環境での検証を必須にする',
+  'watchFleet.option.strictUnavailable':
+    'Strict には、リンクされたセッションと、Strict の直接起動をサポートするデーモンが必要です。',
+  'watchFleet.audit.phase.realVerification': '実環境で検証中',
+  'watchFleet.strict.blocked':
+    'Strict: 現在の HEAD の監査、実際の証跡、PR チェックを待っています',
+  'watchFleet.real.passed': '検証に合格しました',
+  'watchFleet.real.failed': '検証に失敗しました',
+  'watchFleet.real.blocked': '検証がブロックされました',
+  'watchFleet.real.not_applicable': '検証は対象外',
+  'watchFleet.real.inconclusive': '検証結果が不明',
+  'watchFleet.option.auditOnStart': '開始時に監査',
+  'watchFleet.option.auditOnStartHint':
+    'ウォッチ開始時に初回のセルフ監査を実行する',
+  'watchFleet.badge.readyToMerge': 'マージ可能',
+  'watchFleet.badge.needsHuman': '人間の対応が必要',
+  'watchFleet.badge.needsHumanCount': (v) =>
+    `人間の対応が必要 (${v?.['count'] ?? 0})`,
+  'watchFleet.badge.queued': '待機中',
+  'watchFleet.badge.queuedPosition': (v) => `キュー #${v?.['position'] ?? 1}`,
+  'watchFleet.badge.auto': '自動',
+  'watchFleet.badge.ask': '質問',
+  'watchFleet.badge.fixing': '修正中',
+  'watchFleet.badge.auditing': '監査中',
+  'watchFleet.badge.watching': '監視中',
+  'watchFleet.badge.unwatched': '未監視',
+  'watchFleet.badge.starting': '開始しています…',
+  'watchFleet.badge.conflict': 'マージ競合',
+  'watchFleet.badge.verificationFailed': '検証に失敗しました',
+  'watchFleet.badge.blocked': 'ブロック済み',
+  'watchFleet.badge.failed': '失敗',
+  'watchFleet.stackAdvice.regionLabel': 'スタック監視の競合アドバイス',
+  'watchFleet.stackAdvice.upstreamConflicts': (v) =>
+    `上流の競合: ${v?.['prs'] ?? ''}`,
+  'watchFleet.stackAdvice.upstreamMixed': (v) =>
+    `上流の競合: ${v?.['prs'] ?? ''}（他の上流は未確認）`,
+  'watchFleet.stackAdvice.upstreamClear': '上流の競合: 既知の競合なし',
+  'watchFleet.stackAdvice.upstreamUnknown': '上流の競合: 未確認',
+  'watchFleet.stackAdvice.currentConflict': 'この PR の競合: 競合あり',
+  'watchFleet.stackAdvice.currentClear': 'この PR の競合: 既知の競合なし',
+  'watchFleet.stackAdvice.currentUnknown': 'この PR の競合: 未確認',
+  'watchFleet.stackAdvice.checkUpstream':
+    '先に上流 PR を確認し、この PR の独立した確認も継続してください。',
+  'watchFleet.stackAdvice.inspectIndependently':
+    'この PR を独立して確認してください。ブロック状態、共有ファイル、ダーティ状態から継承を推測しないでください。',
+  'watchFleet.stackAdvice.readOnly':
+    '読み取り専用の助言です。一時停止やマージは行いません。',
+  'watchFleet.action.merge': 'マージ',
+  'watchFleet.batchMerge.action': (v) => `一括マージ (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `PR #${v?.['pr'] ?? ''} をマージ`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `PR を一括マージ (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    '各 PR は、最新の HEAD SHA とマージ可否を確認したうえで順にマージします。',
+  'watchFleet.batchMerge.methodLabel': 'マージ方法',
+  'watchFleet.batchMerge.method.squash': 'スカッシュ',
+  'watchFleet.batchMerge.method.merge': 'マージコミット',
+  'watchFleet.batchMerge.method.rebase': 'リベース',
+  'watchFleet.batchMerge.autoMergeFallback':
+    'ブランチ保護でブロックされた場合は自動マージを有効にする',
+  'watchFleet.batchMerge.collisionSafeFirst': '衝突のない PR を優先してマージ',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `衝突 · ${v?.['prs'] ?? 2} 件の PR${v?.['files'] ? ` · 共有: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `同じ衝突グループの PR #${v?.['pr'] ?? ''} がこのバッチでマージされたため、競合した可能性があります`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `衝突グループのフォローアップ (${v?.['count'] ?? 0} 件の影響 PR)`,
+  'watchFleet.batchMerge.cascadeRefresh': '競合を確認するためにリストを更新',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `影響を受けた PR を監視 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.confirmSingle': 'マージを確認',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `マージを確認 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': '残りを停止',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `失敗した項目を再試行 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': '待機中',
+  'watchFleet.batchMerge.status.running': 'マージ中…',
+  'watchFleet.batchMerge.status.merged': 'マージ済み',
+  'watchFleet.batchMerge.status.auto_merged': '自動マージを有効にしました',
+  'watchFleet.batchMerge.status.failed': '失敗',
+  'watchFleet.batchMerge.summary': (v) =>
+    `マージ済み ${v?.['merged'] ?? 0} · 自動マージ ${v?.['autoMerged'] ?? 0} · 失敗 ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable':
+    'マージ用のデーモンクライアントを利用できません。',
+  'watchFleet.audit.phase.queued': '監査中 (待機中)',
+  'watchFleet.audit.phase.openEndedProgress': (v) =>
+    `監査中 (オープンエンド ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
+  'watchFleet.audit.phase.openEnded': '監査中 (オープンエンド)',
+  'watchFleet.audit.phase.adversarial': '敵対的監査',
+  'watchFleet.audit.phase.clean': '監査済み ✓',
+  'watchFleet.audit.phase.findingsDispatched': '監査の指摘事項',
+  'watchFleet.audit.phase.needsHuman': '監査: 人の確認が必要',
+  'watchFleet.audit.phase.error': '監査エラー',
+  'watchFleet.audit.openSession': '監査セッション',
+  'watchFleet.audit.reaudit': '再監査',
+  'watchFleet.audit.reauditing': '監査を開始しています…',
+  'watchFleet.audit.rounds': (v) =>
+    `ラウンド ${v?.['current'] ?? 0}/${v?.['max'] ?? 0}`,
+  'watchFleet.audit.verdict': (v) => `前回の判定: ${v?.['verdict'] ?? ''}`,
+  'watchFleet.audit.verdict.clean': 'クリーン',
+  'watchFleet.audit.verdict.findings': '検出結果',
+  'watchFleet.audit.verdict.inconclusive': '判定不能',
+  'watchFleet.audit.adversarialPassed': '敵対的監査に合格しました',
+  'watchFleet.audit.collisionGroup': (v) =>
+    `共有ファイル: ${v?.['files'] ?? 0} (${v?.['prs'] ?? 0} 件の PR)`,
+  'watchFleet.audit.notice.started': '修正後監査を開始しました。',
+  'watchFleet.audit.notice.queued': '修正後監査をキューに追加しました。',
+  'watchFleet.audit.notice.alreadyRunning':
+    'この PR の監査はすでに実行中です。',
+  'watchFleet.audit.notice.alreadyClean':
+    'この HEAD コミットはすでに監査済みで問題ありません。',
+  'watchFleet.notice.batchStarted': (v) => {
+    const count = Number(v?.['started'] ?? 0);
+    return count === 1
+      ? 'オープン中の PR 1 件の監視を開始しました。'
+      : `監視を開始しました: ${count} 件のオープン PR。`;
+  },
+  'watchFleet.notice.batchStartedWithQueue': (v) => {
+    const started = Number(v?.['started'] ?? 0);
+    const queued = Number(v?.['queued'] ?? 0);
+    return `監視を開始しました: ${started} 件オープン ${started === 1 ? 'PR' : 'PR'} (${queued} 件待機中)`;
+  },
+  'watchFleet.notice.batchDegraded': (v) =>
+    `このデーモンではバックグラウンドの直接起動は利用できません。ディスパッチしました ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 件の PR をセッションのフォールバック経由で順次処理します。`,
+  'watchFleet.notice.batchPartialFailure': (v) =>
+    `開始: ${v?.['started'] ?? 0}/${v?.['total'] ?? 0} 件の PR; ${v?.['failed'] ?? 0} 失敗。`,
+  'watchFleet.notice.batchFailureLine': (v) =>
+    `#${v?.['pr'] ?? ''}：${v?.['error'] ?? ''}`,
+  'watchFleet.notice.singleDegraded': (v) =>
+    `このデーモンでは直接バックグラウンド開始は利用できません。開始した PR #${v?.['pr'] ?? ''} セッションのフォールバック経由。`,
+  'watchFleet.notice.paused': 'すべての PR 監視が一時停止されています。',
+  'watchFleet.notice.resumed': 'PR 監視を再開しました。',
+  'watchFleet.notice.controlUnsupported':
+    'このデーモンはフリートの一時停止/再開をサポートしていません。',
+  'watchFleet.notice.fleetActionFailed': (v) =>
+    `フリート操作に失敗しました: ${v?.['error'] ?? ''}`,
+  'watchFleet.notice.dismiss': 'お知らせを閉じる',
+  'watchFleet.empty.filtered':
+    'この判断ビューに一致するオープン中の PR はありません。',
+  'watchFleet.action.startDirectHint': (v) =>
+    `監視を開始: PR #${v?.['number'] ?? ''} この画面を離れずにバックグラウンドで`,
 };
 
 export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -243,6 +455,21 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.badge.verificationFailed': '验证失败',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失败',
+  'watchFleet.stackAdvice.regionLabel': '堆叠监视冲突建议',
+  'watchFleet.stackAdvice.upstreamConflicts': (v) =>
+    `上游冲突：${v?.['prs'] ?? ''}`,
+  'watchFleet.stackAdvice.upstreamMixed': (v) =>
+    `上游冲突：${v?.['prs'] ?? ''}；其他上游未确认`,
+  'watchFleet.stackAdvice.upstreamClear': '上游冲突：无已知冲突',
+  'watchFleet.stackAdvice.upstreamUnknown': '上游冲突：未确认',
+  'watchFleet.stackAdvice.currentConflict': '本 PR 冲突：存在冲突',
+  'watchFleet.stackAdvice.currentClear': '本 PR 冲突：无已知冲突',
+  'watchFleet.stackAdvice.currentUnknown': '本 PR 冲突：未确认',
+  'watchFleet.stackAdvice.checkUpstream':
+    '请先核查上游 PR，并保留对本 PR 的独立检查。',
+  'watchFleet.stackAdvice.inspectIndependently':
+    '请独立检查本 PR；勿从阻塞状态、共享文件或脏状态推断冲突继承。',
+  'watchFleet.stackAdvice.readOnly': '仅只读建议，不会暂停或合并。',
   'watchFleet.action.merge': '合并',
   'watchFleet.batchMerge.action': (v) => `批量合并 (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.titleSingle': (v) => `合并 PR #${v?.['pr'] ?? ''}`,
@@ -256,6 +483,16 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': '变基合并',
   'watchFleet.batchMerge.autoMergeFallback':
     '分支保护阻断时尝试开启自动合并 (Auto-Merge)',
+  'watchFleet.batchMerge.collisionSafeFirst': '优先合并无碰撞 PR',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `碰撞组 · ${v?.['prs'] ?? 2} 个 PR${v?.['files'] ? ` · 共享：${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `可能因同碰撞组 PR #${v?.['pr'] ?? ''} 刚合入导致冲突`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `同碰撞组受影响 PR（${v?.['count'] ?? 0} 个）`,
+  'watchFleet.batchMerge.cascadeRefresh': '刷新列表核查冲突',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `对受影响 PR 启动监视 (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': '确认合并',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `确认合并 (${v?.['count'] ?? 0})`,
@@ -390,6 +627,21 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.badge.verificationFailed': '驗證失敗',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失敗',
+  'watchFleet.stackAdvice.regionLabel': '堆疊監視衝突建議',
+  'watchFleet.stackAdvice.upstreamConflicts': (v) =>
+    `上游衝突：${v?.['prs'] ?? ''}`,
+  'watchFleet.stackAdvice.upstreamMixed': (v) =>
+    `上游衝突：${v?.['prs'] ?? ''}；其他上游未確認`,
+  'watchFleet.stackAdvice.upstreamClear': '上游衝突：無已知衝突',
+  'watchFleet.stackAdvice.upstreamUnknown': '上游衝突：未確認',
+  'watchFleet.stackAdvice.currentConflict': '本 PR 衝突：存在衝突',
+  'watchFleet.stackAdvice.currentClear': '本 PR 衝突：無已知衝突',
+  'watchFleet.stackAdvice.currentUnknown': '本 PR 衝突：未確認',
+  'watchFleet.stackAdvice.checkUpstream':
+    '請先核查上游 PR，並保留對本 PR 的獨立檢查。',
+  'watchFleet.stackAdvice.inspectIndependently':
+    '請獨立檢查本 PR；勿從阻塞狀態、共享檔案或髒狀態推斷衝突繼承。',
+  'watchFleet.stackAdvice.readOnly': '僅唯讀建議，不會暫停或合併。',
   'watchFleet.action.merge': '合併',
   'watchFleet.batchMerge.action': (v) => `批次合併 (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.titleSingle': (v) => `合併 PR #${v?.['pr'] ?? ''}`,
@@ -403,6 +655,16 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': '變基合併',
   'watchFleet.batchMerge.autoMergeFallback':
     '分支保護阻斷時嘗試開啟自動合併 (Auto-Merge)',
+  'watchFleet.batchMerge.collisionSafeFirst': '優先合併無碰撞 PR',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `碰撞組 · ${v?.['prs'] ?? 2} 個 PR${v?.['files'] ? ` · 共享：${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `可能因同碰撞組 PR #${v?.['pr'] ?? ''} 剛合併導致衝突`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `同碰撞組受影響 PR（${v?.['count'] ?? 0} 個）`,
+  'watchFleet.batchMerge.cascadeRefresh': '重新整理清單檢查衝突',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `對受影響 PR 啟動監視 (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': '確認合併',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `確認合併 (${v?.['count'] ?? 0})`,
@@ -543,6 +805,24 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.badge.verificationFailed': 'Ошибка проверки',
   'watchFleet.badge.blocked': 'Заблокировано',
   'watchFleet.badge.failed': 'Ошибка',
+  'watchFleet.stackAdvice.regionLabel': 'Совет по конфликтам стека',
+  'watchFleet.stackAdvice.upstreamConflicts': (v) =>
+    `Конфликт вышестоящего PR: ${v?.['prs'] ?? ''}`,
+  'watchFleet.stackAdvice.upstreamMixed': (v) =>
+    `Конфликт вышестоящего PR: ${v?.['prs'] ?? ''}; состояние других вышестоящих PR не подтверждено`,
+  'watchFleet.stackAdvice.upstreamClear':
+    'Конфликт вышестоящего PR: известных нет',
+  'watchFleet.stackAdvice.upstreamUnknown':
+    'Конфликт вышестоящего PR: не подтверждён',
+  'watchFleet.stackAdvice.currentConflict': 'Конфликт этого PR: есть',
+  'watchFleet.stackAdvice.currentClear': 'Конфликт этого PR: известных нет',
+  'watchFleet.stackAdvice.currentUnknown': 'Конфликт этого PR: не подтверждён',
+  'watchFleet.stackAdvice.checkUpstream':
+    'Сначала проверьте вышестоящий PR; независимые проверки этого PR сохраняются.',
+  'watchFleet.stackAdvice.inspectIndependently':
+    'Проверьте этот PR независимо; не выводите наследование из блокировки, общих файлов или грязного состояния.',
+  'watchFleet.stackAdvice.readOnly':
+    'Только рекомендация для чтения; ничего не приостанавливается и не сливается.',
   'watchFleet.action.merge': 'Слить',
   'watchFleet.batchMerge.action': (v) =>
     `Пакетное слияние (${v?.['count'] ?? 0})`,
@@ -557,6 +837,18 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': 'Перебазирование',
   'watchFleet.batchMerge.autoMergeFallback':
     'Включить автослияние при блокировке защитой ветки',
+  'watchFleet.batchMerge.collisionSafeFirst':
+    'Сначала сливать PR без пересечений',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `Пересечение · ${v?.['prs'] ?? 2} PR${v?.['files'] ? ` · общие: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `Вероятно, конфликт вызван недавним слиянием PR #${v?.['pr'] ?? ''} из той же группы`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `Затронутые PR из группы пересечений (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.cascadeRefresh':
+    'Обновить список для проверки конфликтов',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `Следить за затронутыми PR (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': 'Подтвердить слияние',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `Подтвердить слияние (${v?.['count'] ?? 0})`,
@@ -705,6 +997,23 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.badge.verificationFailed': 'فشل التحقق',
   'watchFleet.badge.blocked': 'محظور',
   'watchFleet.badge.failed': 'فشل',
+  'watchFleet.stackAdvice.regionLabel': 'إرشادات تعارض مراقبة الحزمة',
+  'watchFleet.stackAdvice.upstreamConflicts': (v) =>
+    `تعارض في PR الأعلى: ${v?.['prs'] ?? ''}`,
+  'watchFleet.stackAdvice.upstreamMixed': (v) =>
+    `تعارض في PR الأعلى: ${v?.['prs'] ?? ''}؛ حالة بقية الفروع الأعلى غير مؤكدة`,
+  'watchFleet.stackAdvice.upstreamClear':
+    'تعارض PR الأعلى: لا يوجد تعارض معروف',
+  'watchFleet.stackAdvice.upstreamUnknown': 'تعارض PR الأعلى: غير مؤكد',
+  'watchFleet.stackAdvice.currentConflict': 'تعارض هذا PR: يوجد تعارض',
+  'watchFleet.stackAdvice.currentClear': 'تعارض هذا PR: لا يوجد تعارض معروف',
+  'watchFleet.stackAdvice.currentUnknown': 'تعارض هذا PR: غير مؤكد',
+  'watchFleet.stackAdvice.checkUpstream':
+    'راجع PR الأعلى أولاً، مع الحفاظ على الفحوص المستقلة لهذا PR.',
+  'watchFleet.stackAdvice.inspectIndependently':
+    'افحص هذا PR بشكل مستقل؛ لا تستنتج التوريث من الحالة المحظورة أو الملفات المشتركة أو الحالة المتسخة.',
+  'watchFleet.stackAdvice.readOnly':
+    'إرشاد للقراءة فقط؛ لا يتم إيقاف أو دمج أي شيء.',
   'watchFleet.action.merge': 'دمج',
   'watchFleet.batchMerge.action': (v) => `دمج جماعي (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.titleSingle': (v) =>
@@ -719,6 +1028,17 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.batchMerge.method.rebase': 'إعادة أساس',
   'watchFleet.batchMerge.autoMergeFallback':
     'تفعيل الدمج التلقائي عند الحظر بحماية الفرع',
+  'watchFleet.batchMerge.collisionSafeFirst':
+    'دمج طلبات PR غير المتعارضة أولاً',
+  'watchFleet.batchMerge.collisionBadge': (v) =>
+    `تعارض · ${v?.['prs'] ?? 2} PR${v?.['files'] ? ` · مشترك: ${v?.['files']}` : ''}`,
+  'watchFleet.batchMerge.affectedByMerged': (v) =>
+    `يُحتمل حدوث تعارض بعد دمج PR الشقيق #${v?.['pr'] ?? ''} في هذه الدفعة`,
+  'watchFleet.batchMerge.cascadeTitle': (v) =>
+    `طلبات PR المتأثرة في مجموعة التعارض (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.cascadeRefresh': 'تحديث القائمة للتحقق من التعارضات',
+  'watchFleet.batchMerge.cascadeWatch': (v) =>
+    `مراقبة طلبات PR المتأثرة (${v?.['count'] ?? 0})`,
   'watchFleet.batchMerge.confirmSingle': 'تأكيد الدمج',
   'watchFleet.batchMerge.confirmBatch': (v) =>
     `تأكيد الدمج (${v?.['count'] ?? 0})`,

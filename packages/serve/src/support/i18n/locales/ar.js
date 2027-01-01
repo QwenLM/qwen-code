@@ -24,6 +24,130 @@ function arPlural(count, zero, one, two, few, many, other) {
 }
 
 export default {
+  'Reads outside the workspace require manual approval in AUTO mode.':
+    'تتطلب القراءة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Writes outside the workspace require manual approval in AUTO mode.':
+    'تتطلب الكتابة خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Commands outside the workspace require manual approval in AUTO mode.':
+    'يتطلب تنفيذ الأوامر خارج مساحة العمل موافقة يدوية في الوضع التلقائي.',
+  'Rewriting a commit requires manual approval in AUTO mode.':
+    'تتطلب إعادة كتابة التزام Git موافقة يدوية في الوضع التلقائي.',
+  'Auto mode previously blocked this exact action. Review it manually.':
+    'سبق أن حظر الوضع التلقائي هذا الإجراء نفسه. راجعه يدويًا.',
+  'Auto mode reached its consecutive denial limit on this action{{detail}}. Review it manually.':
+    'بلغ الوضع التلقائي الحد الأقصى لمرات الرفض المتتالية لهذا الإجراء{{detail}}. راجعه يدويًا.',
+  'Auto mode reached its session denial limit{{detail}}. Review it manually.':
+    'بلغ الوضع التلقائي الحد الأقصى لمرات الرفض في هذه الجلسة{{detail}}. راجع الإجراء يدويًا.',
+  'Auto mode could not classify consecutive actions. Review this action manually.':
+    'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
+    'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا.',
+  'Media upload failed. No video generation request was sent.':
+    'تعذّر رفع الوسائط. لم يُرسل أي طلب لإنشاء فيديو.',
+  'Video submission timed out.': 'انتهت مهلة إرسال طلب الفيديو.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'استجابة JSON غير صالحة. تحقّق من عنوان URL الأساسي وبروتوكول الفيديو.',
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'نفدت حصة خدمة الفيديو أو الرصيد. تحقّق من رصيدك والفوترة.',
+  'Reopen this session to resume tracking.': 'أعد فتح الجلسة لاستئناف التتبّع.',
+  'Reopen this session to resume downloading.':
+    'أعد فتح الجلسة لاستئناف التنزيل.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'استجابة حالة الفيديو غير صالحة. تحقّق من عنوان URL الأساسي وبروتوكول الفيديو ثم أعد فتح الجلسة للمتابعة.',
+  'Video task {{taskId}} completed.': 'اكتملت مهمة الفيديو {{taskId}}.',
+  'Video task {{taskId}} partially completed.':
+    'اكتملت مهمة الفيديو {{taskId}} جزئيًا.',
+  'Video task {{taskId}} failed.': 'فشلت مهمة الفيديو {{taskId}}.',
+  'Browse files with /artifacts.': 'تصفّح الملفات باستخدام /artifacts.',
+  'Video file': 'ملف الفيديو',
+  'Last frame': 'الإطار الأخير',
+  'No failed video download to retry.':
+    'لا توجد تنزيلات فيديو فاشلة لإعادة المحاولة.',
+  'Video download retry started.': 'بدأت إعادة تنزيل الفيديو.',
+  'Could not retry the video download.': 'تعذّرت إعادة تنزيل الفيديو.',
+  'No background tasks.': 'لا توجد مهام في الخلفية.',
+  'Background tasks ({{count}} total)': 'مهام الخلفية (المجموع {{count}})',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'تلميح: في حقل إدخال فارغ، اضغط ↓ لتحديد مهام الخلفية في الأسفل ثم Enter لعرض التفاصيل والتحديثات المباشرة.',
+  videos: 'مقاطع فيديو',
+  'text to video': 'تحويل نص إلى فيديو',
+  'frames to video': 'تحويل إطارات إلى فيديو',
+  'reference to video': 'فيديو من مرجع',
+  'video editing': 'تحرير فيديو',
+  'video extension': 'تمديد فيديو',
+  submitting: 'جارٍ الإرسال',
+  submission_unknown: 'نتيجة الإرسال غير معروفة',
+  queued: 'في قائمة الانتظار',
+  running: 'قيد التنفيذ',
+  downloading: 'جارٍ التنزيل',
+  download_failed: 'فشل التنزيل',
+  publishing: 'جارٍ النشر',
+  partial: 'مكتمل جزئيًا',
+  completed: 'مكتمل',
+  failed: 'فشل',
+  unavailable: 'غير متاح',
+  paused: 'متوقف مؤقتًا',
+  pending: 'قيد الانتظار',
+  saved: 'محفوظ',
+  registered: 'مسجّل',
+  '1 task done': 'اكتملت مهمة واحدة',
+  '{{count}} tasks done': 'المهام المكتملة: {{count}}',
+  'Video generation failed or was canceled.': 'فشل توليد الفيديو أو أُلغي.',
+  'Remote video task is no longer available.':
+    'لم تعد مهمة الفيديو البعيدة متاحة.',
+  'Video saved. Last frame unavailable.':
+    'حُفظ الفيديو. الإطار الأخير غير متاح.',
+  'Last frame saved. Video unavailable.':
+    'حُفظ الإطار الأخير. الفيديو غير متاح.',
+  'Some generated files could not be downloaded.':
+    'تعذّر تنزيل بعض الملفات الناتجة.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'توقف تتبّع مهمة الفيديو مؤقتًا. أعد فتح الجلسة للمحاولة مجددًا.',
+  'Restore the original video route and credentials to resume.':
+    'استعد إعدادات خدمة الفيديو الأصلية وبيانات الاعتماد للمتابعة.',
+  'Restore video service authorization to resume.':
+    'استعد تفويض خدمة الفيديو للمتابعة.',
+  'Status temporarily unavailable. Retrying.':
+    'الحالة غير متاحة مؤقتًا. جارٍ إعادة المحاولة.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'حُفظ الملف. أعد فتح الجلسة لإعادة محاولة تسجيل الملف الناتج.',
+  'Saved output is missing or has changed.': 'الملف المحفوظ مفقود أو تغيّر.',
+  'File saved. Retrying artifact registration.':
+    'حُفظ الملف. جارٍ إعادة محاولة تسجيل الملف الناتج.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'لم يتأكد الإرسال. لم يصل معرّف المهمة من المزوّد والتتبّع في الخلفية غير نشط. تحقّق من المزوّد قبل إعادة الإرسال.',
+  Usage: 'الاستخدام',
+  Account: 'الحساب',
+  'Subscription plan': 'خطة الاشتراك',
+  'Remaining credits': 'الرصيد المتبقي',
+  'Credits exhausted': 'نفد الرصيد',
+  'Estimated weekly reset': 'التجديد الأسبوعي المتوقع',
+  'Weekly reset': 'التجديد الأسبوعي',
+  Artifacts: 'الملفات الناتجة',
+  'Browse files produced across workspace sessions':
+    'تصفّح الملفات الناتجة عن جلسات مساحة العمل',
+  'Current session': 'الجلسة الحالية',
+  'Previous sessions': 'الجلسات السابقة',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ تحديد · Enter فتح · مسافة معاينة · Esc إغلاق',
+  '↑↓ Select · Enter Open · Esc Back': '↑↓ تحديد · Enter فتح · Esc رجوع',
+  'Esc Back': 'Esc رجوع',
+  'Loading artifacts…': 'جارٍ تحميل الملفات الناتجة…',
+  'No matching artifacts': 'لا توجد ملفات مطابقة',
+  'No artifacts in this workspace': 'لا توجد ملفات ناتجة في مساحة العمل هذه',
+  'Some sessions could not be read.': 'تعذّرت قراءة بعض الجلسات.',
+  'Artifacts are unavailable in this workspace.':
+    'الملفات الناتجة غير متاحة في مساحة العمل هذه.',
+  'File changed or unavailable. Check the original path and file type.':
+    'تغيّر الملف أو لم يعد متاحًا. تحقّق من المسار الأصلي ونوع الملف.',
+  'Opening files requires a local desktop.':
+    'يتطلب فتح الملفات بيئة سطح مكتب محلية.',
+  'Could not open this file. Check the path and default application.':
+    'تعذّر فتح الملف. تحقّق من المسار والتطبيق الافتراضي.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'معاينة PNG غير متاحة. اضغط Esc ثم Enter للفتح محليًا.',
   user: 'مستخدم',
   assistant: 'مساعد',
   thinking: 'تفكير',
@@ -129,6 +253,8 @@ export default {
 
   'User level': 'مستوى المستخدم',
   'Project level': 'مستوى المشروع',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'يتجاوز نص الحافظة الحد المسموح به وهو {{limit}} MiB. حاول لصق نص أقصر.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'لصق الصور من الحافظة غير متاح لتعذّر تحميل وحدة الحافظة الأصلية. أعد تثبيت Qwen Code أو استخدم طريقة التثبيت عبر npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':
@@ -170,6 +296,15 @@ export default {
   'Claude plugin marketplace': 'متجر إضافات Claude',
   Commands: 'الأوامر',
   'Components:': 'المكوّنات:',
+  'Mod:': 'Mod:',
+  'not running: {{reason}}': 'لا يعمل: {{reason}}',
+  'Skipped:': 'تم تخطيها:',
+  'hooks for {{events}}': 'خطافات {{events}}',
+  'Failures:': 'الإخفاقات:',
+  '{{count}} in this session, last: {{failure}}':
+    '{{count}} في هذه الجلسة، الأخير: {{failure}}',
+  'another Mod was disabled or removed; restart to run the rest':
+    'تم تعطيل Mod آخر أو إزالته؛ أعد التشغيل لتشغيل البقية',
   'Could not load this marketplace.': 'تعذّر تحميل هذا المتجر.',
   'Current: {{scope}}': 'الحالي: {{scope}}',
   Disabled: 'معطّل',
@@ -323,6 +458,7 @@ export default {
   'toolDisplayName.ListSubSessions': 'سرد الجلسات الفرعية',
   'toolDisplayName.WaitSubSessions': 'انتظار الجلسات الفرعية',
   'toolDisplayName.ListAgents': 'سرد الوكلاء',
+  'toolDisplayName.GetContextRemaining': 'استعلام السياق المتبقي',
   'toolDisplayName.TaskCreate': 'إنشاء مهمة',
   'toolDisplayName.TaskUpdate': 'تحديث مهمة',
   'toolDisplayName.TaskList': 'قائمة الأعمال',
@@ -343,6 +479,7 @@ export default {
   'toolDisplayName.ReadMcpResource': 'قراءة مورد MCP',
   'toolDisplayName.McpEvents': 'عرض أحداث MCP',
   'toolDisplayName.SubscribeMcpEvent': 'الاشتراك في حدث MCP',
+  'toolDisplayName.VideoGen': 'توليد فيديو',
   'toolDisplayName.ImageGen': 'توليد صورة',
   'toolDisplayName.DownsampleImage': 'تقليل دقة الصورة',
   'toolDisplayName.DownscaleVideo': 'تقليل دقة الفيديو',
@@ -1122,6 +1259,9 @@ export default {
     'لا توجد إضافات مفعّلة في مساحة العمل هذه. استخدم --all لعرض جميع الإصدارات المثبتة.',
   'Removes unreferenced versioned extensions.':
     'يزيل الإضافات متعددة الإصدارات غير المرجعية.',
+  'Checks the Mod in a local extension and lists what runs in Qwen Code.':
+    'يفحص الـ Mod في إضافة محلية ويعرض ما يعمل منه في Qwen Code.',
+  'The directory of the extension.': 'مجلد الإضافة.',
   'Show what would be pruned without modifying disk or store state.':
     'عرض ما سيتم تنظيفه دون تعديل القرص أو حالة المخزن.',
   'Drop version bindings whose workspace directory no longer exists on disk before pruning.':
@@ -1506,12 +1646,12 @@ export default {
     'لم تطابق أي إدخالات ذاكرة تلقائية مدارة: {{query}}',
   'Bind a GitHub pull request to this session':
     'ربط طلب سحب GitHub (PR) بهذه الجلسة',
-  'Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'لا توجد طلبات سحب (PR) مرتبطة بهذه الجلسة.',
   'Bound PRs: {{list}}': 'طلبات السحب المرتبطة: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
-    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'تعذّر تحليل طلب السحب #{{number}} عبر gh. مرّر رابط طلب السحب الكامل بدلاً من ذلك.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1678,8 +1818,8 @@ export default {
     'تبديل النموذج لهذه الجلسة (--fast لنموذج الاقتراحات، --voice لنموذج التفريغ الصوتي، أو [model-id] للتبديل فورًا).',
   'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
     'تبديل النموذج لهذه الجلسة (--fast لنموذج الاقتراحات، --voice لنموذج التفريغ الصوتي، --vision لنموذج جسر الرؤية، --project للحفظ في إعدادات المشروع، --global للحفظ في إعدادات المستخدم، [model-id] للتبديل فورًا، أو [model-id] [prompt] لتشغيل مطالبة لمرة واحدة على نموذج آخر؛ تُرسل المطالبة المضمنة حرفيًا دون توسيع @file).',
-  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
-    'تبديل النموذج لهذه الجلسة (--fast لنموذج الاقتراحات، --voice لنموذج التفريغ الصوتي، --vision لنموذج جسر الرؤية، --compaction لنموذج ضغط المحادثة، --image لنموذج توليد الصور، --project للحفظ في إعدادات المشروع، --global للحفظ في إعدادات المستخدم، [model-id] للتبديل فورًا، أو [model-id] [prompt] لتشغيل مطالبة لمرة واحدة على نموذج آخر؛ تُرسل المطالبة المضمنة حرفيًا دون توسيع @file).',
+  'Switch the model for this session (--fast for suggestion model, --voice for voice transcription model, --vision for the vision bridge model, --compaction for chat compression model, --image for the image generation model, --video for the video generation model, --project to persist to project settings, --global to persist to user settings, [model-id] to switch immediately, or [model-id] [prompt] to run a one-off prompt on another model; the inline prompt is sent verbatim without @file expansion).':
+    'تبديل النموذج لهذه الجلسة (--fast لنموذج الاقتراحات، --voice لنموذج التفريغ الصوتي، --vision لنموذج جسر الرؤية، --compaction لنموذج ضغط المحادثة، --image لنموذج توليد الصور، --video لنموذج توليد الفيديو، --project للحفظ في إعدادات المشروع، --global للحفظ في إعدادات المستخدم، [model-id] للتبديل فورًا، أو [model-id] [prompt] لتشغيل مطالبة لمرة واحدة على نموذج آخر؛ تُرسل المطالبة المضمنة حرفيًا دون توسيع @file).',
   "Inline one-shot override isn't supported in this mode — run '/model {{model}}' first, then send your prompt.":
     "التبديل المضمن لمرة واحدة غير مدعوم في هذا الوضع — شغّل '/model {{model}}' أولاً، ثم أرسل مطالبتك.",
   "Inline one-shot override can't switch providers. '{{model}}' belongs to a different provider — run '/model {{model}}' first, then send your prompt.":
@@ -1702,6 +1842,14 @@ export default {
     'حفظ اختيار النموذج في إعدادات المستخدم (النطاق العام)',
   'Select Fast Model': 'اختر النموذج السريع',
   'Select Vision Model': 'اختر نموذج الرؤية',
+  'Video API': 'واجهة الفيديو',
+  'Video Model': 'نموذج الفيديو',
+  'Select Video Model': 'اختيار نموذج الفيديو',
+  'Selected video model is unavailable.': 'نموذج الفيديو المحدد غير متاح.',
+  'Set the model used to generate videos':
+    'تعيين النموذج المستخدم لتوليد الفيديو',
+  'Choose a unique video route with /model --video. Set videoOnly, videoProtocol, an HTTPS baseUrl and envKey in modelProviders.':
+    'اضبط videoOnly وvideoProtocol وbaseUrl عبر HTTPS وenvKey في modelProviders ثم استخدم /model --video لاختيار نموذج فيديو فريد.',
   'Select Image Model': 'اختر نموذج الصور',
   'Select Compaction Model': 'اختر نموذج الضغط',
   'Select Voice Model': 'اختر نموذج الصوت',
@@ -2299,6 +2447,9 @@ export default {
   'Background agent needs approval': 'وكيل الخلفية يحتاج إلى موافقة',
   'Approve or deny the request above': 'وافق على الطلب أعلاه أو ارفضه',
   'from nested agent': 'من وكيل متداخل',
+  'Requested by {{agent}}': 'بطلب من {{agent}}',
+  '"{{agent}}" needs your approval. Send or clear your input to answer.':
+    'يحتاج "{{agent}}" إلى موافقتك. أرسل النص المُدخل أو امسحه للرد.',
   Running: 'قيد التشغيل',
   Pausing: 'جارٍ الإيقاف المؤقت',
   Paused: 'متوقف مؤقتاً',
@@ -2634,8 +2785,10 @@ export default {
     '(استخدم الأسهم ↑ ↓ للتنقل، وEnter للاختيار، وCtrl+C للخروج)\n',
   'Switch to plan mode or exit plan mode':
     'التبديل إلى وضع التخطيط أو الخروج منه',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'ضبط عمق تفكير النماذج القادرة على الاستدلال ({{tiers}})؛ يتم تحويله وتقييده حسب كل مزوّد.',
+  'Set the reasoning effort for the current model.':
+    'اضبط مستوى الاستدلال للنموذج الحالي.',
+  'The current model does not expose reasoning effort tiers.':
+    'لا يدعم النموذج الحالي اختيار مستوى الاستدلال.',
   'Choose the output style that shapes how responses are written ({{styles}}, or a custom style name).':
     'اختر نمط الإخراج الذي يحدد أسلوب كتابة الردود ({{styles}}، أو اسم نمط مخصص).',
   'It is saved but does not apply while this workspace is untrusted.':
@@ -3166,4 +3319,19 @@ export default {
     'الذكريات سياق استشاري فقط وليست قواعد ملزمة. استخدم /permissions للقواعد التي يجب فرضها.',
   'advisory context only; use /permissions for enforced rules':
     'سياق استشاري فقط؛ استخدم /permissions للقواعد الملزمة',
+  'PR dependency set: {{delivery}} → {{upstream}}':
+    'تم تعيين تبعية PR: {{delivery}} → {{upstream}}',
+  'PR dependency cleared: {{delivery}}': 'تم مسح تبعية PR: {{delivery}}',
+  'PR dependencies are supported only for GitHub HTTPS pull request URLs.':
+    'تبعيات PR مدعومة فقط لروابط pull request بنظام HTTPS على GitHub.',
+  'A PR cannot depend on itself.': 'لا يمكن أن يعتمد PR على نفسه.',
+  'Cannot set a dependency on a review or verify PR.':
+    'لا يمكن تعيين تبعية لـ PR قيد المراجعة أو التحقق.',
+  'Multiple bindings match PR #{{number}}; cannot choose a dependency target.':
+    'تطابق PR #{{number}} عدة ارتباطات؛ لا يمكن اختيار هدف التبعية.',
+  'Failed to update PR dependency: {{message}}':
+    'فشل تحديث تبعية PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'تعارض في تبعية طلب السحب. حدّث القائمة باستخدام /pr قبل إعادة المحاولة.',
+  'Failed to update PR dependency.': 'فشل تحديث تبعية PR.',
 };

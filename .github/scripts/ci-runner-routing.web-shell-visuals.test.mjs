@@ -348,6 +348,7 @@ describe('web-shell-visuals-cache-key.sh before-key invalidation', () => {
       'packages/channels/base/src/index.ts',
       'packages/channels/github/src/index.ts',
       'packages/acp-bridge/src/index.ts',
+      'packages/acp-protocol/src/child/methods.ts',
       'packages/sdk-protocol/src/index.ts',
       'packages/sdk-typescript/package.json',
       'tsconfig.json',

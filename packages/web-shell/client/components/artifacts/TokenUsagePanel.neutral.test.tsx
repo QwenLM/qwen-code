@@ -662,4 +662,53 @@ describe('TokenUsagePanel neutral backend contract', () => {
       expect(rowCells(nonHashRow!)[0]).toBe('query');
     }
   });
+
+  it('pauses automatic polling after unavailable stats and re-probes on session switch', async () => {
+    vi.useFakeTimers();
+    const getStats = vi.fn().mockResolvedValue({
+      sessionId: 's-1',
+      unavailable: true,
+      promptCount: 0,
+      models: {},
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const renderPanel = (sessionId: string) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <TokenUsagePanel
+              sessionActions={{ getStats }}
+              sessionId={sessionId}
+              pollIntervalMs={2_000}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderPanel('s-1');
+    await act(async () => {});
+    expect(getStats).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain(
+      'Usage is unavailable for this session.',
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(getStats).toHaveBeenCalledTimes(1);
+
+    getStats.mockResolvedValueOnce({
+      ...neutralFixture(),
+      sessionId: 's-2',
+    });
+    renderPanel('s-2');
+    await act(async () => {});
+    expect(getStats).toHaveBeenCalledTimes(2);
+    expect(section(container, 'hero').textContent).toContain('1.35M');
+  });
 });

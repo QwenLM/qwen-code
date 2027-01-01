@@ -58,6 +58,12 @@ Then enter:
   connect it. To approve it from a shell, run
   `qwen mcp approve <name>` in that project and start a new interactive session,
   or use `qwen mcp reject <name>` to deny it.
+- Outside the Docker and Podman whole-CLI sandboxes, unattended runs
+  (`qwen -p`, a piped prompt and stream-JSON input) start such a server
+  without approval. Only a server that you
+  rejected for the folder stays off, also when its entry changed since. Folder
+  trust is the boundary for these runs and is **off by default**; see
+  [What the repository can start](./headless.md#what-the-repository-can-start).
 - With `--bare` or `--safe-mode`, Qwen Code ignores servers from `settings.json`
   and the project's `.mcp.json`. Pass servers at startup with `--mcp-config`.
 - The [Linux tool execution sandbox](./sandbox.md#linux-tool-execution-sandbox)
@@ -240,7 +246,7 @@ untrusted folders.
 
 An MCP server can offer **events**: messages it sends when something changes, for example a new issue or a finished build. With this feature the model can subscribe to an event type, and later events wake the session so it can react without polling.
 
-The feature is off by default and works only in the interactive terminal UI. To turn it on, set `experimental.mcpEvents` and restart Qwen Code:
+The feature is off by default and works in the interactive terminal UI and in ACP sessions: the `qwen serve` daemon with Web Shell, and IDE clients. It does not work in headless runs or stream-json SDK sessions. To turn it on, set `experimental.mcpEvents` and restart Qwen Code:
 
 ```json
 {
@@ -254,15 +260,19 @@ The feature is off by default and works only in the interactive terminal UI. To 
 }
 ```
 
-Events need a server that supports the `io.modelcontextprotocol/events` extension, connected with the 2026-07-28 protocol. For Stdio and `httpUrl` servers that means `"versionNegotiation": "auto"` (see [Automatic protocol negotiation](#automatic-protocol-negotiation)).
+Events need a server that supports the `io.modelcontextprotocol/events` extension, connected with the 2026-07-28 protocol. For Stdio and `httpUrl` servers that means `"versionNegotiation": "auto"` (see [Automatic protocol negotiation](#automatic-protocol-negotiation)). A server that offers only events, without tools, prompts or resources, works too; it shows as connected only in sessions where this feature is on.
+
+For a shared MCP connection in ACP (stdio and WebSocket by default), enable `experimental.mcpEvents` in both the ACP process's startup settings and the session settings. To enable it at startup, set it in your user settings or in the workspace where `qwen serve` or `qwen --acp` starts, then restart that process. A setting in a different workspace opened by the session controls the session's tools. The shared connection follows the startup setting.
 
 How it works:
 
 - Ask for what you want in plain words, for example "tell me when a new issue with the label bug appears". The model looks up the server's event types with the `mcp_events` tool and subscribes with `subscribe_mcp_event`.
 - **You approve every subscription.** The dialog shows the server, the event type, the arguments and the purpose. No permission rule or approval mode skips it, and there is no "always allow". Subscribing is refused in YOLO mode and in plan mode, and a switch to YOLO stops all running subscriptions, because an event starts a turn while nobody reviews it.
 - When events arrive, the session gets a short notice with the number of unread events. The notice never contains data from the server. The model then reads the events with `mcp_events`, where they are marked as untrusted data, and works with the permissions of the current approval mode.
-- A subscription is a background task. It is listed with the other background tasks, labelled `[mcp events]`, and you or the model can stop it there (the model uses `task_stop`). It also stops when its optional timeout passes, after 100 notices, or when the session ends. Subscriptions are not restored when you resume a session.
+- After 20 notices without a message from you, the notices of all subscriptions in the session pause, so that events do not keep starting turns while you are away. Events are still collected. When you send a message or approve another subscription, the model is told what is unread.
+- A subscription is a background task. It is listed with the other background tasks, labelled `[mcp events]`, and you or the model can stop it there (the model uses `task_stop`). It also stops when the server ends it, when its optional timeout passes, after 100 notices, or when the session ends. The model can still read the events that were unread when the server or the timeout ended it. Subscriptions are not restored when you resume a session.
 - When the connection to the server is lost, the subscription waits and continues from its last position after the server reconnects. If the server cannot replay what was missed, the next notice says that events may have been missed.
+- In Web Shell and IDE clients the approval is the client's permission dialog. A notice starts a turn at most once every 10 seconds, and a newer notice of the same subscription replaces one that is still waiting. Sessions of the daemon that share one server connection each subscribe on their own. A subscription belongs to its session: when the daemon closes a session, for example once its last client has left, its subscriptions end.
 
 Limits: 8 subscriptions per session, and 200 unread events or 256 KiB per subscription. When that buffer is full, Qwen Code stops taking events from the server until the model reads. One read returns at most 50 events or 32 KiB.
 
@@ -355,6 +365,20 @@ On 2026-07-28 connections, Qwen Code tries to reopen the change stream when
 it ends. If the server explicitly refuses, Qwen Code logs a warning and keeps
 the server connected. After three consecutive transport failures while
 reopening the stream, Qwen Code marks the server disconnected.
+
+### When the connection to a server is lost
+
+In `qwen serve` and other ACP sessions, Qwen Code reconnects by itself, and the
+server's tools come back once it is connected:
+
+- **Remote servers** (HTTP, SSE): after 1 second, then at growing
+  intervals of up to 30 seconds, until the server answers. A remote server that
+  is down when a session starts is tried in the same way.
+- **Stdio servers**: up to three times, 5 seconds apart. A server that fails to
+  start at the beginning of a session is not tried again.
+
+Qwen Code stops when the server refuses access (HTTP 401 or 403) or needs you to
+sign in. Sign in or select Reconnect to connect again.
 
 ### When a server changes its tools
 
@@ -516,6 +540,81 @@ Example:
   }
 }
 ```
+
+## Hosted provider examples
+
+### Kling AI
+
+Kling AI hosts Streamable HTTP Remote MCP servers using standard OAuth 2.1 (PKCE + dynamic client registration), with no local runtime or static API key required:
+
+- **Global (`kling.ai`)**: `https://kling.ai/mcp/plugin`
+- **China Mainland (`klingai.com`)**: `https://klingai.com/mcp/plugin`
+
+Add the server via CLI (use `https://klingai.com/mcp/plugin` for China Mainland accounts):
+
+```bash
+qwen mcp add --transport http kling-ai https://kling.ai/mcp/plugin
+```
+
+Or add the matching entry to `.qwen/settings.json` / `~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "kling-ai": {
+      "httpUrl": "https://kling.ai/mcp/plugin"
+    }
+  }
+}
+```
+
+Then start `qwen`, run `/mcp`, and authorize access with your Kling AI account for that region.
+
+- **Data & actions sent to Kling AI**: Prompts, reference media URLs or uploaded assets (`file_upload`), generation parameters, and OAuth account/credit/task queries are sent to Kling AI (`kling.ai` or `klingai.com`) to create or edit images and videos, manage reusable Elements, check credits, and poll asynchronous generation tasks (generations consume credits in the signed-in Kling account).
+- **Documentation & policies**: [Global MCP Guide](https://kling.ai/app/mcp/guide) ([China Mainland Guide](https://klingai.com/app/mcp/guide)), [Privacy Policy](https://kling.ai/docs/privacy-policy) ([China Mainland](https://klingai.com/docs/privacy-policy)), and [User Service Agreement (Terms)](https://kling.ai/docs/user-policy) ([China Mainland](https://klingai.com/docs/user-policy)).
+
+### Looptake
+
+Looptake hosts a Streamable HTTP MCP server at `https://looptake.com/mcp`. It uses standard OAuth 2.1 (PKCE + dynamic client registration), so no API key is required. To use a Looptake API key instead, set it in the server's `headers` as `"Authorization": "Bearer <your-api-key>"` (or pass `-H "Authorization: Bearer <your-api-key>"` to `qwen mcp add`).
+
+Add the server via CLI:
+
+```bash
+qwen mcp add --transport http looptake https://looptake.com/mcp
+```
+
+Or add the matching entry to `.qwen/settings.json` / `~/.qwen/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "looptake": {
+      "httpUrl": "https://looptake.com/mcp"
+    }
+  }
+}
+```
+
+Then start `qwen`, run `/mcp`, select `looptake`, choose **Authenticate**, and approve access with your Looptake account.
+
+To run the server locally over stdio instead, use a Looptake API key:
+
+```json
+{
+  "mcpServers": {
+    "looptake": {
+      "command": "npx",
+      "args": ["-y", "@looptake/mcp"],
+      "env": {
+        "LOOPTAKE_API_KEY": "$LOOPTAKE_API_KEY"
+      }
+    }
+  }
+}
+```
+
+- **Data & actions sent to Looptake**: Prompts, reference media, and generation settings are sent to Looptake (`looptake.com`) to make images, video, voice, and music, along with account, usage, and job queries. Generation jobs consume credits in the signed-in Looptake account. Tools can also schedule and publish posts to the social accounts connected in Looptake. Tools that publish or delete run only when the call passes `confirm: true`, an argument of those Looptake tools (not a Qwen Code setting).
+- **Documentation & policies**: [MCP Guide](https://looptake.com/developers/docs/mcp), [Privacy Policy](https://looptake.com/privacy), and [Terms of Service](https://looptake.com/terms).
 
 ## Troubleshooting
 

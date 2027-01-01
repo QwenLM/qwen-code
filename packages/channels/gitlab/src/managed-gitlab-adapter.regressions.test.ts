@@ -1000,6 +1000,7 @@ describe('ManagedGitlabAdapter real HTTP regressions', () => {
       lastTodoId: 10_000,
       dispatchedTodos: [],
       skippedTodos: [],
+      lastScanSignature: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
 
     todos = [...todos, makeTodo(10_001)];

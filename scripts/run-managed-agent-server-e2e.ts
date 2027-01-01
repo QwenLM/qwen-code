@@ -107,6 +107,7 @@ let loopFire = false;
 let harnessOnly = false;
 let freeze = false;
 let modelRoundFailover = false;
+let beforeFirstAttempt = false;
 let frozenControlPlane = false;
 let g3VerifyArgument: string | undefined;
 // Step 3 A5/A5a barriers, the A4/C4 lost-reply arms, and the C1-C3
@@ -163,6 +164,8 @@ for (let index = 0; index < argumentsList.length; index += 1) {
     modelRoundFailover = true;
   } else if (argument === '--frozen-control-plane') {
     frozenControlPlane = true;
+  } else if (argument === '--before-first-attempt') {
+    beforeFirstAttempt = true;
   } else if (argument === '--g3-verify' && value) {
     g3VerifyArgument = value;
     index += 1;
@@ -171,7 +174,7 @@ for (let index = 0; index < argumentsList.length; index += 1) {
     index += 1;
   } else {
     throw new Error(
-      'Usage: run-managed-agent-server-e2e.ts [--model ID] [--runtime-delay-ms N] [--settings PATH] [--session-failover|--inflight-failover|--continuation-failover|--model-round-failover|--big-output|--loop-skill|--loop-fire] [--harness-only] [--freeze] [--frozen-control-plane] [--g3-verify allow|deny|cancel|expiry|continuation] [--g3-fault after-decision|after-prepare|after-result|finished-before-commit|sibling-approval|command-rewrite|after-earlier-tools|cleanup-failed|decision-reply-lost|admission-reply-lost|load-reply-lost|terminal-reply-lost|terminal-write-failed]',
+      'Usage: run-managed-agent-server-e2e.ts [--model ID] [--runtime-delay-ms N] [--settings PATH] [--session-failover|--inflight-failover|--continuation-failover|--model-round-failover|--big-output|--loop-skill|--loop-fire] [--harness-only] [--freeze] [--frozen-control-plane] [--before-first-attempt] [--g3-verify allow|deny|cancel|expiry|continuation] [--g3-fault after-decision|after-prepare|after-result|finished-before-commit|sibling-approval|command-rewrite|after-earlier-tools|cleanup-failed|decision-reply-lost|admission-reply-lost|load-reply-lost|terminal-reply-lost|terminal-write-failed]',
     );
   }
 }
@@ -265,6 +268,12 @@ if (modelRoundFailover && harnessOnly === frozenControlPlane) {
 }
 if (frozenControlPlane && !modelRoundFailover) {
   throw new Error('--frozen-control-plane requires --model-round-failover');
+}
+
+if (beforeFirstAttempt && !(sessionFailover && harnessOnly)) {
+  throw new Error(
+    '--before-first-attempt requires --session-failover --harness-only',
+  );
 }
 
 if (verificationMode && (!continuationFailover || !harnessOnly || freeze)) {
@@ -1092,7 +1101,10 @@ try {
       : [harnessHome]) {
       writeFileSync(
         path.join(home, '.qwen', 'settings.json'),
-        JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+        JSON.stringify({
+          privacy: { usageStatisticsEnabled: false },
+          ui: { enableFollowupSuggestions: false },
+        }),
         { mode: 0o600 },
       );
     }
@@ -1155,6 +1167,7 @@ try {
           : {}),
       },
       modelProviders: { [selectedProviderGroup]: [selectedProvider] },
+      privacy: { usageStatisticsEnabled: false },
       ...(sourceSettings['security'] === undefined
         ? {}
         : { security: sourceSettings['security'] }),
@@ -1166,13 +1179,19 @@ try {
   }
   writeFileSync(
     path.join(runtimeHome, '.qwen', 'settings.json'),
-    JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+    JSON.stringify({
+      privacy: { usageStatisticsEnabled: false },
+      ui: { enableFollowupSuggestions: false },
+    }),
     { mode: 0o600 },
   );
   if (durableFailover) {
     writeFileSync(
       path.join(replacementRuntimeHome, '.qwen', 'settings.json'),
-      JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+      JSON.stringify({
+        privacy: { usageStatisticsEnabled: false },
+        ui: { enableFollowupSuggestions: false },
+      }),
       { mode: 0o600 },
     );
   }
@@ -1201,6 +1220,8 @@ const cleanEnvironment = Object.fromEntries(
       !/(api_?key|token|secret|password|credentials?)$/i.test(key),
   ),
 );
+const usageStatisticsEnabled =
+  process.env['QWEN_USAGE_STATISTICS_ENABLED'] ?? 'false';
 
 type Child = { child: ChildProcess; log: () => string; name: string };
 const children: Child[] = [];
@@ -3472,6 +3493,7 @@ try {
           LC_ALL: process.env['LC_ALL'] ?? 'C',
           NO_PROXY: '127.0.0.1,localhost',
           QWEN_HOME: path.join(runtimeHome, '.qwen'),
+          QWEN_USAGE_STATISTICS_ENABLED: usageStatisticsEnabled,
           TMPDIR: temporary,
           no_proxy: '127.0.0.1,localhost',
           SERVER_PORT: String(springPort),
@@ -3662,6 +3684,7 @@ try {
         LANG: process.env['LANG'] ?? 'C',
         LC_ALL: process.env['LC_ALL'] ?? 'C',
         QWEN_HOME: path.join(harnessHome, '.qwen'),
+        QWEN_USAGE_STATISTICS_ENABLED: usageStatisticsEnabled,
         QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
         QWEN_HOSTED_HARNESS_HEALTH_FILE: harnessHealthFile,
@@ -4843,6 +4866,7 @@ try {
               LC_ALL: process.env['LC_ALL'] ?? 'C',
               NO_PROXY: '127.0.0.1,localhost',
               QWEN_HOME: path.join(replacementRuntimeHome, '.qwen'),
+              QWEN_USAGE_STATISTICS_ENABLED: usageStatisticsEnabled,
               TMPDIR: temporary,
               no_proxy: '127.0.0.1,localhost',
               SERVER_PORT: String(replacementSpringPort),
@@ -4926,6 +4950,9 @@ try {
         replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     }
 
+    // Only the generation that must crash holds its Turn before the first
+    // model attempt; the one after it must not inherit the flag.
+    let crashBeforeModelAttempt = beforeFirstAttempt;
     // Every replacement generation starts in pull mode with a fresh home:
     // the Harness-only model-round arm starts a third one after the
     // second dies mid-round.
@@ -4961,6 +4988,7 @@ try {
             LANG: process.env['LANG'] ?? 'C',
             LC_ALL: process.env['LC_ALL'] ?? 'C',
             QWEN_HOME: path.join(replacementHarnessHome, '.qwen'),
+            QWEN_USAGE_STATISTICS_ENABLED: usageStatisticsEnabled,
             QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
             QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
             QWEN_HOSTED_HARNESS_HEALTH_FILE: replacementHarnessHealthFile,
@@ -4983,6 +5011,9 @@ try {
             // crash in the same window forever.
             ...(crashBeforeAssistantCommit
               ? { QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT: session.id }
+              : {}),
+            ...(crashBeforeModelAttempt
+              ? { QWEN_E2E_CRASH_BEFORE_MODEL_ATTEMPT: session.id }
               : {}),
             // A3: only the generation that must crash carries this flag; it
             // holds the first sibling approval it asks (the pending sibling
@@ -5700,7 +5731,10 @@ try {
         });
         writeFileSync(
           path.join(replacementHarnessHome, '.qwen', 'settings.json'),
-          JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+          JSON.stringify({
+            privacy: { usageStatisticsEnabled: false },
+            ui: { enableFollowupSuggestions: false },
+          }),
           { mode: 0o600 },
         );
         await waitUntil(
@@ -6900,7 +6934,10 @@ try {
         });
         writeFileSync(
           path.join(replacementHarnessHome, '.qwen', 'settings.json'),
-          JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
+          JSON.stringify({
+            privacy: { usageStatisticsEnabled: false },
+            ui: { enableFollowupSuggestions: false },
+          }),
           { mode: 0o600 },
         );
         await waitUntil(
@@ -7437,6 +7474,35 @@ try {
           `Second failover Turn returned ${secondResponse.status}: ${await secondResponse.text()}`,
         );
       }
+      if (beforeFirstAttempt) {
+        await waitUntil(
+          'Second Turn held before its first model attempt',
+          () =>
+            replacementHarness
+              .log()
+              .includes('E2E holding turn before its first model attempt'),
+          120_000,
+          replacementHarness,
+        );
+        await crashChild(
+          replacementHarness.child,
+          'Replacement Hosted Harness',
+        );
+        await waitUntil(
+          'Second generation writer lease expiry',
+          (remainingMs) =>
+            runMysql(
+              mysqlPort,
+              `SELECT IF(writer_lease_until IS NULL OR writer_lease_until < (${databaseEpochMillisSql}), 1, 0) FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter}`,
+              remainingMs,
+            ) === '1',
+          10_000,
+        );
+        crashBeforeModelAttempt = false;
+        replacementHarness = await startReplacementHarness(
+          'Third Hosted Harness',
+        );
+      }
       const secondTurn = await waitForTerminal(
         replacementSpringUrl,
         tenant,
@@ -7483,6 +7549,46 @@ try {
         throw new Error(
           'Replacement Harness did not restore first-Turn context',
         );
+      }
+
+      if (beforeFirstAttempt) {
+        // The dead generation asked the model nothing and the next one asked
+        // once, under the original Turn, prompt and admission.
+        const secondPromptId = runMysql(
+          mysqlPort,
+          `SELECT prompt_id FROM qwen_managed_agent.ma_turn WHERE ${sessionFilter} ORDER BY gmt_create DESC LIMIT 1`,
+        );
+        const audit = {
+          modelRequests: (fake?.requests ?? []).filter(
+            ({ body }) =>
+              body['stream'] === true &&
+              JSON.stringify(body['messages']).includes(failoverSecondMarker),
+          ).length,
+          promptCopies: restoredMessages.split(failoverSecondMarker).length - 1,
+          turns: Number(
+            runMysql(
+              mysqlPort,
+              `SELECT COUNT(*) FROM qwen_managed_agent.ma_turn WHERE ${sessionFilter}`,
+            ),
+          ),
+          admissions: Number(
+            runMysql(
+              mysqlPort,
+              `SELECT COUNT(*) FROM qwen_managed_agent.ma_session_journal_tx WHERE ${sessionFilter} AND command_id=${sqlString(secondPromptId)}`,
+            ),
+          ),
+        };
+        if (
+          !isDeepStrictEqual(audit, {
+            modelRequests: 1,
+            promptCopies: 1,
+            turns: 2,
+            admissions: 1,
+          })
+        )
+          throw new Error(
+            `Restarted Turn audit failed: ${JSON.stringify(audit)}`,
+          );
       }
 
       const secondBootId = runMysql(

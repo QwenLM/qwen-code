@@ -9,9 +9,11 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import type { WebShellTheme } from '../themeContext';
+import { writeUiPreference } from '../config/desktop-ui-preferences';
 import {
   APPEARANCE_KEY,
   MODE_KEY,
@@ -23,10 +25,22 @@ import {
 } from './browser-theme';
 import type { Appearance, WebShellPresetId, ThemeEdits } from './presets';
 
+const migratedKey = MODE_KEY + '-migrated';
+export const APPEARANCE_CHANGE_EVENT = 'qwen-web-shell-appearance-change';
+
+type AppearanceChange = { mode: ModeChoice } | { appearance: Appearance };
+
+function notifyAppearanceChange(detail: AppearanceChange) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent<AppearanceChange>(APPEARANCE_CHANGE_EVENT, { detail }),
+    );
+  }
+}
+
 function store(key: string, value?: string) {
   try {
-    if (value === undefined) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
+    writeUiPreference(key, value ?? null);
   } catch {
     // Keep the choice for the current page when storage is blocked.
   }
@@ -37,7 +51,7 @@ export function useBrowserAppearance() {
   const [theme, setTheme] = useState(() => resolveMode(mode));
   const [appearance, setAppearance] = useState(readAppearance);
   useEffect(() => {
-    if (mode !== 'system') return;
+    if ((mode && mode !== 'system') || !window.matchMedia) return;
     const query = window.matchMedia(SYSTEM_DARK);
     const sync = () => setTheme(query.matches ? 'dark' : 'light');
     sync();
@@ -46,22 +60,69 @@ export function useBrowserAppearance() {
   }, [mode]);
 
   useEffect(() => {
-    const sync = (event: StorageEvent) => {
-      if (event.key === APPEARANCE_KEY || event.key === null)
-        setAppearance(readAppearance());
+    const sync = () => {
+      const nextMode = readMode();
+      setMode(nextMode);
+      setTheme(resolveMode(nextMode));
+      setAppearance(readAppearance());
     };
-    window.addEventListener('storage', sync);
-    return () => window.removeEventListener('storage', sync);
+    const onStorage = (event: StorageEvent) => {
+      if (
+        event.key === APPEARANCE_KEY ||
+        event.key === MODE_KEY ||
+        event.key === null
+      ) {
+        sync();
+      }
+    };
+    const onAppearanceChange = (event: Event) => {
+      const detail = (event as CustomEvent<AppearanceChange>).detail;
+      if (!detail) {
+        sync();
+        return;
+      }
+      if ('mode' in detail) {
+        setMode(detail.mode);
+        setTheme(resolveMode(detail.mode));
+      }
+      if ('appearance' in detail) setAppearance(detail.appearance);
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener(APPEARANCE_CHANGE_EVENT, onAppearanceChange);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener(APPEARANCE_CHANGE_EVENT, onAppearanceChange);
+    };
   }, []);
 
+  const initialized = useRef(mode !== undefined);
   const chooseMode = useCallback((choice: ModeChoice) => {
+    initialized.current = true;
     setMode(choice);
     setTheme(resolveMode(choice));
     store(MODE_KEY, choice);
+    store(migratedKey, '1');
+    notifyAppearanceChange({ mode: choice });
   }, []);
+  // Import the old shared choice once. Clearing the browser preference
+  // must not re-import a later CLI change on reload.
+  const importLegacyMode = useCallback(
+    (legacy: WebShellTheme | undefined) => {
+      if (initialized.current) return;
+      initialized.current = true;
+      try {
+        if (window.localStorage.getItem(migratedKey) || readMode()) return;
+      } catch {
+        return;
+      }
+      chooseMode(legacy);
+    },
+    [chooseMode],
+  );
   const save = useCallback((next: Appearance) => {
     setAppearance(next);
     store(APPEARANCE_KEY, JSON.stringify(next));
+    notifyAppearanceChange({ appearance: next });
   }, []);
   const choosePreset = useCallback(
     (key: WebShellTheme, id: WebShellPresetId) => {
@@ -80,8 +141,27 @@ export function useBrowserAppearance() {
     [appearance, save],
   );
   return useMemo(
-    () => ({ mode, theme, appearance, chooseMode, choosePreset, customize }),
-    [mode, theme, appearance, chooseMode, choosePreset, customize],
+    () => ({
+      mode,
+      theme,
+      appearance,
+      chooseMode,
+      importLegacyMode,
+      choosePreset,
+      customize,
+      setShowMobileBrandName: (showMobileBrandName: boolean) =>
+        save({ ...appearance, showMobileBrandName }),
+    }),
+    [
+      mode,
+      theme,
+      appearance,
+      chooseMode,
+      importLegacyMode,
+      choosePreset,
+      customize,
+      save,
+    ],
   );
 }
 

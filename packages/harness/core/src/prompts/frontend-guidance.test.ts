@@ -83,7 +83,7 @@ it.each([
             }),
             getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
           },
-          toolRegistry: { getAllToolNames: () => [] },
+          toolRegistry: { getModelFunctionDeclarations: () => [] },
         } as unknown as AgentLoopContext,
       });
     const setPolicy = (profile: Record<string, unknown>) =>

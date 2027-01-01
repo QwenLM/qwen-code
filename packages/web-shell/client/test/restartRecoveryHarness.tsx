@@ -45,6 +45,8 @@ export function recoveryResult(
     sessionId: string;
     interruption: string;
     lastActivityAt?: string;
+    autoContinueCircuitBroken?: boolean;
+    unplannedRecoveryCount?: number;
   }>,
   truncated = false,
 ): DaemonRestartRecoveryBatchResult {
@@ -59,6 +61,14 @@ export function recoveryResult(
           sessionId: item.sessionId,
           lastActivityAt: item.lastActivityAt ?? '2026-11-17T09:12:31.000Z',
           interruption: item.interruption,
+          ...(item.autoContinueCircuitBroken
+            ? {
+                autoContinueCircuitBroken: true,
+                ...(item.unplannedRecoveryCount !== undefined
+                  ? { unplannedRecoveryCount: item.unplannedRecoveryCount }
+                  : {}),
+              }
+            : {}),
         })),
         truncated,
       },

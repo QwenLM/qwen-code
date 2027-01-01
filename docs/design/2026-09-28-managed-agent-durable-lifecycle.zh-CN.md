@@ -141,9 +141,13 @@ V17 把每条待定的 `ARCHIVE_SESSION` 与 `DELETE_SESSION` 命令转换为待
 不支持新旧版本混跑的滚动升级：V17 运行之前必须停掉所有旧版本服务器。升级之后由旧服务器留下的待定 archive 或 delete 不会被转换，它的待定命令会让该 Session 之后的所有生命周期变更都返回 `409 session_operation_active`；旧服务器的 unarchive 还会重新打开被 D4 关闭的 Session。
 
 W0e（#12839）先占用了 V16，因此本迁移为 V17，即 `main` 上下一个空闲版本号。使用 V17 或更高版本的未合并 PR 必须重新编号到它之后；如果改为留出空号，已经应用了更高版本的数据库会被 Flyway 拒绝启动。
-本分支的 O2 publication 迁移接续使用 V18 和 V19。升级测试按此顺序应用迁移后再启动服务。两个迁移目录及所有扫描 Maven 模块之间的版本号唯一性由 `scripts/check-flyway-migrations.js` 在不依赖数据库的情况下强制校验，它在 Qwen Code CI 的 pull request、push 和手动 dispatch 上运行（#12940）。在 `pull_request` 上，它还会以通过 `FLYWAY_BASE_REF` 传入的已获取 base 快照为基准，要求新增版本号严格高于该快照上的最高版本号。检出树检查允许在扫描范围内移动已发布迁移，前提是原路径已删除，且文件名和 Git 归一化后的内容保持一致。`merge_group` 路径也已接线，会获取事件固定的 `merge_group.base_sha`，并针对该快照执行相同的排序检查，浅克隆也适用。在未启用合并队列期间，这条事件路径尚未得到实际演练。没有基线的 push 与手动 dispatch 仍只检查唯一性；手动 dispatch 会产生 workflow 告警，明确排序检查未运行。PR 提交时的检查只看到分支与它运行那一刻的 `main` 的关系，所以每次改动迁移的 `main` push，以及每 30 分钟一次的定时任务，都会针对 `main` 重新检查开放的 pull request，并在每个新增迁移的 PR 上设置 `Flyway migration version uniqueness (latest main)` 状态：它新增的某个版本号在与 `main` 的合并结果中已被占用，或不高于 `main` 上的最高版本号时为失败，其他情况为成功，并列出占用同一版本号的其他开放 PR。无法完整读取文件列表的 PR 改为错误，除非已读到的文件已足以证明失败。已带有该状态的 head 即使不再新增迁移也会被重新评估，因此过期的失败状态会被清除（#13742）。
+本分支的 O2 publication 迁移接续使用 V18 和 V19。升级测试按此顺序应用迁移后再启动服务。Qwen Code CI 在 pull request、向 `main` 推送和手动运行时执行 `scripts/check-flyway-migrations.js`，无需连接数据库（#12940）。Flyway 只从模块根目录或 `persistence/` 子模块下的 `classpath:db/managed-schema` 加载 SQL 迁移。所有扫描的 Maven 模块共享一套版本号，版本号不得重复。检查会拒绝放在该位置之外的迁移文件，包括已停用的 SQL 和 Java `db/migration` 目录中的文件。这些文件不参与计算已发布的最高版本号。
 
-`breaking-managed-schema-reset` 标签只对 PR 中单独检查 `db/managed-schema` 不可变性的步骤生效。维护者可以在原路径重置 `V1__managed_schema.sql` 并移除后续迁移。若修改 V1，仍须同步更新运行时校验值 `ManagedSchema.FROZEN_V1_SHA256`，并在发布说明中记录这次重置。PR、合并队列和最新主分支复查仍会对包括 `db/migration` 在内的所有扫描位置执行全局唯一性和排序检查。例如，基线最高版本为 V7 时，在重置 PR 中以新文件名重新添加 V2 仍会失败。可以在同一 PR 中使用 V8 或更高版本，也可以先合并重置，再按 `main` 上剩余的最高版本号向后编号。
+在 pull request 中，`FLYWAY_BASE_REF` 指向目标分支的快照。每个新增版本号都必须高于该快照中的最高版本号。检出树检查允许在有效位置内移动已发布的迁移，前提是原路径已删除，且文件名和 Git 归一化后的内容保持一致。合并队列使用事件固定的 `merge_group.base_sha`，浅克隆也适用。由于合并队列未启用，这条路径尚未在实际队列中验证。没有基线时，推送和手动运行仍会检查迁移位置和版本号唯一性。手动运行还会发出警告，说明已跳过排序检查。
+
+其他 PR 合入后，原先通过检查的版本号可能变得过低。每次向 `main` 推送迁移变更时，以及每隔 30 分钟，工作流都会根据最新的 `main` 复查开放的 pull request。迁移位置错误、合并结果中版本号重复，或新增版本号不高于 `main` 的最高版本号，都会使 `Flyway migration version uniqueness (latest main)` 状态变为失败。成功时会列出占用同一版本号的其他开放 PR。文件列表不完整时会报告错误，除非已读取的文件足以判定失败。复查也会更新已有状态的提交，从而在移除迁移后清除过期的失败状态（#13742）。
+
+`breaking-managed-schema-reset` 标签只对 PR 中单独检查 `db/managed-schema` 不可变性的步骤生效。维护者可以在原路径重置 `V1__managed_schema.sql` 并移除后续迁移。若修改 V1，仍须同步更新运行时校验值 `ManagedSchema.FROZEN_V1_SHA256`，并在发布说明中记录这次重置。PR、合并队列和最新主分支复查仍会检查迁移位置，并对所有扫描模块执行全局唯一性和排序检查。例如，基线最高版本为 V7 时，在重置 PR 中以新文件名重新添加 V2 仍会失败。可以在同一 PR 中使用 V8 或更高版本，也可以先合并重置，再按 `main` 上剩余的最高版本号向后编号。
 
 ## 5. 测试
 

@@ -279,6 +279,7 @@ describe('useSlashCommandProcessor', () => {
     handleResume: vi.fn(),
     handleBranch: mockHandleBranch,
     openDeleteDialog: vi.fn(),
+    openArtifactsDialog: vi.fn(),
     openDiffDialog: vi.fn(),
     quit: mockSetQuittingMessages,
     setDebugMessage: vi.fn(),
@@ -1064,6 +1065,20 @@ describe('useSlashCommandProcessor', () => {
       });
 
       expect(absPathResult).toBe(false);
+      expect(mockAddItem).not.toHaveBeenCalled();
+    });
+
+    it('should let a slash followed by whitespace fall through to the model', async () => {
+      const result = setupProcessorHook();
+      await waitFor(() => expect(result.current.slashCommands).toBeDefined());
+
+      let actionResult;
+      await act(async () => {
+        actionResult =
+          await result.current.handleSlashCommand('/ 前后别有空格了');
+      });
+
+      expect(actionResult).toBe(false);
       expect(mockAddItem).not.toHaveBeenCalled();
     });
 
@@ -4047,6 +4062,11 @@ describe('useSlashCommandProcessor', () => {
       vi.spyOn(mockConfig, 'getProjectRoot').mockReturnValueOnce(
         '/test/project',
       );
+      // Auto-skill usage is recorded against the project-skills anchor, which
+      // reads the bound workspace root from `storage`, not `getProjectRoot()`.
+      vi.spyOn(mockConfig.storage, 'getProjectRoot').mockReturnValue(
+        '/test/project',
+      );
       const skillCmd = createTestCommand(
         {
           name: 'review-skill',
@@ -4067,10 +4087,31 @@ describe('useSlashCommandProcessor', () => {
         expect(result.current.slashCommands.length).toBeGreaterThan(0),
       );
 
+      const skillActivation = { trigger: 'manual', source: 'project' };
+      const text = '/review-skill';
+      const id = 'prompt-1';
+      const send = result.current.handleSlashCommand;
       await act(async () => {
-        await result.current.handleSlashCommand('/review-skill');
+        const outcome = await send(text, undefined, undefined, undefined, id);
+        expect(outcome).toMatchObject({
+          skillInvocation: { displayText: text, skillActivation },
+        });
       });
-
+      expect(mockUpdateItem).toHaveBeenCalledWith(expect.any(Number), {
+        sentToModel: true,
+        promptId: id,
+        skillActivation,
+      });
+      const recorder = mockConfig.getChatRecordingService();
+      expect(recorder?.recordSlashCommand).toHaveBeenCalledWith(
+        {
+          phase: 'invocation',
+          rawCommand: text,
+          hiddenInvocation: false,
+          sentToModel: false,
+        },
+        id,
+      );
       expect(recordSkillInvocation).toHaveBeenCalledWith(mockConfig, {
         skillName: 'review-skill',
         success: true,
@@ -4385,6 +4426,10 @@ describe('useSlashCommandProcessor', () => {
   });
 
   describe('Stacked Skill Invocations', () => {
+    const stack = (displayText: string) => ({
+      displayText,
+      skillActivation: { trigger: 'manual' },
+    });
     const createSkillCommand = (name: string, body: string): SlashCommand =>
       createTestCommand(
         {
@@ -4429,6 +4474,7 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
+        skillInvocation: stack('/feat-dev /e2e-testing implement X'),
         content: expect.arrayContaining([
           { text: 'SKILL_BODY:feat-dev:feature workflow' },
           { text: 'SKILL_BODY:e2e-testing:e2e workflow' },
@@ -4463,6 +4509,7 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
+        skillInvocation: stack('/remember-skill /e2e-testing implement X'),
         content: expect.arrayContaining([
           { text: 'SKILL_BODY:remember-skill' },
           { text: 'SKILL_BODY:e2e-testing:e2e workflow' },
@@ -4492,6 +4539,9 @@ describe('useSlashCommandProcessor', () => {
 
     it('records successful stacked project auto-skills as used', async () => {
       vi.spyOn(mockConfig, 'getProjectRoot').mockReturnValue('/test/project');
+      vi.spyOn(mockConfig.storage, 'getProjectRoot').mockReturnValue(
+        '/test/project',
+      );
       const skillA = {
         ...createSkillCommand('feat-dev', 'a'),
         skillDetail: {
@@ -4727,6 +4777,7 @@ describe('useSlashCommandProcessor', () => {
 
       expect(actionResult).toEqual({
         type: 'submit_prompt',
+        skillInvocation: stack('/feat-dev /review do it'),
         content: expect.anything(),
         modelOverride: 'gemini-2.5-pro',
       });

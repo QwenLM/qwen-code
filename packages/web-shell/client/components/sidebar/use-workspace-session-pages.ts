@@ -11,7 +11,11 @@ import type {
   DaemonSessionListPageOptions,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
-import type { SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
+import {
+  resolveSessionCatalogRouteKind,
+  type SessionCatalogQuery,
+  type SessionCatalogRouteCapabilities,
+} from '../../session-catalog/session-catalog-store';
 import { SIDEBAR_SESSION_PREVIEW_LIMIT } from '../../constants/sessions';
 
 /**
@@ -37,6 +41,7 @@ export interface UseWorkspaceSessionPagesOptions {
   /** Optional catalog query descriptor providing routeKind, workspaceCwd, and pageOptions. */
   query?: SessionCatalogQuery | null;
   routeKind?: 'legacy' | 'qualified';
+  capabilities?: SessionCatalogRouteCapabilities;
   workspaceCwd?: string | undefined;
   firstPageSessions: DaemonSessionSummary[];
   firstPageNextCursor: string | undefined;
@@ -327,6 +332,7 @@ export function useWorkspaceSessionPages({
   client,
   query,
   routeKind: routeKindOption,
+  capabilities,
   workspaceCwd: workspaceCwdOption,
   firstPageSessions,
   firstPageNextCursor,
@@ -339,8 +345,15 @@ export function useWorkspaceSessionPages({
   hidePinned = false,
   groupedReveal,
 }: UseWorkspaceSessionPagesOptions): UseWorkspaceSessionPagesResult {
-  const routeKind = query?.routeKind ?? routeKindOption ?? 'legacy';
   const workspaceCwd = query?.workspaceCwd ?? workspaceCwdOption;
+  const routeKind =
+    query?.routeKind ??
+    routeKindOption ??
+    resolveSessionCatalogRouteKind(
+      client ?? undefined,
+      capabilities,
+      workspaceCwd,
+    );
   const pageOptions = query?.options ?? pageOptionsOption;
   const [state, setState] = useState<ExtraPagesState>(INITIAL_STATE);
   const [stateScopeKey, setStateScopeKey] = useState(scopeKey);

@@ -17,9 +17,9 @@ import {
 } from '@qwen-code/acp-bridge/sameHostStaging';
 import type { FileSystemService } from '@qwen-code/qwen-code-core';
 import { AcpFileSystemService } from './acp-integration/service/filesystem.js';
-import { createBridgeFileSystemAdapter } from './serve/bridge-file-system-adapter.js';
-import { createSameHostBridgeOptions } from './serve/same-host-bridge-options.js';
-import { resolveBridgeFsFactory } from './serve/server/fs-factory.js';
+import { createBridgeFileSystemAdapter } from '@qwen-code/serve/bridge-file-system-adapter.js';
+import { createSameHostBridgeOptions } from '@qwen-code/serve/same-host-bridge-options.js';
+import { resolveBridgeFsFactory } from '@qwen-code/serve/server/fs-factory.js';
 
 function createFallbackFs(): FileSystemService {
   return {

@@ -21,6 +21,7 @@ export interface McpPluginOwner {
   name: string;
   path: string;
   id: string;
+  projectDirectory?: string;
   version?: string;
   mcpServers?: Record<string, MCPServerConfig>;
 }
@@ -99,11 +100,36 @@ export class MCPServerConfig {
   ) {}
 }
 
-/** Compare configured connection inputs independently of handshake output. */
+/** Runtime-only environment providers. Never include their values in config snapshots. */
+export const MCP_PROCESS_ENV = Symbol('mcp.processEnvironment');
+
+export type RuntimeMcpServerConfig = MCPServerConfig & {
+  readonly [MCP_PROCESS_ENV]?:
+    | (() => NodeJS.ProcessEnv)
+    | {
+        readonly base: () => NodeJS.ProcessEnv;
+        readonly project: () => Readonly<Record<string, string>>;
+      };
+};
+
+export function getMcpProcessEnvironment(
+  config: RuntimeMcpServerConfig,
+): NodeJS.ProcessEnv {
+  const provider = config[MCP_PROCESS_ENV];
+  if (!provider) return process.env;
+  if (typeof provider === 'function') return provider();
+  return { ...provider.project(), ...provider.base() };
+}
+
+/** Compare configured connection inputs independently of runtime metadata. */
 export function withoutMcpRuntimeMetadata(
-  config: MCPServerConfig,
+  config: RuntimeMcpServerConfig,
 ): Omit<MCPServerConfig, 'marketplaceMetadata'> {
-  const { marketplaceMetadata: _metadata, ...connectionConfig } = config;
+  const {
+    marketplaceMetadata: _metadata,
+    [MCP_PROCESS_ENV]: _environment,
+    ...connectionConfig
+  } = config;
   return connectionConfig;
 }
 

@@ -59,7 +59,7 @@ Lift history (#4175 Mode B daemon roadmap):
   `maxSessions`, `eventRingSize`, `permissionResponseTimeoutMs`,
   persistence callbacks, etc.) plus the `DaemonStatusProvider`
   injection seam for daemon-host env / preflight cells (production
-  impl in `cli/src/serve/daemon-status-provider.ts`) and the F1
+  impl in `serve/src/daemon-status-provider.ts`) and the F1
   `BridgeFileSystem` injection seam for the ACP fs proxy.
   `delegateReadTextFileToClient` defaults to `true`; same-host daemon callers
   may set it to `false` so child text reads use the regular CLI filesystem
@@ -132,7 +132,7 @@ CLI code imports event-bus and in-memory channel primitives directly from
 `@qwen-code/acp-bridge/eventBus` and
 `@qwen-code/acp-bridge/inMemoryChannel`.
 
-`packages/cli/src/serve/acp-session-bridge.ts` remains as the CLI-local
+`packages/serve/src/acp-session-bridge.ts` remains as the CLI-local
 compatibility facade for the broader bridge surface, forwarding previously
 exported symbols (`createHttpAcpBridge`, `defaultSpawnChannelFactory`,
 `BridgeClient`, typed errors, and type aliases) from the lifted subpaths.

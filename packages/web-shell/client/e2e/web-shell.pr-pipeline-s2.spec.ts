@@ -177,7 +177,7 @@ test('Watch rows prefer fresh /pr-links verification over stale session cache @s
   );
   expect(pageErrors).toEqual([]);
 });
-test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confirmed sequential batch merge with HEAD SHA guard and retry @smoke', async ({
+test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confirmed sequential batch merge with HEAD SHA guard and retry', async ({
   page,
 }, testInfo: TestInfo) => {
   const pageErrors: Error[] = [];
@@ -411,7 +411,7 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
   await expect.poll(() => fleetGets).toBeGreaterThan(getsBeforeClose);
   expect(pageErrors).toEqual([]);
 });
-test('GitHub PRs panel enriches conflicts and verification failures into Needs attention and isolates Ready to merge @smoke', async ({
+test('GitHub PRs panel enriches conflicts and verification failures into Needs attention and isolates Ready to merge', async ({
   page,
 }, testInfo: TestInfo) => {
   const pageErrors: Error[] = [];

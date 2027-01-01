@@ -43,6 +43,47 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_EN: Record<
   'composerCompression.dismiss': 'Dismiss',
   'composerCompression.attachmentsUnsupported':
     'Remove attachments before /compress.',
+  'composerCompression.customInstructionsUnsupported':
+    'Managed sessions do not support custom instructions for /compress. Use /compress by itself.',
+};
+export const COMPOSER_COMPRESSION_STRIP_MESSAGES_JA: Record<
+  string,
+  ComposerCompressionMessage
+> = {
+  'composerCompression.ringCompressingShort': '圧縮中…',
+  'composerCompression.ringCompressingLabel': 'コンテキストを圧縮中',
+  'composerCompression.stripCompressing': 'コンテキストを圧縮中…',
+  'composerCompression.cancel': 'キャンセル',
+  'composerCompression.view': '表示',
+  'composerCompression.completedComparison': (v) =>
+    `コンテキストを圧縮しました: ${v?.from ?? ''}% → ${v?.to ?? ''}% (リリース ${v?.released ?? ''} トークン)`,
+  'composerCompression.completedComparisonNoRelease': (v) =>
+    `コンテキストを圧縮しました: ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.completedFallback': 'コンテキスト圧縮が完了しました。',
+  'composerCompression.noop': '圧縮は不要です。',
+  'composerCompression.failed': 'コンテキスト圧縮に失敗しました。',
+  'composerCompression.cancelled': 'コンテキスト圧縮をキャンセルしました。',
+  'composerCompression.interrupted': 'コンテキスト圧縮が中断されました。',
+  'composerCompression.refreshFailed':
+    'コンテキスト圧縮は完了しましたが、使用量を更新できませんでした。',
+  'composerCompression.compactCompletedComparison': (v) =>
+    `圧縮済み ${v?.from ?? ''}% → ${v?.to ?? ''}% (-${v?.released ?? ''})`,
+  'composerCompression.compactCompletedComparisonNoRelease': (v) =>
+    `圧縮済み ${v?.from ?? ''}% → ${v?.to ?? ''}%`,
+  'composerCompression.compactCompletedFallback': 'コンテキストを圧縮しました',
+  'composerCompression.compactNoop': '圧縮は不要です',
+  'composerCompression.compactFailed': '圧縮に失敗しました',
+  'composerCompression.compactCancelled': '圧縮をキャンセルしました',
+  'composerCompression.compactInterrupted': '圧縮が中断されました',
+  'composerCompression.compactRefreshFailed':
+    '圧縮しました。更新に失敗しました',
+  'composerCompression.retry': '再試行',
+  'composerCompression.viewDetails': '詳細を表示',
+  'composerCompression.dismiss': '閉じる',
+  'composerCompression.attachmentsUnsupported':
+    '/compress の前に添付ファイルを削除してください。',
+  'composerCompression.customInstructionsUnsupported':
+    '管理セッションの /compress はカスタム指示に対応していません。/compress のみを入力してください。',
 };
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
@@ -79,6 +120,8 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH: Record<
   'composerCompression.dismiss': '关闭',
   'composerCompression.attachmentsUnsupported':
     '请先移除附件再使用 /compress。',
+  'composerCompression.customInstructionsUnsupported':
+    '托管会话的 /compress 不支持自定义指令。请单独输入 /compress。',
 };
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
@@ -115,6 +158,8 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW: Record<
   'composerCompression.dismiss': '關閉',
   'composerCompression.attachmentsUnsupported':
     '請先移除附件再使用 /compress。',
+  'composerCompression.customInstructionsUnsupported':
+    '受管會話的 /compress 不支援自訂指令。請單獨輸入 /compress。',
 };
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_RU: Record<
@@ -152,6 +197,8 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_RU: Record<
   'composerCompression.dismiss': 'Закрыть',
   'composerCompression.attachmentsUnsupported':
     'Удалите вложения перед /compress.',
+  'composerCompression.customInstructionsUnsupported':
+    'В управляемом сеансе /compress не принимает инструкции. Введите только /compress.',
 };
 
 export const COMPOSER_COMPRESSION_STRIP_MESSAGES_AR: Record<
@@ -189,4 +236,6 @@ export const COMPOSER_COMPRESSION_STRIP_MESSAGES_AR: Record<
   'composerCompression.dismiss': 'إغلاق',
   'composerCompression.attachmentsUnsupported':
     'أزل المرفقات قبل استخدام /compress.',
+  'composerCompression.customInstructionsUnsupported':
+    'لا تدعم الجلسات المُدارة تعليمات مخصصة مع ‎/compress. أدخل ‎/compress وحده.',
 };

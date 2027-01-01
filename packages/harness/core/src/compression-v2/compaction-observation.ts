@@ -5,17 +5,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/**
- * Compression domain telemetry event reporters.
- *
- * Each exported interface defines the authoritative field contract for a
- * compression-domain active event. The TypeScript compiler enforces that every
- * call site provides the correct fields — making code the source of truth.
- *
- * All reporters route through `telemetry.record` and use
- * event names registered in `EVENT_NAMES`.
- */
-
 import type { ForkedAgentCompletion } from '../core/forkedAgent.js';
 import type { CompactionRequestTraceEnvelope } from './compaction-request-trace.js';
 import {
@@ -27,8 +16,6 @@ import type {
   AutoCompactPolicyObservation,
   CompactModelSource,
 } from './types.js';
-
-import { withActiveTaskId } from '../utils/active-task-id.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Cross-event state context
@@ -90,6 +77,7 @@ export interface CompactContextWindowObservation {
 }
 
 export interface CompactionEventParams {
+  session_id: string;
   /** Versioned per-attempt/recovery observations; independent of billing totals. */
   compact_request_trace_json?: CompactionRequestTraceEnvelope;
   force?: boolean;
@@ -291,44 +279,10 @@ export function createCompactionTelemetryCollector(): CompactionTelemetryCollect
 // #2 compaction_retry — PTL or streaming retry attempt
 // ─────────────────────────────────────────────────────────────────────────────
 
-export interface CompactionRetryParams {
-  task_id?: string;
-  retry_type: 'ptl' | 'streaming';
-  attempt: number;
-  before_token_count: number;
-  dropped_messages?: number;
-  remaining_messages?: number;
-  has_started_streaming?: boolean;
-}
-
-export function buildCompactionRetryAttributes(
-  params: CompactionRetryParams,
-): Record<string, unknown> {
-  return withActiveTaskId({ ...params });
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // #5 post_compaction_turn — first turn after auto-compaction (effect anchor)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export interface PostCompactionTurnParams {
-  compact_seq: number;
-  turns_elapsed: number;
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // #6 context_window_exceeded — context tokens exceed model limit
 // ─────────────────────────────────────────────────────────────────────────────
-
-export interface ContextWindowExceededParams {
-  task_id?: string;
-  max_tokens: number;
-  current_tokens: number;
-  overflow_tokens: number;
-}
-
-export function buildContextWindowExceededAttributes(
-  params: ContextWindowExceededParams,
-): Record<string, unknown> {
-  return withActiveTaskId({ ...params });
-}

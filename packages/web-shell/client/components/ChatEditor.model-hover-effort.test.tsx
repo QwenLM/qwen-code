@@ -277,6 +277,59 @@ describe('ChatEditor model hover card and mobile slider', () => {
   const row = (id: string) =>
     document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!;
 
+  it.each(['picker', 'sheet'])('manages models from the %s', async (kind) => {
+    const restore = kind === 'sheet' ? mockCoarsePointerMedia() : undefined;
+    try {
+      const extraModels = Array.from({ length: 7 }, (_, index) => ({
+        id: `extra-${index}`,
+      }));
+      const onManageModels = vi.fn();
+      const onSelectModel = vi.fn();
+      const container = renderChatEditor({
+        visibleToolbarActions: ['model'],
+        currentModel: modelA.id,
+        availableModels: [modelA, modelB, ...extraModels],
+        modelPickerScope: scope,
+        onSelectModel,
+        customization: { modelPicker: { onManageModels } },
+      });
+      open(container);
+      const menu = document.querySelector(`[data-web-shell-model-${kind}]`)!;
+      if (kind === 'picker') {
+        const search = menu.querySelector<HTMLInputElement>(
+          'input[type="search"]',
+        )!;
+        act(() => {
+          Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            'value',
+          )!.set!.call(search, 'no matching model');
+          search.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(menu.querySelector('[data-model-id]')).toBeNull();
+      }
+      const trigger = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )!;
+      const restoreTriggerFocus = vi.spyOn(trigger, 'focus');
+      const manage = [...menu.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Manage models',
+      );
+      act(() => manage!.click());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(onManageModels).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ...scope, currentModelId: modelA.id }),
+      );
+      expect(onSelectModel).not.toHaveBeenCalled();
+      expect(menu.isConnected).toBe(false);
+      expect(restoreTriggerFocus).not.toHaveBeenCalled();
+    } finally {
+      restore?.();
+    }
+  });
+
   it('cancels alias editing with Escape without closing the model popover', () => {
     const channelKey = 'a'.repeat(64);
     localStorage.clear();
@@ -1122,4 +1175,49 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
     localStorage.clear();
   });
+});
+
+describe('ChatEditor model effort measurement', () => {
+  it.each([
+    { toolbarWidth: 220, text: 'Reasoning Model · High' },
+    { toolbarWidth: 140, text: 'Reasoning Model' },
+  ])(
+    'drops only the effort suffix when the toolbar budget is $toolbarWidth',
+    ({ toolbarWidth, text }) => {
+      const bounds = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function () {
+          const widths: Record<string, number> = {
+            'model:expanded': 180,
+            'model:collapsed': 28,
+            'model:effort': 60,
+          };
+          const width =
+            widths[this.dataset.toolbarMeasure ?? ''] ??
+            (this.querySelector(':scope > [data-web-shell-toolbar-leading]')
+              ? toolbarWidth
+              : 0);
+          return { width } as DOMRect;
+        });
+      try {
+        const container = renderChatEditor({
+          visibleToolbarActions: ['model'],
+          currentModel: 'gpt-5',
+          availableModels: [{ id: 'gpt-5', label: 'Reasoning Model' }],
+          reasoning: {
+            enabled: true,
+            effort: 'high',
+            efforts: ['low', 'high'],
+          },
+        });
+        const button = container.querySelector('[data-web-shell-model-button]');
+        expect(button?.textContent).toBe(text);
+        expect(button?.getAttribute('aria-label')).toContain(
+          'Reasoning Model · High',
+        );
+      } finally {
+        bounds.mockRestore();
+      }
+    },
+  );
 });

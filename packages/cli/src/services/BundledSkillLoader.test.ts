@@ -7,12 +7,25 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BundledSkillLoader } from './BundledSkillLoader.js';
 import { skillArgsPath, writeSkillArgs } from './skill-args-file.js';
-import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
 import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
 import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import {
+  BUNDLED_SKILLS_MANIFEST_VERSION,
+  materializeBundledSkillFromManifest,
+  parseBundledSkillsManifest,
+  type BundledSkillManifestEntry,
+} from '@qwen-code/qwen-code-core/skills/bundled-skills-manifest.js';
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
   return {
@@ -152,6 +165,80 @@ describe('BundledSkillLoader', () => {
 
     expect(commands).toEqual([]);
     expect(mockSkillManager.listSkills).not.toHaveBeenCalled();
+  });
+
+  it('carries the MCP dependency warning on the bundled-skill path (#17323 F3)', async () => {
+    // The bundled user path must warn exactly like the Skill tool: a
+    // dependency the canonical classifier names is unusable, and the user
+    // is told the actionable fix rather than left to hit an opaque
+    // tool-not-found.
+    const skill = makeSkill({ mcpServers: ['jira'] });
+    mockSkillManager.listSkills.mockResolvedValue([skill]);
+    (
+      mockConfig as unknown as {
+        getMcpServerUnavailableReason: ReturnType<typeof vi.fn>;
+      }
+    ).getMcpServerUnavailableReason = vi.fn().mockReturnValue('excluded');
+
+    const loader = new BundledSkillLoader(mockConfig);
+    const commands = await loader.loadCommands(signal);
+    const result = await commands[0]!.action!(
+      { invocation: { raw: '/my-skill', args: '' } } as never,
+      '',
+    );
+
+    const text =
+      (result as { content: Array<{ text?: string }> }).content[0]?.text ?? '';
+    expect(text).toContain('configured but currently unusable');
+    expect(text).toContain('remove them from mcp.excluded');
+  });
+
+  it('warns about the MCP dependencies of a skill loaded from the installed manifest', async () => {
+    // Installed bundled skills come from the generated manifest and never
+    // pass through frontmatter parsing, so this warning depends on the
+    // manifest carrying the dependency (#17323).
+    const tempDir = mkdtempSync(join(tmpdir(), 'manifest-bundled-skill-'));
+    try {
+      mkdirSync(join(tempDir, 'jira-review'));
+      writeFileSync(
+        join(tempDir, 'jira-review', 'SKILL.md'),
+        '---\nname: jira-review\ndescription: Review a Jira issue\n---\nYou review issues.\n',
+      );
+      const manifest = parseBundledSkillsManifest(
+        JSON.stringify({
+          version: BUNDLED_SKILLS_MANIFEST_VERSION,
+          skills: [
+            {
+              dirName: 'jira-review',
+              relativeFilePath: 'jira-review/SKILL.md',
+              name: 'jira-review',
+              description: 'Review a Jira issue',
+              mcpServers: ['jira'],
+            },
+          ],
+          parseErrors: [],
+        }),
+      );
+      expect(manifest).not.toBeNull();
+      mockSkillManager.listSkills.mockResolvedValue([
+        materializeBundledSkillFromManifest(manifest!.skills[0]!, tempDir),
+      ]);
+
+      const loader = new BundledSkillLoader(mockConfig);
+      const commands = await loader.loadCommands(signal);
+      const result = await commands[0]!.action!(
+        { invocation: { raw: '/jira-review', args: '' } } as never,
+        '',
+      );
+
+      const text =
+        (result as { content: Array<{ text?: string }> }).content[0]?.text ??
+        '';
+      expect(text).toContain('You review issues.');
+      expect(text).toContain('MCP dependencies that are not configured: jira');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('should propagate argumentHint from bundled skills to slash commands', async () => {
@@ -739,6 +826,51 @@ describe('BundledSkillLoader', () => {
           content: `Skill "${skill.name}" is disabled.`,
         }),
       );
+    });
+
+    it('reports a damaged lazy bundled skill before applying any side effects', async () => {
+      const tempDir = mkdtempSync(join(tmpdir(), 'damaged-bundled-skill-'));
+      try {
+        const skill = materializeBundledSkillFromManifest(
+          {
+            dirName: 'damaged-review',
+            relativeFilePath: 'damaged-review/SKILL.md',
+            name: 'damaged-review',
+            description: 'Damaged review',
+            allowedTools: ['Edit'],
+            hooks: {
+              PreToolUse: [
+                {
+                  matcher: 'Shell',
+                  hooks: [{ type: 'command', command: './gate.sh' }],
+                },
+              ],
+            } as unknown as BundledSkillManifestEntry['hooks'],
+          },
+          tempDir,
+        );
+        mockSkillManager.listSkills.mockResolvedValue([skill]);
+        const loader = new BundledSkillLoader(mockConfig);
+        const commands = await loader.loadCommands(signal);
+
+        const result = await commands[0].action?.({} as CommandContext, '');
+
+        expect(result).toEqual(
+          expect.objectContaining({
+            type: 'message',
+            messageType: 'error',
+            content: expect.stringContaining(
+              'Skill "damaged-review" could not be loaded:',
+            ),
+          }),
+        );
+        expect(mockAddSessionAllowRule).not.toHaveBeenCalled();
+        expect(mockAddSessionHook).not.toHaveBeenCalled();
+        expect(mockConfig.enableReviewWorkflow).not.toHaveBeenCalled();
+        expect(mockConfig.enableAutofixPrTool).not.toHaveBeenCalled();
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
     });
   });
 });

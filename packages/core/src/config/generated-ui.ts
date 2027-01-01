@@ -15,17 +15,22 @@ export const BUNDLED_GENERATED_UI_URI =
 export const BUNDLED_GENERATED_UI_DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 
 export const BUNDLED_GENERATED_UI_TOOL_DESCRIPTION =
-  'Show one complete local interactive view in the conversation for parameter ' +
-  'simulation, option comparison or a small list the user keeps editing. Use ' +
-  'it when the user wants to adjust values and see results in the chat; write ' +
-  'files instead only when the user asks for a file, page or project code. ' +
+  'Show a local view for parameter simulations, option comparisons, ' +
+  'editable lists or technical diagrams. Proactively illustrate ' +
+  'architecture comparisons, request paths and event sequences when ' +
+  'seeing the relationships helps, even without a request for an ' +
+  'interactive view. For technical comparisons use gu-compare for ' +
+  'parallel flows and gu-tabs for distinct topics in one card. Keep ' +
+  'simple explanations in text. Write files only when the user asks ' +
+  'for a file, page or project code. ' +
   'Supply title, readable summary, HTML body, CSS and JavaScript using the ' +
   'documented ui.on/input/text/html/value API. With a state-capable host and ' +
   'daemon, ui.state.get/set restores a small JSON value that the host ' +
-  'confirmed saved. In a click handler, ui.copy(text) and ui.download(' +
+  'confirmed saved. In a click handler, ui.send(text) sends the text to this ' +
+  "conversation as the user's message, and ui.copy(text) and ui.download(" +
   'filename, mimeType, text) ask the host to copy or download the current ' +
   'result. JavaScript runs in an isolated bounded interpreter, without browser ' +
-  'DOM, network, imports, timers, Intl, files or MCP tools/messages. Before ' +
+  'DOM, network, imports, timers, Intl, files or MCP tools. Before ' +
   'display, the initial calculation is checked once in the same interpreter ' +
   'against the initial input values in the markup; a VIEW_ERROR result names ' +
   'the problem so you can correct the document. Every call creates a new card. ' +

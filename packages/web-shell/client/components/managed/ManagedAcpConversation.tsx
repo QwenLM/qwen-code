@@ -37,6 +37,7 @@ import {
   type ManagedAcpTransportMode,
 } from './managed-acp-client';
 import { ManagedAcpLocalFilesControl } from './ManagedAcpLocalFilesControl';
+import { turnTokenUsage } from './managed-session-messages';
 import { managedRequestId } from './managed-session-storage';
 
 export interface ManagedAcpConversationProps
@@ -355,14 +356,24 @@ export function applyManagedAcpUpdate(
   }
   const text = content.text;
   const id = `${role}:${String(update['messageId'] ?? messages.length)}`;
+  const meta = recordObject(update['_meta']);
+  const usage =
+    role === 'assistant' ? turnTokenUsage(meta?.['usage']) : undefined;
+  const added = {
+    // The summary row times a Turn by its last text, which a usage-only chunk is not.
+    ...(text && typeof meta?.['timestamp'] === 'number'
+      ? { timestamp: meta['timestamp'] }
+      : {}),
+    ...(usage ? { usage } : {}),
+  };
   if (messages.some((message) => message.id === id)) {
     return messages.map((message) =>
       message.id === id && message.role === role
-        ? { ...message, content: message.content + text }
+        ? { ...message, content: message.content + text, ...added }
         : message,
     );
   }
-  return [...messages, { id, role, content: text }];
+  return text ? [...messages, { id, role, content: text, ...added }] : messages;
 }
 
 export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
@@ -944,6 +955,7 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
           id: managedRequestId(),
           role: 'user',
           content: input.text,
+          timestamp: Date.now(),
           ...(hasImages
             ? {
                 images: images.map((image) => ({
@@ -1311,9 +1323,10 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
     capabilities,
   };
 
-  const attachmentsEnabled =
-    acpCapabilities?.imagePrompt === true ||
+  const textAttachmentsEnabled =
     acpCapabilities?.embeddedContextPrompt === true;
+  const attachmentsEnabled =
+    acpCapabilities?.imagePrompt === true || textAttachmentsEnabled;
 
   const clientMcpOverWsReady =
     activeTransport === 'ws' &&
@@ -1387,7 +1400,12 @@ export function ManagedAcpConversation(props: ManagedAcpConversationProps) {
   return (
     <ChatSurface
       controller={controller}
-      composerProps={{ attachmentsEnabled, shellModeEnabled: false }}
+      composerProps={{
+        attachmentsEnabled,
+        textAttachmentsEnabled,
+        onImageIngestionNotice: (_, message) => setFailure(message),
+        shellModeEnabled: false,
+      }}
       composerFooter={composerFooter}
       onComposerSubmit={(text, images, files, commit) => {
         // A history reload can recover a lost reply. Keep the submitted draft from being sent again.

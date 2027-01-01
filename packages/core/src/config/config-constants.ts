@@ -13,6 +13,9 @@ export const DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES = 1000;
  */
 export const DEFAULT_TOOL_OUTPUT_BATCH_BUDGET = 200_000;
 
+/** Backstop for `model.maxToolCallsPerTurn` when it is not set. */
+export const DEFAULT_MAX_TOOL_CALLS_PER_TURN = 1000;
+
 export function isValidAdvisorMaxUses(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }

@@ -63,11 +63,21 @@ describe('pending-welcome-prompt', () => {
     expect(shouldShowPendingWelcomePrompt({ ...base, text: ' !ls' })).toBe(
       false,
     );
+    expect(shouldShowPendingWelcomePrompt({ ...base, text: '！ls' })).toBe(
+      false,
+    );
     expect(
       shouldShowPendingWelcomePrompt({
         ...base,
-        text: ' !ls',
+        text: '！ls',
         shellCommandEnabled: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowPendingWelcomePrompt({
+        ...base,
+        text: '！quoted\nsecond line',
+        shellCommandEnabled: true,
       }),
     ).toBe(true);
     expect(

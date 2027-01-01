@@ -412,6 +412,9 @@ export interface UseDaemonFollowupSuggestionReturn {
    * same-tab restore cannot revive it; never touches the draft or attachments.
    */
   onDismissFollowup: () => void;
+  onDismissFollowupItem: (text: string) => void;
+  /** Stable across individual dismissals within the same turn. */
+  followupGroupKey?: string;
   /** Ranked candidates for the current live answer. */
   followupSuggestions: string[];
   /**
@@ -714,8 +717,11 @@ export function useDaemonFollowupSuggestion(
   const singleTurnId =
     activeFollowupSuggestion?.daemonPromptId ??
     activeFollowupSuggestion?.promptId;
+  const followupGroupKey = liveTurn
+    ? JSON.stringify([owner, liveTurn.promptId])
+    : undefined;
   const ghostKey = groupPrimary
-    ? `group:${owner ?? ''}:${liveTurn?.promptId ?? ''}`
+    ? `group:${followupGroupKey}:${groupPrimary}`
     : followupSuggestions.length > 0
       ? undefined
       : singleTurnId;
@@ -744,13 +750,35 @@ export function useDaemonFollowupSuggestion(
   useLayoutEffect(() => {
     liveTurnRef.current = followupSuggestions.length ? liveTurn : undefined;
     if (owner && pending && answer && followupSuggestions.length) {
-      rememberGroup(owner, pending.promptId, answer, followupSuggestions);
+      if (followupGroup(owner)?.promptId !== pending.promptId) {
+        rememberGroup(owner, pending.promptId, answer, followupSuggestions);
+      }
       setLiveTurn(undefined);
     }
     return () => {
       liveTurnRef.current = undefined;
     };
   }, [owner, pending, answer, followupSuggestions, liveTurn]);
+
+  const onDismissFollowupItem = useCallback(
+    (text: string) => {
+      if (
+        !owner ||
+        !liveTurn ||
+        liveTurnRef.current !== liveTurn ||
+        !answer ||
+        !followupSuggestions.includes(text)
+      )
+        return;
+      const remaining = followupSuggestions.filter((item) => item !== text);
+      if (!remaining.length) {
+        onDismissFollowup();
+        return;
+      }
+      rememberGroup(owner, liveTurn.promptId, answer, remaining);
+    },
+    [answer, followupSuggestions, liveTurn, onDismissFollowup, owner],
+  );
 
   const onFireFollowup = useCallback(
     (text: string, submit: SubmitFollowup) => {
@@ -785,6 +813,8 @@ export function useDaemonFollowupSuggestion(
       followupState: state,
       onAcceptFollowup,
       onDismissFollowup,
+      onDismissFollowupItem,
+      followupGroupKey,
       followupSuggestions,
       onFireFollowup,
       clear,
@@ -793,6 +823,8 @@ export function useDaemonFollowupSuggestion(
       state,
       onAcceptFollowup,
       onDismissFollowup,
+      onDismissFollowupItem,
+      followupGroupKey,
       followupSuggestions,
       onFireFollowup,
       clear,

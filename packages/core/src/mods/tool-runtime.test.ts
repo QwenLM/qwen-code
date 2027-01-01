@@ -35,6 +35,120 @@ describe('Mod tool host operations through the real worker', () => {
     await Promise.all(runtimes.splice(0).map((runtime) => runtime.dispose()));
   });
 
+  it.each([
+    ['no matcher', `on('tool.call', hook);`, ['edit', 'read_file', 'mcp__a']],
+    [
+      'a matcher on another field',
+      `on('tool.call', { path: '/a' }, hook);`,
+      ['edit', 'read_file', 'mcp__a'],
+    ],
+    ['a name', `on('tool.call', { tool: 'edit' }, hook);`, ['edit']],
+    [
+      'names, one of them no built-in tool',
+      `on('tool.call', { tool: ['edit', 'mcp__a'] }, hook);`,
+      ['edit', 'mcp__a'],
+    ],
+    [
+      'more names than a reply may hold',
+      `for (let i = 0; i < 100; i++)
+        on('tool.call', { tool: ['edit', ...Array.from({ length: 200 }, (_, j) => 'mcp__' + 'x'.repeat(50) + i + '_' + j)] }, hook);`,
+      ['edit', 'mcp__a'],
+    ],
+    // Only the sandbox runs a pattern, so a tool it cannot know may be heard.
+    [
+      'a pattern',
+      `on('tool.call', { tool: /^read/ }, hook);`,
+      ['read_file', 'mcp__a'],
+    ],
+    [
+      'hooks on both events',
+      `on('tool.call', { tool: 'edit' }, hook); on('tool.check', { tool: 'read_file' }, hook);`,
+      ['edit', 'read_file'],
+    ],
+    ['a namespace pattern', `on('tool.*', { tool: 'edit' }, hook);`, ['edit']],
+    [
+      'a name of another tool set',
+      `on('tool.call', { tool: 'Bash' }, hook);`,
+      ['mcp__a'],
+    ],
+    ['no tool hook', `on('turn.start', hook);`, []],
+  ])('says which tools it hears with %s', async (_name, hooks, heard) => {
+    const runtime = await create(
+      `export function register(on) { const hook = ($, e, next) => next(e); ${hooks} }`,
+    );
+    expect(
+      ['edit', 'read_file', 'mcp__a'].filter((tool) => runtime.hearsTool(tool)),
+    ).toEqual(heard);
+  });
+
+  it('reports a registered tool hook even if it matches no calls', async () => {
+    const runtime = await create(`export function register(on) {
+      on('tool.call', { tool: [] }, ($, e, next) => next(e));
+    }`);
+    expect(runtime.hasToolHooks).toBe(true);
+    expect(runtime.hearsTool('read_file')).toBe(false);
+  });
+
+  it('can load a tool summary alongside large command declarations', async () => {
+    const runtime = await create(`export function register(on) {
+      on('tool.call', ($, e, next) => next(e));
+      on('session.start', async ($, e, next) => {
+        const description = '文'.repeat(1962);
+        for (let i = 0; i < 44; i++) {
+          await $.command.register({ name: 'tool' + i, description });
+        }
+        return next(e);
+      });
+    }`);
+    expect(runtime.getCommands()).toHaveLength(44);
+    expect(runtime.hearsTool('read_file')).toBe(true);
+  });
+
+  it('hears for every Mod of the group, in native names', async () => {
+    const plugin = (id: string, matcher: string, toolDialect?: 'claude') => ({
+      id,
+      name: id,
+      source: {
+        root: '/fixture',
+        entry: '/fixture/mod.js',
+        source: `export const register = (on) => on('tool.call', ${matcher}, ($, e, next) => next(e));`,
+      },
+      options: {},
+      toolDialect,
+    });
+    const heard = async (...plugins: Array<ReturnType<typeof plugin>>) => {
+      const runtime = await ModRuntime.createGroup(
+        plugins,
+        '/workspace',
+        () => {},
+        signal(),
+      );
+      runtimes.push(runtime);
+      return [
+        'run_shell_command',
+        'edit',
+        'write_file',
+        'glob',
+        'mcp__a',
+      ].filter((tool) => runtime.hearsTool(tool));
+    };
+    expect(
+      await heard(
+        plugin('native', `{ tool: 'glob' }`),
+        plugin('claude', `{ tool: 'Bash' }`, 'claude'),
+      ),
+    ).toEqual(['run_shell_command', 'glob']);
+    // The dialect shows a hook only the tools it translates.
+    expect(await heard(plugin('claude', `{}`, 'claude'))).toEqual([
+      'run_shell_command',
+      'edit',
+      'write_file',
+    ]);
+    expect(await heard(plugin('claude', `{ tool: /^E/ }`, 'claude'))).toEqual([
+      'edit',
+    ]);
+  });
+
   it('rewrites flat arguments, dispatches a nested permission check and unwinds the result', async () => {
     const runtime = await create(
       fixture(

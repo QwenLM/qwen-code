@@ -61,6 +61,8 @@ export interface SidebarFooterProps {
   /** Host-rendered content leading the primary footer group (plain layout). */
   primaryExtra?: ReactNode;
   settingsVisible: boolean;
+  /** Highlights the Settings row when the Settings page is active (rail popover). */
+  settingsActive?: boolean;
   onSettingsClick: () => void;
   /** Null hides the theme toggle. */
   themeControl: SidebarFooterThemeControl | null;
@@ -72,7 +74,9 @@ export interface SidebarFooterProps {
   pairFileControls?: boolean;
   localFilesSlot?: ReactNode;
   desktopRelaySlot?: ReactNode;
-  /** Rendered in the plain layout only; the rail places it in its own footer. */
+  /** Optional host extension section inside the rail More popover menu. */
+  moreExtra?: ReactNode;
+  /** Rendered in the plain layout only; the rail places it in its top slot. */
   collapseControl?: ReactNode;
 }
 
@@ -91,6 +95,7 @@ export function SidebarFooter({
   updateSlot,
   primaryExtra,
   settingsVisible,
+  settingsActive = false,
   onSettingsClick,
   themeControl,
   appearanceActions,
@@ -99,6 +104,7 @@ export function SidebarFooter({
   pairFileControls,
   localFilesSlot,
   desktopRelaySlot,
+  moreExtra,
   collapseControl,
 }: SidebarFooterProps) {
   const { t } = useI18n();
@@ -123,6 +129,29 @@ export function SidebarFooter({
   if (railLayout) {
     return (
       <div data-web-shell-sidebar-footer className={styles.footer}>
+        {settingsVisible && (
+          <div
+            className={styles.moreSettingsSection}
+            data-web-shell-more-section="settings"
+          >
+            <button
+              className={cx(styles.footerButton, styles.moreSettingsButton)}
+              type="button"
+              data-web-shell-rail-settings
+              title={t('sidebar.settings')}
+              aria-label={t('sidebar.settings')}
+              aria-current={settingsActive ? 'page' : undefined}
+              onClick={onSettingsClick}
+            >
+              <span className={`${styles.navIcon} ${styles.settingsIcon}`}>
+                <SettingsIcon size={16} strokeWidth={1.2} />
+              </span>
+              <span className={styles.footerButtonLabel}>
+                {t('sidebar.settings')}
+              </span>
+            </button>
+          </div>
+        )}
         <div
           className={styles.footerActions}
           data-web-shell-more-section="views"
@@ -156,6 +185,14 @@ export function SidebarFooter({
               />
             )}
             {appearanceActions}
+          </div>
+        )}
+        {moreExtra && (
+          <div
+            className={styles.moreExtraSection}
+            data-web-shell-more-section="extra"
+          >
+            {moreExtra}
           </div>
         )}
         <div

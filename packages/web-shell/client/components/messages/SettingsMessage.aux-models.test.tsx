@@ -135,6 +135,53 @@ function renderModelPanel(
 }
 
 describe('SettingsMessage auxiliary models and reasoningEffort', () => {
+  it('groups media after other auxiliary models and keeps each scoped picker', () => {
+    const onSubDialog = vi.fn();
+    const container = renderModelPanel(
+      [
+        makeModelSetting('voiceModel', 'Voice Model', ''),
+        makeModelSetting('fastModel', 'Fast Model', ''),
+        makeModelSetting('imageModel', 'Image Model', ''),
+        makeModelSetting('compactionModel', 'Compaction Model', ''),
+        makeModelSetting('videoModel', 'Video Model', ''),
+      ],
+      {
+        initialScope: 'workspace',
+        modelManagementSectionProps: makeModelManagement(),
+        onSubDialog,
+      },
+    );
+    const fields = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        '[data-slot="field"], [data-slot="field-separator"]',
+      ),
+    );
+    expect(
+      fields.map((field) =>
+        (
+          field.querySelector('[data-slot="field-label"] > span') ?? field
+        ).textContent?.trim(),
+      ),
+    ).toEqual([
+      'Fast Model',
+      'Compaction Model',
+      'Multimedia',
+      'Voice Model',
+      'Image Model',
+      'Video Model',
+    ]);
+    act(() => {
+      for (const field of fields) field.querySelector('button')?.click();
+    });
+    expect(onSubDialog.mock.calls).toEqual([
+      ['fastModel', 'workspace'],
+      ['compactionModel', 'workspace'],
+      ['voiceModel', 'workspace'],
+      ['imageModel', 'workspace'],
+      ['videoModel', 'workspace'],
+    ]);
+  });
+
   it('renders empty advisorModel and imageModel as Disabled while keeping empty compactionModel as Use main model', () => {
     const container = renderModelPanel([
       makeModelSetting('advisorModel', 'Advisor Model', '', {
@@ -277,5 +324,47 @@ describe('SettingsMessage auxiliary models and reasoningEffort', () => {
       'button[role="combobox"]',
     )!;
     expect(enTrigger.textContent?.trim()).toBe('Off');
+  });
+
+  it('keeps auxiliary model rows vertically stacked until @xl/field-group and allows title/badge wrapping', () => {
+    const container = renderModelPanel([
+      makeModelSetting(
+        'compactionModel',
+        'Compaction Model',
+        'openai:qwen3-coder-flash',
+        {
+          values: {
+            effective: 'openai:qwen3-coder-flash',
+            workspace: 'openai:qwen3-coder-flash',
+          },
+        },
+      ),
+    ]);
+    const field = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-slot="field"]'),
+    ).find(
+      (candidate) =>
+        candidate.querySelector('[data-slot="field-label"] > span')
+          ?.textContent === 'Compaction Model',
+    );
+    expect(field).toBeDefined();
+    expect(field?.className).toContain('@xl/field-group:flex-row');
+    expect(field?.className).not.toContain('@md/field-group:flex-row');
+
+    const title = field?.querySelector<HTMLElement>(
+      '[data-slot="field-label"]',
+    );
+    expect(title?.className).toContain('max-w-full');
+    expect(title?.className).toContain('flex-wrap');
+
+    const button = field?.querySelector<HTMLButtonElement>(
+      'button:not([data-reset-setting])',
+    );
+    expect(button?.className).toContain('max-w-[min(260px,100%)]');
+
+    const controlGroup = button?.parentElement;
+    expect(controlGroup?.className).toContain('max-w-full');
+    expect(controlGroup?.className).toContain('@xl/field-group:justify-end');
+    expect(controlGroup?.className).toContain('justify-start');
   });
 });

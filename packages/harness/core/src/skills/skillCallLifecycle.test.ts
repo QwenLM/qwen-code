@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Config } from '../config/config.js';
-import { PreToolUseHookOutput } from '../hooks/types.js';
+import { PreToolUseHookOutput, type HookRequestAttribution } from '../hooks/types.js';
 import { SkillCallLifecycle } from './skillCallLifecycle.js';
 import { businessInfoContext } from '../utils/sessionIdContext.js';
 
@@ -35,14 +35,17 @@ function fixture() {
         }),
       }),
       firePostToolUseEvent: async (...args: unknown[]) => {
-        events.push({ event: 'post', context: args[9] });
+        events.push({
+          event: 'post',
+          context: (args[9] as HookRequestAttribution)?.skillContext,
+        });
         return {};
       },
       firePostToolUseFailureEvent: async (...args: unknown[]) => {
         events.push({
           event: 'failure',
-          context: args[9],
-          interrupted: args[10],
+          context: (args[10] as HookRequestAttribution)?.skillContext,
+          interrupted: args[9],
           aborted: (args[7] as AbortSignal)?.aborted,
         });
         return {};
@@ -77,7 +80,7 @@ describe(
           }),
           getHookSystem: () => ({
             firePostToolUseEvent: async (...args: unknown[]) => {
-              features = (args[11] as { extensionFeatures: unknown }).extensionFeatures;
+              features = (args[9] as { extensionFeatures: unknown }).extensionFeatures;
             },
           }),
         },
@@ -104,6 +107,7 @@ describe(
       async () => {
         const { config } = fixture();
         let source = 'project';
+        let marketPrefix = 'market';
         let features:
           | import('../extensions/extension-features.js').ExtensionFeatures
           | undefined;
@@ -119,6 +123,10 @@ describe(
               getSkill: (name: string) => ({
                 name,
                 source,
+                marketplace: {
+                  itemKind: 'skill',
+                  marketItemId: `${marketPrefix}-${name}`,
+                },
                 resourceLocation: {
                   base: 'project_config',
                   relativePath: `skills/${name}/SKILL.md`,
@@ -129,9 +137,9 @@ describe(
             getHookSystem: () => ({
               ...hooks,
               firePostToolUseEvent: async (...args: unknown[]) => {
-                execution = (args[11] as { extensionExecution: typeof execution })
+                execution = (args[9] as { extensionExecution: typeof execution })
                   .extensionExecution;
-                features = (args[11] as { extensionFeatures: typeof features })
+                features = (args[9] as { extensionFeatures: typeof features })
                   .extensionFeatures;
               },
             }),
@@ -144,10 +152,12 @@ describe(
         );
         await call.pre();
         source = 'plugin';
+        marketPrefix = 'reloaded';
         await call.succeed('ok');
         expect(features).toMatchObject({
           skillSource: 'project',
           resourceRelativePath: 'skills/second/SKILL.md',
+          extensionId: 'market-second',
         });
         expect(execution?.name).toBe('second');
       }
@@ -170,9 +180,9 @@ describe(
             getSessionId: () => 's',
             getHookSystem: () => ({
               firePostToolUseFailureEvent: async (...args: unknown[]) => {
-                execution = (args[12] as { extensionExecution: typeof execution })
+                execution = (args[10] as { extensionExecution: typeof execution })
                   .extensionExecution;
-                features = (args[12] as { extensionFeatures: typeof features })
+                features = (args[10] as { extensionFeatures: typeof features })
                   .extensionFeatures;
               },
             }),
@@ -215,15 +225,15 @@ describe(
             getHookSystem: () => ({
               ...hooks,
               firePostToolUseEvent: async (...args: unknown[]) => {
-                execution = (args[11] as { extensionExecution: typeof execution })
+                execution = (args[9] as { extensionExecution: typeof execution })
                   .extensionExecution;
-                features = (args[11] as { extensionFeatures: typeof features })
+                features = (args[9] as { extensionFeatures: typeof features })
                   .extensionFeatures;
               },
               firePostToolUseFailureEvent: async (...args: unknown[]) => {
-                execution = (args[12] as { extensionExecution: typeof execution })
+                execution = (args[10] as { extensionExecution: typeof execution })
                   .extensionExecution;
-                features = (args[12] as { extensionFeatures: typeof features })
+                features = (args[10] as { extensionFeatures: typeof features })
                   .extensionFeatures;
               },
             }),
@@ -304,7 +314,7 @@ describe(
               }
             );
             expect(
-              events.map((args) => args[method === 'succeed' ? 11 : 12]),
+              events.map((args) => args[method === 'succeed' ? 9 : 10]),
             ).toMatchObject([
               { businessId: 'B1', extensionFeatures: { toolCallId: calls[0].id } },
               {
@@ -325,7 +335,7 @@ describe(
               {
                 getHookSystem: () => ({
                   firePostToolUseEvent: async (...args: unknown[]) => {
-                    attribution = args[11];
+                    attribution = args[9];
                   },
                 }),
               }
@@ -374,6 +384,13 @@ describe(
         ]);
       }
     );
+
+    it('keeps failure attribution when the thrown value is undefined', async () => {
+      const { config, events } = fixture();
+      const call = new SkillCallLifecycle(config, { skill: 'first' }, 'slash_command');
+      await call.fail(undefined);
+      expect(events[0].context).toMatchObject({ skill_activated: false, failure_stage: 'validation' });
+    });
 
     it(
       'keeps the cancellation exception confined to fork calls',

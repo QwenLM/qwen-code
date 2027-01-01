@@ -18,6 +18,7 @@ import type {
 import { SettingScope } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
+import { extensionModRows } from '../../../../services/extension-mod-rows.js';
 import { ExtensionUpdateState } from '../../../state/extensions.js';
 import {
   PluginDetailView,
@@ -482,6 +483,7 @@ export const ExtensionActionsView = ({
       isFavorite={isFavorite}
       showFavorite={showFavorite}
       hasUpdateAvailable={hasUpdate}
+      modRows={enabled ? extensionModRows(config, extension.name) : undefined}
       isFocused={isActive && sub === 'detail'}
       initialAction={lastActivatedAction}
       onAction={handleAction}

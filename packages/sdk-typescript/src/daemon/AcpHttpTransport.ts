@@ -43,7 +43,7 @@ const MAX_SSE_BUF_CHARS = 16 * 1024 * 1024;
  * session, so the pump's `GET /acp` is always authorized.
  *
  * INVARIANT: this set must mirror the `replySession` call sites in the daemon
- * dispatcher at `packages/cli/src/serve/acp-http/dispatch.ts`. That file lives
+ * dispatcher at `packages/serve/src/acp-http/dispatch.ts`. That file lives
  * in a different package the SDK doesn't import, so the coupling can't be
  * type-checked. If a future PR adds a `replySession(...)` for a new method
  * without adding it here, a no-subscriber `sendRequest` for that method opens

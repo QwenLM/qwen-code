@@ -8,6 +8,7 @@ import {
   type ManagedAgentSessionSummary,
   type ManagedSessionSearchMatch,
 } from './managed-agent-provider';
+import { ManagedHighlightText } from './ManagedSearchHighlight';
 import { matchesManagedSearchQuery } from './managed-sidebar-bridge';
 
 export interface ManagedStandaloneSearchError {
@@ -36,6 +37,7 @@ export function computeManagedStandaloneSearchItems({
   unfilteredSessions,
   settledQuery,
   workspaceLabelMap,
+  workspaceSearchLabels,
   archiveState,
   searchMatches,
 }: {
@@ -44,6 +46,7 @@ export function computeManagedStandaloneSearchItems({
   unfilteredSessions: readonly ManagedAgentSessionSummary[];
   settledQuery?: string;
   workspaceLabelMap?: ReadonlyMap<string, string>;
+  workspaceSearchLabels?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
   searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
 }): ManagedStandaloneSearchItem[] {
@@ -67,6 +70,9 @@ export function computeManagedStandaloneSearchItems({
         title: session.title,
         workspaceId: wsId,
         workspaceLabel: wsId ? workspaceLabelMap?.get(wsId) : undefined,
+        workspaceSearchText: wsId
+          ? workspaceSearchLabels?.get(wsId)
+          : undefined,
         snippet: snippetFor(session.sessionId)?.snippet,
       },
       trimmed,
@@ -142,60 +148,6 @@ export function computeManagedStandaloneSearchItems({
         : {}),
     };
   });
-}
-
-function HighlightMatch({
-  text,
-  pattern,
-}: {
-  text: string;
-  pattern: RegExp | undefined;
-}) {
-  if (!pattern) return text;
-  const match = pattern.exec(text);
-  if (!match) return text;
-  const start = match.index;
-  const end = start + match[0].length;
-  return (
-    <>
-      {text.slice(0, start)}
-      <mark className="bg-transparent font-semibold text-foreground">
-        {text.slice(start, end)}
-      </mark>
-      {text.slice(end)}
-    </>
-  );
-}
-
-function HighlightSnippet({
-  snippet,
-  matchStart,
-  matchEnd,
-  pattern,
-}: {
-  snippet: string;
-  matchStart?: number;
-  matchEnd?: number;
-  pattern: RegExp | undefined;
-}) {
-  if (
-    typeof matchStart === 'number' &&
-    typeof matchEnd === 'number' &&
-    matchStart >= 0 &&
-    matchEnd > matchStart &&
-    matchEnd <= snippet.length
-  ) {
-    return (
-      <>
-        {snippet.slice(0, matchStart)}
-        <mark className="bg-transparent font-semibold text-foreground">
-          {snippet.slice(matchStart, matchEnd)}
-        </mark>
-        {snippet.slice(matchEnd)}
-      </>
-    );
-  }
-  return <HighlightMatch text={snippet} pattern={pattern} />;
 }
 
 export function ManagedStandaloneSearchResults({
@@ -364,7 +316,10 @@ export function ManagedStandaloneSearchResults({
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="truncate text-sm text-foreground">
-                    <HighlightMatch text={item.title} pattern={queryPattern} />
+                    <ManagedHighlightText
+                      text={item.title}
+                      pattern={queryPattern}
+                    />
                   </span>
                   {item.running && (
                     <span
@@ -381,8 +336,8 @@ export function ManagedStandaloneSearchResults({
                     className="mt-1 truncate text-xs text-muted-foreground"
                     data-managed-search-snippet
                   >
-                    <HighlightSnippet
-                      snippet={item.snippet}
+                    <ManagedHighlightText
+                      text={item.snippet}
                       matchStart={item.matchStart}
                       matchEnd={item.matchEnd}
                       pattern={queryPattern}
@@ -391,7 +346,7 @@ export function ManagedStandaloneSearchResults({
                 ) : (
                   showMatchedId && (
                     <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                      <HighlightMatch
+                      <ManagedHighlightText
                         text={item.session.sessionId}
                         pattern={queryPattern}
                       />
@@ -404,7 +359,7 @@ export function ManagedStandaloneSearchResults({
                   title={item.workspaceLabel}
                   className="max-w-28 truncate text-xs text-muted-foreground"
                 >
-                  <HighlightMatch
+                  <ManagedHighlightText
                     text={item.workspaceLabel}
                     pattern={queryPattern}
                   />

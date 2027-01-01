@@ -695,10 +695,25 @@ export function boundedModelName(value: string): string {
   return result.trim() ? result : 'unknown';
 }
 
+/** Input tokens as counted: some providers report only the cached part. */
+export function countedInputTokens(
+  prompt: number | undefined,
+  cached: number | undefined,
+): number | undefined {
+  return prompt === undefined || prompt > 0 ? prompt : (cached ?? prompt);
+}
+
+export interface ManagedModelTokens {
+  readonly input?: number;
+  readonly output?: number;
+  readonly cached?: number;
+}
+
+/** Returns the tokens as counted, so other totals agree with these. */
 export function recordManagedModelObservation(
   statistics: ManagedModelStatistics,
   event: ModelInvocationObservation,
-): void {
+): ManagedModelTokens {
   upgradeManagedModelStatisticsToV2(statistics);
   const key = createHash('sha256').update(event.model).digest('hex');
   let model = statistics.models.find((entry) => entry.key === key);
@@ -717,12 +732,10 @@ export function recordManagedModelObservation(
     statistics.models.push(model);
   }
   const usage = event.usage;
-  const input =
-    usage?.promptTokenCount === undefined
-      ? undefined
-      : usage.promptTokenCount > 0
-        ? usage.promptTokenCount
-        : (usage.cachedContentTokenCount ?? usage.promptTokenCount);
+  const input = countedInputTokens(
+    usage?.promptTokenCount,
+    usage?.cachedContentTokenCount,
+  );
   const rawOutput = usage?.candidatesTokenCount;
   const thoughts = usage?.thoughtsTokenCount;
   const output =
@@ -852,6 +865,7 @@ export function recordManagedModelObservation(
     statistics.recent.shift();
     statistics.samplesTruncated = true;
   }
+  return { input, output, cached: usage?.cachedContentTokenCount };
 }
 
 function mergeBucket(

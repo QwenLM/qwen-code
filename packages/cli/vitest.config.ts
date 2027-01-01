@@ -119,6 +119,11 @@ export default defineConfig({
         find: /^@qwen-code\/serve\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../serve/src')}/$1`,
       },
+      // The same for `"@qwen-code/acp-protocol/*": ["../acp-protocol/src/*"]`.
+      {
+        find: /^@qwen-code\/acp-protocol\/(.*)$/,
+        replacement: `${path.resolve(__dirname, '../acp-protocol/src')}/$1`,
+      },
       // The same for `"@qwen-code/settings/*": ["../settings/src/*"]`.
       {
         find: /^@qwen-code\/settings\/(.*)$/,

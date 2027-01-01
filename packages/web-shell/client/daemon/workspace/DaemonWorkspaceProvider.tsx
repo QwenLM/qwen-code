@@ -13,11 +13,16 @@ import {
   useState,
 } from 'react';
 import { ComposerWorkspaceProvider } from '../../hooks/useComposerWorkspace.js';
-import type { DaemonBrand, DaemonCapabilities } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonBrand,
+  DaemonCapabilities,
+  DaemonClientOptions,
+} from '@qwen-code/sdk/daemon';
 import { DaemonClient, DaemonHttpError } from '@qwen-code/sdk/daemon';
 import {
   DaemonAvailability,
   createDaemonClient,
+  normalizeCapabilityFeatures,
   registerDaemonAvailability,
 } from '../availability.js';
 import { DaemonAvailabilityContext } from '../availability-context.js';
@@ -113,32 +118,30 @@ function normalizeCapabilitiesBaseUrl(baseUrl: string): string {
   }
 }
 
-function isUsableInitialCapabilities(
+function normalizeInitialCapabilities(
   value: unknown,
-): value is DaemonCapabilities {
+): DaemonCapabilities | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
+    return undefined;
   }
   const candidate = value as Record<string, unknown>;
-  if (candidate['v'] !== 1) return false;
+  if (candidate['v'] !== 1) return undefined;
   if (typeof candidate['mode'] !== 'string' || candidate['mode'].length === 0) {
-    return false;
+    return undefined;
   }
-  if (
-    !Array.isArray(candidate['features']) ||
-    !candidate['features'].every((feature) => typeof feature === 'string')
-  ) {
-    return false;
+  const normalizedFeatures = normalizeCapabilityFeatures(candidate['features']);
+  if (!normalizedFeatures) {
+    return undefined;
   }
   if (
     !Array.isArray(candidate['modelServices']) ||
     !candidate['modelServices'].every((service) => typeof service === 'string')
   ) {
-    return false;
+    return undefined;
   }
   const workspaces = candidate['workspaces'];
   if (workspaces !== undefined) {
-    return (
+    const validWorkspaces =
       Array.isArray(workspaces) &&
       workspaces.length > 0 &&
       workspaces.every((workspace) => {
@@ -158,13 +161,18 @@ function isUsableInitialCapabilities(
           typeof entry['primary'] === 'boolean' &&
           typeof entry['trusted'] === 'boolean'
         );
-      })
-    );
+      });
+    if (!validWorkspaces) return undefined;
+  } else if (
+    typeof candidate['workspaceCwd'] !== 'string' ||
+    candidate['workspaceCwd'].trim().length === 0
+  ) {
+    return undefined;
   }
-  return (
-    typeof candidate['workspaceCwd'] === 'string' &&
-    candidate['workspaceCwd'].trim().length > 0
-  );
+  const raw = value as DaemonCapabilities;
+  return normalizedFeatures === raw.features
+    ? raw
+    : { ...raw, features: normalizedFeatures };
 }
 
 export type {
@@ -175,6 +183,7 @@ export type {
 } from './types.js';
 
 export function DaemonWorkspaceProvider({
+  clientType,
   baseUrl,
   token,
   workspaceCwd,
@@ -191,6 +200,7 @@ export function DaemonWorkspaceProvider({
   const hasSessionAdapter = sessionAdapter !== undefined;
   const sessionAdapterRef = useRef(sessionAdapter);
   sessionAdapterRef.current = sessionAdapter;
+  const initialClientType = useRef(clientType);
   const initialCapabilitiesRef = useRef(initialCapabilities);
   initialCapabilitiesRef.current = initialCapabilities;
   const consumedBaseUrlsRef = useRef(new Set<string>());
@@ -222,11 +232,11 @@ export function DaemonWorkspaceProvider({
       seed &&
       nextNormalizedBaseUrl.length > 0 &&
       normalizedSeedBaseUrl === nextNormalizedBaseUrl &&
-      !consumedBaseUrlsRef.current.has(nextNormalizedBaseUrl) &&
-      isUsableInitialCapabilities(seed.data)
-        ? seed.data
+      !consumedBaseUrlsRef.current.has(nextNormalizedBaseUrl)
+        ? normalizeInitialCapabilities(seed.data)
         : undefined;
-    const options = {
+    const options: DaemonClientOptions = {
+      clientType: initialClientType.current ?? 'unknown',
       baseUrl,
       token,
       ...(fetch ? { fetch } : {}),

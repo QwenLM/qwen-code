@@ -168,7 +168,7 @@ Maintainers apply the following criteria when considering a new Tier 1 preset or
 
 **Lifecycle & Removal**: listed providers whose endpoints become unreachable, whose domains expire or change ownership, or whose documentation drifts without maintenance may be removed without notice to protect users from dead links and domain-takeover risks.
 
-**If a Tier 1 preset is approved**, the PR should follow the existing `openrouter.ts` / `requesty.ts` pattern: use `customHeaders` for attribution, implement `ownsModel` with a dual-gate (env key + hostname), and add the env key to `SECRET_ENV_VARS` in `packages/cli/src/serve/envSnapshot.ts` with corresponding test assertions in `auth.test.ts` and `provider-config.test.ts`.
+**If a Tier 1 preset is approved**, the PR should follow the existing `openrouter.ts` / `requesty.ts` pattern: use `customHeaders` for attribution, implement `ownsModel` with a dual-gate (env key + hostname), and add the env key to `SECRET_ENV_VARS` in `packages/serve/src/env-snapshot.ts` with corresponding test assertions in `auth.test.ts` and `provider-config.test.ts`.
 
 ## Development Setup and Workflow
 
@@ -302,6 +302,7 @@ npm run lint
 
 - Please adhere to the coding style, patterns, and conventions used throughout the existing codebase.
 - **Imports:** Pay special attention to import paths. The project uses ESLint to enforce restrictions on relative imports between packages.
+- **License headers (new files only):** For newly created original JS/TS source and test files, add the standard Qwen Apache-2.0 header (`Copyright 2026 Qwen Team` and `SPDX-License-Identifier: Apache-2.0`), and do not copy `Google LLC` headers onto new original files. Leave existing modified files' headers as-is. For third-party ports, Java, and independently licensed subtrees, see [AGENTS.md](./AGENTS.md#code-conventions).
 
 ### Project Structure
 
@@ -338,13 +339,15 @@ To work on the documentation and preview changes locally:
    npm install
    ```
 
-3. Link the documentation content from the main `docs` directory:
+3. Prepare the public documentation for preview:
 
    ```bash
    npm run link
    ```
 
-   This creates a symbolic link from `../docs` to `content` in the docs-site project, allowing the documentation content to be served by the Next.js site.
+   Edit the source files in `docs/` at the repository root. The link command recreates `docs-site/content/` and excludes internal directories such as `docs/design/`.
+   - The preview links to `docs/users/` and `docs/developers/`. You can edit files there without rerunning `npm run link`.
+   - The preview copies `docs/index.md` and `docs/_meta.ts`. After editing either file, rerun `npm run link` from `docs-site/` to refresh the copies.
 
 4. Start the development server:
 
@@ -352,9 +355,7 @@ To work on the documentation and preview changes locally:
    npm run dev
    ```
 
-5. Open [http://localhost:3000](http://localhost:3000) in your browser to see the documentation site with live updates as you make changes.
-
-Any changes made to the documentation files in the main `docs` directory will be reflected immediately in the documentation site.
+5. Open [http://localhost:3000](http://localhost:3000) in your browser to preview the documentation.
 
 ## Debugging
 

@@ -34,9 +34,19 @@ const SERVER = 'packages/managed-agent-server';
 const SDK = 'packages/sdk-java/qwencode';
 const MODULES = [SERVER, SDK];
 const sql = (name, module = SERVER) =>
-  `${module}/src/main/resources/db/migration/${name}`;
-const java = (name, module = SERVER) =>
-  `${module}/src/main/java/db/migration/${name}`;
+  module === SERVER
+    ? `${module}/persistence/src/main/resources/db/managed-schema/${name}`
+    : `${module}/src/main/resources/db/managed-schema/${name}`;
+const unprefixedSql = (name, module = SERVER) =>
+  `${module}/src/main/resources/db/managed-schema/${name}`;
+const retiredSql = (name, module = SERVER) =>
+  module === SERVER
+    ? `${module}/persistence/src/main/resources/db/migration/${name}`
+    : `${module}/src/main/resources/db/migration/${name}`;
+const retiredJava = (name, module = SERVER) =>
+  module === SERVER
+    ? `${module}/persistence/src/main/java/db/migration/${name}`
+    : `${module}/src/main/java/db/migration/${name}`;
 const MAIN_SHA = 'fbde5cf0'.padEnd(40, '0');
 
 let root;
@@ -212,8 +222,8 @@ async function check(prs, options = {}) {
 }
 
 describe('check-flyway-open-prs', () => {
-  it('ordering rejects a unique lower version across SQL and Java modules', async () => {
-    onMain(java('V64__published.java', SDK));
+  it('ordering rejects a unique lower version across Maven modules', async () => {
+    onMain(sql('V64__published.sql', SDK));
     const { byPr } = await check([pr(10001, [sql('V58__new.sql')])]);
     expect(byPr[10001]).toMatchObject({
       state: 'failure',
@@ -223,10 +233,14 @@ describe('check-flyway-open-prs', () => {
   });
 
   it('ordering turns a previously successful PR red when main advances past it', async () => {
-    onMain(java('V64__published.java', SDK));
+    onMain(
+      sql('V64__published.sql', SDK),
+      retiredSql('V99__legacy.sql'),
+      retiredJava('V100__legacy.java'),
+    );
     const first = await check([pr(10001, [sql('V65__new.sql')])]);
     expect(first.byPr[10001].state).toBe('success');
-    onMain(java('V66__newer.java', SDK));
+    onMain(sql('V66__newer.sql', SDK));
     const { byPr, posts } = await check([
       pr(10001, [sql('V65__new.sql')], {
         current: {
@@ -353,14 +367,15 @@ describe('check-flyway-open-prs', () => {
   it.each([
     'packages/sdk-java/managed-agent-server',
     'packages/sdk-java/runtime-broker',
+    SERVER,
   ])(
-    'compares historical migration paths from %s against the combined module',
+    'compares historical managed-schema paths from %s against the persistence location',
     async (previous) => {
       const { byPr } = await check([
-        pr(20001, [sql('V53__collision.sql', previous)]),
-        pr(20002, [sql('V53__workspace_roles.sql', previous)]),
+        pr(20001, [unprefixedSql('V53__collision.sql', previous)]),
+        pr(20002, [unprefixedSql('V53__workspace_roles.sql', previous)]),
         pr(20003, [
-          [sql('V53__workspace_roles.sql', previous), 'DELETED'],
+          [unprefixedSql('V53__workspace_roles.sql', previous), 'DELETED'],
           sql('V53__replacement.sql'),
         ]),
       ]);
@@ -375,28 +390,83 @@ describe('check-flyway-open-prs', () => {
     },
   );
 
-  it('tracks the shared fresh baseline and its open PR claims', async () => {
-    rmSync(join(root, SERVER, 'src'), { recursive: true });
-    const baseline = `${SERVER}/src/main/resources/db/managed-schema/V1__managed_schema.sql`;
-    onMain(baseline);
-    expect(mainMigrations(root, MODULES)).toEqual([baseline]);
+  it('rejects migrations placed in retired db/migration roots without claiming versions', async () => {
+    const { byPr } = await check([
+      pr(20001, [retiredSql('V54__legacy_persistence.sql')]),
+      pr(20002, [`${SERVER}/src/main/resources/db/migration/V54__legacy.SQL`]),
+      pr(20003, [retiredJava('V54__legacy_persistence.java')]),
+      pr(20004, [`${SERVER}/src/main/java/db/migration/V54__legacy.JAVA`]),
+      pr(20005, [
+        'packages/sdk-java/runtime-broker/src/main/resources/db/migration/V54__hist.sql',
+      ]),
+      // A valid PR claiming V54 must not be polluted by misplaced strays above.
+      pr(20006, [sql('V54__valid.sql')]),
+      // A PR with both a valid free migration and a stray fails on the stray.
+      pr(20007, [sql('V56__valid.sql'), retiredSql('V57__stray.sql')]),
+      // A PR with both a collision and a stray reports both in its failure.
+      pr(20008, [sql('V53__dup.sql'), retiredJava('V58__stray.java')]),
+    ]);
+    for (const number of [20001, 20002, 20003, 20004, 20005, 20007]) {
+      expect(byPr[number].state, String(number)).toBe('failure');
+      expect(byPr[number].description, String(number)).toContain(
+        'Migration outside db/managed-schema:',
+      );
+    }
+    expect(byPr[20006]).toMatchObject({
+      state: 'success',
+      description: 'No collision with main',
+    });
+    expect(byPr[20008].state).toBe('failure');
+    expect(byPr[20008].description).toContain(
+      'Version collision when merged into main: V53',
+    );
+    expect(byPr[20008].description).toContain(
+      'outside db/managed-schema: V58__stray.java',
+    );
+  });
+
+  it('treats a sibling of a watched location as outside it', async () => {
+    // The location prefix keeps its trailing slash, so a directory whose name
+    // merely extends a watched location is outside it, while a subdirectory of
+    // the location is inside it — Flyway scans those too.
     const { byPr } = await check([
       pr(20001, [
-        `${SERVER}/src/main/resources/db/managed-schema/V01__duplicate.sql`,
+        sql('V59__sibling.sql').replace(
+          '/managed-schema/',
+          '/managed-schema-new/',
+        ),
       ]),
-      pr(20002, [
-        `${SERVER}/src/main/resources/db/managed-schema/V2__next.sql`,
-      ]),
+      pr(20002, [sql('archive/V60__nested.sql')]),
     ]);
-    expect(byPr[20001].state).toBe('failure');
-    expect(byPr[20001].description).toContain('V1__managed_schema.sql');
-    expect(byPr[20002].state).toBe('success');
+    expect(byPr[20001]).toMatchObject({
+      state: 'failure',
+      description: 'Migration outside db/managed-schema: V59__sibling.sql',
+    });
+    expect(byPr[20002]).toMatchObject({
+      state: 'success',
+      description: 'No collision with main',
+    });
+  });
+
+  it('clears a previous misplaced-migration failure once the stray file is removed', async () => {
+    const { byPr } = await check([
+      pr(20001, [[retiredSql('V54__legacy.sql'), 'DELETED']], {
+        current: {
+          state: 'FAILURE',
+          description: 'Migration outside db/managed-schema: V54__legacy.sql',
+        },
+      }),
+    ]);
+    expect(byPr[20001]).toMatchObject({
+      state: 'success',
+      description: 'No collision with main',
+    });
   });
 
   it('passes a free version and names every other open PR claiming it', async () => {
     const { byPr } = await check([
       pr(13530, [sql('V55__agent_definition.sql')]),
-      pr(13545, [java('V55__backfill.java')]),
+      pr(13545, [sql('V55__backfill.sql', SDK)]),
       pr(13642, [sql('V0055__retention.sql')]),
       pr(13654, [sql('V56__async_verification.sql')]),
     ]);
@@ -412,31 +482,29 @@ describe('check-flyway-open-prs', () => {
     });
   });
 
-  it('applies Flyway version rules: leading zeros, trailing .0, both suffixes in any case, subdirectories', async () => {
+  it('applies Flyway version rules: leading zeros, trailing .0, case-insensitive suffix, subdirectories', async () => {
     const { byPr } = await check([
       pr(10001, [sql('V053__zero_padded.sql')]),
-      pr(10002, [java('V1_0__trailing_zero.java')]),
+      pr(10002, [sql('V1_0__trailing_zero.sql')]),
       pr(10003, [sql('archive/V53__nested.SQL')]),
       pr(10004, [sql('V53__other_module.sql', SDK)]),
-      pr(10005, [java('V53__upper_case.JAVA')]),
     ]);
-    for (const number of [10001, 10002, 10003, 10004, 10005]) {
+    for (const number of [10001, 10002, 10003, 10004]) {
       expect(byPr[number].state, String(number)).toBe('failure');
     }
     expect(byPr[10002].description).toContain(
-      'V1 = V1__core.sql + V1_0__trailing_zero.java',
+      'V1 = V1__core.sql + V1_0__trailing_zero.sql',
     );
   });
 
-  it('ignores paths outside the scanned locations, and names that claim no version', async () => {
+  it('ignores paths outside watched source roots, and names that claim no version', async () => {
     const { posts } = await check([
       pr(10001, [
         'packages/managed-agent-server/verification/src/test/resources/db/migration/V53__fixture.sql',
         sql('V53__client.sql', 'packages/sdk-java/client'),
         sql('R__repeatable_view.sql'),
-        sql('V53__old.sql').replace('/migration/', '/migration_old/'),
         sql('V53__wrong_suffix.java'),
-        java('V53__wrong_suffix.sql'),
+        retiredJava('V53__wrong_suffix.sql'),
         sql('README.md'),
       ]),
     ]);
@@ -469,7 +537,7 @@ describe('check-flyway-open-prs', () => {
       ]),
       pr(10002, [
         sql('V70__a.sql'),
-        java('V70__b.java'),
+        sql('V70__b.sql', SDK),
         // A main file the PR edits is still one file in the merge result.
         [sql('V53__workspace_roles.sql'), 'MODIFIED'],
         sql('V53__c.sql'),
@@ -483,7 +551,7 @@ describe('check-flyway-open-prs', () => {
     expect(byPr[10002]).toMatchObject({
       state: 'failure',
       description:
-        'Version collision when merged into main: V70 = V70__a.sql + V70__b.java; V53 = V53__workspace_roles.sql + V53__c.sql',
+        'Version collision when merged into main: V70 = V70__a.sql + V70__b.sql; V53 = V53__workspace_roles.sql + V53__c.sql',
     });
   });
 
@@ -563,6 +631,7 @@ describe('check-flyway-open-prs', () => {
       pr(10001, [sql(`V53__${'x'.repeat(150)}.sql`)]),
       pr(10002, [sql('V53__naïve\nname.sql')]),
       pr(10003, [sql('V53__##[add-matcher]x::error::y.sql')]),
+      pr(10004, [retiredSql('V99__##[add-matcher]x::error::\ny.sql')]),
     ]);
     expect(byPr[10001].description).toHaveLength(140);
     expect(byPr[10001].description.endsWith('...')).toBe(true);
@@ -571,6 +640,9 @@ describe('check-flyway-open-prs', () => {
     );
     expect(byPr[10003].description).toBe(
       'Version collision when merged into main: V53 = V53__workspace_roles.sql + V53__???add-matcher?x??error??y.sql',
+    );
+    expect(byPr[10004].description).toBe(
+      'Migration outside db/managed-schema: V99__???add-matcher?x??error???y.sql',
     );
     for (const line of lines) {
       expect(line).not.toMatch(/::|##\[|\n/);
@@ -659,7 +731,7 @@ describe('check-flyway-open-prs', () => {
       [],
       [
         pr(1, [sql('V1__first.sql')]),
-        pr(2, [sql('V1__first.sql'), java('V01_0__duplicate.java')]),
+        pr(2, [sql('V1__first.sql'), sql('V01_0__duplicate.sql', SDK)]),
       ],
     );
     expect(first).toMatchObject({ outOfOrder: [], collisions: [] });

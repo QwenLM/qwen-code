@@ -1,3 +1,4 @@
+import { openSidebarSettings } from './utils/sidebar';
 import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -180,7 +181,7 @@ for (const target of ['draft', 'session'] as const) {
   });
 }
 
-test('hides the empty no-workspace group while keeping New session available @smoke', async ({
+test('hides the empty no-workspace group while keeping New session available', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -197,7 +198,8 @@ test('hides the empty no-workspace group while keeping New session available @sm
 
   await expect(page.getByTestId('standalone-active-group')).toHaveCount(0);
   await clickNewTask(page);
-  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeHidden();
   await selectNoWorkspaceTarget(page);
   await fillComposer(page, 'Start the first standalone conversation');
   await page.locator('[data-web-shell-composer-submit]').click();
@@ -219,7 +221,7 @@ function standaloneCreates(
 }
 
 for (const entry of ['composer', 'sidebar'] as const) {
-  test(`lists a new standalone session before its first turn finishes from the ${entry} @smoke`, async ({
+  test(`lists a new standalone session before its first turn finishes from the ${entry}`, async ({
     page,
   }, testInfo) => {
     const scenario = createWebShellDaemonScenario({
@@ -386,7 +388,7 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
   ).toHaveLength(standaloneReadsBeforeCreate);
 });
 
-test('keeps workspace navigation reachable inside a standalone chat @smoke', async ({
+test('keeps workspace navigation reachable inside a standalone chat', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -414,7 +416,10 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   await workspaceRow.hover();
   await workspaceRow
     .locator('..')
-    .getByRole('button', { name: 'New session', exact: true })
+    .getByRole('button', {
+      name: `New session: ${WORKSPACE_CWD.split('/').at(-1)}`,
+      exact: true,
+    })
     .click();
 
   await fillComposer(page, 'Back to the workspace');
@@ -427,7 +432,7 @@ test('keeps workspace navigation reachable inside a standalone chat @smoke', asy
   expect(requestBody(create)['cwd']).toBe(WORKSPACE_CWD);
 });
 
-test('hides the standalone entry point without the capability @smoke', async ({
+test('hides the standalone entry point without the capability', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -453,7 +458,7 @@ test('hides the standalone entry point without the capability @smoke', async ({
 });
 
 for (const isArchived of [false, true]) {
-  test(`an uncertain ${isArchived ? 'archived ' : ''}standalone create stays recoverable and is never retried @smoke`, async ({
+  test(`an uncertain ${isArchived ? 'archived ' : ''}standalone create stays recoverable and is never retried`, async ({
     page,
   }, testInfo) => {
     const scenario = createWebShellDaemonScenario({
@@ -535,7 +540,7 @@ for (const isArchived of [false, true]) {
   });
 }
 
-test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently @smoke', async ({
+test('no-workspace sessions remain visible beside collapsed Workspaces and persist independently', async ({
   page,
 }, testInfo) => {
   // Four full app boots against the Vite dev server (initial load plus three
@@ -546,6 +551,9 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   const scenario = createWebShellDaemonScenario({
     capabilities: {
       features: [...standaloneFeatures, 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: WORKSPACE_CWD, primary: true, trusted: true },
+      ],
     },
     standaloneSessions: [
       standaloneSummary(sessionId, 'Independent conversation'),
@@ -561,7 +569,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
       exact: true,
     })
     .first();
-  await expect(sidebar.getByTestId('recent-sessions')).toBeVisible();
+  const recent = sidebar.getByTestId('recent-sessions');
   const group = sidebar.getByTestId('standalone-active-group');
   const toggle = group.getByRole('button', {
     name: 'No-workspace sessions',
@@ -570,10 +578,16 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   });
   const row = group.getByText('Independent conversation', { exact: true });
   await expect(row).toBeVisible();
+  await expect(
+    sidebar.locator('[data-sidebar-workspace]').getByText('Previous Session'),
+  ).toBeVisible();
+  await expect(recent).toHaveCount(0);
   await projects.click();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(group).toBeVisible();
   await expect(row).toBeVisible();
+  await expect(recent.getByText('Previous Session')).toBeVisible();
+  await expect(recent.getByText('Independent conversation')).toHaveCount(0);
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(row).toBeVisible();
@@ -587,6 +601,8 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await projects.click();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(recent.getByText('Independent conversation')).toBeVisible();
+  await expect(recent.getByText('Previous Session')).toHaveCount(0);
   await page.reload();
   await expect(projects).toHaveAttribute('aria-expanded', 'true');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -595,11 +611,11 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
     .getByRole('button', { name: 'Search sessions', exact: true })
     .click();
   const searchDialog = page.getByRole('dialog', {
-    name: 'Search sessions',
+    name: 'Command palette',
     exact: true,
   });
   await searchDialog
-    .getByRole('textbox', { name: 'Search sessions', exact: true })
+    .getByRole('textbox', { name: 'Command palette', exact: true })
     .fill('Independent');
   const searchResult = searchDialog
     .getByRole('option')
@@ -623,7 +639,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   );
 });
 
-test('no-workspace category matches peer header geometry and expansion affordances @smoke', async ({
+test('no-workspace category matches peer header geometry and expansion affordances', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -641,7 +657,12 @@ test('no-workspace category matches peer header geometry and expansion affordanc
   await page.goto('/');
 
   const sidebar = page.getByRole('complementary');
-  const names = ['Pinned', 'Workspaces', 'No-workspace sessions', 'Recent'];
+  const names = [
+    'Pinned',
+    'Workspaces',
+    'No-workspace sessions',
+    'Recent activity',
+  ];
   const toggles = names.map((name) =>
     sidebar.getByRole('button', { name, exact: true }).first(),
   );
@@ -703,7 +724,7 @@ test('no-workspace category matches peer header geometry and expansion affordanc
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 });
 
-test('standalone Recents keeps lifecycle actions on exact standalone routes @smoke', async ({
+test('standalone Recents keeps lifecycle actions on exact standalone routes', async ({
   page,
 }, testInfo) => {
   const currentSessionId = '11111111-1111-4111-8111-111111111111';
@@ -757,7 +778,7 @@ test('standalone Recents keeps lifecycle actions on exact standalone routes @smo
   await expect(
     page.getByText('Renamed conversation', { exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await openSidebarSettings(page);
   await page
     .getByRole('navigation', { name: 'Settings' })
     .getByRole('button', { name: 'Archived conversations', exact: true })
