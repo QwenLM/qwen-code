@@ -74,6 +74,7 @@ it('updates the open declaration list on refresh without probing on toggle', asy
     capabilities: [
       'files/1',
       'files/1',
+      'workspace/files/1',
       'workspace/git/1',
       'terminal/1',
       'private/2',
@@ -103,8 +104,9 @@ it('updates the open declaration list on refresh without probing on toggle', asy
   expect(entries()).toEqual([
     ['Files', 'Declared'],
     ['Directory listing', 'Not declared'],
+    ['Workspace file preview', 'Declared'],
     ['Workspace Git', 'Declared'],
-    ['Foreground shell', 'Not declared'],
+    ['Foreground Shell', 'Not declared'],
     ['Terminal', 'Declared'],
   ]);
   expect(host.textContent).not.toContain('private/2');
@@ -117,6 +119,7 @@ it('updates the open declaration list on refresh without probing on toggle', asy
     'Not declared',
     'Declared',
     'Not declared',
+    'Not declared',
     'Declared',
     'Not declared',
   ]);
@@ -128,8 +131,8 @@ it('updates the open declaration list on refresh without probing on toggle', asy
 
 it.each([
   ['en', undefined, 'Not reported'],
-  ['zh-CN', [], '未报告'],
-  ['zh-TW', ['files/10'], '未回報'],
+  ['zh-CN', [], '未上报'],
+  ['zh-TW', ['files/10'], '未上報'],
   ['ja', [null, 1, ''], '未報告'],
   ['ru', ['private/2'], 'Нет данных'],
   ['ar', 'files/1', 'لم يتم الإبلاغ'],
@@ -153,8 +156,81 @@ it.each([
     expect(host.querySelector('li')?.textContent).toContain(missing);
     expect(host.querySelector('li dl')).toBeNull();
     expect(host.textContent).not.toContain('private/2');
+    expect(host.querySelector('li button')?.textContent).not.toContain(
+      'Last report',
+    );
   },
 );
+
+it.each([
+  ['en', 'Node capabilities', 'Declared', 'Not declared'],
+  ['zh-CN', '节点能力声明', '已声明', '未声明'],
+  ['zh-TW', '節點能力宣告', '已宣告', '未宣告'],
+  ['ja', 'ノードの機能宣言', '宣言済み', '未宣言'],
+  ['ru', 'Возможности узла', 'Заявлено', 'Не заявлено'],
+  ['ar', 'إمكانات العقدة', 'معلنة', 'غير معلنة'],
+] as const)(
+  'renders declared and absent states in %s',
+  async (language, title, declared, absent) => {
+    await renderPage(
+      async (path) =>
+        Response.json(
+          path.startsWith('/v1/personal-workers/nodes')
+            ? {
+                nodes: [
+                  {
+                    nodeId: 'n1',
+                    online: true,
+                    capabilities: [
+                      'files/1',
+                      'workspace/files/1',
+                      'terminal/1',
+                    ],
+                  },
+                ],
+              }
+            : opsBody(),
+        ),
+      language,
+    );
+    const trigger = host.querySelector<HTMLButtonElement>(
+      'li button[aria-expanded]',
+    )!;
+    expect(trigger.textContent).toBe(title);
+    await act(async () => trigger.click());
+    expect(
+      [...host.querySelectorAll('li dl > div')].map(
+        (row) => row.querySelector('dd')?.textContent,
+      ),
+    ).toEqual([declared, absent, declared, absent, absent, declared]);
+  },
+);
+
+it('does not call an unreported offline snapshot a last report', async () => {
+  await renderPage(async (path) =>
+    Response.json(
+      path.startsWith('/v1/personal-workers/nodes')
+        ? {
+            nodes: [
+              {
+                nodeId: 'n1',
+                online: false,
+                status: 'ACTIVE',
+                capabilities: [],
+              },
+            ],
+          }
+        : opsBody(),
+    ),
+  );
+  const trigger = host.querySelector<HTMLButtonElement>(
+    'li button[aria-expanded]',
+  )!;
+  expect(trigger.textContent).toBe('Node capabilities');
+  await act(async () => trigger.click());
+  expect(host.querySelector('li dl')).toBeNull();
+  expect(host.querySelector('li')?.textContent).toContain('Not reported');
+});
 
 it('renders 200 empty as empty rather than unsupported or failure', async () => {
   await renderPage(async (path) =>

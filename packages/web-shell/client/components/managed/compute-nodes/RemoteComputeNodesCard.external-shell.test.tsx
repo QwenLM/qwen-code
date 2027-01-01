@@ -79,7 +79,15 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
 
   it('keeps declarations separate from effective access without extra requests', async () => {
     const nodes = [
-      makeNode({ draining: true }),
+      makeNode({
+        draining: true,
+        capabilities: [
+          'files/1',
+          'workspace/files/1',
+          'fg-shell/1',
+          'terminal/1',
+        ],
+      }),
       makeNode({ nodeId: 'revoked', status: 'REVOKED' }),
     ];
     const request = vi.fn(async (path: string) =>
@@ -92,7 +100,9 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
             },
       ),
     );
-    await renderInShell(<RemoteComputeNodesCard request={request} />);
+    await renderInShell(
+      <RemoteComputeNodesCard request={request} pollingPaused />,
+    );
     expect(
       container.querySelector(
         '[data-testid="compute-node-row-node-mac-1"] [data-node-execution-mode="files-only-server-disabled"]',
@@ -107,12 +117,15 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     )!;
     expect(trigger.getAttribute('aria-label')).toContain('Mac Studio');
     expect(trigger.textContent).not.toContain('Mac Studio');
-    expect(trigger.textContent).toContain('Last report');
+    expect(trigger.textContent).not.toContain('Last report');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(request).toHaveBeenCalledTimes(3);
     await act(async () => trigger.click());
     expect(trigger.parentElement?.textContent).toContain(
-      'Foreground shellDeclared',
+      'Foreground ShellDeclared',
+    );
+    expect(trigger.parentElement?.textContent).toContain(
+      'Workspace file previewDeclared',
     );
     expect(trigger.parentElement?.textContent).toContain(
       'workspace or session',

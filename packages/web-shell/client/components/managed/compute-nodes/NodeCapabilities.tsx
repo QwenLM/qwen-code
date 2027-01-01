@@ -16,6 +16,7 @@ import type { PersonalWorkerNodeState } from './personal-worker-workspace-meta';
 const capabilities = {
   files: 'files/1',
   directory: 'files/list-dir/1',
+  preview: 'workspace/files/1',
   git: 'workspace/git/1',
   shell: 'fg-shell/1',
   terminal: 'terminal/1',
@@ -40,8 +41,9 @@ const labels: Record<WebShellLanguage, Labels> = {
     note: 'Declarations do not guarantee availability or grant workspace or session access.',
     files: 'Files',
     directory: 'Directory listing',
+    preview: 'Workspace file preview',
     git: 'Workspace Git',
-    shell: 'Foreground shell',
+    shell: 'Foreground Shell',
     terminal: 'Terminal',
   },
   'zh-CN': {
@@ -49,10 +51,11 @@ const labels: Record<WebShellLanguage, Labels> = {
     last: '上次报告',
     declared: '已声明',
     absent: '未声明',
-    missing: '未报告',
+    missing: '未上报',
     note: '节点声明不代表当前可用，也不等于工作区或会话授权。',
     files: '文件',
     directory: '列出目录',
+    preview: '工作区文件预览',
     git: '工作区 Git',
     shell: '前台 Shell',
     terminal: '终端',
@@ -62,12 +65,13 @@ const labels: Record<WebShellLanguage, Labels> = {
     last: '上次回報',
     declared: '已宣告',
     absent: '未宣告',
-    missing: '未回報',
-    note: '節點宣告不代表目前可用，也不等於工作區或工作階段授權。',
+    missing: '未上報',
+    note: '節點宣告不代表目前可用，也不等於工作區或會話授權。',
     files: '檔案',
     directory: '列出目錄',
+    preview: '工作區檔案預覽',
     git: '工作區 Git',
-    shell: '前景 Shell',
+    shell: '前臺 Shell',
     terminal: '終端機',
   },
   ja: {
@@ -79,6 +83,7 @@ const labels: Record<WebShellLanguage, Labels> = {
     note: '宣言は現在の利用可否やワークスペースまたはセッションのアクセス権を保証しません。',
     files: 'ファイル',
     directory: 'ディレクトリ一覧',
+    preview: 'ワークスペースのファイルプレビュー',
     git: 'ワークスペースの Git',
     shell: 'フォアグラウンドシェル',
     terminal: 'ターミナル',
@@ -92,6 +97,7 @@ const labels: Record<WebShellLanguage, Labels> = {
     note: 'Заявленные возможности не гарантируют доступность и не дают прав на рабочую область или сеанс.',
     files: 'Файлы',
     directory: 'Просмотр каталогов',
+    preview: 'Просмотр файлов рабочей области',
     git: 'Git рабочей области',
     shell: 'Оболочка переднего плана',
     terminal: 'Терминал',
@@ -105,6 +111,7 @@ const labels: Record<WebShellLanguage, Labels> = {
     note: 'الإمكانات المعلنة لا تضمن التوفر ولا تمنح صلاحيات في مساحة العمل أو الجلسة.',
     files: 'الملفات',
     directory: 'عرض محتويات المجلد',
+    preview: 'معاينة ملفات مساحة العمل',
     git: 'Git لمساحة العمل',
     shell: 'الصدفة الأمامية',
     terminal: 'الطرفية',
@@ -125,12 +132,10 @@ export function NodeCapabilities({
   const { language } = useI18n();
   if (state === 'REVOKED') return null;
   const copy = labels[language] ?? labels.en;
-  const hasReport =
-    Array.isArray(reported) &&
-    keys.some((key) => reported.includes(capabilities[key]));
+  const hasReport = keys.some((key) => reported.includes(capabilities[key]));
 
   const title =
-    state !== 'ONLINE' && hasReport
+    state !== 'ONLINE' && state !== 'DRAINING' && hasReport
       ? `${copy.title} · ${copy.last}`
       : copy.title;
 
