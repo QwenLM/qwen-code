@@ -7,6 +7,7 @@
 
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   renderHook,
@@ -16,8 +17,10 @@ import {
 import { useState } from 'react';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
 import { ManagedSessionActions } from './ManagedSessionActions';
-import { I18nProvider } from '../../i18n';
-import { describe, expect, it, vi } from 'vitest';
+import { getTranslator, I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { TOAST_REQUEST_EVENT, WindowToastHost } from '../ToastHost';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -63,6 +66,8 @@ function makeGitHubPrs(
 }
 
 describe('useManagedGitHubPrs', () => {
+  afterEach(cleanup);
+
   it.each([true, false])(
     'restores the preview trigger after closing (switch to full: %s)',
     (openFull) => {
@@ -440,114 +445,478 @@ describe('useManagedGitHubPrs', () => {
     expect(result.current.githubPrsWorkspace).toBeUndefined();
   });
 
+  const pr = { number: 42, url: 'https://github.com/org/app/pull/42' };
+  const added = { number: 73, url: 'https://github.com/org/app/pull/73' };
+  const alpha = { ...session('sess-a'), prs: [pr] };
+  const beta = {
+    ...session('sess-b'),
+    workspace: { workspaceId: 'pw_example', cwdRelative: '.' },
+    prs: [{ number: 9, url: 'https://github.com/org/tests/pull/9' }],
+  };
+  type PrSnapshot = { sessionId: string; prs: typeof alpha.prs };
+
+  function renderPrs(api: ReturnType<typeof makeGitHubPrs>) {
+    const applyOpenSessionPrs = vi.fn();
+    const initialProps = {
+      provider: makeProvider(api),
+      clientId: 'client-1',
+      workspaceId: 'ws-1',
+      interactive: true,
+    };
+    const scope = document.createElement('div');
+    const hook = renderHook(
+      (props) => {
+        const [sessions, setSessions] = useState<ManagedAgentSessionSummary[]>([
+          alpha,
+          beta,
+        ]);
+        const [listRevision, setListRevision] = useState(0);
+        const controller = useManagedGitHubPrs({
+          ...props,
+          t: getTranslator('en'),
+          setSessions,
+          setListRevision,
+          applyOpenSessionPrs,
+        });
+        return { ...controller, sessions, listRevision };
+      },
+      {
+        initialProps,
+        wrapper: ({ children }) => (
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={scope}>
+              {children}
+              <WindowToastHost scope={scope} />
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>
+        ),
+      },
+    );
+    return { ...hook, initialProps, applyOpenSessionPrs, scope };
+  }
+
   it('clears the target row badges when a refresh returns no pull requests', async () => {
     const refreshSessionPrs = vi
       .fn()
       .mockResolvedValue({ sessionId: 'sess-a', prs: [] });
-    const provider = makeProvider(makeGitHubPrs({ refreshSessionPrs }));
-    const applyOpenSessionPrs = vi.fn();
-    const initialSessions: ManagedAgentSessionSummary[] = [
-      {
-        ...session('sess-a'),
-        prs: [
-          {
-            number: 88,
-            url: 'https://github.com/org/repo/pull/88',
-            state: 'open',
-          },
-        ],
-      },
-      {
-        ...session('sess-b'),
-        prs: [
-          {
-            number: 9,
-            url: 'https://github.com/org/repo/pull/9',
-            state: 'open',
-          },
-        ],
-      },
-    ];
-
-    const { result } = renderHook(() => {
-      const [sessions, setSessions] = useState(initialSessions);
-      const [listRevision, setListRevision] = useState(0);
-      const controller = useManagedGitHubPrs({
-        provider,
-        interactive: true,
-        clientId: 'client-1',
-        t: (key) => key,
-        setSessions,
-        setListRevision,
-        applyOpenSessionPrs,
-      });
-      return { controller, sessions, listRevision };
-    });
-
-    const actions = result.current.controller.sessionActions(
-      initialSessions[0]!,
+    const { result, applyOpenSessionPrs } = renderPrs(
+      makeGitHubPrs({ refreshSessionPrs }),
     );
-    await act(async () => {
-      actions.onRefreshPrs?.();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
+    await act(async () => result.current.sessionActions(alpha).onRefreshPrs!());
     expect(refreshSessionPrs).toHaveBeenCalledWith('sess-a', {
       clientId: 'client-1',
     });
     expect(applyOpenSessionPrs).toHaveBeenCalledWith('sess-a', []);
     expect(result.current.sessions[0]?.prs).toBeUndefined();
-    expect(result.current.sessions[1]?.prs).toEqual(initialSessions[1]!.prs);
+    expect(result.current.sessions[1]?.prs).toEqual(beta.prs);
     expect(result.current.listRevision).toBe(1);
   });
 
-  it('keeps existing bound pull requests when a refresh rejects', async () => {
-    const refreshSessionPrs = vi
-      .fn()
-      .mockRejectedValue(new Error('refresh failed'));
-    const provider = makeProvider(makeGitHubPrs({ refreshSessionPrs }));
-    const applyOpenSessionPrs = vi.fn();
-    const initialSessions: ManagedAgentSessionSummary[] = [
-      {
-        ...session('sess-a'),
-        prs: [
-          {
-            number: 88,
-            url: 'https://github.com/org/repo/pull/88',
-            state: 'open',
-          },
-        ],
-      },
-    ];
+  it.each([beta, { prs: [] }, { sessionId: alpha.sessionId }])(
+    'rejects an invalid refresh snapshot without touching either session (%#)',
+    async (snapshot) => {
+      const { result, applyOpenSessionPrs } = renderPrs(
+        makeGitHubPrs({
+          refreshSessionPrs: vi.fn().mockResolvedValue(snapshot),
+        }),
+      );
+      await act(async () =>
+        result.current.sessionActions(alpha).onRefreshPrs!(),
+      );
+      expect(result.current.sessions).toEqual([alpha, beta]);
+      expect(result.current.listRevision).toBe(0);
+      expect(applyOpenSessionPrs).not.toHaveBeenCalled();
+      expect(screen.getByRole('status').textContent).toMatch(/failed/i);
+    },
+  );
 
-    const { result } = renderHook(() => {
-      const [sessions, setSessions] = useState(initialSessions);
-      const [listRevision, setListRevision] = useState(0);
-      const controller = useManagedGitHubPrs({
-        provider,
-        interactive: true,
-        clientId: 'client-1',
-        t: (key) => key,
-        setSessions,
-        setListRevision,
-        applyOpenSessionPrs,
-      });
-      return { controller, sessions, listRevision };
-    });
-
-    const actions = result.current.controller.sessionActions(
-      initialSessions[0]!,
+  it('never revives an unbound PR when a pre-unbind refresh arrives late', async () => {
+    const refresh = Promise.withResolvers<PrSnapshot>();
+    const { result, applyOpenSessionPrs } = renderPrs(
+      makeGitHubPrs({
+        refreshSessionPrs: vi.fn(() => refresh.promise),
+        unbindSessionPr: vi
+          .fn()
+          .mockResolvedValue({ sessionId: 'sess-a', prs: [] }),
+      }),
     );
-    await act(async () => {
-      actions.onRefreshPrs?.();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    const actions = result.current.sessionActions(alpha);
+    act(() => {
+      actions.onRefreshPrs!();
+      actions.onBindPr!();
     });
+    await act(() => result.current.unbind(pr));
+    expect(result.current.sessions[0]?.prs).toBeUndefined();
+    await act(async () => refresh.resolve(alpha));
+    expect(result.current.sessions[0]?.prs).toBeUndefined();
+    expect(result.current.bindPrTarget).toMatchObject({
+      sessionId: 'sess-a',
+      prs: undefined,
+    });
+    expect(applyOpenSessionPrs.mock.calls).toEqual([['sess-a', []]]);
+    expect(result.current.listRevision).toBe(1);
+  });
 
-    expect(refreshSessionPrs).toHaveBeenCalledWith('sess-a', {
-      clientId: 'client-1',
+  it('protects a bind from overlapping refreshes but accepts a subsequent refresh', async () => {
+    const bind = Promise.withResolvers<PrSnapshot>();
+    const stale = Promise.withResolvers<PrSnapshot>();
+    const bound = { sessionId: 'sess-a', prs: [pr, added] };
+    const merged = { ...added, state: 'merged' };
+    const refreshSessionPrs = vi.fn(() => stale.promise);
+    const { result, applyOpenSessionPrs } = renderPrs(
+      makeGitHubPrs({
+        bindSessionPr: vi.fn(() => bind.promise),
+        refreshSessionPrs,
+      }),
+    );
+    const actions = result.current.sessionActions(alpha);
+    act(() => {
+      actions.onRefreshPrs!();
+      actions.onBindPr!();
+    });
+    act(() => {
+      void result.current.bind(added);
+    });
+    act(() => {
+      result.current.closeBind();
+      actions.onRefreshPrs!();
+    });
+    expect(screen.getByRole('status').textContent).toContain(
+      'bindings are changing',
+    );
+    expect(refreshSessionPrs).toHaveBeenCalledTimes(1);
+    await act(async () => bind.resolve(bound));
+    await act(async () => stale.resolve(alpha));
+    expect(result.current.sessions[0]?.prs).toEqual(bound.prs);
+    expect(applyOpenSessionPrs.mock.calls).toEqual([['sess-a', bound.prs]]);
+    refreshSessionPrs.mockResolvedValue({
+      sessionId: 'sess-a',
+      prs: [pr, merged],
+    });
+    await act(async () => actions.onRefreshPrs!());
+    expect(result.current.sessions[0]?.prs).toEqual([pr, merged]);
+    expect(result.current.listRevision).toBe(2);
+  });
+
+  it.each(['bind', 'unbind'] as const)(
+    'ignores a late %s after a newer write in the same session',
+    async (first) => {
+      const pending = Promise.withResolvers<PrSnapshot>();
+      const bound = { sessionId: 'sess-a', prs: [pr, added] };
+      const unbound = { sessionId: 'sess-a', prs: [] };
+      const { result, applyOpenSessionPrs } = renderPrs(
+        makeGitHubPrs({
+          bindSessionPr: vi
+            .fn()
+            .mockReturnValue(
+              first === 'bind' ? pending.promise : Promise.resolve(bound),
+            ),
+          unbindSessionPr: vi
+            .fn()
+            .mockReturnValue(
+              first === 'unbind' ? pending.promise : Promise.resolve(unbound),
+            ),
+        }),
+      );
+      const open = result.current.sessionActions(alpha).onBindPr!;
+      act(open);
+      act(() => {
+        void (first === 'bind'
+          ? result.current.bind(added)
+          : result.current.unbind(pr));
+      });
+      act(() => {
+        result.current.closeBind();
+        open();
+      });
+      await act(() =>
+        first === 'bind'
+          ? result.current.unbind(pr)
+          : result.current.bind(added),
+      );
+      await act(async () =>
+        pending.resolve(first === 'bind' ? bound : unbound),
+      );
+      const expected = first === 'bind' ? [] : bound.prs;
+      expect(result.current.sessions[0]?.prs ?? []).toEqual(expected);
+      expect(applyOpenSessionPrs.mock.calls).toEqual([['sess-a', expected]]);
+      expect(result.current.listRevision).toBe(1);
+      expect(result.current.bindPrTarget?.sessionId).toBe(
+        first === 'bind' ? 'sess-a' : undefined,
+      );
+      expect(result.current.bindPrTarget?.prs).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['bind', 'success'],
+    ['bind', 'failure'],
+    ['unbind', 'success'],
+    ['unbind', 'failure'],
+  ] as const)(
+    'keeps a successful %s when the next bind fails (%s first)',
+    async (operation, first) => {
+      const write = Promise.withResolvers<PrSnapshot>();
+      const failed = Promise.withResolvers<never>();
+      const bindSessionPr = vi.fn();
+      if (operation === 'bind')
+        bindSessionPr.mockReturnValueOnce(write.promise);
+      bindSessionPr.mockReturnValueOnce(failed.promise);
+      const { result, applyOpenSessionPrs } = renderPrs(
+        makeGitHubPrs({
+          bindSessionPr,
+          unbindSessionPr: vi.fn(() => write.promise),
+        }),
+      );
+      const open = result.current.sessionActions(alpha).onBindPr!;
+      act(open);
+      act(() => {
+        if (operation === 'bind') void result.current.bind(added);
+        else void result.current.unbind(pr);
+      });
+      act(() => {
+        result.current.closeBind();
+        open();
+      });
+      act(() => {
+        void result.current.bind({ ref: '99' });
+      });
+      const prs = operation === 'bind' ? [pr, added] : [];
+      const succeed = () => write.resolve({ sessionId: alpha.sessionId, prs });
+      const fail = () => failed.reject(new Error('missing #99'));
+      await act(async () => (first === 'success' ? succeed() : fail()));
+      expect(result.current.bindPrBusy).toBe(first === 'success');
+      await act(async () => (first === 'success' ? fail() : succeed()));
+      expect(result.current.bindPrError).toContain('missing #99');
+      expect(result.current.bindPrTarget?.sessionId).toBe(alpha.sessionId);
+      expect(result.current.bindPrTarget?.prs ?? []).toEqual(prs);
+      expect(result.current.sessions[0]?.prs ?? []).toEqual(prs);
+      expect(applyOpenSessionPrs.mock.calls).toEqual([[alpha.sessionId, prs]]);
+      expect(result.current.listRevision).toBe(1);
+    },
+  );
+
+  it('keeps a newer bind busy through an old failure and releases it for retry', async () => {
+    const old = Promise.withResolvers<PrSnapshot>();
+    const latest = Promise.withResolvers<PrSnapshot>();
+    const api = makeGitHubPrs({
+      unbindSessionPr: vi.fn(() => old.promise),
+      bindSessionPr: vi
+        .fn()
+        .mockReturnValueOnce(latest.promise)
+        .mockResolvedValue({ sessionId: 'sess-a', prs: [pr, added] }),
+    });
+    const { result } = renderPrs(api);
+    const open = result.current.sessionActions(alpha).onBindPr!;
+    act(open);
+    act(() => {
+      void result.current.unbind(pr);
+    });
+    act(() => {
+      result.current.closeBind();
+      open();
+    });
+    act(() => {
+      void result.current.bind({ ref: '73' });
+    });
+    await act(async () => old.reject(new Error('outdated')));
+    expect(result.current.bindPrBusy).toBe(true);
+    expect(result.current.bindPrError).toBeUndefined();
+    await act(async () => latest.reject(new Error('current')));
+    expect(result.current.bindPrBusy).toBe(false);
+    expect(result.current.bindPrError).toContain('current');
+    expect(result.current.listRevision).toBe(0);
+    await act(() => result.current.bind(added));
+    expect(result.current.sessions[0]?.prs).toEqual([pr, added]);
+    expect(result.current.bindPrError).toBeUndefined();
+    expect(result.current.bindPrTarget).toBeUndefined();
+  });
+
+  it('accepts both workspaces’ writes without closing the other session’s dialog', async () => {
+    const bind = Promise.withResolvers<PrSnapshot>();
+    const unbind = Promise.withResolvers<PrSnapshot>();
+    const api = makeGitHubPrs({
+      bindSessionPr: vi.fn(() => bind.promise),
+      unbindSessionPr: vi.fn(() => unbind.promise),
+    });
+    const { result, initialProps, rerender, applyOpenSessionPrs } =
+      renderPrs(api);
+    const toBind = { ...added, state: 'open' as const, role: 'review' };
+    const toRemove = { ...beta.prs[0]!, state: 'closed' };
+    act(() => result.current.sessionActions(alpha).onBindPr!());
+    act(() => {
+      void result.current.bind(toBind);
+    });
+    rerender({ ...initialProps, workspaceId: beta.workspace.workspaceId });
+    act(() => result.current.sessionActions(beta).onBindPr!());
+    act(() => {
+      void result.current.unbind(toRemove);
+    });
+    expect(api.bindSessionPr).toHaveBeenCalledWith(
+      { sessionId: 'sess-a', ...added, state: 'open' },
+      { clientId: 'client-1' },
+    );
+    expect(api.unbindSessionPr).toHaveBeenCalledWith(
+      { sessionId: 'sess-b', ...beta.prs[0] },
+      { clientId: 'client-1' },
+    );
+    await act(async () =>
+      bind.resolve({ sessionId: 'sess-a', prs: [pr, added] }),
+    );
+    expect(result.current.bindPrTarget).toEqual(beta);
+    expect(result.current.unbindingPrNumber).toBe(9);
+    await act(async () => unbind.resolve({ sessionId: 'sess-b', prs: [] }));
+    expect(result.current.sessions.map((s) => s.prs)).toEqual([
+      [pr, added],
+      undefined,
+    ]);
+    expect(result.current.unbindingPrNumber).toBeNull();
+    expect(result.current.listRevision).toBe(2);
+    expect(applyOpenSessionPrs.mock.calls).toEqual([
+      ['sess-a', [pr, added]],
+      ['sess-b', []],
+    ]);
+  });
+
+  it('orders refreshes independently and ignores superseded failures', async () => {
+    const first = Promise.withResolvers<PrSnapshot>();
+    const second = Promise.withResolvers<PrSnapshot>();
+    const api = makeGitHubPrs({
+      refreshSessionPrs: vi
+        .fn()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise)
+        .mockResolvedValueOnce({ sessionId: 'sess-b', prs: [] })
+        .mockResolvedValueOnce({ sessionId: 'sess-a', prs: [added] }),
+    });
+    const { result, applyOpenSessionPrs } = renderPrs(api);
+    const refresh = result.current.sessionActions(alpha).onRefreshPrs!;
+    await act(async () => {
+      refresh();
+      refresh();
+      result.current.sessionActions(beta).onRefreshPrs!();
+      refresh();
+    });
+    await act(async () => {
+      first.resolve(alpha);
+      second.reject(new Error('outdated'));
+    });
+    expect(result.current.sessions.map((s) => s.prs)).toEqual([
+      [added],
+      undefined,
+    ]);
+    expect(result.current.listRevision).toBe(2);
+    expect(applyOpenSessionPrs).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it.each(['provider', 'client', 'interactive'] as const)(
+    'invalidates pending and captured actions when %s changes and returns',
+    async (change) => {
+      const write = Promise.withResolvers<PrSnapshot>();
+      const read = Promise.withResolvers<PrSnapshot>();
+      const reload = Promise.withResolvers<PrSnapshot>();
+      const api = makeGitHubPrs({
+        unbindSessionPr: vi.fn(() => write.promise),
+        refreshSessionPrs: vi
+          .fn()
+          .mockReturnValueOnce(read.promise)
+          .mockReturnValueOnce(reload.promise),
+      });
+      const { result, initialProps, rerender, applyOpenSessionPrs } =
+        renderPrs(api);
+      const captured = result.current.sessionActions(beta);
+      act(() => result.current.sessionActions(alpha).onBindPr!());
+      act(() => {
+        void result.current.unbind(pr);
+        captured.onRefreshPrs!();
+      });
+      rerender({
+        ...initialProps,
+        ...{
+          provider: { provider: makeProvider(api) },
+          client: { clientId: 'client-2' },
+          interactive: { interactive: false },
+        }[change],
+      });
+      rerender(initialProps);
+      act(() => {
+        captured.onBindPr!();
+        captured.onRefreshPrs!();
+      });
+      expect(api.refreshSessionPrs).toHaveBeenCalledTimes(1);
+      expect(result.current.bindPrTarget).toBeUndefined();
+      expect(result.current.unbindingPrNumber).toBeNull();
+      act(() => result.current.sessionActions(beta).onRefreshPrs!());
+      await act(async () => {
+        write.resolve({ sessionId: 'sess-a', prs: [] });
+        read.resolve({ sessionId: 'sess-b', prs: [] });
+      });
+      expect(result.current.sessions).toEqual([alpha, beta]);
+      expect(result.current.listRevision).toBe(0);
+      expect(applyOpenSessionPrs).not.toHaveBeenCalled();
+      await act(async () =>
+        reload.resolve({ sessionId: 'sess-b', prs: [added] }),
+      );
+      expect(result.current.sessions[1]?.prs).toEqual([added]);
+      expect(result.current.listRevision).toBe(1);
+    },
+  );
+
+  it('ignores a bind and refresh failure after unmount', async () => {
+    const bind = Promise.withResolvers<PrSnapshot>();
+    const refresh = Promise.withResolvers<PrSnapshot>();
+    const { result, unmount, applyOpenSessionPrs, scope } = renderPrs(
+      makeGitHubPrs({
+        bindSessionPr: vi.fn(() => bind.promise),
+        refreshSessionPrs: vi.fn(() => refresh.promise),
+      }),
+    );
+    const notice = vi.fn();
+    scope.addEventListener(TOAST_REQUEST_EVENT, notice);
+    act(() => result.current.sessionActions(alpha).onBindPr!());
+    act(() => {
+      void result.current.bind(added);
+      result.current.sessionActions(beta).onRefreshPrs!();
+    });
+    unmount();
+    await act(async () => {
+      bind.resolve({ sessionId: 'sess-a', prs: [pr, added] });
+      refresh.reject(new Error('outdated'));
     });
     expect(applyOpenSessionPrs).not.toHaveBeenCalled();
-    expect(result.current.sessions[0]?.prs).toEqual(initialSessions[0]!.prs);
-    expect(result.current.listRevision).toBe(0);
+    expect(notice).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['workspace_github_unsupported', /not support/i],
+    ['github_credential_required', /credentials/i],
+    ['other', /failed/i],
+  ] as const)(
+    'keeps bindings and reports %s in the requesting shell',
+    async (code, message) => {
+      const failure = Object.assign(new Error('private error detail'), {
+        status: 409,
+        code,
+      });
+      const api = makeGitHubPrs({
+        refreshSessionPrs: vi.fn().mockRejectedValue(failure),
+      });
+      const { result, applyOpenSessionPrs } = renderPrs(api);
+      await act(async () =>
+        result.current.sessionActions(beta).onRefreshPrs!(),
+      );
+      expect(api.refreshSessionPrs).toHaveBeenCalledWith('sess-b', {
+        clientId: 'client-1',
+      });
+      expect(api.getCredentialStatus).not.toHaveBeenCalled();
+      expect(result.current.sessions[1]?.prs).toEqual(beta.prs);
+      expect(result.current.listRevision).toBe(0);
+      expect(applyOpenSessionPrs).not.toHaveBeenCalled();
+      const toast = screen.getByRole('status').textContent;
+      expect(toast).toContain(beta.title);
+      expect(toast).toMatch(message);
+      expect(toast).not.toContain(failure.message);
+    },
+  );
 });

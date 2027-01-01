@@ -24,6 +24,11 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { translateWindowsWorkspaceForPosixSandbox } from '@qwen-code/acp-bridge/workspacePaths';
 import {
+  DELEGATION_ENV,
+  isDelegationFileSourced,
+  scrubFileSourcedDelegation,
+} from './managed-local-delegation-env.js';
+import {
   writeStderrLine,
   writeStderrLineSafe,
   writeStdoutLine,
@@ -129,6 +134,12 @@ import { shouldEnableManagedLocalAot } from './managed-local-aot.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
+const DELEGATION_PROPERTY =
+  'qwen.managed-agent.harness.cross-workspace-delegation-enabled';
+const DELEGATION_PROPERTY_COMPACT = DELEGATION_PROPERTY.replace(
+  /[.-]/g,
+  '',
+).toUpperCase();
 const HARNESS_RESTART_WINDOW_MS = 60_000;
 const HARNESS_MAX_RESTARTS_IN_WINDOW = 3;
 const HARNESS_RESTART_BACKOFF_MS = [1_000, 2_000, 4_000] as const;
@@ -257,6 +268,7 @@ export function managedLocalJavaEnvironment(
     externalWorkspaceCompanionEnabled?: boolean;
     externalWorkspaceShellEnabled?: boolean;
   },
+  crossWorkspaceDelegationEnabled?: boolean,
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const internalPort = options?.internalPort;
@@ -283,14 +295,18 @@ export function managedLocalJavaEnvironment(
       // `MANAGEMENT_SERVER_PORT` would otherwise override the loopback and
       // approval-mode pins or move actuator off the probed main port.
       const normalized = name.replace(/\./g, '_').toUpperCase();
+      const canonical = normalized.replace(/[-_]/g, '');
       return (
         !JVM_LAUNCH_ENV_KEYS.has(normalized) &&
-        normalized.replace(/[-_]/g, '') !==
-          'QWENMANAGEDLOCALLOOPBACKADMISSION' &&
+        canonical !== 'QWENMANAGEDLOCALLOOPBACKADMISSION' &&
+        canonical !== 'QWENMANAGEDAGENTRUNTIMEBROKEREXTERNALUSERSHELL' &&
+        canonical !== 'QWENMANAGEDAGENTRUNTIMEBROKEREXTERNALWEBTERMINAL' &&
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
         !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
+        normalized !== DELEGATION_ENV &&
+        normalized.replace(/[-_]/g, '') !== DELEGATION_PROPERTY_COMPACT &&
         !isManagedLocalWorkerGatewayEnvKey(name) &&
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
           normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
@@ -329,11 +345,17 @@ export function managedLocalJavaEnvironment(
       'server.address': '127.0.0.1',
       'server.port': String(state.javaPort),
       'qwen.managed-agent.harness.approval-mode': resolvedApprovalMode,
+      [DELEGATION_PROPERTY]:
+        typeof crossWorkspaceDelegationEnabled === 'boolean'
+          ? crossWorkspaceDelegationEnabled
+          : undefined,
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
       'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
+      'qwen.managed-agent.runtime-broker.external-user-shell': false,
+      'qwen.managed-agent.runtime-broker.external-web-terminal': false,
       ...(hasExplicitComponentTimingsEnv
         ? {}
         : {
@@ -356,6 +378,7 @@ export function managedLocalJavaEnvironment(
       ...(externalWorkspaceCompanionEnabled
         ? {
             'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+            'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
           }
         : {}),
       ...(externalWorkspaceShellEnabled
@@ -404,7 +427,10 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: state.brokerToken,
     QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER: 'local-process',
     ...(externalWorkspaceCompanionEnabled
-      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
+      ? {
+          QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+          QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED: 'true',
+        }
       : {}),
     QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'true',
     QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
@@ -589,8 +615,13 @@ export async function runManagedLocalServe(
   const fallbackCwd = process.cwd();
   const validated = validateManagedLocalFrontDoorConfig(options, fallbackCwd);
   const { approvalMode } = validated;
+  // Pin this decision across execve: channel loading can later populate
+  // process.env from a workspace file, and execve loses that provenance.
+  const deploymentEnv = process.env;
+  const crossWorkspaceDelegationEnabled =
+    deploymentEnv[DELEGATION_ENV] === 'true' && !isDelegationFileSourced();
   const profile = resolveManagedLocalSecurityProfile(
-    process.env,
+    deploymentEnv,
     validated.hostname,
     options.team,
     options.channelSelection !== undefined,
@@ -676,6 +707,8 @@ export async function runManagedLocalServe(
       ...process.env,
       QWEN_SERVE_PROCESS_STARTED_AT: `${process.pid}:${inheritedProcessStartedAt}`,
     };
+    scrubFileSourcedDelegation(recoveryEnv);
+    recoveryEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
     for (const key of [
       'QWEN_CODE_MANAGED_NPM_PIN',
       'QWEN_CODE_STARTUP_VERSION',
@@ -1101,7 +1134,9 @@ export async function runManagedLocalServe(
     );
     const harnessBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
       Object.entries(launcherBaseEnv).filter(
-        ([name]) => !isManagedLocalDatabaseEnvKey(name, database),
+        ([name]) =>
+          name.toUpperCase() !== DELEGATION_ENV &&
+          !isManagedLocalDatabaseEnvKey(name, database),
       ),
     );
     const harnessGitCeilingDirectories = withGitCeilingDirectories(
@@ -1326,6 +1361,7 @@ export async function runManagedLocalServe(
               : {}),
           }
         : undefined,
+      crossWorkspaceDelegationEnabled,
     );
     Object.assign(javaEnv, workerGatewayJavaEnv);
     if (profile) {
@@ -1807,6 +1843,8 @@ export async function runManagedLocalServe(
         ...launcherBaseEnv,
         ...Object.fromEntries(scrubbedDatabaseEnv),
       };
+      scrubFileSourcedDelegation(restartEnv);
+      restartEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
       let updateTeardownStarted = false;
       const baseRestarter = createDaemonUpdateRestarter({
         argv: deps.updateRestartArgv,

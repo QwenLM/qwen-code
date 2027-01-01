@@ -25,6 +25,7 @@ import { useI18n } from '../../i18n';
 import { ArrowKeyHistoryContext } from '../../WebShellContexts';
 import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
 import { useThemePresets } from '../../themeContext';
+import { runNavigationWithGuard } from '../../unsaved-navigation-guard';
 import { isItemVisible } from '../../settings';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { SearchDialogShell } from '../../sidebar-core/SearchDialogShell';
@@ -546,16 +547,20 @@ export function SessionSearchDialog({
 
   const select = useCallback(
     (entry: SearchEntry) => {
-      onClose();
-      onSelect(entry);
+      runNavigationWithGuard(() => {
+        onClose();
+        onSelect(entry);
+      });
     },
     [onClose, onSelect],
   );
 
   const selectManaged = useCallback(
     (candidate: ManagedSidebarSearchCandidate) => {
-      onClose();
-      candidate.onSelect();
+      runNavigationWithGuard(() => {
+        onClose();
+        candidate.onSelect();
+      });
     },
     [onClose],
   );
@@ -564,29 +569,40 @@ export function SessionSearchDialog({
     (item: LocalPaletteItem, forceExecute = false) => {
       if (item.kind === 'action') {
         if (item.disabled) return;
-        recordUsage(item.id);
-        onClose();
-        item.run();
+        const activate = () => {
+          recordUsage(item.id);
+          onClose();
+          item.run();
+        };
+        if (item.navigates === false) {
+          activate();
+        } else {
+          runNavigationWithGuard(activate);
+        }
         return;
       }
       if (item.kind === 'setting') {
+        runNavigationWithGuard(() => {
+          recordUsage(item.id);
+          if (commandPalette?.onOpenSettingTarget) {
+            suppressRestoreFocusRef.current = true;
+          }
+          onClose();
+          commandPalette?.onOpenSettingTarget?.(item.target);
+        });
+        return;
+      }
+      runNavigationWithGuard(() => {
         recordUsage(item.id);
-        if (commandPalette?.onOpenSettingTarget) {
+        if (commandPalette?.onRunCommand) {
           suppressRestoreFocusRef.current = true;
         }
         onClose();
-        commandPalette?.onOpenSettingTarget?.(item.target);
-        return;
-      }
-      recordUsage(item.id);
-      if (commandPalette?.onRunCommand) {
-        suppressRestoreFocusRef.current = true;
-      }
-      onClose();
-      commandPalette?.onRunCommand?.(
-        item.command,
-        forceExecute || item.autoExecute ? 'execute' : 'insert',
-      );
+        commandPalette?.onRunCommand?.(
+          item.command,
+          forceExecute || item.autoExecute ? 'execute' : 'insert',
+        );
+      });
     },
     [commandPalette, onClose, recordUsage],
   );

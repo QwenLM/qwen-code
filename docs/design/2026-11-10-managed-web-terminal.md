@@ -90,7 +90,7 @@ single process owner.
 
 ### Worker terminal endpoint
 
-The worker (`packages/cli/src/serve/managed-runtime-attestation-worker.ts`)
+The worker (`packages/serve/src/managed-runtime-attestation-worker.ts`)
 gains one terminal route on its private HTTP surface, authenticated with the
 existing bearer/lease protocol and listed in the owned-route gate inventory.
 Because the server sets short request timeouts (`requestTimeout`,
@@ -108,6 +108,24 @@ scrollback, `IDLE_RECLAIM_MS` (15 minutes) detached reclaim, 64 KiB pending
 input, 8 MiB socket backpressure ceiling, 15 s heartbeat, dimensions capped
 at 1000. A per-Session cap of 4 terminals applies within the worker-wide 8
 (confirmed 2026-11-10).
+
+For a new boot v2 PTY, the relay's `cwd` is the Harness Session selector,
+never a path. `TerminalHolds` acquires `terminal-` followed by the lowercase
+SHA-256 hex of `sessionId:terminalId`. Before upgrading, the worker looks up
+that Runtime Session in the authenticated slot and resolves its active,
+installed binding through the same mount checks as model tools. A missing,
+inactive or unverifiable directory refuses the upgrade instead of spawning
+in the parent repository. A direct relay can abandon a new hold. The worker
+also keeps a failed-start receipt for drain if an intermediary has already
+accepted the outer WebSocket. If every waiting upgrade disconnects before the
+lookup resolves, the worker records the failed start and discards the late
+result. A remaining connected waiter keeps the lookup alive. A refusal at
+either the Session or worker terminal limit also leaves a failed-start
+receipt, which a later admission of the same terminal replaces. Reconnect
+and termination use the original PTY directory. Boot v1 keeps its fixed
+workspace cwd. Verify `pwd` against model tools at the root, in a
+subdirectory and in a Git worktree on
+standalone and pooled workers.
 
 The worker advertises the terminal capability in its boot capability digest.
 The digest is a frozen binding input (see Constraints), so this ships as a
