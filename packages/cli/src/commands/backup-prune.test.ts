@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { readFile, writeFile } from 'node:fs/promises';
+import { lstat, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -13,12 +13,29 @@ import {
 } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { spaceStats } from '@qwen-code/serve/backup/space-stats.js';
+import { BACKUP_SOURCES } from '@qwen-code/serve/backup/sources.js';
 import {
   repository,
   runBackup,
   setupBackup,
 } from '../test-utils/backup-fixture.js';
-import { previewPrune } from './backup-prune.js';
+import { previewPrune, PreviewPolicyError } from './backup-prune.js';
+
+async function fingerprint(dir: string) {
+  const entries: string[] = [];
+  async function walk(current: string): Promise<void> {
+    for (const name of (await readdir(current)).sort()) {
+      const file = join(current, name);
+      const stat = await lstat(file);
+      entries.push(
+        `${file.slice(dir.length)} ${stat.isDirectory() ? 'd' : 'f'} ${stat.size} ${stat.nlink} ${stat.mode} ${stat.mtimeMs} ${stat.ctimeMs}`,
+      );
+      if (stat.isDirectory()) await walk(file);
+    }
+  }
+  await walk(dir);
+  return entries;
+}
 
 async function fixture() {
   const { target, key } = await setupBackup();
@@ -67,12 +84,13 @@ it('requires one explicit preview and canonical positive safe retention counts',
     ['--no-dry-run', ...valid],
     [...valid, '--dryRun'],
     [...valid, '--apply'],
-    [...valid, 'extra'],
     [...valid, '--from', target],
     [...valid, '--keep-last=2'],
     [...valid, '--keepLast=2'],
     [...valid, '--keep--last=2'],
     [...valid, '--keep-last.value=2'],
+    [...valid, 'extra'],
+    [...valid, '--', 'extra'],
     ['--dry-run', '--keep-daily=1', '--keep-daily=1'],
     ['--dry-run', '--keep-weekly=1', '--keep-weekly=2'],
     ['--dry-run', '--keep-monthly=1', '--keep-monthly=2'],
@@ -194,6 +212,21 @@ it('protects each source, ordinary-only snapshots and all latest ties', async ()
   });
 });
 
+it('does not let a Managed snapshot displace the latest ordinary-only snapshot', async () => {
+  const { create, prune } = await fixture();
+  const ordinary = await create(1, 'global');
+  const sessions = await create(2, 'global', 'sessions');
+  const managed = await create(3, 'managed');
+  for (const bucketArgs of [
+    ['--keep-last', '1'],
+    ['--keep-daily', '1'],
+  ]) {
+    const report = await prune('--dry-run', ...bucketArgs);
+    expect(report.candidates).toEqual([]);
+    expect(report.kept).toEqual([managed, sessions, ordinary]);
+  }
+});
+
 it('orders same-millisecond ties by descending code-point ID independent of locale', async () => {
   const collator = new Intl.Collator('da-DK');
   const spy = vi
@@ -250,12 +283,15 @@ it('orders same-millisecond ties by descending code-point ID independent of loca
 });
 
 it('uses the Nth newest time, never an ID, as the cutoff', async () => {
-  const { create, prune } = await fixture();
+  const { target, create, prune } = await fixture();
   const old = await create(1, 'global');
   const a = await create(2, 'global');
   const b = await create(2, 'global');
   const latest = await create(3, 'global');
   const get = vi.spyOn(DirectoryBackupStorage.prototype, 'get');
+  const put = vi.spyOn(DirectoryBackupStorage.prototype, 'putIfAbsent');
+  const root = repositoryRoot(target, repository);
+  const before = await fingerprint(root);
   const report = await prune('--dry-run', '--keep-last', '2');
   expect(report.candidates).toEqual([old]);
   expect(report.kept).toHaveLength(3);
@@ -266,7 +302,22 @@ it('uses the Nth newest time, never an ID, as the cutoff', async () => {
       .map(({ snapshotId }) => `snapshots/${snapshotId}.enc`)
       .sort(),
   ]);
+  expect(put).not.toHaveBeenCalled();
+  expect(await fingerprint(root)).toEqual(before);
   expect((await prune('--dry-run', '--keep-last', '5')).candidates).toEqual([]);
+  const gfs = await prune(
+    '--dry-run',
+    '--keep-daily',
+    '1',
+    '--keep-weekly',
+    '1',
+    '--keep-monthly',
+    '1',
+  );
+  expect(gfs.kept).toEqual([latest]);
+  expect(gfs.candidates).toEqual(expect.arrayContaining([old, a, b]));
+  expect(put).not.toHaveBeenCalled();
+  expect(await fingerprint(root)).toEqual(before);
 });
 
 it('fails without partial output on a future or corrupt manifest', async () => {
@@ -298,6 +349,57 @@ it.each([['unknown'], ['managed', 'global']])(
   },
 );
 
+it('accepts every canonical backup source label', async () => {
+  expect(BACKUP_SOURCES).toEqual([
+    'global',
+    'user-memory',
+    'project-memory',
+    'sessions',
+    'managed',
+  ]);
+  for (const source of BACKUP_SOURCES) {
+    const row = {
+      snapshotId: 'a'.repeat(32),
+      createdAt: '2026-01-01T00:00:00.000Z',
+      sources: [source],
+      fileCount: 1,
+      logicalBytes: 1,
+    };
+    for (const policy of [{ keepLast: 1 }, { keepDaily: 1 }]) {
+      const report = await previewPrune(
+        { listStats: async () => spaceStats([row]) },
+        policy,
+      );
+      expect(report.candidates).toEqual([]);
+      expect(report.kept).toEqual([
+        { snapshotId: row.snapshotId, logicalBytes: 1 },
+      ]);
+    }
+  }
+});
+
+it.each([
+  '1970-01-01T00:00:00.000Z',
+  '2000-01-01T00:00:01Z',
+  '2000-01-01T00:00:01.000+00:00',
+])('rejects epoch or non-canonical timestamp %s', async (createdAt) => {
+  const row = {
+    snapshotId: 'a'.repeat(32),
+    createdAt,
+    sources: ['global'],
+    fileCount: 1,
+    logicalBytes: 1,
+  };
+  await expect(
+    previewPrune({ listStats: async () => spaceStats([row]) }, { keepLast: 1 }),
+  ).rejects.toBeInstanceOf(PreviewPolicyError);
+  await expect(
+    previewPrune(
+      { listStats: async () => spaceStats([row]) },
+      { keepWeekly: 1, keepMonthly: 1 },
+    ),
+  ).rejects.toThrow('creation time');
+});
 it('groups cross-year UTC ISO weeks correctly including 2026-12-31 / 2027-01-01 and 2024-12-30 / 2025-01-01', async () => {
   const { create, prune } = await fixture();
   // 2024-12-29 (Sun) = 2024-W52; 2024-12-30 (Mon)..2025-01-01 (Wed) = 2025-W01.

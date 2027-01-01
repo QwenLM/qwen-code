@@ -5,16 +5,13 @@
  */
 
 import type { BackupService } from '@qwen-code/serve/backup/engine.js';
+import { BACKUP_SOURCES } from '@qwen-code/serve/backup/sources.js';
 
 const MS_PER_DAY = 86_400_000;
 
-const knownSources = new Set([
-  'global',
-  'user-memory',
-  'project-memory',
-  'sessions',
-  'managed',
-]);
+const knownSources = new Set<string>(BACKUP_SOURCES);
+
+export class PreviewPolicyError extends Error {}
 
 export type PruneRetentionPolicy = {
   keepLast?: number;
@@ -99,13 +96,15 @@ export async function previewPrune(
     const time = Date.parse(createdAt);
     const date = new Date(time);
     if (!(time > 0 && time <= now) || date.toISOString() !== createdAt)
-      throw new Error('Unexpected backup creation time');
+      throw new PreviewPolicyError(
+        `Unexpected backup creation time (${snapshotId})`,
+      );
     const managed = sources.includes('managed');
     if (
       sources.some((source) => !knownSources.has(source)) ||
       (managed && sources.length !== 1)
     )
-      throw new Error('Unexpected backup sources');
+      throw new PreviewPolicyError(`Unexpected backup sources (${snapshotId})`);
     const groups =
       managed || sources.includes('sessions')
         ? sources

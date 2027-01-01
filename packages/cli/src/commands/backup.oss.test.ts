@@ -346,6 +346,43 @@ describe.skipIf(!process.geteuid)('Alibaba Cloud OSS', () => {
     }
   });
 
+  it('surfaces local preview policy errors on OSS', async () => {
+    mockOss();
+    await run('init', '--to', uri, ...flags());
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 60_000 });
+    let futureId = '';
+    try {
+      ({ snapshotId: futureId } = await run('create', '--to', uri, ...flags()));
+    } finally {
+      vi.useRealTimers();
+    }
+    const transport = vi.mocked(fetch);
+    transport.mockClear();
+    vi.mocked(process.stdout.write).mockClear();
+    for (const args of [
+      ['--keep-last', '1'],
+      ['--keep-daily', '1', '--keep-weekly', '2'],
+    ]) {
+      const error: unknown = await run(
+        'prune',
+        '--dry-run',
+        ...args,
+        '--from',
+        uri,
+        ...flags(),
+      ).catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(
+        `Backup failed to preview retention from all listed manifests. (Unexpected backup creation time (${futureId}))`,
+      );
+    }
+    expect(process.stdout.write).not.toHaveBeenCalled();
+    for (const [url, init] of transport.mock.calls) {
+      expect(init?.method ?? 'GET').toBe('GET');
+      expect(String(url)).not.toContain('/objects/');
+    }
+  });
+
   it('checks OSS with GET only and discards a failed listing', async () => {
     mockOss();
     await run('init', '--to', uri, ...flags());

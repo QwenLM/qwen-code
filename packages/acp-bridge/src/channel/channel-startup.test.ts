@@ -197,7 +197,7 @@ describe('channel startup', () => {
       channelLifecycle: lifecycle,
       initialRuntimeEpoch: 0,
       runtimeEpochSource: { current: () => 0, allocate: () => 1 },
-      delegateReadTextFileToClient: false,
+      fileCapabilities: { readTextFile: false, writeTextFile: true },
       getSameHostStaging: () => new Promise(() => {}),
       isExternalToolGuardRequired: () => false,
       isShuttingDown: () => false,

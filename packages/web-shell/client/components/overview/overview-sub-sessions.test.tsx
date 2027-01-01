@@ -403,8 +403,14 @@ describe('SessionOverviewPanel SubSessions view integration', () => {
           },
         }),
       ];
-      const restored = { sessionId: 'child', detach: vi.fn() };
+      const restored = {
+        sessionId: 'child',
+        detach: vi.fn(async () => undefined),
+      };
       workspaceActions.restoreWorktreeSession.mockResolvedValue(restored);
+      onOpenSession.mockImplementationOnce((...args) => {
+        args[4]?.onRestoreAccepted?.();
+      });
       renderPanel('en', parent);
       await flushAsync();
       const title = container!.querySelector<HTMLButtonElement>(
@@ -440,7 +446,9 @@ describe('SessionOverviewPanel SubSessions view integration', () => {
         '/ws-primary',
         undefined,
         restored,
+        expect.objectContaining({ onRestoreAccepted: expect.any(Function) }),
       );
+      expect(restored.detach).not.toHaveBeenCalled();
     },
   );
 
