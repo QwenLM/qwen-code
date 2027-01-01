@@ -365,6 +365,23 @@ describe('Worker Gateway workspace actions', () => {
     );
   });
 
+  it('rejects bidi overrides on every consecutive rename without lastIndex carry-over', async () => {
+    const { url } = await setup();
+    const manage = (displayName: string) =>
+      postJson(
+        `${url}/manage`,
+        { operation: 'rename', displayName },
+        { ...owner, ...revision },
+      );
+    // Back-to-back rejections: a stateful `g` regex used with `.test()` would
+    // let the second attempt through because `lastIndex` survives the throw.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect((await manage('aaaa\u202e')).status).toBe(400);
+      expect((await manage('aaaa\u202eb')).status).toBe(400);
+    }
+    expect((await manage('Clean Name')).json).toEqual({ ok: true });
+  });
+
   it('advances deterministic IDs across removals without resolving stale IDs by physical key', async () => {
     const { gateway, register, id, url } = await setup();
     const first = gateway.store.findWorkspaceById('tenant-dir', id)!;

@@ -345,6 +345,10 @@ describe('personal-worker-workspace-meta', () => {
     expect(normalizeWorkerDisplayVersion('dev')).toBeUndefined();
     expect(normalizeWorkerDisplayVersion('test')).toBeUndefined();
     expect(normalizeWorkerDisplayVersion('v')).toBeUndefined();
+    expect(normalizeWorkerDisplayVersion('version')).toBe('version');
+    expect(normalizeWorkerDisplayVersion('vbeta')).toBe('vbeta');
+    expect(normalizeWorkerDisplayVersion('vv0.35.1')).toBe('0.35.1');
+    expect(normalizeWorkerDisplayVersion('vunknown')).toBeUndefined();
     expect(normalizeWorkerDisplayVersion(undefined)).toBeUndefined();
     expect(normalizeWorkerDisplayVersion('1'.repeat(200))).toHaveLength(64);
     expect(formatWorkerVersionLabel('v0.35.1')).toBe('v0.35.1');

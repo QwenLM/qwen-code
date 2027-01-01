@@ -1289,7 +1289,7 @@ export class WorkerService {
       if (
         !name ||
         name.length > MAX_DISPLAY_NAME_LENGTH ||
-        DISALLOWED_DISPLAY_CONTROL_RE.test(displayName)
+        DISALLOWED_DISPLAY_CONTROL_TEST_RE.test(displayName)
       ) {
         throw new GatewayError(
           400,
@@ -1735,8 +1735,17 @@ function sanitizeWorkspaceDisplayName(
 // Strips control characters, bidirectional overrides/isolates, and invisible
 // format characters that can spoof UI text. ZWJ/ZWNJ (U+200C/U+200D) and the
 // emoji TAG block are deliberately preserved so joined emoji and scripts survive.
-const DISALLOWED_DISPLAY_CONTROL_RE =
-  /[\p{Cc}\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]|[\u{E0000}-\u{E007F}]/gu;
+// The stateful `g` variant is only for replace(); validation uses the
+// stateless variant because `.test()` on a `g` regex mutates `lastIndex`.
+const DISALLOWED_DISPLAY_CONTROL_SOURCE = String.raw`[\p{Cc}\u00AD\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]`;
+const DISALLOWED_DISPLAY_CONTROL_RE = new RegExp(
+  DISALLOWED_DISPLAY_CONTROL_SOURCE,
+  'gu',
+);
+const DISALLOWED_DISPLAY_CONTROL_TEST_RE = new RegExp(
+  DISALLOWED_DISPLAY_CONTROL_SOURCE,
+  'u',
+);
 
 function sanitizeShort(value: string | undefined, maxLength: number): string {
   if (!value) {

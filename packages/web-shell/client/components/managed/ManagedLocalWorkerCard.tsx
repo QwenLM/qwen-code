@@ -264,7 +264,7 @@ export function ManagedLocalWorkerCard({
             <Badge
               variant="outline"
               title={displayLabel}
-              className="font-mono tabular-nums"
+              className="h-auto min-h-5 max-w-full whitespace-normal font-mono tabular-nums [overflow-wrap:anywhere]"
               data-managed-local-worker-version={displayVersion}
             >
               <bdi dir="ltr">{displayLabel}</bdi>
