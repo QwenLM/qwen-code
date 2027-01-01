@@ -364,17 +364,25 @@ export class ManagedLocalPersonalWorker {
       if (resume.inactiveOrigins.some((origin) => url.href === `${origin}/`)) {
         return status;
       }
-      // A loopback pairing can only belong to this instance's bundled gateway;
-      // any other local port may already be owned by another process. Only
-      // enforced when the active origin is known, so callers that pass a bare
-      // inactivity list keep their own semantics.
-      const loopback = url.protocol === 'http:' && isLoopbackBind(url.hostname);
+      // When this instance serves a loopback bundled gateway, match loopback
+      // pairings by port so localhost/[::1] aliases on the active port still
+      // resume while stale bundled ports stay paused. When no gateway is
+      // active (activeOrigin === null) or an external non-loopback gateway is
+      // used, only recorded inactiveOrigins are paused so operator-managed
+      // loopback gateways keep resuming.
       if (
-        loopback &&
-        resume.activeOrigin !== undefined &&
-        (resume.activeOrigin === null || url.origin !== resume.activeOrigin)
+        resume.activeOrigin &&
+        url.protocol === 'http:' &&
+        isLoopbackBind(url.hostname)
       ) {
-        return status;
+        const active = new URL(resume.activeOrigin);
+        if (
+          active.protocol === 'http:' &&
+          isLoopbackBind(active.hostname) &&
+          (url.port || '80') !== (active.port || '80')
+        ) {
+          return status;
+        }
       }
     }
     if (!status.paired || this.closed)

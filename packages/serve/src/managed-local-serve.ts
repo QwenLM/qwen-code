@@ -76,7 +76,7 @@ import { buildManagedLocalExternalShellSpringProperties } from './managed-local-
 import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
-  hasBundledWorkerGatewayDefaultSuppressor,
+  describeDisabledDefaultWorkerGatewayNotice,
   isManagedWorkerGatewayEntry,
   resolveManagedLocalWorkerGatewayConfig,
   startManagedLocalWorkerGateway,
@@ -1118,24 +1118,12 @@ export async function runManagedLocalServe(
       },
       process.env,
     );
-    if (
-      profile === undefined &&
-      workerGatewayConfig.mode === 'disabled' &&
-      hasBundledWorkerGatewayDefaultSuppressor(workerGatewayRestartEnv)
-    ) {
-      writeStderrLine(
-        'qwen serve --managed: built-in Worker Gateway is disabled because custom entry or bind host settings require explicit QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true.',
+    if (profile === undefined) {
+      const notice = describeDisabledDefaultWorkerGatewayNotice(
+        workerGatewayConfig,
+        workerGatewayRestartEnv,
       );
-    }
-    if (
-      workerGatewayConfig.mode === 'disabled' &&
-      workerGatewayConfig.defaultUnavailable
-    ) {
-      writeStderrLine(
-        workerGatewayConfig.defaultUnavailable === 'sqlite'
-          ? 'qwen serve --managed: built-in Worker Gateway is disabled because this runtime lacks node:sqlite (Node.js >= 22.13). Set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.'
-          : 'qwen serve --managed: built-in Worker Gateway is disabled because the bundled worker-gateway entry was not found. Build the workspace or set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.',
-      );
+      if (notice) writeStderrLine(notice);
     }
     if (workerGatewayConfig.mode === 'spawn') {
       const reservedPorts = new Map<number, string>([
@@ -2130,8 +2118,8 @@ export async function runManagedLocalServe(
       throw failure ?? new Error('Managed startup interrupted.');
     }
     if (!personalWorkerRepointFailed) {
-      // null means no gateway is active: a loopback pairing has nothing left to
-      // talk to, so it must not be resumed against whichever process owns it.
+      // null indicates no gateway is active: recorded inactiveOrigins stay
+      // paused while pairings to operator-managed gateways can still resume.
       const activeOrigin =
         workerGatewayConfig.mode === 'disabled'
           ? null

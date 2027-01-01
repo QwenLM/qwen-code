@@ -1225,11 +1225,15 @@ async function readStaleBundledPairing(
   } catch {
     return undefined;
   }
+  const active = new URL(activeOrigin);
   if (
     paired.protocol !== 'http:' ||
     !isLoopbackBind(paired.hostname) ||
     paired.href !== `${paired.origin}/` ||
-    paired.origin === activeOrigin
+    paired.origin === activeOrigin ||
+    (active.protocol === 'http:' &&
+      isLoopbackBind(active.hostname) &&
+      (paired.port || '80') === (active.port || '80'))
   ) {
     return undefined;
   }

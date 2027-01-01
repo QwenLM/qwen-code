@@ -532,13 +532,32 @@ if (action === 'connect') {
     const origin = 'http://127.0.0.1:54321';
     await worker.pair({ ...input, serverUrl: origin + '/' });
     await writeFile(file('enabled'), '');
-    await worker.resume(['http://127.0.0.1:54999', origin]);
+    await worker.resume(['http://127.0.0.1:54999', origin], null);
     expect(await worker.status()).toMatchObject({
       enabled: true,
       running: false,
       serverUrl: origin + '/',
     });
-    await worker.resume(['http://[::1]:54321']);
+    await worker.resume(['http://[::1]:54321'], null);
+    expect((await worker.status()).running).toBe(true);
+  });
+
+  it('resumes loopback host aliases on the active port and unrecorded loopback gateways when disabled', async () => {
+    await worker.pair({ ...input, serverUrl: 'http://localhost:8780' });
+    await writeFile(file('enabled'), '');
+    await worker.resume([], 'http://127.0.0.1:8780');
+    expect((await worker.status()).running).toBe(true);
+    await worker.disconnect();
+
+    await worker.pair({ ...input, serverUrl: 'http://[::1]:8780' });
+    await writeFile(file('enabled'), '');
+    await worker.resume([], 'http://127.0.0.1:8780');
+    expect((await worker.status()).running).toBe(true);
+    await worker.disconnect();
+
+    await worker.pair({ ...input, serverUrl: 'http://127.0.0.1:9000' });
+    await writeFile(file('enabled'), '');
+    await worker.resume([], null);
     expect((await worker.status()).running).toBe(true);
   });
 

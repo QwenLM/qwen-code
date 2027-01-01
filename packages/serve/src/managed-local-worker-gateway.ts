@@ -763,7 +763,7 @@ const BUNDLED_DEFAULT_SUPPRESSOR_ENV_KEYS = [
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyHost,
 ] as const;
 
-export function hasBundledWorkerGatewayDefaultSuppressor(
+function hasBundledWorkerGatewayDefaultSuppressor(
   env: NodeJS.ProcessEnv,
 ): boolean {
   return (
@@ -772,6 +772,23 @@ export function hasBundledWorkerGatewayDefaultSuppressor(
       Boolean(readTrimmed(env[key])),
     )
   );
+}
+
+export function describeDisabledDefaultWorkerGatewayNotice(
+  config: ManagedLocalWorkerGatewayConfig,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  if (config.mode !== 'disabled') return undefined;
+  if (config.defaultUnavailable === 'sqlite') {
+    return 'qwen serve --managed: built-in Worker Gateway is disabled because this runtime lacks node:sqlite (Node.js >= 22.13). Set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.';
+  }
+  if (config.defaultUnavailable === 'entry') {
+    return 'qwen serve --managed: built-in Worker Gateway is disabled because the bundled worker-gateway entry was not found. Build the workspace or set QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true to require it.';
+  }
+  if (hasBundledWorkerGatewayDefaultSuppressor(env)) {
+    return 'qwen serve --managed: built-in Worker Gateway is disabled because custom entry or bind host settings require explicit QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true.';
+  }
+  return undefined;
 }
 
 /**

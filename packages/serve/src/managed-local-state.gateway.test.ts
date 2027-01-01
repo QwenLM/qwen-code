@@ -198,12 +198,17 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
-    it('keeps a loopback pairing idle when no gateway is active', async () => {
+    it('pauses recorded bundled pairings when no gateway is active without blocking other loopback gateways', async () => {
       await seedWorker(origin(54321));
-      await worker.resume([], null);
+      await worker.resume([origin(54321)], null);
       expect(await worker.status()).toMatchObject({
         serverUrl: origin(54321),
         running: false,
+      });
+      await worker.resume([origin(54999)], null);
+      expect(await worker.status()).toMatchObject({
+        serverUrl: origin(54321),
+        running: true,
       });
     });
 

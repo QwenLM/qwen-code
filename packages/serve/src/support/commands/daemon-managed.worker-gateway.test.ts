@@ -877,6 +877,29 @@ describe('daemon-managed worker-gateway wiring', () => {
           qwenHome,
         ),
       ).resolves.toBeUndefined();
+
+      const teamConfig = validateManagedStartOptions(
+        {
+          managed: true,
+          'managed-only': true,
+          team: true,
+          web: true,
+          'managed-data-dir': defaultDir,
+        },
+        {},
+        qwenHome,
+      );
+      if (!('managed' in teamConfig) || !teamConfig.managed) {
+        throw new Error('expected validated team managed options');
+      }
+      await expect(
+        prepareManagedStartChildEnv(
+          { PATH: '/usr/bin' },
+          teamConfig,
+          undefined,
+          qwenHome,
+        ),
+      ).resolves.toBeUndefined();
     });
   });
 
