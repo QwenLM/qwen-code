@@ -364,20 +364,21 @@ class ManagedWorkspaceOrderStoreTest {
     }
 
     @Test
-    void reportsConflictWhenTheRetryLosesToADifferentPayload() {
+    void reportsConflictWhenTheRetryFindsTheRowRemoved() {
         seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
         seedWorkspace("tenant-a", "ws-2", "actor-a", "READER");
+        store.set("tenant-a", "actor-a", List.of("ws-2"));
+        jdbc.update("DELETE FROM ma_actor_workspace_order"
+                + " WHERE tenant_id = ? AND actor_key = ?", "tenant-a", "actor-a");
         var race = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
             @Override
             public int update(String sql, Object... arguments) {
-                if (sql.startsWith("UPDATE ma_actor_workspace_order")) {
-                    // useAffectedRows=true: every rewrite reports zero.
-                    return 0;
-                }
                 if (sql.startsWith("INSERT INTO ma_actor_workspace_order")) {
-                    // The losing writer lands a different order right before this insert.
-                    store.set("tenant-a", "actor-a", List.of("ws-2"));
-                    throw new DuplicateKeyException("another writer inserted first");
+                    // A racing save inserts, then a removal deletes before this retry.
+                    super.update(sql, arguments);
+                    super.update("DELETE FROM ma_actor_workspace_order"
+                            + " WHERE tenant_id = ? AND actor_key = ?", "tenant-a", "actor-a");
+                    throw new DuplicateKeyException("row removed during the write");
                 }
                 return super.update(sql, arguments);
             }
@@ -390,7 +391,7 @@ class ManagedWorkspaceOrderStoreTest {
                 .extracting(e -> ((ManagedAgentException) e).getStatus(),
                         e -> ((ManagedAgentException) e).getCode())
                 .containsExactly(409, "workspace_order_conflict");
-        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-2");
+        assertThat(store.get("tenant-a", "actor-a")).isEmpty();
     }
 
     @Test
