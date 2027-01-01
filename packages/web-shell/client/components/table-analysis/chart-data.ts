@@ -86,6 +86,7 @@ export function chartSample(selection: TableSelection) {
   return {
     scope: {
       totalRows: selection.totalRows,
+      totalColumns: selection.totalColumns,
       returnedRows: selection.result?.returnedRows ?? selection.returnedRows,
       filteredRows: selection.filteredRows,
       previewTruncated: selection.previewTruncated,

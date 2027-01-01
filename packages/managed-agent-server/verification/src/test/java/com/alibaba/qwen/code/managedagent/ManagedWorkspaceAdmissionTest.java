@@ -811,6 +811,21 @@ class ManagedWorkspaceAdmissionTest {
                         .principal(actor(tenant, "actor-a")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.default_workspace").value((Object) null));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/get")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "actor-a"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"workspaceId\":\"d-default\",\"includeRemoved\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.workspaceId").value("d-default"))
+                .andExpect(jsonPath("$.state").value("removed"))
+                .andExpect(jsonPath("$.canCreateSession").value(false));
         jdbc.update("DELETE FROM ma_workspace_access"
                         + " WHERE tenant_id = ? AND workspace_id = ?",
                 tenant, "b-visible");
