@@ -102,6 +102,10 @@ export interface ComputeNodesMessages {
   sessionModeExternalShellTooltip: string;
   sessionModeExternalShellDisabled: string;
   sessionModeExternalShellDisabledReason: string;
+  sessionModeExternalUserControls: (controls: {
+    terminal: boolean;
+    userShell: boolean;
+  }) => string;
   // Placement preview
   placementTitle: string;
   placementDescription: string;
@@ -332,15 +336,27 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
     'This node does not advertise Shell (fg-shell/1). Bound external workspaces run in Files only mode.',
   effectiveModeWorkspaceIsolationHint:
     'Workspace isolation allows file operations only. Foreground Shell requires session isolation.',
-  sessionModeExternalFiles: 'External · Files only',
+  sessionModeExternalFiles: 'External · Agent files only',
   sessionModeExternalFilesTooltip:
-    'This external workspace session runs in Files only mode (remote Shell is not enabled).',
-  sessionModeExternalShell: 'External · Files + Shell',
+    'Agent tools: files only (remote Shell is not enabled).',
+  sessionModeExternalShell: 'External · Agent files + Shell',
   sessionModeExternalShellTooltip:
-    'This external workspace session supports files and foreground Shell commands.',
+    'Agent tools: files and foreground Shell commands.',
   sessionModeExternalShellDisabled: 'External · Shell unavailable',
   sessionModeExternalShellDisabledReason:
     'This session cannot start a new turn while Shell is unavailable. Check the worker’s Shell capability and the server policy.',
+  sessionModeExternalUserControls: ({ terminal, userShell }) => {
+    if (terminal && userShell) {
+      return 'Your controls: interactive terminal and direct shell commands available; file browser is unavailable.';
+    }
+    if (terminal) {
+      return 'Your controls: interactive terminal available; file browser and direct shell commands are unavailable.';
+    }
+    if (userShell) {
+      return 'Your controls: direct shell commands available; file browser and interactive terminal are unavailable.';
+    }
+    return 'Your controls: file browser, interactive terminal, and direct shell commands are unavailable.';
+  },
   placementTitle: 'Placement preview',
   placementDescription:
     'Inspect how the gateway scores eligible nodes before scheduling a session.',
@@ -610,15 +626,27 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
     '该节点未上报 Shell（fg-shell/1）能力，绑定后的外部工作区将以「仅文件」模式运行。',
   effectiveModeWorkspaceIsolationHint:
     '工作区隔离（workspace）仅支持文件操作。使用前台 Shell 需要会话隔离（session）。',
-  sessionModeExternalFiles: '外部工作区 · 仅文件',
+  sessionModeExternalFiles: '外部工作区 · 仅 Agent 文件',
   sessionModeExternalFilesTooltip:
-    '此外部工作区会话运行于仅文件模式（未启用远程 Shell）。',
-  sessionModeExternalShell: '外部工作区 · 文件 + Shell',
+    'Agent 工具：仅支持文件操作（未启用远程 Shell）。',
+  sessionModeExternalShell: '外部工作区 · Agent 文件 + Shell',
   sessionModeExternalShellTooltip:
-    '此外部工作区会话支持文件操作与前台 Shell 命令。',
+    'Agent 工具：支持文件操作与前台 Shell 命令。',
   sessionModeExternalShellDisabled: '外部工作区 · Shell 不可用',
   sessionModeExternalShellDisabledReason:
     '当前会话无法使用 Shell，暂时无法提交新回合。请检查节点的 Shell 能力和服务端策略。',
+  sessionModeExternalUserControls: ({ terminal, userShell }) => {
+    if (terminal && userShell) {
+      return '当前界面：支持交互式终端和直接 Shell 命令；不支持文件浏览。';
+    }
+    if (terminal) {
+      return '当前界面：支持交互式终端；不支持文件浏览和直接 Shell 命令。';
+    }
+    if (userShell) {
+      return '当前界面：支持直接 Shell 命令；不支持文件浏览和交互式终端。';
+    }
+    return '当前界面：不支持文件浏览、交互式终端和直接 Shell 命令。';
+  },
   placementTitle: '容量选机预览',
   placementDescription:
     '在实际调度会话前预览网关对各候选节点的打分与过滤结果。',
@@ -878,15 +906,27 @@ export const COMPUTE_NODES_MESSAGES_ZH_TW: ComputeNodesMessages = {
     '該節點未上報 Shell（fg-shell/1）能力，繫結後的外部工作區將以「僅檔案」模式執行。',
   effectiveModeWorkspaceIsolationHint:
     '工作區隔離（workspace）僅支援檔案操作。使用前臺 Shell 需要會話隔離（session）。',
-  sessionModeExternalFiles: '外部工作區 · 僅檔案',
+  sessionModeExternalFiles: '外部工作區 · 僅 Agent 檔案',
   sessionModeExternalFilesTooltip:
-    '此外部工作區會話運行於僅檔案模式（未啟用遠端 Shell）。',
-  sessionModeExternalShell: '外部工作區 · 檔案 + Shell',
+    'Agent 工具：僅支援檔案操作（未啟用遠端 Shell）。',
+  sessionModeExternalShell: '外部工作區 · Agent 檔案 + Shell',
   sessionModeExternalShellTooltip:
-    '此外部工作區會話支援檔案操作與前臺 Shell 命令。',
+    'Agent 工具：支援檔案操作與前臺 Shell 命令。',
   sessionModeExternalShellDisabled: '外部工作區 · Shell 不可用',
   sessionModeExternalShellDisabledReason:
     '當前會話無法使用 Shell，暫時無法提交新回合。請檢查節點的 Shell 能力和服務端策略。',
+  sessionModeExternalUserControls: ({ terminal, userShell }) => {
+    if (terminal && userShell) {
+      return '當前介面：支援互動式終端機和直接 Shell 命令；不支援檔案瀏覽。';
+    }
+    if (terminal) {
+      return '當前介面：支援互動式終端機；不支援檔案瀏覽和直接 Shell 命令。';
+    }
+    if (userShell) {
+      return '當前介面：支援直接 Shell 命令；不支援檔案瀏覽和互動式終端機。';
+    }
+    return '當前介面：不支援檔案瀏覽、互動式終端機和直接 Shell 命令。';
+  },
   placementTitle: '容量選機預覽',
   placementDescription:
     '在實際排程會話前預覽閘道對各候選節點的打分與過濾結果。',

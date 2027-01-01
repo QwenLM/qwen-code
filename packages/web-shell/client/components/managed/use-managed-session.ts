@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { composeSignals } from '../../utils/compose-signals';
-import type {
-  ManagedAgentProvider,
-  ManagedAgentSessionEvent,
-  ManagedAgentSessionSummary,
-  ManagedAgentRequestOptions,
-  ManagedAgentSessionTranscript,
+import {
+  isManagedLifecycleRegression,
+  type ManagedAgentProvider,
+  type ManagedAgentSessionEvent,
+  type ManagedAgentSessionSummary,
+  type ManagedAgentRequestOptions,
+  type ManagedAgentSessionTranscript,
 } from './managed-agent-provider';
 import {
   isAuthFailure,
@@ -473,12 +474,18 @@ export function useManagedSession(
           turnConflict = false;
         } else if (previousClosed && incomingClosed) {
           const freshness = compareSummaryFreshness(read.summary, previous);
+          const regressed = isManagedLifecycleRegression(
+            previous.lifecycleStatus,
+            read.summary.lifecycleStatus,
+          );
+          const takeIncoming =
+            !regressed && (freshness > 0 || (freshness === 0 && !stale));
           summary = {
             ...retained,
-            ...liveSummaryFields(freshness > 0 ? read.summary : previous),
+            ...liveSummaryFields(takeIncoming ? read.summary : previous),
           };
-          keptPreviousOrder = freshness <= 0;
-          if (freshness > 0) turnConflict = false;
+          keptPreviousOrder = !takeIncoming;
+          if (takeIncoming) turnConflict = false;
         } else {
           const freshness = compareSummaryFreshness(read.summary, previous);
           if (freshness > 0) {

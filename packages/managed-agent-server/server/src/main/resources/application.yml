@@ -191,6 +191,7 @@ qwen:
       scanner-threads: 4
       scanner-queue-capacity: 100
       scanner-pages-per-scan: 1
+      sharding-enabled: '${QWEN_MANAGED_AGENT_AUTOMATION_SHARDING_ENABLED:false}'
     channels:
       enabled: '${QWEN_MANAGED_AGENT_CHANNELS_ENABLED:false}'
       claim-lease: '${QWEN_MANAGED_AGENT_CHANNELS_CLAIM_LEASE:10m}'
