@@ -73,7 +73,7 @@ export function useManagedCompressCommand({
   const commands =
     compression.supported &&
     (!skills.supported || skills.loaded) &&
-    !skills.skills.some(({ name }) => name === 'compress')
+    !skills.skills.some(({ name }) => name.toLowerCase() === 'compress')
       ? [
           {
             name: 'compress',
@@ -116,8 +116,8 @@ export function useManagedCompressCommand({
     if (!sessionId || metadata?.shellMode || hasPending()) return;
     // Tags and reply quotes can prefix the wire text before it reaches us.
     const text = (metadata?.draftText ?? submittedText).trim();
-    const command = SLASH_COMMAND_PATTERN.exec(text)?.[1];
-    if (command?.toLowerCase() !== 'compress') return;
+    const command = SLASH_COMMAND_PATTERN.exec(text)?.[1]?.toLowerCase();
+    if (command !== 'compress') return;
     if (!isSelected() || compression.isBlocked()) return true;
     const attachments = hasInputAttachments(images, files, metadata);
     const pending = skillCheck.current;
@@ -129,7 +129,8 @@ export function useManagedCompressCommand({
       pending.controller.abort();
       skillCheck.current = undefined;
     }
-    if (skills.skills.some(({ name }) => name === command)) return;
+    if (skills.skills.some(({ name }) => name.toLowerCase() === command))
+      return;
     return dispatch(sessionId);
 
     async function dispatch(target: string) {
@@ -149,7 +150,8 @@ export function useManagedCompressCommand({
             signal: check.signal,
           });
           if (check.signal.aborted || !canResume(metadata)) return true;
-          if (result.skills.some(({ name }) => name === command)) return false;
+          if (result.skills.some(({ name }) => name.toLowerCase() === command))
+            return false;
         } catch {
           if (!check.signal.aborted && metadata?.isCurrentDraft?.() !== false)
             notify('error', t('managed.creationSkillsUnavailable'));

@@ -343,6 +343,38 @@ it.each(['menu', 'paste'])(
   },
 );
 
+it.each([
+  { skillName: 'Compress', input: '/compress images' },
+  { skillName: 'compress', input: '/COMPRESS images' },
+])(
+  'treats a matching Skill name case-insensitively ($skillName / $input)',
+  async ({ skillName, input }) => {
+    provider = {
+      ...provider,
+      skills: {
+        list: async () => ({
+          skills: [{ name: skillName, description: 'Pack files' }],
+        }),
+      },
+    };
+    await render();
+    await act(async () => editor.onSkillsOpenChange!(true));
+    expect(editor.commands).toMatchObject([
+      { name: skillName, source: 'skill' },
+    ]);
+    await act(async () => {
+      editor.onSubmit(input);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(submit).toHaveBeenCalledWith(
+      's1',
+      { text: input },
+      expect.any(Object),
+    );
+    expect(compress).not.toHaveBeenCalled();
+  },
+);
+
 it('replays a failed /compress turn as the original message, not a new operation', async () => {
   session.phase = 'failed';
   provider.getTranscript = async () => ({
