@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer;
+import org.apache.commons.codec.digest.DigestUtils;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -24,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
@@ -136,136 +138,145 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         if (targets == null || targets.isEmpty()) {
             return List.of();
         }
+        // Claims are reentrant for the same owner. Concurrent confirmations on
+        // one broker must not share or release each other's operation leases.
+        String owner = DigestUtils.sha256Hex(brokerOwnerId + ":" + UUID.randomUUID());
+        List<RuntimeBindingRecord> claims = new ArrayList<>();
+        List<RuntimeBindingRecord> pending = new ArrayList<>();
         List<ClearedBinding> cleared = new ArrayList<>();
-        for (BindingTarget target : targets) {
-            if (target == null || target.bindingId() == null) {
-                continue;
+        try {
+            for (BindingTarget target : targets) {
+                if (target == null || target.bindingId() == null) {
+                    continue;
+                }
+                RuntimeBindingRecord claimed = bindingRepository.claimOperation(
+                        target.bindingId(), owner, operationLeaseDuration);
+                if (claimed != null) {
+                    claims.add(claimed);
+                }
+                RuntimeBindingRecord binding = claimed != null
+                        ? claimed : bindingRepository.findById(target.bindingId());
+                if (binding == null || binding.getGeneration() != target.generation()
+                        || !matchesScope(binding, tenantId, workspaceId, storageId)
+                        || binding.getState() == RuntimeBindingRecord.State.FAILED) {
+                    continue;
+                }
+                if (binding.getState() == RuntimeBindingRecord.State.RELEASED) {
+                    if (matchesRetirement(binding, operationId)) {
+                        cleared.add(new ClearedBinding(binding.getBindingId(), binding.getGeneration(),
+                                binding.getLossEvidence().evidenceId()));
+                    }
+                    continue;
+                }
+                if (claimed == null) {
+                    throw busy();
+                }
+                requireRecoverable(claimed);
+                pending.add(claimed);
             }
-            ClearedBinding result = fenceAndMarkLost(
-                    target, tenantId, workspaceId, storageId, operationId);
-            if (result != null) {
-                cleared.add(result);
+            // A conflict on the last peer must be detected before the first
+            // irreversible loss declaration or storage handback.
+            pending.replaceAll(this::fence);
+            for (RuntimeBindingRecord binding : pending) {
+                if (executionRepository.hasActiveNonTerminalByBinding(binding.getBindingId(), binding.getGeneration())) {
+                    throw conflict("external_owner_recovery_active_execution",
+                            "External Workspace binding has active or unsettled tool executions.");
+                }
+            }
+            for (RuntimeBindingRecord binding : pending) {
+                cleared.add(markLost(binding, storageId, operationId));
+            }
+            return List.copyOf(cleared);
+        } finally {
+            for (RuntimeBindingRecord claim : claims) {
+                try {
+                    bindingRepository.releaseOperation(claim.getBindingId(), owner, claim.getOperationGeneration());
+                } catch (RuntimeException ignored) {
+                    // Operation lease lapses automatically if release fails.
+                }
             }
         }
-        return List.copyOf(cleared);
     }
 
-    private ClearedBinding fenceAndMarkLost(BindingTarget target, String tenantId,
-            String workspaceId, String storageId, String operationId) {
-        String expectedLossEvidenceId = evidenceId("owner-loss-", operationId, target.generation());
-        RuntimeBindingRecord claimed = bindingRepository.claimOperation(
-                target.bindingId(), brokerOwnerId, operationLeaseDuration);
-        if (claimed == null) {
-            RuntimeBindingRecord observed = bindingRepository.findById(target.bindingId());
-            if (observed == null || observed.getGeneration() != target.generation()
-                    || !matchesScope(observed, tenantId, workspaceId, storageId)) {
-                return null;
+    private static void requireRecoverable(RuntimeBindingRecord binding) {
+        RuntimeBindingRecord.State state = binding.getState();
+        if (state == RuntimeBindingRecord.State.DRAINING) {
+            throw conflict("external_owner_recovery_draining",
+                    "External Workspace binding is currently draining.");
+        }
+        if (state == RuntimeBindingRecord.State.PROVISIONING
+                || state == RuntimeBindingRecord.State.OPERATOR_RECOVERY) {
+            throw conflict("external_owner_recovery_in_progress",
+                    "External Workspace binding operation is currently in progress.");
+        }
+        if (!canProveLoss(binding)) {
+            throw conflict("external_owner_recovery_incomplete_evidence",
+                    "External Workspace binding lacks a durable resource handle or provision seed.");
+        }
+    }
+
+    private RuntimeBindingRecord fence(RuntimeBindingRecord claimed) {
+        if (claimed.getState() != RuntimeBindingRecord.State.READY) {
+            return claimed;
+        }
+        RuntimeBindingRecord fenced = bindingRepository.compareAndSet(claimed, claimed.withState(
+                RuntimeBindingRecord.State.RECOVERY_BLOCKED, claimed.getLease(), clock.instant()));
+        if (fenced == null) {
+            throw busy();
+        }
+        return fenced;
+    }
+
+    private ClearedBinding markLost(RuntimeBindingRecord fenced, String storageId, String operationId) {
+        Instant now = clock.instant();
+        RuntimeRecoveryEvidence lossEvidence = fenced.getLossEvidence() != null
+                ? fenced.getLossEvidence()
+                : buildEvidence(fenced, storageId, evidenceId("owner-loss-", operationId, fenced),
+                        RuntimeRecoveryEvidence.Fact.JOURNAL_LOST, now);
+        RuntimeRecoveryEvidence stopEvidence = fenced.getStopEvidence() != null
+                ? fenced.getStopEvidence()
+                : buildEvidence(fenced, storageId, evidenceId("owner-stop-", operationId, fenced),
+                        RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED, now);
+        RuntimeBindingRecord lost = fenced;
+        if (fenced.getState() != RuntimeBindingRecord.State.LOST
+                || fenced.getLossEvidence() == null
+                || fenced.getStopEvidence() == null) {
+            RuntimeBindingRecord replacement = fenced.withRecoveryEvidence(lossEvidence, stopEvidence, now)
+                    .withState(RuntimeBindingRecord.State.LOST, fenced.getLease(), now);
+            lost = bindingRepository.compareAndSet(fenced, replacement);
+            if (lost == null) {
+                throw busy();
             }
-            if (observed.getState() == RuntimeBindingRecord.State.RELEASED) {
-                return matchedOwnRetirement(observed, expectedLossEvidenceId);
-            }
-            if (observed.getState() == RuntimeBindingRecord.State.FAILED) {
-                return null;
-            }
+        }
+        holderReleaser.accept(lost);
+        RuntimeBindingRecord retired = finishLostDrain(lost);
+        if (retired.getState() != RuntimeBindingRecord.State.RELEASED) {
             throw busy();
         }
         try {
-            if (claimed.getGeneration() != target.generation()
-                    || !matchesScope(claimed, tenantId, workspaceId, storageId)) {
-                return null;
-            }
-            RuntimeBindingRecord.State state = claimed.getState();
-            if (state == RuntimeBindingRecord.State.RELEASED) {
-                return matchedOwnRetirement(claimed, expectedLossEvidenceId);
-            }
-            if (state == RuntimeBindingRecord.State.FAILED) {
-                return null;
-            }
-            if (state == RuntimeBindingRecord.State.DRAINING) {
-                throw conflict("external_owner_recovery_draining",
-                        "External Workspace binding is currently draining.");
-            }
-            if (state == RuntimeBindingRecord.State.PROVISIONING
-                    || state == RuntimeBindingRecord.State.OPERATOR_RECOVERY) {
-                throw conflict("external_owner_recovery_in_progress",
-                        "External Workspace binding operation is currently in progress.");
-            }
-            Instant now = clock.instant();
-            RuntimeBindingRecord fenced = claimed;
-            // Fence READY -> RECOVERY_BLOCKED before inspecting tool executions so
-            // no concurrent dispatch can be admitted into the gap.
-            if (state == RuntimeBindingRecord.State.READY) {
-                fenced = bindingRepository.compareAndSet(claimed, claimed.withState(
-                        RuntimeBindingRecord.State.RECOVERY_BLOCKED, claimed.getLease(), now));
-                if (fenced == null) {
-                    throw busy();
-                }
-            }
-            if (executionRepository.hasActiveNonTerminalByBinding(fenced.getBindingId(), fenced.getGeneration())) {
-                throw conflict("external_owner_recovery_active_execution",
-                        "External Workspace binding has active or unsettled tool executions.");
-            }
-            String stopEvidenceId = evidenceId("owner-stop-", operationId, fenced.getGeneration());
-            RuntimeRecoveryEvidence lossEvidence = fenced.getLossEvidence() != null
-                    ? fenced.getLossEvidence()
-                    : buildEvidence(fenced, storageId, expectedLossEvidenceId,
-                            RuntimeRecoveryEvidence.Fact.JOURNAL_LOST, now);
-            RuntimeRecoveryEvidence stopEvidence = fenced.getStopEvidence() != null
-                    ? fenced.getStopEvidence()
-                    : buildEvidence(fenced, storageId, stopEvidenceId,
-                            RuntimeRecoveryEvidence.Fact.WRITERS_STOPPED, now);
-            if (lossEvidence == null || stopEvidence == null) {
-                throw conflict("external_owner_recovery_incomplete_evidence",
-                        "External Workspace binding lacks a durable resource handle or provision seed.");
-            }
-            RuntimeBindingRecord lost = fenced;
-            if (state != RuntimeBindingRecord.State.LOST
-                    || fenced.getLossEvidence() == null
-                    || fenced.getStopEvidence() == null) {
-                RuntimeBindingRecord replacement = fenced.withRecoveryEvidence(lossEvidence, stopEvidence, now)
-                        .withState(RuntimeBindingRecord.State.LOST, fenced.getLease(), now);
-                lost = bindingRepository.compareAndSet(fenced, replacement);
-                if (lost == null) {
-                    throw busy();
-                }
-            }
-            holderReleaser.accept(lost);
-            RuntimeBindingRecord retired = finishLostDrain(lost);
-            if (retired.getState() != RuntimeBindingRecord.State.RELEASED) {
-                throw busy();
-            }
-            try {
-                provisioner.forgetPlacement(retired);
-            } catch (RuntimeException ignored) {
-                // Local cache eviction is best-effort once durable state is retired.
-            }
-            return new ClearedBinding(retired.getBindingId(), retired.getGeneration(),
-                    lossEvidence.evidenceId());
-        } finally {
-            try {
-                bindingRepository.releaseOperation(claimed.getBindingId(),
-                        brokerOwnerId, claimed.getOperationGeneration());
-            } catch (RuntimeException ignored) {
-                // Operation lease lapses automatically if release fails.
-            }
+            provisioner.forgetPlacement(retired);
+        } catch (RuntimeException ignored) {
+            // Local cache eviction is best-effort once durable state is retired.
         }
+        return new ClearedBinding(retired.getBindingId(), retired.getGeneration(),
+                lossEvidence.evidenceId());
     }
 
-    private static ClearedBinding matchedOwnRetirement(RuntimeBindingRecord record,
-            String expectedLossEvidenceId) {
-        if (record.getLossEvidence() != null
-                && expectedLossEvidenceId.equals(record.getLossEvidence().evidenceId())) {
-            return new ClearedBinding(record.getBindingId(), record.getGeneration(),
-                    expectedLossEvidenceId);
+    private static boolean matchesRetirement(RuntimeBindingRecord record, String operationId) {
+        if (record.getLossEvidence() == null) {
+            return false;
         }
-        return null;
+        String id = record.getLossEvidence().evidenceId();
+        // A retry can resume an operation started before IDs included the binding.
+        return id.equals(evidenceId("owner-loss-", operationId, record))
+                || id.equals("owner-loss-" + operationId + "-" + record.getGeneration());
     }
 
     private RuntimeBindingRecord finishLostDrain(RuntimeBindingRecord lost) {
         RuntimeBindingRecord current = lost;
         for (int pass = 0; pass < MAX_FINISH_PASSES; pass++) {
             RuntimeBindingRecord renewed = bindingRepository.renewOperation(
-                    current.getBindingId(), brokerOwnerId,
+                    current.getBindingId(), current.getOperationOwner(),
                     current.getOperationGeneration(), operationLeaseDuration);
             if (renewed == null) {
                 throw busy();
@@ -353,9 +364,6 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
             String storageId, String evidenceId, RuntimeRecoveryEvidence.Fact fact, Instant now) {
         RuntimeProvisionSeed seed = binding.getProvisionSeed();
         RuntimeResourceHandle handle = binding.getResourceHandle();
-        if (seed == null || handle == null) {
-            return null;
-        }
         RuntimeLease lease = binding.getLease();
         String runtimeId = lease != null ? lease.getRuntimeInstanceId() : seed.getProvisionalRuntimeId();
         String leaseId = lease != null ? lease.getLeaseId() : seed.getLeaseId();
@@ -374,9 +382,9 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
                 handle);
     }
 
-    private static String evidenceId(String prefix, String operationId, long generation) {
-        String raw = prefix + operationId + "-" + generation;
-        return raw.length() <= 512 ? raw : raw.substring(0, 512);
+    private static String evidenceId(String prefix, String operationId, RuntimeBindingRecord binding) {
+        return prefix + DigestUtils.sha256Hex(
+                operationId + "\0" + binding.getBindingId() + "\0" + binding.getGeneration());
     }
 
     private static RuntimeBrokerException conflict(String code, String message) {

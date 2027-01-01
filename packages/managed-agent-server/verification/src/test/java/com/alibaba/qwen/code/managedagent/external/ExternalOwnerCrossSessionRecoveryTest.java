@@ -23,12 +23,17 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -151,6 +156,8 @@ class ExternalOwnerCrossSessionRecoveryTest {
     @Autowired private ExternalWorkspaceMaterializationStore materializations;
     @Autowired private RuntimeBindingRepository bindingRepository;
     @Autowired private RuntimeSessionRepository sessionRepository;
+    @Autowired private ToolExecutionRepository executionRepository;
+    @Autowired private ExternalOwnerLossDeclarer declarer;
     @Autowired private JdbcExternalOwnerRecoveryRepository ownerRecoveryRepository;
 
     @Autowired
@@ -214,6 +221,7 @@ class ExternalOwnerCrossSessionRecoveryTest {
 
         // Confirm-reattach from Session C clears BOTH Session B (LOST, non-holder)
         // and Session A (READY, ma_storage_owner holder) in a single operation.
+        var targets = declarer.findTargets(tenant, sessionC, wsId, wsId);
         mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionC)
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "cross-reattach-" + UUID.randomUUID().toString().substring(0, 8))
@@ -224,10 +232,23 @@ class ExternalOwnerCrossSessionRecoveryTest {
                 .andExpect(jsonPath("$.state").value("reattached"))
                 .andExpect(jsonPath("$.clearedBindingIds.length()").value(2));
 
-        assertThat(bindingRepository.findById(bindingA.getBindingId()).getState())
-                .isEqualTo(RuntimeBindingRecord.State.RELEASED);
-        assertThat(bindingRepository.findById(bindingBLost.getBindingId()).getState())
-                .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+        var retiredA = bindingRepository.findById(bindingA.getBindingId());
+        var retiredB = bindingRepository.findById(bindingBLost.getBindingId());
+        assertThat(retiredA.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
+        assertThat(retiredB.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
+        assertThat(retiredA.getGeneration()).isEqualTo(retiredB.getGeneration());
+        assertThat(retiredA.getStopEvidence().evidenceId()).isNotEqualTo(retiredB.getStopEvidence().evidenceId());
+        String lossA = retiredA.getLossEvidence().evidenceId();
+        String lossB = retiredB.getLossEvidence().evidenceId();
+        assertThat(lossA).isNotEqualTo(lossB);
+        String operation = jdbc.queryForObject(
+                "SELECT operation_id FROM ma_operation WHERE session_id = ? AND target_kind = 'EXTERNAL_OWNER_REATTACH'",
+                String.class, sessionC);
+        assertThat(declarer.declareOwnerConfirmedLoss(tenant, sessionC, wsId, wsId, operation, targets))
+                .extracting(ExternalOwnerLossDeclarer.ClearedBinding::evidenceId)
+                .containsExactlyInAnyOrder(lossA, lossB);
+        assertThat(declarer.declareOwnerConfirmedLoss(tenant, sessionC, wsId, wsId, "other-operation", targets))
+                .isEmpty();
         assertThat(sessionRepository.findById(bindingBReady.getRequest().getScope(), "rt-b").getState())
                 .isEqualTo(RuntimeSessionRecord.State.RELEASED);
 
@@ -335,36 +356,65 @@ class ExternalOwnerCrossSessionRecoveryTest {
         bindingRepository.releaseOperation(lostB.getBindingId(), "test-owner", lostB.getOperationGeneration());
     }
 
-    @Test
-    void peerDrainingBindingStillRefusesConfirmReattach() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"draining-first", "draining-last", "active-last"})
+    void peerConflictDoesNotRetireOtherBindings(String conflict) throws Exception {
         String tenant = "tenant-drain-" + UUID.randomUUID().toString().substring(0, 8);
         String wsId = "pw-drain-" + UUID.randomUUID().toString().substring(0, 8);
         String owner = "alice";
         registerPrivateWorkspace(tenant, wsId, owner);
 
-        String sessionA = insertExternalSession(tenant, wsId, owner);
-        String sessionB = insertExternalSession(tenant, wsId, owner);
-        RuntimeBindingRecord bindingA = insertReadyExternalBinding(tenant, sessionA, wsId);
+        String session = insertExternalSession(tenant, wsId, owner);
+        var sorted = List.of(
+                insertReadyExternalBinding(tenant, insertExternalSession(tenant, wsId, owner), wsId),
+                insertReadyExternalBinding(tenant, insertExternalSession(tenant, wsId, owner), wsId))
+                .stream().sorted(Comparator.comparing(RuntimeBindingRecord::getBindingId)).toList();
+        boolean first = conflict.equals("draining-first");
+        var holder = first ? sorted.getLast() : sorted.getFirst();
+        var peer = first ? sorted.getFirst() : sorted.getLast();
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = ?, binding_id = ?, runtime_generation = ?,"
+                        + " runtime_session_id = ? WHERE tenant_id = ? AND storage_id = ?",
+                "holder", holder.getBindingId(), holder.getGeneration(), "rt-holder", tenant, wsId);
+        boolean active = conflict.equals("active-last");
+        if (active) {
+            String digest = "sha256:" + "a".repeat(64);
+            String execution = "exec-" + wsId;
+            executionRepository.findOrCreate(ToolExecutionRecord.prepared(
+                    execution, execution, peer.getBindingId(), peer.getGeneration(),
+                    peer.getRequest().getIsolationKey(), "rt-peer", "turn", "call", digest,
+                    Map.of("sessionId", "rt-peer", "promptId", "turn", "callId", "call", "argsDigest", digest)));
+        } else {
+            var claim = bindingRepository.claimOperation(peer.getBindingId(), "test-owner", Duration.ofSeconds(30));
+            var draining = bindingRepository.compareAndSet(
+                    claim, claim.withDrainRequested(true, Instant.now())
+                            .withState(RuntimeBindingRecord.State.DRAINING, claim.getLease(), Instant.now()));
+            bindingRepository.releaseOperation(peer.getBindingId(), "test-owner", draining.getOperationGeneration());
+        }
 
-        RuntimeBindingRecord claimedA = bindingRepository.claimOperation(
-                bindingA.getBindingId(), "test-owner", Duration.ofSeconds(30));
-        assertThat(claimedA).isNotNull();
-        RuntimeBindingRecord drainingA = bindingRepository.compareAndSet(
-                claimedA, claimedA.withDrainRequested(true, Instant.now())
-                        .withState(RuntimeBindingRecord.State.DRAINING, claimedA.getLease(), Instant.now()));
-        assertThat(drainingA).isNotNull();
-        bindingRepository.releaseOperation(
-                drainingA.getBindingId(), "test-owner", drainingA.getOperationGeneration());
-
-        // Cross-session confirm-reattach still respects the DRAINING guard.
-        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionB)
+        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", session)
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "peer-drain-" + UUID.randomUUID().toString().substring(0, 8))
                         .principal(actor(tenant, owner))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"attempt while peer draining\"}"))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error.code").value("external_owner_recovery_draining"));
+                .andExpect(jsonPath("$.error.code").value(active
+                        ? "external_owner_recovery_active_execution" : "external_owner_recovery_draining"));
+
+        var after = bindingRepository.findById(holder.getBindingId());
+        assertThat(after.getState()).isEqualTo(active
+                ? RuntimeBindingRecord.State.RECOVERY_BLOCKED : RuntimeBindingRecord.State.READY);
+        assertThat(after.getLossEvidence()).isNull();
+        assertThat(after.getStopEvidence()).isNull();
+        assertThat(after.getOperationOwner()).isNull();
+        var blocked = bindingRepository.findById(peer.getBindingId());
+        assertThat(blocked.getState()).isEqualTo(active
+                ? RuntimeBindingRecord.State.RECOVERY_BLOCKED : RuntimeBindingRecord.State.DRAINING);
+        assertThat(blocked.getOperationOwner()).isNull();
+        assertThat(jdbc.queryForObject("SELECT binding_id FROM ma_storage_owner WHERE tenant_id = ? AND storage_id = ?"
+                        + " AND holder_id = ? AND runtime_generation = ? AND runtime_session_id = ?",
+                String.class, tenant, wsId, "holder", holder.getGeneration(), "rt-holder"))
+                .isEqualTo(holder.getBindingId());
     }
 
     private void registerPrivateWorkspace(String tenant, String wsId, String owner) {
