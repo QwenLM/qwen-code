@@ -231,14 +231,21 @@ describe('PrPanelView retarget support', () => {
     await openStackedMerge();
   });
 
-  it('reports the open downstream PR after merging', async () => {
-    await openStackedMerge();
-    const submit = qdBtn('[data-web-shell-merge-pr-submit]');
-    expect(submit!.disabled).toBe(false);
-    await act(async () => submit!.click());
-    expect(container.textContent).toContain('PR merged.');
-    expect(container.textContent).toContain('#109');
-  });
+  it.each(['feat/parent', 'main'])(
+    'reports the open downstream PR after merging into %s',
+    async (base) => {
+      stubRetargetRoutes({ baseRefName: base });
+      mount(makeStackedPrSessions());
+      await flush();
+      await act(async () => byId('pr-panel-merge-btn')!.click());
+      await flush();
+      const submit = qdBtn('[data-web-shell-merge-pr-submit]');
+      expect(submit!.disabled).toBe(false);
+      await act(async () => submit!.click());
+      expect(container.textContent).toContain('PR merged.');
+      expect(container.textContent).toContain('#109');
+    },
+  );
 
   it('opens retarget from the upstream warning', async () => {
     await openStackedMerge();

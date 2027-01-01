@@ -309,6 +309,19 @@ describe('session-pr-stack-context', () => {
     expect(run([z, a, displayed])).toBe('production');
     expect(run([displayed, a, z])).toBe('production');
   });
+  it('keeps the first upstream in a catalog larger than the history limit', () => {
+    const { parent, child, downstreamPr } = stackPair();
+    const others = Array.from({ length: 99 }, (_, i) =>
+      makeSession(`other-${i}`, [pr(200 + i)]),
+    );
+    const ctx = deriveSessionPrStackRetargetContextForPr(
+      [parent, child, ...others],
+      downstreamPr,
+      'main',
+    );
+    expect(ctx?.targetsOpenUpstreamPr).toBe(true);
+    expect(ctx?.upstreamPr?.number).toBe(101);
+  });
   it('derives stack context for a PR outside popovers preferring delivery bindings', () => {
     const { downstreamPr, parent } = stackPair('merged');
     const review = makeSession('a-review', [

@@ -69,6 +69,7 @@ import {
 import {
   deriveSessionPrStackRetargetContextForPr,
   formatPrMergeSuccess,
+  hasStackRelationship,
 } from '../sidebar/session-pr-stack-context';
 import { SubmitPrReviewDialog } from './SubmitPrReviewDialog';
 import styles from './PrDecisionConsole.module.css';
@@ -536,6 +537,7 @@ export function PrDecisionConsole({
     [client, workspaceCwd, pr.number, selector],
   );
 
+  const needsStackDefault = hasStackRelationship(probeStackContext);
   const dialogDefaultBranchKey = dialogPr
     ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
     : undefined;
@@ -550,7 +552,7 @@ export function PrDecisionConsole({
       !dialogDefaultBranchKey ||
       decision?.defaultBranch ||
       retargetDefaultBranch ||
-      !probeStackContext?.isStackedTarget ||
+      !needsStackDefault ||
       retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
     ) {
       return;
@@ -581,7 +583,7 @@ export function PrDecisionConsole({
     retargetDefaultBranch,
     retargetHandlers,
     retargetSupported,
-    probeStackContext?.isStackedTarget,
+    needsStackDefault,
   ]);
 
   const dismissHandlers = useMemo<

@@ -101,7 +101,7 @@ export function RetargetPrDialog({
 
   const [mode, setMode] = useState<RetargetMode>(initialMode);
   const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string>();
+  const [loadError, setLoadError] = useState<{ detail?: string }>();
   const [data, setData] = useState<DaemonSessionPrRetargetInfo>();
   const [selectedBranch, setSelectedBranch] = useState('');
   const [useCustomBranch, setUseCustomBranch] = useState(false);
@@ -173,13 +173,18 @@ export function RetargetPrDialog({
     setLoading(true);
     setLoadError(undefined);
     setSubmitError(undefined);
-    setBaseMismatch(false);
     try {
       const result = await actions.getRetargetInfo(prRef.current);
       if (requestGenRef.current !== generation) return;
+      if (result.state === 'open' && !result.baseRefName?.trim()) {
+        setData(undefined);
+        setLoadError({});
+        return;
+      }
+      setBaseMismatch(false);
       setData(result);
       if (keepSelection) return;
-      const currentBase = result.baseRefName ?? prRef.current.baseRefName;
+      const currentBase = result.baseRefName;
       const sameRepoHead =
         result.isCrossRepository === false
           ? (result.headRefName ?? prRef.current.headRefName)
@@ -207,7 +212,7 @@ export function RetargetPrDialog({
     } catch (error) {
       if (requestGenRef.current !== generation) return;
       setData(undefined);
-      setLoadError(extractPrActionErrorMessage(error));
+      setLoadError({ detail: extractPrActionErrorMessage(error) });
     } finally {
       if (requestGenRef.current === generation) {
         setLoading(false);
@@ -250,7 +255,7 @@ export function RetargetPrDialog({
     };
   }, [open, pr.number, pr.url, loadRetargetInfo]);
 
-  const currentBase = data?.baseRefName ?? pr.baseRefName;
+  const currentBase = canDirectApi ? data?.baseRefName : pr.baseRefName;
   const currentHead = data?.headRefName ?? pr.headRefName;
   const stackContext = useMemo(() => {
     if (!stackContextProp) return undefined;
@@ -265,9 +270,12 @@ export function RetargetPrDialog({
     }
     return stackContextProp;
   }, [currentBase, data?.defaultBranch, stackContextProp]);
-  const targetBranch = useCustomBranch
+  const showCustomBranch = useCustomBranch || candidateBranches.length === 0;
+  const targetBranch = showCustomBranch
     ? customBranch.trim()
-    : selectedBranch.trim();
+    : candidateBranches.includes(selectedBranch)
+      ? selectedBranch
+      : '';
 
   const targetBranchValid =
     isValidTargetBranchName(targetBranch) &&
@@ -289,7 +297,6 @@ export function RetargetPrDialog({
     stackContextProp?.upstreamPr?.headRefName,
   );
   const syncNoLongerNeeded =
-    canDirectApi &&
     data !== undefined &&
     stackContextProp?.isStackedTarget === true &&
     upstreamHeadKey !== undefined &&
@@ -304,17 +311,18 @@ export function RetargetPrDialog({
     (syncApplicable && (!stackContext.upstreamPr || !syncTargetBranch));
   const syncReady =
     canSessionSync &&
-    (!canDirectApi ||
-      (!loading &&
-        !loadError &&
-        data !== undefined &&
-        !isTerminalPr &&
-        !syncNoLongerNeeded));
+    !baseMismatch &&
+    !loading &&
+    !loadError &&
+    !isTerminalPr &&
+    !syncNoLongerNeeded &&
+    (!canDirectApi || data !== undefined);
   const canSubmitSync =
     syncReady && syncApplicable && !syncTargetMissing && !syncDeliveryUnknown;
 
   const canSubmitDirect =
     canDirectApi &&
+    !baseMismatch &&
     busyAction === null &&
     !loading &&
     !loadError &&
@@ -346,7 +354,6 @@ export function RetargetPrDialog({
     const generation = actionGenRef.current;
     setBusyAction('direct');
     setSubmitError(undefined);
-    setBaseMismatch(false);
     try {
       const result = await retargetActions.retarget(pr, {
         baseBranch: targetBranch,
@@ -363,7 +370,6 @@ export function RetargetPrDialog({
       if (actionGenRef.current !== generation) return;
       if (isBaseMismatchError(error)) {
         setBaseMismatch(true);
-        setSubmitError(t('sidebar.sessionPrRetargetBaseMismatch'));
       } else {
         setSubmitError(
           `${t('sidebar.sessionPrRetargetFailed')} ${extractPrActionErrorMessage(error)}`,
@@ -530,7 +536,6 @@ export function RetargetPrDialog({
                   onChange={() => {
                     setMode('sync');
                     setSubmitError(undefined);
-                    setBaseMismatch(false);
                   }}
                   className="mt-0.5"
                   data-web-shell-retarget-mode="sync"
@@ -554,7 +559,6 @@ export function RetargetPrDialog({
                   onChange={() => {
                     setMode('direct');
                     setSubmitError(undefined);
-                    setBaseMismatch(false);
                   }}
                   className="mt-0.5"
                   data-web-shell-retarget-mode="direct"
@@ -607,7 +611,8 @@ export function RetargetPrDialog({
                       aria-hidden="true"
                     />
                     <span>
-                      {t('sidebar.sessionPrRetargetLoadFailed')} {loadError}
+                      {t('sidebar.sessionPrRetargetLoadFailed')}{' '}
+                      {loadError.detail}
                     </span>
                   </div>
                   <div>
@@ -616,7 +621,7 @@ export function RetargetPrDialog({
                       variant="outline"
                       size="sm"
                       className="max-md:min-h-11"
-                      onClick={() => void loadRetargetInfo()}
+                      onClick={() => void loadRetargetInfo(baseMismatch)}
                     >
                       <RefreshCwIcon className="size-3.5" aria-hidden="true" />
                       {t('sidebar.sessionPrMergeRetry')}
@@ -687,7 +692,8 @@ export function RetargetPrDialog({
                       aria-hidden="true"
                     />
                     <span>
-                      {t('sidebar.sessionPrRetargetLoadFailed')} {loadError}
+                      {t('sidebar.sessionPrRetargetLoadFailed')}{' '}
+                      {loadError.detail}
                     </span>
                   </div>
                   <div>
@@ -696,7 +702,7 @@ export function RetargetPrDialog({
                       variant="outline"
                       size="sm"
                       className="max-md:min-h-11"
-                      onClick={() => void loadRetargetInfo()}
+                      onClick={() => void loadRetargetInfo(baseMismatch)}
                     >
                       <RefreshCwIcon className="size-3.5" aria-hidden="true" />
                       {t('sidebar.sessionPrMergeRetry')}
@@ -744,10 +750,10 @@ export function RetargetPrDialog({
                       )}
                     </div>
 
-                    {!useCustomBranch && candidateBranches.length > 0 ? (
+                    {!showCustomBranch ? (
                       <select
                         id={`retarget-branch-select-${pr.number}`}
-                        value={selectedBranch}
+                        value={targetBranch}
                         disabled={
                           busyAction !== null || data.viewerCanUpdate === false
                         }
@@ -758,6 +764,11 @@ export function RetargetPrDialog({
                         className="h-9 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         data-web-shell-retarget-branch-select=""
                       >
+                        {!targetBranch && (
+                          <option value="" disabled>
+                            {t('sidebar.sessionPrRetargetBranchLabel')}
+                          </option>
+                        )}
                         {candidateBranches.map((branch) => {
                           const tags: string[] = [];
                           if (branch === stackContext?.recommendedBaseBranch) {
@@ -790,6 +801,7 @@ export function RetargetPrDialog({
                           'sidebar.sessionPrRetargetCustomPlaceholder',
                         )}
                         onChange={(event) => {
+                          setUseCustomBranch(true);
                           setCustomBranch(event.target.value);
                           setSubmitError(undefined);
                         }}
@@ -798,7 +810,7 @@ export function RetargetPrDialog({
                       />
                     )}
 
-                    {useCustomBranch &&
+                    {showCustomBranch &&
                       customBranch.trim().length > 0 &&
                       !targetBranchValid && (
                         <div
@@ -820,7 +832,7 @@ export function RetargetPrDialog({
             </div>
           )}
 
-          {submitError && (
+          {!loading && !loadError && (baseMismatch || submitError) && (
             <div
               role="alert"
               className="flex flex-col gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive"
@@ -831,7 +843,11 @@ export function RetargetPrDialog({
                   className="mt-0.5 size-3.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span>{submitError}</span>
+                <span>
+                  {baseMismatch
+                    ? t('sidebar.sessionPrRetargetBaseMismatch')
+                    : submitError}
+                </span>
               </div>
               {baseMismatch && canDirectApi && (
                 <div>

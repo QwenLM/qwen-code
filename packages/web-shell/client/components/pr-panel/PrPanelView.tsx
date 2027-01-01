@@ -83,6 +83,7 @@ import {
 import {
   deriveSessionPrStackRetargetContextForPr,
   formatPrMergeSuccess,
+  hasStackRelationship,
   useStackCatalogSessions,
 } from '../sidebar/session-pr-stack-context';
 import {
@@ -2096,6 +2097,7 @@ export function PrPanelView({
     [client, workspaceCwd, prNumber, selector],
   );
 
+  const needsStackDefault = hasStackRelationship(probeStackContext);
   const dialogDefaultBranchKey = dialogPr
     ? `${workspaceCwd}:${dialogPr.number}:${dialogPr.url}`
     : undefined;
@@ -2110,7 +2112,7 @@ export function PrPanelView({
       !dialogDefaultBranchKey ||
       decision?.defaultBranch ||
       retargetDefaultBranch ||
-      !probeStackContext?.isStackedTarget ||
+      !needsStackDefault ||
       retargetDefaultBranchKeyRef.current === dialogDefaultBranchKey
     ) {
       return;
@@ -2141,7 +2143,7 @@ export function PrPanelView({
     retargetDefaultBranch,
     retargetHandlers,
     retargetSupported,
-    probeStackContext?.isStackedTarget,
+    needsStackDefault,
   ]);
 
   const runDirectAction = async (

@@ -92,6 +92,7 @@ import { useSessionPrRowActions } from './SessionPrActionControls';
 import { SessionPrStackHint } from './SessionPrStackHint';
 import {
   deriveSessionPrStackRetargetContext,
+  hasStackRelationship,
   useStackCatalogSessions,
   useStackSyncFollowUpHandler,
   type SessionPrStackRetargetContext,
@@ -700,32 +701,7 @@ export function SessionDetailsContent({
   const [stackDefaultBranchByPrUrl, setStackDefaultBranchByPrUrl] = useState<
     Record<string, string>
   >({});
-  const stackRetargetInfoCacheRef = useRef(
-    new Map<
-      string,
-      { promise: Promise<DaemonSessionPrRetargetInfo>; consumed: boolean }
-    >(),
-  );
-  const effectivePrActions = useMemo<
-    SessionPrActionHandlers | undefined
-  >(() => {
-    const retarget = prActions?.retarget;
-    if (!retarget) return prActions;
-    return {
-      ...prActions,
-      retarget: {
-        ...retarget,
-        getRetargetInfo: (pr) => {
-          const cached = stackRetargetInfoCacheRef.current.get(pr.url);
-          if (cached && !cached.consumed) {
-            cached.consumed = true;
-            return cached.promise;
-          }
-          return retarget.getRetargetInfo(pr);
-        },
-      },
-    };
-  }, [prActions]);
+  const requestedDefaultBranches = useRef(new Set<string>());
   const openPrConsole = useMemo(() => {
     if (onOpenPrConsole) return onOpenPrConsole;
     if (!prConsoleContextOpener) return undefined;
@@ -759,11 +735,12 @@ export function SessionDetailsContent({
     setRefreshError(undefined);
     setRefreshedPrOverrides({});
     setStackDefaultBranchByPrUrl({});
-    stackRetargetInfoCacheRef.current.clear();
+    requestedDefaultBranches.current = new Set();
   }, [session.sessionId]);
   useEffect(() => {
     const retargetGetter = prActions?.retarget?.getRetargetInfo;
     const workspaceClient = workspaceRuntime?.client;
+    const requested = requestedDefaultBranches.current;
     const candidates = new Map<string, DaemonSessionPrInfo>();
     for (const candidate of session.prs ?? []) {
       candidates.set(candidate.url, candidate);
@@ -775,7 +752,7 @@ export function SessionDetailsContent({
       if (
         candidate.state === 'merged' ||
         candidate.state === 'closed' ||
-        stackRetargetInfoCacheRef.current.has(candidate.url)
+        requested.has(candidate.url)
       ) {
         continue;
       }
@@ -785,7 +762,7 @@ export function SessionDetailsContent({
         candidate,
         { defaultBranch: '__qwen_unresolved_default__' },
       );
-      if (!context.isStackedTarget) continue;
+      if (!hasStackRelationship(context)) continue;
       let promise: Promise<DaemonSessionPrRetargetInfo> | undefined;
       if (retargetGetter) {
         promise = Promise.resolve(retargetGetter(candidate));
@@ -801,10 +778,10 @@ export function SessionDetailsContent({
         }
       }
       if (!promise) continue;
-      const entry = { promise, consumed: false };
-      stackRetargetInfoCacheRef.current.set(candidate.url, entry);
+      requested.add(candidate.url);
       void promise
         .then((info) => {
+          if (requested !== requestedDefaultBranches.current) return;
           const defaultBranch = info?.defaultBranch?.trim();
           if (!defaultBranch) return;
           setStackDefaultBranchByPrUrl((current) =>
@@ -813,12 +790,7 @@ export function SessionDetailsContent({
               : { ...current, [candidate.url]: defaultBranch },
           );
         })
-        .catch(() => {
-          const current = stackRetargetInfoCacheRef.current.get(candidate.url);
-          if (current === entry) {
-            stackRetargetInfoCacheRef.current.delete(candidate.url);
-          }
-        });
+        .catch(() => requested.delete(candidate.url));
     }
   }, [
     effectiveStackSessions,
@@ -1107,7 +1079,7 @@ export function SessionDetailsContent({
       openPrLinks={openPrLinks}
       onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
-      prActions={effectivePrActions}
+      prActions={prActions}
       stackContext={(() => {
         const defaultBranch =
           stackDefaultBranchByPrUrl[pr.url] ??

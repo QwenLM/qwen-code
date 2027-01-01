@@ -212,20 +212,20 @@ describe('PrDecisionConsole retarget support', () => {
     expect(qh('[data-testid="pr-decision-retarget-btn"]')).toBeNull();
   });
 
-  async function openStackedMerge() {
+  async function openStackedMerge(base = 'feat/parent') {
     workspaceJsonRequest.mockImplementation(
       async (_ws: string, path: string) => {
         if (path.includes('/decision')) {
-          return sampleDecisionResponse('feat/parent');
+          return sampleDecisionResponse(base);
         }
         if (path.includes('/merge-info')) {
-          return mergeInfoResponse('feat/parent');
+          return mergeInfoResponse(base);
         }
         if (path.includes('/merge')) {
           return { merged: true, method: 'squash', message: 'Merged.' };
         }
         if (path.includes('/retarget-info')) {
-          return retargetInfoResponse();
+          return { ...retargetInfoResponse(), baseRefName: base };
         }
         throw new Error(`Unexpected path: ${path}`);
       },
@@ -238,18 +238,25 @@ describe('PrDecisionConsole retarget support', () => {
     const warning = q(
       '[data-web-shell-merge-pr-stack-warning="open-upstream"]',
     );
+    if (base === 'main') {
+      expect(warning).toBeNull();
+      return;
+    }
     expect(warning?.textContent).toContain('#101');
     expect(warning?.textContent).toContain('feat/parent');
   }
 
-  it('reports the open downstream PR after merging', async () => {
-    await openStackedMerge();
-    const submit = qBtn('[data-web-shell-merge-pr-submit]');
-    expect(submit!.disabled).toBe(false);
-    await act(async () => submit!.click());
-    expect(host.textContent).toContain('PR merged.');
-    expect(host.textContent).toContain('#109');
-  });
+  it.each(['feat/parent', 'main'])(
+    'reports the open downstream PR after merging into %s',
+    async (base) => {
+      await openStackedMerge(base);
+      const submit = qBtn('[data-web-shell-merge-pr-submit]');
+      expect(submit!.disabled).toBe(false);
+      await act(async () => submit!.click());
+      expect(host.textContent).toContain('PR merged.');
+      expect(host.textContent).toContain('#109');
+    },
+  );
 
   it('opens retarget from the upstream warning', async () => {
     await openStackedMerge();

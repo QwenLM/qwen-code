@@ -19,7 +19,6 @@ import { WebShellPortalRootContext } from '../../portalRoot';
 import type { DaemonWorkspaceContextValue } from '../../daemon/workspace/types';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
-import { RetargetPrDialog } from './RetargetPrDialog';
 import type { SessionPrActionHandlers } from './session-pr-actions';
 import { StackSyncDeliveryUncertainError } from './session-pr-stack-context';
 const HEAD_SHA = 'a'.repeat(40);
@@ -252,13 +251,8 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
   it('hides stack cues when retarget-info is pending or rejects', async () => {
     const { childPr, parent, child } = stackPair();
-    let rejectInfo!: (error: Error) => void;
-    const getRetargetInfo = vi.fn(
-      () =>
-        new Promise<DaemonSessionPrRetargetInfo>((_, reject) => {
-          rejectInfo = reject;
-        }),
-    );
+    const pending = Promise.withResolvers<DaemonSessionPrRetargetInfo>();
+    const getRetargetInfo = vi.fn(() => pending.promise);
     const cueOrCta = () =>
       qh(
         '[data-web-shell-session-pr-stack-hint], [data-web-shell-session-pr-retarget]',
@@ -268,7 +262,7 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       onSendSyncFollowUp: vi.fn(),
     });
     expect(cueOrCta()).toBeNull();
-    await act(async () => rejectInfo(new Error('denied')));
+    await act(async () => pending.reject(new Error('denied')));
     await flushMicrotasks();
     expect(cueOrCta()).toBeNull();
     expect(getRetargetInfo).toHaveBeenCalledWith(childPr);
@@ -303,6 +297,8 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     const getRetargetInfo = vi
       .fn()
       .mockResolvedValueOnce(makeRetargetInfo())
+      .mockResolvedValueOnce(makeRetargetInfo())
+      .mockResolvedValueOnce(makeRetargetInfo({ baseRefName: undefined }))
       .mockResolvedValueOnce(
         makeRetargetInfo({
           baseRefName: 'release/1.0',
@@ -353,9 +349,21 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       baseBranch: 'main',
       expectedBaseRefName: 'feat/parent',
     });
+    expect(submitDirect?.disabled).toBe(true);
+    await click(syncRadio);
+    const send = qBtn('[data-web-shell-retarget-submit-sync]');
+    expect(send?.disabled).toBe(true);
+    await click(send);
+    expect(sendSync).not.toHaveBeenCalled();
     const reloadBtn = qBtn('[data-web-shell-retarget-reload-after-mismatch]');
     expect(reloadBtn).not.toBeNull();
     await click(reloadBtn);
+    expect(send?.disabled).toBe(true);
+    const retry = qBtn('[data-web-shell-retarget-load-error] button');
+    expect(retry).not.toBeNull();
+    await click(retry);
+    expect(q('[data-web-shell-retarget-sync-not-needed]')).not.toBeNull();
+    await click(directRadio);
     const submitAfterReload = qBtn('[data-web-shell-retarget-submit-direct]');
     await click(submitAfterReload);
     expect(retarget).toHaveBeenLastCalledWith(childPr, {
@@ -406,38 +414,13 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     expect(sendSync.mock.calls[0]?.[1]).toContain('git status');
     expect(sendSync.mock.calls[0]?.[2]).toBe('/repo');
   });
-  it('omits session-sync retarget for archived sessions and blocks sync when live info reports merged', async () => {
-    const { childPr, parent } = stackPair();
-    const archivedChild = {
-      ...makeSession('s-archived', [childPr]),
-      isArchived: true,
-    } as DaemonSessionSummary;
-    await renderDetails({
-      session: archivedChild,
-      label: 'Archived child',
-      stackSessions: [parent, archivedChild],
+  it('omits session-sync retarget for archived sessions', async () => {
+    const { parent, child } = stackPair();
+    const archived = { ...child, isArchived: true };
+    await renderStacked(parent, archived, {
       onSendSyncFollowUp: vi.fn(),
     });
     expect(qh('[data-web-shell-session-pr-retarget]')).toBeNull();
-    const activeChild = makeSession('s-active', [childPr]);
-    await renderDetails({
-      session: activeChild,
-      label: 'Active child',
-      stackSessions: [parent, activeChild],
-      prActions: {
-        retarget: {
-          getRetargetInfo: vi.fn(async () =>
-            makeRetargetInfo({ state: 'merged' }),
-          ),
-          retarget: vi.fn(),
-        },
-      },
-      onSendSyncFollowUp: vi.fn(),
-    });
-    const btn = retargetFor(childPr.url);
-    await click(btn);
-    expect(q('[data-web-shell-retarget-terminal]')).not.toBeNull();
-    expect(qBtn('[data-web-shell-retarget-submit-sync]')?.disabled).toBe(true);
   });
   it('warns in MergePrDialog when targeting an open upstream PR and alerts about downstream PRs after merging upstream', async () => {
     const { parent, child, childPr } = stackPair({ state: 'open' });
@@ -486,6 +469,10 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       label: 'Parent session',
       stackSessions: [parent, child],
       prActions: {
+        retarget: {
+          getRetargetInfo: async () => makeRetargetInfo(parentPr),
+          retarget: vi.fn(),
+        },
         merge: {
           getMergeInfo: vi.fn(async () =>
             makeMergeInfo({
@@ -511,39 +498,21 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
   it('completes an in-flight direct retarget when parent rerenders with changed stack context', async () => {
     const { childPr, parent, child } = stackPair();
-    let resolveRetarget!: (value: DaemonSessionPrRetargetResult) => void;
+    const pending = Promise.withResolvers<DaemonSessionPrRetargetResult>();
     const getRetargetInfo = vi.fn(async () => makeRetargetInfo());
-    const retarget = vi.fn(
-      () =>
-        new Promise<DaemonSessionPrRetargetResult>((resolve) => {
-          resolveRetarget = resolve;
-        }),
-    );
+    const retarget = vi.fn(() => pending.promise);
     const prActions: SessionPrActionHandlers = {
       retarget: { getRetargetInfo, retarget },
     };
-    await renderStacked(parent, child, {
-      prActions,
-    });
-    const retargetBtn = retargetFor(childPr.url);
-    await click(retargetBtn);
-    const directRadio = portal.querySelector<HTMLInputElement>(
-      '[data-web-shell-retarget-mode="direct"]',
-    );
-    await click(directRadio);
-    const submitDirect = qBtn('[data-web-shell-retarget-submit-direct]');
-    await click(submitDirect);
+    await renderStacked(parent, child, { prActions });
+    await click(retargetFor(childPr.url));
+    await click(qBtn('[data-web-shell-retarget-submit-direct]'));
     expect(retarget).toHaveBeenCalledTimes(1);
     // Parent updates stack context while the retarget POST is still in flight.
-    await renderDetails({
-      session: child,
-      label: 'Child session',
-      stackSessions: [child],
-      prActions,
-    });
-    expect(getRetargetInfo).toHaveBeenCalledTimes(1);
+    await renderStacked(parent, child, { prActions, stackSessions: [child] });
+    expect(getRetargetInfo).toHaveBeenCalledTimes(2);
     await act(async () => {
-      resolveRetarget({
+      pending.resolve({
         retargeted: true,
         previousBaseRefName: 'feat/parent',
         baseRefName: 'main',
@@ -607,16 +576,9 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   it.each(['catalog eviction', 'cleared dependency'])(
     'blocks sync after %s removes the upstream while open',
     async (event) => {
-      const parent = makeSession('parent', [
-        makePr({
-          number: 101,
-          url: 'https://github.com/QwenLM/qwen-code/pull/101',
-          state: 'merged',
-          headRefName: 'feat/parent',
-          baseRefName: 'release/2.0',
-        }),
-      ]);
-      const child = makeSession('child', [makePr()]);
+      const { parent, child, childPr } = stackPair({
+        baseRefName: 'release/2.0',
+      });
       const send = vi.fn();
       const props = {
         session: child,
@@ -633,15 +595,9 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
             : undefined,
       };
       await renderDetails({ ...props, stackSessions: [parent, child] });
-      await act(async () => {
-        host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-session-pr-retarget]',
-          )!
-          .click();
-      });
+      await click(retargetFor(childPr.url));
       expect(q('pre')?.textContent).toContain('origin/release/2.0');
-      const cleared = makeSession('child', [
+      const cleared = makeSession(child.sessionId, [
         makePr({ dependsOnPrsUpdatedAt: '2026-12-31T00:00:00Z' }),
       ]);
       await renderDetails(
@@ -657,6 +613,44 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+  it('requires a new choice when a recommended branch leaves the list', async () => {
+    const { parent, child, childPr } = stackPair({
+      baseRefName: 'release/2.0',
+    });
+    const retarget = vi.fn(async () => ({
+      retargeted: true as const,
+      previousBaseRefName: 'feat/parent',
+      baseRefName: 'main',
+    }));
+    const prActions = {
+      retarget: {
+        getRetargetInfo: async () =>
+          makeRetargetInfo({ branches: ['main'], branchesTruncated: true }),
+        retarget,
+      },
+    };
+    await renderStacked(parent, child, { prActions });
+    await click(retargetFor(childPr.url));
+    const select = portal.querySelector<HTMLSelectElement>(
+      '[data-web-shell-retarget-branch-select]',
+    )!;
+    expect(select.value).toBe('release/2.0');
+    await renderStacked(parent, child, { prActions, stackSessions: [child] });
+    const submit = qBtn('[data-web-shell-retarget-submit-direct]');
+    expect(select.value).toBe('');
+    expect(submit?.disabled).toBe(true);
+    await click(submit);
+    expect(retarget).not.toHaveBeenCalled();
+    await act(async () => {
+      select.value = 'main';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click(submit);
+    expect(retarget).toHaveBeenCalledWith(childPr, {
+      baseBranch: 'main',
+      expectedBaseRefName: 'feat/parent',
+    });
+  });
   it('keeps the merged upstream base for session sync when the branch list is truncated', async () => {
     const { childPr, parent, child } = stackPair({
       baseRefName: 'release/2.0',
@@ -708,46 +702,25 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     expect(sendSync.mock.calls[0]?.[2]).toBe('/repo');
   });
   it('waits for the live check before sending and blocks after it reports a merged PR', async () => {
-    const { childPr } = stackPair();
-    const sendSync = vi.fn(async () => {});
-    let resolveInfo!: (value: DaemonSessionPrRetargetInfo) => void;
-    const getRetargetInfo = vi.fn(
-      () =>
-        new Promise<DaemonSessionPrRetargetInfo>((resolve) => {
-          resolveInfo = resolve;
-        }),
-    );
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <WebShellPortalRootContext.Provider value={portal}>
-            <RetargetPrDialog
-              open
-              onOpenChange={() => {}}
-              pr={childPr}
-              retargetActions={{ getRetargetInfo, retarget: vi.fn() }}
-              stackContext={{
-                isStackedTarget: true,
-                needsRetargetAfterUpstreamMerge: true,
-                targetsOpenUpstreamPr: false,
-                downstreamOpenPrs: [],
-              }}
-              sessionId="s-child"
-              sessionWorkspaceCwd="/repo"
-              onSendSyncFollowUp={sendSync}
-              onRetargeted={() => {}}
-            />
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      );
+    const { parent, child, childPr } = stackPair();
+    const sendSync = vi.fn();
+    const pending = Promise.withResolvers<DaemonSessionPrRetargetInfo>();
+    const getRetargetInfo = vi
+      .fn()
+      .mockResolvedValueOnce(makeRetargetInfo())
+      .mockReturnValueOnce(pending.promise);
+    await renderStacked(parent, child, {
+      prActions: { retarget: { getRetargetInfo, retarget: vi.fn() } },
+      onSendSyncFollowUp: sendSync,
     });
+    await click(retargetFor(childPr.url));
     const sendBtn = qBtn('[data-web-shell-retarget-submit-sync]');
     expect(sendBtn?.disabled).toBe(true);
     expect(q('[data-web-shell-retarget-loading]')).not.toBeNull();
     await click(sendBtn);
     expect(sendSync).not.toHaveBeenCalled();
     await act(async () => {
-      resolveInfo(makeRetargetInfo({ state: 'merged' }));
+      pending.resolve(makeRetargetInfo({ state: 'merged' }));
     });
     expect(q('[data-web-shell-retarget-terminal]')).not.toBeNull();
     const blockedSend = qBtn('[data-web-shell-retarget-submit-sync]');
@@ -757,20 +730,13 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
   });
   it('keeps the typed custom branch across a pr_base_mismatch reload', async () => {
     const { childPr, parent, child } = stackPair({ state: 'open' });
+    const info = makeRetargetInfo({ branches: ['main', 'feat/parent'] });
     const getRetargetInfo = vi
       .fn()
-      .mockResolvedValueOnce(
-        makeRetargetInfo({
-          baseRefName: 'feat/parent',
-          branches: ['main', 'feat/parent'],
-        }),
-      )
-      .mockResolvedValueOnce(
-        makeRetargetInfo({
-          baseRefName: 'main',
-          branches: ['main', 'feat/parent'],
-        }),
-      );
+      .mockResolvedValueOnce(info)
+      .mockResolvedValueOnce(info)
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ ...info, baseRefName: 'main' });
     const retarget = vi
       .fn()
       .mockRejectedValueOnce(
@@ -820,7 +786,8 @@ describe('SessionDetailsContent & RetargetPrDialog stacked PR support', () => {
     const reloadBtn = qBtn('[data-web-shell-retarget-reload-after-mismatch]');
     expect(reloadBtn).not.toBeNull();
     await click(reloadBtn);
-    await flushMicrotasks();
+    expect(submitDirect?.disabled).toBe(true);
+    await click(qBtn('[data-web-shell-retarget-load-error] button'));
     const retainedInput = portal.querySelector<HTMLInputElement>(
       '[data-web-shell-retarget-branch-input]',
     );

@@ -156,6 +156,12 @@ export interface SessionPrStackRetargetContext {
   downstreamOpenPrs: readonly DownstreamStackedPrRef[];
 }
 
+export function hasStackRelationship(
+  context: SessionPrStackRetargetContext | undefined,
+): boolean {
+  return Boolean(context?.isStackedTarget || context?.downstreamOpenPrs.length);
+}
+
 export function formatPrMergeSuccess(
   t: (key: string, vars?: Record<string, string | number>) => string,
   message: string,
@@ -507,14 +513,16 @@ function mergeRememberedSessions(
   }
   for (const session of sessions) {
     remembered.delete(session.sessionId);
-    remembered.set(session.sessionId, session);
+    if (session.prs?.length) remembered.set(session.sessionId, session);
   }
   while (remembered.size > MAX_REMEMBERED_SESSIONS_PER_WORKSPACE) {
     const oldest = remembered.keys().next().value;
     if (oldest === undefined) break;
     remembered.delete(oldest);
   }
-  return [...remembered.values()];
+  const known = new Map(remembered);
+  for (const session of sessions) known.set(session.sessionId, session);
+  return [...known.values()];
 }
 
 /**
