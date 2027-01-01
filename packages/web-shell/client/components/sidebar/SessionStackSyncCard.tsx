@@ -7,6 +7,7 @@
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { GitCompareArrowsIcon } from 'lucide-react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { DaemonConnectionState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { useSessionCatalogQuery } from '../../session-catalog/session-catalog-hooks';
 import type { SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
@@ -18,9 +19,15 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import {
   buildStackSyncFollowUpPrompt,
   collectStackDownstream,
+  pendingRetarget,
   type StackBlockedReason,
   type StackDownstream,
 } from './session-stack-lifecycle';
+import {
+  StackSyncDeliveryUncertainError,
+  type StackSyncFollowUpHandler,
+  type StackSyncSubmitOutcome,
+} from './session-pr-stack-context';
 import styles from './SessionStackSyncCard.module.css';
 
 const STACK_POLL_INTERVAL_MS = 30_000;
@@ -50,10 +57,7 @@ export interface SessionStackSyncCardProps {
   /** The upstream anchor: the session whose header renders the card. */
   session: DaemonSessionSummary;
   compact?: boolean;
-  onSendSyncFollowUp: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
+  onSendSyncFollowUp: StackSyncFollowUpHandler;
 }
 
 /**
@@ -79,28 +83,72 @@ export function useStackSyncFollowUp(
     ok: true;
     sessionId: string;
     message: string;
+    workspace?: string;
   }) => Promise<boolean>,
   t: (key: string) => string,
-): (targetSessionId: string, prompt: string) => Promise<void> {
+  getCurrentSession?: () => {
+    sessionId?: string;
+    workspaceCwd?: string;
+  },
+  submitCurrentSession?: (
+    prompt: string,
+  ) => StackSyncSubmitOutcome | Promise<StackSyncSubmitOutcome>,
+): StackSyncFollowUpHandler {
   return useCallback(
-    async (targetSessionId: string, prompt: string) => {
+    async (
+      targetSessionId: string,
+      prompt: string,
+      targetWorkspaceCwd?: string,
+    ) => {
+      const current = getCurrentSession?.();
+      const normalizeCwd = (value: string) =>
+        value.length > 1 ? value.replace(/\/+$/, '') : value;
+      const sameWorkspace =
+        targetWorkspaceCwd === undefined ||
+        (current?.workspaceCwd !== undefined &&
+          normalizeCwd(targetWorkspaceCwd) ===
+            normalizeCwd(current.workspaceCwd));
+      if (
+        submitCurrentSession &&
+        current?.sessionId === targetSessionId &&
+        sameWorkspace
+      ) {
+        const outcome = await submitCurrentSession(prompt);
+        if (outcome === 'uncertain') {
+          throw new StackSyncDeliveryUncertainError(
+            t('sidebar.stackSync.deliveryUncertain'),
+          );
+        }
+        if (outcome !== 'accepted') {
+          throw new Error(t('sidebar.stackSync.refused'));
+        }
+        return;
+      }
       const sent = await runSendCommand({
         ok: true,
         sessionId: targetSessionId,
         message: prompt,
+        ...(targetWorkspaceCwd ? { workspace: targetWorkspaceCwd } : {}),
       });
       if (!sent) throw new Error(t('sidebar.stackSync.refused'));
     },
-    [runSendCommand, t],
+    [getCurrentSession, runSendCommand, submitCurrentSession, t],
   );
 }
 
-function StackSyncCard({
-  session,
-  compact,
-  onSendSyncFollowUp,
-  client,
-}: SessionStackSyncCardProps & { client: DaemonClient }) {
+export function guardStackSyncFollowUp(
+  send: StackSyncFollowUpHandler | undefined,
+  canSend: () => boolean,
+  t: (key: string) => string,
+): StackSyncFollowUpHandler | undefined {
+  if (!send) return undefined;
+  return async (...args) => {
+    if (!canSend()) throw new Error(t('sidebar.stackSync.refused'));
+    return send(...args);
+  };
+}
+
+function useStackSessions(client: DaemonClient, session: DaemonSessionSummary) {
   // A deliberate flat read of the workspace's active page. It coalesces with the
   // sidebar's page only while the sidebar uses the same flat shape; enabling
   // organization or a source filter changes that key, and the card then owns its
@@ -122,43 +170,224 @@ function StackSyncCard({
     autoLoad: true,
     pollIntervalMs: STACK_POLL_INTERVAL_MS,
   });
+  return sessions;
+}
+
+type StackConnection = Pick<
+  DaemonConnectionState,
+  | 'sessionId'
+  | 'workspaceCwd'
+  | 'status'
+  | 'runtimeStopped'
+  | 'loadingTranscript'
+>;
+
+export function canDispatchStackSync(
+  current: StackConnection,
+  owner: Pick<StackConnection, 'sessionId' | 'workspaceCwd'>,
+) {
+  return (
+    !!owner.sessionId &&
+    current.sessionId === owner.sessionId &&
+    current.workspaceCwd === owner.workspaceCwd &&
+    current.status === 'connected' &&
+    !current.runtimeStopped &&
+    !current.loadingTranscript
+  );
+}
+
+export async function dispatchRetarget(options: {
+  t: (key: string) => string;
+  id: string;
+  workspaceCwd: string | undefined;
+  current: StackConnection;
+  blocked: boolean;
+  busy: boolean;
+  queueBlocked: boolean;
+  enqueue: () => boolean | void;
+  send: (admitted: () => void) => Promise<unknown>;
+}): Promise<void | 'queued'> {
+  const { current, t, send } = options;
+  const refused = t('sidebar.stackSync.refused');
+  if (
+    !canDispatchStackSync(current, {
+      sessionId: options.id,
+      workspaceCwd: options.workspaceCwd,
+    }) ||
+    options.blocked
+  ) {
+    throw new Error(refused);
+  }
+  if (options.busy) {
+    if (options.queueBlocked) {
+      throw new Error(t('sidebar.stackSync.queueBlocked'));
+    }
+    if (options.enqueue() === false) throw new Error(refused);
+    return 'queued';
+  }
+  // sendPrompt settles at turn end; acknowledge admission instead.
+  return new Promise<void>((resolve, reject) => {
+    void send(resolve).then(() => reject(new Error(refused)), reject);
+  });
+}
+
+interface RetargetDispatch {
+  queuedPrompts?: readonly { text: string }[];
+  onSendSyncFollowUp: (
+    id: string,
+    prompt: string,
+    onAdmitted?: () => void,
+    onRemoved?: () => void,
+  ) => Promise<void | 'queued'>;
+}
+
+export function SessionRetargetBar({
+  client,
+  session,
+  queuedPrompts,
+  sentKeys,
+  onSentChange,
+  onSendSyncFollowUp,
+}: RetargetDispatch & {
+  client: DaemonClient;
+  session: DaemonSessionSummary;
+  sentKeys?: ReadonlySet<string>;
+  onSentChange?: (key: string, sent: boolean) => void;
+}) {
+  const sessions = useStackSessions(client, session);
+  const { t } = useI18n();
+  const [localSentKeys, setLocalSentKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const pending = useMemo(
+    () => pendingRetarget(sessions, session),
+    [sessions, session],
+  );
+  if (!pending) return null;
+  const { upstreamPr, targetPr, from, to, lifecycle, repo } = pending;
+  const decisionKey = JSON.stringify([
+    session.workspaceCwd,
+    session.sessionId,
+    repo,
+    upstreamPr.number,
+    targetPr.number,
+    from,
+    to,
+  ]);
+  const decisionSent =
+    sentKeys !== undefined
+      ? sentKeys.has(decisionKey)
+      : localSentKeys.has(decisionKey);
+  const setDecisionSent = (sent: boolean) => {
+    if (sentKeys !== undefined) {
+      onSentChange?.(decisionKey, sent);
+      return;
+    }
+    setLocalSentKeys((previous) => {
+      if (previous.has(decisionKey) === sent) return previous;
+      const next = new Set(previous);
+      if (sent) next.add(decisionKey);
+      else next.delete(decisionKey);
+      return next;
+    });
+  };
+  return (
+    <div
+      data-testid="session-retarget-bar"
+      className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-muted/50 px-3 py-1 text-xs text-foreground"
+    >
+      <span>
+        {t('sidebar.stackSync.retarget')} <bdi>#{upstreamPr.number}</bdi>
+      </span>
+      <bdi
+        dir="ltr"
+        className="min-w-0 truncate font-mono text-muted-foreground"
+        title={from}
+      >
+        #{targetPr.number} · {from}
+      </bdi>
+      <StackSyncPanel
+        key={decisionKey}
+        downstream={{ target: session, lifecycle }}
+        retarget={pending}
+        queuedPrompts={queuedPrompts}
+        retargetSent={decisionSent}
+        onRetargetSentChange={setDecisionSent}
+        extraCount={0}
+        onSendSyncFollowUp={onSendSyncFollowUp}
+      />
+    </div>
+  );
+}
+
+function StackSyncCard({
+  session,
+  compact,
+  onSendSyncFollowUp,
+  client,
+}: SessionStackSyncCardProps & { client: DaemonClient }) {
+  const sessions = useStackSessions(client, session);
   const items = useMemo(
-    () => collectStackDownstream(sessions, session),
+    () =>
+      collectStackDownstream(sessions, session).flatMap((item) => {
+        const retarget =
+          item.lifecycle.state === 'upstream-merged-retarget'
+            ? pendingRetarget(sessions, item.target)
+            : undefined;
+        if (
+          item.lifecycle.state === 'upstream-merged-retarget' &&
+          item.lifecycle.targetPr &&
+          !retarget
+        )
+          return [];
+        const key = JSON.stringify([
+          item.target.sessionId,
+          item.lifecycle.state,
+          retarget
+            ? [
+                retarget.repo,
+                retarget.upstreamPr.number,
+                retarget.targetPr.number,
+                retarget.from,
+                retarget.to,
+              ]
+            : item.lifecycle.upstreamHeadSha,
+        ]);
+        return [{ ...item, retarget, key }];
+      }),
     [sessions, session],
   );
   // A confirmed sync rebases the checkout but does not rewrite the recorded
   // creation base, so the same downstream keeps its verdict and stays first in
   // the queue. Advancing past the decisions already sent is what makes the
   // other members reachable; the stale verdict itself is left untouched.
-  const keyOf = (item: StackDownstream) =>
-    `${item.target.sessionId}:${item.lifecycle.state}:${item.lifecycle.upstreamHeadSha ?? ''}`;
   const [sentKeys, setSentKeys] = useState<readonly string[]>([]);
-  const pending = items.filter((item) => !sentKeys.includes(keyOf(item)));
+  const pending = items.filter((item) => !sentKeys.includes(item.key));
   // Once every member is sent, stay on the last one sent: its panel key is
   // unchanged, so the result survives and the confirm button stays gone.
   // Falling back to the first item would remount a fresh panel for a target
   // already synced and offer to dispatch the same instruction again.
   const lastSentKey = sentKeys[sentKeys.length - 1];
-  const primary =
-    pending[0] ?? items.find((item) => keyOf(item) === lastSentKey);
+  const primary = pending[0] ?? items.find((item) => item.key === lastSentKey);
   if (!primary) return null;
-  const { lifecycle } = primary;
   // A new target, verdict, or upstream head is a new decision. Remounting
   // drops the previous confirmation and result instead of letting a stale
   // "sent" hide the confirm button, or an in-flight send report onto a
   // different session.
   return (
     <StackSyncPanel
-      key={`${primary.target.sessionId}:${lifecycle.state}:${lifecycle.upstreamHeadSha ?? ''}`}
+      key={primary.key}
       downstream={primary}
+      retarget={primary.retarget}
       extraCount={pending.filter((item) => item !== primary).length}
       compact={compact}
-      onSendSyncFollowUp={onSendSyncFollowUp}
+      onSendSyncFollowUp={(id, prompt) =>
+        onSendSyncFollowUp(id, prompt, primary.target.workspaceCwd)
+      }
       onSent={() =>
-        setSentKeys((prev) => {
-          const key = keyOf(primary);
-          return prev.includes(key) ? prev : [...prev, key];
-        })
+        setSentKeys((prev) =>
+          prev.includes(primary.key) ? prev : [...prev, primary.key],
+        )
       }
     />
   );
@@ -170,20 +399,29 @@ function StackSyncPanel({
   compact,
   onSendSyncFollowUp,
   onSent,
-}: {
+  retarget,
+  queuedPrompts,
+  retargetSent,
+  onRetargetSentChange,
+}: RetargetDispatch & {
+  retarget?: ReturnType<typeof pendingRetarget>;
   downstream: StackDownstream;
   extraCount: number;
   compact?: boolean;
-  onSendSyncFollowUp: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
-  onSent: () => void;
+  onSent?: () => void;
+  retargetSent?: boolean;
+  onRetargetSentChange?: (sent: boolean) => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [localSent, setLocalSent] = useState(false);
+  const sent =
+    retarget && retargetSent !== undefined ? retargetSent : localSent;
+  const setSent = (value: boolean) => {
+    setLocalSent(value);
+    if (retarget) onRetargetSentChange?.(value);
+  };
   const [error, setError] = useState<string | undefined>(undefined);
   const sendingRef = useRef(false);
   const { lifecycle, target } = downstream;
@@ -198,22 +436,59 @@ function StackSyncPanel({
   // ellipsized text: a narrow header truncates the visible label first, and
   // `compact` renders no text at all.
   const countSuffix = extraCount > 0 ? ` +${extraCount}` : '';
-  const panelHeading = dependencyOnly
-    ? stateLabel
-    : t('sidebar.stackSync.action');
-  const triggerLabel = dependencyOnly
-    ? `${stateLabel}${countSuffix}`
-    : `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`;
+  const panelHeading = retarget
+    ? t('sidebar.stackSync.retargetTo', { branch: retarget.to })
+    : dependencyOnly
+      ? stateLabel
+      : t('sidebar.stackSync.action');
+  const retargetHeader = retarget
+    ? `First verify ${retarget.repo} PR #${retarget.targetPr.number} is open on this checkout, still targets ${retarget.from}, and #${retarget.upstreamPr.number} merged into ${retarget.to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.`
+    : undefined;
+  const instruction = retargetHeader
+    ? `${retargetHeader}\n\n${prompt}`
+    : prompt;
+  const [queuedInstruction, setQueuedInstruction] = useState<string>();
+  const queued = queuedPrompts?.some(
+    (item) =>
+      item.text === instruction ||
+      item.text === queuedInstruction ||
+      (retargetHeader !== undefined &&
+        item.text.startsWith(`${retargetHeader}\n\n`)),
+  );
+  const receipt = queued
+    ? t('queue.midTurnQueued')
+    : sent
+      ? t('sidebar.stackSync.sent')
+      : undefined;
+  const retargetLabel =
+    retarget &&
+    (receipt ?? t('sidebar.stackSync.retargetTo', { branch: retarget.to }));
+  const triggerLabel =
+    retargetLabel ??
+    (dependencyOnly
+      ? `${stateLabel}${countSuffix}`
+      : `${t('sidebar.stackSync.action')} · ${stateLabel}${countSuffix}`);
 
   const confirm = async () => {
-    if (sendingRef.current || !prompt || sent) return;
+    if (sendingRef.current || !instruction || receipt) return;
     sendingRef.current = true;
     setSending(true);
     setError(undefined);
     try {
-      await onSendSyncFollowUp(target.sessionId, prompt);
+      const result = retarget
+        ? await onSendSyncFollowUp(
+            target.sessionId,
+            instruction,
+            () => setSent(true),
+            () => setSent(false),
+          )
+        : await onSendSyncFollowUp(target.sessionId, instruction);
+      if (result === 'queued') {
+        setQueuedInstruction(instruction);
+        return;
+      }
       setSent(true);
-      onSent();
+      onSent?.();
     } catch (sendError) {
       setError(extractErrorDetail(sendError));
     } finally {
@@ -233,7 +508,11 @@ function StackSyncPanel({
           ]
             .filter(Boolean)
             .join(' ')}
-          data-testid="session-stack-sync-trigger"
+          data-testid={
+            retarget && !onSent
+              ? 'session-retarget-trigger'
+              : 'session-stack-sync-trigger'
+          }
           data-stack-state={lifecycle.state}
           aria-label={triggerLabel}
           title={triggerLabel}
@@ -241,7 +520,9 @@ function StackSyncPanel({
           <GitCompareArrowsIcon aria-hidden="true" />
           {compact ? null : (
             <>
-              <span className={styles.triggerLabel}>{stateLabel}</span>
+              <span className={styles.triggerLabel}>
+                {retargetLabel ?? stateLabel}
+              </span>
               {extraCount > 0 ? (
                 <span className={styles.triggerCount}>+{extraCount}</span>
               ) : null}
@@ -257,11 +538,24 @@ function StackSyncPanel({
         data-testid="session-stack-sync-panel"
       >
         <div className={styles.heading}>{panelHeading}</div>
+        {retarget && onSent && (
+          <p className={styles.line}>
+            {t('sidebar.stackSync.target', { name: targetName })}
+          </p>
+        )}
         <p
-          className={[styles.line, styles.target].join(' ')}
-          title={targetName}
+          className={
+            retarget ? styles.line : [styles.line, styles.target].join(' ')
+          }
+          title={retarget ? undefined : targetName}
         >
-          {t('sidebar.stackSync.target', { name: targetName })}
+          {retarget ? (
+            <bdi dir="ltr">
+              #{retarget.targetPr.number} · {retarget.from} → {retarget.to}
+            </bdi>
+          ) : (
+            t('sidebar.stackSync.target', { name: targetName })
+          )}
         </p>
         <p className={styles.line} data-testid="session-stack-sync-summary">
           {lifecycle.state === 'upstream-merged-retarget'
@@ -283,9 +577,9 @@ function StackSyncPanel({
             ))}
           </ul>
         ) : null}
-        {sent ? (
+        {receipt ? (
           <p className={styles.sent} role="status">
-            {t('sidebar.stackSync.sent')}
+            {receipt}
           </p>
         ) : null}
         {error ? (
@@ -294,7 +588,7 @@ function StackSyncPanel({
           </p>
         ) : null}
         <div className={styles.actions}>
-          {prompt && !sent ? (
+          {prompt && !receipt ? (
             <Button
               size="sm"
               disabled={sending}
@@ -312,7 +606,7 @@ function StackSyncPanel({
             data-testid="session-stack-sync-cancel"
             onClick={() => setOpen(false)}
           >
-            {sent || !prompt
+            {receipt || !prompt
               ? t('sidebar.stackSync.close')
               : t('sidebar.stackSync.cancel')}
           </Button>

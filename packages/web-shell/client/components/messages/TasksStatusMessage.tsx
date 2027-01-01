@@ -44,6 +44,7 @@ import {
 import { PlanExecutionView } from './PlanExecutionView';
 import type { OpenSubagentDetails } from '../../subagentDetailsContext';
 import { WorkflowExecutionView } from './WorkflowExecutionView';
+import { WorkflowRecoveryAction } from './WorkflowRecoveryAction';
 import {
   localizeAgentTypeName,
   localizeToolDisplayName,
@@ -439,6 +440,8 @@ export function TasksStatusMessage({
   const supportsTasks =
     resolveWebShellBackendCapabilities(backendCapabilities).tasks;
   const actions = useActions();
+  const connection = useConnection();
+  const sessionCurrent = connection.sessionId === message.snapshot.sessionId;
   const shouldIncludeWorkflows =
     taskView !== 'all' ||
     includeWorkflows ||
@@ -510,6 +513,10 @@ export function TasksStatusMessage({
     setPendingCancelId(null);
     setStep('list');
   }, [message.snapshot.sessionId]);
+
+  useEffect(() => {
+    if (!sessionCurrent) setPendingCancelId(null);
+  }, [sessionCurrent]);
 
   const selectedIndex = selectedTaskId
     ? tasks.findIndex((task) => task.id === selectedTaskId)
@@ -643,7 +650,7 @@ export function TasksStatusMessage({
 
   const handleCancel = useCallback(
     async (task: DaemonSessionTaskStatus) => {
-      if (documentMode || busy) return;
+      if (documentMode || busy || !sessionCurrent) return;
       const sessionId = expectedSessionIdRef.current;
       const isRunning = task.status === 'running';
       const isAbandonable = task.kind === 'agent' && task.status === 'paused';
@@ -663,7 +670,12 @@ export function TasksStatusMessage({
       setPendingCancelId(null);
       setBusy(true);
       try {
-        const result = await actions.cancelTask(task.id, task.kind);
+        const result = await actions.cancelTask(
+          task.id,
+          task.kind,
+          undefined,
+          sessionId,
+        );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.cancelled) {
           setActionError(t('tasks.alreadyStopped'));
@@ -688,6 +700,7 @@ export function TasksStatusMessage({
       documentMode,
       loadTasks,
       pendingCancelId,
+      sessionCurrent,
       t,
       taskView,
     ],
@@ -702,7 +715,11 @@ export function TasksStatusMessage({
       const sessionId = expectedSessionIdRef.current;
       setBusy(true);
       try {
-        const result = await actions.controlWorkflowTask(task.id, action);
+        const result = await actions.controlWorkflowTask(
+          task.id,
+          action,
+          sessionId,
+        );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.changed) {
           setActionError(t('workflow.action.unavailable'));
@@ -743,6 +760,7 @@ export function TasksStatusMessage({
         const result = await actions.controlWorkflowTask(
           runId,
           'delete-history',
+          sessionId,
         );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.changed) {
@@ -843,6 +861,7 @@ export function TasksStatusMessage({
       }
 
       if (event.key === 'x' && !event.ctrlKey && !event.metaKey) {
+        if (!sessionCurrent) return;
         event.preventDefault();
         event.stopPropagation();
         if (selectedTask) {
@@ -869,6 +888,7 @@ export function TasksStatusMessage({
   if (!documentMode && !isOpen) return null;
 
   const showCancelConfirm =
+    sessionCurrent &&
     pendingCancelId !== null &&
     selectedTask !== null &&
     pendingCancelId === selectedTask.id;
@@ -880,9 +900,13 @@ export function TasksStatusMessage({
   } else {
     listHints.push(t('tasks.shortcut.select'));
     listHints.push(t('tasks.shortcut.view'));
-    if (selectedTask?.kind === 'agent' && selectedTask?.status === 'paused') {
+    if (
+      sessionCurrent &&
+      selectedTask?.kind === 'agent' &&
+      selectedTask?.status === 'paused'
+    ) {
       listHints.push(t('tasks.shortcut.abandon'));
-    } else if (selectedTask && isActive(selectedTask)) {
+    } else if (sessionCurrent && selectedTask && isActive(selectedTask)) {
       listHints.push(t('tasks.shortcut.stop'));
     }
     listHints.push(t('tasks.shortcut.listClose'));
@@ -895,9 +919,13 @@ export function TasksStatusMessage({
   } else {
     detailHints.push(t('tasks.shortcut.detailBack'));
     detailHints.push(t('tasks.shortcut.detailClose'));
-    if (selectedTask?.kind === 'agent' && selectedTask?.status === 'paused') {
+    if (
+      sessionCurrent &&
+      selectedTask?.kind === 'agent' &&
+      selectedTask?.status === 'paused'
+    ) {
       detailHints.push(t('tasks.shortcut.abandon'));
-    } else if (selectedTask && isActive(selectedTask)) {
+    } else if (sessionCurrent && selectedTask && isActive(selectedTask)) {
       detailHints.push(t('tasks.shortcut.stop'));
     }
   }
@@ -1130,6 +1158,7 @@ export function TasksStatusMessage({
                 {expanded && (
                   <div className={styles.inlineDetail} data-kind={task.kind}>
                     <TaskDetail
+                      sessionId={message.snapshot.sessionId}
                       task={task}
                       onOpenSubagent={onOpenSubagent}
                       t={t}
@@ -1185,11 +1214,12 @@ export function TasksStatusMessage({
         <>
           {actionError && <div className={styles.error}>{actionError}</div>}
           <TaskDetail
+            sessionId={message.snapshot.sessionId}
             task={selectedTask}
             onOpenSubagent={onOpenSubagent}
             t={t}
             busy={busy}
-            showCancelConfirm={pendingCancelId === selectedTask.id}
+            showCancelConfirm={showCancelConfirm}
             onCancel={() => void handleCancel(selectedTask)}
             sourceWorkflowTask={findWorkflowSourceTask(selectedTask, allTasks)}
             workflowHistoryTasks={findWorkflowHistoryTasks(
@@ -1282,6 +1312,7 @@ export function shellTaskPanelTitle(
 }
 
 function TaskDetail({
+  sessionId,
   task,
   onOpenSubagent,
   t,
@@ -1295,6 +1326,7 @@ function TaskDetail({
   onDeleteWorkflowHistory,
   onCancelConfirmDismiss,
 }: {
+  sessionId: string;
   task: DaemonSessionTaskStatus;
   onOpenSubagent?: OpenSubagentDetails;
   t: ReturnType<typeof useI18n>['t'];
@@ -1314,9 +1346,28 @@ function TaskDetail({
   // Restarting a run restored from history is a daemon capability: an older
   // daemon answers those actions with `{changed: false}`, so without the flag
   // the controls stay hidden for history the way they were before it existed.
+  const connection = useConnection();
   const retryHistorical =
-    useConnection().supportedCommands?.workflowToolFeatures?.retryHistorical ===
+    connection.supportedCommands?.workflowToolFeatures?.retryHistorical ===
     true;
+  const sessionCurrent = connection.sessionId === sessionId;
+  const recovery = (action: 'resume' | 'retry' | 'rerun') =>
+    onWorkflowAction &&
+    sessionCurrent && (
+      <WorkflowRecoveryAction
+        key={JSON.stringify([
+          sessionId,
+          task.id,
+          task.startTime,
+          task.status,
+          action,
+        ])}
+        runId={task.id}
+        action={action}
+        busy={busy}
+        onConfirm={() => onWorkflowAction(action)}
+      />
+    );
   const terminalIcon = terminalStatusIcon(task.status);
   const stClass = statusClassName(task.status);
   const isAbandonable = task.kind === 'agent' && task.status === 'paused';
@@ -1329,7 +1380,8 @@ function TaskDetail({
     task.kind === 'workflow' &&
     task.isBackgrounded &&
     task.status === 'running';
-  const canResume = task.kind === 'workflow' && task.status === 'paused';
+  const canResume =
+    task.kind === 'workflow' && !task.isHistorical && task.status === 'paused';
   // A run restored from history restarts like a live one, as long as the
   // daemon takes those actions for history and its history has the args to
   // start it with -- which covers a run whose args were too large to keep and
@@ -1438,6 +1490,7 @@ function TaskDetail({
     task.kind === 'agent' && task.prompt ? task.prompt.split('\n') : [];
   const actionControls =
     !documentMode &&
+    sessionCurrent &&
     ((canCancel && onCancel) ||
       restartWithheld ||
       ((canPause || canResume || canRetry || canRerun) && onWorkflowAction)) ? (
@@ -1465,16 +1518,14 @@ function TaskDetail({
           </>
         ) : (
           <>
-            {(canPause || canResume) && onWorkflowAction && (
+            {canPause && onWorkflowAction && (
               <button
                 type="button"
                 className={styles.actionButton}
                 disabled={busy}
-                onClick={() => onWorkflowAction(canPause ? 'pause' : 'resume')}
+                onClick={() => onWorkflowAction('pause')}
               >
-                {canPause
-                  ? t('workflow.action.pause')
-                  : t('workflow.action.resume')}
+                {t('workflow.action.pause')}
               </button>
             )}
             {restartWithheld && (
@@ -1482,27 +1533,9 @@ function TaskDetail({
                 {t('workflow.action.argsUnavailable')}
               </span>
             )}
-            {canRetry && onWorkflowAction && (
-              <button
-                type="button"
-                className={`${styles.actionButton} ${styles.primaryActionButton}`}
-                data-tone="primary"
-                disabled={busy}
-                onClick={() => onWorkflowAction('retry')}
-              >
-                {t('workflow.action.retry')}
-              </button>
-            )}
-            {canRerun && onWorkflowAction && (
-              <button
-                type="button"
-                className={styles.actionButton}
-                disabled={busy}
-                onClick={() => onWorkflowAction('rerun')}
-              >
-                {t('workflow.action.rerun')}
-              </button>
-            )}
+            {canResume && recovery('resume')}
+            {canRetry && recovery('retry')}
+            {canRerun && recovery('rerun')}
             {canCancel && onCancel && (
               <button
                 type="button"
@@ -1685,7 +1718,7 @@ function TaskDetail({
           sourceTask={sourceWorkflowTask}
           historyTasks={workflowHistoryTasks}
           historyActionBusy={busy}
-          onDeleteHistory={onDeleteWorkflowHistory}
+          onDeleteHistory={sessionCurrent ? onDeleteWorkflowHistory : undefined}
           actions={actionControls}
         />
       )}
