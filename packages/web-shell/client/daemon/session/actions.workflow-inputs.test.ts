@@ -106,6 +106,28 @@ describe('saved workflow inputs', () => {
     },
   );
 
+  it('ignores capabilities reported for a different session', async () => {
+    const session = createMockSession('session-a');
+    const state = connection(true, true);
+    const { actions } = createActionsHarness({
+      session,
+      connection: {
+        ...state,
+        supportedCommands: {
+          ...state.supportedCommands!,
+          sessionId: 'session-b',
+        },
+      },
+    });
+    await expect(
+      actions.runSavedWorkflow('deep-review', false),
+    ).rejects.toThrow(/does not support/);
+    await expect(
+      actions.runSavedWorkflow('deep-review', undefined, { maxAgents: 1 }),
+    ).rejects.toThrow(/does not support saved workflow budgets/);
+    expect(session.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();
+  });
+
   it('sends a budget without adding an args key when args is omitted', async () => {
     const session = createMockSession('session-a');
     session.client.sessionWorkflowTaskAction.mockResolvedValueOnce({

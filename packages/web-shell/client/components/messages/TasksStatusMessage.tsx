@@ -664,7 +664,12 @@ export function TasksStatusMessage({
       setPendingCancelId(null);
       setBusy(true);
       try {
-        const result = await actions.cancelTask(task.id, task.kind);
+        const result = await actions.cancelTask(
+          task.id,
+          task.kind,
+          undefined,
+          sessionId,
+        );
         if (expectedSessionIdRef.current !== sessionId) return;
         if (!result.cancelled) {
           setActionError(t('tasks.alreadyStopped'));
@@ -1328,9 +1333,10 @@ function TaskDetail({
   const retryHistorical =
     connection.supportedCommands?.workflowToolFeatures?.retryHistorical ===
     true;
+  const sessionCurrent = connection.sessionId === sessionId;
   const recovery = (action: 'resume' | 'retry' | 'rerun') =>
     onWorkflowAction &&
-    connection.sessionId === sessionId && (
+    sessionCurrent && (
       <WorkflowRecoveryAction
         key={JSON.stringify([
           sessionId,
@@ -1467,6 +1473,7 @@ function TaskDetail({
     task.kind === 'agent' && task.prompt ? task.prompt.split('\n') : [];
   const actionControls =
     !documentMode &&
+    sessionCurrent &&
     ((canCancel && onCancel) ||
       restartWithheld ||
       ((canPause || canResume || canRetry || canRerun) && onWorkflowAction)) ? (
@@ -1694,7 +1701,7 @@ function TaskDetail({
           sourceTask={sourceWorkflowTask}
           historyTasks={workflowHistoryTasks}
           historyActionBusy={busy}
-          onDeleteHistory={onDeleteWorkflowHistory}
+          onDeleteHistory={sessionCurrent ? onDeleteWorkflowHistory : undefined}
           actions={actionControls}
         />
       )}

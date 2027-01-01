@@ -278,6 +278,11 @@ function Inputs({
           </pre>
         </div>
       )}
+      {!supported && budget !== undefined && (
+        <p role="alert" className="text-destructive">
+          {copy.budgetUnsupported}
+        </p>
+      )}
       {(supported || budget !== undefined) && (
         <WorkflowRunBudget
           models={detail.preview?.defaultModels ?? []}

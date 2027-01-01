@@ -67,7 +67,13 @@ it.each([
         return 'ok';
       },
     });
-    await run.completion;
+    const outcome = await run.completion;
+    expect(outcome).toMatchObject({
+      ok: false,
+      message: expect.stringContaining(
+        'token budget exceeded (12 / 10 output tokens)',
+      ),
+    });
     expect(dispatched).toEqual(['first']);
     expect(run.budget.runSpent()).toBe(12);
     expect(run.budget.runCap()).toBe(10);
