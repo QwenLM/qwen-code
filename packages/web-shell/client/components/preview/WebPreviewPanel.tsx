@@ -23,9 +23,14 @@ import {
   samePreviewSelection,
   type PreviewSelectionAddReason,
 } from '../../utils/preview-selection-tag';
-import { isImeComposingEscape } from '../overlays/overlay-stack';
+import {
+  dispatchOverlayEscape,
+  hasOpenOverlay,
+  isImeComposingEscape,
+  useOverlayLayer,
+} from '../overlays/overlay-stack';
 import { useWebShellPortalRoot } from '../../portalRoot';
-import { hasOpenOverlaySurface } from '../../utils/dom';
+import { hasOpenOverlaySurface, isEditableTarget } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { WebPreviewServices } from './WebPreviewServices';
 import type { PreviewSources } from './web-preview-services';
@@ -89,6 +94,28 @@ function mapProxyHrefToTarget(
 }
 
 const emptyHistory = { routes: [] as string[], index: -1 };
+
+function previewEscapeTarget(event: KeyboardEvent): EventTarget | null {
+  return event.composedPath?.()[0] ?? event.target;
+}
+
+function isPreviewAddressDraftTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement &&
+    target.dataset.webPreviewAddress === 'true' &&
+    target.dataset.webPreviewDraft === 'true'
+  );
+}
+
+function panelEscapeAvailable(panel: HTMLElement | null): boolean {
+  return Boolean(panel && !panel.closest('[hidden]'));
+}
+
+function panelInOpenDrawer(panel: HTMLElement): boolean {
+  return (
+    panel.closest('[data-slot="drawer-content"][data-state="open"]') !== null
+  );
+}
 
 function recordRoute(history: typeof emptyHistory, href: string) {
   if (history.routes[history.index] === href) return history;
@@ -214,6 +241,8 @@ export function WebPreviewPanel({
       }
       setBridgeSession(undefined);
       setReadySession(undefined);
+    } else {
+      setBridgeFailed(false);
     }
     setRevision((value) => value + 1);
   }
@@ -345,50 +374,95 @@ export function WebPreviewPanel({
 
   // The frame's own Escape handler only fires while the frame holds focus, and
   // focus leaves it on every pick and on a toolbar click, so the host cancels
-  // here too; the effect above re-syncs the frame.
+  // here too; the effect above re-syncs the frame. This listens on window
+  // bubble so closer Escape consumers run first, and defers editable targets a
+  // macrotask for delayed keyboard-scope listeners.
+  const panelRef = useRef<HTMLElement | null>(null);
   const portalRoot = useWebShellPortalRoot();
+  const [panelVisible, setPanelVisible] = useState(true);
+  const canPanelHandleEscape = useCallback(
+    (event: KeyboardEvent) => {
+      const panel = panelRef.current;
+      if (!panelEscapeAvailable(panel)) return false;
+      if (hasOpenOverlay('popup') || hasOpenOverlay('modal')) return false;
+      const target = previewEscapeTarget(event);
+      if (isPreviewAddressDraftTarget(target)) return false;
+      if (hasOpenOverlaySurface(portalRoot, target, panel)) return false;
+      if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) return false;
+      return true;
+    },
+    [portalRoot],
+  );
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return undefined;
+    const updateVisibility = () => setPanelVisible(!panel.closest('[hidden]'));
+    updateVisibility();
+    if (typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(updateVisibility);
+    let current: Element | null = panel;
+    while (current) {
+      observer.observe(current, {
+        attributes: true,
+        attributeFilter: ['hidden'],
+      });
+      current = current.parentElement;
+    }
+    return () => observer.disconnect();
+  }, []);
+
+  useOverlayLayer({
+    band: 'drawer',
+    active: inspecting && panelVisible,
+    canHandleEscape: canPanelHandleEscape,
+    onEscape: () => setInspecting(false),
+  });
+
   useEffect(() => {
     if (!inspecting) return undefined;
-    const escapeTarget = (event: KeyboardEvent) =>
-      event.composedPath?.()[0] ?? event.target;
-    const isEditable = (target: EventTarget | null) =>
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement;
+    let disposed = false;
+    const cancelTimers = new Set<number>();
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = escapeTarget(event);
+      const panel = panelRef.current;
+      const target = previewEscapeTarget(event);
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
-        isEditable(target) ||
         isImeComposingEscape(event) ||
-        hasOpenOverlaySurface(portalRoot, target)
+        isPreviewAddressDraftTarget(target) ||
+        !panelEscapeAvailable(panel)
       ) {
         return;
       }
-      event.preventDefault();
-      setInspecting(false);
-    };
-    const onBubbleKeyDown = (event: KeyboardEvent) => {
-      const target = escapeTarget(event);
-      if (
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        !isEditable(target) ||
-        isImeComposingEscape(event) ||
-        hasOpenOverlaySurface(portalRoot, target)
-      ) {
+      if (hasOpenOverlaySurface(portalRoot, target, panel)) return;
+      const cancelInspect = () => {
+        if (disposed || event.defaultPrevented) return;
+        event.preventDefault();
+        setInspecting(false);
+      };
+      if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) {
+        const timer = window.setTimeout(() => {
+          cancelTimers.delete(timer);
+          cancelInspect();
+        }, 0);
+        cancelTimers.add(timer);
         return;
       }
-      event.preventDefault();
-      setInspecting(false);
+      if (hasOpenOverlay()) {
+        if (dispatchOverlayEscape(event)) return;
+        if (!canPanelHandleEscape(event)) return;
+      }
+      cancelInspect();
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keydown', onBubbleKeyDown);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('keydown', onBubbleKeyDown);
+      disposed = true;
+      for (const timer of cancelTimers) window.clearTimeout(timer);
+      cancelTimers.clear();
+      window.removeEventListener('keydown', onKeyDown);
     };
-  }, [inspecting, portalRoot]);
+  }, [inspecting, portalRoot, canPanelHandleEscape]);
 
   useEffect(() => {
     if (!bridgeSession || !targetOrigin) return;
@@ -507,6 +581,7 @@ export function WebPreviewPanel({
 
   return (
     <section
+      ref={panelRef}
       className="flex h-full min-h-0 flex-col gap-3 bg-background text-foreground"
       data-web-shell-web-preview
       aria-label={t('webPreview.title')}

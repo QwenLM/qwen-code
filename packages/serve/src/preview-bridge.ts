@@ -176,7 +176,8 @@ export function buildPreviewBridgeScript(
 
   const normalizeStack = (err) => {
     if (!err) return undefined;
-    const header = (err.name || 'Error') + ': ' + (err.message || '');
+    const name = err.name || 'Error';
+    const header = err.message ? name + ': ' + err.message : name;
     const raw = typeof err.stack === 'string' ? err.stack : '';
     if (!raw) return header;
     return raw.startsWith(header) ? raw : header + '\\n' + raw;

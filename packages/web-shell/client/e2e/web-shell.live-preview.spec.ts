@@ -305,6 +305,9 @@ test('keeps a live preview and its viewport across turns @smoke', async ({
   await input.fill('still mounted');
   await second.click();
   await expect(frames).toHaveCount(1);
+  await expect(
+    page.getByRole('tab', { name: 'Updated webpage', exact: true }),
+  ).toBeVisible();
   await expect(input).toHaveValue('still mounted');
   await expect(frames).toHaveCSS('width', '390px');
   await page.reload();
@@ -680,4 +683,66 @@ test('opens recorded links in a new page instead of a panel tab', async ({
     page.getByRole('tab', { name: 'Recorded link', exact: true }),
   ).toHaveCount(0);
   await popup.close();
+});
+
+test('defers keyboard-scoped Escape to a later window listener in Chromium @smoke', async ({
+  page,
+}) => {
+  await mockPreviewBridge(page);
+  await page
+    .locator('[data-web-shell-message-list]')
+    .locator('[title="Historical webpage"] > button')
+    .click();
+  const panel = page.locator('[data-web-shell-web-preview]:visible');
+  const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
+  await inspect.click();
+  await expect(
+    page.getByText('Inspect mode active', { exact: false }),
+  ).toBeVisible();
+
+  await page.evaluate(() => {
+    const scope = document.createElement('div');
+    scope.setAttribute('data-keyboard-scope', '');
+    const button = document.createElement('button');
+    button.id = 'late-keyboard-scope';
+    button.type = 'button';
+    button.textContent = 'Scope action';
+    scope.append(button);
+    document.body.append(scope);
+    button.focus();
+    const state = { late: 0, preventedBeforeLate: false };
+    (window as unknown as { __lateEscape: typeof state }).__lateEscape = state;
+    window.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      state.preventedBeforeLate = event.defaultPrevented;
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      state.late += 1;
+    });
+  });
+
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __lateEscape: { late: number; preventedBeforeLate: boolean };
+            }
+          ).__lateEscape.late,
+      ),
+    )
+    .toBe(1);
+  expect(
+    await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __lateEscape: { late: number; preventedBeforeLate: boolean };
+          }
+        ).__lateEscape.preventedBeforeLate,
+    ),
+  ).toBe(false);
+  await expect(inspect).toHaveAttribute('aria-pressed', 'true');
 });

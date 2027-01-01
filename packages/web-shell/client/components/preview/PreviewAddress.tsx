@@ -74,6 +74,8 @@ export function PreviewAddress({
         <Input
           aria-label={t('webPreview.address')}
           aria-invalid={showError}
+          data-web-preview-address="true"
+          data-web-preview-draft={draft !== undefined ? 'true' : 'false'}
           placeholder="http://localhost:3000"
           value={address}
           onChange={(event) => {

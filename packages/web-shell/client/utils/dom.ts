@@ -14,6 +14,10 @@ const OPEN_OVERLAY_SURFACE_SELECTOR =
   '[data-slot="popover-content"][data-state="open"], ' +
   '[data-slot="select-content"][data-state="open"], ' +
   '[data-slot="dropdown-menu-content"][data-state="open"], ' +
+  '[data-slot="tooltip-content"][data-state="delayed-open"], ' +
+  '[data-slot="tooltip-content"][data-state="instant-open"], ' +
+  '[data-web-shell-composer-tag-tooltip][data-state="delayed-open"], ' +
+  '[data-web-shell-composer-tag-tooltip][data-state="instant-open"], ' +
   OPEN_MODAL_SURFACE_SELECTOR;
 
 // Modal confirms owned by a component (the Session Overview archive/delete
@@ -30,17 +34,26 @@ export function hasOpenModalSurface(portalRoot: ParentNode | null): boolean {
 export function hasOpenOverlaySurface(
   portalRoot: ParentNode | null,
   target?: EventTarget | null,
+  panel?: Element | null,
 ): boolean {
-  if (
-    target instanceof Element &&
-    target.closest(OPEN_OVERLAY_SURFACE_SELECTOR) !== null
-  ) {
-    return true;
+  const isAbovePanel = (overlay: Element) => !panel || !overlay.contains(panel);
+  if (target instanceof Element) {
+    const overlay = target.closest(OPEN_OVERLAY_SURFACE_SELECTOR);
+    if (overlay && isAbovePanel(overlay)) return true;
   }
-  return (
-    document.querySelector(OPEN_OVERLAY_SURFACE_SELECTOR) !== null ||
-    (portalRoot?.querySelector(OPEN_OVERLAY_SURFACE_SELECTOR) ?? null) !== null
-  );
+  for (const overlay of document.querySelectorAll(
+    OPEN_OVERLAY_SURFACE_SELECTOR,
+  )) {
+    if (isAbovePanel(overlay)) return true;
+  }
+  if (portalRoot) {
+    for (const overlay of portalRoot.querySelectorAll(
+      OPEN_OVERLAY_SURFACE_SELECTOR,
+    )) {
+      if (isAbovePanel(overlay)) return true;
+    }
+  }
+  return false;
 }
 
 export function isEditableTarget(target: EventTarget | null): boolean {

@@ -5,16 +5,37 @@
  */
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { SearchIcon } from 'lucide-react';
+import { PaperclipIcon, SearchIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { Textarea } from '../ui/textarea';
-import { getSwarmMemberColor } from './swarm-helpers';
-import type { SwarmBoardMessage, SwarmMemberRecord } from './swarm-types';
+import {
+  getResolvedFailSeqSet,
+  getSwarmMemberColor,
+  summarizeOneLine,
+} from './swarm-helpers';
+import type {
+  SwarmBoardMessage,
+  SwarmBoardMessageType,
+  SwarmMemberRecord,
+} from './swarm-types';
 import styles from './SwarmPanel.module.css';
 
 const LONG_POST_CHAR_LIMIT = 320;
 const LONG_POST_LINE_LIMIT = 6;
+
+type TypedBoardMessageType = Exclude<SwarmBoardMessageType, 'post'>;
+
+function isTypedMessageType(
+  value: SwarmBoardMessageType | undefined,
+): value is TypedBoardMessageType {
+  return value === 'fact' || value === 'fail' || value === 'patch_summary';
+}
+
+function getAttachmentLabel(attachmentPath: string): string {
+  const parts = attachmentPath.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? attachmentPath;
+}
 
 export interface SwarmBoardTabProps {
   composerDraft: string;
@@ -100,6 +121,7 @@ export function SwarmBoardTab({
   const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [toFilter, setToFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'' | TypedBoardMessageType>('');
   const [follow, setFollow] = useState(true);
   const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({});
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
@@ -157,6 +179,13 @@ export function SwarmBoardTab({
     [posts],
   );
 
+  const resolvedFailSeqs = useMemo(() => getResolvedFailSeqSet(posts), [posts]);
+
+  const hasTypedPosts = useMemo(
+    () => posts.some((post) => isTypedMessageType(post.messageType)),
+    [posts],
+  );
+
   const senders = useMemo(() => {
     const set = new Set<string>();
     for (const post of posts) set.add(post.agent);
@@ -182,6 +211,7 @@ export function SwarmBoardTab({
 
     return posts.filter((post) => {
       if (fromLower && post.agent.toLowerCase() !== fromLower) return false;
+      if (typeFilter && post.messageType !== typeFilter) return false;
       if (toLower) {
         if (toLower === 'all') {
           if (!post.all) return false;
@@ -195,12 +225,14 @@ export function SwarmBoardTab({
           post.text.toLowerCase().includes(q) ||
           post.agent.toLowerCase().includes(q) ||
           seqStr.includes(q) ||
-          post.mentions.some((m) => m.toLowerCase().includes(q));
+          post.mentions.some((m) => m.toLowerCase().includes(q)) ||
+          Boolean(post.scope?.toLowerCase().includes(q)) ||
+          Boolean(post.basis?.toLowerCase().includes(q));
         if (!matches) return false;
       }
       return true;
     });
-  }, [fromFilter, posts, search, toFilter]);
+  }, [fromFilter, posts, search, toFilter, typeFilter]);
 
   const jumpToSeq = (seq: number) => {
     const currentlyVisible = filteredPosts.some((p) => p.seq === seq);
@@ -208,6 +240,7 @@ export function SwarmBoardTab({
       setSearch('');
       onFromFilterChange('');
       setToFilter('');
+      setTypeFilter('');
     }
     setFollow(false);
     setHighlightedSeq(seq);
@@ -299,6 +332,27 @@ export function SwarmBoardTab({
           ))}
         </select>
 
+        {(hasTypedPosts || typeFilter !== '') && (
+          <select
+            className={styles.filterSelect}
+            value={typeFilter}
+            onChange={(e) =>
+              setTypeFilter(e.target.value as '' | TypedBoardMessageType)
+            }
+            aria-label={t('swarm.board.typeLabel')}
+            data-testid="swarm-board-type-filter"
+          >
+            <option value="">
+              {t('swarm.board.typeLabel')}: {t('swarm.board.allFilter')}
+            </option>
+            <option value="fact">{t('swarm.board.type.fact')}</option>
+            <option value="fail">{t('swarm.board.type.fail')}</option>
+            <option value="patch_summary">
+              {t('swarm.board.type.patch_summary')}
+            </option>
+          </select>
+        )}
+
         <button
           type="button"
           className={styles.toggleButton}
@@ -335,6 +389,24 @@ export function SwarmBoardTab({
               : post.mentions.length > 0
                 ? post.mentions.map((m) => `@${m}`).join(', ')
                 : t('swarm.board.broadcastTarget');
+            const typedType = isTypedMessageType(post.messageType)
+              ? post.messageType
+              : undefined;
+            const isFailResolved =
+              typedType === 'fail' && resolvedFailSeqs.has(post.seq);
+            const scopeText = post.scope?.trim() || undefined;
+            const basisText = post.basis?.trim() || undefined;
+            // `basis` is unbounded on the wire, so it shares the body's gate:
+            // a long basis alone must still offer the collapse control.
+            const collapsible =
+              long || (basisText?.length ?? 0) > LONG_POST_CHAR_LIMIT;
+            const attachmentPath = post.attachmentPath?.trim() || undefined;
+            const resolvesFailSeqs = post.resolvesFailSeqs?.length
+              ? [...new Set(post.resolvesFailSeqs)]
+              : [];
+            const hasProvenanceFooter = Boolean(
+              basisText || resolvesFailSeqs.length > 0 || attachmentPath,
+            );
 
             return (
               <Fragment key={post.seq}>
@@ -369,6 +441,8 @@ export function SwarmBoardTab({
                   }`}
                   style={{ borderLeftColor: color }}
                   data-kind={post.kind ?? 'post'}
+                  data-message-type={typedType}
+                  data-fail-resolved={isFailResolved ? 'true' : undefined}
                   data-testid={`swarm-board-post-${post.seq}`}
                   data-highlighted={
                     highlightedSeq === post.seq ? 'true' : undefined
@@ -396,6 +470,34 @@ export function SwarmBoardTab({
                           {t('swarm.board.kindSystem')}
                         </span>
                       )}
+                      {typedType && (
+                        <span
+                          className={styles.evidencePill}
+                          data-evidence={typedType}
+                          data-message-type={typedType}
+                          data-testid={`swarm-post-${post.seq}-type`}
+                        >
+                          {t(`swarm.board.type.${typedType}`)}
+                        </span>
+                      )}
+                      {isFailResolved && (
+                        <span
+                          className={styles.evidencePill}
+                          data-evidence="resolved"
+                          data-testid={`swarm-post-${post.seq}-resolved`}
+                        >
+                          {t('swarm.board.failResolved')}
+                        </span>
+                      )}
+                      {scopeText && (
+                        <span
+                          className={styles.scopeChip}
+                          title={scopeText}
+                          data-testid={`swarm-post-${post.seq}-scope`}
+                        >
+                          {scopeText}
+                        </span>
+                      )}
                     </div>
 
                     <div className={styles.postMeta}>
@@ -415,7 +517,7 @@ export function SwarmBoardTab({
                     )}
                   </p>
 
-                  {long && (
+                  {collapsible && (
                     <button
                       type="button"
                       className={styles.inlineActionLink}
@@ -430,6 +532,52 @@ export function SwarmBoardTab({
                         ? t('swarm.board.collapsePost')
                         : t('swarm.board.expandPost')}
                     </button>
+                  )}
+
+                  {hasProvenanceFooter && (
+                    <div className={styles.postProvenanceFooter}>
+                      {basisText && (
+                        <p
+                          className={styles.postBasisLine}
+                          data-testid={`swarm-post-${post.seq}-basis`}
+                        >
+                          <span className={styles.postBasisLabel}>
+                            {t('swarm.board.basisLabel')}:
+                          </span>
+                          {collapsible && !expanded
+                            ? summarizeOneLine(basisText, LONG_POST_CHAR_LIMIT)
+                            : basisText}
+                        </p>
+                      )}
+                      {(resolvesFailSeqs.length > 0 || attachmentPath) && (
+                        <div className={styles.postFooterChips}>
+                          {resolvesFailSeqs.map((failSeq) => (
+                            <button
+                              key={failSeq}
+                              type="button"
+                              className={styles.resolvesFailChip}
+                              data-testid={`swarm-post-${post.seq}-resolves-${failSeq}`}
+                              onClick={() => jumpToSeq(failSeq)}
+                            >
+                              {t('swarm.board.resolvesFail', { seq: failSeq })}
+                            </button>
+                          ))}
+                          {attachmentPath && (
+                            <span
+                              className={styles.attachmentChip}
+                              title={attachmentPath}
+                              data-testid={`swarm-post-${post.seq}-attachment`}
+                            >
+                              <PaperclipIcon size={11} aria-hidden="true" />
+                              <span className={styles.attachmentChipText}>
+                                {t('swarm.board.attachmentLabel')}:{' '}
+                                {getAttachmentLabel(attachmentPath)}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   )}
                 </article>
               </Fragment>

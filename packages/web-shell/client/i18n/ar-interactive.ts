@@ -2220,11 +2220,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'العنوان الأولي · لا يتم تتبع التنقل داخل الصفحة. إذا بقيت المعاينة فارغة، فقد تمنع الصفحة التضمين — افتحها في نافذة خارجية.',
   'webPreview.currentAddress':
     'العنوان الحالي · يؤدي التنقل إلى إعادة تحميل المعاينة.',
-  'webPreview.services.heading': 'فتح معاينة من هذه الجلسة',
-  'webPreview.services.monitor': 'مخرجات المهمة',
-  'webPreview.services.published': 'منشور',
-  'webPreview.services.local':
-    'يشير localhost و127.0.0.1 إلى جهاز هذا المتصفح، وليس إلى مساحة عمل بعيدة.',
   'webPreview.open': 'فتح',
   'webPreview.refresh': 'تحديث المعاينة',
   'webPreview.desktop': 'عرض سطح المكتب',
@@ -2246,6 +2241,13 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'صفحة حية. يؤدي فتح رابط من رسالة سابقة إلى عرض محتواه الحالي، وليس نسخة محفوظة.',
   'webPreview.invalidUrl':
     'استخدم عنوان تطوير HTTP/HTTPS منفصلًا باسم مضيف أو عنوان IPv4، دون بيانات تسجيل دخول. لا يمكن معاينة عناوين Web Shell والخدمة الخلفية.',
+  'webPreview.reuse': 'إعادة استخدام المعاينة الفارغة',
+  'webPreview.new': 'معاينة ويب جديدة',
+  'webPreview.services.heading': 'فتح معاينة من هذه الجلسة',
+  'webPreview.services.monitor': 'مخرجات المهمة',
+  'webPreview.services.published': 'منشور',
+  'webPreview.services.local':
+    'يشير localhost و127.0.0.1 إلى جهاز هذا المتصفح، وليس إلى مساحة عمل بعيدة.',
   'webPreview.inspect': 'فحص',
   'webPreview.inspectHint':
     'حدد عناصر في المعاينة، ثم راجعها قبل إضافتها إلى المسودة',
