@@ -79,15 +79,23 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
       CRON_CREATE_CONFIRMATION_TIMEOUT,
     );
 
-    // PONG7742 must show up three times before the model's cron turn is
-    // proven: once from this typed prompt echo, once from the fired cron
-    // prompt rendering, and once from the model's reply. Counting the token is
-    // what makes a hung turn's spinner row or a rendered error row fail here —
-    // neither contains it, while both are non-empty text above the composer.
+    // PONG7742 is on screen three times before any reply — this typed prompt
+    // echo, cron_create's description (`<cron>: <prompt>`) and the fired notice
+    // (`Cron: <prompt.slice(0, 40)>`, which still holds the token) — so a fixed
+    // count also passes on a hung or errored turn. Sample at the notice and
+    // require one more: the queue drain renders a notice only while idle and a
+    // Cron submission adds no user-message row, so a further occurrence can
+    // only come from the fired prompt's reply.
     // Assistant turns no longer render a leading `◆` glyph to key off either.
+    const firedNotice = await session.waitForScreen(
+      (scr) => scr.includes('Cron: Reply with exactly'),
+      'cron notification for the fired job',
+      60_000,
+    );
+    const countAtNotice = (firedNotice.match(/PONG7742/g) ?? []).length;
     await session.waitForScreen(
-      (scr) => (scr.match(/PONG7742/g) ?? []).length >= 3,
-      'model replying PONG7742 from the fired cron prompt',
+      (scr) => (scr.match(/PONG7742/g) ?? []).length > countAtNotice,
+      'model replying PONG7742 to the fired cron prompt',
     );
   });
 
@@ -144,12 +152,12 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
       );
 
       // FILEERR88 must show up three times before the model's cron turn is
-      // proven: once from this typed prompt echo, once from the fired cron
-      // prompt rendering, and once from the model's reply. A bare includes()
-      // would pass on the echo alone and never observe the fire. This assumes
-      // the cron notification renders the full prompt text (test 1 above
-      // relies on the same for PONG7742); if a long prompt ever gets
-      // truncated there, this count needs adjusting, not the budget.
+      // proven: once from this typed prompt echo, once from cron_create's
+      // description (`<cron>: <prompt>`), and once from the model's reply. A
+      // bare includes() would pass on the echo alone and never observe the
+      // fire. The fired notice is not one of the three: it renders only
+      // `prompt.slice(0, 40)` and this token sits past that window, so moving
+      // it inside would need this count adjusted, not the budget.
       await session.waitForScreen(
         (scr) => (scr.match(/FILEERR88/g) ?? []).length >= 3,
         'model reporting FILEERR88 from cron prompt',
