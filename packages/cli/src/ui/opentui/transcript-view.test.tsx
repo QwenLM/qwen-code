@@ -853,6 +853,33 @@ describe('OpenTuiTranscriptView', () => {
     expect(container.textContent).toContain('× Model not found (try /model)');
   });
 
+  it('renders transcript warnings in full and startup notices collapsed', () => {
+    const { container } = render(
+      <OpenTuiTranscriptView
+        items={[
+          { kind: 'warning', id: 'w1', text: '✕ blocked\nnot today' },
+          {
+            kind: 'warning',
+            id: 'w2',
+            text: 'startup notice\ndetail',
+            presentation: 'startup-warning',
+          },
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain('not today');
+    expect(container.textContent).toContain('startup notice');
+    expect(container.textContent).toContain('▸');
+    expect(container.textContent).not.toContain('detail');
+    expect(container.textContent).not.toContain('△');
+    const generic = render(
+      <OpenTuiTranscriptView
+        items={[{ kind: 'warning', id: 'w3', text: 'generic' }]}
+      />,
+    );
+    expect(generic.container.textContent).toContain('△');
+  });
+
   it.each([
     ['run_shell_command', 'zh'],
     ['read_file', 'zh'],

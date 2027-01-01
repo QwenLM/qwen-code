@@ -6,15 +6,22 @@
  */
 
 import { act } from 'react';
+import { getByRole } from '@testing-library/dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import {
+  acknowledgePrAttention,
+  ensurePrAttentionBaseline,
+  resetPrAttentionAckForTests,
+} from '../../utils/prAttention';
 import prStateStyles from '../SessionPrStateIcon.module.css';
 import type { SessionCard } from './overview-model';
 import { OverviewSideStackBar } from './OverviewSideStackBar';
 import { OverviewStackBadge } from './OverviewStackBadge';
+import { OverviewStackGroup } from './OverviewStackGroup';
 
 function makeCard(
   sessionId: string,
@@ -61,6 +68,7 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    resetPrAttentionAckForTests();
     host.remove();
     portalRoot.remove();
     vi.unstubAllGlobals();
@@ -147,11 +155,12 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
       );
     });
 
-    await act(async () => {
-      host
-        .querySelector<HTMLButtonElement>('[data-web-shell-overview-stack]')!
-        .click();
+    const trigger = getByRole(host, 'button', {
+      name: 'Stack 2/5',
+      description: '',
     });
+    expect(trigger.querySelector('[title="Stack 2/5"]')).not.toBeNull();
+    await act(async () => trigger.click());
 
     const chainEl = portalRoot.querySelector(
       '[data-web-shell-overview-stack-chain]',
@@ -176,6 +185,7 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
     expect(rows[0]!.getAttribute('aria-label')).toBe(
       'Open stacked session: #201 · Merged',
     );
+    expect(rows[0]!.hasAttribute('title')).toBe(false);
 
     // 2: #202 current, open + conflict outranks approved
     expect(
@@ -286,8 +296,15 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
       'Open stacked session: #301 · Merged',
     );
 
-    // #302 current: open icon + danger CI dot + preserved textContent
-    expect(members[1]!.textContent).toBe('#302 (current)');
+    // #302 current: the dot adds a spoken status without changing visible text.
+    const visible = members[1]!.cloneNode(true) as HTMLElement;
+    visible.querySelector('.sr-only')?.remove();
+    expect(visible.textContent).toBe('#302 (current)');
+    expect(
+      members[1]!.querySelector(
+        '[data-web-shell-overview-side-stack-signal] + .sr-only',
+      )?.textContent,
+    ).toBe(' · Checks failing (1)');
     expect(
       members[1]!
         .querySelector('svg')
@@ -309,6 +326,138 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
     expect(
       members[2]!.querySelector('[data-web-shell-overview-side-stack-signal]'),
     ).toBeNull();
-    expect(members[2]!.getAttribute('title')).toBe('#303 · Approved');
+    expect(
+      members[2]!.querySelector('span[title]')?.getAttribute('title'),
+    ).toBe('#303 · Approved');
+  });
+
+  it('announces blocking dots on non-navigable spans but uses only the aria-label on buttons', () => {
+    const chain = ['current', 'live', 'other'];
+    const current = makeCard('current', chain);
+    const blocked = (sessionId: string, number: number) =>
+      makeCard(sessionId, chain, [
+        {
+          number,
+          url: `https://github.com/o/r/pull/${number}`,
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-14T10:00:00Z',
+            mergeable: 'conflicting',
+          },
+        },
+      ]);
+    const live = blocked('live', 401);
+    live.sourceType = 'qwen-live';
+    const other = blocked('other', 402);
+    act(() => {
+      root.render(
+        <OverviewSideStackBar
+          card={current}
+          cardsById={
+            new Map([current, live, other].map((c) => [c.sessionId, c]))
+          }
+          onNavigate={vi.fn()}
+          t={getTranslator('en')}
+        />,
+      );
+    });
+    const button = host.querySelector('button')!;
+    expect(button.getAttribute('aria-label')).toBe(
+      'Open stacked session: #402 · Merge conflict',
+    );
+    expect(button.querySelector('.sr-only')).toBeNull();
+    expect(button.hasAttribute('title')).toBe(false);
+    expect(button.textContent).toBe('#402');
+    const span = host.querySelector(
+      'span[data-web-shell-overview-side-stack-member="2"]',
+    )!;
+    expect(
+      span.querySelector(
+        '[data-web-shell-overview-side-stack-signal] + .sr-only',
+      )?.textContent,
+    ).toBe(' · Merge conflict');
+  });
+
+  it('clears new comments in the side bar, group and open popover without a parent render', async () => {
+    const chain = ['current', 'comment'];
+    const current = makeCard('current', chain);
+    const baseline: DaemonSessionPrInfo = {
+      number: 501,
+      url: 'https://github.com/o/r/pull/501',
+      state: 'open',
+      activity: {
+        observedAt: '2026-12-14T10:00:00Z',
+        commentsObservedAt: '2026-12-14T10:00:00Z',
+      },
+    };
+    ensurePrAttentionBaseline('comment', baseline);
+    const pr: DaemonSessionPrInfo = {
+      ...baseline,
+      activity: {
+        observedAt: '2026-12-14T10:05:00Z',
+        commentsObservedAt: '2026-12-14T10:05:00Z',
+        latestComment: {
+          id: 'c1',
+          createdAt: '2026-12-14T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    };
+    const cardsById = new Map([
+      ['current', current],
+      ['comment', makeCard('comment', chain, [pr])],
+    ]);
+    const t = getTranslator('en');
+    act(() => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <OverviewSideStackBar
+              card={current}
+              cardsById={cardsById}
+              onNavigate={vi.fn()}
+              t={t}
+            />
+            <OverviewStackGroup
+              title="Stack"
+              members={[...cardsById.values()]}
+              upstreamLabel="Upstream"
+              downstreamLabel="Downstream"
+              t={t}
+            />
+            <OverviewStackBadge
+              stack={current.stack!}
+              currentSessionId="current"
+              cardsById={cardsById}
+              onOpenCard={vi.fn()}
+              t={t}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>('[data-web-shell-overview-stack]')!
+        .click();
+    });
+    const title = () =>
+      host.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-stack-member="2"] span[title]',
+      )!.title;
+    const menu = portalRoot.querySelector(
+      '[data-web-shell-overview-stack-chain]',
+    )!;
+    const status = () =>
+      menu.querySelector('[data-web-shell-overview-stack-pr-status]');
+    const group = getByRole(host, 'region', { name: 'Stack' });
+    expect(title()).toContain('New comment');
+    expect(status()?.textContent).toContain('New comment');
+    expect(group.textContent).toContain('New comment');
+    act(() => acknowledgePrAttention('comment', pr));
+    expect(menu.isConnected).toBe(true);
+    expect.soft(title()).toBe('#501');
+    expect(group.textContent).not.toContain('New comment');
+    expect(status()).toBeNull();
   });
 });

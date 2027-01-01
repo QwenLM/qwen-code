@@ -23,6 +23,10 @@ import {
   sendSkillArchiveError,
 } from './skill-archive-install.js';
 import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
+import {
+  registerWorkspaceQualifiedSkillFilesRoutes,
+  registerWorkspaceSkillFilesRoutes,
+} from './workspace-skill-files.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -547,6 +551,23 @@ export function registerWorkspaceSkillsRoutes(
       deps.invalidateSkillsConfigStatus(entry.workspaceCwd);
     }
   };
+  registerWorkspaceSkillFilesRoutes(app, {
+    mutate: deps.mutate,
+    safeBody: deps.safeBody,
+    sendBridgeError: deps.sendBridgeError,
+    getSkillsConfigStatus: deps.getSkillsConfigStatus,
+    locks: skillConfigMutationLocks,
+    lockKey: skillMutationLockKey,
+    bindGeneration: bindArchiveGeneration,
+    sendSkillManagementError,
+    reconcileSkills,
+    rejectSingularWorkspaceScope,
+    workspaceRuntime: deps.workspaceRuntime,
+    workspaceRegistry: deps.workspaceRegistry,
+    globalConfigOwner,
+    invalidateGlobalConfigStatus,
+    installSkillConfig: deps.installSkillConfig,
+  });
   app.get(
     '/workspace/config/skills/install-attempts/:attemptId',
     async (req, res) => {
@@ -981,6 +1002,21 @@ export function registerWorkspaceQualifiedSkillsRoutes(
     | 'isStandbyBoundWorkspace'
   > & { workspaceRegistry: WorkspaceRegistry },
 ): void {
+  registerWorkspaceQualifiedSkillFilesRoutes(app, {
+    mutate: deps.mutate,
+    safeBody: deps.safeBody,
+    sendBridgeError: deps.sendBridgeError,
+    getSkillsConfigStatus: deps.getSkillsConfigStatus,
+    locks: skillConfigMutationLocks,
+    lockKey: skillMutationLockKey,
+    bindGeneration: bindArchiveGeneration,
+    sendSkillManagementError,
+    reconcileSkills,
+    rejectQualifiedGlobalScope,
+    requireRuntimeCoordinator,
+    workspaceRegistry: deps.workspaceRegistry,
+    invalidateSkillsConfigStatus: deps.invalidateSkillsConfigStatus,
+  });
   app.get(
     '/workspaces/:workspace/config/skills/install-attempts/:attemptId',
     async (req, res) => {

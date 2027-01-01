@@ -1,4 +1,5 @@
 import { SCHEDULED_TASK_SECTION_ID_PREFIX } from './scheduled-task-session-groups';
+import { writeUiPreference } from '../../config/desktop-ui-preferences';
 
 /**
  * Shared localStorage helpers for Web Shell session-organization collapse
@@ -88,7 +89,7 @@ export function writeCollapsedSessionSectionIds(
   ids: ReadonlySet<string>,
 ): void {
   try {
-    window.localStorage.setItem(
+    writeUiPreference(
       COLLAPSED_SESSION_SECTIONS_STORAGE_KEY,
       JSON.stringify(Array.from(ids).sort()),
     );
@@ -175,7 +176,7 @@ export function readExpandedWorkingSectionIds(): Set<string> {
 
 export function writeExpandedWorkingSectionIds(ids: ReadonlySet<string>): void {
   try {
-    window.localStorage.setItem(
+    writeUiPreference(
       EXPANDED_WORKING_SECTIONS_STORAGE_KEY,
       JSON.stringify(Array.from(ids).sort()),
     );

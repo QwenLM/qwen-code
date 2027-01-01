@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import type { FunctionDeclaration } from '@google/genai';
 import type {
   ChildCompletion,
@@ -95,6 +96,54 @@ const ARGUMENTS = Object.keys(
     }
   ).properties,
 );
+
+export function hostedDelegationTool(
+  cross: boolean,
+  local: boolean,
+): FunctionDeclaration | undefined {
+  if (!local) return cross ? HOSTED_DELEGATION_TOOL : undefined;
+  const { properties } = HOSTED_DELEGATION_TOOL.parametersJsonSchema as {
+    properties: Record<string, unknown>;
+  };
+  return {
+    name: HOSTED_DELEGATION_TOOL.name,
+    description:
+      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt only. Completion is sent; results return to this Session.' +
+      (cross
+        ? ' Alternatively omit isolation and specify another workspace to create or continue a Session there.'
+        : ''),
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        ...(cross
+          ? properties
+          : {
+              prompt: properties['prompt'],
+              completion: { type: 'string', enum: ['sent'] },
+            }),
+        workspace: {
+          type: 'string',
+          description:
+            'Optional matching Workspace ID for worktree isolation; required for cross-Workspace delegation.',
+        },
+        isolation: { type: 'string', enum: ['worktree'] },
+      },
+      required: cross ? ['prompt'] : ['prompt', 'isolation'],
+      additionalProperties: false,
+    },
+  };
+}
+
+export function matchingHostedDelegationTool(
+  definition: unknown,
+): FunctionDeclaration | undefined {
+  return [
+    HOSTED_DELEGATION_TOOL,
+    hostedDelegationTool(true, true),
+    hostedDelegationTool(false, true),
+  ].find((tool) => isDeepStrictEqual(definition, tool));
+}
+
 const MAX_WORKSPACE_ID_LENGTH = 128;
 
 export const HOSTED_DELEGATION_UNAVAILABLE_TEXT =
@@ -115,6 +164,22 @@ export function hostedDelegationArgumentError(
   args: Readonly<Record<string, unknown>>,
   ownWorkspaceId: string,
 ): string | undefined {
+  if ('isolation' in args) {
+    if (
+      args['isolation'] !== 'worktree' ||
+      ('workspace' in args && args['workspace'] !== ownWorkspaceId) ||
+      ('completion' in args && args['completion'] !== 'sent') ||
+      Object.keys(args).some(
+        (key) =>
+          !['workspace', 'prompt', 'isolation', 'completion'].includes(key),
+      ) ||
+      typeof args['prompt'] !== 'string' ||
+      !args['prompt'].trim() ||
+      Buffer.byteLength(args['prompt']) > MANAGED_CHILD_LIMITS.maxEnvelopeBytes
+    )
+      return 'Hosted worktree delegation requires only isolation "worktree", a nonempty prompt, optional current workspace and completion "sent".';
+    return undefined;
+  }
   const unsupported = Object.keys(args).find((key) => !ARGUMENTS.includes(key));
   if (unsupported !== undefined)
     return `Hosted create_sub_session received unsupported argument ${JSON.stringify(unsupported)}. It takes only ${ARGUMENTS.join(', ')}.`;
@@ -170,6 +235,7 @@ export async function admitHostedDelegation(
   launch: {
     readonly childRunId: string;
     readonly ownerScopeId: string;
+    readonly workspaceId: string;
     readonly completion: ChildCompletion;
     readonly sourcePromptId: string;
     readonly args: Readonly<Record<string, unknown>>;
@@ -182,9 +248,15 @@ export async function admitHostedDelegation(
   | { readonly refusal: string; readonly admission: 'invalid' | 'denied' }
 > {
   const { childRunId, completion, args } = launch;
+  const invalid = hostedDelegationArgumentError(args, launch.workspaceId);
+  if (invalid) return { refusal: invalid, admission: 'invalid' };
+  const local = args['isolation'] === 'worktree';
   const envelope: DelegationLaunchEnvelope = {
     sourcePromptId: launch.sourcePromptId,
-    targetWorkspaceId: args['workspace'] as string,
+    ...(local ? { isolation: 'worktree' as const } : {}),
+    targetWorkspaceId: local
+      ? launch.workspaceId
+      : (args['workspace'] as string),
     targetSessionId: (args['sessionId'] as string | undefined) ?? null,
     name: typeof args['name'] === 'string' ? args['name'].trim() : null,
     prompt: args['prompt'] as string,

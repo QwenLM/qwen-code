@@ -1460,6 +1460,10 @@ button.livePendingSession:hover {
   --more-indent: 44px;
 }
 
+.compactTreeRow + .showAllSessions[data-web-shell-child-preview] {
+  --more-indent: 30px;
+}
+
 .selectionRow + .showAllSessions[data-web-shell-child-preview] {
   --more-indent: 60px;
 }
@@ -2114,11 +2118,11 @@ button.livePendingSession:hover {
   overflow: visible;
 }
 
-.sessionDetailsStackSignalDanger {
+.sessionDetailsStackSignalDot[data-pr-tone='danger'] {
   background: var(--destructive, #ef4444);
 }
 
-.sessionDetailsStackSignalWarning {
+.sessionDetailsStackSignalDot[data-pr-tone='warning'] {
   background: var(--warning-color, #f59e0b);
 }
 

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { composeSignals } from '../../utils/compose-signals';
 import {
   isManagedLifecycleRegression,
@@ -329,6 +336,29 @@ export function useManagedSession(
   >(undefined);
   const selectedSession = useRef(sessionId);
   selectedSession.current = sessionId;
+  const sessionOwner = useMemo(
+    () => ({ provider, clientId }),
+    [provider, clientId],
+  );
+  const activeOwner = useRef<typeof sessionOwner | null>(null);
+  const prsGenerationRef = useRef(0);
+  const confirmedPrs = useRef<
+    | {
+        owner: typeof sessionOwner;
+        sessionId: string;
+        prs: NonNullable<ManagedAgentSessionSummary['prs']>;
+        generation: number;
+      }
+    | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    activeOwner.current = sessionOwner;
+    confirmedPrs.current = undefined;
+    return () => {
+      activeOwner.current = null;
+      confirmedPrs.current = undefined;
+    };
+  }, [sessionOwner, sessionId]);
   const confirmedTitle = useRef<
     | {
         sessionId: string;
@@ -341,12 +371,20 @@ export function useManagedSession(
     async (id: string, options: ManagedAgentRequestOptions) => {
       const requestSeq = clock.next();
       const generation = confirmedTitle.current?.generation ?? 0;
+      const prsGeneration = prsGenerationRef.current;
       const binding = environmentGeneration.current;
       const summary = await provider.getSession(id, options);
       options.signal?.throwIfAborted();
-      return { summary, generation, requestSeq, binding };
+      return {
+        summary,
+        generation,
+        prsGeneration,
+        owner: sessionOwner,
+        requestSeq,
+        binding,
+      };
     },
-    [provider, clock],
+    [provider, clock, sessionOwner],
   );
   const applyTitle = useCallback((id: string, title: string) => {
     if (selectedSession.current !== id) return;
@@ -364,20 +402,41 @@ export function useManagedSession(
   }, []);
   const applyPrs = useCallback(
     (id: string, prs: NonNullable<ManagedAgentSessionSummary['prs']>) => {
-      if (selectedSession.current !== id) return;
+      if (
+        activeOwner.current !== sessionOwner ||
+        selectedSession.current !== id
+      )
+        return;
+      const nextPrs = [...prs];
+      const generation = ++prsGenerationRef.current;
+      confirmedPrs.current = {
+        owner: sessionOwner,
+        sessionId: id,
+        prs: nextPrs,
+        generation,
+      };
       const current = summaryRef.current;
       if (current?.sessionId !== id) return;
-      const summary = { ...current, prs };
+      const summary = { ...current, prs: nextPrs };
       summaryRef.current = summary;
       setState((state) => ({ ...state, summary }));
     },
-    [],
+    [sessionOwner],
   );
   const retainSummary = useCallback(
-    (read: { summary: ManagedAgentSessionSummary; generation: number }) => {
+    (
+      read: {
+        summary: ManagedAgentSessionSummary;
+        generation: number;
+        prsGeneration: number;
+        owner: typeof sessionOwner;
+      },
+      stale: boolean,
+    ) => {
       const incoming = read.summary;
       const previous = summaryRef.current;
       const confirmation = confirmedTitle.current;
+      const prsConfirmation = confirmedPrs.current;
       const workspace = previous?.workspace;
       let next =
         previous?.sessionId === incoming.sessionId &&
@@ -397,6 +456,22 @@ export function useManagedSession(
             previous?.sessionId === incoming.sessionId
               ? previous.title
               : confirmation.title,
+        };
+      }
+      if (stale && previous?.sessionId === incoming.sessionId) {
+        next = { ...next, prs: previous.prs };
+      } else if (
+        prsConfirmation &&
+        prsConfirmation.owner === read.owner &&
+        prsConfirmation.sessionId === incoming.sessionId &&
+        read.prsGeneration < prsConfirmation.generation
+      ) {
+        next = {
+          ...next,
+          prs:
+            previous?.sessionId === incoming.sessionId
+              ? previous.prs
+              : prsConfirmation.prs,
         };
       }
       if (
@@ -443,6 +518,8 @@ export function useManagedSession(
     (read: {
       summary: ManagedAgentSessionSummary;
       generation: number;
+      prsGeneration: number;
+      owner: typeof sessionOwner;
       requestSeq: number;
       binding: number;
     }) => {
@@ -452,7 +529,7 @@ export function useManagedSession(
         appliedSummaryRequestSeqRef.current,
         read.requestSeq,
       );
-      const retained = retainSummary(read);
+      const retained = retainSummary(read, stale);
       let summary = retained;
       let extraSeq = 0;
       let keptPreviousOrder = false;
@@ -602,12 +679,25 @@ export function useManagedSession(
   const refreshSummary = useCallback(
     async (signal?: AbortSignal) => {
       const abort = lifetime.current;
-      if (!sessionId || !abort || abort.signal.aborted) return undefined;
+      if (
+        !sessionId ||
+        !abort ||
+        abort.signal.aborted ||
+        activeOwner.current !== sessionOwner ||
+        selectedSession.current !== sessionId
+      )
+        return undefined;
       const read = await readSummary(sessionId, {
         clientId,
         signal: signal ? composeSignals([signal, abort.signal]) : abort.signal,
       });
-      if (abort.signal.aborted || signal?.aborted) return undefined;
+      if (
+        abort.signal.aborted ||
+        signal?.aborted ||
+        activeOwner.current !== sessionOwner ||
+        selectedSession.current !== sessionId
+      )
+        return undefined;
       const retained = acceptSummaryRead(read);
       setState((current) => ({
         ...current,
@@ -617,7 +707,7 @@ export function useManagedSession(
       }));
       return retained.summary;
     },
-    [readSummary, acceptSummaryRead, clientId, sessionId],
+    [readSummary, acceptSummaryRead, clientId, sessionId, sessionOwner],
   );
   refreshSummaryRef.current = refreshSummary;
   const cursorRef = useRef<string | undefined>(undefined);

@@ -1028,6 +1028,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // with component CSS at 2,075,142, the forbidden-input guard passing, and the
 // third-party input mix unchanged. Re-track to the post-stub measurement with
 // the same 713 / 1,713 margins.
+// PR #23156/#23157 (session artifact list plus workspace artifact library
+// filters) adds transcript-reachable file-type extension lists in
+// FileTypeIcon, empty artifact-list message stubs spread into the eager
+// EN/ZH-CN/AR catalogs, and the shared local-command classifier. On this
+// workspace (Linux, Node 22.23.4) the merged tree with main 28f7ef82d0af
+// measures 2,198,190 injected JS bytes against 2,198,020 on that main alone
+// (+170), component CSS at 2,076,447 bytes, forbidden-input guard passing,
+// and third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
 // Personal Worker workspace menu `sidebar.workspaceDiff` catalog entry lands
 // in the eager EN/ZH-CN catalogs inlined wholesale into the transcript bundle;
 // no transcript component code or third-party input is added and the
@@ -1055,7 +1064,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // merged tree measures 2,203,967 injected JS bytes and 2,083,105 component CSS
 // bytes on Linux Node 26.12.1, with the forbidden-input guard passing and
 // third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_967;
+// Merging #23156 with main 4945a222710 on macOS (Node 22.22.2) measures
+// 2,203,617 injected JS bytes against 2,203,435 on main alone (+182), with
+// 2,082,381 component CSS bytes. The forbidden-input guard passes and the
+// top third-party inputs are unchanged. Keep the 713 / 1,713 byte margins.
+// Combined with main 04790c4263c2 and our post-stub side-task quote copy, the
+// merged tree measures 2,204,749 injected JS bytes and 2,083,316 component CSS
+// bytes on Linux Node 26.12.1, with the forbidden-input guard passing and
+// third-party inputs unchanged. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_204_749;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

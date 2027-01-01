@@ -32,6 +32,10 @@ import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import {
+  createDaemonSkillFilesClient,
+  type DaemonSkillFilesClient,
+} from './skill-files.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
@@ -63,10 +67,12 @@ import {
   dismissWorkspaceSessionPrReview as dismissPrReview,
   enableWorkspaceSessionPrAutoMerge as enablePrAutoMerge,
   getWorkspaceSessionPrMergeInfo as getPrMergeInfo,
+  getWorkspaceSessionPrRetargetInfo as getPrRetargetInfo,
   isDaemonSessionPrInfo,
   listWorkspaceSessionPrBlockingReviews as listPrBlockingReviews,
   mergeWorkspaceSessionPr as mergePr,
   refreshWorkspaceSessionPr as refreshPr,
+  retargetWorkspaceSessionPr as retargetPr,
   updateWorkspaceSessionMetadata,
   updateWorkspaceSessionPrBranch as updatePrBranch,
   type DaemonSessionPrArgs,
@@ -6968,6 +6974,13 @@ export class DaemonClient {
     );
   }
 
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) => this.jsonRequest(path, label, opts),
+      '/workspace/config/skills',
+    );
+  }
+
   workspaceSettings(opts?: {
     clientId?: string;
   }): Promise<DaemonWorkspaceSettingsStatus> {
@@ -10663,6 +10676,19 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) =>
+        this.client.workspaceJsonRequest(
+          this.workspaceSelector,
+          path,
+          label,
+          opts,
+        ),
+      '/config/skills',
+    );
+  }
+
   workspaceProviders(): Promise<DaemonWorkspaceProvidersStatus> {
     return this.client.requestWorkspaceProviders(
       `/workspaces/${this.workspaceSelector}/providers`,
@@ -11123,6 +11149,14 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
 
   disableSessionPrAutoMerge(...args: DaemonSessionPrArgs['disableAutoMerge']) {
     return disablePrAutoMerge(this.client, this.workspaceSelector, ...args);
+  }
+
+  getSessionPrRetargetInfo(...args: DaemonSessionPrArgs['retargetInfo']) {
+    return getPrRetargetInfo(this.client, this.workspaceSelector, ...args);
+  }
+
+  retargetSessionPr(...args: DaemonSessionPrArgs['retarget']) {
+    return retargetPr(this.client, this.workspaceSelector, ...args);
   }
 
   listSessionGroups(): Promise<DaemonSessionGroupCatalog> {

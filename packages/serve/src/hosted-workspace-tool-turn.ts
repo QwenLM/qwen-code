@@ -280,8 +280,10 @@ import {
   HOSTED_DELEGATION_TOOL,
   HOSTED_DELEGATION_UNAVAILABLE_TEXT,
   hostedDelegationArgumentError,
+  hostedDelegationTool,
   hostedDelegationRefusedText,
   hostedDelegationSentAnswer,
+  matchingHostedDelegationTool,
   type HostedDelegationDispatch,
 } from './hosted-session-delegation.js';
 import {
@@ -1842,6 +1844,8 @@ export class HostedWorkspaceToolTurn {
   private readonly delegate?: HostedDelegationDispatch;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
   private readonly publicChildren: boolean;
+  private readonly delegationEnabled?: () => boolean;
+  private readonly worktreeDelegationEnabled?: () => boolean;
   private readonly externalPackageChildren: boolean;
   private readonly childLaunchEnabled: () => boolean;
   private readonly childSnapshot?: (
@@ -1971,6 +1975,8 @@ export class HostedWorkspaceToolTurn {
         readonly childWait?: () => () => void;
         /** #22906: set while the control plane lets this Session delegate. */
         readonly delegate?: HostedDelegationDispatch;
+        readonly delegationEnabled?: () => boolean;
+        readonly worktreeDelegationEnabled?: () => boolean;
       };
       messages?: HostedSessionMessageSession;
       teams?: HostedTeamSession;
@@ -2105,6 +2111,9 @@ export class HostedWorkspaceToolTurn {
     this.teams = this.foregroundOnly ? undefined : extras?.teams;
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
+    this.delegationEnabled = extras?.childAgents?.delegationEnabled;
+    this.worktreeDelegationEnabled =
+      extras?.childAgents?.worktreeDelegationEnabled;
     this.workerRestart = new HostedWorkerRestart({
       session,
       promptId,
@@ -2399,6 +2408,12 @@ export class HostedWorkspaceToolTurn {
     );
   }
 
+  private delegationAllowed(args: Readonly<Record<string, unknown>>): boolean {
+    return 'isolation' in args
+      ? this.worktreeDelegationEnabled?.() === true
+      : this.delegationEnabled?.() !== false;
+  }
+
   private delegationsAdmitted(): boolean {
     return (
       this.childAgents !== undefined &&
@@ -2572,6 +2587,12 @@ export class HostedWorkspaceToolTurn {
     // board commands — resolved once, both declarations follow it.
     const memberCommands = await this.memberCommandsDeclared();
     const skill = this.skills?.declaration();
+    const delegation = this.delegationsAdmitted()
+      ? hostedDelegationTool(
+          this.delegationEnabled?.() !== false,
+          this.worktreeDelegationEnabled?.() === true,
+        )
+      : undefined;
     const todoTool = this.declaresTodoTool();
     const recordArtifactTool = this.declaresRecordArtifactTool();
     const clientFilesTools = this.clientFilesDeclarations();
@@ -2683,7 +2704,7 @@ export class HostedWorkspaceToolTurn {
       // Agent tool, behind its own kind reader — a child Session neither
       // advertises it nor may admit it (#13803 decision 5).
       ...(this.workflowsAdmitted() ? [HOSTED_WORKFLOW_TOOL] : []),
-      ...(this.delegationsAdmitted() ? [HOSTED_DELEGATION_TOOL] : []),
+      ...(delegation ? [delegation] : []),
     ];
     // H4e-b3: a member's board tools are its commands to the leader,
     // declared only on a lineage Session whose run's first input carries
@@ -4309,7 +4330,7 @@ export class HostedWorkspaceToolTurn {
               !this.externalPackageChildren
               ? HOSTED_AGENT_TOOL
               : item.call.name === HOSTED_DELEGATION_TOOL.name
-                ? HOSTED_DELEGATION_TOOL
+                ? matchingHostedDelegationTool(definition)
                 : declarations.find((tool) => tool.name === item.call.name),
           )
         )
@@ -4369,7 +4390,8 @@ export class HostedWorkspaceToolTurn {
           delegation: item.call.name === HOSTED_DELEGATION_TOOL.name,
           agentBackground:
             item.call.name === HOSTED_DELEGATION_TOOL.name
-              ? item.call.args['completion'] === 'sent'
+              ? item.call.args['completion'] === 'sent' ||
+                item.call.args['isolation'] === 'worktree'
               : !(
                   item.call.args['run_in_background'] === false ||
                   (typeof item.call.args['run_in_background'] === 'string' &&
@@ -5364,8 +5386,10 @@ export class HostedWorkspaceToolTurn {
           input = { ...args };
         } else if (call.name === HOSTED_DELEGATION_TOOL.name) {
           input = { ...call.args };
-          agentBackground = input['completion'] === 'sent';
-          delegationAdmitted = this.delegationsAdmitted();
+          agentBackground =
+            input['completion'] === 'sent' || input['isolation'] === 'worktree';
+          delegationAdmitted =
+            this.delegationsAdmitted() && this.delegationAllowed(call.args);
           validationError = delegationAdmitted
             ? hostedDelegationArgumentError(
                 call.args,
@@ -8953,10 +8977,11 @@ export class HostedWorkspaceToolTurn {
     const admitted = await admitHostedDelegation(children, {
       childRunId,
       ownerScopeId: sessionId,
+      workspaceId: this.session.authority.sessionHeader.sessionKey.workspaceId,
       completion: request.agentBackground ? 'sent' : 'tool',
       sourcePromptId: this.promptId,
       args,
-      available: this.delegationsAdmitted(),
+      available: this.delegationsAdmitted() && this.delegationAllowed(args),
       closing: this.session.authority.currentActivation?.phase !== 'active',
     });
     if ('refusal' in admitted) {

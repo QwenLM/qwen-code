@@ -177,6 +177,7 @@ export function createHostedHarnessContract(
       'web-fetch/1',
       // A create or load may let the Session delegate to another Workspace.
       'cross-workspace-delegation/1',
+      'same-workspace-worktree-delegation/1',
       HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
       HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
     ]),
