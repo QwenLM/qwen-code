@@ -144,7 +144,12 @@ import {
   resolveTableEmptyMessageKey,
 } from './table-global-search';
 import { useTableScrollEdges } from './use-table-scroll-edges';
-import { TableBody, useRowWindow, type RevealRow } from './TableRowWindow';
+import { tableWindows } from '../../utils/table-copy-spacers';
+import {
+  TableBody,
+  useRowWindow,
+  type TableScrollPosition,
+} from './TableRowWindow';
 import {
   TableActiveFiltersClearButton,
   TableFreezeColumnOption,
@@ -2141,7 +2146,7 @@ export function EnhancedTable({
   const copyButtonRef = useRef<HTMLButtonElement | null>(null);
   const densityButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineHeightRef = useRef(0);
-  const scrollPositionRef = useRef<{ top: number; left: number } | null>(null);
+  const scrollPositionRef = useRef<TableScrollPosition | null>(null);
   const [scrollerNode, setScrollerNode] = useState<HTMLDivElement | null>(null);
   const attachScroller = useCallback((node: HTMLDivElement | null) => {
     containerRef.current = node;
@@ -2149,6 +2154,7 @@ export function EnhancedTable({
     if (node && position) {
       node.scrollTop = position.top;
       node.scrollLeft = position.left;
+      scrollPositionRef.current = null;
     }
     setScrollerNode(node);
   }, []);
@@ -3116,17 +3122,18 @@ export function EnhancedTable({
       .catch(warnClipboardWriteFailure);
   };
 
-  const revealRow = useRef<RevealRow>(null);
   const scrollToCell = useCallback(
     (row: number, column: number, align: 'nearest' | 'center') => {
+      const scroller = containerRef.current;
+      if (!scroller) return;
       const alignCell = () => {
-        const cell = containerRef.current?.querySelector<HTMLElement>(
+        const cell = scroller.querySelector<HTMLElement>(
           `td[data-row-index="${row}"][data-column-index="${column}"]`,
         );
         cell?.scrollIntoView?.({ block: align, inline: align });
         return !!cell;
       };
-      if (!alignCell()) revealRow.current?.(row, alignCell);
+      if (!alignCell()) tableWindows.get(scroller)?.reveal(row, alignCell);
     },
     [],
   );
@@ -3956,6 +3963,7 @@ export function EnhancedTable({
       scrollPositionRef.current = {
         top: scroller.scrollTop,
         left: scroller.scrollLeft,
+        measurements: tableWindows.get(scroller)?.takeSnapshot(),
       };
     }
     setOpenFilterMenu(null);
@@ -4533,7 +4541,8 @@ export function EnhancedTable({
               dragAnchor={isDragging ? selection?.anchorRow : undefined}
               scroller={scrollerNode}
               detailIndex={detailIndex}
-              revealRef={revealRow}
+              initialPosition={scrollPositionRef.current}
+              onExpandText={() => setLongTextExpanded(true)}
               onRangeChange={measureCellOverflow}
             >
               {(row, rowIndex, ariaIndex) => {

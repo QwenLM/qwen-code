@@ -13,7 +13,7 @@ import {
   highlightConversationSearchRange,
 } from './conversation-search-range';
 
-import { revealTableMatch } from '../utils/table-copy-spacers';
+import { revealTableMatch, tableWindows } from '../utils/table-copy-spacers';
 
 export interface LocateFlashTarget {
   messageId: string;
@@ -181,8 +181,15 @@ export function useMessageLocate({
     );
     if (!row) return;
     let frame: number;
-    let requested = false;
-    let aligned = false;
+    let alignedCell: Element | null = null;
+    let retries = 0;
+    const retry = () => {
+      if (++retries > 8) return;
+      // Allow ResizeObserver to commit the next measured window.
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(reveal);
+      });
+    };
     const reveal = () => {
       if (
         !row.isConnected ||
@@ -191,47 +198,44 @@ export function useMessageLocate({
       ) {
         return;
       }
-      const projected = revealTableMatch(
-        row.querySelector<HTMLElement>('[data-markdown-source="assistant"]') ??
-          row,
-        searchMatch,
-      );
-      const mountedCell =
-        projected instanceof Range &&
-        projected.startContainer.parentElement?.closest('[data-row-window] td');
-      if (!requested && (projected === true || mountedCell)) {
-        if (mountedCell) {
-          aligned = true;
-          mountedCell.scrollIntoView?.({ block: 'center', inline: 'center' });
-        }
-        requested = true;
-        // Let ResizeObserver commit measured row heights before final alignment.
-        frame = requestAnimationFrame(() => {
-          frame = requestAnimationFrame(reveal);
-        });
-        return;
-      }
-      revealedSearchTarget.current = flashTarget;
-      const body = row.querySelector<HTMLElement>(
-        '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
-      );
-      const range = findConversationSearchRange(body ?? row, searchMatch);
-      const target = projected instanceof Range ? projected : range;
+      const body =
+        row.querySelector<HTMLElement>(
+          '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
+        ) ?? row;
+      const projected = revealTableMatch(body, searchMatch);
+      // A second measurement may evict the target again. A DOM-only lookup
+      // would then highlight a different occurrence in the current window.
+      if (projected === true) return retry();
+      const target =
+        projected || findConversationSearchRange(body, searchMatch);
       if (!target) return;
-      if (!aligned)
-        target.startContainer.parentElement
-          ?.closest('[data-row-window] td')
-          ?.scrollIntoView?.({ block: 'center', inline: 'center' });
+      const start = target.startContainer.parentElement;
+      const table = start?.closest<HTMLElement>('[data-row-window]');
+      const cell = table && start?.closest('td');
+      if (cell && cell !== alignedCell) {
+        alignedCell = cell;
+        cell.scrollIntoView?.({ block: 'center', inline: 'center' });
+        return retry();
+      }
       const rect =
         Array.from(target.getClientRects()).find((entry) => entry.height > 0) ??
         target.getBoundingClientRect();
       if (rect && rect.height > 0) {
-        const table =
-          target.startContainer.parentElement?.closest<HTMLElement>(
-            '[data-row-window]',
-          );
         let center = rect.top + rect.height / 2;
-        if (table && !target.startContainer.parentElement?.closest('thead')) {
+        if (table && start?.closest('thead')) {
+          // scrollIntoView also moves sticky headers on the block axis.
+          const box = table.getBoundingClientRect();
+          if (rect.left < box.left || rect.right > box.right) {
+            table.scrollLeft +=
+              rect.left + rect.width / 2 - box.left - box.width / 2;
+          }
+        } else if (table && cell) {
+          const clamp = start?.closest('[data-overflow-tooltip="cell"]');
+          if (clamp && rect.bottom > clamp.getBoundingClientRect().bottom) {
+            tableWindows.get(table)?.expand();
+            alignedCell = null;
+            return retry();
+          }
           const edge = table.getBoundingClientRect().top + table.clientTop;
           const bottom = edge + table.clientHeight;
           const top = Math.max(
@@ -262,6 +266,7 @@ export function useMessageLocate({
           };
         }
       }
+      revealedSearchTarget.current = flashTarget;
       clearSearchHighlight.current?.();
       clearSearchHighlight.current = highlightConversationSearchRange(target);
     };

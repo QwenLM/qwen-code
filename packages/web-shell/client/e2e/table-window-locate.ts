@@ -126,12 +126,7 @@ try {
     assert.equal(await hit.count(), 0);
     const dialog = page.locator('[data-conversation-search]');
     const missed: string[] = [];
-    for (const word of ['Item119', 'Item1', 'TallStart', 'TallEnd']) {
-      if (word === 'TallStart')
-        await page
-          .getByRole('button', { name: 'Expand text', exact: true })
-          .first()
-          .click();
+    for (const word of ['Item119', 'Item1', 'TallEnd', 'TallStart']) {
       await page
         .getByRole('button', {
           name: /Search this conversation|Search & outline/,

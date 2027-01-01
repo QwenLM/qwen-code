@@ -117,6 +117,30 @@ it('copies every row from a standalone fullscreen portal', () => {
   );
 });
 
+it('restores the measured window when entering and leaving fullscreen', () => {
+  const { host, scroll } = mountWindow({ firstHeight: 88 });
+  scroll(60);
+  const toggle = (label: string, index: number) => {
+    const button = document.querySelector<HTMLButtonElement>(
+      `button[aria-label="${label}"]`,
+    )!;
+    act(() => button.click());
+    const box = document.querySelector<HTMLElement>('[data-row-window]')!;
+    expect(box.scrollTop).toBe(index * 44);
+    expect(box.querySelector(`td[data-row-index="${index}"]`)).not.toBeNull();
+    expect(box.querySelector('td[data-row-index="0"]')).toBeNull();
+    expect(box.style.getPropertyValue('--table-window-height')).toBe('5324px');
+    return box;
+  };
+  const fullscreen = toggle('Fullscreen', 60);
+  expect(fullscreen.closest('[role="dialog"]')).not.toBeNull();
+  act(() => {
+    fullscreen.scrollTop = 80 * 44;
+    fullscreen.dispatchEvent(new Event('scroll'));
+  });
+  expect(host.contains(toggle('Exit fullscreen', 80))).toBe(true);
+});
+
 it('leaves message navigation and timeline indexes to message rows', () => {
   const { host, table } = mountWindow();
   const next = document.createElement('div');
@@ -320,7 +344,8 @@ it('copies only intersecting gaps in view order without flattening rich content'
                 dragAnchor={dragAnchor}
                 scroller={host}
                 detailIndex={-1}
-                revealRef={null}
+                initialPosition={null}
+                onExpandText={() => {}}
                 onRangeChange={() => {}}
               >
                 {(row, i) => (

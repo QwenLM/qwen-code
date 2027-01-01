@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { VirtualItem } from '@tanstack/react-virtual';
 import type { ConversationSearchMatch } from '../daemon/session/turn-navigation-store';
 import { findConversationSearchRange } from '../components/conversation-search-range';
 
@@ -11,7 +12,9 @@ export const tableWindows = new WeakMap<
   HTMLElement,
   {
     text: () => string[];
-    reveal: (index: number) => void;
+    reveal: (index: number, alignCell?: () => boolean) => void;
+    expand: () => void;
+    takeSnapshot: () => VirtualItem[];
   }
 >();
 

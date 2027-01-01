@@ -8,6 +8,7 @@ import {
   defaultRangeExtractor,
   useVirtualizer,
   type Range,
+  type VirtualItem,
 } from '@tanstack/react-virtual';
 import { registerWindowedTableCopy } from '../../utils/selectionClipboard';
 import { createPortal, flushSync } from 'react-dom';
@@ -15,18 +16,20 @@ import {
   memo,
   useCallback,
   useContext,
-  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
-  type Ref,
 } from 'react';
 import type { EnhancedTableRow } from './EnhancedMarkdownTable';
 import { MarkdownSourceContext } from '../table-selection/TableSelectionAction';
 import { tableWindows, tableCopySpacers } from '../../utils/table-copy-spacers';
 
-export type RevealRow = (index: number, alignCell: () => boolean) => void;
+export interface TableScrollPosition {
+  top: number;
+  left: number;
+  measurements?: VirtualItem[];
+}
 
 interface Props {
   rows: EnhancedTableRow[];
@@ -34,7 +37,8 @@ interface Props {
   scroller: HTMLDivElement | null;
   detailIndex: number;
   dragAnchor?: number;
-  revealRef: Ref<RevealRow>;
+  initialPosition: TableScrollPosition | null;
+  onExpandText: () => void;
   onRangeChange: () => void;
   children: (
     row: EnhancedTableRow,
@@ -142,7 +146,8 @@ function WindowedBody({
   scroller,
   detailIndex,
   dragAnchor,
-  revealRef,
+  initialPosition,
+  onExpandText,
   onRangeChange,
   children,
 }: Props) {
@@ -171,7 +176,8 @@ function WindowedBody({
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableSectionElement>({
     rangeExtractor,
     indexAttribute: 'data-table-row-index',
-    initialOffset: () => scroller?.scrollTop ?? 0,
+    initialOffset: () => initialPosition?.top ?? scroller?.scrollTop ?? 0,
+    initialMeasurementsCache: initialPosition?.measurements,
     count: rows.length,
     getScrollElement: () => scroller,
     getItemKey,
@@ -179,9 +185,12 @@ function WindowedBody({
     initialRect: { width: 0, height: 720 },
     overscan: 3,
   });
+  const pending = useRef<(() => boolean) | undefined>(undefined);
   useLayoutEffect(() => {
     if (!scroller) return;
     tableWindows.set(scroller, {
+      takeSnapshot: virtualizer.takeSnapshot,
+      expand: onExpandText,
       text: () =>
         rows.map((row) =>
           columns
@@ -190,15 +199,19 @@ function WindowedBody({
             )
             .join(''),
         ),
-      reveal: (index) => {
+      reveal: (index, alignCell) => {
         const offset = virtualizer.getOffsetForIndex(index, 'center');
-        if (offset) scroller.scrollTop = offset[0];
+        if (!offset) return;
+        // Only seed the window. A continuing scrollToIndex reconciliation can
+        // override a later sort or manual scroll after the cell has aligned.
+        pending.current = alignCell;
+        scroller.scrollTop = offset[0];
       },
     });
     return () => {
       tableWindows.delete(scroller);
     };
-  }, [scroller, rows, columns, virtualizer]);
+  }, [scroller, rows, columns, virtualizer, onExpandText]);
   const items = virtualizer.getVirtualItems();
   const height = virtualizer.getTotalSize();
   // WebKit can clamp scrollTop between removing old rows and inserting new ones.
@@ -207,21 +220,8 @@ function WindowedBody({
   }, [height, scroller]);
   const first = items[0];
   const last = items.at(-1);
-  const pending = useRef<(() => boolean) | null>(null);
-  useImperativeHandle(
-    revealRef,
-    () => (index, alignCell) => {
-      const offset = virtualizer.getOffsetForIndex(index, 'center');
-      if (!scroller || !offset) return;
-      // Only seed the window. A continuing scrollToIndex reconciliation can
-      // override a later sort or manual scroll after the cell has aligned.
-      pending.current = alignCell;
-      scroller.scrollTop = offset[0];
-    },
-    [virtualizer, scroller],
-  );
   useLayoutEffect(() => {
-    if (pending.current?.()) pending.current = null;
+    if (pending.current?.()) pending.current = undefined;
     if (!virtualizer.isScrolling) onRangeChange();
   }, [first?.index, last?.index, onRangeChange, virtualizer.isScrolling]);
   const groups: ReactNode[] = [];
