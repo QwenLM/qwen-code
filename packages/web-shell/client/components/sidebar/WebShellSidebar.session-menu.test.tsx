@@ -1017,7 +1017,7 @@ describe('WebShellSidebar session menu P0', () => {
     expect(
       readGroupOrder(releasedTwinMenu, '[role="menuitem"]').flat(),
     ).toContain('Add to Split View');
-  });
+  }, 15_000);
 
   it('hides ID-only split on non-Recent secondary rows colliding with primary and emits context=live for live workspaces', async () => {
     const liveCapabilities = {

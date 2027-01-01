@@ -376,6 +376,21 @@ describe('retargeting a reused branch', () => {
   const child = pr(42, { source: 'create', baseRefName: 'feat/up' });
   const target = session('child', { prs: [child], baseCommit: OTHER_SHA });
 
+  it('does not retarget across repositories on a Git branch match', () => {
+    const upstream = session('up', {
+      branch: { name: 'feat/up', baseBranch: 'main' },
+      prs: [{ ...merged, url: 'https://github.com/other/fork/pull/41' }],
+    });
+    const checkout = {
+      ...target,
+      branch: { name: 'feat/down', baseBranch: 'feat/up' },
+    };
+    expect(deriveStackLifecycle([upstream], checkout)?.state).toBe(
+      'upstream-merged-retarget',
+    );
+    expect(pendingRetarget([upstream], checkout)).toBeUndefined();
+  });
+
   it.each(['a', 'z'])(
     'rejects ambiguous Git edges across and within sessions (%s)',
     (id) => {
@@ -506,6 +521,17 @@ describe('retargeting a reused branch', () => {
     ).toBe('release/1');
   });
 
+  it('blocks self-targeting even when the destination is a trunk branch excluded from graph inference', () => {
+    const page = [session('up', { prs: [{ ...merged, baseRefName: 'main' }] })];
+    expect(pendingRetarget(page, target)?.to).toBe('main');
+    expect(
+      pendingRetarget(page, {
+        ...target,
+        prs: [{ ...child, headRefName: 'main' }],
+      }),
+    ).toBeUndefined();
+  });
+
   it('hides a retarget whose destination is the target PR head branch', () => {
     const upstream = session('up', {
       prs: [
@@ -526,6 +552,27 @@ describe('retargeting a reused branch', () => {
       pendingRetarget([upstream, childTarget], childTarget),
     ).toBeUndefined();
   });
+
+  it.each(['a', 'z'])(
+    'checks all upstream dependencies regardless of sibling ID (%s)',
+    (id) => {
+      const upstream = session('up', {
+        prs: [merged],
+        dependsOnSessionIds: [id, 'middle'],
+      });
+      const sibling = session(id, { dependsOnSessionIds: ['common'] });
+      const page = [upstream, sibling, session('common')];
+      const middle = session('middle', { dependsOnSessionIds: ['common'] });
+      expect(pendingRetarget([...page, middle], target)?.to).toBe('release/1');
+      const cycle = [
+        ...page,
+        { ...middle, dependsOnSessionIds: [target.sessionId] },
+      ];
+      expect(pendingRetarget(cycle, target)).toBeUndefined();
+      expect(pendingRetarget([...cycle, target], target)).toBeUndefined();
+      expect(collectStackDownstream([...cycle, target], upstream)).toEqual([]);
+    },
+  );
 
   it('hides a retarget when the upstream chain cycles back to the target', () => {
     const childTarget = session('t', {

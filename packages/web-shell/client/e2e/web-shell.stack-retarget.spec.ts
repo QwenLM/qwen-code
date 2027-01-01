@@ -27,6 +27,7 @@ for (const width of [1280, 375]) {
       await expect(
         page.getByRole('tooltip').filter({ hasText: 'release/1' }),
       ).toBeVisible();
+      await expect(page.getByRole('tooltip')).toHaveCount(1);
       await shortcut.press('Enter');
     }
     const trigger = bar.getByTestId('session-retarget-trigger');

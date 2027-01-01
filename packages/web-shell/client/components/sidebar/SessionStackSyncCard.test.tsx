@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act, type Root } from 'react';
+import { act, type Root, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
@@ -21,6 +21,15 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
 
 const { I18nProvider } = await import('../../i18n');
 const { WebShellPortalRootContext } = await import('../../portalRoot');
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@qwen-code/web-shell/daemon-react-sdk')
+  >()),
+  useDaemonSessionOwnerGuard: () => ({
+    capture: () => ({ isCurrent: () => true }),
+  }),
+}));
+const { SessionRetargetBarHost } = await import('./SessionRetargetBarHost');
 const { WorkspaceRuntimeContext } = await import(
   '../../utils/workspace-context'
 );
@@ -239,6 +248,80 @@ describe('dispatchRetarget', () => {
   });
 });
 
+it('keeps host receipts across remounts and recognizes queued instructions after metadata changes', async () => {
+  const { upstream, downstream } = makeStack();
+  upstream.prs = [
+    pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
+  ];
+  catalog.sessions = [upstream, downstream];
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  mountedRoots.push(root);
+  const send = vi.fn(
+    async (
+      _text: string,
+      _images: undefined,
+      _files: undefined,
+      options: { onAdmitted: () => void },
+    ) => options.onAdmitted(),
+  );
+  const enqueue = vi.fn(() => true);
+  const connection = {
+    status: 'connected',
+    sessionId: downstream.sessionId,
+    workspaceCwd: downstream.workspaceCwd,
+  } as import('@qwen-code/web-shell/daemon-react-sdk').DaemonConnectionState;
+  function Host({ visible, text }: { visible: boolean; text?: string }) {
+    const [sentKeys, setSentKeys] = useState<ReadonlySet<string>>(new Set());
+    return visible ? (
+      <I18nProvider language="en">
+        <SessionRetargetBarHost
+          client={{} as never}
+          session={downstream}
+          connection={connection}
+          connectionRef={{ current: connection }}
+          canSync={() => true}
+          sessionWriteBlocked={false}
+          sidebarSwitchingSessionId={null}
+          showMissingSessionState={false}
+          queuedPrompts={text ? [{ id: 1, text }] : []}
+          streamingStateRef={{ current: 'idle' }}
+          sessionHasActivePromptRef={{ current: false }}
+          queueBlocked={false}
+          enqueuePrompt={enqueue}
+          sendPrompt={send}
+          sentKeys={sentKeys}
+          setSentKeys={setSentKeys}
+        />
+      </I18nProvider>
+    ) : null;
+  }
+  const render = (visible: boolean, text?: string) =>
+    act(() => root.render(<Host visible={visible} text={text} />));
+  render(true);
+  act(() => container.querySelector('button')!.click());
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="session-stack-sync-confirm"]',
+      )!
+      .click(),
+  );
+  expect(send).toHaveBeenCalledOnce();
+  const [prompt, , , options] = send.mock.calls[0]!;
+  expect(options).toMatchObject({
+    skipPrepareSubmit: true,
+    suppressInputHistory: true,
+  });
+  render(false);
+  render(true);
+  expect(container.textContent).toContain('Sync request sent');
+  render(true, `${prompt.split('\n\n')[0]}\n\nOlder workspace metadata`);
+  expect(container.textContent).toContain('Queued');
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
 describe('SessionRetargetBar', () => {
   it('confirms the direct PR, supports retry and clears on refresh', async () => {
     const { upstream, downstream } = makeStack();
@@ -442,6 +525,29 @@ describe('SessionStackSyncCard visibility', () => {
       'differs from the recorded creation base',
     );
     expect(panel()?.textContent).not.toContain('ahead of');
+  });
+
+  it('keeps rebase-only sync for a downstream checkout without a PR', async () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, {
+        state: 'merged',
+        headRefName: 'feat/up',
+        baseRefName: 'release/1',
+      }),
+    ];
+    catalog.sessions = [upstream, { ...downstream, prs: [] }];
+    const send = vi.fn().mockResolvedValue(undefined);
+    const { trigger, button } = renderCard(upstream, {
+      onSendSyncFollowUp: send,
+    });
+    act(() => trigger()!.click());
+    await act(async () => button('session-stack-sync-confirm')!.click());
+    expect(send).toHaveBeenCalledWith(
+      downstream.sessionId,
+      expect.stringContaining('Rebase this branch onto origin/release/1.'),
+    );
+    expect(send.mock.calls[0]![1]).not.toContain('retarget this PR');
   });
 
   it('uses the same guarded retarget instructions from the upstream card', async () => {
