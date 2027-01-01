@@ -770,15 +770,20 @@ function CodeBlock({
     >
       <div className={styles.codeBlockHeader} data-selection-copy-ignore>
         <span className={styles.codeBlockLang}>{label}</span>
-        {import.meta.env.MODE !== 'transcript' &&
-          !documentMode &&
-          !isStreaming &&
-          Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang) && (
-            <TerminalCommand command={code} className={styles.codeBlockCopy} />
-          )}
-        <button className={styles.codeBlockCopy} onClick={handleCopy}>
-          {copied ? t('code.copied') : t('code.copy')}
-        </button>
+        <div className={styles.codeBlockActions}>
+          {import.meta.env.MODE !== 'transcript' &&
+            !documentMode &&
+            !isStreaming &&
+            Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang) && (
+              <TerminalCommand
+                command={code}
+                className={styles.codeBlockCopy}
+              />
+            )}
+          <button className={styles.codeBlockCopy} onClick={handleCopy}>
+            {copied ? t('code.copied') : t('code.copy')}
+          </button>
+        </div>
       </div>
       {!documentMode && !isStreaming && html !== null ? (
         <div

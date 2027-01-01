@@ -1508,6 +1508,17 @@ describe('TerminalPanel', () => {
     expect((rootElement as HTMLElement).style.position).not.toBe('relative');
   });
 
+  it('stages the command preview out of flow inside the terminal viewport', async () => {
+    await renderWithBridge(stageBridge('echo test'));
+    const preview = container.querySelector('[data-terminal-ai] section')!;
+    expect(preview).not.toBeNull();
+    expect(preview.classList.contains('absolute')).toBe(true);
+    expect(preview.classList.contains('bottom-2')).toBe(true);
+    expect(
+      container.querySelector('[data-terminal-viewport]')?.contains(preview),
+    ).toBe(true);
+  });
+
   it('keeps focus on the staged preview when the terminal connects', async () => {
     const bridge = stageBridge('echo test');
     const ws = await renderWithBridge(bridge);
@@ -1518,6 +1529,28 @@ describe('TerminalPanel', () => {
     expect(document.activeElement).toBe(textarea);
     expect(terminal.focus).not.toHaveBeenCalled();
     expect(terminalInstances[1]!.focus).not.toHaveBeenCalled();
+  });
+
+  it('forwards terminal query replies while the staged preview holds focus', async () => {
+    const ws = await renderWithBridge(stageBridge('echo test'));
+    const textarea = container.querySelector('textarea');
+    expect(document.activeElement).toBe(textarea);
+    connectLiveTerminal(ws);
+    const next = terminalInstances[1]!;
+    ws.send.mockClear();
+    act(() => next.onData.mock.calls[0]![0]('\x1b[?1;2c'));
+    expect(ws.send).toHaveBeenCalledOnce();
+    expect(
+      new TextDecoder().decode(ws.send.mock.calls[0]![0] as Uint8Array),
+    ).toBe('\x1b[?1;2c');
+  });
+
+  it('restores terminal focus when the staged preview unmounts externally', async () => {
+    await renderWithBridge(stageBridge('echo test'));
+    expect(document.activeElement?.tagName).toBe('TEXTAREA');
+    terminal.focus.mockClear();
+    await render(true, undefined);
+    expect(terminal.focus).toHaveBeenCalled();
   });
 
   it('fills a staged command into the live PTY as UTF-8 bytes without Enter', async () => {
@@ -1590,5 +1623,42 @@ describe('TerminalPanel', () => {
     }
     expect(terminal.focus).not.toHaveBeenCalled();
     expect(container.querySelector('input')).toBeNull();
+  });
+
+  it('routes terminal copy shortcuts from the focused selection row', async () => {
+    const bridge = stageBridge('');
+    bridge.command = undefined;
+    await render(true, bridge);
+    const row = container.querySelector('[data-terminal-ai] section')!;
+    expect(row).not.toBeNull();
+    expect(document.activeElement).toBe(row);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    terminal.getSelection.mockClear();
+    terminal.focus.mockClear();
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      metaKey: true,
+      code: 'KeyC',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => row.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(terminal.getSelection).toHaveBeenCalled();
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith('selected\r\nonly');
+    expect(document.activeElement).toBe(row);
+    expect(terminal.focus).not.toHaveBeenCalled();
+    const findEvent = new KeyboardEvent('keydown', {
+      key: 'f',
+      metaKey: true,
+      code: 'KeyF',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => row.dispatchEvent(findEvent));
+    expect(findEvent.defaultPrevented).toBe(true);
+    expect(container.querySelector('input')).not.toBeNull();
   });
 });
