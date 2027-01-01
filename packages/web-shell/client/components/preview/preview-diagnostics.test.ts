@@ -207,6 +207,11 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
     ['Invalid token: expired. password: hunter2', ['hunter2']],
     ['password="abc" token: hunter2', ['abc', 'hunter2']],
     ['password swordfish', ['swordfish']],
+    ['passwords=123456', ['123456']],
+    ['secrets: apple', ['apple']],
+    ['tokens "opaque"', ['opaque']],
+    ['sessionCookie=opaque', ['opaque']],
+    ['passwordReset=opaque', ['opaque']],
     ['token abcdef', ['abcdef']],
     ['api-key abcdef', ['abcdef']],
     ['session hunter', ['hunter']],
@@ -258,6 +263,11 @@ it('keeps ordinary words with a credential prefix in separate groups', () => {
     'passwordless: enabled',
     'tokens=42',
     'sessions: 3 open',
+    'sessionTimeout: 30000',
+    'sessionStorage: QuotaExceededError',
+    'sessionStorage=42',
+    'sessionClosed: retry',
+    'sessionPolicy: enabled',
     '{"tokenizer":"unavailable"}',
   ];
   let rounds: DiagnosticRounds = { current: [] };
@@ -288,6 +298,14 @@ it.each([
   'password.hash',
   'session.data',
   'secret.key',
+  'secrets',
+  'tokens',
+  'passwords',
+  'passwds',
+  'clientsecrets',
+  'apikeys',
+  'sessionids',
+  'sessionkeys',
 ])('masks labeled %s values before retaining a diagnostic', (key) => {
   for (const message of [
     `${key} SAMPLE42`,
@@ -306,11 +324,13 @@ it.each([
   }
 });
 
-it('retains credential key prefixes for whitespace-separated masking', () => {
+it('keeps different labels distinct when masking their values', () => {
   const record = (message: string) =>
     recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
   expect(record('token abcdef').message).toBe('token [redacted]');
   expect(record('api-key 9f8e7d6c5b4a').message).toBe('api-key [redacted]');
+  expect(record('sessionKey: abcdef').message).toBe('sessionKey: [redacted]');
+  expect(record('sessionId: abcdef').message).toBe('sessionId: [redacted]');
 });
 
 it('preserves quoted trailing context and masks multiword unquoted assignments', () => {

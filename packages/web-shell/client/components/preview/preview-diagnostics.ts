@@ -97,19 +97,33 @@ const whitespaceKeys = new RegExp(
   'gi',
 );
 
-function isDiagnosticText(suffix: string | undefined, value: string) {
+function isDiagnosticText(
+  prefix: string,
+  suffix: string | undefined,
+  raw: string,
+) {
   if (!suffix || !/^[a-z]+$/i.test(suffix)) return false;
-  if (/(?:id|key|value|hash|salt|name|count|data)$/i.test(suffix)) return false;
-  // Keep ordinary words like "tokenizer" distinct from fields like "tokenValue".
-  if (/^[a-z]+$/.test(suffix) && !/(?:reset|expiry|policy)$/.test(suffix))
-    return true;
-  if (/^storage$/i.test(suffix) && /^[a-z]+:?$/i.test(value)) return true;
-  if (/timeout$/i.test(suffix) && /^\d+$/.test(value)) return true;
-  return /^(?:ready|completed|cleared|initialized)$/i.test(value);
+  if (/(?:id|key|value|hash|salt|name|count|data|cookie)s?$/i.test(suffix))
+    return false;
+  const value = raw.replace(/^["']|["']$/g, '').replace(/[.,;:!?]+$/, '');
+  // A plural can name a collection of credentials or a numeric counter.
+  if (/^s$/i.test(suffix))
+    return /^["']?(?:tokens|sessions)\b/i.test(prefix) && /^\d+$/.test(value);
+  if (/^\d+$/.test(value)) return /^(?:storage|timeout)$/i.test(suffix);
+  // A word continuation such as "tokenizer" or "sessionStorage" can
+  // introduce ordinary prose. Compound field names need a status value.
+  if (
+    /^storage$/i.test(suffix) ||
+    (/^[a-z]+$/.test(suffix) && !/(?:reset|expiry|policy)$/.test(suffix))
+  )
+    return /^[a-z]+$/i.test(value);
+  return /^(?:ready|completed|cleared|initialized|enabled|disabled|retry)$/i.test(
+    value,
+  );
 }
 
 function replaceAssignment(match: string, prefix: string, suffix?: string) {
-  return isDiagnosticText(suffix, match.slice(prefix.length))
+  return isDiagnosticText(prefix, suffix, match.slice(prefix.length))
     ? match
     : `${prefix}[redacted]`;
 }
@@ -127,10 +141,12 @@ function replacePunctuationKey(
     /^\d+:\d+\)?,?$/.test(raw)
   )
     return match;
-  if (isDiagnosticText(suffix, raw)) return match;
+  if (isDiagnosticText(prefix, suffix, raw)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '');
   if (candidate.startsWith('[redacted]')) return match;
-  return proseWords.has(candidate.toLowerCase()) ? match : '[redacted]';
+  if (proseWords.has(candidate.toLowerCase())) return match;
+  // Keep distinct compound labels in separate groups even if the value is masked.
+  return suffix ? `${prefix}[redacted]` : '[redacted]';
 }
 
 function replaceWhitespaceKey(
@@ -139,7 +155,7 @@ function replaceWhitespaceKey(
   suffix: string,
   raw: string,
 ) {
-  if (isDiagnosticText(suffix, raw)) return match;
+  if (isDiagnosticText(prefix, suffix, raw)) return match;
   if (!/[A-Za-z0-9]/.test(raw) || /[:=]$/.test(raw)) return match;
   const candidate = raw.replace(/[.,;:!?]+$/, '').toLowerCase();
   return proseWords.has(candidate) ? match : `${prefix}[redacted]`;
