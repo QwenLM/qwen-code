@@ -633,6 +633,15 @@ export function useGoalStagesWorkflow({
     ],
   );
 
+  const handleDismissConfirmation = useCallback(
+    (stageId: string, pendingAction?: string) => {
+      const beforeGoal = goalSnapshotRef.current?.goal;
+      const trimmedAction = pendingAction?.trim();
+      acknowledgeLocally(stageId, trimmedAction, beforeGoal);
+    },
+    [acknowledgeLocally, goalSnapshotRef],
+  );
+
   const handleSelectInlineStage = useCallback(
     (todoId: string | undefined) => {
       setSelectedWorkflowTodoId(todoId);
@@ -662,6 +671,7 @@ export function useGoalStagesWorkflow({
             onConfirmContinue: state.goalReadOnly
               ? undefined
               : handleConfirmContinue,
+            onDismissConfirmation: handleDismissConfirmation,
             stageDetails: state.adaptedGoalStages?.stageDetails,
             stages: state.effectiveGoalStages,
             messages: toolActivityMessages,
@@ -672,6 +682,7 @@ export function useGoalStagesWorkflow({
       goalControlBusy,
       goalSnapshot,
       handleConfirmContinue,
+      handleDismissConfirmation,
       runGoalControl,
       state.adaptedGoalStages?.stageDetails,
       state.blockedBannerAcknowledged,

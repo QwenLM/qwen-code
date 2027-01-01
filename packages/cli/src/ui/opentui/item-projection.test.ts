@@ -43,6 +43,7 @@ import { ToolCallStatus, isHistoryItemVisibleAfterRestore } from '../types.js';
 import {
   foldLiveEvent,
   rewindBoundaryHistory,
+  snapshotCanonicalHistory,
   type LiveHistoryItem,
 } from './live-session-model.js';
 import {
@@ -1044,6 +1045,16 @@ describe('projectItemToStreamEvent (U-28 project-on-write)', () => {
     expect(
       projectItemToStreamEvent({ type: 'warning', text: 'w' }, ctx),
     ).toEqual({ type: 'warning', text: 'w' });
+    expect(
+      projectItemToStreamEvent(
+        { type: 'warning', text: 'w', presentation: 'startup-warning' },
+        ctx,
+      ),
+    ).toEqual({
+      type: 'warning',
+      text: 'w',
+      presentation: 'startup-warning',
+    });
     // Documented divergence: ink's green SuccessMessage renders as the info
     // row — the live model has no success kind (arenaCommand is the producer).
     expect(
@@ -1052,6 +1063,24 @@ describe('projectItemToStreamEvent (U-28 project-on-write)', () => {
     expect(
       projectItemToStreamEvent({ type: 'error', text: 'e', hint: 'h' }, ctx),
     ).toEqual({ type: 'error', text: 'e', hint: 'h' });
+  });
+
+  it('round-trips a startup warning presentation through a saved checkpoint', () => {
+    const folded = foldLiveEvent([], {
+      type: 'warning',
+      text: 'startup notice',
+      presentation: 'startup-warning',
+    });
+    const saved = JSON.parse(
+      JSON.stringify(snapshotCanonicalHistory(folded)),
+    ) as HistoryItem[];
+    expect(projectHistoryToStreamEvents(saved, ctx)).toContainEqual({
+      type: 'warning',
+      text: 'startup notice',
+      presentation: 'startup-warning',
+      historyId: saved[0]!.id,
+      canonicalHistoryItem: saved[0],
+    });
   });
 
   it('maps the goal pair onto the live-model card kinds', () => {

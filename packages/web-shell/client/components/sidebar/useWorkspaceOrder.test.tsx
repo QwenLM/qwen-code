@@ -69,7 +69,7 @@ it('prevents overlapping saves and restores the previous order on failure', asyn
   render();
   await flushReact();
   const save = current.saveOrder;
-  let first!: Promise<void>;
+  let first!: Promise<boolean>;
   act(() => {
     first = save(['/a', '/b']);
     void save(['/b', '/a']);
@@ -79,7 +79,7 @@ it('prevents overlapping saves and restores the previous order on failure', asyn
   expect(current.canReorder).toBe(false);
   await act(async () => {
     pending.reject(new Error('disk full'));
-    await first;
+    expect(await first).toBe(false);
   });
   expect(current.order).toEqual(['/b', '/a']);
   expect(options.onError).toHaveBeenCalledOnce();
@@ -134,7 +134,7 @@ it('discards late reads and failed saves after switching daemons', async () => {
   expect(current.order).toEqual(['/new']);
   const pending = deferred<{ cwds: string[] }>();
   newClient.setWorkspaceOrder.mockReturnValue(pending.promise);
-  let saving!: Promise<void>;
+  let saving!: Promise<boolean>;
   act(() => {
     saving = current.saveOrder(['/changed']);
   });
@@ -189,7 +189,7 @@ it('ignores pending reads and saves from the previous primary workspace', async 
   vi.mocked(options.client.setWorkspaceOrder).mockReturnValueOnce(
     oldSave.promise,
   );
-  let saving!: Promise<void>;
+  let saving!: Promise<boolean>;
   act(() => {
     saving = current.saveOrder(['/a', '/b']);
   });

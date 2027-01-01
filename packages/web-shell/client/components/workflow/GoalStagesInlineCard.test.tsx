@@ -23,6 +23,7 @@ describe('GoalStagesInlineCard', () => {
     const onExpandGraph = vi.fn();
     const onResume = vi.fn();
     const onConfirmContinue = vi.fn();
+    const onDismissConfirmation = vi.fn();
     const onOpenArtifact = vi.fn();
 
     const adapted = adaptGoalStages(
@@ -98,6 +99,7 @@ describe('GoalStagesInlineCard', () => {
               snapshot: goalSnapshot,
               onResume,
               onConfirmContinue,
+              onDismissConfirmation,
               stageDetails: adapted.stageDetails,
             }}
           />
@@ -140,6 +142,18 @@ describe('GoalStagesInlineCard', () => {
     act(() => deliverableChip?.click());
     expect(onOpenArtifact).toHaveBeenCalledWith('art-plan');
 
+    const dismissBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-stages-inline-dismiss"]',
+    );
+    expect(dismissBtn?.textContent).toBe('Dismiss');
+    act(() => dismissBtn?.click());
+    expect(onDismissConfirmation).toHaveBeenCalledWith(
+      '2',
+      'Review plan.md and confirm execution',
+    );
+    expect(onConfirmContinue).not.toHaveBeenCalled();
+    expect(onResume).not.toHaveBeenCalled();
+
     const confirmBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="goal-stages-inline-confirm"]',
     );
@@ -166,7 +180,8 @@ describe('GoalStagesInlineCard', () => {
     expect(onResume).toHaveBeenCalledWith();
     expect(onExpandGraph).toHaveBeenCalledOnce();
 
-    // Collapsing hides the flowchart body while keeping the blocking confirmation banner visible.
+    // Collapsing hides both the flowchart body and the confirmation banner so the
+    // conversation remains readable, and re-expanding restores both.
     const toggleBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="goal-stages-inline-toggle"]',
     );
@@ -174,6 +189,21 @@ describe('GoalStagesInlineCard', () => {
     expect(
       container.querySelector('[data-testid="goal-stages-inline-flowchart"]'),
     ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="goal-stages-inline-confirmation"]',
+      ),
+    ).toBeNull();
+    expect(
+      container
+        .querySelector('[data-testid="goal-stages-inline-progress"]')
+        ?.getAttribute('data-status'),
+    ).toBe('attention');
+
+    act(() => toggleBtn?.click());
+    expect(
+      container.querySelector('[data-testid="goal-stages-inline-flowchart"]'),
+    ).toBeTruthy();
     expect(
       container.querySelector(
         '[data-testid="goal-stages-inline-confirmation"]',
@@ -357,7 +387,7 @@ describe('GoalStagesInlineCard', () => {
     container.remove();
   });
 
-  it('confirms before renewing a usage-limited budget Goal and discards a stale confirmation', () => {
+  it('confirms before renewing a usage-limited budget Goal and discards a stale confirmation', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -393,7 +423,12 @@ describe('GoalStagesInlineCard', () => {
       snapshot: GoalSnapshotV2,
       goalContextOverrides: {
         readOnly?: boolean;
+        blockedBannerAcknowledged?: boolean;
         onConfirmContinue?: (stageId: string, pendingAction?: string) => void;
+        onDismissConfirmation?: (
+          stageId: string,
+          pendingAction?: string,
+        ) => void;
       } = {},
     ) => {
       act(() => {
@@ -483,10 +518,39 @@ describe('GoalStagesInlineCard', () => {
       status: 'blocked',
       lastReason: 'Review plan.md and confirm execution',
     };
-    renderCard(blocked, { readOnly: true, onConfirmContinue: vi.fn() });
+    const onDismissReadOnly = vi.fn();
+    renderCard(blocked, {
+      readOnly: true,
+      onConfirmContinue: vi.fn(),
+      onDismissConfirmation: onDismissReadOnly,
+    });
     expect(
       container.querySelector('[data-testid="goal-stages-inline-confirm"]'),
     ).toBeNull();
+    const readOnlyDismiss = container.querySelector<HTMLButtonElement>(
+      '[data-testid="goal-stages-inline-dismiss"]',
+    );
+    expect(readOnlyDismiss).toBeTruthy();
+    readOnlyDismiss?.focus();
+    expect(document.activeElement).toBe(readOnlyDismiss);
+    await act(async () => {
+      readOnlyDismiss?.click();
+      renderCard(blocked, {
+        readOnly: true,
+        blockedBannerAcknowledged: true,
+        onDismissConfirmation: onDismissReadOnly,
+      });
+      await Promise.resolve();
+    });
+    expect(onDismissReadOnly).toHaveBeenCalledWith('', undefined);
+    expect(
+      container.querySelector(
+        '[data-testid="goal-stages-inline-confirmation"]',
+      ),
+    ).toBeNull();
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-testid="goal-stages-inline-toggle"]'),
+    );
 
     act(() => root.unmount());
     container.remove();

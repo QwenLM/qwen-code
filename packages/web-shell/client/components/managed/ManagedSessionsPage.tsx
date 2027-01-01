@@ -116,6 +116,7 @@ import { getComputeNodesMessages } from './compute-nodes/compute-nodes-messages'
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
+  ManagedGatewayDraftContext,
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
@@ -137,6 +138,7 @@ import {
   type ManagedSessionListScope,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
+  type ManagedSidebarWorkspaceOrder,
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
@@ -469,8 +471,8 @@ function ManagedSessionsContent({
   onWorkspacesChange,
   onSelectSession,
   onOpenSession,
-  workspaceId,
-  onSelectWorkspace,
+  workspaceId: hostWorkspaceId,
+  onSelectWorkspace: onHostSelectWorkspace,
   onSessionWorkspaceChange,
   provider,
   showUpgrade,
@@ -547,6 +549,10 @@ function ManagedSessionsContent({
   const recoveryText = useManagedRecoveryText();
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
+  const gatewayDraft = useContext(ManagedGatewayDraftContext);
+  const workspaceId = gatewayDraft?.workspaceId ?? hostWorkspaceId;
+  const onSelectWorkspace =
+    gatewayDraft?.selectWorkspace ?? onHostSelectWorkspace;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pageRef = useRef<HTMLDivElement>(null);
   const sidebarTrigger = useRef<HTMLButtonElement>(null);
@@ -556,7 +562,10 @@ function ManagedSessionsContent({
     sessionId,
   );
   const interactive = hostInteractive && !workersNav.page;
-  const [canOpenLibrary, setCanOpenLibrary] = useState(false);
+  const [canOpenLibrary, setCanOpenLibrary] = useState<boolean | undefined>(
+    undefined,
+  );
+  useEffect(() => setCanOpenLibrary(undefined), [provider]);
   const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
@@ -1203,12 +1212,15 @@ function ManagedSessionsContent({
   }, [markSessionClosed, markSessionEnded]);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
+  const standaloneListScrollRef = useRef<HTMLDivElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const shellRequest = useRef<AbortController | undefined>(undefined);
   const listLifetime = useRef<AbortController | undefined>(undefined);
   const listBusy = useRef(false);
   const selection = useRef(sessionId);
   selection.current = sessionId;
+  const gatewayDraftId = useRef(workspaceId);
+  gatewayDraftId.current = gateway ? workspaceId : undefined;
   const composerVisible = Boolean(
     (!hostSessionOnly || !!sessionId) &&
       (hostSessionOnly ||
@@ -3102,10 +3114,11 @@ function ManagedSessionsContent({
 
   discardPendingRef.current = discardPending;
 
-  function goHome() {
+  function goHome(targetWorkspaceId?: string) {
     workersNav.close();
     approvals.cancelInboxFocus();
-    onSelectSession(undefined);
+    if (targetWorkspaceId) onSelectWorkspace?.(targetWorkspaceId);
+    else onSelectSession(undefined);
     setError(undefined);
     if (gateway) {
       setSidebarOpen(false);
@@ -3115,7 +3128,8 @@ function ManagedSessionsContent({
   }
 
   function newSession() {
-    goHome();
+    if (gateway && gatewayDraft?.workspaceId) goHome(gatewayDraft.workspaceId);
+    else goHome();
     setText('');
   }
 
@@ -3136,7 +3150,17 @@ function ManagedSessionsContent({
   const retrySearch = useCallback(() => {
     setListRevision((current) => current + 1);
   }, []);
+  const [managedWorkspaceOrder, setManagedWorkspaceOrder] =
+    useState<ManagedSidebarWorkspaceOrder>();
   const grouped = (home || gateway) && provider.workspaceBinding;
+  const sidebarSessionTitles = useMemo(
+    () =>
+      lifecycleSummaries.map((item) => ({
+        sessionId: item.sessionId,
+        title: item.title,
+      })),
+    [lifecycleSummaries],
+  );
   const {
     navigationSessions,
     workspaceLabelMap,
@@ -3160,6 +3184,14 @@ function ManagedSessionsContent({
     onRetrySearch: retrySearch,
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
+    workspaceOrder:
+      grouped && managedWorkspaceOrder?.scope === provider.storageKey
+        ? managedWorkspaceOrder
+        : undefined,
+    activeWorkspaceCwdRelative: summary?.workspace?.cwdRelative,
+    activeSessionTitle: summary?.title,
+    artifactLibraryAvailable: grouped ? canOpenLibrary : false,
+    sessionTitles: sidebarSessionTitles,
   });
   const recordWorkspaces = useCallback(
     (items: ManagedAgentWorkspace[], canCreateWorkspace: boolean) => {
@@ -3351,6 +3383,13 @@ function ManagedSessionsContent({
           workspaceTargets={
             home ? sidebarHostFilters?.workspaceTargets : undefined
           }
+          hostReorder={home ? sidebarHostFilters?.workspaceReorder : undefined}
+          scrollContainerRef={
+            gateway ? standaloneListScrollRef : sessionsNavRef
+          }
+          onWorkspaceOrderChange={
+            onSidebarSnapshotChange ? setManagedWorkspaceOrder : undefined
+          }
           active={navigationActive}
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}
@@ -3369,16 +3408,23 @@ function ManagedSessionsContent({
             sidebarHostFilters?.onWorkspaceRemoved?.(id);
             setListRevision((value) => value + 1);
             setPickerRevision((value) => value + 1);
-            if (activeManagedWorkspaceId === id) {
+            // Clearing the draft target would rebind its input to the default.
+            if (activeManagedWorkspaceId === id && (!gateway || sessionId)) {
               onSessionWorkspaceChange?.(null);
               onSelectSession(undefined);
             }
           }}
-          onSelectWorkspace={workersNav.leave(onSelectWorkspace)}
+          onSelectWorkspace={
+            gateway && onSelectWorkspace
+              ? goHome
+              : workersNav.leave(onSelectWorkspace)
+          }
           onClearWorkspace={handleClearWorkspace}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
-          onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
+          onArtifactLibraryChange={
+            gateway || onSidebarSnapshotChange ? setCanOpenLibrary : undefined
+          }
           onOpenArtifactLibrary={
             hostInteractive
               ? (workspaceId, label) => {
@@ -3924,6 +3970,11 @@ function ManagedSessionsContent({
                 })}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={environmentAvailable}
+                environmentLabel={
+                  tasksAvailable && !workerEnvironment
+                    ? t('managed.tasks.title')
+                    : undefined
+                }
                 onToggleEnvironment={() => {
                   if (!taskPanelOpen) {
                     setDeliverablePanelState(undefined);
@@ -4099,9 +4150,12 @@ function ManagedSessionsContent({
                 onGitSelection={git.onGitSelection}
                 clientId={clientId}
                 workspaceId={workspaceId}
+                guardedWorkspaceRef={gatewayDraft?.guardedWorkspaceRef}
                 onSelectWorkspace={
                   !sessionId
-                    ? (onSessionWorkspaceChange ?? onSelectWorkspace)
+                    ? (gatewayDraft?.confirmWorkspace ??
+                      onSessionWorkspaceChange ??
+                      onSelectWorkspace)
                     : undefined
                 }
                 interactive={interactive}
@@ -4118,6 +4172,11 @@ function ManagedSessionsContent({
                 onCreated={(createdId, createdWorkspaceId) => {
                   setListRevision((current) => current + 1);
                   notifyManagedWorkspaceRefresh(provider.storageKey);
+                  if (
+                    gatewayDraftId.current &&
+                    gatewayDraftId.current !== createdWorkspaceId
+                  )
+                    return;
                   onSelectSession(createdId, createdWorkspaceId);
                 }}
                 onAbandoned={() => setListRevision((current) => current + 1)}
@@ -5268,6 +5327,7 @@ function ManagedSessionsContent({
   return gateway ? (
     <ManagedStandaloneSidebar
       mobileTriggerRef={sidebarTrigger}
+      listScrollRef={standaloneListScrollRef}
       navigation={navigation}
       primaryNavigation={
         <ManagedGatewayNavigation
@@ -5278,7 +5338,7 @@ function ManagedSessionsContent({
           workspace={summary?.workspace}
           workspaceLabels={workspaceLabelMap}
           openPullRequests={githubPrs.openWorkspace}
-          onHome={goHome}
+          onHome={() => goHome()}
           onSessions={() => {
             workersNav.close();
             setTitleQuery(undefined);

@@ -169,9 +169,11 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
                     && saved.getBindingId().equals(owner.get("binding_id"))
                     && owner.get("runtime_generation") instanceof Number gen
                     && saved.getGeneration() == gen.longValue();
+            boolean otherBindingOwner = owner.get("holder_id") != null
+                    && owner.get("binding_id") != null
+                    && !saved.getBindingId().equals(owner.get("binding_id"));
             if (owner.get("maintenance_id") != null
-                    || owner.get("maintenance_generation") != null
-                    || (!emptyOwner && !exactOwner)) {
+                    || owner.get("maintenance_generation") != null) {
                 throw WorkspaceExecutionStore.unavailable();
             }
             List<byte[]> memberKeys = jdbc.query(
@@ -180,6 +182,9 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
                             + " AND execution_storage_id IS NOT NULL FOR UPDATE",
                     (rs, idx) -> rs.getBytes("execution_storage_id"),
                     saved.getBindingId(), saved.getGeneration());
+            if (!emptyOwner && !exactOwner && (!otherBindingOwner || !memberKeys.isEmpty())) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
             if (memberKeys.stream().anyMatch(member -> !Arrays.equals(physicalId, member))) {
                 throw WorkspaceExecutionStore.unavailable();
             }

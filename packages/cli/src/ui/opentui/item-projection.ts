@@ -1222,7 +1222,11 @@ export function projectItemToStreamEvent(
         }),
       };
     case 'warning':
-      return { type: 'warning', text: item.text };
+      return {
+        type: 'warning',
+        text: item.text,
+        ...(item.presentation ? { presentation: item.presentation } : {}),
+      };
     // No success row in the live model yet; ink's green SuccessMessage
     // renders as the info row. Reachable here only through /arena.
     case 'success':
