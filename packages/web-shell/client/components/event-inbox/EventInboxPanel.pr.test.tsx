@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
       features: ['session_live_state'],
     },
   },
+  workspaceCapabilities: undefined as Record<string, unknown> | undefined,
 }));
 
 const mockClient = {
@@ -105,7 +106,9 @@ const mockOtherSessionsResult = {
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => mocks.outerConnection,
   useWorkspace: () => ({
-    capabilities: mocks.outerConnection.capabilities,
+    capabilities: (mocks.workspaceCapabilities ??
+      mocks.outerConnection
+        .capabilities) as typeof mocks.outerConnection.capabilities,
     client: mockClient,
     baseUrl: mocks.workspaceBaseUrl,
   }),
@@ -241,6 +244,7 @@ describe('EventInboxPanel PR settings and tasks', () => {
     mocks.containerWidth = 1280;
     mocks.availability = 'available';
     mocks.outerConnection.capabilities.inboxPrTasksAvailable = true;
+    mocks.workspaceCapabilities = undefined;
     mockScopedSessionsResult.sessions = [];
     setWorkspaces(defaultWorkspaces);
     mockClient.inboxPrSettings.mockReset().mockRejectedValue(new Error());
@@ -1105,5 +1109,52 @@ describe('EventInboxPanel PR settings and tasks', () => {
     await waitFor(() =>
       expect(screen.queryByTestId('event-inbox-empty')).toBeNull(),
     );
+  });
+
+  it('allows task sections when the capability field is omitted', async () => {
+    delete (
+      mocks.outerConnection.capabilities as {
+        inboxPrTasksAvailable?: boolean;
+      }
+    ).inboxPrTasksAvailable;
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    mockClient.getInboxPrTasks.mockResolvedValue([
+      prTask('ws-a', 42, 'task-a'),
+    ]);
+    renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Automated GitHub PR tasks · alpha',
+      }),
+    ).toBeTruthy();
+    expect(mockClient.getInboxPrTasks).toHaveBeenCalled();
+  });
+
+  it('falls back to workspace capabilities for task availability', async () => {
+    delete (
+      mocks.outerConnection.capabilities as {
+        inboxPrTasksAvailable?: boolean;
+      }
+    ).inboxPrTasksAvailable;
+    mocks.workspaceCapabilities = {
+      ...mocks.outerConnection.capabilities,
+      inboxPrTasksAvailable: false,
+    };
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    mockClient.getInboxPrTasks.mockResolvedValue([
+      prTask('ws-a', 42, 'task-a'),
+    ]);
+    renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    await waitFor(() => expect(mockClient.inboxPrSettings).toHaveBeenCalled());
+    expect(
+      screen.queryByRole('heading', { name: /Automated GitHub PR tasks/ }),
+    ).toBeNull();
+    expect(mockClient.getInboxPrTasks).not.toHaveBeenCalled();
   });
 });

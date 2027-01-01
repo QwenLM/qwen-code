@@ -261,10 +261,17 @@ function ReviewForm({
   useEffect(() => {
     if (lastInitial.current === initial) return;
     lastInitial.current = initial;
-    if (dirty.current) return;
+    setStatus('');
+    if (dirty.current) {
+      setDraft((previous) => ({
+        ...previous,
+        revision: initial.revision,
+        models: initial.models,
+      }));
+      return;
+    }
     setDraft(initial);
     setRows((previous) => reconcileRows(initial, previous));
-    setStatus('');
   }, [initial, reconcileRows]);
 
   function editDraft(next: Settings) {

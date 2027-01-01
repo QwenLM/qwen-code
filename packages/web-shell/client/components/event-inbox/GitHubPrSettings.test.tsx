@@ -44,12 +44,14 @@ function mount(
     workspaces?: typeof workspaces;
     lockedCwd?: string;
     language?: 'en' | 'ja';
+    revision?: number;
   } = {},
 ) {
   return (
     <I18nProvider language={options.language ?? 'en'}>
       <GitHubPrSettings
         client={client}
+        revision={options.revision}
         lockedCwd={options.lockedCwd}
         workspaces={options.workspaces ?? workspaces}
       />
@@ -710,6 +712,48 @@ it('restores focus after a slow save explicitly blurs the focused field', async 
   });
   await waitFor(() => expect(repo.isConnected).toBe(true));
   expect(document.activeElement).toBe(repo);
+});
+
+it('rebases the draft revision on refresh after a dirty 409 save', async () => {
+  const value = settings({
+    modelServiceId: 'test-flash(openai)',
+    repositories: { 'github.com/team/a': 'ws' },
+  });
+  const latest = { ...value, revision: 'two' };
+  const inboxPrSettings = vi
+    .fn()
+    .mockResolvedValueOnce(value)
+    .mockRejectedValueOnce(new Error('409'))
+    .mockResolvedValueOnce(latest)
+    .mockResolvedValueOnce(latest);
+  const client = { inboxPrSettings };
+  const view = (revision: number) => mount(client, { revision });
+  const { rerender } = render(view(0));
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  fireEvent.change(screen.getByLabelText(/Maximum concurrent tasks/), {
+    target: { value: '5' },
+  });
+  const save = () =>
+    screen.getByText('Save for next daemon start').closest('button')!;
+  fireEvent.click(save());
+  await screen.findByText(
+    'Could not save. Refresh and check the operator configuration.',
+  );
+  await waitFor(() => expect(inboxPrSettings).toHaveBeenCalledTimes(2));
+  rerender(view(1));
+  await waitFor(() => expect(inboxPrSettings).toHaveBeenCalledTimes(3));
+  await waitFor(() =>
+    expect(
+      screen.queryByText(
+        'Could not save. Refresh and check the operator configuration.',
+      ),
+    ).toBeNull(),
+  );
+  fireEvent.click(save());
+  await screen.findByText('Saved. Restart the daemon to apply.');
+  expect(inboxPrSettings).toHaveBeenLastCalledWith(
+    expect.objectContaining({ revision: 'two', maxConcurrentTasks: 5 }),
+  );
 });
 
 it('clears the saved notice when the checkbox, model, or limit changes', async () => {
