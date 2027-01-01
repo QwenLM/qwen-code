@@ -61,6 +61,15 @@ async function operatorSession() {
     const visible = granted && req.get('X-Qwen-Actor-Id') === member.actorId;
     res.json({ data: visible ? [{ workspaceId }] : [] });
   });
+  java.post(`${web}/workspaces/get`, (req, res) => {
+    if (
+      !granted ||
+      req.get('X-Qwen-Actor-Id') !== member.actorId ||
+      req.body.workspaceId !== workspaceId
+    )
+      return res.sendStatus(404);
+    return res.json({ workspaceId, defaultCwdRelative: 'example' });
+  });
   java.post(`${web}/sessions/create`, (req, res) => {
     if (
       granted &&
@@ -140,11 +149,16 @@ it('keeps an operator on the empty-session flow without forwarding execution or 
   await post(`${web}/acp/ticket`, {}).expect(401);
   expect(calls).toEqual([
     {
+      path: `${web}/workspaces/get`,
+      actor: member.actorId,
+      body: { workspaceId },
+    },
+    {
       path: `${web}/sessions/create`,
       actor: member.actorId,
       body: {
         agentId: 'qwen-code',
-        workspace: { workspaceId },
+        workspace: { workspaceId, cwdRelative: 'example' },
         idempotencyKey: create.idempotencyKey,
       },
     },
@@ -163,11 +177,15 @@ it('keeps login valid after grant removal but stops workspace traffic locally af
   await query().expect(200, { data: [{ workspaceId }] });
   await grant('NONE');
   await query().expect(200, { data: [] });
-  await create().expect(403, { error: 'workspace_request_failed' });
-  expect(calls.at(-1)).toMatchObject({
-    path: `${web}/sessions/create`,
-    actor: member.actorId,
-  });
+  calls.length = 0;
+  await create().expect(404, { error: 'workspace_request_failed' });
+  expect(calls).toEqual([
+    {
+      path: `${web}/workspaces/get`,
+      actor: member.actorId,
+      body: { workspaceId },
+    },
+  ]);
   await grant('OPERATOR');
   await create().expect(200, { sessionId });
   await api

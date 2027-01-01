@@ -4,10 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { once } from 'node:events';
 import express from 'express';
 import request from 'supertest';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { createTeamAudit } from './managed-team-audit.js';
+
+async function listen(app: express.Express) {
+  // Passing the app directly to Supertest opens a new port for every poll.
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  onTestFinished(
+    () => new Promise<void>((resolve) => server.close(() => resolve())),
+  );
+  return request(server);
+}
 
 it('records share changes but not session browsing or private fields', async () => {
   const audit = createTeamAudit();
@@ -45,7 +56,7 @@ it('retains login and failed authentication across successful status polls', asy
   app.get('/auth/me', (req, res) =>
     res.sendStatus(req.headers.authorization ? 200 : 401),
   );
-  const api = request(app);
+  const api = await listen(app);
   await api.post('/auth/login').expect(200);
   await api.get('/auth/me').expect(401);
   for (let i = 0; i < 201; i++) {
@@ -67,7 +78,7 @@ it('keeps only the newest 200 records per instance', async () => {
     res.locals['teamActorId'] = String(++id);
     res.sendStatus(200);
   });
-  const api = request(app);
+  const api = await listen(app);
   for (let i = 0; i < 201; i++) await api.post('/auth/login').expect(200);
   const records = audit.recent();
   expect(records).toHaveLength(200);
