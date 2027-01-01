@@ -1032,7 +1032,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // ShellHistory and expanded ShellToolOutput cards brings `getWaitReason`,
 // shared sleep parsing/duration helpers, the `waited` summary stat, and four
 // EN/ZH-CN i18n keys into the transcript graph so exported documents render
-// completed timed waits consistently without empty shell output chrome.
+// completed timed waits consistently without empty shell output chrome. On
+// Linux (Node 26.12.1) against origin/main 753aac7146079 (2,197,887 JS /
+// 2,080,993 CSS), this merged tree measures 2,202,918 injected JS bytes
+// (+5,031) and 2,082,746 component CSS bytes (+1,753), with third-party top
+// inputs unchanged and the forbidden-input guard passing. Re-track with the
+// same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_202_918;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
