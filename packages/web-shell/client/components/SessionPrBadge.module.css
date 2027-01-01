@@ -140,6 +140,11 @@
   }
 }
 
+/* Scope sentinel: (min-width: 0px) is intentionally always true. It scopes
+   compact shrink/wrap overrides to badges inside the sidebar row's
+   compact-pr-row container, declared on .sessionRow in
+   WebShellSidebar.module.css; other compact badge surfaces keep their fixed
+   layout. */
 @container compact-pr-row (min-width: 0px) {
   .sessionPrBadgeCompact {
     min-height: 20px;

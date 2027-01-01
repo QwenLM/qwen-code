@@ -173,7 +173,9 @@ export function SessionRowMeta({
     return (
       <>
         {hasPrBadge ? (
-          <div className={styles.compactPrMarkers}>{markers}</div>
+          <div className={styles.compactPrMarkers} style={metaStyle}>
+            {markers}
+          </div>
         ) : (
           markers
         )}

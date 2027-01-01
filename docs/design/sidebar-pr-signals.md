@@ -4,11 +4,11 @@
 
 ## Problem
 
-With PR #23377, one failed check and a request for changes, the two-line fallback at 360px takes 60px of height. At 366px the row goes inline, but adding a conflict, 12 unresolved threads and a new comment leaves just 1px for the RTL title. Long counts can overflow even the second line at 260px.
+With PR #23377, one failed check and a request for changes, the two-line fallback at a 360px sidebar takes 60px of height. At a 366px sidebar the row goes inline, but adding a conflict, 12 unresolved threads and a new comment leaves just 1px for the RTL title. At a 260px sidebar, long counts can overflow even the second line.
 
 ## Design
 
-Use the existing `compact-pr-row` container. Reserve 48px for the title, 26px for the menu and 8px for spacing. The marker group shares the remainder according to actual label widths. Move it below the title at 229px or less, except a lone PR fits inline from 205px. At 244px or less, omit only the ordinary open glyph for an explicitly open, non-draft PR with signals. Let the signal group wrap below the number and between signals, keeping each count with its icon and the same accessible trigger.
+Use the existing `compact-pr-row` container. Reserve 48px for the title, row spacing, the action width, and actual in-flow siblings: compact tree toggle (widening for collapsed child status), status slot, and meta icons or status badges. The reservation follows the shared text-size token so localized status pills and font scaling stay covered, and the title keeps a 48px floor; if a pill and the title still cannot share a line, the row wraps instead of shrinking the title. The marker group shares the remainder according to actual label widths. When the marker group would otherwise squeeze the title below 48px, move it below the title; this happens at 229px or less for a plain row and earlier for rows with those wider controls. A lone PR without background keeps the 205px inline exception only when no wider in-flow controls are present. At a container width of 244px or less, omit only the ordinary open glyph for an explicitly open, non-draft PR with signals. Let the signal group wrap below the number and between signals, keeping each count with its icon and the same accessible trigger.
 
 ## Acceptance
 
