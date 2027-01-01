@@ -23,6 +23,7 @@ import {
   SquareTerminalIcon,
   WebhookIcon,
 } from 'lucide-react';
+import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { useI18n } from '../../i18n';
 import type { BranchPickerPopover } from '../BranchPickerPopover';
 import {
@@ -203,6 +204,7 @@ export function WorkspaceDetailsTooltip({
   children,
 }: WorkspaceDetailsTooltipProps) {
   const { t, isRtl } = useI18n();
+  const narrow = useIsLargeScreen('(max-width: 639px)');
   const hoverSuppressed = useContext(SidebarHoverSuppressionContext);
   const [open, setOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -422,7 +424,8 @@ export function WorkspaceDetailsTooltip({
           if (pointerType === 'touch') return;
           if (
             event.target instanceof HTMLElement &&
-            event.target.dataset.webShellSuppressTooltipFocus === '1'
+            (event.target.dataset.webShellSuppressTooltipFocus === '1' ||
+              event.target.closest('[data-workspace-actions]'))
           ) {
             return;
           }
@@ -450,7 +453,7 @@ export function WorkspaceDetailsTooltip({
       </PopoverAnchor>
       <PopoverContent
         ref={contentRef}
-        side={isRtl ? 'left' : 'right'}
+        side={narrow ? 'bottom' : isRtl ? 'left' : 'right'}
         align="start"
         sideOffset={0}
         collisionBoundary={collisionBoundary ?? undefined}

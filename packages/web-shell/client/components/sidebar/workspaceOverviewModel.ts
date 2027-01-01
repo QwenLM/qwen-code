@@ -421,8 +421,7 @@ export function overviewDetail(
     }
     case 'extensions': {
       const ext = snapshot.extensions!;
-      if (ext.active === undefined)
-        return `${t('sidebar.overview.extensions')}: ${ext.total}`;
+      if (ext.active === undefined) return String(ext.total);
       return t('sidebar.overview.extensionsDetail', {
         total: ext.total,
         active: ext.active,

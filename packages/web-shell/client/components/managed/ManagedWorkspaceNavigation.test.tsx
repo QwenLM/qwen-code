@@ -236,10 +236,11 @@ describe('Managed workspace navigation', () => {
       document.querySelector('[data-web-shell-workspace-sessions]')
         ?.textContent,
     ).toContain('2+');
-    expect(
-      document.querySelector('[data-web-shell-workspace-overview="extensions"]')
-        ?.textContent,
-    ).toContain('1');
+    const extensionRow = document.querySelector(
+      '[data-web-shell-workspace-overview="extensions"]',
+    );
+    expect(extensionRow?.textContent).toContain('1');
+    expect(extensionRow?.getAttribute('aria-label')).toBe('Extensions: 1');
     await render({ workspaceFilterId: '__none__' });
     expect(readWorkspaceGit.mock.calls[0][1].aborted).toBe(true);
     expect(document.body.textContent).not.toContain('feature/test');
