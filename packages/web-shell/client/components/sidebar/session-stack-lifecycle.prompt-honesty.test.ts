@@ -9,6 +9,7 @@ import {
   buildStackSyncFollowUpPrompt,
   collectStackDownstream,
   deriveStackLifecycle,
+  pendingRetarget,
   type StackPrInfo,
   type StackSession,
 } from './session-stack-lifecycle';
@@ -358,5 +359,58 @@ describe('sync prompt ref honesty', () => {
       '3. Read the base branch of upstream PR #11 and rebase this branch onto it',
     );
     expect(prompt).not.toContain('--prune');
+  });
+});
+
+describe('retargeting a reused branch', () => {
+  const merged = pr(41, {
+    headRefName: 'feat/up',
+    baseRefName: 'release/1',
+    state: 'merged',
+  });
+  const active = pr(43, { headRefName: 'feat/up', baseRefName: 'main' });
+  const child = pr(42, { source: 'create', baseRefName: 'feat/up' });
+  const target = session('child', { prs: [child] });
+
+  it.each(['a', 'z'])('does not choose by session ID (%s)', (id) => {
+    const old = session(id, { prs: [merged] });
+    const page = [old, session('b', { prs: [active] }), target];
+    expect(pendingRetarget(page, target)).toBeUndefined();
+    expect(collectStackDownstream(page, old)).toEqual([]);
+  });
+
+  it('rejects different merged PRs in one session and conflicting snapshots across sessions', () => {
+    const other = { ...active, state: 'merged' as const };
+    expect(
+      pendingRetarget([session('a', { prs: [merged, other] })], target),
+    ).toBeUndefined();
+    const old = session('a', { prs: [merged] });
+    const stale = session('b', { prs: [{ ...merged, state: 'open' }] });
+    expect(pendingRetarget([old, stale], target)).toBeUndefined();
+  });
+
+  it('respects an exact PR dependency and ignores unrelated bindings', () => {
+    const old = session('a', { prs: [merged] });
+    const other = session('b', { prs: [active] });
+    const declared = {
+      ...target,
+      prs: [
+        {
+          ...child,
+          dependsOnPrs: [{ number: merged.number, url: merged.url }],
+        },
+      ],
+    };
+    expect(pendingRetarget([old, other], declared)?.to).toBe('release/1');
+    expect(
+      pendingRetarget(
+        [
+          old,
+          { ...other, workspaceCwd: '/other' },
+          session('review', { prs: [{ ...active, source: 'review' }] }),
+        ],
+        target,
+      )?.to,
+    ).toBe('release/1');
   });
 });

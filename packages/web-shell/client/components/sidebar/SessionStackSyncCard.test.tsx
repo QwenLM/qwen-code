@@ -11,25 +11,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { StackPrInfo, StackSession } from './session-stack-lifecycle';
 
-import type { DaemonPromptSettledListener } from '../../daemon/session/types';
-import type { QueuedPrompt } from '../QueuedPromptDisplay';
-
-const settlement = vi.hoisted(() => ({
-  listener: undefined as DaemonPromptSettledListener | undefined,
-}));
-vi.mock('../../daemon/session/DaemonSessionProvider', () => ({
-  useOptionalDaemonPromptSettled: (listener: DaemonPromptSettledListener) => {
-    settlement.listener = listener;
-  },
-}));
-
 const catalog = vi.hoisted(() => ({
   sessions: [] as DaemonSessionSummary[],
 }));
 
 vi.mock('../../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogQuery: () => ({ sessions: catalog.sessions }),
-  useSessionCatalogController: () => ({ refreshWorkspace: vi.fn() }),
 }));
 
 const { I18nProvider } = await import('../../i18n');
@@ -105,7 +92,7 @@ function renderCard(
     onSendSyncFollowUp?: (id: string, prompt: string) => Promise<void>;
     withWorkspace?: boolean;
     retarget?: boolean;
-    queuedPrompts?: QueuedPrompt[];
+    queuedPrompts?: { text: string }[];
   } = {},
 ) {
   const container = document.createElement('div');
@@ -189,278 +176,46 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('SessionRetargetBar', () => {
-  it('retries refusal and does not trust a catalog change as remote confirmation', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, {
-        state: 'merged',
-        headRefName: 'feat/up',
-        baseRefName: 'release/1',
-      }),
-    ];
-    catalog.sessions = [upstream, downstream];
-    const send = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('busy'))
-      .mockResolvedValue(undefined);
-    const { container, button, rerender, portalRoot } = renderCard(downstream, {
-      retarget: true,
-      onSendSyncFollowUp: send,
-    });
-    expect(container.textContent).toContain('Retarget to release/1');
-    act(() => container.querySelector('button')!.click());
-    expect(send).not.toHaveBeenCalled();
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    expect(portalRoot.textContent).toContain('busy');
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    expect(send).toHaveBeenLastCalledWith(
-      downstream.sessionId,
-      expect.stringContaining('PR #12'),
-      expect.objectContaining({
-        onAdmitted: expect.any(Function),
-        onQueueEvent: expect.any(Function),
-      }),
-    );
-    expect(send.mock.calls[1]![1]).toContain('onto origin/release/1');
-    expect(button('session-stack-sync-confirm')).toBeNull();
-    rerender({ ...downstream, prs: [pr(12, { baseRefName: 'release/1' })] });
-    expect(container.textContent).toContain('Base unconfirmed');
-    expect(portalRoot.textContent).toBe('');
-  });
-
-  it('tracks the admitted turn across head changes and retries only after confirmation', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
-    const turn = Promise.withResolvers<void>();
-    const send = vi
-      .fn()
-      .mockImplementationOnce(() =>
-        dispatchRetarget('refused', undefined, (admit) => {
-          admit({ promptId: 'r4' });
-          return turn.promise;
-        }),
-      )
-      .mockResolvedValue(undefined);
-    const { container, button, rerender } = renderCard(downstream, {
-      retarget: true,
-      onSendSyncFollowUp: send,
-    });
-    act(() => container.querySelector('button')!.click());
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    rerender({
-      ...downstream,
-      hasTurnError: true,
-      prs: [
-        pr(12, {
-          baseRefName: 'feat/up',
-          activity: { observedAt: OBSERVED_AT, headSha: THIRD_SHA },
-        }),
-      ],
-    });
-    expect(container.textContent).toContain('Retarget in progress');
-    rerender({ ...downstream, isWaitingForPermission: true });
-    expect(container.textContent).toContain('Session waiting for input');
-    await act(async () => turn.reject({ _daemonTurnError: true }));
-    expect(container.textContent).toContain('Request failed or cancelled');
-    act(() => container.querySelector('button')!.click());
-    expect(send).toHaveBeenCalledTimes(1);
-    act(() => container.querySelector('button')!.click());
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain('Base unconfirmed');
-    rerender({ ...downstream, sessionId: 'other' });
-    expect(container.textContent).not.toContain('Base unconfirmed');
-  });
-
-  it('does not treat ambiguous admission as refusal', async () => {
-    await expect(
-      dispatchRetarget('busy', undefined, async () => {
-        throw new Error('timeout');
-      }),
-    ).resolves.toBe('uncertain');
-    await expect(
-      dispatchRetarget('busy', () => false, vi.fn()),
-    ).rejects.toThrow('busy');
-  });
-
-  it('distinguishes queued, removed and admitted requests', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
-    const queuedPrompts: QueuedPrompt[] = [];
-    const send = vi.fn().mockResolvedValue('queued');
-    const { container, button, rerender } = renderCard(downstream, {
-      retarget: true,
-      queuedPrompts,
-      onSendSyncFollowUp: send,
-    });
-    act(() => container.querySelector('button')!.click());
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    queuedPrompts.push({
-      id: 1,
-      text: send.mock.calls[0]![1],
-      onQueueEvent: send.mock.calls[0]![2].onQueueEvent,
-    });
-    rerender(downstream);
-    expect(container.textContent).toContain('Queued');
-    expect(button('session-stack-sync-confirm')).toBeNull();
-    queuedPrompts.pop();
-    rerender(downstream);
-    expect(container.textContent).toContain('Retarget to main');
-    act(() => container.querySelector('button')!.click());
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    act(() => {
-      send.mock.calls[1]![2].onAdmitted();
-    });
-    expect(container.textContent).toContain('Sync request sent');
-  });
-
-  it.each(['start first', 'admit first', 'removed', 'injected'] as const)(
-    'tracks a mid-turn message without a pending snapshot (%s)',
-    async (order) => {
-      const { upstream, downstream } = makeStack();
-      upstream.prs = [
-        pr(11, {
-          state: 'merged',
-          headRefName: 'feat/up',
-          baseRefName: 'main',
-        }),
-      ];
-      catalog.sessions = [upstream, downstream];
-      const queuedPrompts: QueuedPrompt[] = [];
-      const send = vi.fn().mockResolvedValue('queued');
-      const { container, button, rerender } = renderCard(downstream, {
-        retarget: true,
-        queuedPrompts,
-        onSendSyncFollowUp: send,
-      });
-      act(() => container.querySelector('button')!.click());
-      await act(async () => button('session-stack-sync-confirm')!.click());
-      const [, text, { onAdmitted: admit, onQueueEvent }] = send.mock.calls[0]!;
-      queuedPrompts.push({
-        id: 1,
-        text,
-        midTurnMessageId: 'own',
-        onQueueEvent,
-      });
-      rerender(downstream);
-      if (order !== 'start first') act(() => admit());
-      expect(container.textContent).toContain('Queued');
-      if (order !== 'injected') {
-        act(() =>
-          onQueueEvent(order === 'removed' ? 'removed' : 'started', 'own'),
-        );
-      }
-      queuedPrompts.pop();
-      rerender(downstream);
-      if (order === 'start first') act(() => admit());
-      expect(
-        container.querySelector('[data-testid="session-retarget-trigger"]'),
-      ).toBeNull();
-      if (order === 'injected') {
-        expect(container.textContent).toContain('Base unconfirmed');
-        return;
-      }
-      if (order !== 'removed') {
-        expect(container.textContent).toContain('Retarget in progress');
-        act(() =>
-          settlement.listener?.({
-            sessionId: downstream.sessionId,
-            promptId: 'own',
-            outcome: 'failed',
-          }),
-        );
-      }
-      expect(container.textContent).toContain('Review retry');
-      act(() => container.querySelector('button')!.click());
-      expect(send).toHaveBeenCalledTimes(1);
-      act(() => container.querySelector('button')!.click());
-      await act(async () => button('session-stack-sync-confirm')!.click());
-      act(() => onQueueEvent('removed', 'own'));
-      expect(send).toHaveBeenCalledTimes(2);
-      expect(container.textContent).toContain('Queued');
-    },
-  );
-
-  it('keeps the queued server id after admission and dismisses obsolete failures', async () => {
-    const { upstream, downstream } = makeStack();
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    catalog.sessions = [upstream, downstream];
-    const queuedPrompts: QueuedPrompt[] = [];
-    const send = vi.fn().mockResolvedValue('queued');
-    const { container, button, rerender } = renderCard(downstream, {
-      retarget: true,
-      queuedPrompts,
-      onSendSyncFollowUp: send,
-    });
-    act(() => container.querySelector('button')!.click());
-    await act(async () => button('session-stack-sync-confirm')!.click());
-    const item = {
-      id: 2,
-      text: send.mock.calls[0]![1],
-      onQueueEvent: send.mock.calls[0]![2].onQueueEvent,
+describe('dispatchRetarget', () => {
+  it('rejects a stale session, a blocked queue and unaccepted requests', async () => {
+    const current = {
+      status: 'connected' as const,
+      sessionId: 's',
+      workspaceCwd: '/repo',
     };
-    queuedPrompts.push(item);
-    rerender(downstream);
-    act(() => send.mock.calls[0]![2].onAdmitted());
-    queuedPrompts[0] = {
-      ...item,
-      serverPromptId: 'own',
-      serverState: 'running',
+    const options = {
+      current,
+      id: 's',
+      workspaceCwd: '/repo',
+      t: (key: string) => key,
+      blocked: false,
+      busy: true,
+      queueBlocked: false,
+      enqueue: vi.fn(() => false),
+      send: vi.fn(async () => undefined),
     };
-    rerender(downstream);
-    expect(container.textContent).toContain('Retarget in progress');
-    queuedPrompts.pop();
-    rerender(downstream);
-    const failed = {
-      sessionId: downstream.sessionId,
-      promptId: 'own',
-      outcome: 'failed' as const,
-    };
-    act(() => {
-      settlement.listener?.({ ...failed, promptId: 'other' });
-      settlement.listener?.({ ...failed, sessionId: 'other' });
-    });
-    expect(container.textContent).toContain('Retarget in progress');
-    act(() => settlement.listener?.(failed));
-    expect(container.textContent).toContain('Request failed');
-    rerender({
-      ...downstream,
-      prs: [pr(13, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
-    });
-    expect(container.textContent).toContain('Close');
-    act(() => container.querySelector('button')!.click());
-    expect(container.textContent).toContain('#13');
-    expect(send).toHaveBeenCalledTimes(1);
-  });
-
-  it('requires merged upstream, known destination and an active PR still on its head', () => {
-    const { upstream, downstream } = makeStack();
-    catalog.sessions = [upstream, downstream];
-    const { container, rerender } = renderCard(downstream, { retarget: true });
-    expect(container.textContent).toBe('');
-    upstream.prs = [pr(11, { state: 'merged', headRefName: 'feat/up' })];
-    rerender({ ...downstream });
-    expect(container.textContent).toBe('');
-    upstream.prs = [
-      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
-    ];
-    for (const prs of [
-      [],
-      [pr(12)],
-      [pr(12, { state: 'closed', baseRefName: 'feat/up' })],
+    const refused = 'sidebar.stackSync.refused';
+    for (const changes of [
+      { id: 'other' },
+      { workspaceCwd: '/other' },
+      { current: { ...current, loadingTranscript: true } },
+      { blocked: true },
     ]) {
-      rerender({ ...downstream, prs });
-      expect(container.textContent).toBe('');
+      await expect(
+        dispatchRetarget({ ...options, ...changes }),
+      ).rejects.toThrow(refused);
     }
+    await expect(
+      dispatchRetarget({ ...options, queueBlocked: true }),
+    ).rejects.toThrow('queue.commandBlocked');
+    expect(options.enqueue).not.toHaveBeenCalled();
+    expect(options.send).not.toHaveBeenCalled();
+    await expect(dispatchRetarget(options)).rejects.toThrow(refused);
+    await expect(dispatchRetarget({ ...options, busy: false })).rejects.toThrow(
+      refused,
+    );
+    expect(options.enqueue).toHaveBeenCalledOnce();
+    expect(options.send).toHaveBeenCalledOnce();
   });
 });
 

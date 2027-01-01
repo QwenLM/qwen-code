@@ -703,7 +703,11 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       for (let i = 0; i < n; i += 1) await Promise.resolve();
     });
   };
-  const send = (r: UseQueuedPromptsResult, cb: () => void) =>
+  const send = (
+    r: UseQueuedPromptsResult,
+    cb: () => void,
+    onRemoved?: () => void,
+  ) =>
     r.enqueuePrompt(
       'fix PR CI',
       undefined,
@@ -711,7 +715,45 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       undefined,
       undefined,
       cb,
+      undefined,
+      undefined,
+      undefined,
+      onRemoved,
     );
+
+  it('only reports a confirmed mid-turn removal, even if the event precedes the response', async () => {
+    const removed = vi.fn();
+    const reply = deferredPromise<{ removed: boolean }>();
+    sdkMock.actions.removeMidTurnMessage
+      .mockResolvedValueOnce({ removed: false })
+      .mockReturnValueOnce(reply.promise);
+    sdkMock.actions.getMidTurnMessages.mockImplementation(async () =>
+      snap(
+        sdkMock.actions.enqueueMidTurnMessage.mock.calls.length
+          ? [{ messageId: firstMidId(), text: 'fix PR CI' }]
+          : [],
+        [],
+        [],
+      ),
+    );
+    await withAdmissionHarness(RESP_OPTS, async (harness, onAdmitted) => {
+      await actPump(() => send(harness.result(), onAdmitted, removed));
+      expect(onAdmitted).toHaveBeenCalledOnce();
+      const id = harness.result().queuedPrompts[0]!.id;
+      await actPump(() => harness.result().removeQueuedPrompt(id), 12);
+      expect(removed).not.toHaveBeenCalled();
+      expect(harness.result().queuedPrompts).toHaveLength(1);
+      await actPump(() => harness.result().removeQueuedPrompt(id));
+      expect(sdkMock.actions.removeMidTurnMessage).toHaveBeenCalledTimes(2);
+      await actPump(() =>
+        sdkMock.publishPendingEvents([removedEvent(firstMidId())]),
+      );
+      expect(removed).toHaveBeenCalledOnce();
+      await actPump(() => reply.resolve({ removed: true }));
+      expect(removed).toHaveBeenCalledOnce();
+      expect(harness.result().queuedPrompts).toHaveLength(0);
+    });
+  });
 
   it.each([
     ['modern mid-turn', true],

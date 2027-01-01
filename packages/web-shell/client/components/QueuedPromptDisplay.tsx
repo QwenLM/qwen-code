@@ -185,7 +185,7 @@ export interface QueuedPrompt {
   inputAnnotations?: DaemonInputAnnotation[];
   onComplete?: () => void;
   onAdmitted?: () => void;
-  onQueueEvent?: (event: 'started' | 'removed', promptId: string) => void;
+  onRemoved?: () => void;
   serverPromptId?: string;
   serverState?: 'submitting' | 'queued' | 'running';
   /**

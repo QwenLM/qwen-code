@@ -18,17 +18,23 @@ import { pendingRetarget } from './session-stack-lifecycle';
 
 export function SessionRetargetShortcut({
   sessions,
+  pinnedSessions,
   session,
   onOpen,
 }: {
   sessions: readonly DaemonSessionSummary[];
+  pinnedSessions: readonly DaemonSessionSummary[];
   session: DaemonSessionSummary;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
   const pending = useMemo(
-    () => pendingRetarget(sessions, session),
-    [sessions, session],
+    () =>
+      pendingRetarget(
+        pinnedSessions.length ? [...sessions, ...pinnedSessions] : sessions,
+        session,
+      ),
+    [sessions, pinnedSessions, session],
   );
   if (!pending) return null;
   const { upstreamPr, targetPr, from, to } = pending;

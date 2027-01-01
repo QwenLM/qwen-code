@@ -213,11 +213,11 @@ function hasConflictingDeliverySnapshots(session: StackSession): boolean {
  * open-first pick. `deriveSessionStacks` matches every delivered head the same
  * way, so the pill and the sync card cannot disagree about a stack existing.
  */
-function matchingUpstreamPr(
+function matchingUpstreamPrs(
   candidate: StackSession,
   targetBase: string,
   targetRepo: string,
-): MatchedBinding {
+): StackPrInfo[] {
   const prs = sessionPrs(candidate);
   const matched: StackPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
@@ -229,7 +229,7 @@ function matchingUpstreamPr(
     if (prRepoKey(pr) !== targetRepo) continue;
     matched.push(pr);
   }
-  return selectMatchedBinding(matched);
+  return matched;
 }
 
 interface UpstreamEdge {
@@ -509,8 +509,10 @@ function resolveUpstreamEdge(
     const shortBase = shortBranchName(targetBase);
     const byRef = candidates
       .map((session) => {
-        const match = matchingUpstreamPr(session, shortBase, targetRepo);
+        const matches = matchingUpstreamPrs(session, shortBase, targetRepo);
+        const match = selectMatchedBinding(matches);
         return {
+          matches,
           upstream: session,
           matchedPr: match.pr,
           ambiguous: match.ambiguous,
@@ -521,7 +523,12 @@ function resolveUpstreamEdge(
       const selected = byRef.reduce((best, edge) =>
         edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
       );
-      return selected.ambiguous
+      // A session ID can break a navigation tie, but a reused branch cannot
+      // tell us which merged PR supplies the destination for a retarget.
+      const ambiguousRetarget =
+        selected.matchedPr?.state === 'merged' &&
+        hasConflictingStackSnapshots(byRef.flatMap((edge) => edge.matches));
+      return selected.ambiguous || ambiguousRetarget
         ? { upstream: selected.upstream, dependencyAmbiguous: true }
         : { upstream: selected.upstream, matchedPr: selected.matchedPr };
     }
