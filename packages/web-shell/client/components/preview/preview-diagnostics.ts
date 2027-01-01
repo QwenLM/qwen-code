@@ -72,7 +72,7 @@ const placeholderValues = new Set([
 ]);
 
 const secretKeySource =
-  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)[A-Za-z0-9_.-]{0,64}|api[._-]?key)';
+  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)(?:[._-]?id)?|api[._-]?key)';
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
   `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -103,9 +103,7 @@ function replacePunctuationKey(
 ) {
   const candidate = raw.replace(/[.,;:!?]+$/, '');
   if (candidate.startsWith('[redacted]')) return match;
-  return proseWords.has(candidate.toLowerCase()) && !/[0-9]/.test(candidate)
-    ? match
-    : '[redacted]';
+  return proseWords.has(candidate.toLowerCase()) ? match : '[redacted]';
 }
 
 function replaceWhitespaceKey(
@@ -165,7 +163,12 @@ function isStackFrame(line: string) {
 function draftFrame(stack?: string) {
   if (!stack) return '';
   const frame = stack.split('\n').find((line) => isStackFrame(line));
-  return frame ? frame.trim().slice(0, 120) : '';
+  return frame
+    ? frame
+        .trim()
+        .replace(/[\r\u2028\u2029]+/g, ' ')
+        .slice(0, 120)
+    : '';
 }
 
 function sanitize(value: string, proxyOrigin: string) {

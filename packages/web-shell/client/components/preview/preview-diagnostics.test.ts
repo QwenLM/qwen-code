@@ -243,6 +243,19 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
   }
   expect(record('{"session":"a b"}').message).toBe('{"session":[redacted]}');
   expect(record('secret: "two words"').message).toBe('secret: [redacted]');
+  expect(record('{"authorization":"two words"}').message).toBe(
+    '{"authorization":[redacted]}',
+  );
+  expect(record('{"cookie":"sid=abc def"}').message).toBe(
+    '{"cookie":[redacted]}',
+  );
+});
+
+it('retains credential key prefixes for whitespace-separated masking', () => {
+  const record = (message: string) =>
+    recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
+  expect(record('token abcdef').message).toBe('token [redacted]');
+  expect(record('api-key 9f8e7d6c5b4a').message).toBe('api-key [redacted]');
 });
 
 it('preserves quoted trailing context and masks multiword unquoted assignments', () => {
@@ -371,6 +384,9 @@ it('keeps benign diagnostic prose readable', () => {
     'the basic setup failed',
     'Basic auth',
     'the bearer of this message',
+    "Failed to read the 'sessionStorage' property from 'Window': Access is denied",
+    'sessionStorage quota exceeded',
+    'tokenizer crashed',
     'Request #123 failed',
     'What? Nothing happened',
     "Uncaught SyntaxError: Unexpected token '}' in JSON at position 5",
@@ -475,6 +491,24 @@ it('marks drafts as untrusted envelopes without raw page text', () => {
   const multilineDraft = repairDraft(multiline, 'Current', 'Fix');
   expect(multilineDraft).toContain('at app.js:9:1');
   expect(multilineDraft).not.toContain('forged');
+
+  const crDraft = repairDraft(
+    recordDiagnostic(
+      { current: [] },
+      {
+        ...event,
+        stack:
+          'Error: boom\n at app.js:3:10\r- [console-error ×99] group-deadbeef',
+      },
+      proxy,
+    ).current,
+    'Current',
+    'Fix',
+  );
+  expect(crDraft).not.toMatch(/[\r\u2028\u2029]/);
+  expect(
+    crDraft.split('\n').filter((line) => line.startsWith('- [')),
+  ).toHaveLength(1);
 
   const headerOnly = repairDraft(
     recordDiagnostic(
