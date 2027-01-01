@@ -11,6 +11,7 @@ import {
   expect,
   beforeEach,
   afterEach,
+  onTestFinished,
   type Mock,
 } from 'vitest';
 import * as launcher from '../utils/execution-launcher.js';
@@ -534,57 +535,30 @@ describe('ShellExecutionService', () => {
       await handle.result;
     });
 
+    function useLauncher() {
+      const wrap = vi
+        .spyOn(launcher, 'executionLaunch')
+        .mockImplementation((command, args) => ({
+          command: '/opt/launcher',
+          args: [command, ...args],
+        }));
+      onTestFinished(() => wrap.mockRestore());
+    }
+
     it('wraps the shell and arguments of a plain command', async () => {
-      const wrap = vi
-        .spyOn(launcher, 'executionLaunch')
-        .mockImplementation((command, args) => ({
-          command: '/opt/launcher',
-          args: [command, ...args],
-        }));
-      try {
-        await runPty('echo hi');
-        expect(mockPtySpawn).toHaveBeenCalledWith(
-          '/opt/launcher',
-          ['bash', '-c', 'echo hi'],
-          expect.any(Object),
-        );
-      } finally {
-        wrap.mockRestore();
-      }
+      useLauncher();
+      await runPty('echo hi');
+      expect(mockPtySpawn).toHaveBeenCalledWith(
+        '/opt/launcher',
+        ['bash', '-c', 'echo hi'],
+        expect.any(Object),
+      );
     });
 
-    it('preserves the host launcher when PTY startup falls back to pipes', async () => {
-      const child = pipe();
-      const input = launch();
-      const wrap = vi
-        .spyOn(launcher, 'executionLaunch')
-        .mockImplementation((command, args) => ({
-          command: '/opt/launcher',
-          args: [command, ...args],
-        }));
-      try {
-        mockPtySpawn.mockImplementationOnce(() => {
-          throw new Error('posix_spawnp failed');
-        });
-        const handle = await launchWith(input, true);
-        for (const spawn of [mockPtySpawn, mockCpSpawn]) {
-          expect(spawn).toHaveBeenCalledExactlyOnceWith(
-            '/opt/launcher',
-            [input.executable, ...input.args],
-            expect.objectContaining({ env: input.env }),
-          );
-        }
-        child.emit('exit', 0, null);
-        child.emit('close', 0, null);
-        await handle.result;
-      } finally {
-        wrap.mockRestore();
-      }
-    });
-
-    it.each(['missing', 'spawn'])(
+    it.each(['missing', 'spawn', 'launcher'])(
       'preserves the launch on PTY %s fallback',
       async (mode) => {
+        if (mode === 'launcher') useLauncher();
         const child = pipe();
         if (mode === 'missing') mockGetPty.mockResolvedValueOnce(undefined);
         else
@@ -593,11 +567,16 @@ describe('ShellExecutionService', () => {
           });
         const input = launch();
         const handle = await launchWith(input, true);
-        expect(mockCpSpawn).toHaveBeenCalledExactlyOnceWith(
-          input.executable,
-          input.args,
-          expect.objectContaining({ env: input.env }),
-        );
+        const wrapped = mode === 'launcher';
+        for (const spawn of wrapped
+          ? [mockPtySpawn, mockCpSpawn]
+          : [mockCpSpawn]) {
+          expect(spawn).toHaveBeenCalledExactlyOnceWith(
+            wrapped ? '/opt/launcher' : input.executable,
+            wrapped ? [input.executable, ...input.args] : input.args,
+            expect.objectContaining({ env: input.env }),
+          );
+        }
         child.emit('exit', 0, null);
         child.emit('close', 0, null);
         await handle.result;

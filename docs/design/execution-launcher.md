@@ -44,6 +44,11 @@ request over stdin to the existing file worker through the launcher. The worker
 runs from `/` with a minimal environment. A simultaneous shell sandbox policy
 and launcher configuration is unsupported for file writes and fails closed.
 
+With no launcher, local notebook edits now honor an existing file sandbox,
+including its read-only policy. Without either setting, they retain the
+original local write behavior. Managed terminals using the shared web terminal
+registry also use the launcher when configured.
+
 The Harness-backed ACP child (`packages/qwen`), Serve managed-runtime
 supervisors and extension processes, and language servers launch independently.
 Do not rely on this setting to constrain them. Image generation uses the

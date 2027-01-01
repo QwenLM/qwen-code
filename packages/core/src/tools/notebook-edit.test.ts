@@ -228,6 +228,30 @@ describe('NotebookEditTool', () => {
     expect(readNotebook(file).cells[0].source).toEqual(['x = 1']);
   });
 
+  it('honors an existing file sandbox without a host launcher', async () => {
+    const file = writeSeeded('sandbox.ipynb', nb45([CODE_A]));
+    const policy = {
+      workspace: fs.realpathSync(tempDir),
+      installation: '/installation',
+      state: '/state',
+      filesystem: 'read-only',
+      network: 'closed',
+    } as const;
+    config.getShellExecutionSandbox = () => policy;
+    vi.spyOn(config, 'getFileReadCacheDisabled').mockReturnValue(true);
+    vi.mocked(writeSandboxFile).mockRejectedValueOnce(
+      new Error('read-only sandbox'),
+    );
+
+    expect((await editA(file)).error?.message).toBe('read-only sandbox');
+    expect(writeSandboxFile).toHaveBeenCalledWith(
+      policy,
+      expect.objectContaining({ destination: file }),
+      abortSignal,
+    );
+    expect(readNotebook(file).cells[0].source).toEqual(['x = 1']);
+  });
+
   it('keeps a scoped notebook on the provider when a launcher is enabled', async () => {
     launcher.enabled = true;
     vi.spyOn(config, 'getFileReadCacheDisabled').mockReturnValue(true);

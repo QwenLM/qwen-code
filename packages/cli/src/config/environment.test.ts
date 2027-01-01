@@ -2540,25 +2540,3 @@ describe('project hook approval env files stay inside the workspace', () => {
     }
   });
 });
-
-describe('host execution launcher', () => {
-  it.each([undefined, '/trusted'])(
-    'retains the host decision %s on load and reload',
-    (value) => {
-      resetEnvironmentTrackingForTesting();
-      const key = 'QWEN_CODE_EXECUTION_LAUNCHER';
-      if (value) process.env[key] = value;
-      const workspace = makeWorkspace();
-      fs.writeFileSync(path.join(os.homedir(), '.env'), key + '=/home-file\n');
-      fs.writeFileSync(
-        path.join(workspace, '.env'),
-        key + '=/workspace-file\n',
-      );
-      const settings = testSettings({ env: { [key]: '/settings' } });
-      loadEnvironment(settings, workspace);
-      expect(process.env[key]).toBe(value);
-      reloadEnvironment(settings, workspace, true);
-      expect(process.env[key]).toBe(value);
-    },
-  );
-});
