@@ -197,6 +197,8 @@ export function RetainedWorktreeBanner({
 }) {
   const { t } = useI18n();
   if (!retainedWorktree) return null;
+  const { busy, canRestore, manualOnly } = retainedWorktree;
+  if (canRestore && !busy && !manualOnly) return null;
   return (
     <div
       className={styles.composerActionTip}
@@ -204,22 +206,19 @@ export function RetainedWorktreeBanner({
       data-testid="retained-worktree"
     >
       <span className={styles.composerActionTipText}>
-        {retainedWorktree.canRestore
-          ? retainedWorktreeHint[language]
-          : t('sessionsOverview.restoreWorktreeUnavailable')}
+        {busy
+          ? t('sessionsOverview.restoringWorktree')
+          : canRestore
+            ? retainedWorktreeHint[language]
+            : t('sessionsOverview.restoreWorktreeUnavailable')}
       </span>
-      {retainedWorktree.canRestore && (
+      {canRestore && !busy && (
         <button
           type="button"
           className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
-          disabled={retainedWorktree.busy}
           onClick={() => void retainedWorktree.restore()}
         >
-          {t(
-            retainedWorktree.busy
-              ? 'sessionsOverview.restoringWorktree'
-              : 'sessionsOverview.restoreWorktree',
-          )}
+          {t('sessionsOverview.restoreWorktree')}
         </button>
       )}
     </div>

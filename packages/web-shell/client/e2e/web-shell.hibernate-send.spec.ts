@@ -147,8 +147,8 @@ for (const outcome of [
     );
     await page.goto(`/session/${sessionId}?language=en`);
     const banner = page.getByTestId('retained-worktree');
-    await expect(banner).toBeVisible();
     await expect(page.getByText('Earlier retained prompt')).toBeVisible();
+    await expect(banner).toHaveCount(0);
     expect(historyReads).toBe(1);
     expect(restores).toBe(0);
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
@@ -184,13 +184,12 @@ for (const outcome of [
       exact: true,
     });
     await expect(send).toBeEnabled();
-    if (outcome === 'manual-conflict') {
-      await banner.getByRole('button').click();
-    } else {
-      await editor.press('Enter');
-      await editor.press('Enter');
-    }
+    expect(restores).toBe(0);
+    await editor.press('Enter');
+    await editor.press('Enter');
     await expect.poll(() => restores, { timeout: 5000 }).toBe(1);
+    await expect(banner).toContainText('Restoring');
+    await expect(banner.getByRole('button')).toHaveCount(0);
     expect(uploads).toHaveLength(0);
     expect(daemon.promptRequests()).toHaveLength(0);
     await expect(editor).toContainText('retained message');
@@ -218,6 +217,11 @@ for (const outcome of [
     } else {
       if (outcome === 'conflict' || outcome === 'manual-conflict') {
         await expect(banner.getByRole('button')).toBeEnabled();
+        if (outcome === 'manual-conflict') {
+          await banner.getByRole('button').click();
+          await expect.poll(() => restores).toBe(2);
+          await expect(banner.getByRole('button')).toBeEnabled();
+        }
         await expect(send).toBeDisabled();
         await editor.press('Enter');
         await editor.press('End');
@@ -238,7 +242,7 @@ for (const outcome of [
       expect(daemon.promptRequests()).toHaveLength(0);
     }
     expect(uploads).toEqual(succeeds ? [bytes] : []);
-    expect(restores).toBe(1);
+    expect(restores).toBe(outcome === 'manual-conflict' ? 2 : 1);
     expect(loads).toBe(1);
   });
 }

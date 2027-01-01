@@ -155,6 +155,28 @@ it('keeps the selected workspace across a retained open and manual restore from 
   expect(header()).toContain('project');
   expect(getSessionTranscriptPage).toHaveBeenCalledOnce();
 
+  expect(
+    container.querySelector('[data-testid="retained-worktree"]'),
+  ).toBeNull();
+  expect(mockSessionActions.restoreWorktreeSession).not.toHaveBeenCalled();
+  const lookup = vi.fn().mockResolvedValue({ sessions: [] });
+  Object.assign(mockWorkspace.client, { listWorkspaceSessionsPage: lookup });
+  await act(async () => {
+    testState.latestChatEditorProps!.onSubmit(
+      'draft',
+      undefined,
+      undefined,
+      vi.fn(),
+      {
+        isCurrentDraft: () => true,
+      },
+    );
+  });
+  await flush();
+  expect(lookup).toHaveBeenCalledWith(target.workspaceCwd, {
+    cursor: undefined,
+  });
+  expect(mockSessionActions.restoreWorktreeSession).not.toHaveBeenCalled();
   const restoredSession = { ...target, restoreStrategy: { kind: 'workspace' } };
   mockSessionActions.restoreWorktreeSession.mockResolvedValueOnce(
     restoredSession,

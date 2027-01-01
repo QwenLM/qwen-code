@@ -9,6 +9,7 @@ import {
   flush,
   mockConnection,
   mockSessionActions,
+  mockWorkspace,
   renderApp,
   testState,
 } from './test/app-fixture';
@@ -31,6 +32,37 @@ vi.mock('./hooks/useInboxLeaveGuard', () => ({
     onSettingsDirtyChange: () => {},
   }),
 }));
+
+async function retryRestore(
+  container: HTMLElement,
+  onToast: ReturnType<typeof vi.fn>,
+) {
+  const selector = '[data-testid="retained-worktree"] button';
+  expect(container.querySelector(selector)).toBeNull();
+  Object.assign(mockWorkspace.client, {
+    listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+  });
+  await act(async () => {
+    testState.latestChatEditorProps!.onSubmit(
+      'draft',
+      undefined,
+      undefined,
+      vi.fn(),
+      {
+        isCurrentDraft: () => true,
+      },
+    );
+  });
+  expect(mockSessionActions.restoreWorktreeSession).not.toHaveBeenCalled();
+  expect(onToast).toHaveBeenCalledOnce();
+  onToast.mockClear();
+  await act(async () =>
+    container.querySelector<HTMLButtonElement>(selector)!.click(),
+  );
+  expect(container.querySelector<HTMLButtonElement>(selector)?.disabled).toBe(
+    false,
+  );
+}
 
 describe('App — overview restore handoff', () => {
   async function overview() {
@@ -177,10 +209,7 @@ describe('App — retained worktree restore', () => {
           onToast,
         });
         await flush();
-        const button = container.querySelector<HTMLButtonElement>(
-          '[data-testid="retained-worktree"] button',
-        )!;
-        act(() => button.click());
+        await retryRestore(container, onToast);
         await flush();
         const overloaded =
           error instanceof DaemonHttpError && error.status === 503;
@@ -207,7 +236,6 @@ describe('App — retained worktree restore', () => {
         }
         expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
         expect(actions.loadSession).not.toHaveBeenCalled();
-        expect(button.disabled).toBe(false);
       } finally {
         Reflect.deleteProperty(connection, 'retainedWorktree');
         Reflect.deleteProperty(actions, 'restoreWorktreeSession');
@@ -277,13 +305,7 @@ describe('App — retained worktree restore', () => {
       });
       expect(testState.latestArtifactPanelProps?.overloadPaused).toBe(false);
 
-      const button = container.querySelector<HTMLButtonElement>(
-        '[data-testid="retained-worktree"] button',
-      )!;
-      await act(async () => {
-        button.click();
-        await Promise.resolve();
-      });
+      await retryRestore(container, onToast);
       expect(testState.latestArtifactPanelProps?.overloadPaused).toBe(true);
 
       vi.setSystemTime(now + OVERLOAD_REFUSAL_TTL_MS - 1);
@@ -351,15 +373,11 @@ describe('App — retained worktree restore', () => {
       try {
         const { container } = renderApp({ language: 'zh-CN', onToast });
         await flush();
-        const button = container.querySelector<HTMLButtonElement>(
-          '[data-testid="retained-worktree"] button',
-        )!;
-        act(() => button.click());
+        await retryRestore(container, onToast);
         await flush();
         expect(onToast.mock.calls).toEqual(message ? [['error', message]] : []);
         expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
         expect(mockSessionActions.loadSession).toHaveBeenCalledOnce();
-        expect(button.disabled).toBe(false);
       } finally {
         Reflect.deleteProperty(connection, 'retainedWorktree');
         Reflect.deleteProperty(actions, 'restoreWorktreeSession');

@@ -175,47 +175,16 @@ describe('sidebar worktree sleep', () => {
     active.data = active.sessions;
   });
 
-  it('navigates to overview without activating the session row and lets global shortcuts bubble', async () => {
-    const windowKeys: string[] = [];
-    const onWindowKeyDown = (event: KeyboardEvent) => {
-      windowKeys.push(event.ctrlKey ? `Ctrl+${event.key}` : event.key);
-    };
-    window.addEventListener('keydown', onWindowKeyDown);
-    try {
-      renderSidebar();
-      await flushSidebar();
-      const row = sessionRow('Sleeping');
-      expect(row.textContent).toContain('Worktree asleep');
-      const shortcut = sidebarAction('Restore via overview');
-      expect(shortcut.getAttribute('aria-label')).toContain('Sleeping');
-      expect(shortcut.className).toContain('pointer-coarse:min-h-11');
-      act(() => {
-        shortcut.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
-        );
-        shortcut.dispatchEvent(
-          new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
-        );
-        shortcut.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-        );
-        shortcut.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'b',
-            ctrlKey: true,
-            bubbles: true,
-          }),
-        );
-        click(shortcut);
-      });
-      expect(windowKeys).toEqual(['Escape', 'Ctrl+b']);
-      expect(openSessions).toHaveBeenCalledTimes(1);
-      expect(loadSession).not.toHaveBeenCalled();
-      await act(async () => click(row));
-      expect(loadSession).toHaveBeenCalledTimes(1);
-    } finally {
-      window.removeEventListener('keydown', onWindowKeyDown);
-    }
+  it('opens history in a normal row without a restore shortcut', async () => {
+    renderSidebar();
+    await flushSidebar();
+    const row = sessionRow('Sleeping');
+    expect(row.className).not.toContain('sessionRowTwoLine');
+    expect(row.textContent).not.toContain('Worktree asleep');
+    expect(row.textContent).not.toContain('Restore via overview');
+    await act(async () => click(row));
+    expect(loadSession).toHaveBeenCalledTimes(1);
+    expect(openSessions).not.toHaveBeenCalled();
   });
 
   it('hides sleeping status while live-starting and omits the shortcut on untrusted rows', async () => {
@@ -254,7 +223,7 @@ describe('sidebar worktree sleep', () => {
     renderSidebar();
     await flushSidebar();
     const row = sessionRow('Sleeping');
-    expect(row.textContent).toContain('Worktree asleep');
+    expect(row.textContent).not.toContain('Worktree asleep');
     expect(row.textContent).not.toContain('Restore via overview');
   });
 
@@ -278,22 +247,23 @@ describe('sidebar worktree sleep', () => {
     { isArchived: true },
     { isWaitingForPermission: true },
     { worktree: LIVE_WORKTREE },
-  ])('does not infer sleep for %o', async (state) => {
+  ])('does not show a restore warning for %o', async (state) => {
+    active.sessions[0].worktree = { ...removed, canRestore: false };
     Object.assign(active.sessions[0], state);
     renderSidebar();
     await flushSidebar();
-    expect(container.textContent).not.toContain('Worktree asleep');
+    expect(container.textContent).not.toContain('restore blocked');
     expect(container.textContent).not.toContain('Restore via overview');
   });
 
   it.each(['overview', 'capability'])(
-    'keeps status without %s',
+    'keeps restorable rows quiet without %s',
     async (missing) => {
       if (missing === 'capability') connection.capabilities = undefined;
       renderSidebar(missing !== 'overview');
       await flushSidebar();
       const row = sessionRow('Sleeping');
-      expect(row.textContent).toContain('Worktree asleep');
+      expect(row.textContent).not.toContain('Worktree asleep');
       expect(row.textContent).not.toContain('Restore via overview');
     },
   );
