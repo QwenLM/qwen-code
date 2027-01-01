@@ -478,6 +478,7 @@ describe('diagnoseAutoModeConfig', () => {
     expect(report.stages.stage1.baseUrl).toBeUndefined();
     expect(report.stages.mainFallback.route.baseUrl).toBeUndefined();
     expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.dataFlow.endpoints.length).toBeGreaterThanOrEqual(3);
     expect(report.findings.map((f) => f.code)).toContain(
       'cross_provider_data_flow',
     );
@@ -536,6 +537,7 @@ describe('diagnoseAutoModeConfig', () => {
   it('keeps distinct endpoint identity for different paths on the same host', () => {
     const mainUrl = 'https://gw.corp/compatible-mode/v1';
     const stageUrl = 'https://gw.corp/beta/v1';
+    const gammaUrl = 'https://gw.corp/gamma/v1';
     const report = diagnoseAutoModeConfig(
       makeMockConfig({
         model: 'qwen-max',
@@ -554,9 +556,18 @@ describe('diagnoseAutoModeConfig', () => {
             authType: AuthType.USE_OPENAI,
             baseUrl: stageUrl,
           },
+          {
+            id: 'qwen-gamma',
+            label: 'Qwen Gamma',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: gammaUrl,
+          },
         ],
         autoMode: {
-          classifier: { stage1Model: 'openai:qwen-pro' },
+          classifier: {
+            stage1Model: 'openai:qwen-pro',
+            stage2Model: 'openai:qwen-gamma',
+          },
         },
       }),
     );
@@ -567,7 +578,15 @@ describe('diagnoseAutoModeConfig', () => {
     expect(report.findings.map((f) => f.code)).toContain(
       'cross_provider_data_flow',
     );
-    expect(report.dataFlow.endpoints).toHaveLength(2);
+    expect(report.dataFlow.endpoints).toHaveLength(3);
+    const notice = report.findings.find(
+      (f) => f.code === 'cross_provider_data_flow',
+    );
+    const labels =
+      notice?.message.match(/https:\/\/gw\.corp#[0-9a-f]{8}/g) ?? [];
+    expect(new Set(labels).size).toBe(2);
+    expect(notice?.message).not.toContain('@ https://gw.corp)');
+    expect(notice?.message).not.toContain('@ https://gw.corp,');
   });
 
   it('preserves origins for non-allowlisted preset paths and still detects distinct endpoints', () => {

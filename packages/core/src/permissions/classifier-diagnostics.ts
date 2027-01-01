@@ -291,36 +291,33 @@ export function diagnoseAutoModeConfig(
   );
 
   if (dataFlow.usesDistinctClassifierEndpoint) {
-    const distinctEndpoints = Array.from(
-      new Set(
-        [stage1Route, stage2Route]
-          .filter(
-            (route) =>
-              !route.summary.usesMainRoute &&
-              !endpointMatchesMain(
-                route.summary,
-                route.endpointIdentity,
-                mainRoute.summary,
-                mainRoute.endpointIdentity,
-              ),
-          )
-          .map((route) =>
-            formatEndpointLabel({
-              stages: [],
-              ...(route.summary.authType !== undefined && {
-                authType: route.summary.authType,
-              }),
-              ...(route.summary.provider !== undefined && {
-                provider: route.summary.provider,
-              }),
-              ...(route.summary.baseUrl !== undefined && {
-                baseUrl: route.summary.baseUrl,
-              }),
-              models: [],
-            }),
-          ),
-      ),
-    );
+    const distinctEndpointLabels = new Map<string, string>();
+    for (const [stage, route] of [
+      ['stage1', stage1Route],
+      ['stage2', stage2Route],
+    ] as const) {
+      if (
+        route.summary.usesMainRoute ||
+        endpointMatchesMain(
+          route.summary,
+          route.endpointIdentity,
+          mainRoute.summary,
+          mainRoute.endpointIdentity,
+        )
+      ) {
+        continue;
+      }
+      const key =
+        route.endpointIdentity ??
+        `unknown:${stage}:${route.summary.authType ?? ''}`;
+      if (!distinctEndpointLabels.has(key)) {
+        distinctEndpointLabels.set(
+          key,
+          formatEndpointIdentityLabel(route.summary, route.endpointIdentity),
+        );
+      }
+    }
+    const distinctEndpoints = Array.from(distinctEndpointLabels.values());
     findings.push({
       code: 'cross_provider_data_flow',
       severity: 'info',
@@ -857,7 +854,7 @@ function buildDataFlowSummary(
   for (const { stage, flow, endpointIdentity } of activeStages) {
     const key = JSON.stringify([
       flow.authType ?? null,
-      endpointIdentity ?? null,
+      endpointIdentity ?? `unknown:${stage}`,
     ]);
     let entry = endpointMap.get(key);
     if (!entry) {
@@ -925,7 +922,19 @@ function endpointMatchesMain(
   return true;
 }
 
-function formatEndpointLabel(endpoint: ClassifierEndpointSummary): string {
+function shortIdentityHash(identity: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < identity.length; i += 1) {
+    hash ^= identity.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function formatEndpointIdentityLabel(
+  endpoint: ClassifierModelRouteSummary,
+  endpointIdentity: string | undefined,
+): string {
   const parts: string[] = [];
   if (endpoint.provider) {
     parts.push(
@@ -937,7 +946,13 @@ function formatEndpointLabel(endpoint: ClassifierEndpointSummary): string {
     parts.push(endpoint.authType);
   }
   if (endpoint.baseUrl) {
-    parts.push(endpoint.baseUrl);
+    const suffix =
+      endpointIdentity !== undefined && endpointIdentity !== endpoint.baseUrl
+        ? `#${shortIdentityHash(endpointIdentity)}`
+        : '';
+    parts.push(`${endpoint.baseUrl}${suffix}`);
+  } else if (endpointIdentity !== undefined) {
+    parts.push(`endpoint:${shortIdentityHash(endpointIdentity)}`);
   }
   return parts.length > 0 ? parts.join(' @ ') : 'unknown endpoint';
 }
@@ -1037,11 +1052,9 @@ function sanitizeModelPart(model: string): string {
     const hasKnownAuthPrefix =
       colonIndex > 0 && KNOWN_AUTH_TYPES.has(firstSegment.slice(0, colonIndex));
     const alphaTld = /\.[A-Za-z]{2,}/.test(hostPart);
-    const ipv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostPart);
     const numericHost = /^\d+(?:\.\d+)+$/.test(hostPart);
     const hostnameShaped =
       alphaTld ||
-      ipv4 ||
       numericHost ||
       firstSegment === 'localhost' ||
       (colonIndex > 0 && !hasKnownAuthPrefix);
