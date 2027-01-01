@@ -1,0 +1,304 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { ChatEditor } from './components/ChatEditor';
+import { isWorkspaceSelectorMenuItemList } from './components/WorkspaceSelector';
+import { setInputValue } from './components/managed/compute-nodes/personal-worker-test-fixtures';
+import { stubMatchMedia } from './components/managed/managed-right-panel.test-helpers';
+import { ManagedStandaloneApp } from './ManagedStandaloneApp';
+
+vi.mock('./components/LazyPages', () => import('./ManagedAgentWebShell'));
+vi.mock('./components/MessageList', () => ({ MessageList: () => null }));
+vi.mock('./components/ChatEditor', () => ({
+  ChatEditor: (props: ComponentProps<typeof ChatEditor>) => (
+    <>
+      {isWorkspaceSelectorMenuItemList(props.workspaceMenuItems) &&
+        props.workspaceMenuItems.map((item) =>
+          item.kind !== 'separator' && item.key === 'working-directory' ? (
+            <button key={item.key} data-directory onClick={item.onSelect} />
+          ) : null,
+        )}
+      <button
+        data-submit={props.selectedWorkspaceCwd}
+        disabled={props.disabled || props.submitDisabled}
+        onClick={() => props.onSubmit('explicit input')}
+      />
+    </>
+  ),
+}));
+
+const local = {
+  workspaceId: 'local_project',
+  displayName: 'Imported-L',
+  defaultCwdRelative: 'L',
+  state: 'active',
+  canCreateSession: true,
+};
+const worker = {
+  ...local,
+  workspaceId: 'pw_1234567890abcdef',
+  displayName: 'Worker-E',
+  defaultCwdRelative: '.',
+};
+const rows = [
+  local,
+  worker,
+  {
+    ...local,
+    workspaceId: 'other',
+    displayName: 'Other',
+    capabilities: { remove: true },
+  },
+  {
+    ...local,
+    workspaceId: 'locked',
+    displayName: 'Locked',
+    canCreateSession: false,
+  },
+];
+const get = vi.fn((id: string) =>
+  Promise.resolve(Response.json(rows.find((row) => row.workspaceId === id))),
+);
+const create = vi.fn();
+let root: Root;
+let host: HTMLDivElement;
+const button = (label: string) =>
+  host.querySelector<HTMLButtonElement>(
+    `button[aria-label="New session: ${label}"]`,
+  )!;
+const submit = () => host.querySelector<HTMLButtonElement>('[data-submit]')!;
+
+beforeEach(() => {
+  stubMatchMedia(false);
+  host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body ?? '{}'));
+    const path = new URL(url).pathname;
+    if (path === '/managed/boot')
+      return Response.json({
+        mode: 'managed',
+        managedOnly: true,
+        enableWorkspaceBinding: true,
+        productScope: 'local:gateway',
+        agentId: 'qwen-code',
+      });
+    if (path.endsWith('/workspaces/query'))
+      return Response.json({
+        data: rows,
+        defaultWorkspace: local,
+        capabilities: { workspaceBinding: true },
+      });
+    if (path.endsWith('/workspaces/get')) return get(body.workspaceId);
+    if (path.endsWith('/workspaces/remove')) return Response.json({ ok: true });
+    if (path.endsWith('/sessions/create')) return create(body);
+    if (path.endsWith('/sessions/get'))
+      return Response.json({
+        sessionId: body.sessionId,
+        title: 'Existing',
+        agentId: 'qwen-code',
+        status: 'active',
+        workspace: { workspaceId: local.workspaceId, cwdRelative: 'L' },
+        capabilities: { workspaceTurns: true },
+        lastSequence: 0,
+        createdAt: 1700000000000,
+        updatedAt: 1700000000000,
+      });
+    if (path.endsWith('/user-messages/query'))
+      return Response.json({ paused: false, messages: [] });
+    if (path.endsWith('/events/stream')) return new Response(': heartbeat\n\n');
+    if (path.endsWith('/transcript/query'))
+      return Response.json({ items: [], events: [], coveredSequence: 0 });
+    return Response.json({ data: [], hasMore: false, supported: false });
+  });
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  window.history.replaceState(null, '', '/');
+  sessionStorage.clear();
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+async function mount(entry = '/?managed=1') {
+  window.history.replaceState(null, '', entry);
+  await act(async () =>
+    root.render(
+      <ManagedStandaloneApp language="en">{() => null}</ManagedStandaloneApp>,
+    ),
+  );
+  expect(button('Worker-E')).not.toBeNull();
+}
+
+it('switches from a session deep link to a draft and restores both targets on popstate', async () => {
+  const link = '/?managed=1&managedSession=one&lang=en#fragment';
+  await mount(link);
+  expect(button('Locked').disabled).toBe(true);
+  const length = window.history.length;
+  await act(async () => button('Worker-E').click());
+  expect(submit().dataset['submit']).toBe(worker.workspaceId);
+  expect(window.location.search).not.toContain('managedSession');
+  expect(window.location.search).toContain('lang=en');
+  expect(window.location.hash).toBe('#fragment');
+  const draft = window.location.href;
+  await act(async () => button('Worker-E').click());
+  expect(window.history.length).toBe(length + 1);
+  await act(async () => button('Imported-L').click());
+  expect(submit().dataset['submit']).toBe(local.workspaceId);
+  expect(window.history.length).toBe(length + 2);
+  for (const url of [link, draft]) {
+    await act(async () => {
+      window.history.replaceState(null, '', url);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    expect(submit()?.dataset['submit']).toBe(
+      url === link ? undefined : worker.workspaceId,
+    );
+  }
+  expect(window.history.length).toBe(length + 2);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('retains an explicitly targeted directory while validating, cancelling and revisiting a switch', async () => {
+  const entry = '/?managed=1&managedDraftWorkspace=other#draft';
+  await mount(entry);
+  await act(async () =>
+    host.querySelector<HTMLButtonElement>('[data-directory]')!.click(),
+  );
+  const input = document.querySelector<HTMLInputElement>(
+    '#managed-workspace-cwd',
+  )!;
+  await act(async () => setInputValue(input, 'L/src'));
+  await act(async () => input.form!.requestSubmit());
+  const length = window.history.length;
+  const slow = Promise.withResolvers<Response>();
+  get.mockReturnValueOnce(slow.promise);
+  await act(async () => button('Worker-E').click());
+  expect(submit().disabled).toBe(true);
+  expect(window.location.href).toBe(window.location.origin + entry);
+  await act(async () => slow.resolve(Response.json(worker)));
+  const dialog = () => document.querySelector('[role="alertdialog"]');
+  const decide = (label: string) =>
+    act(async () => {
+      [...dialog()!.querySelectorAll('button')]
+        .find((node) => node.textContent === label)!
+        .click();
+    });
+  await decide('Keep selection');
+  expect(window.location.href).toBe(window.location.origin + entry);
+  await act(async () => button('Worker-E').click());
+  expect(dialog()).not.toBeNull();
+  await act(async () => {
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  expect(dialog()).toBeNull();
+  expect(submit().dataset['submit']).toBe('other');
+  expect(window.history.length).toBe(length);
+  await act(async () => button('Worker-E').click());
+  await decide('Switch');
+  expect(window.history.length).toBe(length + 1);
+  expect(
+    new URL(window.location.href).searchParams.get('managedDraftWorkspace'),
+  ).toBe(worker.workspaceId);
+  expect(submit().dataset['submit']).toBe(worker.workspaceId);
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('keeps a removed LOCAL target explicit instead of sending its input to the default', async () => {
+  await mount();
+  await act(async () => button('Other').click());
+  expect(submit().dataset['submit']).toBe('other');
+  const trigger = host.querySelector<HTMLButtonElement>(
+    '[aria-label="Workspace actions: Other"]',
+  )!;
+  await act(async () => {
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  await act(async () => {
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((item) => item.textContent === 'Remove workspace')!
+      .click();
+  });
+  get.mockResolvedValueOnce(Response.json({}, { status: 404 }));
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[role="dialog"] button[type="submit"]',
+      )!
+      .click(),
+  );
+  expect(button('Other')).toBeNull();
+  expect(submit().dataset['submit']).toBe('other');
+  await act(async () => submit().click());
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('ignores late workspace validation and blocks a revoked target', async () => {
+  await mount();
+  const slow = Promise.withResolvers<Response>();
+  get.mockReturnValueOnce(slow.promise);
+  await act(async () => button('Worker-E').click());
+  expect(get).toHaveBeenCalledWith(worker.workspaceId);
+  expect(submit().disabled).toBe(true);
+  await act(async () => button('Imported-L').click());
+  await act(async () => slow.resolve(Response.json(worker)));
+  expect(submit().dataset['submit']).toBe(local.workspaceId);
+  get.mockResolvedValueOnce(
+    Response.json({ ...worker, canCreateSession: false }),
+  );
+  await act(async () => button('Worker-E').click());
+  await act(async () => submit().click());
+  expect(create).not.toHaveBeenCalled();
+  expect(submit().dataset['submit']).toBe(worker.workspaceId);
+});
+
+it('keeps an unconfirmed Worker creation on its original target without retrying on navigation', async () => {
+  await mount();
+  await act(async () => button('Worker-E').click());
+  expect(create).not.toHaveBeenCalled();
+  create.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+  await act(async () => submit().click());
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      workspace: { workspaceId: worker.workspaceId, cwdRelative: '.' },
+      input: [{ type: 'input_text', text: 'explicit input' }],
+    }),
+  );
+  await act(async () => button('Imported-L').click());
+  expect(host.textContent).toContain(`${worker.workspaceId} / .`);
+  expect(submit().disabled).toBe(true);
+  expect(create).toHaveBeenCalledOnce();
+});
+
+it('submits to LOCAL without letting a late admission replace a newer Worker draft', async () => {
+  await mount();
+  await act(async () => button('Worker-E').click());
+  await act(async () => button('Imported-L').click());
+  const admission = Promise.withResolvers<Response>();
+  create.mockReturnValueOnce(admission.promise);
+  await act(async () => submit().click());
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      workspace: { workspaceId: local.workspaceId, cwdRelative: 'L' },
+      input: [{ type: 'input_text', text: 'explicit input' }],
+    }),
+  );
+  await act(async () => button('Worker-E').click());
+  await act(async () =>
+    admission.resolve(Response.json({ sessionId: 'late', turnId: 'turn' })),
+  );
+  expect(submit().dataset['submit']).toBe(worker.workspaceId);
+  expect(window.location.search).not.toContain('managedSession');
+  expect(create).toHaveBeenCalledOnce();
+});
