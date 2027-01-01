@@ -266,6 +266,13 @@
   text-transform: uppercase;
 }
 
+.codeBlockActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
 .codeBlockCopy {
   min-width: 20px;
   min-height: 20px;

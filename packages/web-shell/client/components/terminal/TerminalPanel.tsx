@@ -174,6 +174,7 @@ export function TerminalPanel({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const overlayPresentRef = useRef(false);
   const surfaceRef = useRef<TerminalSurface | null>(null);
   const overlayOwnsFocus = () =>
     typeof document !== 'undefined' &&
@@ -239,7 +240,8 @@ export function TerminalPanel({
           ws.send(new TextEncoder().encode(data));
         }
       },
-      isActive: () => activeRef.current && !overlayOwnsFocus(),
+      isActive: () => activeRef.current,
+      shouldRestoreFocus: () => activeRef.current && !overlayOwnsFocus(),
       onSnapshot: (_replay, exited) => {
         exitedAtSnapshot = exited;
         if (!exited) unregisterLive = liveRef.current?.(terminalId);
@@ -466,6 +468,22 @@ export function TerminalPanel({
     }
   }, [active]);
 
+  useEffect(() => {
+    const present = !!overlayRef.current?.firstElementChild;
+    const wasPresent = overlayPresentRef.current;
+    overlayPresentRef.current = present;
+    if (
+      wasPresent &&
+      !present &&
+      activeRef.current &&
+      typeof document !== 'undefined' &&
+      (document.activeElement === document.body ||
+        document.activeElement === null)
+    ) {
+      surfaceRef.current?.focus();
+    }
+  }, [active, bridge, bridge?.command, term]);
+
   return (
     <div
       ref={panelRef}
@@ -561,10 +579,16 @@ export function TerminalPanel({
           )}
         </div>
         {active && bridge && (
-          <div ref={overlayRef} data-terminal-ai>
+          <div
+            ref={overlayRef}
+            data-terminal-ai
+            onFocusCapture={() => {
+              overlayPresentRef.current = true;
+            }}
+          >
             {bridge.command !== undefined ? (
               <TerminalPreview
-                key={bridge.command}
+                key={bridge.revision ?? bridge.command}
                 bridge={bridge}
                 term={status === 'connected' ? term : null}
                 focusTerminal={() => surfaceRef.current?.focus()}
