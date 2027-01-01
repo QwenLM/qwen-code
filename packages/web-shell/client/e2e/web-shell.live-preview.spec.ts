@@ -697,7 +697,9 @@ test('defers keyboard-scoped Escape to a later window listener in Chromium @smok
   const inspect = panel.getByRole('button', { name: 'Inspect', exact: true });
   await inspect.click();
   await expect(
-    page.getByText('Inspect mode active', { exact: false }),
+    page.getByText('Shift + click to select more · Esc to stop', {
+      exact: false,
+    }),
   ).toBeVisible();
 
   await page.evaluate(() => {
