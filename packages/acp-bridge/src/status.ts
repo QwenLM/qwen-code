@@ -82,6 +82,8 @@ export type {
   ServeExtensionInstallType,
   ServeExtensionOriginSource,
   ServeExtensionUpdateState,
+  ServeExtensionWebUiPanelSummary,
+  ServeExtensionWebUiPanelSurface,
 } from '@qwen-code/acp-protocol/child/families/extensions.js';
 export {
   HOOK_PUBLIC_PROJECTION,

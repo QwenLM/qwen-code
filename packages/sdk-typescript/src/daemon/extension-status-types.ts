@@ -20,6 +20,23 @@ export type DaemonExtensionOriginSource =
   | 'Qoder'
   | 'AgentPlugins';
 
+export type DaemonExtensionWebUiPanelSurface =
+  | 'right-panel'
+  | 'extension-detail';
+
+export interface DaemonExtensionWebUiPanelSummary {
+  id: string;
+  title: string;
+  description?: string;
+  surface: DaemonExtensionWebUiPanelSurface;
+}
+
+export interface DaemonExtensionWebUiPanelContent {
+  extensionName: string;
+  panel: DaemonExtensionWebUiPanelSummary;
+  html: string;
+}
+
 export interface DaemonExtensionCapabilities {
   mcpServerCount: number;
   skillCount: number;
@@ -29,6 +46,7 @@ export interface DaemonExtensionCapabilities {
   contextFileCount: number;
   channelCount: number;
   hasSettings: boolean;
+  webUiPanelCount?: number;
 }
 
 export type DaemonExtensionUpdateState =
@@ -50,4 +68,6 @@ export interface DaemonExtensionDetails {
   agents: string[];
   contextFiles: string[];
   settings: string[];
+  webUiPanels?: DaemonExtensionWebUiPanelSummary[];
+  webUiDetailMarkdown?: string;
 }

@@ -5,6 +5,8 @@
  */
 
 import type {
+  DaemonExtensionDetails,
+  DaemonExtensionSummary,
   DaemonSessionSummary,
   DaemonSettingDescriptor,
   DaemonSettingUpdateResult,
@@ -16,6 +18,7 @@ import type {
   ChangeOverviewUnit,
 } from '../components/artifacts/change-overview';
 import type { WebShellSessionArtifact } from '../components/artifacts/session-artifact-contract';
+import type { EmbeddedManagerPage } from '../components/plugins/manager-page';
 import type { WelcomeHeaderProps } from '../components/WelcomeHeader';
 import type {
   MarkdownContentSource,
@@ -214,6 +217,40 @@ export interface WebShellMarkdownFenceSlotProps {
   readonly renderDefault: () => ReactNode;
 }
 
+/** Descriptor accepted by `renderTrigger` inside `plugins.tab.trigger`. */
+export interface WebShellPluginManagerTabTriggerDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly icon?: ReactNode;
+}
+
+/** Props passed to a `plugins.tab.trigger` list slot renderer. */
+export interface WebShellPluginManagerTabTriggerSlotProps {
+  readonly activeTab: string;
+  readonly selectedWorkspaceCwd?: string;
+  readonly setActiveTab: (tabId: string) => void;
+  /** Renders a Radix `<TabsTrigger>` styled to match built-in manager tabs. */
+  readonly renderTrigger: (
+    descriptor: WebShellPluginManagerTabTriggerDescriptor,
+  ) => ReactNode;
+}
+
+/** Props passed to a `plugins.tab.panel` keyed slot renderer (keyed by tab ID). */
+export interface WebShellPluginManagerTabPanelSlotProps {
+  readonly tabId: string;
+  readonly selectedWorkspaceCwd?: string;
+  readonly setActiveTab: (tabId: string) => void;
+  readonly close: () => void;
+  readonly embedded: EmbeddedManagerPage;
+}
+
+/** Props passed to a `plugins.extension.detail.section` list slot renderer. */
+export interface WebShellExtensionDetailSectionSlotProps {
+  readonly extension: DaemonExtensionSummary;
+  readonly details?: DaemonExtensionDetails;
+  readonly workspaceCwd?: string;
+}
+
 /**
  * Built-in Web Shell UI slot catalog.
  *
@@ -288,6 +325,19 @@ export interface WebShellSlotMap {
     'keyed',
     WebShellMarkdownFenceSlotProps,
     string
+  >;
+  'plugins.tab.trigger': WebShellSlotContract<
+    'list',
+    WebShellPluginManagerTabTriggerSlotProps
+  >;
+  'plugins.tab.panel': WebShellSlotContract<
+    'keyed',
+    WebShellPluginManagerTabPanelSlotProps,
+    string
+  >;
+  'plugins.extension.detail.section': WebShellSlotContract<
+    'list',
+    WebShellExtensionDetailSectionSlotProps
   >;
 }
 

@@ -26,10 +26,15 @@ import {
 } from '../ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs';
 import { useI18n } from '../../i18n';
+import {
+  PluginManagerCustomTabPanel,
+  PluginManagerTabTriggersSlot,
+} from '../../plugins/PluginManagerSlots';
 import { workspaceLabel } from '../../utils/workspace';
 import type { EmbeddedManagerPage } from './manager-page';
 
-type PluginTab = 'extensions' | 'mcp' | 'skills' | 'agents';
+type BuiltinPluginTab = 'extensions' | 'mcp' | 'skills' | 'agents';
+type PluginTab = BuiltinPluginTab | (string & {});
 
 interface PluginManagerPageProps {
   onClose: () => void;
@@ -221,6 +226,11 @@ export function PluginManagerPage({
               >
                 {t('plugins.agents')}
               </TabsTrigger>
+              <PluginManagerTabTriggersSlot
+                activeTab={activeTab}
+                selectedWorkspaceCwd={selectedWorkspaceCwd}
+                setActiveTab={handleTabChange}
+              />
             </TabsList>
           </div>
           {workspaceSelect(false)}
@@ -264,22 +274,32 @@ export function PluginManagerPage({
             onClose={onClose}
             embedded={embedded}
           />
-        ) : managedMcp ? (
-          <ManagedMcpManagerPage
-            {...managedMcp}
-            onOpenExtensions={
-              managedExtensions
-                ? () => setActiveTab('extensions')
-                : managedMcp.onOpenExtensions
-            }
-          />
+        ) : activeTab === 'mcp' ? (
+          managedMcp ? (
+            <ManagedMcpManagerPage
+              {...managedMcp}
+              onOpenExtensions={
+                managedExtensions
+                  ? () => setActiveTab('extensions')
+                  : managedMcp.onOpenExtensions
+              }
+            />
+          ) : (
+            <McpManagerPage
+              key={`mcp-${pageRevision}-${selectedWorkspaceCwd ?? ''}`}
+              onClose={onClose}
+              embedded={embedded}
+              workspaceCwd={selectedWorkspaceCwd}
+              workspaceControl={workspaceSelect(true)}
+            />
+          )
         ) : (
-          <McpManagerPage
-            key={`mcp-${pageRevision}-${selectedWorkspaceCwd ?? ''}`}
-            onClose={onClose}
+          <PluginManagerCustomTabPanel
+            tabId={activeTab}
+            selectedWorkspaceCwd={selectedWorkspaceCwd}
+            setActiveTab={handleTabChange}
+            close={onClose}
             embedded={embedded}
-            workspaceCwd={selectedWorkspaceCwd}
-            workspaceControl={workspaceSelect(true)}
           />
         )}
       </TabsContent>

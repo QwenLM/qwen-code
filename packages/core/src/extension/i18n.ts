@@ -6,6 +6,10 @@
 
 import type { ExtensionConfig } from './extensionManager.js';
 import type { ExtensionSetting } from './extensionSettings.js';
+import type {
+  ExtensionWebUiConfig,
+  ExtensionWebUiPanelConfig,
+} from './extension-web-ui.js';
 
 /**
  * A string field that can be either a plain string or a locale map.
@@ -13,15 +17,30 @@ import type { ExtensionSetting } from './extensionSettings.js';
  */
 export type LocalizableString = string | Record<string, string>;
 
+export interface RawExtensionWebUiPanelConfig
+  extends Omit<ExtensionWebUiPanelConfig, 'title' | 'description'> {
+  title: LocalizableString;
+  description?: LocalizableString;
+}
+
+export interface RawExtensionWebUiConfig
+  extends Omit<ExtensionWebUiConfig, 'panels'> {
+  panels?: readonly RawExtensionWebUiPanelConfig[];
+}
+
 /**
  * Raw shape of qwen-extension.json before locale resolution.
  * `description`, `displayName`, and setting descriptions may be locale maps.
  */
 export interface RawExtensionConfig
-  extends Omit<ExtensionConfig, 'description' | 'displayName' | 'settings'> {
+  extends Omit<
+    ExtensionConfig,
+    'description' | 'displayName' | 'settings' | 'webUi'
+  > {
   description?: LocalizableString;
   displayName?: LocalizableString;
   settings?: RawExtensionSetting[];
+  webUi?: RawExtensionWebUiConfig;
 }
 
 export interface RawExtensionSetting
@@ -67,6 +86,7 @@ export function resolveExtensionConfigLocale(
     displayName,
     description,
     settings: rawSettings,
+    webUi: rawWebUi,
     ...rest
   } = rawConfig;
 
@@ -91,6 +111,56 @@ export function resolveExtensionConfigLocale(
           resolveLocalizableString(setting.description, locale) ?? '',
       }),
     );
+  }
+
+  if (rawWebUi !== undefined) {
+    if (
+      typeof rawWebUi === 'object' &&
+      rawWebUi !== null &&
+      !Array.isArray(rawWebUi)
+    ) {
+      const { panels: rawPanels, ...webUiRest } = rawWebUi;
+      resolved.webUi = {
+        ...webUiRest,
+        ...(Array.isArray(rawPanels)
+          ? {
+              panels: rawPanels.map((panel): ExtensionWebUiPanelConfig => {
+                if (
+                  typeof panel !== 'object' ||
+                  panel === null ||
+                  Array.isArray(panel)
+                ) {
+                  return panel as unknown as ExtensionWebUiPanelConfig;
+                }
+                const resolvedDesc = resolveLocalizableString(
+                  panel.description,
+                  locale,
+                );
+                return {
+                  ...panel,
+                  title:
+                    resolveLocalizableString(panel.title, locale) ??
+                    (typeof panel.title === 'string' ? panel.title : ''),
+                  ...(resolvedDesc !== undefined
+                    ? { description: resolvedDesc }
+                    : panel.description !== undefined
+                      ? {
+                          description: panel.description as unknown as string,
+                        }
+                      : {}),
+                };
+              }),
+            }
+          : rawPanels !== undefined
+            ? {
+                panels:
+                  rawPanels as unknown as readonly ExtensionWebUiPanelConfig[],
+              }
+            : {}),
+      };
+    } else {
+      resolved.webUi = rawWebUi as unknown as ExtensionWebUiConfig;
+    }
   }
 
   return resolved;

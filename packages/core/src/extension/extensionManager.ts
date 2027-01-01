@@ -99,14 +99,16 @@ import {
   maybePromptForSettings,
   prepareWorkspaceExtensionSettings,
   promptForSetting,
+  type ExtensionSetting,
+  type ExtensionSettingsPathOptions,
   type PreparedExtensionSettingsMutation,
+  type ResolvedExtensionSetting,
   validateExtensionSettingEnvVars,
 } from './extensionSettings.js';
-import type {
-  ExtensionSetting,
-  ExtensionSettingsPathOptions,
-  ResolvedExtensionSetting,
-} from './extensionSettings.js';
+import {
+  validateExtensionWebUiConfig,
+  type ExtensionWebUiConfig,
+} from './extension-web-ui.js';
 import type {
   ExtensionOriginSource,
   TelemetrySettings,
@@ -286,6 +288,7 @@ export interface ExtensionConfig {
   settings?: ExtensionSetting[];
   hooks?: { [K in HookEventName]?: HookDefinition[] };
   channels?: Record<string, ExtensionChannelConfig>;
+  webUi?: ExtensionWebUiConfig;
 }
 
 export interface ExtensionUpdateInfo {
@@ -3012,6 +3015,7 @@ export class ExtensionManager {
       }
       validateName(config.name);
       validateExtensionSettingEnvVars(config.settings);
+      validateExtensionWebUiConfig(config.webUi, extensionDir);
       return { format: 'qwen', config };
     } catch (e) {
       throw new Error(

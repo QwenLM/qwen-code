@@ -528,16 +528,27 @@ export {
   useWebShellSlotRegistry,
   type WebShellSlotProviderProps,
 } from './plugins/WebShellSlotProvider';
+export {
+  createExtensionWebUiPlugin,
+  ExtensionWebUiSandbox,
+  type CreateExtensionWebUiPluginOptions,
+  type ExtensionWebUiPluginSource,
+  type ExtensionWebUiSandboxProps,
+} from './plugins/ExtensionWebUiSandbox';
 export type {
   WebShellArtifactActionSlotProps,
   WebShellArtifactActionSurface,
   WebShellChangesLensSlotProps,
   WebShellDiffLineAnnotationSlotProps,
   WebShellDiffLineType,
+  WebShellExtensionDetailSectionSlotProps,
   WebShellFileActionSlotProps,
   WebShellFileActionSurface,
   WebShellMarkdownFenceSlotProps,
   WebShellOpenPluginTabRequest,
+  WebShellPluginManagerTabPanelSlotProps,
+  WebShellPluginManagerTabTriggerDescriptor,
+  WebShellPluginManagerTabTriggerSlotProps,
   WebShellRightPanelEmptyActionSlotProps,
   WebShellRightPanelMenuItemDescriptor,
   WebShellRightPanelMenuItemSlotProps,

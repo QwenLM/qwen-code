@@ -434,6 +434,7 @@ import type {
   DaemonWorkspaceExtensionsStatus,
   DaemonWorkspaceExtensionSummaries,
   DaemonExtensionEntry,
+  DaemonExtensionWebUiPanelContent,
   ExtensionMutationResponse,
   ExtensionInstallRequest,
   ExtensionArchiveInstallRequest,
@@ -2592,6 +2593,17 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonExtensionEntry>(
       `/workspace/extensions/${urlEncode(name)}/details`,
       'GET /workspace/extensions/:name/details',
+      { mode: 'rest' },
+    );
+  }
+
+  async workspaceExtensionWebUiPanel(
+    name: string,
+    panelId: string,
+  ): Promise<DaemonExtensionWebUiPanelContent> {
+    return await this.jsonRequest<DaemonExtensionWebUiPanelContent>(
+      `/workspace/extensions/${urlEncode(name)}/web-ui/panels/${urlEncode(panelId)}`,
+      'GET /workspace/extensions/:name/web-ui/panels/:panelId',
       { mode: 'rest' },
     );
   }

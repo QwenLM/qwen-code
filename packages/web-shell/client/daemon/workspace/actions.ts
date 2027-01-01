@@ -876,6 +876,17 @@ export function createDaemonWorkspaceActions({
       );
     },
 
+    async loadExtensionWebUiPanel(name, panelId) {
+      const client = requireClient(
+        getClient,
+        'Load extension Web UI panel failed',
+      );
+      return withActionTimeout(
+        client.workspaceExtensionWebUiPanel(name, panelId),
+        'Load extension Web UI panel timed out',
+      );
+    },
+
     async loadToolsStatus() {
       const client = requireClient(getClient, 'Load tools failed');
       return withActionTimeout(client.workspaceTools(), 'Load tools timed out');

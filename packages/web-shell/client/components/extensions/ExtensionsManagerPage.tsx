@@ -46,6 +46,8 @@ import {
   filterExtensions,
   preserveSelectedExtensionName,
 } from './extensions-manager-logic';
+import { ExtensionDetailWebUiSection } from '../../plugins/ExtensionWebUiSandbox';
+import { ExtensionDetailSectionsSlot } from '../../plugins/PluginManagerSlots';
 import { Alert, AlertDescription } from '../ui/alert';
 import {
   ManagementNotice,
@@ -1692,6 +1694,22 @@ function NativeExtensionsManagerPage({
                     />
                   </CardContent>
                 </Card>
+                <ExtensionDetailWebUiSection
+                  extensionName={selectedExtension.name}
+                  details={details}
+                  workspaceCwd={targetWorkspaceCwd}
+                  loadPanelHtml={(panelId) =>
+                    actions.loadExtensionWebUiPanel(
+                      selectedExtension.name,
+                      panelId,
+                    )
+                  }
+                />
+                <ExtensionDetailSectionsSlot
+                  extension={selectedExtension}
+                  details={details}
+                  workspaceCwd={targetWorkspaceCwd}
+                />
               </TabsContent>
               <TabsContent value="commands" className="pt-4">
                 <CapabilityList

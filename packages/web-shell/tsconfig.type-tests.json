@@ -28,6 +28,7 @@
     "client/plugins/SlotIntegration.test.tsx",
     "client/plugins/Slice2Integration.test.tsx",
     "client/plugins/Slice3Integration.test.tsx",
+    "client/plugins/Slice4Integration.test.tsx",
     "client/components/right-panel/right-panel-registry.test.ts"
   ],
   "exclude": ["node_modules", "dist"]

@@ -74,6 +74,7 @@ import type {
   DaemonWorkspaceExtensionsStatus,
   DaemonWorkspaceExtensionSummaries,
   DaemonExtensionEntry,
+  DaemonExtensionWebUiPanelContent,
   DaemonWorkspaceFile,
   DaemonWorkspaceFileBytes,
   DaemonWorkspaceFileEditRequest,
@@ -811,6 +812,10 @@ export interface DaemonWorkspaceActions
   loadExtensionsStatus(): Promise<DaemonWorkspaceExtensionsStatus>;
   loadExtensionSummaries(): Promise<DaemonWorkspaceExtensionSummaries>;
   loadExtensionDetails(name: string): Promise<DaemonExtensionEntry>;
+  loadExtensionWebUiPanel(
+    name: string,
+    panelId: string,
+  ): Promise<DaemonExtensionWebUiPanelContent>;
 
   // Tools
   preheatAcp(timeoutMs?: number): Promise<DaemonWorkspaceAcpPreheatResult>;
