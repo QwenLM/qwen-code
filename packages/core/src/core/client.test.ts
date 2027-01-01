@@ -55,6 +55,7 @@ import {
 } from './contentGenerator.js';
 import { BaseLlmClient } from './baseLlmClient.js';
 import { MemoryManager } from '../memory/manager.js';
+import { TurnToolCallCap } from '../services/turn-tool-call-cap.js';
 import { getAutoMemorySnapshot } from '../memory/request-context.js';
 import { buildAgentContentGeneratorConfig } from '../models/content-generator-config.js';
 import { LlmChat, userContentPushSnapshotKey } from './llm-chat.js';
@@ -2492,6 +2493,22 @@ describe('Gemini Client (client.ts)', () => {
           );
       },
     );
+    it('records the submitted skill separately from the expanded model input', async () => {
+      const skillInvocation = {
+        displayText: '/probe sample',
+        skillActivation: { trigger: 'manual', source: 'user' },
+      } as const;
+      await run([{ text: 'expanded body' }], 'skill-turn', {
+        type: SendMessageType.UserQuery,
+        skillInvocation,
+      });
+      expect(recorder.recordUserMessage).toHaveBeenCalledExactlyOnceWith(
+        [{ text: 'expanded body' }],
+        undefined,
+        { ...skillInvocation, hookContext: '' },
+        'skill-turn',
+      );
+    });
     it('uses each Goal permit identity even when the foreground prompt id is reused', async () => {
       recorder.recordGoalRuntimeMessage = vi.fn();
       for (const turnId of ['goal-one', 'goal-two']) {
@@ -3343,6 +3360,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(await refreshOver(currentHistory, [])).toHaveBeenCalledWith(
         currentHistory.slice(1),
         undefined,
+        { preserveCountedPrompt: true },
       );
     });
 
@@ -3366,6 +3384,7 @@ describe('Gemini Client (client.ts)', () => {
       expect(setHistory).toHaveBeenCalledWith(
         [newPrelude, ...currentHistory.slice(2)],
         undefined,
+        { preserveCountedPrompt: true },
       );
       const reinstalled = vi.mocked(setHistory).mock.calls[0]![0] as Content[];
       expect(findApiHistoryPromptIndex(reinstalled, 'S########1')).toBe(1);
@@ -3555,6 +3574,7 @@ describe('Gemini Client (client.ts)', () => {
     it('keeps a restorable question last when refreshing its working directory', async () => {
       vi.mocked(mockConfig.getRestoreAskUserQuestion).mockReturnValue(true);
       await resumeDanglingQuestion();
+      const setHistory = vi.spyOn(client.getChat(), 'setHistory');
       const before = client.getChat().peekLastHistoryEntry();
       const call = before?.parts?.find(
         (part) => part.functionCall,
@@ -3562,6 +3582,9 @@ describe('Gemini Client (client.ts)', () => {
 
       await client.addWorkingDirectoryChangedContext('/old', '/new');
 
+      expect(setHistory.mock.calls.at(-1)?.[2]).toEqual({
+        preserveCountedPrompt: true,
+      });
       const history = client.getChat().getHistoryShallow();
       expect(
         history.at(-1)?.parts?.find((part) => part.functionCall)?.functionCall,
@@ -7958,7 +7981,7 @@ Other open files:
         });
         return new Promise(() => {});
       });
-      vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+      vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
       mockTurnRunFn.mockImplementation(() =>
         (async function* () {
           yield { type: 'content', value: 'Hello' };
@@ -10101,7 +10124,7 @@ Other open files:
 
     /** Makes the tool-call cap trip on the first stream event. */
     const tripToolCallCap = () =>
-      vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+      vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
     const loopTurn = (promptId: string) => {
       mockTurnRunFn.mockReturnValue(textTurn('looping'));
       return run([{ text: 'trigger a loop' }], promptId, {
@@ -13609,7 +13632,7 @@ Other open files:
 
       it('fires the final MessageDisplay flush when the tool-call cap trips mid-stream', async () => {
         const mockMessageBus = displayBus();
-        vi.spyOn(client['toolCallCap'], 'check').mockReturnValue(true);
+        vi.spyOn(TurnToolCallCap.prototype, 'check').mockReturnValue(true);
         mockTurnRunFn.mockReturnValue(textTurn('Hello, world.'));
 
         await run([{ text: 'trigger the cap' }], 'prompt-message-display-cap');

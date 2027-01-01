@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import prStateStyles from '../SessionPrStateIcon.module.css';
 import { SessionActionSheet } from './SessionActionSheet';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 
@@ -383,5 +384,181 @@ describe('SessionDetailsTooltip stack chain', () => {
     expect(
       document.querySelector('[data-web-shell-session-details-stack]'),
     ).toBeNull();
+  });
+
+  it('shows PR lifecycle icons, blocking signal dots, and accessible status summaries on stack entries', async () => {
+    vi.useFakeTimers();
+    const stackWithStatuses = {
+      position: 2,
+      size: 5,
+      entries: [
+        {
+          sessionId: 's-1',
+          label: '#101',
+          current: false,
+          pr: {
+            number: 101,
+            url: 'https://github.com/o/r/pull/101',
+            state: 'merged' as const,
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing' as const,
+              failingChecksTotal: 2,
+            },
+          },
+          onOpen: vi.fn(),
+        },
+        {
+          sessionId: 's-2',
+          label: '#102',
+          current: true,
+          pr: {
+            number: 102,
+            url: 'https://github.com/o/r/pull/102',
+            state: 'open' as const,
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing' as const,
+              failingChecksTotal: 2,
+            },
+          },
+        },
+        {
+          sessionId: 's-3',
+          label: '#103',
+          current: false,
+          pr: {
+            number: 103,
+            url: 'https://github.com/o/r/pull/103',
+            state: 'open' as const,
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              isDraft: true,
+              reviewDecision: 'changes_requested' as const,
+            },
+          },
+          onOpen: vi.fn(),
+        },
+        {
+          sessionId: 's-4',
+          label: '#104',
+          current: false,
+          pr: {
+            number: 104,
+            url: 'https://github.com/o/r/pull/104',
+            state: 'closed' as const,
+          },
+          onOpen: vi.fn(),
+        },
+        {
+          sessionId: 's-5',
+          label: '#105',
+          current: false,
+          pr: {
+            number: 105,
+            url: 'https://github.com/o/r/pull/105',
+          },
+          onOpen: vi.fn(),
+        },
+      ],
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <SessionDetailsTooltip
+            session={{ sessionId: 's-2', workspaceCwd: '/work/qwen-code' }}
+            label="Stacked child"
+            time=""
+            completedUnread={false}
+            stack={stackWithStatuses}
+          >
+            <button type="button">Stacked child</button>
+          </SessionDetailsTooltip>
+        </I18nProvider>,
+      );
+    });
+
+    await openTooltip(container);
+    const row = document.querySelector(
+      '[role="dialog"] [data-web-shell-session-details-stack]',
+    )!;
+    const buttons = Array.from(
+      row.querySelectorAll<HTMLButtonElement>(
+        'button[data-web-shell-session-details-stack-member]',
+      ),
+    );
+    expect(buttons).toHaveLength(4);
+
+    // #101: merged icon, no blocking dot even with stale failing checks
+    expect(
+      buttons[0]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateMerged),
+    ).toBe(true);
+    expect(
+      buttons[0]!.querySelector(
+        '[data-web-shell-session-details-stack-signal]',
+      ),
+    ).toBeNull();
+    expect(buttons[0]!.getAttribute('aria-label')).toBe(
+      'Open stacked session: #101 · Merged',
+    );
+    expect(buttons[0]!.getAttribute('title')).toBe('#101 · Merged');
+
+    // #102 (current): open green icon + danger CI dot + sr-only status
+    const current = row.querySelector<HTMLElement>(
+      '[data-web-shell-session-details-stack-current]',
+    )!;
+    expect(
+      current
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateOpen),
+    ).toBe(true);
+    const currentDot = current.querySelector(
+      '[data-web-shell-session-details-stack-signal]',
+    );
+    expect(
+      currentDot?.getAttribute('data-web-shell-session-details-stack-signal'),
+    ).toBe('ci');
+    expect(currentDot?.getAttribute('data-pr-tone')).toBe('danger');
+    expect(current.getAttribute('title')).toBe('#102 · Checks failing (2)');
+    expect(current.textContent).toContain('#102 (current)');
+    expect(current.querySelector('.sr-only')?.textContent).toBe(
+      ' · Checks failing (2)',
+    );
+
+    // #103: draft icon + warning changes_requested dot + combined summary
+    expect(
+      buttons[1]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateDraft),
+    ).toBe(true);
+    expect(
+      buttons[1]!
+        .querySelector('[data-web-shell-session-details-stack-signal]')
+        ?.getAttribute('data-pr-tone'),
+    ).toBe('warning');
+    expect(buttons[1]!.getAttribute('aria-label')).toBe(
+      'Open stacked session: #103 · Draft · Changes requested',
+    );
+
+    // #104: closed icon, no dot
+    expect(
+      buttons[2]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateClosed),
+    ).toBe(true);
+    expect(buttons[2]!.getAttribute('title')).toBe('#104 · Closed');
+
+    // #105: state-less PR keeps neutral icon and bare label (never guessed as open)
+    const unknownIcon = buttons[3]!.querySelector('svg');
+    expect(unknownIcon).not.toBeNull();
+    expect(unknownIcon?.getAttribute('class') ?? '').not.toContain(
+      'sessionPrState',
+    );
+    expect(buttons[3]!.getAttribute('aria-label')).toBe(
+      'Open stacked session: #105',
+    );
   });
 });

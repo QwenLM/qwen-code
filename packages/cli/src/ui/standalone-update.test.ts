@@ -1186,8 +1186,6 @@ describe('standalone-update', () => {
           installedManifest,
         );
         const backup = `${standaloneDir}.old`;
-        fs.mkdirSync(backup);
-        fs.writeFileSync(path.join(backup, 'sentinel'), 'backup');
         await serveArchive({
           runnable: true,
           runtime,
@@ -1197,6 +1195,10 @@ describe('standalone-update', () => {
             ? 'console.log("1.2.3");'
             : 'console.log("synthetic-secret-version");',
         });
+        fs.cpSync(path.join(tempDir, 'fixture', 'qwen-code'), backup, {
+          recursive: true,
+        });
+        fs.writeFileSync(path.join(backup, 'sentinel'), 'backup');
         rmSyncFailures.smoke = true;
         try {
           if (valid) {
@@ -1900,6 +1902,17 @@ describe('standalone-update', () => {
         fs.writeFileSync(
           path.join(installed, 'manifest.json'),
           originalManifest,
+        );
+        vi.stubEnv('QWEN_HOME', path.join(testRoot, 'home'));
+        vi.stubEnv('QWEN_MANAGED_LOCAL_RUNTIME_DIR', undefined);
+        fs.mkdirSync(path.join(installed, 'lib'));
+        fs.writeFileSync(path.join(installed, 'lib', 'cli.js'), '');
+        fs.writeFileSync(
+          path.join(installed, 'lib', 'package.json'),
+          JSON.stringify({
+            managedRuntimeVersion: '0.1.0',
+            managedRuntimeAdoption: 1,
+          }),
         );
 
         await expect(performStandaloneUpdate(installed, '0.0.9')).resolves.toBe(

@@ -296,6 +296,7 @@ export interface DaemonSessionGoalStagesResponse {
 }
 
 export type * from './session-team-types.js';
+export type * from './session-swarm-types.js';
 
 export interface DaemonWorkspaceSessionGoal extends GoalStateResponse {
   source: 'live' | 'persisted';
@@ -654,6 +655,14 @@ export interface DaemonGitBranchesResult {
 export type {
   DaemonGitWorktree,
   DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernateBuildOutputs,
+  DaemonGitWorktreeHibernateDependencies,
+  DaemonGitWorktreeHibernateDependencyRootKind,
+  DaemonGitWorktreeHibernatePreviewResult,
+  DaemonGitWorktreeHibernateRestoreRequirements,
+  DaemonGitWorktreeHibernateSnapshot,
   DaemonGitWorktreeRemoveResult,
   DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
@@ -1012,6 +1021,7 @@ export interface DaemonUpdateStatus {
   currentVersion?: string;
   latestVersion?: string;
   canInstall: boolean;
+  canAdoptRuntime?: boolean;
   instructions?: string[];
   message?: string;
 }
@@ -1601,6 +1611,20 @@ export interface DaemonStatusReport {
   /** Present only when requested with `detail=full`. */
   full?: {
     sessions: DaemonStatusReportSession[];
+    processOwnership?: Array<{
+      workspaceCwd: string;
+      pid: number;
+      sampledAt: number;
+      rssBytes?: number;
+      sessionIds: string[];
+      shellRoots?: Array<{
+        sessionId: string;
+        agentId: string | null;
+        callId?: string;
+        pid: number;
+        rssBytes?: number;
+      }>;
+    }>;
     /**
      * Which workspace `full.workspace` diagnostics describe. Present only when
      * requested with `?workspace=`; absent for the default primary read.
@@ -1990,6 +2014,9 @@ export interface DaemonSessionSummary {
   scheduledTaskPending?: boolean;
   clientCount?: number;
   hasActivePrompt?: boolean;
+  /** A shell or other side request is currently running in the session.
+   * Absent when none is active; never false. Absent on older daemons. */
+  hasActiveSideRequest?: boolean;
   /** Prompts admitted but not yet finished (running + queued); flips at
    * admission, before the active flag. Absent on older daemons. */
   pendingPromptCount?: number;
@@ -3865,6 +3892,14 @@ export interface DaemonSessionSavedWorkflowDetail {
   script: string;
   /** Parsed meta block, or null when the script declares none or it is malformed. */
   meta: DaemonSavedWorkflowMeta | null;
+  /** Unvalidated literal meta.inputs for the launch form, never executed. */
+  inputs?: unknown;
+  preview?: {
+    agentCallSites: number;
+    argsMaxDepth: number;
+    warningAgents: number;
+    warningTokens: number;
+  };
   /** Why `meta` is null although a meta block is present. */
   metaError?: string;
 }
@@ -3900,6 +3935,8 @@ export interface DaemonSessionAgentTaskStatus {
   outputFile?: string;
   subagentType?: string;
   isBackgrounded: boolean;
+  /** A teammate can be waiting for input while its lifecycle is still running. */
+  isIdle?: boolean;
   error?: string;
   resumeBlockedReason?: string;
   stats?: { totalTokens: number; toolUses: number; durationMs: number };
@@ -4817,6 +4854,19 @@ export interface DaemonSkillMutationResult {
   archiveSha256?: string;
   activationWarning?: string;
 }
+
+export type {
+  DaemonSkillSourceMetadata,
+  DaemonSkillFileEntry,
+  DaemonSkillFilesResult,
+  DaemonSkillFileContent,
+  DaemonSkillCreateRequest,
+  DaemonSkillFileWriteRequest,
+  DaemonSkillFileWriteResult,
+  DaemonSkillFileDeleteResult,
+  DaemonSkillRefreshSummary,
+  DaemonSkillSourceRefreshResult,
+} from './skill-files-types.js';
 
 export type {
   DaemonSettingDescriptor,
@@ -6335,6 +6385,12 @@ export type PermissionOutcome =
 export interface PermissionResponse {
   /** Execution permission displayed when approving a DAC plan. */
   expectedPlanExecutionMode?: string;
+  /** Execution approval mode chosen by the user on the plan approval card. */
+  planExecutionMode?: string;
+  /** Optional model service id chosen by the user for plan sub-session execution. */
+  subSessionModel?: string;
+  /** Optional reasoning effort chosen by the user for plan sub-session execution. */
+  subSessionReasoningEffort?: ReasoningSelection;
   outcome: PermissionOutcome;
   /** Answers to ask_user_question, keyed by its `answerKey`. */
   answers?: Record<string, string>;

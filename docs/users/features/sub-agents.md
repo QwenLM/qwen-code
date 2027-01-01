@@ -41,7 +41,7 @@ Codex runs unattended. Without an agent override, default, plan, and auto sessio
 
 ## Fork Subagent
 
-In addition to named subagents, Qwen Code supports **forking** — selected explicitly with `subagent_type: "fork"`. A fork inherits the parent's full conversation context and normally runs detached in the background. Forks work in both interactive and headless sessions; headless forks always use the background path. Omitting `subagent_type` does **not** fork; it launches the general-purpose subagent. Top-level regular subagents run in the background by default and deliver their results through completion notifications. Set `agents.defaultBackground: false` in settings to prefer foreground execution globally (requires restart), or `run_in_background: false` for an individual call. The explicit argument takes precedence over the definition's `background` field, which takes precedence over the setting.
+In addition to named subagents, Qwen Code supports **forking** — selected explicitly with `subagent_type: "fork"`. A fork inherits the parent's full conversation context and always runs in the background, in interactive and headless sessions: it is listed with the other background tasks, it can ask for approval, and its result arrives through a completion notification. Omitting `subagent_type` does **not** fork; it launches the general-purpose subagent. Top-level regular subagents run in the background by default and deliver their results through completion notifications. Set `agents.defaultBackground: false` in settings to prefer foreground execution globally (requires restart), or `run_in_background: false` for an individual call. The explicit argument takes precedence over the definition's `background` field, which takes precedence over the setting.
 
 ## Fork Context with `fork_turns`
 
@@ -414,7 +414,7 @@ disallowedTools:
 
 If both `tools` and `disallowedTools` are set, the allowlist is applied first, then the blocklist removes from that set.
 
-**MCP tools** follow the same rules. If a subagent has no `tools` list, it inherits all MCP tools from the parent session. If a subagent has an explicit `tools` list, it only gets MCP tools that are explicitly named in that list.
+**MCP tools** follow the same access rules. A fresh built-in `general-purpose` worker can [discover deferred MCP tools on demand](context-cost.md#when-a-fresh-subagent-starts-with-a-large-prompt) in `direct` mode. Custom subagents that omit `tools` or use `tools: ["*"]` still receive the inherited MCP schemas up front. With an explicit allowlist, only the named MCP tools are available.
 
 The `disallowedTools` field supports MCP server-level patterns:
 

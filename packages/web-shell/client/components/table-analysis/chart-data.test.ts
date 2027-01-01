@@ -11,6 +11,7 @@ it.each([
     const sample = chartSample({
       source: 'CSV',
       totalRows: 1000,
+      totalColumns: 50,
       returnedRows: 200,
       filteredRows: 120,
       previewTruncated: true,
@@ -22,6 +23,7 @@ it.each([
     });
     expect(sample.scope).toStrictEqual({
       totalRows: 1000,
+      totalColumns: 50,
       returnedRows: 200,
       filteredRows: 120,
       previewTruncated: true,

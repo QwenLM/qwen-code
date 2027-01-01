@@ -136,6 +136,10 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
         }
         sources = Map.copyOf(registry);
         platformSource = platforms.isEmpty() ? null : platforms.getFirst();
+        if (hasPlatformPackages() && !supported()) {
+            throw new IllegalStateException("Platform packages need qwen.managed-agent.extensions.enabled"
+                    + " and qwen.managed-agent.extensions.artifact-directory");
+        }
         skillSources = new TreeMap<>(registry).values().stream().filter(ManagedSkillCatalogSource.class::isInstance)
                 .map(ManagedSkillCatalogSource.class::cast).toList();
     }

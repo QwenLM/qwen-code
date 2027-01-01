@@ -54,7 +54,6 @@ import {
   type PersistedWorkspaceHistory,
   type ResolveHistory,
 } from '../../persisted-workspace-history.js';
-import { assertSessionArchiveReadIdentity } from '@qwen-code/qwen-code-core/services/session-archive-write-fence.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import * as crypto from 'node:crypto';
 import * as fsp from 'node:fs/promises';
@@ -781,7 +780,7 @@ export function registerSessionTranscriptRoutes(
       await verifyHistorySession(source, storedId, 'archived');
       throw new SessionArchivedError(id);
     }
-    const { file, identity } = await verifyHistorySession(
+    const { assertUnchanged } = await verifyHistorySession(
       source,
       storedId,
       'active',
@@ -790,10 +789,15 @@ export function registerSessionTranscriptRoutes(
       read(storedId, source.assertAvailable),
     );
     const latest = await source.assertCurrent(id);
-    if (latest?.storedId !== storedId || latest.state !== 'active') {
+    if (
+      latest?.storedId !== storedId ||
+      latest.state !== 'active' ||
+      latest.root !== selected.root ||
+      latest.shadowed !== selected.shadowed
+    ) {
       throw new SessionTranscriptChangedError();
     }
-    assertSessionArchiveReadIdentity(file, identity, true);
+    assertUnchanged();
     return result;
   };
 
@@ -1068,9 +1072,20 @@ export function registerSessionTranscriptRoutes(
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
       if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
+      const anchorMode =
+        cursor !== undefined
+          ? 'cursor'
+          : atRecordId !== undefined
+            ? 'at_record_id'
+            : beforeRecordId !== undefined
+              ? 'before_record_id'
+              : 'none';
       sendBridgeError(res, err, {
         route,
         sessionId,
+        anchorMode,
+        ...(direction ? { direction } : {}),
+        hasSnapshot: snapshot !== undefined,
       });
     }
   };
@@ -1291,7 +1306,12 @@ export function registerSessionTranscriptRoutes(
       sendTranscriptRoutePayload(res, payload);
     } catch (err) {
       if (sendHistoryAccessError(res, err, workspaceRegistry)) return;
-      sendBridgeError(res, err, { route, sessionId });
+      sendBridgeError(res, err, {
+        route,
+        sessionId,
+        hasSnapshot: snapshot !== undefined,
+        ...(start !== undefined ? { start } : {}),
+      });
     }
   };
 

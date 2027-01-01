@@ -289,6 +289,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(
       container.querySelector('[data-web-shell-rail-settings]'),
     ).toBeNull();
+    expect(container.querySelector('button[aria-label="Settings"]')).toBeNull();
     const moreTrigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-rail-more-trigger]',
     )!;
@@ -480,6 +481,27 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     }
   });
 
+  it.each([false, true])(
+    'uses railFooter for the compact More button (collapsed: %s)',
+    (collapsed) => {
+      const { container } = mountSidebar({
+        collapsed,
+        footer: {
+          items: ['settings'],
+          slots: { railFooter: <span>AC</span> },
+        },
+      });
+      const trigger = container.querySelector(
+        '[data-web-shell-rail-more-trigger]',
+      )!;
+      expect(trigger.textContent).toBe('AC');
+      expect(
+        trigger.querySelector('[data-testid="qwen-brand-mark"]'),
+      ).toBeNull();
+      expect(trigger.getAttribute('aria-label')).toBe('More');
+    },
+  );
+
   it('supports all five structured footer.slots across expanded unified dock and collapsed single-icon rail', () => {
     const slots = {
       above: () => <div data-testid="slot-above">Quota</div>,
@@ -507,6 +529,7 @@ describe('WebShellSidebar custom primary rail, hover preview, settings promotion
     expect(dock.querySelector('[data-testid="slot-primary"]')).not.toBeNull();
     expect(dock.querySelector('[data-testid="slot-actions"]')).not.toBeNull();
     expect(dock.querySelector('[data-web-shell-rail-settings]')).toBeNull();
+    expect(dock.querySelector('button[aria-label="Settings"]')).toBeNull();
 
     const expandedTrigger = dock.querySelector<HTMLButtonElement>(
       '[data-web-shell-rail-more-trigger]',

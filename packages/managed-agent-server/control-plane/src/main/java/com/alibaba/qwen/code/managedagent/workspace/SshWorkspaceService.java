@@ -146,8 +146,11 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
 
     public void verify(ContextBinding binding) {
         verifyBinding(binding);
-        var storage = runtimeStorage(binding);
-        var result = probe(configuredNode(storage.nodeId()), storage.mountRoot(), binding.getCwdRelative());
+        verifyStorage(runtimeStorage(binding), binding.getCwdRelative(), false);
+    }
+
+    private void verifyStorage(SshRuntimeStorage storage, String cwd, boolean readOnlyCwd) {
+        var result = probe(configuredNode(storage.nodeId()), storage.mountRoot(), cwd, readOnlyCwd);
         if (!storage.registration().get("identity").equals(result.get("identity"))
                 || !storage.registration().get("marker").equals(result.get("marker"))) {
             throw unavailable();
@@ -245,6 +248,21 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         } catch (RuntimeBrokerException failure) {
             throw new ManagedAgentException(409, "workspace_file_scope_changed", "Workspace file scope changed.");
         }
+        if ("capabilities".equals(git.get("operation")) && Map.of("workspaceGit", 1).equals(result)) {
+            var storage = runtimeStorage(binding);
+            if (!target.qwenVersion().equals(configuredNode(storage.nodeId()).qwenVersion())) {
+                throw unavailable();
+            }
+            try {
+                verifyStorage(storage, binding.getCwdRelative(), true);
+            } catch (ManagedAgentException failure) {
+                if ("ssh_runtime_version_mismatch".equals(failure.getCode())) {
+                    throw new ManagedAgentException(502, "workspace_git_unavailable", "Workspace Git worker version mismatch.");
+                }
+                throw failure;
+            }
+            return result;
+        }
         if (!target.qwenVersion().equals(result.get("qwenVersion"))) {
             throw new ManagedAgentException(502, "workspace_git_unavailable", "Workspace Git worker version mismatch.");
         }
@@ -340,12 +358,19 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
     }
 
     private Map<String, Object> probe(SshSettings.Node node, String root, String cwd) {
+        return probe(node, root, cwd, false);
+    }
+
+    private Map<String, Object> probe(SshSettings.Node node, String root, String cwd, boolean readOnlyCwd) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("SSH probe cannot run in a database transaction");
         }
         var request = request(node, "probe");
         request.put("root", root);
         request.put("cwdRelative", cwd);
+        if (readOnlyCwd) {
+            request.put("readOnlyCwd", true);
+        }
         request.put("allowedRoots", node.allowedRoots());
         var result = connections().bootstrap(node.runtimeNode(), request);
         if (!node.qwenVersion().equals(result.get("qwenVersion"))) {
@@ -375,7 +400,7 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
         }
     }
 
-    private void register(String tenant, String actor, String id) {
+    void register(String tenant, String actor, String id) {
         String owner = UUID.randomUUID().toString();
         Intent intent = store.claim(tenant, actor, id, owner);
         if (intent == null) {
@@ -388,6 +413,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
             }
             var result = probe(node, intent.path(), ".");
             Map<String, Object> identity = SshWorkspaceStore.object(result, "identity");
+            if (!Set.of("root", "hostId", "device", "inode", "birthTime").equals(identity.keySet())) {
+                throw unavailable();
+            }
             Map<String, Object> marker = new LinkedHashMap<>(identity);
             marker.put("version", 2);
             marker.put("tenantId", tenant);
@@ -396,6 +424,9 @@ public class SshWorkspaceService implements AutoCloseable, AcceptanceEvidence,
             Map<String, Object> registration = new LinkedHashMap<>();
             registration.put("nodeId", intent.nodeId());
             if (result.get("platform") instanceof String platform && !platform.isBlank()) {
+                if (platform.length() > 64) {
+                    throw unavailable();
+                }
                 registration.put("platform", platform);
             }
             registration.put("identity", identity);

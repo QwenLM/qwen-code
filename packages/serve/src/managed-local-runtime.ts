@@ -50,6 +50,8 @@ export interface ManagedLocalRuntime {
   runtimeVersion?: string;
   protocolVersion?: number;
   source?: ManagedLocalRuntimeSource;
+  requiresIsolatedDatabase?: boolean;
+  adopted?: boolean;
   fallbackFrom?: ManagedLocalRuntimeFallback;
 }
 
@@ -62,6 +64,8 @@ export interface ResolvedManagedRuntimeTarget {
 
 export interface ResolveManagedLocalRuntimeOptions {
   bundledManifest?: unknown;
+  preferBundledCacheFallback?: boolean;
+  cacheOnly?: boolean;
 }
 
 const DEFAULT_LEGACY_PROTOCOL_VERSION = 1;
@@ -105,6 +109,15 @@ export function parseBundledManagedRuntimeManifest(
       );
     }
     pinnedRuntimeVersion = rawRuntimeVersion;
+  } else if (
+    typeof cliVersion !== 'string' ||
+    cliVersion.length === 0 ||
+    cliVersion.length > 128 ||
+    valid(cliVersion) !== cliVersion
+  ) {
+    throw new Error(
+      `Embedded Managed runtime manifest has invalid CLI version fallback: ${String(cliVersion)}.`,
+    );
   }
   const rawServerSha256 = record['serverSha256'];
   let pinnedServerSha256: string | undefined;
@@ -134,7 +147,6 @@ export function parseBundledManagedRuntimeManifest(
 
 function isDevCheckoutMode(cliEntry: string): boolean {
   if (process.env['DEV'] === 'true') return true;
-  if (cliEntry.endsWith('.ts')) return true;
   const normalized = cliEntry.replace(/\\/g, '/');
   const marker = '/packages/cli/';
   const index = normalized.lastIndexOf(marker);
@@ -419,7 +431,7 @@ async function assertPathNotSymlinkIfExists(targetPath: string): Promise<void> {
   }
 }
 
-async function verifyRuntimeDirectory(params: {
+export async function verifyRuntimeDirectory(params: {
   directory: string;
   target: string;
   expectedProtocolVersion: number;
@@ -590,7 +602,7 @@ async function findCompatibleCachedRuntime(params: {
   runtimeRoot: string;
   target: string;
   runtimeTarget: ResolvedManagedRuntimeTarget;
-  systemJava: string;
+  systemJava?: string;
   devMode: boolean;
 }): Promise<FallbackScanResult> {
   let versionEntries: string[];
@@ -712,6 +724,12 @@ export async function resolveManagedLocalRuntime(
   }
   if (!cliEntry) throw new Error('Cannot determine the installed CLI entry.');
   const entry = await realpath(cliEntry);
+  if (/\.[cm]?tsx?$/iu.test(entry)) {
+    throw new Error(
+      `Managed local serve requires a built JavaScript CLI entry, not TypeScript source (${entry}). ` +
+        'Run "npm run dev:managed-local" (or "npm run dev:managed-agent" for source-mode harness with external Spring).',
+    );
+  }
   const cliVersion = await getServeHost().getVersion();
   const runtimeTarget = parseBundledManagedRuntimeManifest(
     options?.bundledManifest ?? bundledRuntimeManifest,
@@ -731,6 +749,33 @@ export async function resolveManagedLocalRuntime(
   let systemJava: string | undefined;
   let fallbackFrom: ManagedLocalRuntimeFallback | undefined;
 
+  let adopted = false;
+  if (
+    directory &&
+    path.isAbsolute(directory) &&
+    valid(runtimeTarget.runtimeVersion) === runtimeTarget.runtimeVersion
+  ) {
+    const marker = path.join(installed, '.adopted-runtime');
+    let markerMatches = false;
+    try {
+      const info = await lstat(marker);
+      markerMatches =
+        info.isFile() &&
+        info.uid === process.getuid?.() &&
+        (info.mode & 0o077) === 0 &&
+        (await readFile(marker, 'utf8')) === path.resolve(directory);
+    } catch {
+      // An unavailable or unreadable adoption marker means this path is not
+      // adopted; continue with the verified explicit runtime.
+    }
+    if (markerMatches) {
+      await assertPathNotSymlinkIfExists(runtimeRoot);
+      await assertPathNotSymlinkIfExists(path.dirname(installed));
+      await assertPathNotSymlinkIfExists(installed);
+      directory = installed;
+      adopted = true;
+    }
+  }
   if (directory === undefined) {
     const colocated = path.join(path.dirname(entry), 'managed-runtime');
     try {
@@ -748,6 +793,37 @@ export async function resolveManagedLocalRuntime(
       } catch (installedError) {
         if ((installedError as NodeJS.ErrnoException).code !== 'ENOENT') {
           throw installedError;
+        }
+        if (
+          options?.preferBundledCacheFallback &&
+          runtimeTarget.pinnedServerSha256 === undefined
+        ) {
+          const cached = await findCompatibleCachedRuntime({
+            runtimeRoot,
+            target,
+            runtimeTarget,
+            devMode,
+          });
+          if (cached.candidate) {
+            if (isStrictRuntimeMode()) {
+              throw new Error(
+                `A verified compatible local runtime cache v${cached.candidate.runtimeVersion} (protocolVersion=${cached.candidate.protocolVersion}) is installed, but fallback is disabled by QWEN_MANAGED_LOCAL_STRICT_RUNTIME. Unset QWEN_MANAGED_LOCAL_STRICT_RUNTIME to reuse it.`,
+              );
+            }
+            return {
+              java: cached.candidate.java,
+              serverJar: cached.candidate.serverJar,
+              cliEntry: entry,
+              serverSha256: cached.candidate.serverSha256,
+              runtimeVersion: cached.candidate.runtimeVersion,
+              protocolVersion: cached.candidate.protocolVersion,
+              source: 'fallback',
+              ...(devMode ? { requiresIsolatedDatabase: true } : {}),
+            };
+          }
+        }
+        if (options?.cacheOnly) {
+          throw new Error('No compatible Managed runtime cache is available.');
         }
         systemJava = await resolveSystemJava();
         try {
@@ -805,6 +881,7 @@ export async function resolveManagedLocalRuntime(
               runtimeVersion: scan.candidate.runtimeVersion,
               protocolVersion: scan.candidate.protocolVersion,
               source: 'fallback',
+              ...(devMode ? { requiresIsolatedDatabase: true } : {}),
               fallbackFrom,
             };
           }
@@ -830,8 +907,10 @@ export async function resolveManagedLocalRuntime(
     expectedProtocolVersion: runtimeTarget.protocolVersion,
     acceptedVersions,
     pinnedServerSha256:
-      source === 'installed' ? runtimeTarget.pinnedServerSha256 : undefined,
-    requireNoSymlinks: source === 'installed',
+      adopted || source === 'installed'
+        ? runtimeTarget.pinnedServerSha256
+        : undefined,
+    requireNoSymlinks: adopted || source === 'installed',
     systemJava,
     source,
     cliVersion: runtimeTarget.cliVersion,
@@ -846,6 +925,12 @@ export async function resolveManagedLocalRuntime(
     serverSha256: verified.serverSha256,
     runtimeVersion: verified.runtimeVersion,
     protocolVersion: verified.protocolVersion,
+    ...(adopted ? { adopted: true } : {}),
+    ...(devMode ||
+    (source === 'explicit' &&
+      verified.serverSha256 !== runtimeTarget.pinnedServerSha256)
+      ? { requiresIsolatedDatabase: true }
+      : {}),
     source,
   };
 }

@@ -164,7 +164,7 @@ export async function checkHostInputApproval(options: {
   const reviewInAutoMode =
     !flow.requiresUserInteraction &&
     !flow.needsRuleOrHook &&
-    shouldRunAutoModeForCall(getToolApprovalMode(config, name), name);
+    shouldRunAutoModeForCall(getToolApprovalMode(config, name, flow), name);
   const needsDetails =
     flow.finalPermission !== 'allow' ||
     modDecision?.decision === 'ask' ||
@@ -213,6 +213,7 @@ export async function checkHostInputApproval(options: {
       name === ToolNames.ASK_USER_QUESTION,
       details,
       name === ToolNames.ENTER_PLAN_MODE,
+      flow,
     )
   ) {
     return {

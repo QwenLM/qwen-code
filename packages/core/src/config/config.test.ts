@@ -191,6 +191,13 @@ function createToolMock(toolName: string) {
   return ToolMock;
 }
 
+const materializeLazyWorktreeForMcpMock = vi.hoisted(() =>
+  vi.fn().mockResolvedValue(undefined),
+);
+vi.mock('../services/lazy-worktree.js', () => ({
+  materializeLazyWorktree: materializeLazyWorktreeForMcpMock,
+}));
+
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   const mocked = {
@@ -258,6 +265,7 @@ vi.mock('../tools/tool-registry', () => {
   ToolRegistryMock.prototype.registerFactory = vi.fn();
   ToolRegistryMock.prototype.unregisterTool = vi.fn();
   ToolRegistryMock.prototype.registerPermissionDeferredFactory = vi.fn();
+  ToolRegistryMock.prototype.isPermissionDeferred = vi.fn(() => false);
   ToolRegistryMock.prototype.ensureTool = vi.fn();
   ToolRegistryMock.prototype.warmAll = vi.fn();
   ToolRegistryMock.prototype.discoverAllTools = vi.fn();
@@ -457,7 +465,11 @@ vi.mock('../telemetry/loggers.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../skills/skill-manager.js', () => {
+vi.mock('../skills/skill-manager.js', async (importOriginal) => {
+  // `runAutoSkillCuratorForConfig` anchors the curator through the real
+  // resolver, so that export has to survive this module mock.
+  const { resolveProjectSkillsAnchorRoot } =
+    await importOriginal<typeof import('../skills/skill-manager.js')>();
   const SkillManagerMock = vi.fn();
   SkillManagerMock.prototype.startWatching = vi
     .fn()
@@ -479,7 +491,7 @@ vi.mock('../skills/skill-manager.js', () => {
   SkillManagerMock.prototype.matchAndActivateByPaths = vi
     .fn()
     .mockResolvedValue([]);
-  return { SkillManager: SkillManagerMock };
+  return { SkillManager: SkillManagerMock, resolveProjectSkillsAnchorRoot };
 });
 
 vi.mock('../subagents/subagent-manager.js', () => {
@@ -4827,6 +4839,29 @@ describe('Server Config (config.ts)', () => {
       expect(config.getSettingsMcpServers()).toEqual({ a: srvA });
     });
 
+    it('materializes a pending lazy worktree before reconciling MCP servers', async () => {
+      const worktree = '/tmp/qwen-lazy-mcp-config/.qwen/worktrees/lazy';
+      materializeLazyWorktreeForMcpMock.mockClear();
+      const setMcpServers = vi.fn();
+      const refreshMcpServers = vi.fn().mockResolvedValue(undefined);
+      const config = Object.create(Config.prototype) as Config;
+      Object.assign(config, {
+        initialized: true,
+        debugLogger: { debug: vi.fn() },
+        firstPartyMcp: new Map(),
+        getWorkingDir: () => worktree,
+        getMcpServersWithSettings: () => ({ local: srvA }),
+        getMergedMcpServers: () => ({}),
+        setMcpServers,
+        recentlyRemovedMcpServers: new Set<string>(),
+        refreshMcpServers,
+      });
+      await config.reinitializeMcpServers({ local: srvA });
+      expect(materializeLazyWorktreeForMcpMock).toHaveBeenCalledWith(worktree);
+      expect(setMcpServers).toHaveBeenCalledWith({ local: srvA });
+      expect(refreshMcpServers).toHaveBeenCalled();
+    });
+
     it('records MCP servers removed by a reconcile and self-heals on re-add', async () => {
       const config = makeConfig({ mcpServers: { a: srvA, b: srvB } });
 
@@ -8816,6 +8851,19 @@ describe('Server Config (config.ts)', () => {
         true,
       );
 
+    it('forwards explicit Qwen OAuth login to the content generator', async () => {
+      const config = makeConfig({ authType: AuthType.QWEN_OAUTH });
+      stubContentGenerator();
+
+      await config.refreshAuth(AuthType.QWEN_OAUTH, 'qwen-oauth-login');
+
+      expect(createContentGenerator).toHaveBeenLastCalledWith(
+        expect.objectContaining({ authType: AuthType.QWEN_OAUTH }),
+        config,
+        'qwen-oauth-login',
+      );
+    });
+
     it('creates the initial generator with the model API resolved from raw OpenAI settings', async () => {
       const config = makeConfig({
         authType: AuthType.USE_OPENAI,
@@ -12701,17 +12749,15 @@ describe('Server Config (config.ts)', () => {
   });
 
   describe('getMaxToolCallsPerTurn', () => {
-    it('has no cap when unset', () => {
-      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(
-        Number.POSITIVE_INFINITY,
-      );
+    it('defaults to 1000 when unset', () => {
+      expect(makeConfig().getMaxToolCallsPerTurn()).toBe(1000);
     });
 
-    it('has no cap when a settings file sets it to null', () => {
+    it('defaults to 1000 when a settings file sets it to null', () => {
       const config = makeConfig({
         maxToolCallsPerTurn: null as unknown as number,
       });
-      expect(config.getMaxToolCallsPerTurn()).toBe(Number.POSITIVE_INFINITY);
+      expect(config.getMaxToolCallsPerTurn()).toBe(1000);
     });
 
     it('should use a custom maxToolCallsPerTurn if provided', () => {

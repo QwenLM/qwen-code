@@ -9,6 +9,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -16,28 +18,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   DEFAULT_INBOX_AGENT_LEARNING,
-  DEFAULT_INBOX_AGENT_SETTINGS,
   type InboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import {
   readUserInboxAgentSettings,
   replaceUserInboxAgentSettings,
 } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
-import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { DaemonClient, createInboxLearningClient } from '@qwen-code/sdk/daemon';
 import { tagListener } from '../local-control/listener-identity.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { planInboxCase } from './case-plan.js';
 import * as model from './conversation-model.js';
-import { createInboxAgentSettingsService } from './agent-settings.js';
 import { createInboxCaseStore, type InboxCase } from './case-store.js';
-import {
-  createDaemonInboxLearning,
-  type DaemonInboxLearningDeps,
-} from './daemon-agent-learning.js';
+import { type DaemonInboxLearningDeps } from './daemon-agent-learning.js';
 import {
   createInboxEpisodeStore,
   resolveInboxEpisodesFilePath,
@@ -45,9 +40,15 @@ import {
 } from './episode-store.js';
 import type { InboxAuditEntry } from './executor.js';
 import { listenForInboxTest } from './inbox-fixtures.test-helper.js';
+import {
+  LEARNING_TEST_NOW,
+  makeLearningHarness,
+  makeLearningSettings,
+  observationFixture,
+} from './daemon-agent-learning.test-helper.js';
 
 const AUTH = { Authorization: 'Bearer primary-token' };
-const NOW = 1_800_000_000_000;
+const NOW = LEARNING_TEST_NOW;
 
 vi.mock(
   import('@qwen-code/settings/config/serve-inbox-agent-store.js'),
@@ -75,92 +76,21 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function makeSettings(overrides: Partial<InboxAgentSettings> = {}) {
-  return {
-    ...DEFAULT_INBOX_AGENT_SETTINGS,
-    mode: 'assist',
-    workspaceIds: ['ws-a'],
-    modelServiceId: 'm',
-    policies: [
-      {
-        id: 'p-ci',
-        name: 'CI policy',
-        enabled: true,
-        workspaceIds: ['ws-a'],
-        eventKinds: ['pr_attention'],
-        prSignals: ['failingCi'],
-        instructions: '',
-        mode: 'assist',
-        allowedActions: ['dispatch_playbook', 'complete_case'],
-        allowedPlaybooks: ['diagnose_pr_readonly'],
-      },
-    ],
-    learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true },
-    ...overrides,
-  } satisfies InboxAgentSettings;
-}
-
-function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
-  const workspaceCwd = join(home, workspaceId);
-  mkdirSync(workspaceCwd, { recursive: true });
-  return {
-    workspaceId,
-    workspaceCwd,
-    bridge: { getSessionSummary: vi.fn() },
-    sessionRuntimeBaseDir: join(home, `rt-${workspaceId}`),
-    trusted: true,
-    routeFileSystemFactory: sshWorkspace ? { sshWorkspace: true } : {},
-    generationGuard: { closed: false },
-    env: { mode: 'parent-process', overlayKeys: [] },
-  };
-}
-
-function makeLearning(
+const makeSettings = makeLearningSettings;
+const makeLearning = (
   settings: InboxAgentSettings,
   caseStore?: DaemonInboxLearningDeps['caseStore'],
   readEffectiveSettings?: () => InboxAgentSettings,
-) {
-  const feedback: Array<{ decisionId: string; feedback: string }> = [];
-  replaceUserInboxAgentSettings(settings, () => {});
-  const app = express();
-  app.use(express.json());
-  const runtimeB = makeRuntime('ws-b');
-  const runtime = makeRuntime();
-  const runtimes = [runtime, runtimeB, makeRuntime('ws-ssh', true)];
-  const registry = {
-    getByWorkspaceId: (id: string) =>
-      runtimes.find((runtime) => runtime.workspaceId === id),
-    listAllEntries: () => [],
-  } as unknown as WorkspaceRegistry;
-  const service = createInboxAgentSettingsService(() => ({
-    workspaceIds: runtimes
-      .filter((rt) => rt.trusted)
-      .map((rt) => rt.workspaceId),
-    modelServiceIds: ['m'],
-  }));
-  const handle = createDaemonInboxLearning({
-    app,
-    runtimeToken: 'primary-token',
-    strictGate: (_req, _res, next) => next(),
+  now = () => NOW,
+) =>
+  makeLearningHarness({
+    home,
     auditFilePath,
-    caseFilePath: `${auditFilePath}.cases`,
-    registry,
-    service,
-    caseStore:
-      caseStore ??
-      ({
-        list: () => ({ items: [] }),
-        journal: () => ({ proposedMode: 'assist', intents: [], feedback }),
-      } as unknown as DaemonInboxLearningDeps['caseStore']),
-    inbox: { current: () => [] },
-    gate: (_req, _res, next) => next(),
-    models: () => [],
-    ...(readEffectiveSettings ? { readEffectiveSettings } : {}),
-    resolveDefaultModelId: () => undefined,
-    now: () => NOW,
+    settings,
+    caseStore,
+    readEffectiveSettings,
+    now,
   });
-  return { app, handle, runtime, runtimeB, feedback, service };
-}
 
 it('uses only SDK-confirmed preferences in planning and drops them after revocation', async () => {
   const settings = makeSettings({ mode: 'observe' });
@@ -191,13 +121,16 @@ it('uses only SDK-confirmed preferences in planning and drops them after revocat
       action: 'dispatch_playbook',
       playbookId: 'diagnose_pr_readonly',
     } as const;
-    const complete = vi.spyOn(model, 'completeInboxDecision').mockResolvedValue(
-      JSON.stringify({
-        choice,
-        reason: 'CI failed',
-        expectedOutcome: 'Diagnosis',
-      }),
-    );
+    const complete = vi
+      .spyOn(model, 'completeInboxDecisionWithUsage')
+      .mockResolvedValue({
+        text: JSON.stringify({
+          choice,
+          reason: 'CI failed',
+          expectedOutcome: 'Diagnosis',
+        }),
+        metadata: { configuredModel: 'm', outputTokens: 0 },
+      });
     const plan = async () => {
       complete.mockClear();
       const result = await planInboxCase({
@@ -377,6 +310,36 @@ function readEpisodes() {
 }
 
 describe('daemon inbox learning regressions', () => {
+  it.each(['', '?workspaceId=ws-a'])(
+    'keeps observations until DELETE /episodes%s succeeds',
+    async (query) => {
+      const { app, handle } = makeLearning(makeSettings());
+      const item = makeCase();
+      handle.recordDecision(
+        item,
+        { revision: 3, decisionId: 'dec-1', choice: 'accept' },
+        item,
+      );
+      handle.recordObservation(observationFixture);
+      expect(handle.listObservations('ws-a')).toHaveLength(1);
+
+      const http = request(await listenForInboxTest(app));
+      const clear = () =>
+        http.delete(`/daemon/inbox/agent/learning/episodes${query}`).set(AUTH);
+      const file = resolveInboxEpisodesFilePath(auditFilePath);
+      renameSync(file, `${file}.saved`);
+      mkdirSync(file);
+      await clear().expect(503);
+      rmdirSync(file);
+      renameSync(`${file}.saved`, file);
+      expect(handle.listObservations('ws-a')).toHaveLength(1);
+
+      await clear().expect(200, { deletedCount: 1 });
+      expect(readEpisodes()).toEqual([]);
+      expect(handle.listObservations('ws-a')).toEqual([]);
+    },
+  );
+
   it.each([
     ['private receipt', 'agent_private'],
     ['inbox-agent', 'agent_private'],

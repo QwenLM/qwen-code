@@ -101,6 +101,34 @@ class WorkspaceFileProcessTest {
     }
 
     @Test
+    void discoveryRequiresReadAndChecksInspectInTheSameHelpReply() {
+        var process = new WorkspaceFileProcess();
+        try (var runner = mockStatic(HostCommandRunner.class)) {
+            runner.when(() -> HostCommandRunner.probe(List.of("node", "entry", "managed-runtime-bootstrap", "--help"),
+                    Duration.ofSeconds(15))).thenReturn(
+                    gitHelp("\"workspaceGitInspect\":1"), gitHelp("\"workspaceGit\":1,\"workspaceGitInspect\":2"),
+                    gitHelp("\"workspaceGit\":1,\"workspaceGitInspect\":1"), gitHelp("\"workspaceGit\":1,\"workspaceGit\":1"));
+            assertThatThrownBy(() -> process.gitSupport("node", "entry")).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> {
+                        assertThat(error.getCode()).isEqualTo("workspace_files_unsupported");
+                        assertThat(error.getStatusCode()).isEqualTo(409);
+                        assertThat(error.isRetryable()).isFalse();
+                    });
+            assertThat(process.gitSupport("node", "entry")).isEqualTo(WorkspaceFileProcess.GitSupport.READ);
+            assertThat(process.gitSupport("node", "entry")).isEqualTo(WorkspaceFileProcess.GitSupport.READ_AND_INSPECT);
+            assertThatThrownBy(() -> process.gitSupport("node", "entry")).isInstanceOfSatisfying(RuntimeBrokerException.class,
+                    error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+            runner.verify(() -> HostCommandRunner.probe(any(), any()), times(4));
+            runner.verifyNoMoreInteractions();
+        }
+    }
+
+    private static HostCommandRunner.Result gitHelp(String fields) {
+        return new HostCommandRunner.Result(0, ("{\"protocolVersion\":1,\"capabilities\":{" + fields + "}}")
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
     void refusesLegacyHelpWithoutEverExecutingTheRequestedOperation() throws Exception {
         Path entry = temp.resolve("legacy.mjs");
         Files.writeString(entry, """
@@ -540,14 +568,13 @@ class WorkspaceFileProcessTest {
     @Test
     void gitIdentityUsesTheSameGitHomeAndPathAsLiveRequests() {
         var command = List.of(nodePath(), "-p", "JSON.stringify([process.env.HOME, process.env.PATH])");
-        byte[] input = {'\n'};
-        var live = HostCommandRunner.run(command, input, Duration.ofSeconds(5));
-        var identity = HostCommandRunner.runGitIdentity(command, input);
+        var live = HostCommandRunner.probe(command, Duration.ofSeconds(5));
+        var identity = HostCommandRunner.runGitIdentity(command, new byte[0]);
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
         var keysRun = HostCommandRunner.runGitIdentity(
-                List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
+                List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), new byte[0]);
         assertThat(keysRun.exitCode()).isZero();
         var allowedKeys = Set.of("path", "home", "systemroot");
         for (String key : new String(keysRun.stdout(), StandardCharsets.UTF_8).trim().split(",")) {
@@ -584,8 +611,8 @@ class WorkspaceFileProcessTest {
     }
 
     private static String nodePath() {
-        var result = HostCommandRunner.run(List.of(System.getProperty("node.executable", "node"),
-                "-p", "process.execPath"), new byte[]{'\n'}, Duration.ofSeconds(5));
+        var result = HostCommandRunner.probe(List.of(System.getProperty("node.executable", "node"),
+                "-p", "process.execPath"), Duration.ofSeconds(5));
         assertThat(result.exitCode()).isZero();
         return new String(result.stdout(), java.nio.charset.StandardCharsets.UTF_8).strip();
     }

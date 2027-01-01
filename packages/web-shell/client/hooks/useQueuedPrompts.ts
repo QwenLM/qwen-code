@@ -56,6 +56,7 @@ import type {
   QueuedPrompt,
   ReorderQueuedPrompt,
 } from '../components/QueuedPromptDisplay';
+import { filePromptReference } from '../daemon/session/prompt-attachments';
 import { readWorkspaceFileAsBlob } from '../components/artifacts/artifactUtils';
 import {
   MAX_FILE_ATTACHMENT_DATA_BYTES,
@@ -233,9 +234,11 @@ function annotatedFiles(
     ) {
       return undefined;
     }
-    ranges.push({ start, end });
-    paths.push(annotation.reference.value);
     previousEnd = end;
+    if (normalizeImageMediaType('', annotation.reference.value)) {
+      ranges.push({ start, end });
+      paths.push(annotation.reference.value);
+    }
   }
   let displayText = trimmed;
   for (const range of ranges.reverse()) {
@@ -282,6 +285,7 @@ function areQueuedPromptsEqual(
       prompt.midTurnState === other.midTurnState &&
       prompt.midTurnMessageId === other.midTurnMessageId &&
       prompt.midTurnFailedAction === other.midTurnFailedAction &&
+      prompt.sendNowState === other.sendNowState &&
       prompt.isInserting === other.isInserting &&
       prompt.isEditing === other.isEditing &&
       prompt.isRemoving === other.isRemoving &&
@@ -973,6 +977,7 @@ export function useQueuedPrompts({
             midTurnState: undefined,
             midTurnMessageId: undefined,
             midTurnFailedAction: undefined,
+            sendNowState: undefined,
             serverPromptId: serverPrompt.promptId,
             serverState: serverPrompt.state,
           };
@@ -3192,6 +3197,7 @@ export function useQueuedPrompts({
         midTurnState: undefined,
         midTurnMessageId: undefined,
         midTurnFailedAction: undefined,
+        sendNowState: undefined,
         ...(deferSubmission ? {} : { serverState: 'submitting' as const }),
         isEditing: false,
         isRemoving: false,
@@ -3375,8 +3381,8 @@ export function useQueuedPrompts({
                     sessionId: targetSessionId,
                   }),
               ),
-              ...fileList.map(
-                async (file) =>
+              ...fileList.map(async (file) =>
+                filePromptReference(
                   await sessionActions.uploadAttachment(
                     {
                       name: file.name,
@@ -3386,6 +3392,8 @@ export function useQueuedPrompts({
                     },
                     { signal: abort.signal, sessionId: targetSessionId },
                   ),
+                  file,
+                ),
               ),
               ...annotatedFileList.map(async (file, index) => {
                 const filePath = annotated!.paths[index]!;
@@ -3978,6 +3986,7 @@ export function useQueuedPrompts({
           | 'isRemoving'
           | 'isInserting'
           | 'midTurnFailedAction'
+          | 'sendNowState'
           | 'midTurnState'
           | 'midTurnMessageId'
           | 'serverState'
@@ -4107,6 +4116,7 @@ export function useQueuedPrompts({
       setQueuedPromptFlags(target.id, {
         ...flags,
         midTurnFailedAction: undefined,
+        sendNowState: undefined,
       });
       try {
         const result = await sessionActions.removeMidTurnMessage(
@@ -4916,20 +4926,55 @@ export function useQueuedPrompts({
       ) {
         return;
       }
-      sendingSessions.current.add(target.sessionId);
+      const targetSessionId = target.sessionId;
+      const expectedOwnerToken = ownerTokenRef.current;
+      const requestedIds = new Set(
+        queuedPromptsRef.current
+          .filter(
+            (prompt) =>
+              prompt.sessionId === targetSessionId &&
+              prompt.midTurnState === 'queued' &&
+              prompt.midTurnMessageId !== undefined,
+          )
+          .map((prompt) => prompt.midTurnMessageId!),
+      );
+      const setSendNowState = (state: 'sending' | 'requested' | undefined) => {
+        if (!isCurrentOwnerTokenRef.current(expectedOwnerToken)) return;
+        const next = queuedPromptsRef.current.map((prompt) =>
+          prompt.sessionId === targetSessionId &&
+          prompt.midTurnState === 'queued' &&
+          prompt.midTurnMessageId !== undefined &&
+          requestedIds.has(prompt.midTurnMessageId)
+            ? { ...prompt, sendNowState: state }
+            : prompt,
+        );
+        if (areQueuedPromptsEqual(next, queuedPromptsRef.current)) return;
+        queuedPromptsRef.current = next;
+        setQueuedPrompts(next);
+      };
+      sendingSessions.current.add(targetSessionId);
+      setSendNowState('sending');
       try {
         const result = await sessionActions.sendMidTurnMessagesNow({
-          sessionId: target.sessionId,
+          sessionId: targetSessionId,
         });
         // None of the user's messages was waiting, so this row has already
         // left the daemon's queue: refresh it instead of leaving it queued.
-        if (!result.requested && canQueryMidTurn && target.sessionId) {
-          await reconcileMidTurnMessages(target.sessionId);
+        if (!result.requested) {
+          setSendNowState(undefined);
+          if (canQueryMidTurn && targetSessionId) {
+            await reconcileMidTurnMessages(targetSessionId);
+          }
+          return;
         }
+        setSendNowState('requested');
       } catch (error) {
-        reportError(error, t('queue.sendNowFailed'));
+        setSendNowState(undefined);
+        if (isCurrentOwnerTokenRef.current(expectedOwnerToken)) {
+          reportError(error, t('queue.sendNowFailed'));
+        }
       } finally {
-        sendingSessions.current.delete(target.sessionId);
+        sendingSessions.current.delete(targetSessionId);
       }
     },
     [canQueryMidTurn, reconcileMidTurnMessages, reportError, sessionActions, t],

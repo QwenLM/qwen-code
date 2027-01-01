@@ -20,6 +20,34 @@ async function drainMicrotasks(): Promise<void> {
 }
 
 describe('ChannelLoopMcpWorkerHost', () => {
+  it('sends the accepted message keys with the worker session and client', async () => {
+    const send = vi.fn((message: unknown) => {
+      if (isChannelLoopMcpControlMessage(message)) {
+        host.handleMessage({
+          type: 'channel_loop_mcp_control_result',
+          id: message.id,
+          ok: true,
+        });
+      }
+      return true;
+    });
+    const host = new ChannelLoopMcpWorkerHost(send);
+    const attendanceKeys = ['a'.repeat(64)];
+    await expect(
+      host.reportUserMessageAccepted('session-1', 'worker-1', attendanceKeys),
+    ).resolves.toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: 'channel_user_message_accepted',
+        id: expect.any(String),
+        sessionId: 'session-1',
+        clientId: 'worker-1',
+        attendanceKeys,
+      },
+      expect.any(Function),
+    );
+  });
+
   it('installs the exact-session handler before registration is acknowledged', async () => {
     const sent: unknown[] = [];
     const handler = vi.fn(async (message: Record<string, unknown>) => ({

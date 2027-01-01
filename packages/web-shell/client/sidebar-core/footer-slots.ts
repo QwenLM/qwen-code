@@ -15,7 +15,7 @@ export interface WebShellSidebarFooterSlots {
   primary?: WebShellSidebarSlotContent;
   /** Optional trailing controls inside the expanded dock row (empty by default). */
   actions?: WebShellSidebarSlotContent;
-  /** Replaces the default brand mark inside the single collapsed bottom-left menu trigger. */
+  /** Replaces the brand mark in the icon-only More button, including when Home is expanded. */
   railFooter?: WebShellSidebarSlotContent;
   /** Extra host section rendered inside the secondary popover menu before version metadata. */
   moreExtra?: WebShellSidebarSlotContent;

@@ -47,8 +47,10 @@ import {
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
 import { lifecyclePrKey } from '../routes/pr-link-lifecycle.js';
+import { derivePrAttention } from '../inbox/pr-attention.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { normalizeWatchHost } from './pr-watch-host.js';
 import {
   claimPrWatchOwnership,
   deletePrWatchStateFile,
@@ -634,6 +636,12 @@ export function detectPrTransitions(
    * keeps every existing caller byte-identical.
    */
   language?: BoundPromptLanguage,
+  /**
+   * When the view response returned this observation. Defaults to `detectedAt`
+   * for direct callers; production passes the response time so a new head's
+   * baseline is not backdated to the request start.
+   */
+  viewObservedAt?: string,
 ): PrWatchDetection {
   const summaryCopy = PR_WATCH_SUMMARY_COPY[language ?? 'en'];
   const transitions: DetectedPrTransition[] = [];
@@ -1097,6 +1105,10 @@ export function detectPrTransitions(
       ? Math.min(rawUnresolvedThreadAuthorsTotal, 10_000)
       : undefined;
 
+  const headObservedAt =
+    previous?.headSha !== undefined && previous.headSha === observation.headSha
+      ? (previous.headObservedAt ?? viewObservedAt ?? detectedAt)
+      : (viewObservedAt ?? detectedAt);
   const state: PrWatchState = {
     pr: {
       host: identity.host,
@@ -1108,6 +1120,7 @@ export function detectPrTransitions(
       ? { lastBoundAt: previous.lastBoundAt }
       : {}),
     observedAt: detectedAt,
+    headObservedAt,
     detailObservedAt: detectedAt,
     ...(hasCommentObservation
       ? { commentsObservedAt: detectedAt }
@@ -1318,10 +1331,7 @@ export function planPrWatchRead(
   return { detail, comments };
 }
 
-/** Normalise a host for the allowed-host comparison: lowercase, no `www.`. */
-export function normalizeWatchHost(host: string): string {
-  return host.toLowerCase().replace(/^www\./, '');
-}
+export { normalizeWatchHost };
 
 /**
  * The watch identity of a binding URL, normalised exactly as `pullRequestKey`
@@ -1428,6 +1438,7 @@ export interface PrWatchObservationDeps {
 }
 
 export interface ObserveWorkspacePrBindingsOptions {
+  intervalMs?: number;
   /** Rotating window start into the view set; the timer advances it. */
   sweepStart?: number;
   /** Absolute ms deadline; no view starts past it (one may run out). */
@@ -1528,6 +1539,10 @@ function sanitizeUnresolvedReviewThreadAuthors(
 }
 
 interface ObservedCommentActivity {
+  attentionReview?: Extract<
+    FetchGitHubPullRequestCommentActivityResult,
+    { kind: 'ok' }
+  >['attentionReview'];
   latestComment: SessionPrCommentActivity | null;
   recentComments?: SessionPrCommentActivity[];
   verification: SessionPrVerification | null;
@@ -1888,6 +1903,7 @@ export async function observeWorkspacePrBindings(
         );
       }
       return {
+        attentionReview: commentResult.attentionReview,
         latestComment: commentResult.latestComment ?? null,
         ...(commentResult.recentComments
           ? { recentComments: commentResult.recentComments }
@@ -2196,6 +2212,7 @@ export async function observeWorkspacePrBindings(
     commentActivity: ObservedCommentActivity | undefined,
     startedAt: number,
     detectedAt: string,
+    viewObservedAt: string,
     fingerprint?: GitHubPullRequestWatchFingerprint,
     commentsSkipped?: boolean,
   ): Promise<void> => {
@@ -2277,6 +2294,7 @@ export async function observeWorkspacePrBindings(
           detectedAt,
           suppressed ? new Set() : target.events,
           deps.language,
+          viewObservedAt,
         );
         if (
           (previous?.pending?.length ?? 0) + detection.transitions.length >
@@ -2285,6 +2303,27 @@ export async function observeWorkspacePrBindings(
           log(
             `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
           );
+        }
+        if (options.intervalMs) {
+          const summary = derivePrAttention(
+            previous,
+            detection.state,
+            options.intervalMs,
+            commentActivity?.attentionReview,
+            verifiedCiFailure?.headSha === observation.headSha
+              ? viewData.singleActionsFailure
+                ? `ci:${verifiedCiFailure.runId}:job:${viewData.singleActionsFailure.jobId}`
+                : `ci:${verifiedCiFailure.runId}:${verifiedCiFailure.runAttempt}`
+              : undefined,
+            commentsSkipped === true,
+            viewData.singleActionsFailure?.headSha === observation.headSha
+              ? {
+                  runId: viewData.singleActionsFailure.runId,
+                  jobId: viewData.singleActionsFailure.jobId,
+                }
+              : undefined,
+          );
+          if (summary) detection.state.inboxAttention = summary;
         }
         const commentsStable =
           !!previous?.commentsObservedAt &&
@@ -2647,6 +2686,10 @@ export async function observeWorkspacePrBindings(
         const nextState: PrWatchState = {
           ...previous,
           observedAt: detectedAt,
+          headObservedAt:
+            previous.headSha === fingerprint.headSha
+              ? (previous.headObservedAt ?? detectedAt)
+              : detectedAt,
           ...(normalizedThreads !== undefined
             ? { commentsObservedAt: detectedAt }
             : {}),
@@ -2744,6 +2787,17 @@ export async function observeWorkspacePrBindings(
           delete nextState.changesRequestedByTotal;
         }
 
+        const summary =
+          options.intervalMs &&
+          derivePrAttention(
+            previous,
+            nextState,
+            options.intervalMs,
+            commentActivity.attentionReview,
+            previous.inboxAttention?.reasons.find((r) => r.kind === 'ci')?.key,
+          );
+        if (summary) nextState.inboxAttention = summary;
+        else delete nextState.inboxAttention;
         await writePrWatchState(deps.watchDir, target.identity, nextState);
         options.viewedThisTick?.add(target.key);
         observed += 1;
@@ -2757,6 +2811,43 @@ export async function observeWorkspacePrBindings(
         `PR watch: comment-only write failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
       );
     }
+  };
+
+  const renewQuietAttention = async (
+    target: ViewTarget,
+    fingerprint: GitHubPullRequestWatchFingerprint,
+    nowMs: number,
+    intervalMs: number,
+  ): Promise<void> => {
+    const filePath = prWatchFilePath(deps.watchDir, target.identity);
+    await deps.locks.runExclusive(filePath, async () => {
+      const read = await readPrWatchState(deps.watchDir, target.identity);
+      if (read.kind !== 'state') return;
+      const state = read.state;
+      const attention = state.inboxAttention;
+      if (
+        fingerprint.state !== 'open' ||
+        !attention?.complete ||
+        attention.headSha !== fingerprint.headSha ||
+        state.headSha !== fingerprint.headSha ||
+        state.watchFingerprint?.status !== fingerprint.status ||
+        state.watchFingerprint?.remarks !== fingerprint.remarks ||
+        !attention.reasons.some(
+          (reason) => reason.kind === 'review' && reason.state === 'waiting',
+        ) ||
+        Date.parse(attention.validUntil) > nowMs + intervalMs
+      ) {
+        return;
+      }
+      await writePrWatchState(deps.watchDir, target.identity, {
+        ...state,
+        inboxAttention: {
+          ...attention,
+          observedAt: new Date(nowMs).toISOString(),
+          validUntil: new Date(nowMs + 2 * intervalMs).toISOString(),
+        },
+      });
+    });
   };
 
   let stopped = false;
@@ -2914,6 +3005,20 @@ export async function observeWorkspacePrBindings(
         const detail =
           plan.detail || (deps.nativeKeys?.has(target.key) ?? false);
         if (!detail && !plan.comments) {
+          if (previous?.inboxAttention && options.intervalMs) {
+            try {
+              await renewQuietAttention(
+                target,
+                fpResult.fingerprint,
+                probeNowMs,
+                options.intervalMs,
+              );
+            } catch (error) {
+              log(
+                `PR watch: attention renewal failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+              );
+            }
+          }
           remaining.delete(target);
           consumed += 1;
           clearViewFailure(target);
@@ -3117,6 +3222,7 @@ export async function observeWorkspacePrBindings(
     }
     if (options.signal?.aborted) break;
 
+    const viewObservedAt = new Date(now()).toISOString();
     const accepted: Array<{
       target: ViewTarget;
       scopeKey: string;
@@ -3222,6 +3328,7 @@ export async function observeWorkspacePrBindings(
         commentsByKey.get(entry.target.key),
         startedAt,
         detectedAt,
+        viewObservedAt,
         fingerprintsByKey.get(entry.target.key),
         skipCommentsForKey.has(entry.target.key),
       );
@@ -3447,6 +3554,7 @@ export async function runPrWatchObservationTick(
       },
       {
         sweepStart,
+        intervalMs: options.intervalMs,
         deadline,
         viewedThisTick,
         rateLimitedScopes,

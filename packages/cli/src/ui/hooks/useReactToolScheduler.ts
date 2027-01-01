@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { toolSkillActivation } from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
@@ -609,6 +610,10 @@ export function mapToDisplay(
         'status' | 'resultDisplay' | 'confirmationDetails'
       > = {
         callId: trackedCall.request.callId,
+        ...toolSkillActivation(
+          trackedCall.request.name,
+          trackedCall.request.args,
+        ),
         name: displayName,
         description,
         // Same object reference the scheduler already holds — rendered only

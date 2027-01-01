@@ -919,7 +919,7 @@ function isForeignLibcPackage(entry, musl = hostUsesMusl()) {
  * In the esbuild single-file bundle @opentui/core's package-relative asset
  * fallback (`new URL('./assets/…', import.meta.url)`) points into `dist/`
  * and misses, so code-block syntax highlighting degrades to single color.
- * The runtime (`packages/cli/src/ui/opentui/opentui-assets.ts`) therefore
+ * The runtime (`packages/cli/src/ui/opentui/opentui-assets-init.ts`) therefore
  * points `OTUI_ASSET_ROOT` at `dist/opentui-assets/` — but only when the tree
  * there is complete, because @opentui/core throws on any missing key under a
  * configured root (including the native library). This copier writes the
@@ -1092,7 +1092,7 @@ export function copyGeneratedUiAssets({
   }
 }
 
-export function copyBundleAssets({ root = defaultRoot } = {}) {
+export function copyBundleAssets({ root = defaultRoot, withNext } = {}) {
   const distDir = join(root, 'dist');
   const coreVendorDir = join(root, 'packages', 'core', 'vendor');
 
@@ -1192,6 +1192,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   );
   if (existsSync(localesDir)) {
     const destLocalesDir = join(distDir, 'locales');
+    fs.rmSync(destLocalesDir, { recursive: true, force: true });
     copyRecursiveSync(localesDir, destLocalesDir);
     console.log('Copied builtin locales to dist/locales/');
   } else {
@@ -1217,6 +1218,7 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   );
   if (existsSync(extensionExamplesDir)) {
     const destExtensionExamplesDir = join(distDir, 'examples');
+    fs.rmSync(destExtensionExamplesDir, { recursive: true, force: true });
     copyRecursiveSync(extensionExamplesDir, destExtensionExamplesDir);
     console.log('Copied extension examples to dist/examples/');
   } else {
@@ -1298,6 +1300,81 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
     // chmod does not touch mtime, so it stays outside the guard: a bundle
     // that already carries a shebang may still arrive without the exec bit.
     fs.chmodSync(cliEntry, 0o755);
+  }
+
+  const nextEntry = join(distDir, 'qwen-next.js');
+  const shouldCopyNextAssets =
+    Boolean(withNext) ||
+    existsSync(nextEntry) ||
+    process.argv.includes('--with-next') ||
+    process.env.QWEN_BUNDLE_NEXT === '1';
+
+  if (shouldCopyNextAssets) {
+    const harnessBuiltinSkillsDir = join(
+      root,
+      'packages',
+      'harness',
+      'core',
+      'src',
+      'skills',
+      'builtin',
+    );
+    if (existsSync(harnessBuiltinSkillsDir)) {
+      const destBuiltinDir = join(distDir, 'builtin');
+      fs.rmSync(destBuiltinDir, { recursive: true, force: true });
+      copyRecursiveSync(harnessBuiltinSkillsDir, destBuiltinDir, {
+        skipEntry: (entry) =>
+          isBundledSkillTestFile(entry) || entry === 'DESIGN.md',
+      });
+      console.log('Copied 1.x builtin skills to dist/builtin/');
+    } else {
+      console.warn(
+        `Warning: 1.x builtin skills directory not found at ${harnessBuiltinSkillsDir}`,
+      );
+    }
+
+    const pdfiumDir = join(root, 'packages/harness/core/src/utils/pdfium');
+    const destPdfiumDir = join(distDir, 'pdfium');
+    mkdirSync(destPdfiumDir, { recursive: true });
+    for (const file of [
+      'pdfium.esm.wasm',
+      'LICENSE.pdfium',
+      'LICENSE.pdfium-lib.md',
+      'LICENSE.third-party',
+    ]) {
+      copyFileSync(join(pdfiumDir, file), join(destPdfiumDir, file));
+    }
+
+    const nativeModifiersPrebuildsDir = join(
+      root,
+      'packages',
+      'harness',
+      'cli',
+      'src',
+      'native-modifiers',
+      'prebuilds',
+    );
+    if (existsSync(nativeModifiersPrebuildsDir)) {
+      const destNativeModifiersDir = join(distDir, 'native-modifiers');
+      fs.rmSync(destNativeModifiersDir, { recursive: true, force: true });
+      copyRecursiveSync(
+        nativeModifiersPrebuildsDir,
+        join(destNativeModifiersDir, 'prebuilds'),
+      );
+      console.log(
+        'Copied 1.x native-modifiers prebuilds to dist/native-modifiers/prebuilds/',
+      );
+    }
+
+    if (existsSync(nextEntry)) {
+      const source = readFileSync(nextEntry, 'utf8');
+      if (!source.startsWith('#!')) {
+        const { atime, mtime } = statSync(nextEntry);
+        writeFileSync(nextEntry, `#!/usr/bin/env node\n${source}`);
+        fs.utimesSync(nextEntry, atime, mtime);
+      }
+      fs.chmodSync(nextEntry, 0o755);
+    }
   }
 
   console.log('\n✅ All bundle assets copied to dist/');

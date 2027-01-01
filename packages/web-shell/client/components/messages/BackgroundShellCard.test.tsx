@@ -97,6 +97,48 @@ describe('BackgroundShellCard & ToolGroup integration', () => {
     ).toBe('');
   });
 
+  it('strips notification and headless guidance but keeps real output', () => {
+    const header = CLI_BOILERPLATE_OUTPUT.split('\n').slice(0, 5);
+    const status =
+      'The status file reports running|completed|failed|cancelled. Do NOT infer liveness from the output file: programs often block-buffer stdout, so an empty file is normal (for live output, use `python -u` or `stdbuf -oL`).';
+    const notice =
+      'A <task-notification> for bg_watch01 will arrive automatically on exit. Do not sleep or poll.';
+    const next =
+      'If you have no independent work left, tell the user what is running and end your turn.';
+    const oneShotNext = 'If you have no independent work left, end your turn.';
+    const oneShot =
+      'This run cannot leave the command running: after your final answer it waits up to 10 minutes for the command, then stops it. If the command does not exit on its own, such as a server or watcher, stop it before your final answer.';
+    const structured =
+      'This run cannot leave the command running: your `structured_output` call ends the run and stops the command. If the command has to finish, do not make that call yet: end your turn, wait for the notice, and make the call then.';
+    const stop =
+      "To stop the now-background process: `task_stop({ task_id: 'bg_watch01' })`.";
+    const inspect =
+      'To inspect: read the output file after completion or on request.';
+    const dialog =
+      'To inspect: /tasks or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter).';
+    const headless =
+      'Do not sleep or poll for bg_watch01. Check the status file when needed.';
+    const goal =
+      'If nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="bg_watch01" and a reason. A plain reply triggers another Goal turn. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.';
+    for (const guidance of [
+      [inspect, notice, next],
+      [inspect, notice, oneShotNext, oneShot],
+      [inspect, notice, oneShotNext, structured],
+      [dialog, notice, goal],
+      [inspect, headless],
+    ]) {
+      const rawOutput = [...header, status, ...guidance, stop].join('\n');
+      expect(parseBackgroundShellMeta(makeBgShellTool({ rawOutput }))).toEqual(
+        parseBackgroundShellMeta(makeBgShellTool()),
+      );
+      expect(filterBackgroundShellOutput(rawOutput, 'bg_watch01')).toBe('');
+    }
+    const real = `log: ${notice}\n${notice} extra\n  built`;
+    expect(
+      filterBackgroundShellOutput(`${notice}\n${next}\n${real}`, 'bg_watch01'),
+    ).toBe(real);
+  });
+
   it('hides bare producer banner strings without rendering a pre note', () => {
     const startedTool = makeBgShellTool({
       rawOutput: 'Background shell bg_watch01 started (pid 98765).',

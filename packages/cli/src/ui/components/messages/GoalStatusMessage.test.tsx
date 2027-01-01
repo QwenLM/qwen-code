@@ -73,7 +73,7 @@ describe('<GoalStatusMessage />', () => {
     );
 
     const output = lastFrame();
-    expect(output).toContain('✖');
+    expect(output).toContain('×');
     expect(output).toContain('Goal could not be achieved');
     expect(output).toContain('2 turns');
     expect(output).toContain('Goal: merge a nonexistent branch');
@@ -120,7 +120,7 @@ describe('<GoalStatusMessage />', () => {
     [
       'blocked',
       snapshot('blocked', 'idle', 'approval is required'),
-      '✖',
+      '×',
       'Goal blocked',
     ],
     [
@@ -132,7 +132,7 @@ describe('<GoalStatusMessage />', () => {
     [
       'complete',
       snapshot('complete', 'idle', 'all acceptance checks passed'),
-      '✓',
+      '●',
       'Goal complete',
     ],
   ])('renders v2 %s state as a lifecycle card', (_name, value, icon, title) => {

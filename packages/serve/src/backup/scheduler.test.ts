@@ -5,7 +5,7 @@
  */
 
 import { afterEach, expect, it, vi } from 'vitest';
-import { BackupScheduler } from './scheduler.js';
+import { BackupScheduler, isValidBackupInterval } from './scheduler.js';
 
 const job = {
   id: 'a',
@@ -160,6 +160,46 @@ it('isolates failures, preserves last success and retries on the next tick', asy
   await scheduler.close();
 });
 
+it('identifies disabled schedules by position and reason without logging input', async () => {
+  const warn = vi.fn();
+  new BackupScheduler(
+    [
+      { ...job, id: '/secret' },
+      { ...job, name: 'bad!' },
+      { ...job, intervalMinutes: 0.5 },
+      { ...job, type: 'unknown' } as never,
+      job,
+      job,
+      job,
+    ],
+    warn,
+  );
+  await Promise.resolve();
+  expect(warn.mock.calls).toEqual([
+    ['#1', 'Invalid id'],
+    ['#2', 'Invalid name'],
+    ['#3', 'Invalid intervalMinutes'],
+    ['#4', 'Invalid type'],
+    ['#5', 'Duplicate id (all matching schedules disabled)'],
+    ['#6', 'Duplicate id (all matching schedules disabled)'],
+    ['#7', 'Duplicate id (all matching schedules disabled)'],
+  ]);
+});
+
+it('reports each position disabled by a non-adjacent duplicate exactly once', async () => {
+  const warn = vi.fn();
+  const scheduler = new BackupScheduler(
+    [job, { ...job, id: 'other' }, job],
+    warn,
+  );
+  await Promise.resolve();
+  expect(scheduler.list().map(({ id }) => id)).toEqual(['other']);
+  expect(warn.mock.calls).toEqual([
+    ['#1', 'Duplicate id (all matching schedules disabled)'],
+    ['#3', 'Duplicate id (all matching schedules disabled)'],
+  ]);
+});
+
 it('rejects duplicate ids, paths in public metadata and unsafe timer delays', () => {
   const healthy = { ...job, id: 'b' };
   const mixed = new BackupScheduler([job, healthy, job, job]);
@@ -180,7 +220,7 @@ it('rejects duplicate ids, paths in public metadata and unsafe timer delays', ()
   for (const malformed of [
     { ...job, id: 1 },
     { ...job, name: 1 },
-    { ...job, type: 'oss' },
+    { ...job, type: 'unknown' },
   ]) {
     const scheduler = new BackupScheduler([
       malformed as never,
@@ -202,4 +242,12 @@ it('keeps a valid job after an invalid same-id job and handles unknown run ids',
   badFirst.start();
   expect(badFirst.run('missing')).toBe('unknown');
   await badFirst.close();
+});
+
+it('validates positive integer intervals within Node timer bounds', () => {
+  expect(isValidBackupInterval(1)).toBe(true);
+  expect(isValidBackupInterval(35791)).toBe(true);
+  for (const invalid of [0, -1, 0.5, 35792, Number.NaN, Infinity]) {
+    expect(isValidBackupInterval(invalid)).toBe(false);
+  }
 });

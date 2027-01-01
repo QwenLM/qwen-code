@@ -466,14 +466,14 @@ export function reconcileEventInbox(
 
     nextPreviousCards[entityKey] = {
       status: card.status,
-      hasActivePrompt: card.hasActivePrompt,
+      hasActivePrompt: card.hasActivePrompt === true,
       hasRunningBackgroundTasks: card.hasRunningBackgroundTasks,
       prSignalKind: card.prSummary?.kind,
       prNumber: card.prSummary?.prNumber,
       updatedAt: card.updatedAt,
     };
 
-    const currentlyRunningLike = isRunningLike(card);
+    const currentlyRunningLike = isRunningLike(nextPreviousCards[entityKey]);
     if (currentlyRunningLike) {
       nextRunningSince[entityKey] = prev.runningSinceByEntity[entityKey] ?? now;
     }

@@ -33,7 +33,7 @@ it('cancels queued previews on scope change, disable, removal and unmount', () =
     { initialProps: { sessionId: 'a', blocked: false } },
   );
   const enter = (pointerType = 'mouse') =>
-    result.current.hover.model.trigger.onPointerEnter({
+    result.current.hover.model.trigger.onPointerMove({
       pointerType,
       buttons: 0,
       currentTarget: button,
@@ -70,10 +70,10 @@ it('cancels queued previews on scope change, disable, removal and unmount', () =
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('ignores pointer entry without hover capability or while a button is held', () => {
+it('ignores pointer movement without hover capability or while a button is held', () => {
   vi.useFakeTimers();
-  let matches = false;
-  const matchMedia = vi.fn(() => ({ matches }));
+  const capability = { matches: false };
+  const matchMedia = vi.fn(() => capability);
   vi.stubGlobal('matchMedia', matchMedia);
   const button = document.createElement('button');
   document.body.append(button);
@@ -89,7 +89,7 @@ it('ignores pointer entry without hover capability or while a button is held', (
     }),
   );
   const enter = (buttons = 0) =>
-    result.current.hover.model.trigger.onPointerEnter({
+    result.current.hover.model.trigger.onPointerMove({
       pointerType: 'mouse',
       buttons,
       currentTarget: button,
@@ -104,7 +104,7 @@ it('ignores pointer entry without hover capability or while a button is held', (
   expect(result.current.modelDropdownOpen).toBe(false);
   expect(matchMedia).toHaveBeenCalledWith('(hover: hover) and (pointer: fine)');
 
-  matches = true;
+  capability.matches = true;
   enter(1);
   advance();
   expect(result.current.modelDropdownOpen).toBe(false);
@@ -112,6 +112,48 @@ it('ignores pointer entry without hover capability or while a button is held', (
   enter();
   advance();
   expect(result.current.modelDropdownOpen).toBe(true);
+  enter();
+  expect(matchMedia).toHaveBeenCalledTimes(1);
+});
+
+it('waits for pointer movement to settle before opening the preview', () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const button = document.createElement('button');
+  document.body.append(button);
+  vi.spyOn(button, 'getClientRects').mockReturnValue([
+    new DOMRect(),
+  ] as unknown as DOMRectList);
+  const { result } = renderHook(() =>
+    useComposerHover(false, {
+      sessionId: 'a',
+      composerId: 'one',
+      language: 'en',
+      theme: 'dark',
+    }),
+  );
+  const move = () =>
+    result.current.hover.model.trigger.onPointerMove({
+      pointerType: 'mouse',
+      buttons: 0,
+      currentTarget: button,
+    } as PointerEvent<HTMLButtonElement>);
+
+  move();
+  act(() => {
+    vi.advanceTimersByTime(150);
+  });
+  expect(result.current.modelDropdownOpen).toBe(false);
+  move();
+  act(() => {
+    vi.advanceTimersByTime(100);
+  });
+  expect(result.current.modelDropdownOpen).toBe(false);
+  act(() => {
+    vi.advanceTimersByTime(100);
+  });
+  expect(result.current.modelDropdownOpen).toBe(true);
+  button.remove();
 });
 
 function createModelPanel(options: {

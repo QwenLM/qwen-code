@@ -456,6 +456,43 @@ describe('POST /daemon-link/sub-sessions', () => {
     });
   });
 
+  it('forwards lost contact from a first-turn observation timeout', async () => {
+    const { launch, launchForRemoteCaller } = setup({
+      launch: async (_info, caller: LinkCaller) => {
+        caller.report!.started({
+          id: 'child-1',
+          sessionId: 'child-1',
+          workspaceCwd: '/srv/a',
+          label: 'Still running',
+          byPerson: false,
+        });
+        caller.report!.settled('failed', undefined, true);
+        return {
+          sessionId: 'child-1',
+          result: 'partial',
+          stopReason: 'timeout',
+        };
+      },
+    });
+    const res = await launch(launchBody());
+    expect(res.status).toBe(200);
+    expect(events(res.text)).toEqual([
+      {
+        event: 'accepted',
+        data: expect.objectContaining({ sessionId: 'child-1' }),
+      },
+      {
+        event: 'first_turn',
+        data: { result: 'partial', stopReason: 'timeout' },
+      },
+      {
+        event: 'settled',
+        data: { status: 'failed', lostContact: true },
+      },
+    ]);
+    expect(launchForRemoteCaller).toHaveBeenCalledTimes(1);
+  });
+
   it('streams a sent launch: the completion, then settled', async () => {
     const { launch } = setup({
       launch: async (_info, caller: LinkCaller) => {

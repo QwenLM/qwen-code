@@ -149,7 +149,13 @@ export function OpenTuiFolderTrustGate({
     return () => renderer.removeInputHandler(onRaw);
   }, [renderer, open, isRestarting, select]);
 
-  const { activeIndex, scrollOffset, selectIndex } = useDialogSelect({
+  const {
+    activeIndex,
+    scrollOffset,
+    selectIndex,
+    highlightIndex,
+    wheelScroll,
+  } = useDialogSelect({
     items,
     focused: open && !isRestarting,
     onSelect: select,
@@ -183,6 +189,8 @@ export function OpenTuiFolderTrustGate({
           activeIndex={activeIndex}
           scrollOffset={scrollOffset}
           focused={!isRestarting}
+          onHover={isRestarting ? undefined : highlightIndex}
+          onWheel={isRestarting ? undefined : wheelScroll}
           renderLabel={(item, { titleColor }) => (
             <text fg={titleColor}>{item.label}</text>
           )}

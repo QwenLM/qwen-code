@@ -1176,3 +1176,48 @@ describe('ChatEditor model hover card and mobile slider', () => {
     localStorage.clear();
   });
 });
+
+describe('ChatEditor model effort measurement', () => {
+  it.each([
+    { toolbarWidth: 220, text: 'Reasoning Model · High' },
+    { toolbarWidth: 140, text: 'Reasoning Model' },
+  ])(
+    'drops only the effort suffix when the toolbar budget is $toolbarWidth',
+    ({ toolbarWidth, text }) => {
+      const bounds = vi
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function () {
+          const widths: Record<string, number> = {
+            'model:expanded': 180,
+            'model:collapsed': 28,
+            'model:effort': 60,
+          };
+          const width =
+            widths[this.dataset.toolbarMeasure ?? ''] ??
+            (this.querySelector(':scope > [data-web-shell-toolbar-leading]')
+              ? toolbarWidth
+              : 0);
+          return { width } as DOMRect;
+        });
+      try {
+        const container = renderChatEditor({
+          visibleToolbarActions: ['model'],
+          currentModel: 'gpt-5',
+          availableModels: [{ id: 'gpt-5', label: 'Reasoning Model' }],
+          reasoning: {
+            enabled: true,
+            effort: 'high',
+            efforts: ['low', 'high'],
+          },
+        });
+        const button = container.querySelector('[data-web-shell-model-button]');
+        expect(button?.textContent).toBe(text);
+        expect(button?.getAttribute('aria-label')).toContain(
+          'Reasoning Model · High',
+        );
+      } finally {
+        bounds.mockRestore();
+      }
+    },
+  );
+});
