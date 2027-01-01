@@ -335,6 +335,7 @@ import {
 import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
+import { useViewShortcuts } from './hooks/use-view-shortcuts';
 import type {
   Admission,
   PendingApproval,
@@ -620,6 +621,14 @@ import {
   releaseDetachedWebTerminal,
   releaseWebTerminal,
 } from './components/terminal/TerminalPanel';
+import {
+  stampTerminalSessionId,
+  useTerminalTabs,
+} from './components/artifacts/terminal-tabs';
+import {
+  applyPanelTerminalTarget,
+  useTerminalShortcutState,
+} from './components/artifacts/terminal-shortcut-state';
 import { Drawer, DrawerContent, DrawerTitle } from './components/ui/drawer';
 import type {
   TurnOutputFileChange,
@@ -2310,7 +2319,7 @@ type PersistedArtifactPanelTab =
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'terminal' }>,
-      'id' | 'kind' | 'title' | 'workspaceCwd'
+      'id' | 'kind' | 'title' | 'workspaceCwd' | 'selectedAt' | 'sessionId'
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'trajectory' }>,
@@ -2662,6 +2671,9 @@ function parsePersistedArtifactPanelTab(
         ...common,
         kind: 'terminal',
         workspaceCwd: tab['workspaceCwd'],
+        sessionId: tab['sessionId'],
+        selectedAt:
+          typeof tab['selectedAt'] === 'number' ? tab['selectedAt'] : undefined,
       } as PersistedArtifactPanelTab;
     case 'trajectory':
       if (typeof tab['sessionId'] !== 'string') return;
@@ -2853,7 +2865,9 @@ function serializeArtifactPanelTabs(
             id,
             kind: tab.kind,
             title,
+            selectedAt: tab.selectedAt,
             workspaceCwd: tab.workspaceCwd,
+            sessionId: tab.sessionId,
           },
         ];
       case 'trajectory':
@@ -4624,6 +4638,8 @@ export function App({
         : cwds,
     );
   }, []);
+  const { activeSplitPaneRef, reportActiveSplitPane, deferredTerminalExitRef } =
+    useTerminalShortcutState();
   const [overviewLiveStateWorkspaceCwds, setOverviewLiveStateWorkspaceCwds] =
     useState<readonly string[]>([]);
   const reportOverviewLiveStateWorkspaceCwds = useCallback(
@@ -6492,23 +6508,6 @@ export function App({
     },
     [],
   );
-  const openTerminalTab = useCallback(() => {
-    const id = `terminal:${randomUUID()}`;
-    const count = artifactPanelTabsRef.current.filter(
-      (tab) => tab.kind === 'terminal',
-    ).length;
-    const base = t('terminal.title');
-    const tab: ArtifactPanelTab = {
-      id,
-      kind: 'terminal',
-      title: count === 0 ? base : `${base} (${count + 1})`,
-      workspaceCwd: panelWorkspaceCwd,
-      initialized: true,
-    };
-    setArtifactPanelTabs((tabs) => [...tabs, tab]);
-    setActiveArtifactPanelTabId(tab.id);
-    setArtifactPanelOpen(true);
-  }, [panelWorkspaceCwd, t]);
   const sideTaskCreationPromisesRef = useRef(
     new Map<string, Promise<{ sessionId: string; displayName?: string }>>(),
   );
@@ -8218,8 +8217,8 @@ export function App({
     (tabId: string) => {
       setArtifactPanelTabs((tabs) =>
         tabs.map((tab) =>
-          tab.id === tabId && tab.kind === 'terminal' && !tab.initialized
-            ? { ...tab, initialized: true }
+          tab.id === tabId && tab.kind === 'terminal'
+            ? { ...tab, initialized: true, selectedAt: Date.now() }
             : tab,
         ),
       );
@@ -8241,6 +8240,28 @@ export function App({
       hydrateReviewTurnHistoryTab,
     ],
   );
+  const {
+    createTerminalTab,
+    renameTerminalTab,
+    setTerminalUnavailable,
+    confirmTerminalLive,
+    isTerminalPanelReady,
+    openTerminalTab,
+    canCloseTabs,
+  } = useTerminalTabs({
+    t,
+    tabsRef: artifactPanelTabsRef,
+    activeIdRef: activeArtifactPanelTabIdRef,
+    panelOpen: artifactPanelOpen,
+    panelStateKey,
+    restoredKeyRef: artifactPanelRestoredSessionKeyRef,
+    workspaceCwd: panelWorkspaceCwd,
+    sessionId: connection.sessionId,
+    setTabs: setArtifactPanelTabs,
+    setActiveId: setActiveArtifactPanelTabId,
+    selectTab: selectArtifactPanelTab,
+    setOpen: setArtifactPanelOpen,
+  });
   const sessionAgentTraceSupported =
     connection.capabilities?.features.includes(SESSION_AGENT_TRACE_FEATURE) ===
     true;
@@ -8288,6 +8309,7 @@ export function App({
             }
           }
           artifactPanelStateBySessionRef.current.delete(evictedKey);
+          deferredTerminalExitRef.current.delete(evictedKey);
         }
       }
     }
@@ -8340,6 +8362,7 @@ export function App({
         artifactPanelDeferredPersistedTabsRef.current.get(previousSessionId) ??
         [];
       artifactPanelDeferredPersistedTabsRef.current.delete(previousSessionId);
+      deferredTerminalExitRef.current.move(previousSessionId, nextSessionId);
       if (deferredDraftTabs.length > 0) {
         setBoundedMapEntry(
           artifactPanelDeferredPersistedTabsRef.current,
@@ -8354,13 +8377,25 @@ export function App({
       // next panel change.
       const carriedState = artifactPanelSessionStateRef.current;
       if (carriedState) {
+        const carriedTabs = stampTerminalSessionId(
+          carriedState.tabs,
+          materializedSessionId,
+        );
+        if (carriedTabs !== carriedState.tabs) {
+          artifactPanelTabsRef.current = carriedTabs;
+          artifactPanelSessionStateRef.current = {
+            ...carriedState,
+            tabs: carriedTabs,
+          };
+          setArtifactPanelTabs(carriedTabs);
+        }
         setArtifactPanelWidth(carriedState.width);
         setArtifactPanelFullscreen(artifactPanelFullscreenRef.current);
         artifactPanelPersistedStatesRef.current[nextSessionId] = {
           open: carriedState.open,
           activeTabId: carriedState.activeTabId,
           tabs: mergePersistedArtifactPanelTabs(
-            serializeArtifactPanelTabs(carriedState.tabs),
+            serializeArtifactPanelTabs(carriedTabs),
             deferredDraftTabs,
             previousDraftPersisted?.tabs,
           ),
@@ -8385,19 +8420,13 @@ export function App({
           tab.sessionId === connection.sessionId &&
           sessionAgentTraceSupported),
     );
+    // A new-task panel adopted by its first session survives transcript loading.
     if (
       artifactPanelRestoredSessionKeyRef.current === nextSessionId &&
-      !connection.loadingTranscript &&
-      !newlyAvailableDeferredTab
+      !newlyAvailableDeferredTab &&
+      (!connection.loadingTranscript ||
+        artifactPanelAdoptedSessionRef.current === nextSessionId)
     ) {
-      return;
-    }
-    if (
-      artifactPanelAdoptedSessionRef.current === nextSessionId &&
-      !newlyAvailableDeferredTab
-    ) {
-      // An adopted new-task panel stays untouched through the session's
-      // first load (transcript/artifact flips included).
       return;
     }
     const saveCurrentState = () => {
@@ -8488,6 +8517,7 @@ export function App({
       artifactPanelPersistedStatesRef.current[nextSessionId] ?? undefined;
     if (!persisted && savedRuntimeTabs.length === 0) {
       artifactPanelDeferredPersistedTabsRef.current.delete(nextSessionId);
+      deferredTerminalExitRef.current.delete(nextSessionId);
       for (const tab of savedState?.tabs ?? []) {
         if (tab.kind === 'terminal') {
           releaseDetachedWebTerminal(
@@ -8507,6 +8537,8 @@ export function App({
       }
       return;
     }
+    // A capability change can restart restoration without changing the key.
+    artifactPanelRestoredSessionKeyRef.current = undefined;
     const deferredPersistedTabs = (persisted?.tabs ?? []).filter(
       (tab) =>
         (tab.kind === 'terminal' && !webTerminalAvailable) ||
@@ -8526,6 +8558,13 @@ export function App({
     } else {
       artifactPanelDeferredPersistedTabsRef.current.delete(nextSessionId);
     }
+    const deferredExits = deferredTerminalExitRef.current;
+    deferredExits.sync(
+      nextSessionId,
+      deferredPersistedTabs,
+      savedState?.tabs,
+      persisted?.tabs,
+    );
     const restoredOpen = savedState?.open ?? persisted?.open ?? false;
     setArtifactPanelRestoring(restoredOpen);
     setSuppressArtifactDockOpenAnimation(restoredOpen);
@@ -8811,7 +8850,12 @@ export function App({
                   return tab.sessionId ? tab : undefined;
                 case 'terminal':
                   return webTerminalAvailable
-                    ? { ...tab, initialized: false }
+                    ? deferredExits.restore(
+                        nextSessionId,
+                        tab,
+                        savedState?.tabs,
+                        connection.sessionId,
+                      )
                     : undefined;
                 case 'trajectory': {
                   if (!tab.sessionId) return undefined;
@@ -8906,6 +8950,7 @@ export function App({
       ];
       if (cancelled) return;
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
+      deferredExits.forgetRestored(nextSessionId, mergedRestoredTabs);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
       const desiredActiveTabId = dedupedRestored.activeTabId;
@@ -9008,6 +9053,7 @@ export function App({
     panelStateKey,
     supportsTasks,
     resetEmptyArtifactPanel,
+    deferredTerminalExitRef,
     restoreScheduledTaskFromLiveSource,
     rightPanelItems,
     sessionAgentTraceSupported,
@@ -9627,7 +9673,7 @@ export function App({
   }, [artifactPanelOpen, artifactPanelFullscreen]);
   const closeArtifactPanelTabs = useCallback(
     (tabIds: ReadonlySet<string>) => {
-      if (tabIds.size === 0) return;
+      if (!tabIds.size || !canCloseTabs(tabIds)) return;
       for (const tab of artifactPanelTabsRef.current) {
         if (tabIds.has(tab.id) && tab.kind === 'terminal') {
           releaseWebTerminal(tab.id);
@@ -9649,10 +9695,10 @@ export function App({
             nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
           setActiveArtifactPanelTabId(nextActive.id);
           const activatedTabs =
-            nextActive.kind === 'terminal' && !nextActive.initialized
+            nextActive.kind === 'terminal'
               ? nextTabs.map((tab) =>
                   tab.id === nextActive.id
-                    ? { ...tab, initialized: true }
+                    ? { ...tab, initialized: true, selectedAt: Date.now() }
                     : tab,
                 )
               : nextTabs;
@@ -9673,6 +9719,7 @@ export function App({
       hydrateRestoredAttachmentTab,
       hydrateReviewTurnHistoryTab,
       resetEmptyArtifactPanel,
+      canCloseTabs,
     ],
   );
   const closeArtifactPanelTab = useCallback(
@@ -11837,9 +11884,12 @@ export function App({
   // Sessions to seed the split view with (e.g. the selection from the overview).
   const [splitSessionIds, setSplitSessionIds] = useState<string[]>([]);
   const [outerSplitPanePending, setOuterSplitPanePending] = useState(false);
+  const splitPendingSessionIdsRef = useRef<string[]>([]);
   const handleSplitPendingPanesChange = useCallback(
-    (ids: string[]) =>
-      setOuterSplitPanePending(ids.includes(connection.sessionId ?? '')),
+    (ids: string[]) => {
+      splitPendingSessionIdsRef.current = ids;
+      setOuterSplitPanePending(ids.includes(connection.sessionId ?? ''));
+    },
     [connection.sessionId],
   );
   // False until the split bootstrap has decided whether a split view is
@@ -25982,69 +26032,29 @@ export function App({
   const splitViewHotkeyAvailable =
     canOpenSplitView && sidebarFooterItems.includes('splitView');
 
-  useEffect(() => {
-    // View navigation hotkeys (#13175): Cmd/Ctrl+Shift+O presses the Session
-    // Overview button, Cmd/Ctrl+\ the Split View button. Match the physical
-    // key (e.code) rather than the produced character so the chords work on
-    // non-QWERTY layouts; ISO keyboards report the key that types "\" as
-    // IntlBackslash. Capture phase, so the chords also work while the
-    // composer has focus.
-    const onViewShortcut = (e: KeyboardEvent) => {
-      if (e.repeat || e.isComposing) return;
-      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-      let open: (() => void) | undefined;
-      if (e.shiftKey && e.code === 'KeyO') {
-        if (sessionsOverviewHotkeyAvailable) {
-          open = openSessionsOverviewFromSidebar;
-        }
-      } else if (
-        !e.shiftKey &&
-        (e.code === 'Backslash' || e.code === 'IntlBackslash')
-      ) {
-        if (splitViewHotkeyAvailable) {
-          open =
-            mainViewRef.current === 'split' && activePanelRef.current === null
-              ? handleSplitExit
-              : openSplitViewFromSidebar;
-        }
-      }
-      if (!open) return;
-      // Covering surfaces keep the keyboard: a shell modal or a host
-      // interaction block (both in modalDialogOpen), the docked fullscreen
-      // artifact panel, a component-owned modal (dialog, confirm, drawer),
-      // and the web terminal.
-      if (modalDialogOpen || artifactPanelFullscreen) return;
-      if (isWebTerminalTarget(e)) return;
-      // Other editable targets — Session Overview search, session rename,
-      // settings inputs, the Live shortcut recorder — must not have the view
-      // yanked away while the user is typing, matching the codebase's
-      // isEditableTarget convention. The composer stays exempt: the chords
-      // produce no text there (issue #13175). Shadow-DOM portal hosts
-      // retarget the event to the host element, so resolve the real target.
-      const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      if (
-        isEditableTarget(target) &&
-        !target?.closest('[data-web-shell-composer-editor]')
-      ) {
-        return;
-      }
-      if (hasOpenModalSurface(portalRoot)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      navGuards.runNavigationWithGuard(open);
-    };
-    window.addEventListener('keydown', onViewShortcut, true);
-    return () => window.removeEventListener('keydown', onViewShortcut, true);
-  }, [
-    artifactPanelFullscreen,
-    handleSplitExit,
+  useViewShortcuts({
+    webTerminalAvailable,
+    managedModeRef,
     modalDialogOpen,
+    activePanelRef,
+    mainViewRef,
+    pendingApproval,
+    isTerminalPanelReady,
+    artifactPanelOpenRef,
+    artifactPanelTabsRef,
+    activeArtifactPanelTabIdRef,
+    activeSplitPaneRef,
+    splitPendingSessionIdsRef,
+    artifactPanelFullscreen,
+    closeArtifactPanel,
+    openTerminalTab,
+    handleSplitExit,
     openSessionsOverviewFromSidebar,
     openSplitViewFromSidebar,
     portalRoot,
     sessionsOverviewHotkeyAvailable,
     splitViewHotkeyAvailable,
-  ]);
+  });
 
   const resetEscapeState = useCallback(() => {
     escArmedActionRef.current = null;
@@ -28609,6 +28619,25 @@ export function App({
     error: artifactsError,
     onSelectTab: selectArtifactPanelTab,
     onCloseTab: closeArtifactPanelTab,
+    onTerminalUnavailable: setTerminalUnavailable,
+    onTerminalLive: confirmTerminalLive,
+    onOpenTerminal: webTerminalAvailable
+      ? () =>
+          applyPanelTerminalTarget(
+            mainView,
+            activeSplitPaneRef.current,
+            openTerminalTab,
+          )
+      : undefined,
+    onCreateTerminal: webTerminalAvailable
+      ? () =>
+          applyPanelTerminalTarget(
+            mainView,
+            activeSplitPaneRef.current,
+            createTerminalTab,
+          )
+      : undefined,
+    onRenameTerminal: webTerminalAvailable ? renameTerminalTab : undefined,
     onOpenFilePreview: openFilePreview,
     onOpenMemoryFile: openMemoryFilePreview,
     onOpenFiles: filesAvailable ? openFilesPanel : undefined,
@@ -31465,6 +31494,7 @@ export function App({
                             : reportSplitPaneWorkspaces
                         }
                         onPendingPanesChange={handleSplitPendingPanesChange}
+                        onActivePaneChange={reportActiveSplitPane}
                         includeOtherWorkspaces={!lockedWorkspaceCwd}
                         workspaceCwd={lockedWorkspaceCwd}
                         onExit={handleSplitExit}
@@ -32946,6 +32976,7 @@ export function App({
                 }}
               >
                 <DrawerContent
+                  data-artifact-panel-drawer="true"
                   overlayProps={
                     suppressArtifactDockOpenAnimation
                       ? {
@@ -33020,9 +33051,6 @@ export function App({
                     <WebShellCustomizationProvider value={customization}>
                       <ArtifactPanel
                         {...artifactPanelSharedProps}
-                        onOpenTerminal={
-                          webTerminalAvailable ? openTerminalTab : undefined
-                        }
                         variant="drawer"
                       />
                     </WebShellCustomizationProvider>
@@ -33097,9 +33125,6 @@ export function App({
                     <div className={styles.artifactPanelClip}>
                       <ArtifactPanel
                         {...artifactPanelSharedProps}
-                        onOpenTerminal={
-                          webTerminalAvailable ? openTerminalTab : undefined
-                        }
                         panelWidth={artifactPanelWidth}
                       />
                     </div>
