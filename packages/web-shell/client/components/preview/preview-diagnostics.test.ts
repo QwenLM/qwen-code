@@ -292,6 +292,12 @@ it('keeps ordinary words with a credential prefix in separate groups', () => {
     'sessionError SecurityError',
     'sessionClosed: true',
     'sessionClosed: false',
+    'The cookie jar is empty',
+    'The cookie store is full',
+    'Cookie policy updated',
+    'cookie consent banner shown',
+    'authorization header is missing',
+    'authorization policy is required',
     '{"tokenizer":"unavailable"}',
   ];
   let rounds: DiagnosticRounds = { current: [] };
@@ -356,6 +362,9 @@ it('masks the complete joined header without consuming the next line', () => {
   for (const message of [
     'request failed Cookie sid=SAMPLE42; next=SAMPLE43',
     'Authorization\tScheme SAMPLE42',
+    'Cookie invalid SID=SAMPLE42',
+    'authorization failed for SID=SAMPLE42',
+    'Cookie abcdefgh',
   ]) {
     const { current } = recordDiagnostic(
       { current: [] },
@@ -504,6 +513,12 @@ it('keeps benign diagnostic prose readable', () => {
     'the bearer of this message',
     'Cookie is disabled',
     'Cookie settings are disabled',
+    'Cookie header is missing',
+    'Cookie header is invalid',
+    'Failed Cookie header check',
+    'set-cookie header missing',
+    'Authorization header is not allowed by Access-Control-Allow-Headers',
+    'Request header field authorization is not allowed by Access-Control-Allow-Headers in preflight response.',
     'Authorization failed',
     "Failed to read the 'sessionStorage' property from 'Window': Access is denied",
     'sessionStorage quota exceeded',

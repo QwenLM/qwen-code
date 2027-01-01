@@ -97,11 +97,15 @@ const whitespaceKeys = new RegExp(
   `(\\b${secretKeySource}["']?[ \\t]+)([^\\s,;}]+)`,
   'gi',
 );
-// A joined header can span several cookie pairs or an entire auth scheme.
-const joinedHeaders = new RegExp(
-  `(\\b(?:cookie|authorization)["']?[ \\t]+)(?!(?:${[...proseWords].join('|')}|settings)(?=\\s|$))\\S[^\\r\\n]*`,
-  'gi',
-);
+
+function replaceJoinedHeader(match: string, prefix: string, raw: string) {
+  // A status word can precede a whole cookie list. Check the entire line.
+  const value = raw.trimEnd();
+  if (proseWords.has(value.toLowerCase())) return match;
+  if (/^[a-z]+[ \t]+[a-z]+(?:[ \t]+[A-Za-z-]+)*[.!?]?$/.test(value))
+    return match;
+  return `${prefix}[redacted]`;
+}
 
 function isDiagnosticText(
   prefix: string,
@@ -285,7 +289,10 @@ function sanitize(value: string, proxyOrigin: string) {
     .replace(assignmentLineKeys, replaceAssignment)
     .replace(quotedKeys, replaceAssignment)
     .replace(/\b(?:cookie|authorization)[ \t]*[:=][^\r\n]*/gi, '[redacted]')
-    .replace(joinedHeaders, '$1[redacted]')
+    .replace(
+      /\b((?:cookie|authorization)["']?[ \t]+)(\S[^\r\n]*)/gi,
+      replaceJoinedHeader,
+    )
     .replace(assignmentKeys, replaceAssignment)
     .replace(punctuationKeys, replacePunctuationKey)
     .replace(whitespaceKeys, replaceWhitespaceKey)
