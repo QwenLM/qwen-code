@@ -1123,11 +1123,12 @@ export function EmbeddedApp() {
 
   useEffect(() => {
     const handleCopyCommand = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
       const message = event.data as {
         type?: string;
         data?: { action?: string };
-      };
-      if (message.type !== 'copyCommand') return;
+      } | null;
+      if (!message || message.type !== 'copyCommand') return;
 
       const blocks = transcriptBlocksRef.current;
       let text: string | null = null;
@@ -1167,10 +1168,16 @@ export function EmbeddedApp() {
 
   useEffect(() => {
     const receiveBootstrap = (event: MessageEvent) => {
+      // VS Code's webview preload reassigns `window.parent` to the content
+      // window, so gate by origin like `createWebviewDaemonProxyFetch` to
+      // block sandboxed MCP App and artifact preview iframes without dropping
+      // genuine host messages.
+      if (event.origin !== window.location.origin) return;
       const message = event.data as {
         type?: string;
         data?: Record<string, unknown> | ReturnType<typeof readRuntimeConfig>;
-      };
+      } | null;
+      if (!message || typeof message !== 'object') return;
       const subscriptionData = message.data as
         | Record<string, unknown>
         | undefined;
@@ -1193,11 +1200,6 @@ export function EmbeddedApp() {
         setBootstrapGeneration((current) => current + 1);
         setRuntime(nextRuntime);
       } else if (message.type === 'webShellBootstrapError') {
-        // VS Code's webview preload reassigns `window.parent` to the content
-        // window, so gate by origin like `createWebviewDaemonProxyFetch` to
-        // block sandboxed MCP App and artifact preview iframes without dropping
-        // genuine host messages.
-        if (event.origin !== window.location.origin) return;
         const errorData = message.data as {
           message?: unknown;
           reason?: unknown;
@@ -1522,6 +1524,14 @@ export function EmbeddedApp() {
       clearTimeout(sessionSwitchTimerRef.current);
       sessionSwitchTimerRef.current = undefined;
     }
+    sessionHistoryRequestRef.current++;
+    sessionSwitchStartedAtRef.current = 0;
+    latestSubmittedPromptRef.current = undefined;
+    currentModelIdRef.current = undefined;
+    transcriptBlocksRef.current = [];
+    focusedPermissionRequestIdRef.current = undefined;
+    contextMenuRowKeyRef.current = null;
+    closeOpenPermissionDiffs();
     setRuntime(null);
     setRuntimeError(undefined);
     setHostNotice(undefined);
@@ -1530,7 +1540,7 @@ export function EmbeddedApp() {
     setSwitchingSessionId(undefined);
     setCreatingSession(false);
     vscode.postMessage({ type: 'webShellReady', data: {} });
-  }, [vscode]);
+  }, [closeOpenPermissionDiffs, vscode]);
 
   const showOutputLogs = useCallback(() => {
     vscode.postMessage({ type: 'webShellShowOutput', data: {} });
@@ -1554,7 +1564,7 @@ export function EmbeddedApp() {
             minHeight: 0,
             flexDirection: 'column',
             alignItems: 'center',
-            justifyContent: 'center',
+            justifyContent: 'flex-start',
             padding: 16,
             overflowY: 'auto',
             boxSizing: 'border-box',
@@ -1570,6 +1580,7 @@ export function EmbeddedApp() {
               width: '100%',
               maxWidth: 640,
               minWidth: 0,
+              margin: 'auto 0',
             }}
           >
             <div

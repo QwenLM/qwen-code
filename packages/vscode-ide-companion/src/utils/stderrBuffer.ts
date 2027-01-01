@@ -66,7 +66,7 @@ export class StderrBuffer {
   private chunks: Buffer[] = [];
   private headOffset = 0;
   private totalBytes = 0;
-  private evicted = false;
+  private headMidLine = false;
 
   constructor(maxBytes = DEFAULT_MAX_STDERR_BYTES) {
     this.maxBytes = Math.max(0, Math.floor(maxBytes));
@@ -90,11 +90,17 @@ export class StderrBuffer {
     }
 
     if (buf.length >= this.maxBytes) {
-      if (buf.length > this.maxBytes || this.totalBytes > 0) {
-        this.evicted = true;
+      const sliceStart = buf.length - this.maxBytes;
+      if (sliceStart > 0) {
+        this.headMidLine = buf[sliceStart - 1] !== 0x0a;
+      } else if (this.totalBytes > 0) {
+        const lastChunk = this.chunks[this.chunks.length - 1]!;
+        this.headMidLine = lastChunk[lastChunk.length - 1] !== 0x0a;
+      } else {
+        this.headMidLine = false;
       }
       // Copy only the retained slice so an oversized incoming slab can be GC'd.
-      this.chunks = [Buffer.from(buf.subarray(buf.length - this.maxBytes))];
+      this.chunks = [Buffer.from(buf.subarray(sliceStart))];
       this.headOffset = 0;
       this.totalBytes = this.maxBytes;
       return;
@@ -105,21 +111,24 @@ export class StderrBuffer {
 
     let excess = this.totalBytes - this.maxBytes;
     if (excess > 0) {
-      this.evicted = true;
-    }
-    while (excess > 0 && this.chunks.length > 0) {
-      const head = this.chunks[0]!;
-      const available = head.length - this.headOffset;
-      if (excess >= available) {
-        this.chunks.shift();
-        this.headOffset = 0;
-        this.totalBytes -= available;
-        excess -= available;
-      } else {
-        this.headOffset += excess;
-        this.totalBytes -= excess;
-        excess = 0;
+      let lastEvictedByte = 0x0a;
+      while (excess > 0 && this.chunks.length > 0) {
+        const head = this.chunks[0]!;
+        const available = head.length - this.headOffset;
+        if (excess >= available) {
+          lastEvictedByte = head[head.length - 1]!;
+          this.chunks.shift();
+          this.headOffset = 0;
+          this.totalBytes -= available;
+          excess -= available;
+        } else {
+          lastEvictedByte = head[this.headOffset + excess - 1]!;
+          this.headOffset += excess;
+          this.totalBytes -= excess;
+          excess = 0;
+        }
       }
+      this.headMidLine = lastEvictedByte !== 0x0a;
     }
 
     if (this.chunks.length > MAX_CHUNK_FRAGMENTS) {
@@ -136,7 +145,7 @@ export class StderrBuffer {
     this.chunks = [];
     this.headOffset = 0;
     this.totalBytes = 0;
-    this.evicted = false;
+    this.headMidLine = false;
   }
 
   toString(): string {
@@ -166,21 +175,15 @@ export class StderrBuffer {
       break;
     }
 
-    // If eviction cut into the middle of a leading line, snap past the first
-    // newline when a non-empty following line exists so partial credentials or
-    // escape introducers cannot leak through.
-    if (this.evicted && start < end) {
+    // If eviction cut into the middle of the leading line, drop that partial
+    // line unconditionally so a credential whose prefix was evicted or a
+    // truncated escape introducer can never leak through.
+    if (this.headMidLine && start < end) {
       const nl = raw.indexOf(0x0a, start);
-      if (
-        nl !== -1 &&
-        nl + 1 < end &&
-        raw
-          .subarray(nl + 1, end)
-          .toString('utf8')
-          .trim().length > 0
-      ) {
-        start = nl + 1;
+      if (nl === -1) {
+        return '';
       }
+      start = nl + 1;
     }
 
     if (start >= end) {

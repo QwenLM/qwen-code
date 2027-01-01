@@ -21,6 +21,9 @@ import {
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+const hostMessage = (init: MessageEventInit) =>
+  new MessageEvent('message', { origin: window.location.origin, ...init });
+
 let EmbeddedApp: ComponentType;
 
 interface CapturedProps {
@@ -191,7 +194,7 @@ const mounted: RenderedApp[] = [];
 async function sendLegacySubscriptionEvent() {
   await act(async () => {
     window.dispatchEvent(
-      new MessageEvent('message', { data: { type: 'qwenSubscriptionAuth' } }),
+      hostMessage({ data: { type: 'qwenSubscriptionAuth' } }),
     );
   });
 }
@@ -270,7 +273,7 @@ describe('EmbeddedApp host wiring', () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'authSuccess',
             data: {
@@ -299,7 +302,7 @@ describe('EmbeddedApp host wiring', () => {
     try {
       await act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: {
               type: 'authSuccess',
               data: { message: 'Signed in successfully.' },
@@ -326,7 +329,7 @@ describe('EmbeddedApp host wiring', () => {
       const shellRef = props.shellRef as { current: unknown };
       shellRef.current = { refreshModels };
       await act(async () => {
-        window.dispatchEvent(new MessageEvent('message', { data: { type } }));
+        window.dispatchEvent(hostMessage({ data: { type } }));
       });
       expect(refreshModels).not.toHaveBeenCalled();
     },
@@ -369,7 +372,7 @@ describe('EmbeddedApp host wiring', () => {
       await renderApp();
       await act(async () =>
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: {
               type: 'webShellBootstrap',
               data: {
@@ -432,7 +435,7 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionAuth', data: { flowId: 'flow-a' } },
         }),
       );
@@ -460,12 +463,12 @@ describe('EmbeddedApp host wiring', () => {
       expect(mocks.shellMounted).toHaveBeenCalledOnce();
       await act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: { type: 'authState', data: { authenticated: true } },
           }),
         );
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: {
               type: 'qwenSubscriptionAuth',
               data: { flowId: 'flow-a' },
@@ -488,7 +491,7 @@ describe('EmbeddedApp host wiring', () => {
           .data as { flowId: string; requestId: string };
         await act(async () => {
           window.dispatchEvent(
-            new MessageEvent('message', {
+            hostMessage({
               data: {
                 type: 'qwenSubscriptionActivationResult',
                 data: { ...request, modelId: 'qwen3.8-max' },
@@ -508,7 +511,7 @@ describe('EmbeddedApp host wiring', () => {
       }
       await act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: {
               type: 'qwenSubscriptionClosed',
               data: { flowId: 'flow-a' },
@@ -529,7 +532,7 @@ describe('EmbeddedApp host wiring', () => {
       await renderApp();
       await act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: { type: 'authState', data: { authenticated: true } },
           }),
         );
@@ -537,20 +540,20 @@ describe('EmbeddedApp host wiring', () => {
       if (initialState === 'signed-out') {
         await act(async () => {
           window.dispatchEvent(
-            new MessageEvent('message', { data: { type: 'authSignedOut' } }),
+            hostMessage({ data: { type: 'authSignedOut' } }),
           );
         });
       }
       await act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: { type: 'qwenSubscriptionAuth', data: { flowId: 'flow-a' } },
           }),
         );
       });
       await act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: {
               type: 'qwenSubscriptionClosed',
               data: { flowId: 'flow-a' },
@@ -558,7 +561,7 @@ describe('EmbeddedApp host wiring', () => {
           }),
         );
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: {
               type: 'authError',
               data: { message: 'Authorization failed' },
@@ -573,7 +576,7 @@ describe('EmbeddedApp host wiring', () => {
       expect(mocks.embeddedProps.current?.viewHidden).toBe(false);
       await act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: { type: 'qwenSubscriptionAuth', data: { flowId: 'flow-b' } },
           }),
         );
@@ -589,7 +592,7 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'authState', data: { authenticated: false } },
         }),
       );
@@ -598,7 +601,7 @@ describe('EmbeddedApp host wiring', () => {
     mocks.shellMounted.mockClear();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionAuth', data: { flowId: 'flow-a' } },
         }),
       );
@@ -610,7 +613,7 @@ describe('EmbeddedApp host wiring', () => {
     expect(mocks.shellMounted).not.toHaveBeenCalled();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionClosed', data: { flowId: 'flow-a' } },
         }),
       );
@@ -623,7 +626,7 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () =>
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionAuth', data: { flowId: 'flow-a' } },
         }),
       ),
@@ -663,7 +666,7 @@ describe('EmbeddedApp host wiring', () => {
     expect(sdkMocks.activateSubscription).not.toHaveBeenCalled();
     await act(async () =>
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'qwenSubscriptionActivationResult',
             data: { ...request, modelId: 'qwen3.8-max' },
@@ -678,12 +681,12 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'authState', data: { authenticated: false } },
         }),
       );
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionAuth', data: { flowId: 'flow-a' } },
         }),
       );
@@ -697,12 +700,12 @@ describe('EmbeddedApp host wiring', () => {
     mocks.embeddedProps.current = null;
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionClosed', data: { flowId: 'flow-a' } },
         }),
       );
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'authState', data: { authenticated: true } },
         }),
       );
@@ -720,7 +723,7 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () =>
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionAuth', data: { flowId: 'flow-a' } },
         }),
       ),
@@ -739,12 +742,12 @@ describe('EmbeddedApp host wiring', () => {
     ]);
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionClosed', data: { flowId: 'flow-a' } },
         }),
       );
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'authError',
             data: { message: 'Could not authorize Qwen.' },
@@ -764,14 +767,14 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () =>
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionAuth', data: { flowId: 'flow-a' } },
         }),
       ),
     );
     await act(async () =>
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'qwenSubscriptionClosed', data: { flowId: 'stale' } },
         }),
       ),
@@ -805,7 +808,7 @@ describe('EmbeddedApp host wiring', () => {
       } else {
         await act(async () =>
           window.dispatchEvent(
-            new MessageEvent('message', {
+            hostMessage({
               data: { type: 'authState', data: { authenticated: false } },
             }),
           ),
@@ -922,7 +925,7 @@ describe('EmbeddedApp host wiring', () => {
     expect(props.sessionSourceType).toBeUndefined();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'webShellBootstrap',
             data: {
@@ -949,7 +952,7 @@ describe('EmbeddedApp host wiring', () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'webShellBootstrap',
             data: {
@@ -996,7 +999,7 @@ describe('EmbeddedApp host wiring', () => {
     expect(container.querySelector('#qwen-session-history')).not.toBeNull();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'webShellBootstrap',
             data: {
@@ -1015,8 +1018,7 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
-          origin: window.location.origin,
+        hostMessage({
           data: {
             type: 'webShellBootstrapError',
             data: { reason: 'daemonPreAuthHostGate' },
@@ -1035,8 +1037,7 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
-          origin: window.location.origin,
+        hostMessage({
           data: {
             type: 'webShellBootstrapError',
             data: { message: 'daemon exploded' },
@@ -1052,7 +1053,7 @@ describe('EmbeddedApp host wiring', () => {
     await renderApp();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'webShellBootstrap',
             data: {
@@ -1088,7 +1089,7 @@ describe('EmbeddedApp host wiring', () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'activeEditorChanged',
             data: {
@@ -1137,7 +1138,7 @@ describe('EmbeddedApp host wiring', () => {
     // bootstrap carries both spellings of a symlinked folder.
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'webShellBootstrap',
             data: {
@@ -1155,7 +1156,7 @@ describe('EmbeddedApp host wiring', () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'activeEditorChanged',
             data: {
@@ -1226,16 +1227,14 @@ describe('EmbeddedApp host wiring', () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'authState', data: { authenticated: true } },
         }),
       );
       await Promise.resolve();
     });
     await act(async () => {
-      window.dispatchEvent(
-        new MessageEvent('message', { data: { type: 'authCancelled' } }),
-      );
+      window.dispatchEvent(hostMessage({ data: { type: 'authCancelled' } }));
       await Promise.resolve();
     });
 
@@ -1249,7 +1248,7 @@ describe('EmbeddedApp host wiring', () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'authState', data: { authenticated: false } },
         }),
       );
@@ -1270,13 +1269,13 @@ describe('EmbeddedApp host wiring', () => {
       shellRef.current = { refreshModels };
       await act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: { type: 'authState', data: { authenticated: true } },
           }),
         );
         if (sidebarFlow)
           window.dispatchEvent(
-            new MessageEvent('message', {
+            hostMessage({
               data: {
                 type: 'qwenSubscriptionAuth',
                 data: { flowId: 'flow-a' },
@@ -1286,17 +1285,13 @@ describe('EmbeddedApp host wiring', () => {
       });
       mocks.embeddedProps.current = null;
       await act(async () => {
+        window.dispatchEvent(hostMessage({ data: { type: 'authSignedOut' } }));
         window.dispatchEvent(
-          new MessageEvent('message', { data: { type: 'authSignedOut' } }),
-        );
-        window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: { type: 'authState', data: { authenticated: false } },
           }),
         );
-        window.dispatchEvent(
-          new MessageEvent('message', { data: { type: 'authCancelled' } }),
-        );
+        window.dispatchEvent(hostMessage({ data: { type: 'authCancelled' } }));
       });
       expect(mocks.embeddedProps.current).not.toBeNull();
       expect(document.body.textContent).not.toContain('Get Started');
@@ -1332,7 +1327,7 @@ describe('EmbeddedApp host wiring', () => {
     const dispatchEditorChanged = (fileName: string, filePath: string) =>
       act(async () => {
         window.dispatchEvent(
-          new MessageEvent('message', {
+          hostMessage({
             data: {
               type: 'activeEditorChanged',
               data: { fileName, filePath },
@@ -1437,7 +1432,7 @@ describe('EmbeddedApp host wiring', () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'activeEditorChanged',
             data: { fileName: 'editor.ts', filePath: '/workspace/editor.ts' },
@@ -1484,7 +1479,7 @@ describe('EmbeddedApp host wiring', () => {
 
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'activeEditorChanged',
             data: { fileName: 'editor.ts', filePath: '/workspace/editor.ts' },
@@ -2506,7 +2501,7 @@ describe('web shell permission decision messages', () => {
   ) {
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'webShellPermissionDecision',
             data: { decision, requestId },
@@ -2651,7 +2646,7 @@ describe('EmbeddedApp permission diff dismissal', () => {
   ): Promise<void> {
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'permissionDiffClosed', data: { requestId } },
           source,
         }),
@@ -2754,7 +2749,7 @@ describe('EmbeddedApp permission diff dismissal', () => {
     // Moving to an automatic approval mode tears every pending diff down.
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: { type: 'modeChanged', data: { modeId: 'yolo' } },
         }),
       );
@@ -3003,7 +2998,7 @@ describe('EmbeddedApp message edit rewind', () => {
     const props = await renderApp();
     await act(async () => {
       window.dispatchEvent(
-        new MessageEvent('message', {
+        hostMessage({
           data: {
             type: 'activeEditorChanged',
             data: {

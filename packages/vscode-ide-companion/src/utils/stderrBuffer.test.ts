@@ -8,34 +8,40 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_MAX_STDERR_BYTES, StderrBuffer } from './stderrBuffer.js';
 
 describe('StderrBuffer', () => {
-  it('retains only the trailing 4KB by default', () => {
+  it('retains only the trailing 4KB on newline-aligned eviction by default', () => {
     const buffer = new StderrBuffer();
-    buffer.append('a'.repeat(3000));
-    buffer.append('b'.repeat(3000));
+    const aLine = `${'a'.repeat(1023)}\n`;
+    const bLine = `${'b'.repeat(1023)}\n`;
+    buffer.append(aLine.repeat(3));
+    buffer.append(bLine.repeat(3));
 
     expect(buffer.byteLength).toBe(DEFAULT_MAX_STDERR_BYTES);
     const output = buffer.toString();
-    expect(output.length).toBe(DEFAULT_MAX_STDERR_BYTES);
-    expect(output.startsWith('a'.repeat(1096))).toBe(true);
-    expect(output.endsWith('b'.repeat(3000))).toBe(true);
+    expect(output).toBe(`${aLine}${bLine.repeat(3)}`.trim());
   });
 
   it('truncates single chunks larger than the configured cap', () => {
-    const buffer = new StderrBuffer(16);
-    buffer.append('0123456789abcdefghij');
+    const aligned = new StderrBuffer(16);
+    aligned.append('0123\n456789abcdefghij');
 
-    expect(buffer.byteLength).toBe(16);
-    expect(buffer.toString()).toBe('456789abcdefghij');
+    expect(aligned.byteLength).toBe(16);
+    expect(aligned.toString()).toBe('456789abcdefghij');
+
+    // A mid-line eviction with no subsequent newline drops the cut line
+    // unconditionally so evicted prefixes cannot bypass redaction.
+    const midLine = new StderrBuffer(16);
+    midLine.append('0123456789abcdefghij');
+    expect(midLine.byteLength).toBe(16);
+    expect(midLine.toString()).toBe('');
   });
 
-  it('avoids broken leading UTF-8 bytes when trimming multi-byte text', () => {
-    const buffer = new StderrBuffer(8);
-    // Each Chinese character is 3 UTF-8 bytes; 4 chars = 12 bytes.
-    buffer.append('中文错误');
+  it('avoids broken leading UTF-8 bytes when decoding orphan continuation bytes', () => {
+    const buffer = new StderrBuffer(16);
+    // Drop the leading byte of the first 3-byte Chinese character before appending.
+    buffer.append(Buffer.from('中文错误', 'utf8').subarray(1));
 
-    expect(buffer.byteLength).toBe(8);
     const output = buffer.toString();
-    expect(output).toBe('错误');
+    expect(output).toBe('文错误');
     expect(output).not.toContain('\uFFFD');
   });
 
@@ -103,9 +109,55 @@ describe('StderrBuffer', () => {
     expect(csiOutput).not.toContain('[31m');
   });
 
+  it('drops an evicted partial line even when no non-empty line follows it', () => {
+    const singleLine = new StderrBuffer(12);
+    singleLine.append('Authorization: Bearer secret123456\n');
+    expect(singleLine.toString()).toBe('');
+
+    const trailingBlank = new StderrBuffer(20);
+    trailingBlank.append('Authorization: Bearer secret123456\n\n');
+    expect(trailingBlank.toString()).toBe('');
+
+    const overCapCred = new StderrBuffer();
+    overCapCred.append(`Authorization: Bearer ${'A'.repeat(5000)}\n`);
+    expect(overCapCred.toString()).toBe('');
+  });
+
+  it('preserves a complete first retained line when eviction lands on a newline boundary', () => {
+    const oneShot = new StderrBuffer(13);
+    oneShot.append('first\nsecond\nthird\n');
+    expect(oneShot.toString()).toBe('second\nthird');
+
+    const incremental = new StderrBuffer(13);
+    incremental.append('first\n');
+    incremental.append('second\n');
+    incremental.append('third\n');
+    expect(incremental.toString()).toBe('second\nthird');
+
+    // Recovering from a mid-line eviction onto a newline boundary restores
+    // full-line retention.
+    const recover = new StderrBuffer(13);
+    recover.append('xxfirst\nsecond\n');
+    expect(recover.toString()).toBe('second');
+    recover.append('third\n');
+    expect(recover.toString()).toBe('second\nthird');
+
+    // Exact-cap replacement after a newline-terminated prior buffer keeps the
+    // new line intact, while mid-line prior data drops it.
+    const exactAligned = new StderrBuffer(6);
+    exactAligned.append('hello\n');
+    exactAligned.append('world\n');
+    expect(exactAligned.toString()).toBe('world');
+
+    const exactMidLine = new StderrBuffer(6);
+    exactMidLine.append('secret');
+    exactMidLine.append('123456');
+    expect(exactMidLine.toString()).toBe('');
+  });
+
   it('compacts chunks cleanly when fragment count exceeds the compaction threshold', () => {
     const buffer = new StderrBuffer(128);
-    buffer.append('a'.repeat(120));
+    buffer.append(`${'a'.repeat(91)}\n${'a'.repeat(28)}`);
     for (let i = 0; i < 100; i += 1) {
       buffer.append('b');
     }

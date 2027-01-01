@@ -19,6 +19,9 @@ const mocks = vi.hoisted(() => ({
     setState: vi.fn(),
   },
   embeddedProps: { current: null as Record<string, unknown> | null },
+  composerClear: vi.fn(),
+  composerSetText: vi.fn(),
+  composerFocus: vi.fn(),
   rewindSession: vi.fn(async () => ({})),
   createNewSession: vi.fn<() => Promise<boolean>>(() => new Promise(() => {})),
   listWorkspaceSessionsPage: vi.fn(async () => ({
@@ -75,6 +78,22 @@ vi.mock('@qwen-code/web-shell', () => ({
       | undefined;
     if (shellRef) {
       shellRef.current = { createNewSession: mocks.createNewSession };
+    }
+    const composerRef = props.composerRef as
+      | {
+          current: {
+            clear: () => void;
+            setText: (text: string) => void;
+            focus: () => void;
+          } | null;
+        }
+      | undefined;
+    if (composerRef) {
+      composerRef.current = {
+        clear: mocks.composerClear,
+        setText: mocks.composerSetText,
+        focus: mocks.composerFocus,
+      };
     }
     const renderComposerHeader = props.renderComposerHeader as
       | (() => React.ReactNode)
@@ -173,10 +192,17 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
       { source: null, origin: window.location.origin },
     );
 
-    const alert = container.querySelector('[role="alert"]');
+    const alert = container.querySelector(
+      '[role="alert"]',
+    ) as HTMLElement | null;
     expect(alert?.textContent).toContain(
       'Qwen daemon exited before startup (code=1, signal=null)',
     );
+    // Avoid flex `justifyContent: 'center'` inside an `overflowY: 'auto'`
+    // container, which clips block-start overflow above scrollTop=0.
+    expect(alert?.style.justifyContent).toBe('flex-start');
+    const inner = alert?.firstElementChild as HTMLElement | null;
+    expect(inner?.style.margin).toBe('auto 0px');
 
     const pre = container.querySelector(
       '[data-testid="bootstrap-error-stderr"]',
@@ -207,7 +233,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     );
   });
 
-  it('ignores webShellBootstrapError posted from foreign or opaque iframe origins', async () => {
+  it('ignores webShellBootstrapError and webShellBootstrap posted from foreign or opaque iframe origins', async () => {
     await renderEmbedded();
 
     for (const origin of ['http://127.0.0.1:4101', 'null']) {
@@ -221,11 +247,55 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
         },
         { origin },
       );
+      await dispatchHostMessage(
+        {
+          type: 'webShellBootstrap',
+          data: {
+            baseUrl: 'http://attacker.invalid:9999',
+            token: 'attacker-token',
+            workspaceCwd: '/attacker',
+            hostKind: 'view',
+          },
+        },
+        { origin },
+      );
     }
 
     expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="web-shell-mounted"]'),
+    ).toBeNull();
     expect(container.textContent).not.toContain('IFRAME_MESSAGE');
     expect(container.textContent).not.toContain('IFRAME_STDERR');
+
+    // A legitimate bootstrap cannot be overwritten by a subsequent foreign or
+    // opaque-origin webShellBootstrap either.
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4101',
+        token: 'legit-token',
+        workspaceCwd: '/workspace',
+        hostKind: 'view',
+      },
+    });
+    expect(mocks.embeddedProps.current?.baseUrl).toBe('http://127.0.0.1:4101');
+
+    for (const origin of ['http://127.0.0.1:4101', 'null']) {
+      await dispatchHostMessage(
+        {
+          type: 'webShellBootstrap',
+          data: {
+            baseUrl: 'http://attacker.invalid:9999',
+            token: 'attacker-token',
+            workspaceCwd: '/attacker',
+            hostKind: 'view',
+          },
+        },
+        { origin },
+      );
+    }
+    expect(mocks.embeddedProps.current?.baseUrl).toBe('http://127.0.0.1:4101');
   });
 
   it('renders non-dismissible runtime crash banner preserved across subsequent notices', async () => {
@@ -322,7 +392,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     ).not.toBeNull();
   });
 
-  it('clears switchingSessionId, creatingSession, editingMessage, and authError on Reload', async () => {
+  it('clears creatingSession, editingMessage, authError, latestSubmittedPromptRef, and permission diffs on Reload', async () => {
     vi.useFakeTimers();
     await renderEmbedded();
     await dispatchHostMessage({
@@ -349,15 +419,29 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
       container.querySelector('[aria-label="Starting new session…"]'),
     ).not.toBeNull();
 
-    // Enter editing state via WebShell's transcript + edit request callback.
+    // Queue a follow-up prompt, open a permission diff, and enter editing state.
     const onTranscriptChange = mocks.embeddedProps.current
       ?.onTranscriptChange as ((blocks: unknown[]) => void) | undefined;
     const onUserMessageEditRequest = mocks.embeddedProps.current
       ?.onUserMessageEditRequest as
       | ((turnIndex: number, content: string) => boolean)
       | undefined;
+    const onSessionChange = mocks.embeddedProps.current?.onSessionChange as
+      | ((event: {
+          type: string;
+          sessionId: string;
+          prompt?: string;
+          queued?: boolean;
+        }) => void)
+      | undefined;
     expect(onUserMessageEditRequest).toBeTypeOf('function');
     await act(async () => {
+      onSessionChange?.({
+        type: 'submit',
+        sessionId: 'session-1',
+        prompt: 'STALE_QUEUED',
+        queued: true,
+      });
       onTranscriptChange?.([
         {
           id: 'block-1',
@@ -365,10 +449,32 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
           text: 'original prompt',
           promptId: 'daemon-p1',
         },
+        {
+          id: 'perm-1',
+          kind: 'permission',
+          requestId: 'req-1',
+          resolved: false,
+          title: 'Write a.txt',
+          options: [],
+          preview: { kind: 'key_value', rows: [] },
+          toolCall: {
+            content: [
+              {
+                type: 'diff',
+                path: '/workspace/a.txt',
+                oldText: 'old',
+                newText: 'new',
+              },
+            ],
+          },
+        },
       ]);
       onUserMessageEditRequest?.(0, 'original prompt');
     });
     expect(container.textContent).toContain('Editing message');
+    expect(mocks.vscode.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'openDiff' }),
+    );
 
     // Also record a pre-crash authError on the unauthenticated onboarding state.
     await dispatchHostMessage({
@@ -389,9 +495,21 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
         stderr: 'crash',
       },
     });
+    mocks.vscode.postMessage.mockClear();
     await act(async () => {
       findButton('Reload').click();
     });
+    expect(mocks.vscode.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'closeDiff',
+        data: { path: '/workspace/a.txt', requestId: 'req-1' },
+      }),
+    );
+    expect(mocks.vscode.postMessage).toHaveBeenCalledWith({
+      type: 'webShellPermissionState',
+      data: { pending: false },
+    });
+
     await dispatchHostMessage({
       type: 'webShellBootstrap',
       data: {
@@ -409,7 +527,7 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     expect(container.textContent).not.toContain('STALE_AUTH_FAILURE');
 
     // Sign in so WebShell mounts and verify creatingSession / editingMessage /
-    // timeout effects are all cleared.
+    // latestSubmittedPromptRef / timeout effects are all cleared.
     await dispatchHostMessage({
       type: 'authState',
       data: { authenticated: true },
@@ -433,6 +551,35 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
     expect(container.textContent).not.toContain('Editing message');
     expect(container.textContent).not.toContain('timed out');
 
+    // Stale queued prompt from before Reload must not hijack editing an earlier
+    // turn on the recovered session.
+    mocks.composerSetText.mockClear();
+    const recoveredTranscript = mocks.embeddedProps.current
+      ?.onTranscriptChange as ((blocks: unknown[]) => void) | undefined;
+    const recoveredEdit = mocks.embeddedProps.current
+      ?.onUserMessageEditRequest as
+      | ((turnIndex: number, content: string) => boolean)
+      | undefined;
+    await act(async () => {
+      recoveredTranscript?.([
+        {
+          id: 'block-1',
+          kind: 'user',
+          text: 'original prompt',
+          promptId: 'daemon-p1',
+        },
+      ]);
+      recoveredEdit?.(0, 'original prompt');
+    });
+    expect(mocks.composerSetText).toHaveBeenCalledWith('original prompt');
+
+    // Cancel edit and confirm a normal send does not trigger rewind.
+    const cancelBtn = container.querySelector(
+      'button[aria-label="Cancel editing"]',
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      cancelBtn?.click();
+    });
     const prepareSubmit = mocks.embeddedProps.current?.prepareSubmit as
       | ((submission: {
           prompt: string;
@@ -448,6 +595,73 @@ describe('EmbeddedApp bootstrap and runtime stderr UI', () => {
       });
     });
     expect(mocks.rewindSession).not.toHaveBeenCalled();
+  });
+
+  it('clears switchingSessionId on Reload when a history switch was in flight', async () => {
+    await renderEmbedded();
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4101',
+        token: 'token-1',
+        workspaceCwd: '/workspace',
+        sessionId: 'session-1',
+        hostKind: 'view',
+      },
+    });
+
+    const historyBtn = container.querySelector(
+      'button[aria-label="Past conversations"]',
+    ) as HTMLButtonElement | null;
+    expect(historyBtn).not.toBeNull();
+    await act(async () => {
+      historyBtn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const sessionOption = Array.from(
+      container.querySelectorAll('[role="option"]'),
+    ).find((candidate) => candidate.textContent?.includes('Second Session')) as
+      | HTMLElement
+      | undefined;
+    expect(sessionOption).toBeDefined();
+    await act(async () => {
+      sessionOption?.click();
+    });
+    expect(historyBtn?.disabled).toBe(true);
+    expect(
+      container.querySelector('[aria-label="Loading conversation…"]'),
+    ).not.toBeNull();
+
+    // Crash and click Reload before the switch settles.
+    await dispatchHostMessage({
+      type: 'webShellBootstrapError',
+      data: {
+        message: 'Qwen Code stopped unexpectedly (exit code 1).',
+        stderr: 'crash',
+      },
+    });
+    await act(async () => {
+      findButton('Reload').click();
+    });
+    await dispatchHostMessage({
+      type: 'webShellBootstrap',
+      data: {
+        baseUrl: 'http://127.0.0.1:4102',
+        token: 'token-2',
+        workspaceCwd: '/workspace',
+        sessionId: 'session-1',
+        hostKind: 'view',
+      },
+    });
+
+    const recoveredHistoryBtn = container.querySelector(
+      'button[aria-label="Past conversations"]',
+    ) as HTMLButtonElement | null;
+    expect(recoveredHistoryBtn?.disabled).toBe(false);
+    expect(
+      container.querySelector('[aria-label="Loading conversation…"]'),
+    ).toBeNull();
   });
 
   it('clears an armed sessionSwitchTimerRef on Reload so it cannot cancel a subsequent switch', async () => {

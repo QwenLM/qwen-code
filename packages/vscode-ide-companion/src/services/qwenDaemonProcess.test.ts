@@ -644,6 +644,40 @@ describe('QwenDaemonProcess exit notification', () => {
       stderr: 'daemon A workspace-switch crash',
     });
   });
+
+  it('keeps successor stderr listener detachable when superseded daemon exits during startup', async () => {
+    const childA = createDrainableChild();
+    const childB = createDrainableChild();
+    spawnMock
+      .mockReturnValueOnce(childA.process)
+      .mockReturnValueOnce(childB.process);
+
+    const daemon = new QwenDaemonProcess();
+    const startA = daemon.start('/cli.js', '/workspace-a');
+    void startA.catch(() => {});
+
+    // Switch workspaces before daemon A emits its listening URL.
+    const startB = daemon.start('/cli.js', '/workspace-b');
+
+    // Superseded daemon A exits; its cleanup must not clear daemon B's
+    // detachStderrListener slot.
+    childA.emitExit(null, 'SIGTERM');
+    childA.emitStderrEnd();
+
+    const errA = await startA.catch((err: unknown) => err);
+    expect(errA).toBeInstanceOf(Error);
+    expect(errA).not.toBeInstanceOf(QwenDaemonStartupError);
+    expect((errA as Error).message).toContain('superseded during startup');
+
+    childB.emitStdout('qwen serve listening on http://127.0.0.1:4102\n');
+    await expect(startB).resolves.toMatchObject({
+      baseUrl: 'http://127.0.0.1:4102',
+    });
+    expect(childB.listenerCount('stderr:data')).toBe(1);
+
+    daemon.dispose();
+    expect(childB.listenerCount('stderr:data')).toBe(0);
+  });
 });
 
 describe('QwenDaemonProcess runtime selection', () => {
