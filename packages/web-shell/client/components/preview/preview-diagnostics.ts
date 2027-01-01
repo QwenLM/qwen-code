@@ -71,8 +71,11 @@ const placeholderValues = new Set([
   'false',
 ]);
 
-const secretKeySource =
-  '(?:[A-Za-z0-9_.-]{0,64}(?:password|passwd|secret|token|session)(?:[._-]?id)?|api[._-]?key)';
+// Only explicit key/value pairs allow suffixes. In prose, "tokenizer crashed"
+// and browser APIs like sessionStorage are ordinary diagnostics.
+const keySource = (suffix: string) =>
+  `(?:[A-Za-z0-9_.-]{0,64}(?:(?:password|passwd|secret|token)${suffix}|session)(?:[._-]?id)?|api[._-]?key)`;
+const secretKeySource = keySource('[A-Za-z0-9_-]{0,64}');
 const quotedKeySource = `(?:${secretKeySource}|authorization|cookie)`;
 const quotedKeys = new RegExp(
   `(["']?\\b${quotedKeySource}["']?[ \\t]*[:=][ \\t]*)(?:"(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*')`,
@@ -91,7 +94,7 @@ const punctuationKeys = new RegExp(
   'gi',
 );
 const whitespaceKeys = new RegExp(
-  `(\\b${secretKeySource}["']?([ \\t]+))([^\\s,;}]+)`,
+  `(\\b${keySource('')}["']?([ \\t]+))([^\\s,;}]+)`,
   'gi',
 );
 

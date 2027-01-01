@@ -251,6 +251,30 @@ it('masks labeled passphrases, prefixed keys, session fields, quoted paths and n
   );
 });
 
+it.each([
+  'tokenValue',
+  'passwordHash',
+  'secret_key',
+  'password1',
+  'tokenCount',
+  'secretName',
+])('masks labeled %s values before retaining a diagnostic', (key) => {
+  for (const message of [
+    `${key}=SAMPLE42`,
+    `${key}: SAMPLE42`,
+    JSON.stringify({ [key]: 'SAMPLE42' }),
+  ]) {
+    const { current } = recordDiagnostic(
+      { current: [] },
+      { ...event, message, stack: `Error: ${message}\n at /app.js:1:2` },
+      proxy,
+    );
+    expect(current[0]!.message).toContain('[redacted]');
+    expect(current[0]!.stack).toContain('[redacted]');
+    expect(JSON.stringify(current)).not.toContain('SAMPLE42');
+  }
+});
+
 it('retains credential key prefixes for whitespace-separated masking', () => {
   const record = (message: string) =>
     recordDiagnostic({ current: [] }, { ...event, message }, proxy).current[0]!;
@@ -386,6 +410,7 @@ it('keeps benign diagnostic prose readable', () => {
     'the bearer of this message',
     "Failed to read the 'sessionStorage' property from 'Window': Access is denied",
     'sessionStorage quota exceeded',
+    'sessionStorage: Access is denied',
     'tokenizer crashed',
     'Request #123 failed',
     'What? Nothing happened',
@@ -409,6 +434,7 @@ it('keeps benign diagnostic prose readable', () => {
     'GET /credentials/docs failed',
     'at /node_modules/react-dom/index.js:1',
     'at /src/WebPreviewPanel/index.tsx:12',
+    'at /src/tokenizer.js:3:10',
     'at /src/MCPSettings/index.tsx:12',
     'Load failed at step 3? retrying soon',
   ]) {
