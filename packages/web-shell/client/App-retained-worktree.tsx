@@ -199,11 +199,10 @@ export function RetainedWorktreeBanner({
 }) {
   const { t } = useI18n();
   const portalRoot = useWebShellPortalRoot();
-  const busy = retainedWorktree?.busy === true;
-  const canRestore = retainedWorktree?.canRestore === true;
-  const manualOnly = retainedWorktree?.manualOnly === true;
-  const idle = Boolean(retainedWorktree) && canRestore && !busy && !manualOnly;
-  const announcement = busy
+  const { busy, canRestore, manualOnly } = retainedWorktree ?? {};
+  const showRetry = canRestore && manualOnly && !busy;
+  const restoreLabel = t('sessionsOverview.restoreWorktree');
+  const status = busy
     ? t('sessionsOverview.restoringWorktree')
     : retainedWorktree && !canRestore
       ? t('sessionsOverview.restoreWorktreeUnavailable')
@@ -216,34 +215,32 @@ export function RetainedWorktreeBanner({
       data-testid="retained-worktree-status"
       data-web-shell-retained-worktree-status=""
     >
-      {announcement}
+      {showRetry
+        ? t('worktreeRestore.retryAvailable', { action: restoreLabel })
+        : status}
     </span>
   );
   return (
     <>
       {portalRoot ? createPortal(statusRegion, portalRoot) : null}
-      {retainedWorktree && !idle && (
+      {retainedWorktree && (status || showRetry) && (
         <div
           className={styles.composerActionTip}
           data-testid="retained-worktree"
         >
           <span
             className={styles.composerActionTipText}
-            aria-hidden={announcement ? true : undefined}
+            aria-hidden={status && portalRoot ? true : undefined}
           >
-            {busy
-              ? t('sessionsOverview.restoringWorktree')
-              : canRestore
-                ? retainedWorktreeHint[language]
-                : t('sessionsOverview.restoreWorktreeUnavailable')}
+            {status || retainedWorktreeHint[language]}
           </span>
-          {canRestore && !busy && (
+          {showRetry && (
             <button
               type="button"
               className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
               onClick={() => void retainedWorktree.restore()}
             >
-              {t('sessionsOverview.restoreWorktree')}
+              {restoreLabel}
             </button>
           )}
         </div>

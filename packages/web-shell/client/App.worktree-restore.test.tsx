@@ -155,7 +155,7 @@ describe('App — retained worktree restore', () => {
     },
   );
 
-  it('announces restore progress in a persistent live region', async () => {
+  it('announces progress and retry in the same portal live region', async () => {
     const target = {
       sessionId: 'session-1',
       workspaceCwd: mockConnection.workspaceCwd,
@@ -183,7 +183,9 @@ describe('App — retained worktree restore', () => {
       const { container } = renderApp({ language: 'zh-CN', onToast });
       await flush();
       const live = () =>
-        document.querySelector('[data-testid="retained-worktree-status"]');
+        document.querySelector(
+          '[data-web-shell-portal-root] [data-testid="retained-worktree-status"]',
+        );
       const node = live();
       expect(node?.textContent).toBe('');
       expect(node?.getAttribute('aria-live')).toBe('polite');
@@ -202,6 +204,9 @@ describe('App — retained worktree restore', () => {
       });
       await flush();
       expect(onToast).toHaveBeenCalledOnce();
+      const retry = '可通过输入框上方的“恢复快照”按钮重试。';
+      expect(live()).toBe(node);
+      expect(node?.textContent).toBe(retry);
       onToast.mockClear();
       await act(async () => {
         container
@@ -226,7 +231,7 @@ describe('App — retained worktree restore', () => {
       });
       await flush();
       expect(live()).toBe(node);
-      expect(live()?.textContent).toBe('');
+      expect(node?.textContent).toBe(retry);
       expect(onToast).toHaveBeenCalledOnce();
       expect(
         container

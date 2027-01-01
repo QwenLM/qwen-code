@@ -8393,6 +8393,8 @@ export const ZH_TW: Record<string, MessageValue> = {
         'worktreeRestore.runtime': '工作區尚未就緒。請先檢查工作區狀態再重試。',
         'worktreeRestore.unavailable':
           '目前無法復原快照。請重新整理工作階段清單，在原工作區確認快照是否可用。',
+        'worktreeRestore.retryAvailable': (v) =>
+          `可透過輸入框上方的「${v?.action}」按鈕重試。`,
         'worktreeRestore.busy':
           '工作階段忙碌中。請等候目前的操作結束，再重新整理清單。',
         'worktreeRestore.overloaded':

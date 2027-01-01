@@ -147,6 +147,10 @@ export const AR: Messages = {
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : {
+        'sessionsOverview.restoreWorktree': 'استعادة اللقطة',
+        'sessionsOverview.restoringWorktree': 'جارٍ استعادة اللقطة…',
+        'sessionsOverview.restoreWorktreeUnavailable':
+          'لا تتوفر لقطة لمساحة العمل هذه',
         'worktreeRestore.capacity':
           'بلغ الخادم الحد الأقصى للجلسات أو العمليات. تحقق مجددًا عند توفر الموارد.',
         'worktreeRestore.untrusted':
@@ -155,6 +159,8 @@ export const AR: Messages = {
           'مساحة العمل غير جاهزة. تحقق من حالتها قبل إعادة المحاولة.',
         'worktreeRestore.unavailable':
           'تعذرت استعادة اللقطة. حدّث قائمة الجلسات وتحقق من توفر اللقطة في مساحة العمل الأصلية.',
+        'worktreeRestore.retryAvailable': (v) =>
+          `لإعادة المحاولة، استخدم زر «${v?.action}» أعلى حقل الرسالة.`,
         'worktreeRestore.busy':
           'الجلسة مشغولة. انتظر انتهاء العملية الحالية ثم حدّث قائمة الجلسات.',
         'worktreeRestore.overloaded':

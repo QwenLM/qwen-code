@@ -219,12 +219,16 @@ for (const outcome of [
       expect(daemon.promptRequests()).toHaveLength(1);
     } else {
       if (outcome === 'conflict' || outcome === 'manual-conflict') {
-        await expect(banner.getByRole('button')).toBeEnabled();
+        const retry = banner.getByRole('button', { name: 'Restore snapshot' });
+        await expect(retry).toBeEnabled();
         if (outcome === 'manual-conflict') {
-          await banner.getByRole('button').click();
+          await retry.click();
           await expect.poll(() => restores).toBe(2);
-          await expect(banner.getByRole('button')).toBeEnabled();
+          await expect(retry).toBeEnabled();
         }
+        await expect(page.getByTestId('retained-worktree-status')).toHaveText(
+          'To retry, use the “Restore snapshot” button above the message box.',
+        );
         await expect(send).toBeDisabled();
         await editor.press('Enter');
         await editor.press('End');
