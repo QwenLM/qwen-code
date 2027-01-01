@@ -363,8 +363,10 @@ export async function fetchGitDiffHunksForFile(
   // (a single-path pathspec defeats rename detection).
   const oldRelPath =
     oldPath != null ? toRepoRelativePath(gitRoot, oldPath) : null;
+  // Even after --, Git treats brackets in filenames like [user] as patterns.
   const diffArgs = [
     '--no-optional-locks',
+    '--literal-pathspecs',
     'diff',
     '--no-ext-diff',
     '--no-textconv',
@@ -391,6 +393,7 @@ export async function fetchGitDiffHunksForFile(
   const untrackedOut = await runGit(
     [
       '--no-optional-locks',
+      '--literal-pathspecs',
       'ls-files',
       '--others',
       '--exclude-standard',

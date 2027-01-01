@@ -802,6 +802,15 @@ function assertSnapshotSymlinkTargetBytes(
   }
 }
 
+export function serializeWorktreeSnapshotMeta(
+  meta: WorktreeSnapshotMeta,
+): string | null {
+  const serialized = `${JSON.stringify(meta, null, 2)}\n`;
+  return Buffer.byteLength(serialized, 'utf8') > META_READ_MAX_BYTES
+    ? null
+    : serialized;
+}
+
 export async function captureWorktreeSnapshot(
   options: CaptureWorktreeSnapshotOptions,
 ): Promise<WorktreeSnapshotPaths> {
@@ -827,8 +836,8 @@ export async function captureWorktreeSnapshot(
     createdAt: Date.now(),
     ...meta,
   };
-  const serializedMeta = `${JSON.stringify(fullMeta, null, 2)}\n`;
-  if (Buffer.byteLength(serializedMeta, 'utf8') > META_READ_MAX_BYTES) {
+  const serializedMeta = serializeWorktreeSnapshotMeta(fullMeta);
+  if (serializedMeta === null) {
     throw new Error('Worktree snapshot metadata exceeds 64 KiB');
   }
   await fs.mkdir(snapshotDir, { recursive: true });

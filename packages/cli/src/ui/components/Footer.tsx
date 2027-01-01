@@ -140,7 +140,10 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
 
   const { hovered: approvalModeHovered } = useMouseTarget({
     ref: approvalModeRef,
-    isActive: isApprovalModeStandalone && Boolean(uiActions?.cycleApprovalMode),
+    isActive:
+      isApprovalModeStandalone &&
+      !uiState.dialogsVisible &&
+      Boolean(uiActions?.cycleApprovalMode),
     onClick: () => uiActions?.cycleApprovalMode?.(),
   });
 
@@ -177,15 +180,17 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
       })}
     </Text>
   ) : uiState.streamingState === StreamingState.Responding ? (
-    <Text color={theme.text.secondary}>
-      {t('Enter to steer · Ctrl+Q to queue')}
-      {showAutoAcceptIndicator !== undefined && !approvalModeInInput && (
-        <>
-          {' · '}
-          <AutoAcceptIndicator approvalMode={showAutoAcceptIndicator} />
-        </>
-      )}
-    </Text>
+    suppressHint && approvalModeInInput ? null : (
+      <Text color={theme.text.secondary}>
+        {t('Enter to steer · Ctrl+Q to queue')}
+        {showAutoAcceptIndicator !== undefined && !approvalModeInInput && (
+          <>
+            {' · '}
+            <AutoAcceptIndicator approvalMode={showAutoAcceptIndicator} />
+          </>
+        )}
+      </Text>
+    )
   ) : showAutoAcceptIndicator !== undefined && !approvalModeInInput ? (
     <AutoAcceptIndicator
       approvalMode={showAutoAcceptIndicator}
@@ -223,7 +228,9 @@ export const Footer: React.FC<FooterProps> = ({ containerRef }) => {
       key: 'context',
       node: (
         <MouseTarget
-          isActive={Boolean(uiActions?.handleFinalSubmit)}
+          isActive={
+            Boolean(uiActions?.handleFinalSubmit) && !uiState.dialogsVisible
+          }
           onClick={() => uiActions?.handleFinalSubmit('/context')}
         >
           {({ hovered }) => (

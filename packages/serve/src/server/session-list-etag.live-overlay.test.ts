@@ -340,13 +340,7 @@ describe('session-list stable persisted page & O(live) overlay', () => {
 
     try {
       // Mutate only volatile live session state (updatedAt + clientCount + active prompt).
-      // The persisted row includes the transcript's actual filesystem mtime.
-      const baseline = first.body.sessions.find(
-        (s: { sessionId: string }) => s.sessionId === sidLive,
-      );
-      const advancedUpdatedAt = new Date(
-        Date.parse(baseline.updatedAt) + 25_000,
-      ).toISOString();
+      const advancedUpdatedAt = new Date(Date.now() + 60_000).toISOString();
       liveSessions = [
         {
           sessionId: sidLive,

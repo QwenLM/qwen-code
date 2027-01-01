@@ -30,6 +30,8 @@ export interface WriterGrant {
   readonly shellEnvironment: boolean;
   /** The Store answers `turn-settings:query`. */
   readonly turnSettings: boolean;
+  /** `turn-settings:query` also answers the Session's model. */
+  readonly wakeModelSelection: boolean;
   readonly ephemeralTextDeltas: boolean;
   /** The Store binds recovery images published at seal. */
   readonly recoveryImages: boolean;
@@ -78,6 +80,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     stepHandOver: record['stepHandOver'] === true,
     shellEnvironment: record['shellEnvironment'] === true,
     turnSettings: record['turnSettings'] === true,
+    wakeModelSelection: record['wakeModelSelection'] === true,
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
