@@ -304,7 +304,7 @@ class ManagedHostInstructionsAdmissionTest {
     }
 
     private TurnSettings wake(String session, String inputId, Runnable authorize) {
-        return in(() -> host.settings().bindWake(tenant, session, inputId, authorize));
+        return in(() -> host.settings().bindWake(tenant, session, inputId, false, authorize));
     }
 
     private ToolResultResourceRef ref(CommandAdmission admission) {
@@ -314,7 +314,7 @@ class ManagedHostInstructionsAdmissionTest {
 
     /** The text that the Harness gets for the Turn, or null. */
     protected final String frozen(CommandAdmission admission) {
-        return text(admission.sessionId(), new TurnSettings(null, ref(admission), null));
+        return text(admission.sessionId(), new TurnSettings(null, ref(admission), null, null, null));
     }
 
     private String text(String session, TurnSettings settings) {
@@ -355,7 +355,7 @@ class ManagedHostInstructionsAdmissionTest {
         var environments = new JdbcShellEnvironmentStore(jdbc, json, Clock.systemUTC(), registry, properties);
         var instructions = new JdbcHostInstructionsStore(jdbc, json, Clock.systemUTC(), registry, properties);
         return new Fixture(store, environments, new JdbcTurnSettingsStore(environments, instructions,
-                new JdbcDisabledSkillsStore(jdbc, json, Clock.systemUTC(), registry, properties)), service,
+                new JdbcDisabledSkillsStore(jdbc, json, Clock.systemUTC(), registry, properties), null), service,
                 new SessionHostInstructionsService(service, instructions, harness, new RequestDigests()));
     }
 

@@ -12,6 +12,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getHarnessSessionFilePath } from '@qwen-code/qwen-code-core/services/harness-transcript-io.js';
 import {
   hasArtifactScanHelper,
   resetSessionArtifactScannerForTesting,
@@ -87,6 +88,61 @@ afterEach(async () => {
 });
 
 describe('artifact library session metadata', () => {
+  it('lists cold Harness sessions and refreshes the empty library on archive and removal', async () => {
+    await fs.unlink(file);
+    const native = getHarnessSessionFilePath(
+      runtime.sessionRuntimeBaseDir,
+      root,
+      id,
+    );
+    const archived = getHarnessSessionFilePath(
+      runtime.sessionRuntimeBaseDir,
+      root,
+      id,
+      'archived',
+    );
+    await fs.mkdir(path.dirname(archived), { recursive: true });
+    await fs.writeFile(
+      native,
+      record('prompt', {
+        type: 'user',
+        message: { role: 'user', content: 'Harness prompt' },
+      }),
+    );
+    const cache = new WorkspaceArtifactCache(runtime);
+    expect(await cache.read(id)).toMatchObject({
+      sessionId: id,
+      artifacts: [],
+      session: { archiveState: 'active', displayName: 'Harness prompt' },
+    });
+    expect(await cache.sessionIds()).toEqual([id]);
+    await fs.rename(native, archived);
+    expect((await cache.read(id)).session.archiveState).toBe('archived');
+    await fs.unlink(archived);
+    await expect(cache.read(id)).rejects.toBeInstanceOf(SessionNotFoundError);
+  });
+
+  it('does not serve an empty library for a mismatched Harness ID', async () => {
+    await fs.unlink(file);
+    const native = getHarnessSessionFilePath(
+      runtime.sessionRuntimeBaseDir,
+      root,
+      id,
+    );
+    await fs.mkdir(path.dirname(native), { recursive: true });
+    await fs.writeFile(
+      native,
+      record('prompt', {
+        sessionId: '550e8400-e29b-41d4-a716-446655440001',
+        type: 'user',
+        message: { role: 'user', content: 'Wrong session' },
+      }),
+    );
+    await expect(
+      new WorkspaceArtifactCache(runtime).read(id),
+    ).rejects.toBeInstanceOf(SessionNotFoundError);
+  });
+
   it('reads original creation, prompt fallback and default source from a cold transcript', async () => {
     const result = await readPersistedWorkspaceArtifactLibrary(runtime, id);
     expect(result.session).toEqual({

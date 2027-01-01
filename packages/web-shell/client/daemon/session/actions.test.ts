@@ -4435,7 +4435,7 @@ describe('createDaemonSessionActions', () => {
     await load;
   });
 
-  it('dispatches a system_overloaded notice when restoreWorktreeSession fails with 503 overload', async () => {
+  it('leaves overload feedback to the caller when restoreWorktreeSession fails', async () => {
     const addNotice = vi.fn((notice) => notice);
     const error = new DaemonHttpError(
       503,
@@ -4459,17 +4459,8 @@ describe('createDaemonSessionActions', () => {
     await expect(
       actions.restoreWorktreeSession('session-b', { workspaceCwd: '/work/b' }),
     ).rejects.toBe(error);
-    expect(addNotice).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        operation: 'load_session',
-        code: 'system_overloaded',
-        severity: 'warning',
-        message:
-          'Restore worktree session failed: System overloaded (cpu_load)',
-        recoverable: true,
-      }),
-    );
-    expect(error).toMatchObject({ _alreadyDispatched: true });
+    expect(addNotice).not.toHaveBeenCalled();
+    expect(error).not.toHaveProperty('_alreadyDispatched');
   });
 
   it('does not dispatch a notice when restoreWorktreeSession fails with a non-overload error', async () => {

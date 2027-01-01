@@ -785,6 +785,7 @@ describe('/hooks reload with real settings files', () => {
       }
       const config = new Config({
         sessionId: `hooks-lazy-${approvalDecision}`,
+        interactive: true,
         targetDir: repo,
         cwd: repo,
         debugMode: false,

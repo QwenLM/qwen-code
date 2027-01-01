@@ -93,6 +93,7 @@ import { logLoopStarted, makeLoopId } from '../../core/query-diagnostics.js';
 import { createQueryRequestMessages } from '../../core/query-request-messages.js';
 import { resolveTurnBudgetReminders } from '../../core/turn-budget-reminders.js';
 import type { QueryEvent } from '../../core/query-event.js';
+import type { BeforeInterTurnDrain } from '../../core/query-params.js';
 import {
   buildPromptTooLongRecoveryState,
   buildReactiveCompactRecoveryState,
@@ -296,7 +297,12 @@ export async function prepareRequest(
     }
   }
   if (round.reason === 'tool_results' && options.attachmentCtx) {
-    await injectInterTurnAttachments(ctx, work, options.attachmentCtx);
+    const beforeDrain = input.config.beforeInterTurnDrain;
+    if (beforeDrain) await runBeforeInterTurnDrain(ctx, beforeDrain);
+    // A cancel during the hook stops below, before the queue is read.
+    if (!beforeDrain || !signal.aborted) {
+      await injectInterTurnAttachments(ctx, work, options.attachmentCtx);
+    }
   }
 
   options.requestPreparationTiming?.turn.phase('request_prepare');
@@ -308,6 +314,30 @@ export async function prepareRequest(
     };
   }
   return assembleRequest(ctx, work);
+}
+
+/** Never throws: a failing hook must not fail the turn, and a cancel ends the wait. */
+async function runBeforeInterTurnDrain(
+  { state, signal }: LlmRoundContext,
+  beforeDrain: BeforeInterTurnDrain,
+): Promise<void> {
+  if (signal.aborted) return;
+  const { params, sessionId } = state.input;
+  const isSubagent = params.isSubagent === true;
+  try {
+    await raceWithAbortSignal(
+      beforeDrain({
+        sessionId,
+        isSubagent,
+        ...(isSubagent && params.agentId ? { agentId: params.agentId } : {}),
+        signal,
+      }),
+      signal,
+    );
+  } catch (error) {
+    if (signal.aborted) return;
+    runLogger.warn('[AgentLoop] beforeInterTurnDrain failed:', error);
+  }
 }
 
 async function selectInitialModel(

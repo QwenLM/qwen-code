@@ -39,10 +39,9 @@ import { useI18n } from '../../i18n';
 import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
 import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
-import { relativeTimeLabels } from '../../utils/formatRelativeTime';
+import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import {
   classifySessionBackgroundState,
-  getSidebarBackgroundTagKeys,
   resolveLastChatTimestamp,
 } from '../../utils/session-background-status';
 import type { SessionStackDetails } from './SessionTreeControls';
@@ -73,6 +72,7 @@ import {
 import {
   PrAttentionDetailList,
   PrBadgeInDetailsAnchor,
+  describeCompactPrStatus,
   describeSessionWatch,
   PrAttentionSignalRow,
   describePrAttention,
@@ -883,13 +883,8 @@ export function SessionDetailsContent({
         !seenIssueUrls.has(issue.url) &&
         seenIssueUrls.add(issue.url),
     );
-  // A turn in flight hides the row's background dot and the blocked states
-  // outrank it, so this status is where background work still gets named.
-  // Blocked-state precedence is pinned. The unread arm mirrors the row's dot
-  // precedence — the unread dot outranks the running/active-work dots, the
-  // background dot outranks unread — and carries the suffix for the same
-  // hidden-background reason. The background-only arm already names it and
-  // must not repeat it.
+  // The unread dot can refer to an earlier turn. Don't describe live
+  // concurrent work as finished just because that dot still takes priority.
   const waiting =
     session.isWaitingForPermission || session.isWaitingForUserQuestion;
   const retryLabel = session.retryStatus
@@ -897,8 +892,16 @@ export function SessionDetailsContent({
     : undefined;
   const retrying =
     Boolean(session.retryStatus) && session.hasActivePrompt && !waiting;
-  const backgroundOnly =
-    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const { backgroundOnly, concurrentBackground, hasBackgroundTasks } =
+    classifySessionBackgroundState(session);
+  const showMainChatIdle =
+    backgroundOnly &&
+    session.hasActivePrompt === false &&
+    !waiting &&
+    !statusLabel;
+  const runningLabel = concurrentBackground
+    ? t('bgStatus.details.mainChatRunning')
+    : t('sidebar.running');
   const hasTurnError =
     !waiting &&
     !session.hasActivePrompt &&
@@ -916,10 +919,10 @@ export function SessionDetailsContent({
         ? t('background.running')
         : hasTurnError
           ? t('sessionsOverview.status.error')
-          : completedUnread
-            ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
+          : completedUnread && !concurrentBackground
+            ? t('sidebar.completedUnread')
             : session.hasActivePrompt
-              ? `${retrying && retryLabel ? retryLabel : t('sidebar.running')}${backgroundSuffix}`
+              ? `${retrying && retryLabel ? retryLabel : runningLabel}${backgroundSuffix}`
               : session.activeWorkState === 'active'
                 ? t('sidebar.activeWork')
                 : session.activeWorkState === 'unknown'
@@ -928,17 +931,14 @@ export function SessionDetailsContent({
   const statusIconKind = suppressStatusDot
     ? null
     : resolveSidebarSessionStatus(session, completedUnread);
-  // The background tag and the split time basis follow the shared classifier
-  // so the details popover and the sidebar row agree on what "background"
-  // means.
-  const bgStatus = classifySessionBackgroundState(session);
-  const resolvedLastChatStamp = resolveLastChatTimestamp(session);
-  const resolvedLastChatTime = resolvedLastChatStamp
-    ? relativeTimeLabels(resolvedLastChatStamp, t, Date.now()).full
+  // The row time follows the selected sort order, not necessarily a chat.
+  const lastChatStamp = hasBackgroundTasks
+    ? resolveLastChatTimestamp(session)
+    : undefined;
+  const lastChatTimeText = lastChatStamp
+    ? formatRelativeTime(lastChatStamp, t)
     : '';
-  const lastChatTimeText = resolvedLastChatTime || time;
-  const splitTimeBasis =
-    bgStatus.hasBackgroundTasks && Boolean(lastChatTimeText);
+  const showRowTime = !hasBackgroundTasks && time;
   const archivedAtText =
     session.archivedAt && Number.isFinite(Date.parse(session.archivedAt))
       ? formatDateTime(session.archivedAt)
@@ -989,21 +989,16 @@ export function SessionDetailsContent({
         )}
         {/* An override replaces the line but must keep naming hidden
             background work: the row hides that dot in these states. */}
-        <span>
+        <span
+          className="!whitespace-normal wrap-anywhere"
+          data-web-shell-session-details-concurrent-bg={
+            concurrentBackground && !waiting ? '' : undefined
+          }
+        >
           {statusLabel ? `${statusLabel}${backgroundSuffix}` : status}
         </span>
-        {bgStatus.concurrentBackground && !waiting && (
-          <span
-            className={`${styles.sessionBackgroundTag} ${styles.sessionBackgroundTagConcurrent}`}
-            data-web-shell-session-details-concurrent-bg=""
-            aria-hidden="true"
-          >
-            <TerminalIcon size={10} aria-hidden="true" />
-            <span>{t(getSidebarBackgroundTagKeys('concurrent').shortKey)}</span>
-          </span>
-        )}
       </div>
-      {backgroundOnly && !splitTimeBasis && !waiting && (
+      {showMainChatIdle && !lastChatTimeText && (
         <div
           className={styles.sessionDetailsRow}
           data-web-shell-session-main-chat-idle=""
@@ -1080,7 +1075,7 @@ export function SessionDetailsContent({
           >
             {label}
           </span>
-          {time && !splitTimeBasis && (
+          {showRowTime && (
             <span className={styles.sessionDetailsTime}>
               {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
             </span>
@@ -1097,22 +1092,20 @@ export function SessionDetailsContent({
         </div>
       )}
       {!readOnly && <SessionProgress session={session} />}
-      {splitTimeBasis ? (
+      {lastChatTimeText ? (
         <div
           className={styles.sessionDetailsRow}
           data-web-shell-session-last-chat-time=""
         >
           <Clock3Icon aria-hidden="true" />
-          <span>
+          <span className="!whitespace-normal wrap-anywhere">
             {t('bgStatus.details.lastChat', { time: lastChatTimeText })}
-            {backgroundOnly && !waiting
-              ? ` · ${t('bgStatus.details.mainChatIdle')}`
-              : ''}
+            {showMainChatIdle ? ` · ${t('bgStatus.details.mainChatIdle')}` : ''}
           </span>
         </div>
       ) : (
         isSheet &&
-        time && (
+        showRowTime && (
           <div className={styles.sessionDetailsRow}>
             <Clock3Icon aria-hidden="true" />
             <span>
@@ -1214,49 +1207,100 @@ export function SessionDetailsContent({
               count: stack.size,
             })}
             {': '}
-            {stack.entries.map((entry, index) => (
-              <Fragment key={entry.sessionId}>
-                {index > 0 && (
-                  <ArrowLeftIcon
-                    className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
-                    aria-hidden="true"
-                  />
-                )}
-                {entry.onOpen ? (
-                  <button
-                    type="button"
-                    tabIndex={actionTabIndex}
-                    className="underline decoration-dotted underline-offset-2 hover:text-foreground"
-                    data-web-shell-session-details-stack-member=""
-                    aria-label={t('sidebar.sessionStackMember', {
-                      name: entry.label,
-                    })}
-                    title={entry.label}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onActionTriggered?.();
-                      entry.onOpen?.();
-                    }}
-                  >
-                    {entry.label}
-                  </button>
-                ) : (
-                  <span
-                    className={
-                      entry.current ? 'font-medium text-foreground' : undefined
-                    }
-                    data-web-shell-session-details-stack-current={
-                      entry.current ? '' : undefined
-                    }
-                  >
-                    {entry.label}
-                    {entry.current
-                      ? ` (${t('sidebar.sessionStackCurrent')})`
-                      : ''}
-                  </span>
-                )}
-              </Fragment>
-            ))}
+            {stack.entries.map((entry, index) => {
+              const prStatus = entry.pr
+                ? describeCompactPrStatus(entry.sessionId, entry.pr, t)
+                : undefined;
+              const memberSummary = prStatus?.summary
+                ? `${entry.label} · ${prStatus.summary}`
+                : entry.label;
+              const blockingDot = prStatus?.blockingSignal ? (
+                <span
+                  className={`${styles.sessionDetailsStackSignalDot} ${
+                    prStatus.blockingSignal.tone === 'danger'
+                      ? styles.sessionDetailsStackSignalDanger
+                      : styles.sessionDetailsStackSignalWarning
+                  }`}
+                  data-web-shell-session-details-stack-signal={
+                    prStatus.blockingSignal.kind
+                  }
+                  data-pr-tone={prStatus.blockingSignal.tone}
+                  aria-hidden="true"
+                />
+              ) : null;
+              return (
+                <Fragment key={entry.sessionId}>
+                  {index > 0 && (
+                    <ArrowLeftIcon
+                      className="mx-0.5 inline h-3 w-3 align-[-2px] rtl:-scale-x-100"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {entry.onOpen ? (
+                    <button
+                      type="button"
+                      tabIndex={actionTabIndex}
+                      className={`${
+                        entry.pr ? `${styles.sessionDetailsStackMember} ` : ''
+                      }underline decoration-dotted underline-offset-2 hover:text-foreground`}
+                      data-web-shell-session-details-stack-member=""
+                      aria-label={t('sidebar.sessionStackMember', {
+                        name: memberSummary,
+                      })}
+                      title={memberSummary}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onActionTriggered?.();
+                        entry.onOpen?.();
+                      }}
+                    >
+                      {entry.pr && (
+                        <SessionPrStateIcon
+                          state={entry.pr.state}
+                          isDraft={prStatus?.isDraft}
+                        />
+                      )}
+                      {entry.label}
+                      {blockingDot}
+                    </button>
+                  ) : (
+                    <span
+                      className={
+                        [
+                          entry.pr
+                            ? styles.sessionDetailsStackMember
+                            : undefined,
+                          entry.current
+                            ? 'font-medium text-foreground'
+                            : undefined,
+                        ]
+                          .filter(Boolean)
+                          .join(' ') || undefined
+                      }
+                      data-web-shell-session-details-stack-current={
+                        entry.current ? '' : undefined
+                      }
+                      title={memberSummary}
+                    >
+                      {entry.pr && (
+                        <SessionPrStateIcon
+                          state={entry.pr.state}
+                          isDraft={prStatus?.isDraft}
+                        />
+                      )}
+                      {entry.label}
+                      {entry.current
+                        ? ` (${t('sidebar.sessionStackCurrent')})`
+                        : ''}
+                      {blockingDot}
+                      {prStatus?.summary ? (
+                        <span className="sr-only">{` · ${prStatus.summary}`}</span>
+                      ) : null}
+                    </span>
+                  )}
+                </Fragment>
+              );
+            })}
           </span>
         </div>
       )}
