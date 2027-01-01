@@ -944,7 +944,7 @@ export function useQueuedPrompts({
           sessionId: targetSessionId,
           text: serverPrompt.text,
           onRemoved: removalReceipts.current.take(
-            queueOwnerKey(latestWorkspaceCwdRef.current, targetSessionId),
+            targetSessionId,
             serverPrompt.promptId,
           ),
           ...(serverImages ? { images: serverImages } : {}),
@@ -1536,7 +1536,7 @@ export function useQueuedPrompts({
           sessionId: targetSessionId,
           text: message.text,
           onRemoved: removalReceipts.current.take(
-            queueOwnerKey(latestWorkspaceCwdRef.current, targetSessionId),
+            targetSessionId,
             message.messageId,
           ),
           ...(images ? { images } : {}),
@@ -1647,9 +1647,7 @@ export function useQueuedPrompts({
       pruneMissingMidTurnRows(waitingIds, targetSessionId);
       // Both queues have now reattached receipts for every surviving row.
       if (pendingResult.status === 'refreshed') {
-        removalReceipts.current.reconciled(
-          queueOwnerKey(latestWorkspaceCwdRef.current, targetSessionId),
-        );
+        removalReceipts.current.reconciled(targetSessionId);
       }
       return snapshot;
     },
@@ -1782,8 +1780,13 @@ export function useQueuedPrompts({
         clearedUnconfirmedPromptIdsRef.current.clear();
       }
     }
+    if (previousOwner.sessionId) {
+      removalReceipts.current.stash(
+        previousOwner.sessionId,
+        queuedPromptsRef.current,
+      );
+    }
     if (previousOwnerKey) {
-      removalReceipts.current.stash(previousOwnerKey, queuedPromptsRef.current);
       const heldPrompts = queuedPromptsRef.current
         .filter(
           (prompt) =>
@@ -2191,11 +2194,7 @@ export function useQueuedPrompts({
           (item) => (item.serverPromptId ?? item.midTurnMessageId) === promptId,
         );
         const onRemoved =
-          row?.onRemoved ??
-          removalReceipts.current.take(
-            queueOwnerKey(latestWorkspaceCwdRef.current, sessionId),
-            promptId,
-          );
+          row?.onRemoved ?? removalReceipts.current.take(sessionId, promptId);
         onRemoved?.();
         hideSettledServerPrompt(promptId);
         const callback = completionCallbacksRef.current.get(promptId);
@@ -3956,6 +3955,7 @@ export function useQueuedPrompts({
           },
         );
         removingPromptIds.delete(target.serverPromptId);
+        if (result.removed) target.onRemoved?.();
         if (!isCurrentOwnerTokenRef.current(ownerToken)) return result.removed;
         if (!result.removed) {
           setQueuedPromptFlags(target.id, {
@@ -3975,7 +3975,6 @@ export function useQueuedPrompts({
           );
           return false;
         }
-        target.onRemoved?.();
         completionCallbacksRef.current.delete(target.serverPromptId);
         pendingEchoByPromptIdRef.current.delete(target.serverPromptId);
         startedDuringRemovalRef.current.delete(target.serverPromptId);

@@ -345,10 +345,29 @@ function explicitEdgeHasGitEvidence(
   );
 }
 
-function activeTargetPr(target: StackSession, matchedPr: StackPrInfo) {
-  return deliveryPrs(target)
+function activeTargetPr(
+  deliveries: readonly StackPrInfo[],
+  matchedPr: StackPrInfo,
+) {
+  return [...deliveries]
     .reverse()
     .find((pr) => isActivePr(pr) && explicitEdgeHasGitEvidence(pr, matchedPr));
+}
+
+// A checkout or a sibling delivery can identify a session, but only the
+// selected delivery's own declaration can disambiguate a reused PR head.
+function ambiguousHead(candidates: readonly StackSession[], pr: StackPrInfo) {
+  const head = nonEmpty(pr.headRefName);
+  const repo = prRepoKey(pr);
+  if (!head || !repo) return false;
+  return inferredEdge(candidates, shortBranchName(head), repo)
+    ?.dependencyAmbiguous;
+}
+
+function hasDeclaration(pr: StackPrInfo) {
+  return (
+    pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined
+  );
 }
 
 function explicitPrDependency(
@@ -356,10 +375,8 @@ function explicitPrDependency(
   target: StackSession,
 ): UpstreamEdge | null | undefined {
   if (hasConflictingDeliverySnapshots(target)) return null;
-  const allDeclaring = deliveryPrs(target).filter(
-    (pr) =>
-      pr.dependsOnPrs !== undefined || pr.dependsOnPrsUpdatedAt !== undefined,
-  );
+  const deliveries = deliveryPrs(target);
+  const allDeclaring = deliveries.filter(hasDeclaration);
   if (allDeclaring.length === 0) return undefined;
   if (!target.workspaceCwd) return null;
   const activeDeclaring = allDeclaring.filter(isActivePr);
@@ -441,7 +458,14 @@ function explicitPrDependency(
   }));
   if (matches.length === 1) {
     const matchedPr = matches[0]!.matchedPr;
-    const targetPr = activeTargetPr(target, matchedPr) ?? declaringTargetPr;
+    let targetPr = activeTargetPr(validDeclaring, matchedPr);
+    if (!targetPr && !ambiguousHead(candidates, matchedPr)) {
+      targetPr = activeTargetPr(
+        deliveries.filter((pr) => !hasDeclaration(pr)),
+        matchedPr,
+      );
+    }
+    targetPr ??= declaringTargetPr;
     return {
       ...matches[0],
       targetPr,
@@ -510,7 +534,8 @@ function resolveUpstreamEdge(
     if (byRef?.matchedPr?.state === 'merged') {
       return {
         ...byRef,
-        targetPr: activeTargetPr(target, byRef.matchedPr) ?? targetPr,
+        targetPr:
+          activeTargetPr(deliveryPrs(target), byRef.matchedPr) ?? targetPr,
       };
     }
     if (byRef) return byRef;
@@ -522,6 +547,9 @@ function resolveUpstreamEdge(
       candidates.filter((session) => branchBaseMatches(target, session)),
       shortBranchName(base),
     );
+    if (byBranch?.matchedPr && ambiguousHead(candidates, byBranch.matchedPr)) {
+      return { upstream: byBranch.upstream, dependencyAmbiguous: true };
+    }
     if (byBranch) return byBranch;
   }
 
