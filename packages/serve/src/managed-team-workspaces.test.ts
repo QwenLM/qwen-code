@@ -225,13 +225,15 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
     debugLogger.error.mockClear();
     fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
     await post('query', m, { limit: 50 }).expect(502);
+    fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    await post('sessions/create', m, selection).expect(502);
     fetch.mockRejectedValueOnce(new TypeError('fetch failed'));
     await post('query', m, { limit: 50 }).expect(502);
     fetch.mockResolvedValueOnce(new Response('not json', { status: 200 }));
     await post('query', m, { limit: 50 }).expect(502);
     fetch.mockResolvedValueOnce(new Response('not json', { status: 200 }));
     await post('sessions/create', m, selection).expect(502);
-    expect(debugLogger.error).toHaveBeenCalledTimes(4);
+    expect(debugLogger.error).toHaveBeenCalledTimes(5);
 
     fetch.mockClear();
     fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));

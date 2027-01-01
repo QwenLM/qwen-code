@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -262,9 +263,21 @@ class ManagedLocalWorkspaceMembersTest {
         tx.executeWithoutResult(status -> journal.commit(commit));
         jdbc.update("UPDATE ma_session_head SET writer_lease_until = 0 WHERE tenant_id = 'tenant' AND session_id = ?", session);
         members.set(OWNER, workspace, "member", "NONE");
+        int[] scans = {0};
+        var counting = new JdbcWorkspaceLifecycleStore(jdbc, new ObjectMapper(), null) {
+            @Override
+            boolean idleForWorkspaceRemoval(String tenant, String session, String profile, LockMode lock) {
+                scans[0]++;
+                return super.idleForWorkspaceRemoval(tenant, session, profile, lock);
+            }
+        };
+        creation.setSessions(store(teamEnvironment()), counting);
         if (settled) {
             assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).remove()).isTrue();
+            assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).remove()).isTrue();
+            assertThat(scans[0]).isEqualTo(1);
             creation.remove("tenant", "admin", workspace);
+            assertThat(scans[0]).isEqualTo(2);
             assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
         } else {
             assertBlocked(creation, workspace);

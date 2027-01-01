@@ -1,8 +1,3 @@
-/**
- * @license
- * Copyright 2026 Qwen Team
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
@@ -14,13 +9,24 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 final class WorkspaceSessionReclaim {
     private WorkspaceSessionReclaim() {}
+
+    private static final int PREVIEW_CACHE_SIZE = 512;
+    private static final Map<String, Boolean> PREVIEW_IDLE = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > PREVIEW_CACHE_SIZE;
+                }
+            });
 
     static final String RECLAIMABLE = "x.status = 'ACTIVE' AND x.session_kind = 'PUBLIC' AND x.owner_only = 1"
             + " AND x.creator_actor_key IS NOT NULL AND x.owner_actor_key = x.creator_actor_key"
@@ -61,19 +67,33 @@ final class WorkspaceSessionReclaim {
             return Set.of();
         }
         // A failed public Turn can still have accepted input in the journal after its writer expires.
-        record Journal(String workspace, String session, String profile) {}
+        record Journal(String workspace, String session, String profile, long revision, long compacted) {}
         var args = new ArrayList<String>();
         args.add(tenant);
         args.addAll(workspaces);
-        var journals = jdbc.query("SELECT s.workspace_id, s.session_id, s.tool_profile FROM ma_session s"
+        var journals = jdbc.query("SELECT s.workspace_id, s.session_id, s.tool_profile,"
+                        + " h.journal_revision, h.compacted_through_revision FROM ma_session s"
                         + " JOIN ma_session_head h ON h.tenant_id = s.tenant_id AND h.harness_session_id = s.session_id"
                         + " AND h.head_kind = 'MANAGED_SESSION' WHERE s.tenant_id = ? AND s.status = 'ACTIVE'"
                         + " AND s.owner_only = 1 AND s.workspace_id IN (" + AgentStoreRows.placeholders(workspaces.size()) + ")",
-                (row, index) -> new Journal(row.getString(1), row.getString(2), row.getString(3)), args.toArray());
+                (row, index) -> new Journal(row.getString(1), row.getString(2), row.getString(3),
+                        row.getLong(4), row.getLong(5)), args.toArray());
         var blocked = new HashSet<String>();
         for (var journal : journals) {
-            if (!blocked.contains(journal.workspace())
-                    && !lifecycle.idleForWorkspaceRemoval(tenant, journal.session(), journal.profile(), lock)) {
+            boolean preview = lock == LockMode.NONE;
+            String key = System.identityHashCode(lifecycle) + ":" + tenant + ":" + journal.session()
+                    + ":" + journal.revision() + ":" + journal.compacted() + ":" + journal.profile();
+            Boolean cached = preview ? PREVIEW_IDLE.get(key) : null;
+            boolean idle;
+            if (cached != null) {
+                idle = cached;
+            } else {
+                idle = lifecycle.idleForWorkspaceRemoval(tenant, journal.session(), journal.profile(), lock);
+                if (preview) {
+                    PREVIEW_IDLE.put(key, idle);
+                }
+            }
+            if (!blocked.contains(journal.workspace()) && !idle) {
                 blocked.add(journal.workspace());
             }
         }

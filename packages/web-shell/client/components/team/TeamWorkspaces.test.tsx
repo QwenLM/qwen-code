@@ -250,7 +250,7 @@ it('protects admins and owners, saving only explicit changes and using returned 
   expect(
     screen.queryByRole('button', { name: 'Create empty session' }),
   ).toBeNull();
-  expect(screen.getAllByRole('list')).toHaveLength(2);
+  expect(document.querySelectorAll('ul[role="list"]')).toHaveLength(2);
   expect(screen.getAllByRole('listitem')).toHaveLength(5);
   expect(screen.getAllByRole('combobox')).toHaveLength(1);
   expect(screen.queryByRole('option', { name: 'Owner' })).toBeNull();
@@ -327,6 +327,9 @@ it('scopes member details to the selected workspace', async () => {
     await screen.findByRole('button', { name: /Manage access: Alpha/ }),
   );
   await screen.findByLabelText('Access: bob');
+  fireEvent.change(screen.getByLabelText('Access: bob'), {
+    target: { value: 'OPERATOR' },
+  });
   reply({ users });
   reply({ members: [owner] });
   fireEvent.click(screen.getByRole('button', { name: /Manage access: Beta/ }));
