@@ -33,6 +33,7 @@ describe('desktop ui preferences', () => {
     window.sessionStorage.clear();
     // A failed case must not leave fake timers behind for the next one.
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -88,6 +89,34 @@ describe('desktop ui preferences', () => {
     writeUiPreference(THEME_KEY, 'light');
     await vi.advanceTimersByTimeAsync(0);
     expect(saved[THEME_KEY]).toBe('light');
+  });
+
+  it('does not re-seed a same-tab reload after the startup read timed out', async () => {
+    vi.useFakeTimers();
+    // The desktop copy omits the preview tab the user opens afterwards.
+    const saved: Record<string, string | null> = {
+      [PANEL_KEY]: JSON.stringify({ panel: { tabs: [] } }),
+    };
+    let stall = true;
+    const invoke = vi.fn((command: string): Promise<unknown> => {
+      if (command !== 'read_ui_preferences') return Promise.resolve(undefined);
+      return stall ? new Promise(() => {}) : Promise.resolve({ ...saved });
+    });
+    vi.stubGlobal('__TAURI__', { core: { invoke } });
+
+    const restore = restoreDesktopUiPreferences();
+    await vi.advanceTimersByTimeAsync(1500);
+    await restore;
+    expect(window.sessionStorage.getItem(HYDRATED_KEY)).toBe('1');
+
+    const localPanel = JSON.stringify({
+      panel: { tabs: [{ kind: 'preview' }] },
+    });
+    window.localStorage.setItem(PANEL_KEY, localPanel);
+    stall = false;
+    await restoreDesktopUiPreferences();
+
+    expect(window.localStorage.getItem(PANEL_KEY)).toBe(localPanel);
   });
 
   it('keeps the last write when two selections overlap', async () => {
@@ -152,5 +181,20 @@ describe('desktop ui preferences', () => {
     expect(invoke).toHaveBeenCalledWith('read_ui_preferences');
     expect(window.localStorage.getItem(PANEL_KEY)).toBe(localPanel);
     expect(window.localStorage.getItem(THEME_KEY)).toBeNull();
+  });
+
+  it('still saves to the desktop when the local write is rejected', async () => {
+    const { saved } = installDesktopBridge({ [THEME_KEY]: 'dark' });
+    await restoreDesktopUiPreferences();
+
+    // A full local store must not cost the desktop copy, which is the only
+    // surviving store once this origin is gone. The failure still surfaces so
+    // callers such as writeChatNoiseMode keep their in-memory override.
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError');
+    });
+    expect(() => writeUiPreference(THEME_KEY, 'light')).toThrow(DOMException);
+
+    await vi.waitFor(() => expect(saved[THEME_KEY]).toBe('light'));
   });
 });
