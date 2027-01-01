@@ -125,6 +125,17 @@ it('counts a trailing Done line once without committing partial events', () => {
   ).toBeUndefined();
 });
 
+it.each([scope, 'Scope: all 2 workspace projects\n'])(
+  'counts the first silent package once under %s',
+  (header) => {
+    const parse = workspaceBuildProgress();
+    const first = header + start;
+    expect(parse(snapshot(first, false))).toEqual({ done: 0, total: 1 });
+    expect(parse(snapshot(first, false))).toEqual({ done: 0, total: 1 });
+    expect(parse(snapshot(first + done, false))).toEqual({ done: 1, total: 1 });
+  },
+);
+
 it('counts an unconfirmed trailing start in the denominator', () => {
   const parse = workspaceBuildProgress();
   const head =
@@ -139,14 +150,20 @@ it('counts an unconfirmed trailing start in the denominator', () => {
   expect(parse(snapshot(bPrinted + '\npackages/b build: Done', false))).toEqual(
     { done: 2, total: 2 },
   );
-  const full = workspaceBuildProgress();
-  const complete = 'Scope: 1 of 1 workspace projects\n' + start + done;
-  expect(full(snapshot(complete, false))).toEqual({ done: 1, total: 1 });
-  expect(full(snapshot(complete + 'packages/bar build$ tsc', false))).toEqual({
-    done: 1,
-    total: 1,
-  });
 });
+
+it.each(['packages/bar build$ tsc', 'packages/bar build: Done'])(
+  'withdraws invalid progress before and after confirming %s',
+  (line) => {
+    const parse = workspaceBuildProgress();
+    const complete = 'Scope: 1 of 2 workspace projects\n' + start + done;
+    expect(parse(snapshot(complete, false))).toEqual({ done: 1, total: 1 });
+    const invalid = complete + line + '\n';
+    expect(parse(snapshot(invalid, false))).toBeUndefined();
+    expect(parse(snapshot(invalid, false))).toBeUndefined();
+    expect(parse(snapshot(invalid))).toBeUndefined();
+  },
+);
 
 it('withdraws progress for trimmed pending failures and scopes', () => {
   const failed = workspaceBuildProgress();
@@ -159,6 +176,16 @@ it('withdraws progress for trimmed pending failures and scopes', () => {
   expect(
     scoped(snapshot(log + 'Scope: 43 of 44 workspace projects', false)),
   ).toBeUndefined();
+});
+
+it('rechecks a provisional event when the same line grows', () => {
+  const parse = workspaceBuildProgress();
+  const prefix = scope + start + 'packages/bar build: Done';
+  expect(parse(snapshot(prefix, false))).toBeUndefined();
+  expect(parse(snapshot(prefix + ' testing', false))).toEqual({
+    done: 0,
+    total: 1,
+  });
 });
 
 it('accepts the pnpm auto-install scope in a fresh workspace', () => {
@@ -175,10 +202,7 @@ it('accepts the pnpm auto-install scope in a fresh workspace', () => {
     done: 1,
     total: 1,
   });
-  expect(parse(snapshot(base + done + start, false))).toEqual({
-    done: 1,
-    total: 1,
-  });
+  expect(parse(snapshot(base + done + start, false))).toBeUndefined();
   const reversed = workspaceBuildProgress();
   expect(
     reversed(
