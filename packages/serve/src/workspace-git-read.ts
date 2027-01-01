@@ -276,11 +276,13 @@ function reader(
   {
     indexFile,
     gitDir,
+    commonDir,
     signal,
     fatal = false,
   }: {
     indexFile?: string;
     gitDir?: string;
+    commonDir?: string;
     signal?: AbortSignal;
     fatal?: boolean;
   },
@@ -304,7 +306,7 @@ function reader(
       GIT_TERMINAL_PROMPT: '0',
       GIT_ALLOW_PROTOCOL: '',
       ...(indexFile ? { GIT_INDEX_FILE: indexFile } : {}),
-      ...(gitDir ? { GIT_COMMON_DIR: gitDir } : {}),
+      ...(commonDir || gitDir ? { GIT_COMMON_DIR: commonDir ?? gitDir } : {}),
     };
     const separator = args.indexOf('--');
     const escaped =
@@ -329,7 +331,19 @@ function reader(
         ...(args[0] === 'config'
           ? // Injecting core.fsmonitor= here would trip our own config scan.
             []
-          : [...NO_EXEC_CONFIG, '-c', `core.hooksPath=${devNull}`]),
+          : [
+              ...NO_EXEC_CONFIG,
+              '-c',
+              `core.hooksPath=${devNull}`,
+              '-c',
+              'core.multiPackIndex=false',
+              '-c',
+              'diff.autoRefreshIndex=false',
+              '-c',
+              'log.mailmap=false',
+              '-c',
+              'mailmap.file=',
+            ]),
         '-c',
         'core.quotePath=false',
         '-c',
@@ -350,6 +364,7 @@ function reader(
       },
     );
     const decoder = new TextDecoder('utf-8', { fatal, ignoreBOM: true });
+    if (args[0] === 'config') return output.toString('latin1');
     if (args[0] === 'ls-files' && args.includes('--cached'))
       return output.toString('latin1');
     if (args[0] === 'status') {
@@ -721,6 +736,7 @@ async function history(
     await git(
       'log',
       '--no-show-signature',
+      '--no-mailmap',
       '--no-color',
       '--date-order',
       '-z',
@@ -812,18 +828,34 @@ export function isUnsafeIndexPath(
     );
 }
 
+function isUnsafeGitConfigEntry(
+  entry: string,
+  options?: ReadWorkspaceGitOptions,
+): boolean {
+  const nl = entry.indexOf('\n');
+  const key = nl >= 0 ? entry.slice(0, nl) : entry;
+  const value = nl >= 0 ? entry.slice(nl + 1).toLowerCase() : '';
+  if (isUnsafeGitKey(key, options)) return true;
+  if (/^extensions\.refstorage$/i.test(key))
+    return value !== 'files' && value !== 'reftable';
+  if (/^extensions\.objectformat$/i.test(key))
+    return value !== 'sha1' && value !== 'sha256';
+  return false;
+}
+
 function isUnsafeGitKey(
   key: string,
   options?: ReadWorkspaceGitOptions,
 ): boolean {
   return (
-    /^(filter|include|includeif)\./i.test(key) ||
+    /^(filter|include|includeif|hook)\./i.test(key) ||
     /^core\.(worktree|attributesfile|excludesfile|fsmonitor)$/i.test(key) ||
     (!options?.allowOverriddenHooksPath && /^core\.hookspath$/i.test(key)) ||
     (!options?.allowOfflinePartialClone &&
       /^(extensions\.partialclone|remote\..*\.promisor)$/is.test(key)) ||
     /^diff\.(external|orderfile|.*\.(command|textconv))$/is.test(key) ||
-    /^merge\..*\.driver$/is.test(key)
+    /^merge\..*\.driver$/is.test(key) ||
+    /^mailmap\./i.test(key)
   );
 }
 
@@ -877,29 +909,48 @@ async function buildReadOverlay(realGitDir: string, indexTemp: string) {
   const commonDir = commondirText
     ? await realpath(resolve(realGitDir, commondirText.toString('utf8').trim()))
     : realGitDir;
-  await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
-  const link = async (target: string, name: string, kind: 'dir' | 'file') => {
+  const overlayCommonDir = commondirText ? join(indexTemp, 'common') : gitDir;
+  await mkdir(join(overlayCommonDir, 'info'), { recursive: true, mode: 0o700 });
+  if (overlayCommonDir !== gitDir) {
+    await mkdir(gitDir, { recursive: true, mode: 0o700 });
+    await writeFile(join(gitDir, 'commondir'), '../common\n', { mode: 0o600 });
+  }
+  const linkCommon = async (
+    target: string,
+    name: string,
+    kind: 'dir' | 'file',
+  ) => {
     if (await stat(target))
-      await linkPrivateEntry(target, join(gitDir, name), kind);
+      await linkPrivateEntry(target, join(overlayCommonDir, name), kind);
   };
-  await link(join(commonDir, 'objects'), 'objects', 'dir');
-  await link(join(commonDir, 'refs'), 'refs', 'dir');
-  await link(join(commonDir, 'packed-refs'), 'packed-refs', 'file');
-  await link(join(commonDir, 'shallow'), 'shallow', 'file');
-  const worktreeReftable = commondirText
-    ? await stat(join(realGitDir, 'reftable'))
-    : null;
-  await link(
-    worktreeReftable
-      ? join(realGitDir, 'reftable')
-      : join(commonDir, 'reftable'),
-    'reftable',
-    'dir',
-  );
+  await linkCommon(join(commonDir, 'objects'), 'objects', 'dir');
+  await linkCommon(join(commonDir, 'refs'), 'refs', 'dir');
+  if (await stat(join(commonDir, 'packed-refs')))
+    await linkCommon(join(commonDir, 'packed-refs'), 'packed-refs', 'file');
+  else
+    await writeFile(join(overlayCommonDir, 'packed-refs'), '', {
+      mode: 0o600,
+    });
+  await linkCommon(join(commonDir, 'shallow'), 'shallow', 'file');
+  await linkCommon(join(commonDir, 'reftable'), 'reftable', 'dir');
+  if (overlayCommonDir !== gitDir) {
+    if ((await stat(join(realGitDir, 'reftable')))?.isDirectory())
+      await linkPrivateEntry(
+        join(realGitDir, 'reftable'),
+        join(gitDir, 'reftable'),
+        'dir',
+      );
+    if ((await stat(join(realGitDir, 'refs')))?.isDirectory())
+      await linkPrivateEntry(
+        join(realGitDir, 'refs'),
+        join(gitDir, 'refs'),
+        'dir',
+      );
+  }
   if (await stat(join(commonDir, 'info', 'exclude')))
     await linkPrivateEntry(
       join(commonDir, 'info', 'exclude'),
-      join(gitDir, 'info', 'exclude'),
+      join(overlayCommonDir, 'info', 'exclude'),
       'file',
     );
   const infoAttributes =
@@ -909,14 +960,10 @@ async function buildReadOverlay(realGitDir: string, indexTemp: string) {
     )) ?? Buffer.alloc(0);
   const infoText = infoAttributes.toString('utf8');
   await writeFile(
-    join(gitDir, 'info', 'attributes'),
+    join(overlayCommonDir, 'info', 'attributes'),
     `${infoText.endsWith('\n') || !infoText ? infoText : infoText + '\n'}* -filter\n`,
     { mode: 0o600 },
   );
-  if (commondirText)
-    await writeFile(join(gitDir, 'commondir'), `${commonDir}\n`, {
-      mode: 0o600,
-    });
   const head = await readPrivateSmallFile(join(realGitDir, 'HEAD'), 64 * 1024);
   const config = await readPrivateSmallFile(
     join(commonDir, 'config'),
@@ -924,7 +971,7 @@ async function buildReadOverlay(realGitDir: string, indexTemp: string) {
   );
   if (!head || !config) throw new ReadError();
   await writeFile(join(gitDir, 'HEAD'), head, { mode: 0o600 });
-  await writeFile(join(gitDir, 'config'), config, { mode: 0o600 });
+  await writeFile(join(overlayCommonDir, 'config'), config, { mode: 0o600 });
   const worktreeConfig = await readPrivateSmallFile(
     join(realGitDir, 'config.worktree'),
     4 * 1024 * 1024,
@@ -933,7 +980,7 @@ async function buildReadOverlay(realGitDir: string, indexTemp: string) {
     await writeFile(join(gitDir, 'config.worktree'), worktreeConfig, {
       mode: 0o600,
     });
-  return { gitDir, commonDir };
+  return { gitDir, commonDir: overlayCommonDir, realCommonDir: commonDir };
 }
 
 async function readStashCount(commonDir: string, git: Git) {
@@ -989,11 +1036,11 @@ export async function checkedGitDirectory(
   if (!marker) throw new ReadError('workspace_git_not_repository');
   if (!marker.isFile() && !marker.isDirectory()) throw new ReadError();
   const scanGit = reader(root, deadline, { signal });
-  const keys = records(
-    await scanGit('config', '--no-includes', '--name-only', '--list', '-z'),
+  const entries = records(
+    await scanGit('config', '--no-includes', '--list', '-z'),
   );
-  for (const key of keys) {
-    if (isUnsafeGitKey(key, options)) throw new ReadError();
+  for (const entry of entries) {
+    if (isUnsafeGitConfigEntry(entry, options)) throw new ReadError();
   }
   return (await scanGit('rev-parse', '--absolute-git-dir')).trimEnd();
 }
@@ -1022,20 +1069,21 @@ export const readWorkspaceGit: GitReader = async (
     // git diff can rewrite stat-dirty index entries even with optional locks off.
     indexTemp = await mkdtemp(join(tmpdir(), 'qwen-git-read-'));
     const realGitDir = await realpath(dir);
-    const { gitDir: overlayDir, commonDir } = await buildReadOverlay(
-      realGitDir,
-      indexTemp,
-    );
+    const overlay = await buildReadOverlay(realGitDir, indexTemp);
+    // `commonDir` is the private overlay (GIT_COMMON_DIR); stash reflogs stay on
+    // the real common dir because the overlay deliberately hides `logs`.
+    const { realCommonDir } = overlay;
     const indexFile = join(indexTemp, 'index');
     const git = reader(root, deadline, {
       indexFile,
-      gitDir: overlayDir,
+      gitDir: overlay.gitDir,
+      commonDir: overlay.commonDir,
       fatal: options?.verifyHeadAndIndex,
     });
-    for (const key of records(
-      await git('config', '--no-includes', '--name-only', '--list', '-z'),
+    for (const entry of records(
+      await git('config', '--no-includes', '--list', '-z'),
     )) {
-      if (isUnsafeGitKey(key, options)) throw new ReadError();
+      if (isUnsafeGitConfigEntry(entry, options)) throw new ReadError();
     }
     const before = options?.verifyHeadAndIndex
       ? await headAndIndexSnapshot(dir, git)
@@ -1046,7 +1094,7 @@ export const readWorkspaceGit: GitReader = async (
     }
     const result = await readGitData(root, dir, git, query, deadline);
     if (result.operation === 'status') {
-      const count = await readStashCount(commonDir, git);
+      const count = await readStashCount(realCommonDir, git);
       if (Date.now() >= deadline)
         throw new ReadError('workspace_git_unavailable', 'timeout');
       if (count !== undefined) result.data.stashCount = count;
