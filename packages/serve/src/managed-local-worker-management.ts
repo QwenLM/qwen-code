@@ -371,6 +371,7 @@ async function javaWorkspaceState(
   workspaceId: string,
   tenantId: string,
   actorId: string,
+  requireActive = false,
 ): Promise<'absent' | 'removed' | 'visible'> {
   const result = await readJavaWorkspaces(
     java,
@@ -383,7 +384,10 @@ async function javaWorkspaceState(
   if (result['workspaceId'] !== workspaceId) {
     throw new Error('Invalid Java workspace response');
   }
-  return result['state'] === 'removed' ? 'removed' : 'visible';
+  if (result['state'] === 'removed') return 'removed';
+  if (requireActive && result['state'] !== 'active')
+    throw new Error('Invalid Java workspace state');
+  return 'visible';
 }
 
 function hasWorkspaceId(value: unknown): value is { workspaceId: string } {
@@ -475,12 +479,14 @@ async function confirmJavaWorkspace(
   workspace: WorkerWorkspace,
   tenantId: string,
   actorId: string,
+  requireActive = false,
 ): Promise<'visible' | 'removed'> {
   const state = await javaWorkspaceState(
     java,
     workspace.workspaceId,
     tenantId,
     actorId,
+    requireActive,
   );
   if (state !== 'absent') return state;
   const bindingHash = createHash('sha256')
@@ -540,6 +546,7 @@ async function confirmJavaWorkspace(
       workspace.workspaceId,
       tenantId,
       actorId,
+      requireActive,
     )) !== 'visible'
   ) {
     throw new Error('Java workspace was not confirmed');
@@ -870,6 +877,7 @@ export function mountManagedLocalWorkerManagement(
         managing.add(mutation);
       }
       const removal: { workspaceUnbound?: true } = {};
+      let workspaceBound = false;
       try {
         const headers: Record<string, string> = { ...gatewayHeaders };
         if (body) headers['Content-Type'] = 'application/json';
@@ -980,9 +988,15 @@ export function mountManagedLocalWorkerManagement(
                   ws.nodeId !== binding.nodeId;
                 const vis =
                   !bad &&
-                  (await confirmJavaWorkspace(java, ws, tenantId, actorId)) ===
-                    'visible';
+                  (await confirmJavaWorkspace(
+                    java,
+                    ws,
+                    tenantId,
+                    actorId,
+                    true,
+                  )) === 'visible';
                 if (!vis) throw new Error('Worktree confirm failed');
+                workspaceBound = true;
                 await syncCapability(ws);
                 return ws;
               },
@@ -1228,6 +1242,7 @@ export function mountManagedLocalWorkerManagement(
             code,
             message: 'Worker Gateway request failed',
             ...(removal.workspaceUnbound ? { details: removal } : {}),
+            ...(workspaceBound ? { details: { workspaceBound } } : {}),
           },
         });
       } finally {

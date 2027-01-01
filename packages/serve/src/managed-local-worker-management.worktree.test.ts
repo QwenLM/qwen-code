@@ -267,7 +267,39 @@ it('projects D1 error details on create failure while scrubbing managementToken'
   });
 });
 
+it.each(['active', 'removed', 'unknown', undefined])(
+  'only reports a confirmed binding on Serve sync failure (state %s)',
+  async (state) => {
+    mockOwnedAndVisible();
+    upstream
+      .mockResolvedValueOnce(
+        Response.json({
+          workspace: worktreeWs,
+          branch: 'feat/wt',
+          baseCommit: BASE_COMMIT,
+          sourceWorkspaceId: sourceWs.workspaceId,
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ workspaceId: worktreeWs.workspaceId, state }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ message: mgmtToken }, { status: 503 }),
+      );
+    const response = await post(`${sourcePath}/worktree`, {
+      operation: 'create',
+      branchName: 'feat/wt',
+    }).expect(502);
+    expect(response.body.error.details).toEqual(
+      state === 'active' ? { workspaceBound: true } : undefined,
+    );
+    expect(upstream).toHaveBeenCalledTimes(state === 'active' ? 5 : 4);
+    expect(response.text).not.toContain(mgmtToken);
+  },
+);
+
 const cleanPre = {
+  supportsExpectedBranch: true,
   isLinkedWorktree: true,
   canonicalRoot: worktreeWs.canonicalRoot,
   branch: 'feat/wt',
@@ -279,6 +311,35 @@ const cleanPre = {
   unpushedCount: 0,
   ignoredCount: 0,
 };
+
+it('blocks missing confirmation, old chains and branch changes before Java retirement', async () => {
+  const route = `${wtPath}/worktree`;
+  const input = {
+    operation: 'remove',
+    deleteBranch: true,
+    force: true,
+    forceDeleteBranch: true,
+  };
+  await post(route, input).expect(400);
+  expect(upstream).not.toHaveBeenCalled();
+  for (const supported of [undefined, true]) {
+    upstream.mockReset();
+    mockOwnedAndVisible(worktreeWs);
+    upstream.mockResolvedValueOnce(
+      Response.json({ ...cleanPre, supportsExpectedBranch: supported }),
+    );
+    const response = await post(route, {
+      ...input,
+      expectedBranch: supported ? 'other' : cleanPre.branch,
+    }).expect(supported ? 409 : 501);
+    expect(response.body.error.code).toBe(
+      supported
+        ? 'worktree_branch_changed'
+        : 'worktree_branch_delete_unsupported',
+    );
+    expect(upstream).toHaveBeenCalledTimes(3);
+  }
+});
 
 it('marks only confirmed unbinding across dirty errors and retries', async () => {
   const code = 'worktree_dirty';
@@ -464,6 +525,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
   await post(`${wtPath}/worktree`, {
     operation: 'remove',
     deleteBranch: true,
+    expectedBranch: 'feat/wt',
     forceDeleteBranch: false,
   }).expect(200, {
     ok: true,
@@ -482,6 +544,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
         operation: 'remove',
         deleteBranch: true,
         forceDeleteBranch: false,
+        expectedBranch: 'feat/wt',
       }),
     },
   ]);

@@ -38,13 +38,27 @@ const c2 = { baseRef: t(256, true).optional(), existingBranch: oB };
 const c3 = { displayName: t128.optional(), parentPath: t(1024).optional() };
 const c4 = { isolationClass: iso, idempotencyKey: t(128).optional() };
 const rm1 = { operation: z.literal('remove'), force: oB, deleteBranch: oB };
-const Payload = z.discriminatedUnion('operation', [
-  z.object({ operation: z.enum(['inspect', 'preflightRemove']) }),
-  z.object({ ...c1, ...c2, ...c3, ...c4 }),
-  z.object({ ...rm1, forceDeleteBranch: oB }),
-]);
+const Payload = z
+  .discriminatedUnion('operation', [
+    z.object({ operation: z.enum(['inspect', 'preflightRemove']) }),
+    z.object({ ...c1, ...c2, ...c3, ...c4 }),
+    z.object({
+      ...rm1,
+      forceDeleteBranch: oB,
+      expectedBranch: t(256, true).optional(),
+    }),
+  ])
+  .refine(
+    (p) =>
+      p.operation !== 'remove' ||
+      (p.deleteBranch === true) === (p.expectedBranch !== undefined),
+  );
 const p1 = { isLinkedWorktree: b, canonicalRoot: host, canRemove: b };
-const p2 = { branch: t(256).nullable(), forceOverridable: b };
+const p2 = {
+  branch: t(256).nullable(),
+  forceOverridable: b,
+  supportsExpectedBranch: oB,
+};
 const blks = z.array(blk).max(32);
 const p3 = { blockers: blks, alreadyRemoved: opt(z.literal(true)) };
 const p4 = {
@@ -116,7 +130,12 @@ type WtIo = {
 };
 export async function handleWt(
   res: ExpressResponse,
-  payload: { operation: string; force?: boolean },
+  payload: {
+    operation: string;
+    force?: boolean;
+    deleteBranch?: boolean;
+    expectedBranch?: string;
+  },
   body: string,
   io: WtIo,
 ): Promise<void> {
@@ -155,6 +174,22 @@ export async function handleWt(
       const message = hit?.message ?? 'Worktree removal blocked.';
       const error = { code: hit?.code ?? fb, message, details };
       res.status(409).json({ error });
+      return;
+    }
+    if (
+      payload.deleteBranch &&
+      (!pre.supportsExpectedBranch ||
+        (!pre.alreadyRemoved && pre.branch !== payload.expectedBranch))
+    ) {
+      const code = pre.supportsExpectedBranch
+        ? 'worktree_branch_changed'
+        : 'worktree_branch_delete_unsupported';
+      const error = {
+        code,
+        message: code.replaceAll('_', ' '),
+        ...(io.removal.workspaceUnbound ? { details: io.removal } : {}),
+      };
+      res.status(pre.supportsExpectedBranch ? 409 : 501).json({ error });
       return;
     }
     if (!io.removal.workspaceUnbound) {
