@@ -140,6 +140,7 @@ export function useManagedWorkspaceOrder({
     const { signal } = controller;
     const saveSeq = saveSeqRef.current;
     const saveGeneration = saveGenerationRef.current;
+    const retryRead = readRetry > 0;
     const previous = stateRef.current;
     const hasRetained =
       sameSource && previous?.source === source && previous.loaded;
@@ -159,6 +160,22 @@ export function useManagedWorkspaceOrder({
         saveSeqRef.current !== saveSeq ||
         saveGenerationRef.current !== saveGeneration
       ) {
+        // A save that started after this retry read superseded its result, so
+        // defer once more instead of losing the restored rank.
+        if (
+          retryRead &&
+          !signal.aborted &&
+          activeSourceRef.current === source &&
+          (saveSignalsRef.current.size > 0 ||
+            saveSeqRef.current !== saveSeq ||
+            saveGenerationRef.current !== saveGeneration)
+        ) {
+          if (saveSignalsRef.current.size > 0) {
+            pendingReadRef.current = true;
+          } else {
+            setReadRetry((value) => value + 1);
+          }
+        }
         return;
       }
       if (commitBaseline) committedRef.current = order;

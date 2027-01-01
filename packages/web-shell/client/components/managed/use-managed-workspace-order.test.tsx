@@ -319,6 +319,69 @@ describe('useManagedWorkspaceOrder', () => {
     expect(current.order).toEqual(['ws-restored', 'ws-b', 'ws-a']);
   });
 
+  it('defers the retry read again when a new save starts before it lands', async () => {
+    const save1 = deferred<string[]>();
+    const retry = deferred<string[]>();
+    const finalRead = deferred<string[]>();
+    setOrder
+      .mockReturnValueOnce(save1.promise)
+      .mockResolvedValueOnce(['ws-c', 'ws-a', 'ws-b']);
+    getOrder
+      .mockResolvedValueOnce(['ws-b', 'ws-a'])
+      .mockReturnValueOnce(retry.promise)
+      .mockReturnValueOnce(finalRead.promise);
+    const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+
+    let saving1!: Promise<boolean>;
+    act(() => {
+      saving1 = current.saveOrder(['ws-a', 'ws-b']);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    rerender(1);
+    await flushReact();
+    expect(getOrder).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      save1.resolve(['ws-a', 'ws-b']);
+      await saving1;
+    });
+    await flushReact();
+    expect(getOrder).toHaveBeenCalledTimes(2);
+
+    let saving2!: Promise<boolean>;
+    act(() => {
+      saving2 = current.saveOrder(['ws-c', 'ws-a', 'ws-b']);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The retry read lands after save2 started: its result is stale and the
+    // restored rank must be read once more instead of being dropped.
+    await act(async () => {
+      retry.resolve(['ws-restored', 'ws-a', 'ws-b']);
+      await Promise.resolve();
+    });
+    await flushReact();
+    expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
+
+    await act(async () => {
+      await saving2;
+    });
+    await flushReact();
+    expect(getOrder).toHaveBeenCalledTimes(3);
+    expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
+
+    await act(async () => {
+      finalRead.resolve(['ws-restored', 'ws-c', 'ws-a', 'ws-b']);
+    });
+    await flushReact();
+    expect(current.order).toEqual(['ws-restored', 'ws-c', 'ws-a', 'ws-b']);
+  });
+
   it('aborts an old-source save synchronously on same-instance scope switch before the new read starts', async () => {
     const oldSave = deferred<string[]>();
     const newRead = deferred<string[]>();
