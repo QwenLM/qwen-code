@@ -1914,6 +1914,24 @@ export class SessionService {
   }
 
   /**
+   * Returns true when an active Harness (1.x) transcript owned by this project
+   * exists for `sessionId` and therefore shadows any legacy `chats/<id>.jsonl`
+   * file on read.
+   */
+  async hasActiveHarnessTranscript(sessionId: string): Promise<boolean> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      return false;
+    }
+    return (
+      (await harnessSvc.readHarnessHead(
+        this.harnessHost(),
+        sessionId,
+        'active',
+      )) !== undefined
+    );
+  }
+
+  /**
    * Classifies exact-spelling transcript files for lifecycle maintenance.
    * Unlike {@link getSessionLocation}, empty or damaged regular files still
    * occupy their state. A readable head that explicitly belongs to another
