@@ -16,6 +16,7 @@ import {
   dispatchOverlayEscape,
   hasOpenOverlay,
   isImeComposingEscape,
+  useOverlayLayer,
 } from '../overlays/overlay-stack';
 import { useWebShellPortalRoot } from '../../portalRoot';
 import { hasOpenOverlaySurface, isEditableTarget } from '../../utils/dom';
@@ -83,6 +84,28 @@ function mapProxyHrefToTarget(
 }
 
 const emptyHistory = { routes: [] as string[], index: -1 };
+
+function previewEscapeTarget(event: KeyboardEvent): EventTarget | null {
+  return event.composedPath?.()[0] ?? event.target;
+}
+
+function isPreviewAddressDraftTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLInputElement &&
+    target.dataset.webPreviewAddress === 'true' &&
+    target.dataset.webPreviewDraft === 'true'
+  );
+}
+
+function panelEscapeAvailable(panel: HTMLElement | null): boolean {
+  return Boolean(panel && !panel.closest('[hidden]'));
+}
+
+function panelInOpenDrawer(panel: HTMLElement): boolean {
+  return (
+    panel.closest('[data-slot="drawer-content"][data-state="open"]') !== null
+  );
+}
 
 function recordRoute(history: typeof emptyHistory, href: string) {
   if (history.routes[history.index] === href) return history;
@@ -325,50 +348,93 @@ export function WebPreviewPanel({
   // focus leaves it on every pick and on a toolbar click, so the host cancels
   // here too; the effect above re-syncs the frame. This listens on window
   // bubble so closer Escape consumers run first, and defers editable targets a
-  // turn for delayed keyboard-scope listeners.
+  // macrotask for delayed keyboard-scope listeners.
   const panelRef = useRef<HTMLElement | null>(null);
   const portalRoot = useWebShellPortalRoot();
+  const [panelVisible, setPanelVisible] = useState(true);
+  const canPanelHandleEscape = useCallback(
+    (event: KeyboardEvent) => {
+      const panel = panelRef.current;
+      if (!panelEscapeAvailable(panel)) return false;
+      if (hasOpenOverlay('popup') || hasOpenOverlay('modal')) return false;
+      const target = previewEscapeTarget(event);
+      if (isPreviewAddressDraftTarget(target)) return false;
+      if (hasOpenOverlaySurface(portalRoot, target, panel)) return false;
+      if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) return false;
+      return true;
+    },
+    [portalRoot],
+  );
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return undefined;
+    const updateVisibility = () => setPanelVisible(!panel.closest('[hidden]'));
+    updateVisibility();
+    if (typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(updateVisibility);
+    let current: Element | null = panel;
+    while (current) {
+      observer.observe(current, {
+        attributes: true,
+        attributeFilter: ['hidden'],
+      });
+      current = current.parentElement;
+    }
+    return () => observer.disconnect();
+  }, []);
+
+  useOverlayLayer({
+    band: 'drawer',
+    active: inspecting && panelVisible,
+    canHandleEscape: canPanelHandleEscape,
+    onEscape: () => setInspecting(false),
+  });
+
   useEffect(() => {
     if (!inspecting) return undefined;
     let disposed = false;
+    const cancelTimers = new Set<number>();
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.composedPath?.()[0] ?? event.target;
-      const addressHasDraft =
-        target instanceof HTMLInputElement &&
-        target.dataset.webPreviewAddress === 'true' &&
-        target.dataset.webPreviewDraft === 'true';
+      const panel = panelRef.current;
+      const target = previewEscapeTarget(event);
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
         isImeComposingEscape(event) ||
-        addressHasDraft ||
-        !panelRef.current ||
-        panelRef.current.closest('[hidden]')
+        isPreviewAddressDraftTarget(target) ||
+        !panelEscapeAvailable(panel)
       ) {
         return;
       }
-      if (hasOpenOverlay()) {
-        dispatchOverlayEscape(event);
-        return;
-      }
-      if (hasOpenOverlaySurface(portalRoot, target)) return;
+      if (hasOpenOverlaySurface(portalRoot, target, panel)) return;
       const cancelInspect = () => {
         if (disposed || event.defaultPrevented) return;
         event.preventDefault();
         setInspecting(false);
       };
-      if (isEditableTarget(target)) {
-        queueMicrotask(cancelInspect);
+      if (isEditableTarget(target) && !panelInOpenDrawer(panel!)) {
+        const timer = window.setTimeout(() => {
+          cancelTimers.delete(timer);
+          cancelInspect();
+        }, 0);
+        cancelTimers.add(timer);
         return;
+      }
+      if (hasOpenOverlay()) {
+        if (dispatchOverlayEscape(event)) return;
+        if (!canPanelHandleEscape(event)) return;
       }
       cancelInspect();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       disposed = true;
+      for (const timer of cancelTimers) window.clearTimeout(timer);
+      cancelTimers.clear();
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [inspecting, portalRoot]);
+  }, [inspecting, portalRoot, canPanelHandleEscape]);
 
   useEffect(() => {
     if (!bridgeSession || !targetOrigin) return;

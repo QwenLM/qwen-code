@@ -784,6 +784,7 @@ describe('WebPreviewPanel', () => {
     });
     await act(async () => {
       input.dispatchEvent(emptyEscape);
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
     expect(emptyEscape.defaultPrevented).toBe(true);
     expect(findButton('Inspect')!.getAttribute('aria-pressed')).toBe('false');

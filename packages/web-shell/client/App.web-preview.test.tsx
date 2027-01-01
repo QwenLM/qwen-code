@@ -12,9 +12,11 @@ import {
   flush,
   mockConnection,
   mockSessionActions,
+  mockWorkspace,
   renderApp,
   testState,
 } from './test/app-fixture';
+import { PREVIEW_BRIDGE_CHANNEL } from './components/preview/preview-bridge';
 
 const artifact: DaemonSessionArtifact = {
   id: 'published-page',
@@ -35,6 +37,7 @@ function openArtifact(
   title: string,
   id: string,
   sourceSessionId = 'session-1',
+  overrides: Partial<DaemonSessionArtifact> = {},
 ) {
   return act(async () => {
     testState.latestMessageListProps!.onTurnOutputOpen!({
@@ -42,7 +45,7 @@ function openArtifact(
       id: `artifact:${id}`,
       artifactId: id,
       title,
-      artifact: { ...artifact, id, title },
+      artifact: { ...artifact, id, title, ...overrides },
       sourceSessionId,
       turnId: 'turn-1',
     });
@@ -122,5 +125,97 @@ describe('web preview App integration', () => {
     const view = await renderOpenPreview();
     expect(testState.latestArtifactPanelProps?.previewSources).toBeUndefined();
     view.unmount();
+  });
+
+  it('cancels armed Inspect before App escape intent when the composer has a draft', async () => {
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.capabilities.features = ['session_artifacts'];
+    mockSessionActions.loadArtifacts.mockResolvedValue({ artifacts: [] });
+    mockWorkspace.baseUrl = 'http://127.0.0.1:49152';
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        if (
+          String(input).endsWith('/api/preview-bridge/sessions') &&
+          init?.method === 'POST'
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 201,
+            json: async () => ({
+              bridgeId: 'bridge-1',
+              proxyUrl: 'http://localhost:55101/',
+              proxyOrigin: 'http://localhost:55101',
+              nonce: 'nonce-1',
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 204 });
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    const view = renderApp({ rightPanel: { items: ['webPreview'] } });
+    try {
+      await flush();
+      await flush();
+      await openArtifact('Local webpage', 'local-page', 'session-1', {
+        url: 'http://localhost:4000/',
+      });
+      await flush();
+      await vi.waitFor(() => {
+        expect(testState.latestArtifactPanelProps).not.toBeNull();
+      });
+      const panel = view.container.querySelector<HTMLElement>(
+        '[data-web-shell-web-preview]',
+      )!;
+      const inspectButton = () =>
+        Array.from(panel.querySelectorAll('button')).find(
+          (button) => button.textContent?.trim() === 'Inspect',
+        )!;
+      expect(inspectButton().disabled).toBe(false);
+      await act(async () => {
+        inspectButton().click();
+        await Promise.resolve();
+      });
+      await flush();
+      const frame = panel.querySelector<HTMLIFrameElement>(
+        'iframe[title="Web preview frame"]',
+      )!;
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            origin: 'http://localhost:55101',
+            source: frame.contentWindow,
+            data: {
+              channel: PREVIEW_BRIDGE_CHANNEL,
+              nonce: 'nonce-1',
+              type: 'bridge-ready',
+              payload: { href: 'http://localhost:55101/' },
+            },
+          }),
+        );
+        await Promise.resolve();
+      });
+      await flush();
+      expect(inspectButton().getAttribute('aria-pressed')).toBe('true');
+
+      testState.prompt = 'keep draft';
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        panel.dispatchEvent(event);
+      });
+      await flush();
+      expect(event.defaultPrevented).toBe(true);
+      expect(inspectButton().getAttribute('aria-pressed')).toBe('false');
+      expect(testState.prompt).toBe('keep draft');
+      expect(testState.latestChatEditorProps?.cancelArmed).toBe(false);
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 });

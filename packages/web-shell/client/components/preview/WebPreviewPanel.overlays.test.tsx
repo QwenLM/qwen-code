@@ -42,7 +42,11 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '../ui/tooltip';
-import { overlayStack, useOverlayLayer } from '../overlays/overlay-stack';
+import {
+  delegateOverlayEscape,
+  overlayStack,
+  useOverlayLayer,
+} from '../overlays/overlay-stack';
 import { PREVIEW_BRIDGE_CHANNEL } from './preview-bridge';
 import { WebPreviewPanel } from './WebPreviewPanel';
 
@@ -131,24 +135,49 @@ async function dispatchBridgeMessage(
   });
 }
 
+function DrawerSurfaceHost({ children }: { children: ReactNode }) {
+  const [closed, setClosed] = useState(false);
+  useOverlayLayer({ band: 'drawer' });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      delegateOverlayEscape(event);
+      if (!event.defaultPrevented) setClosed(true);
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+  if (closed) return <div data-drawer-closed="true" />;
+  return (
+    <div data-slot="drawer-content" data-state="open">
+      {children}
+    </div>
+  );
+}
+
 async function mountInspecting({
   portalRoot = null,
   extra,
+  insideDrawer = false,
 }: {
   portalRoot?: HTMLElement | null;
   extra?: ReactNode;
+  insideDrawer?: boolean;
 } = {}) {
   mockBridgeFetch();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
+  const panel = (
+    <WebPreviewPanel
+      state={{ url: 'http://localhost:4000', viewport: 'desktop' }}
+      onChange={() => {}}
+      onInsertContext={vi.fn()}
+    />
+  );
   const content = (
     <I18nProvider language="en">
-      <WebPreviewPanel
-        state={{ url: 'http://localhost:4000', viewport: 'desktop' }}
-        onChange={() => {}}
-        onInsertContext={vi.fn()}
-      />
+      {insideDrawer ? <DrawerSurfaceHost>{panel}</DrawerSurfaceHost> : panel}
       {extra}
     </I18nProvider>
   );
@@ -185,6 +214,7 @@ async function pressEscape(target: EventTarget, composed = false) {
   });
   await act(async () => {
     target.dispatchEvent(event);
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
   });
   return event;
 }
@@ -468,6 +498,20 @@ describe('WebPreviewPanel overlay Escape ordering', () => {
     const event = await pressEscape(document.body);
     expect(event.defaultPrevented).toBe(false);
     expect(inspectPressed()).toBe('true');
+  });
+
+  it('cancels inspection instead of dismissing an enclosing floating drawer', async () => {
+    await mountInspecting({ insideDrawer: true });
+    expect(
+      container!.querySelector('[data-slot="drawer-content"]'),
+    ).not.toBeNull();
+    const event = await pressEscape(findButton('Inspect', container!)!);
+    expect(event.defaultPrevented).toBe(true);
+    expect(inspectPressed()).toBe('false');
+    expect(
+      container!.querySelector('[data-slot="drawer-content"]'),
+    ).not.toBeNull();
+    expect(container!.querySelector('[data-drawer-closed]')).toBeNull();
   });
 
   it('closes an open AlertDialog before cancelling inspection', async () => {
