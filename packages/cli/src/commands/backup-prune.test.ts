@@ -7,6 +7,7 @@
 import { lstat, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import yargs from 'yargs';
 import {
   DirectoryBackupStorage,
   repositoryRoot,
@@ -20,6 +21,7 @@ import {
   setupBackup,
 } from '../test-utils/backup-fixture.js';
 import { previewPrune, PreviewPolicyError } from './backup-prune.js';
+import { backupCommand } from './backup.js';
 
 async function fingerprint(dir: string) {
   const entries: string[] = [];
@@ -61,7 +63,7 @@ async function fixture() {
   };
   const prune = (...args: string[]) =>
     runBackup(key, 'prune', '--from', target, ...args);
-  return { target, create, prune };
+  return { target, key, create, prune };
 }
 
 it('requires one explicit preview and canonical positive safe retention counts', async () => {
@@ -176,6 +178,44 @@ it('requires one explicit preview and canonical positive safe retention counts',
       previewPrune({ listStats: async () => spaceStats([]) }, badPolicy),
     ).rejects.toThrow('Unexpected retention policy');
   }
+});
+
+it('rejects tokens after -- when required flags precede it before opening storage', async () => {
+  const { target, key } = await fixture();
+  const open = vi.spyOn(DirectoryBackupStorage, 'open');
+  vi.mocked(process.stdout.write).mockClear();
+  for (const tail of [
+    ['extra'],
+    ['--apply'],
+    ['--dry-run=false'],
+    ['extra1', 'extra2'],
+  ]) {
+    const runYargs = async () =>
+      yargs([
+        'backup',
+        'prune',
+        '--dry-run',
+        '--keep-daily',
+        '1',
+        '--from',
+        target,
+        '--repository-id',
+        repository,
+        '--key-file',
+        key,
+        '--',
+        ...tail,
+      ])
+        .command(backupCommand)
+        .exitProcess(false)
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync();
+    await expect(runYargs()).rejects.toThrow('Unexpected prune arguments');
+  }
+  expect(open).not.toHaveBeenCalled();
+  expect(process.stdout.write).not.toHaveBeenCalled();
 });
 
 it('protects each source, ordinary-only snapshots and all latest ties', async () => {

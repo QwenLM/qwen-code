@@ -796,6 +796,8 @@ export const backupCommand: CommandModule = {
                 'Keep the latest snapshot and ties in each of the N most recent populated UTC months (YYYY-MM)',
             }),
         (argv) => {
+          if (argv._.length !== 2)
+            throw new Error('Unexpected prune arguments');
           const dryRun = argv['dry-run'];
           if (dryRun !== true && dryRun !== 'true')
             throw new Error('Pass --dry-run once and only as true');
