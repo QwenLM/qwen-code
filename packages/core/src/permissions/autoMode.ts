@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Content } from '@google/genai';
+import type { AutoApprovalReview } from './auto-approval.js';
 import { formatAutoModeMessage } from './auto-mode-messages.js';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -910,6 +911,7 @@ export function formatClassifierBlockMessage(
 }
 
 export interface EvaluateAutoModeInput {
+  review?: AutoApprovalReview;
   ctx: PermissionCheckContext;
   hasSessionAccess?: (target: string) => Promise<boolean>;
   /** True when a user-provided `permissions.ask` rule matched this call. */
@@ -1128,6 +1130,7 @@ export async function evaluateAutoMode(
   input.signal.throwIfAborted();
   const classify = () =>
     classifyAction({
+      review: input.review,
       toolName: input.ctx.toolName,
       toolParams: input.toolParams,
       messages: input.messages,

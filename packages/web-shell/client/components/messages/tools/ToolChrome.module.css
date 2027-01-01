@@ -774,6 +774,67 @@
   text-transform: uppercase;
 }
 
+.autoApprovalBadge {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
+.autoApprovalDetails {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 5px 0;
+  padding: 8px 12px;
+  min-width: 0;
+  border: 0.5px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--tool-card-bg, var(--secondary));
+}
+
+.autoApprovalResult {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+}
+
+.autoApprovalStage {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--border);
+}
+
+.autoApprovalStageHeader,
+.autoApprovalMeta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
+.autoApprovalStageHeader > :last-child,
+.autoApprovalMeta > :last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
+
 .payloadJson {
   max-height: 240px;
   overflow: auto;

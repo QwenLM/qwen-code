@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type React from 'react';
+import React from 'react';
+import {
+  autoApprovalGroupDisplay,
+  autoApprovalReviewDelayMs,
+  useClampedAutoApproval,
+} from '../../opentui/auto-approval-ui.js';
 import {
   buildToolSummary,
   getActiveToolHint,
@@ -25,7 +30,7 @@ import {
 import { ToolElapsedTime } from '../shared/ToolElapsedTime.js';
 import { ShimmerText } from '../shared/ShimmerText.js';
 import { formatDuration } from '../../utils/formatters.js';
-import { theme } from '../../semantic-colors.js';
+import { autoApprovalColor, theme } from '../../semantic-colors.js';
 
 interface CompactToolGroupDisplayProps {
   toolCalls: IndividualToolCallDisplay[];
@@ -107,7 +112,45 @@ export function estimateCompactToolGroupHeight(
   toolCalls: IndividualToolCallDisplay[],
   _contentWidth: number,
 ): number {
-  return toolCalls.length === 0 ? 0 : 1;
+  if (!toolCalls.length) return 0;
+  // The child's 500 ms timer can reveal the row without re-rendering the parent.
+  return toolCalls.some(({ autoApproval }) => autoApproval) ? 2 : 1;
+}
+
+export function CompactApproval({
+  toolCalls,
+  contentWidth,
+}: CompactToolGroupDisplayProps) {
+  const clampAutoApproval = useClampedAutoApproval();
+  const clampedCalls = toolCalls.map((tool) => ({
+    ...tool,
+    autoApproval: clampAutoApproval(tool.autoApproval),
+  }));
+  const [tick, refresh] = React.useReducer((n: number) => n + 1, 0);
+  const now = Date.now();
+  let next = Infinity;
+  for (const { autoApproval } of clampedCalls) {
+    if (autoApproval?.result !== 'reviewing') continue;
+    const started = autoApproval.stages[0]?.startedAt;
+    if (started === undefined) continue;
+    const due = started + autoApprovalReviewDelayMs;
+    if (due > now) next = Math.min(next, due);
+  }
+  React.useEffect(() => {
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(refresh, Math.max(0, next - Date.now()));
+    return () => clearTimeout(timer);
+  }, [next, tick]);
+  const approval = autoApprovalGroupDisplay(clampedCalls, now);
+  if (!approval) return null;
+  return (
+    <Box width={contentWidth} paddingLeft={STATUS_INDICATOR_WIDTH} height={1}>
+      <Text wrap="truncate-end" color={autoApprovalColor(approval.tone)}>
+        {approval.label}
+        {approval.detail && ` · ${approval.detail}`}
+      </Text>
+    </Box>
+  );
 }
 
 export const CompactToolGroupDisplay: React.FC<
@@ -125,40 +168,43 @@ export const CompactToolGroupDisplay: React.FC<
   );
 
   return (
-    <Box flexDirection="row" width={contentWidth} height={1}>
-      <ToolStatusIndicator status={overallStatus} name={activeTool.name} />
-      <Box flexGrow={1} minWidth={0}>
-        <Text
-          wrap="truncate-end"
-          color={isActive ? theme.text.primary : theme.text.secondary}
-        >
-          <ShimmerText
-            text={`${buildToolSummary(toolCalls, isActive)}${isActive ? '…' : ''}`}
-            active={overallStatus === ToolCallStatus.Executing}
+    <Box flexDirection="column" width={contentWidth}>
+      <Box flexDirection="row" width={contentWidth} height={1}>
+        <ToolStatusIndicator status={overallStatus} name={activeTool.name} />
+        <Box flexGrow={1} minWidth={0}>
+          <Text
+            wrap="truncate-end"
             color={isActive ? theme.text.primary : theme.text.secondary}
-          />
-          {hint && (
-            <Text color={theme.text.secondary}>
-              {' · '}
-              {hint}
-            </Text>
-          )}
-        </Text>
-      </Box>
-      {timerWidth > 0 && (
-        <Box
-          width={timerWidth}
-          flexShrink={0}
-          justifyContent="flex-end"
-          overflow="hidden"
-        >
-          <ToolElapsedTime
-            status={overallStatus}
-            executionStartTime={activeTool.executionStartTime}
-            timeoutMs={getShellTimeoutMs(activeTool)}
-          />
+          >
+            <ShimmerText
+              text={`${buildToolSummary(toolCalls, isActive)}${isActive ? '…' : ''}`}
+              active={overallStatus === ToolCallStatus.Executing}
+              color={isActive ? theme.text.primary : theme.text.secondary}
+            />
+            {hint && (
+              <Text color={theme.text.secondary}>
+                {' · '}
+                {hint}
+              </Text>
+            )}
+          </Text>
         </Box>
-      )}
+        {timerWidth > 0 && (
+          <Box
+            width={timerWidth}
+            flexShrink={0}
+            justifyContent="flex-end"
+            overflow="hidden"
+          >
+            <ToolElapsedTime
+              status={overallStatus}
+              executionStartTime={activeTool.executionStartTime}
+              timeoutMs={getShellTimeoutMs(activeTool)}
+            />
+          </Box>
+        )}
+      </Box>
+      <CompactApproval toolCalls={toolCalls} contentWidth={contentWidth} />
     </Box>
   );
 };

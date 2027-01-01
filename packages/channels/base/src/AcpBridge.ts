@@ -911,9 +911,14 @@ export class AcpBridge extends EventEmitter implements ChannelAgentBridge {
           break;
         }
         if (
-          meta?.['toolLifecycle'] !== undefined &&
-          update['status'] === undefined &&
-          update['content'] === undefined
+          (meta?.['toolLifecycle'] !== undefined &&
+            update['status'] === undefined &&
+            update['content'] === undefined) ||
+          (meta?.['autoApproval'] !== undefined &&
+            update['status'] === undefined &&
+            update['content'] === undefined &&
+            update['title'] === undefined &&
+            update['kind'] === undefined)
         )
           break;
         if (

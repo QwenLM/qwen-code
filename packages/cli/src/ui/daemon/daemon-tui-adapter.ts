@@ -430,9 +430,14 @@ function toolUpdateToHistoryItem(
 ): HistoryItemToolGroup | undefined {
   const lifecycleMeta = isRecord(update['_meta']) ? update['_meta'] : undefined;
   if (
-    lifecycleMeta?.['toolLifecycle'] !== undefined &&
-    update['status'] === undefined &&
-    update['content'] === undefined
+    (lifecycleMeta?.['toolLifecycle'] !== undefined &&
+      update['status'] === undefined &&
+      update['content'] === undefined) ||
+    (lifecycleMeta?.['autoApproval'] !== undefined &&
+      update['status'] === undefined &&
+      update['content'] === undefined &&
+      update['title'] === undefined &&
+      update['kind'] === undefined)
   )
     return undefined;
   const toolCallId = getString(update['toolCallId']);

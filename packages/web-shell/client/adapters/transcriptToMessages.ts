@@ -2023,6 +2023,7 @@ function mergeToolCall(
       ? true
       : (source.subagentSessionReady ?? target.subagentSessionReady);
   target.locations = source.locations ?? target.locations;
+  target.autoApproval = source.autoApproval ?? target.autoApproval;
 }
 
 function isTerminalToolStatus(status: DaemonMessageToolCallStatus): boolean {
@@ -2175,6 +2176,7 @@ export function daemonToolBlockToToolCall(
     ...(answerTimestamp !== undefined ? { answerTimestamp } : {}),
     ...(isCancelledStatus(block.status) ? { wasCancelled: true } : {}),
     ...(content ? { content } : {}),
+    ...(block.autoApproval ? { autoApproval: block.autoApproval } : {}),
     sourceBlockIds: [block.id],
   };
   const separateClock = usesSeparateClock(tool, block);

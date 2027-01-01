@@ -748,7 +748,25 @@ export async function runAcpToolBatch(
   const onToolCallsUpdate = (calls: ToolCall[]) => {
     if (closed && !drainCompletedUpdates) return;
     for (const call of calls) {
-      latest.set(call.request.callId, call);
+      const { callId, name } = call.request;
+      const { autoApproval } = call;
+      if (
+        autoApproval &&
+        autoApproval !== latest.get(callId)?.autoApproval &&
+        canonicalToolName(name) !== ToolNames.TODO_WRITE
+      ) {
+        emit(
+          () =>
+            host.sendUpdate({
+              sessionUpdate: 'tool_call_update',
+              toolCallId: callId,
+              _meta: { toolName: name, autoApproval },
+            }),
+          'AUTO review',
+          autoApproval.result !== 'reviewing',
+        );
+      }
+      latest.set(callId, call);
       const state = stateOf(call.request);
       switch (call.status) {
         case 'validating':

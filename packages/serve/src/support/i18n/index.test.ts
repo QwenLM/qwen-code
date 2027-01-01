@@ -246,6 +246,49 @@ describe('supported language resolution', () => {
     },
   );
 
+  it.each(SUPPORTED_LANGUAGES)(
+    'keeps every Auto approval label translated in $code',
+    async ({ code }) => {
+      const catalog = await loadCatalog(code);
+      for (const key of [
+        'reviewing',
+        'approved',
+        'fallback',
+        'cancelled',
+        'classifier',
+        'shell fast path',
+        'fast path',
+        'destructive guard',
+        'policy',
+        'allow rule',
+        'classifier blocked',
+        'destructive command',
+        'safety check',
+        'ask rule',
+        'organization policy',
+        'classifier unavailable',
+        'external write',
+        'external read',
+        'external directory',
+        'blocked retry',
+        'consecutive blocks',
+        'repeatedly unavailable',
+        'session denial limit',
+        'fast',
+        'main',
+        'input',
+        'output',
+        'total',
+        'result',
+        'reason',
+        'source',
+        'stage',
+      ]) {
+        expect(catalog[key], `${code}: ${key}`).toMatch(/\S/);
+      }
+    },
+  );
+
   // A merge can add English keys without touching ar.js, and only check-i18n
   // would notice, so pin the shipped catalog here too.
   it('keeps the shipped Arabic catalog key-for-key with en.js', async () => {

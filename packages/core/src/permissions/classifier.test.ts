@@ -28,6 +28,7 @@ import {
   type ClassifierInput,
 } from './classifier.js';
 import type { Config } from '../config/config.js';
+import { AutoApprovalReview } from './auto-approval.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 import { content, fnCall, fnResponse } from '../test-utils/model-fixtures.js';
@@ -98,6 +99,45 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+it('isolates overlapping reviews and keeps partial counts without private text', async () => {
+  const a = new AutoApprovalReview(vi.fn());
+  const b = new AutoApprovalReview(vi.fn());
+  const controller = new AbortController();
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  runSideQueryMock
+    .mockReturnValueOnce(pending.then(() => ({ shouldBlock: false })))
+    .mockImplementationOnce(
+      (_config, options: { onResponse: AutoApprovalReview['response'] }) => {
+        options.onResponse('resolved', { promptTokenCount: 0 });
+        return { shouldBlock: true };
+      },
+    )
+    .mockRejectedValueOnce(new Error('private failure'));
+  const first = classifyAction(
+    makeInput({ review: a, signal: controller.signal }),
+  );
+  await classifyAction(
+    makeInput({ review: b, toolParams: { command: 'private command' } }),
+  );
+  controller.abort();
+  expect(a.snapshot?.result).toBe('cancelled');
+  release();
+  await expect(first).rejects.toThrow();
+  expect(a.snapshot?.stages).toMatchObject([
+    { stage: 'fast', status: 'cancelled' },
+  ]);
+  expect(a.snapshot?.id).not.toBe(b.snapshot?.id);
+  expect(b.snapshot?.stages).toMatchObject([
+    { stage: 'fast', model: 'resolved', inputTokens: 0, status: 'completed' },
+    { stage: 'thinking', status: 'unavailable' },
+  ]);
+  expect(b.snapshot?.stages[0]).not.toHaveProperty('outputTokens');
+  expect(JSON.stringify(b.snapshot)).not.toContain('private');
 });
 
 describe('classifyAction — stage 1 happy path', () => {
