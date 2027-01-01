@@ -25,6 +25,13 @@ import {
   type BaseUrlOption,
 } from '@qwen-code/qwen-code-core';
 
+export interface AccountInfoResult {
+  authType: string | null;
+  baseUrl: string | null;
+  envKey: string | null;
+  modelId: string | null;
+}
+
 /**
  * Auth message handler
  * Handles all authentication-related messages.
@@ -41,10 +48,16 @@ export class AuthMessageHandler extends BaseMessageHandler {
     action?: 'logout' | 'upgrade',
   ) => Promise<void>;
 
+  private accountInfoHandler: (() => Promise<AccountInfoResult>) | null = null;
+
   setSubscriptionAuthHandler(
     handler: (action?: 'logout' | 'upgrade') => Promise<void>,
   ): void {
     this.subscriptionAuthHandler = handler;
+  }
+
+  setAccountInfoHandler(handler: () => Promise<AccountInfoResult>): void {
+    this.accountInfoHandler = handler;
   }
 
   canHandle(messageType: string): boolean {
@@ -95,14 +108,17 @@ export class AuthMessageHandler extends BaseMessageHandler {
    */
   private async handleGetAccountInfo(): Promise<void> {
     try {
-      const info = await this.agentManager.getAccountInfo();
+      if (!this.accountInfoHandler) {
+        throw new Error('Account info handler is not initialized.');
+      }
+      const info = await this.accountInfoHandler();
       this.sendToWebView({
         type: 'accountInfo',
         data: {
           authType: info.authType,
           baseUrl: info.baseUrl,
-          envKey: info.apiKeyEnvKey,
-          modelId: info.model,
+          envKey: info.envKey,
+          modelId: info.modelId,
         },
       });
     } catch (error) {

@@ -8,6 +8,7 @@ import type * as vscode from 'vscode';
 import type { QwenAgentManager } from '../../services/qwenAgentManager.js';
 import type { ConversationStore } from '../../services/conversationStore.js';
 import { MessageRouter } from '../handlers/MessageRouter.js';
+import type { AccountInfoResult } from '../handlers/AuthMessageHandler.js';
 
 /**
  * MessageHandler (Refactored Version)
@@ -59,6 +60,10 @@ export class MessageHandler {
     handler: (action?: 'logout' | 'upgrade') => Promise<void>,
   ): void {
     this.router.setSubscriptionAuthHandler(handler);
+  }
+
+  setAccountInfoHandler(handler: () => Promise<AccountInfoResult>): void {
+    this.router.setAccountInfoHandler(handler);
   }
 
   setAuthInteractiveHandler(
