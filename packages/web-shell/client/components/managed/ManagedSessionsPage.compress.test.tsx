@@ -23,12 +23,30 @@ import {
   makeManagedSessionTranscript,
 } from './managed-sessions-page.test-helpers';
 
+const mockEditorHandle = vi.hoisted(() => ({ attachments: false }));
 let editor: ComponentProps<typeof ChatEditor>;
 vi.mock('../ChatEditor', async () => {
-  const { forwardRef } = await import('react');
+  const React = await import('react');
   return {
-    ChatEditor: forwardRef((props: typeof editor, _ref) => {
+    ChatEditor: React.forwardRef(function MockChatEditor(
+      props: typeof editor,
+      ref,
+    ) {
       editor = props;
+      React.useImperativeHandle(
+        ref,
+        () =>
+          ({
+            focus: () => {},
+            getInlineTagPlacements: () => [],
+            getInlineTags: () => [],
+            getReplyQuotes: () => [],
+            getTags: () => [],
+            getText: () => '',
+            hasAttachments: () => mockEditorHandle.attachments,
+            hasInput: () => false,
+          }) as never,
+      );
       return null;
     }),
   };
@@ -61,6 +79,7 @@ const compress = vi.fn();
 beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
+  mockEditorHandle.attachments = false;
   localStorage.clear();
   sessionStorage.clear();
   stubMatchMedia(true);
@@ -174,6 +193,36 @@ it('commits only once the refreshed summary covers a compressed revision', async
   expect(commit).toHaveBeenCalledOnce();
 });
 
+it('waits through a stale refreshed summary before committing a compressed revision', async () => {
+  await render();
+  const stale = Promise.withResolvers<typeof session>();
+  const covering = Promise.withResolvers<typeof session>();
+  provider.getSession = vi
+    .fn()
+    .mockReturnValueOnce(stale.promise)
+    .mockReturnValueOnce(covering.promise);
+  const operation = {
+    ...noop,
+    outcome: 'compressed' as const,
+    compactionRevision: 8,
+  };
+  provider.contextCompression!.query = vi.fn().mockResolvedValue(operation);
+  compress.mockResolvedValueOnce(operation);
+  await act(async () => {
+    editor.onSubmit('/compress', undefined, undefined, commit);
+  });
+  expect(compress).toHaveBeenCalledOnce();
+  await act(async () => stale.resolve({ ...session, compactionRevision: 7 }));
+  expect(commit).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  await act(async () =>
+    covering.resolve({ ...session, compactionRevision: 8 }),
+  );
+  expect(commit).toHaveBeenCalledOnce();
+});
+
 it('keeps instructions, attachments and prefixed references in the draft', async () => {
   await render();
   await act(async () => {
@@ -182,48 +231,99 @@ it('keeps instructions, attachments and prefixed references in the draft', async
   expect(box.querySelector('[role="alert"]')?.textContent).toContain(
     'custom instructions',
   );
-  await act(async () => {
+  async function rejectAttachments(submitDraft: () => void) {
+    await act(async () => {
+      submitDraft();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(box.querySelector('[role="alert"]')?.textContent).toContain(
+      'Remove attachments',
+    );
+    expect(commit).not.toHaveBeenCalled();
+    expect(compress).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  }
+  await rejectAttachments(() =>
     editor.onSubmit(
       '/compress',
       [{ data: 'test', media_type: 'image/png' }],
       undefined,
       commit,
-    );
+    ),
+  );
+  await rejectAttachments(() =>
     editor.onSubmit(
       '/compress',
       undefined,
       [{ name: 'a.txt', media_type: 'text/plain' }],
       commit,
-    );
+    ),
+  );
+  await rejectAttachments(() =>
     editor.onSubmit('@a.txt\n\n/compress', undefined, undefined, commit, {
       draftText: '/compress',
       draftTags: [{ kind: 'file', id: 'a', value: 'a.txt' }],
-    });
+    }),
+  );
+  await rejectAttachments(() =>
     editor.onSubmit('/compress', undefined, undefined, commit, {
       draftReplyQuotes: [{ messageId: 'a', text: 'quoted' }],
-    });
-  });
-  expect(box.querySelector('[role="alert"]')?.textContent).toContain(
-    'Remove attachments',
+    }),
   );
-  expect(commit).not.toHaveBeenCalled();
-  expect(compress).not.toHaveBeenCalled();
-  expect(submit).not.toHaveBeenCalled();
+  await rejectAttachments(() =>
+    editor.onSubmit('/compress', undefined, undefined, commit, {
+      assetReference: true,
+    }),
+  );
+  await rejectAttachments(() =>
+    editor.onSubmit('/compress', undefined, undefined, commit, {
+      draftInputAnnotations: [
+        {
+          type: 'reference',
+          start: 0,
+          end: 6,
+          text: '@a.txt',
+          reference: { id: 'file:@a.txt' },
+        },
+      ],
+    }),
+  );
+  mockEditorHandle.attachments = true;
+  await rejectAttachments(() =>
+    editor.onSubmit('/compress', undefined, undefined, commit),
+  );
 });
 
-it.each(['busy', 'unsupported'])(
-  'never submits or queues a %s compression',
-  async (state) => {
-    if (state === 'busy') session.phase = 'agent_running';
-    else session.capabilities.contextCompression = false;
+it.each([
+  {
+    state: 'busy',
+    phase: 'agent_running' as const,
+    supported: true,
+    message: 'The session is busy',
+  },
+  {
+    state: 'unsupported',
+    phase: 'completed' as const,
+    supported: false,
+    message: 'Requires an idle, connected session',
+  },
+  {
+    state: 'active-unsupported',
+    phase: 'agent_running' as const,
+    supported: false,
+    message: 'Requires an idle, connected session',
+  },
+])(
+  'never submits or queues a $state compression',
+  async ({ phase, supported, message }) => {
+    session.phase = phase;
+    session.capabilities.contextCompression = supported;
     await render();
-    if (state === 'unsupported') expect(editor.commands).toEqual([]);
+    if (!supported) expect(editor.commands).toEqual([]);
     await act(async () => {
       editor.onSubmit('/compress', undefined, undefined, commit);
     });
-    expect(box.querySelector('[role="alert"]')?.textContent).toMatch(
-      /compress/,
-    );
+    expect(box.querySelector('[role="alert"]')?.textContent).toContain(message);
     expect(commit).not.toHaveBeenCalled();
     expect(compress).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();
@@ -249,8 +349,8 @@ it('reports busy instead of silently dropping a catalog-checked /compress when c
     catalog.resolve({ skills: [] });
     await vi.advanceTimersByTimeAsync(0);
   });
-  expect(box.querySelector('[role="alert"]')?.textContent).toMatch(
-    /compress|busy|unavailable/i,
+  expect(box.querySelector('[role="alert"]')?.textContent).toContain(
+    'The session is busy',
   );
   expect(compress).toHaveBeenCalledOnce();
   expect(submit).not.toHaveBeenCalled();
@@ -272,8 +372,8 @@ it('reports busy without starting another compression while one is pending', asy
   await act(async () => {
     editor.onSubmit('/compress', undefined, undefined, commit);
   });
-  expect(box.querySelector('[role="alert"]')?.textContent).toMatch(
-    /compress|busy|unavailable/i,
+  expect(box.querySelector('[role="alert"]')?.textContent).toContain(
+    'The session is busy',
   );
   expect(compress).toHaveBeenCalledOnce();
   expect(submit).not.toHaveBeenCalled();
@@ -365,6 +465,46 @@ it('hands a revised /compress draft to a fresh catalog check', async () => {
   expect(firstCommit).not.toHaveBeenCalled();
   expect(submit).not.toHaveBeenCalled();
   expect(queue).not.toHaveBeenCalled();
+});
+
+it('ignores a catalog result when only the draft has changed without resubmitting', async () => {
+  const catalog = Promise.withResolvers<{ skills: [] }>();
+  const list = vi.fn().mockReturnValue(catalog.promise);
+  provider = { ...provider, skills: { list } };
+  await render();
+  let current = true;
+  await act(async () => {
+    editor.onSubmit('/compress', undefined, undefined, commit, {
+      draftText: '/compress',
+      isCurrentDraft: () => current,
+    });
+  });
+  expect(list).toHaveBeenCalledOnce();
+  current = false;
+  await act(async () => catalog.resolve({ skills: [] }));
+  expect(compress).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
+it('suppresses a skills notice when an aborted catalog rejects after switching sessions', async () => {
+  const catalog = Promise.withResolvers<{ skills: [] }>();
+  const list = vi.fn().mockReturnValue(catalog.promise);
+  provider = { ...provider, skills: { list } };
+  await render();
+  await act(async () => {
+    editor.onSubmit('/compress', undefined, undefined, commit);
+  });
+  await render('s2');
+  expect(list.mock.calls[0]![1].signal.aborted).toBe(true);
+  await act(async () =>
+    catalog.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+  );
+  expect(box.querySelector('[role="alert"]')).toBeNull();
+  expect(submit).not.toHaveBeenCalled();
+  expect(compress).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
 });
 
 it.each(['menu', 'paste'])(

@@ -2202,8 +2202,6 @@ function ManagedSessionsContent({
     clientId,
     archiveState,
     sidebarQuery,
-    rawListQuery,
-    searchTargetKey,
     listRevision,
     hostSessionOnly,
     navigationTarget,
@@ -2546,12 +2544,12 @@ function ManagedSessionsContent({
           files,
           metadata,
         );
-        if (
-          sessionId &&
-          (images?.length || prepared.files.length) &&
-          (!inputAttachmentsEnabled || (active && !userMessages.supported))
-        )
-          throw new Error(t('composerAdd.file.attachDisabled'));
+        if (sessionId && (images?.length || prepared.files.length)) {
+          if (!inputAttachmentsEnabled)
+            throw new Error(t('composerAdd.file.attachDisabled'));
+          if (active && !userMessages.supported)
+            throw new Error(t('managed.queue.attachmentsIdleOnly'));
+        }
         if (
           userMessages.supported &&
           images?.length &&

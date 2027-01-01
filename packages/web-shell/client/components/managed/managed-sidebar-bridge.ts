@@ -266,8 +266,6 @@ export function useManagedBackgroundPoll({
   clientId,
   archiveState,
   sidebarQuery,
-  rawListQuery,
-  searchTargetKey,
   listRevision,
   hostSessionOnly,
   navigationTarget,
@@ -285,8 +283,6 @@ export function useManagedBackgroundPoll({
   clientId: string;
   archiveState: 'unarchived' | 'archived';
   sidebarQuery: string;
-  rawListQuery: string;
-  searchTargetKey: string;
   listRevision: number;
   hostSessionOnly: boolean;
   navigationTarget?: HTMLElement | null;
@@ -330,15 +326,10 @@ export function useManagedBackgroundPoll({
   backgroundPollRef.current = backgroundPoll;
   const pollingBackground =
     backgroundPoll.detailIds.size > 0 || backgroundPoll.targets.size > 0;
-  const callbacks = useRef({ pages, nextPage, onUpdate });
-  callbacks.current = { pages, nextPage, onUpdate };
+  const callbacks = useRef({ pages, nextPage, onUpdate, listLoading });
+  callbacks.current = { pages, nextPage, onUpdate, listLoading };
   useEffect(() => {
-    if (
-      hostSessionOnly ||
-      navigationTarget === null ||
-      listLoading ||
-      !pollingBackground
-    )
+    if (hostSessionOnly || navigationTarget === null || !pollingBackground)
       return;
     return startManagedBackgroundPoll({
       provider,
@@ -349,6 +340,7 @@ export function useManagedBackgroundPoll({
       pages: callbacks.current.pages,
       nextPage: () => callbacks.current.nextPage(),
       onUpdate: (apply) => callbacks.current.onUpdate(apply),
+      isListLoading: () => callbacks.current.listLoading,
     });
   }, [
     provider,
@@ -357,11 +349,8 @@ export function useManagedBackgroundPoll({
     listRevision,
     hostSessionOnly,
     navigationTarget,
-    listLoading,
     archiveState,
     sidebarQuery,
-    rawListQuery,
-    searchTargetKey,
   ]);
 }
 
@@ -374,6 +363,7 @@ export function startManagedBackgroundPoll({
   pages,
   nextPage,
   onUpdate,
+  isListLoading,
 }: {
   provider: ManagedAgentProvider;
   clientId: string;
@@ -389,6 +379,7 @@ export function startManagedBackgroundPoll({
   onUpdate: (
     apply: (rows: ManagedAgentSessionSummary[]) => ManagedAgentSessionSummary[],
   ) => void;
+  isListLoading: () => boolean;
 }) {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -455,20 +446,22 @@ export function startManagedBackgroundPoll({
       });
   };
   const pollList = () => {
-    if (stopped || isHidden() || listRequest) return;
+    if (stopped || isHidden() || listRequest || isListLoading()) return;
     const { targets } = read();
     if (!targets.size) return;
     const groups = new Map<string | undefined, ManagedSidebarPage[]>();
     for (const [id, row] of targets) {
       const previous = pages.get(id);
-      const group = groups.get(previous?.cursor) ?? [];
       if (
-        previous &&
-        previous.snapshot.workspace?.workspaceId === row.workspace?.workspaceId
+        !previous ||
+        previous.snapshot.workspace?.workspaceId !== row.workspace?.workspaceId
       )
-        group.push(previous);
-      groups.set(previous?.cursor, group);
+        continue;
+      const group = groups.get(previous.cursor) ?? [];
+      group.push(previous);
+      groups.set(previous.cursor, group);
     }
+    if (!groups.size) groups.set(undefined, []);
     // A probe borrows its original page's turn so other pages keep their slots.
     const [anchor, group] = [...groups][nextPage() % groups.size]!;
     const probe = group.find((entry) => entry.probeCursor)?.probeCursor;
@@ -565,7 +558,7 @@ export function startManagedBackgroundPoll({
     if (!detailIds.size && !targets.size) return;
     schedule();
     for (const id of detailIds) requestDetail(id);
-    pollList();
+    if (!isListLoading()) pollList();
   };
   const schedule = () => {
     if (!stopped && !isHidden()) timer = setTimeout(tick, 3000);

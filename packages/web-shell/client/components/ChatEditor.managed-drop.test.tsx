@@ -29,7 +29,11 @@ afterEach(async () => {
   uploadWorkspaceFile.mockClear();
 });
 
-function render(fileDropAction?: 'upload' | 'attach', targetKey = 'session-a') {
+function render(
+  fileDropAction?: 'upload' | 'attach',
+  targetKey = 'session-a',
+  attachmentsEnabled = false,
+) {
   act(() => {
     root.render(
       <WebShellCustomizationProvider value={{ fileDropAction }}>
@@ -40,7 +44,7 @@ function render(fileDropAction?: 'upload' | 'attach', targetKey = 'session-a') {
             currentModel="qwen"
             currentMode="default"
             managedFileMenu
-            attachmentsEnabled={false}
+            attachmentsEnabled={attachmentsEnabled}
             workspaceFeaturesEnabled={false}
             fileUploadTarget={{
               client: { uploadWorkspaceFile },
@@ -59,10 +63,10 @@ function render(fileDropAction?: 'upload' | 'attach', targetKey = 'session-a') {
   });
 }
 
-async function drop() {
+async function dropFiles(files = [new File(['abc'], 'notes.txt')]) {
   const event = new Event('drop', { bubbles: true, cancelable: true });
   Object.defineProperty(event, 'dataTransfer', {
-    value: { types: ['Files'], files: [new File(['abc'], 'notes.txt')] },
+    value: { types: ['Files'], files },
   });
   await act(async () => {
     container
@@ -70,6 +74,10 @@ async function drop() {
       .dispatchEvent(event);
   });
   expect(event.defaultPrevented).toBe(true);
+}
+
+async function drop() {
+  await dropFiles();
 }
 
 it.each([undefined, 'attach'] as const)(
@@ -105,6 +113,30 @@ it('honors an explicit Managed upload policy', async () => {
   render('upload');
   await drop();
   expect(uploadWorkspaceFile).toHaveBeenCalledOnce();
+  expect(
+    document.querySelector('[data-web-shell-drop-choice-dialog]'),
+  ).toBeNull();
+});
+
+it('offers and uploads every file from one Managed multi-file drop', async () => {
+  render(undefined, 'session-a', true);
+  await dropFiles([
+    new File(['one'], 'first.txt'),
+    new File(['two'], 'second.txt'),
+  ]);
+  const dialog = document.querySelector('[data-web-shell-drop-choice-dialog]');
+  expect(dialog?.textContent).toContain('first.txt');
+  expect(dialog?.textContent).toContain('second.txt');
+  expect(
+    document.querySelector<HTMLButtonElement>('[data-drop-action="reference"]')
+      ?.disabled,
+  ).toBe(false);
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>('[data-drop-action="upload"]')!
+      .click(),
+  );
+  expect(uploadWorkspaceFile).toHaveBeenCalledTimes(2);
   expect(
     document.querySelector('[data-web-shell-drop-choice-dialog]'),
   ).toBeNull();

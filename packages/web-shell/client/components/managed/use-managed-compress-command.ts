@@ -40,7 +40,7 @@ export function useManagedCompressCommand({
   hasAttachments: () => boolean;
   notify: (tone: 'error', message: string) => void;
 }) {
-  const { t, language } = useI18n();
+  const { t } = useI18n();
   const latest = useRef({ active, compression });
   latest.current = { active, compression };
   const skillCheck = useRef<
@@ -60,13 +60,13 @@ export function useManagedCompressCommand({
     [provider, clientId, sessionId],
   );
   function notifyCompressionError() {
+    const { active: activeNow, compression: compressionNow } = latest.current;
+    const busy =
+      compressionNow.supported &&
+      (activeNow === true || compressionNow.isBlocked());
     notify(
       'error',
-      t(
-        latest.current.active
-          ? 'managed.compression.busy'
-          : 'contextUsage.compressUnavailable',
-      ),
+      t(busy ? 'managed.compression.busy' : 'contextUsage.compressUnavailable'),
     );
   }
 
@@ -172,19 +172,7 @@ export function useManagedCompressCommand({
       if (hasInputAttachments(images, files, metadata)) {
         notify('error', t('composerCompression.attachmentsUnsupported'));
       } else if (text.length > '/compress'.length) {
-        notify(
-          'error',
-          {
-            en: 'Managed sessions do not support custom instructions for /compress. Use /compress by itself.',
-            'zh-CN':
-              '托管会话的 /compress 不支持自定义指令。请单独输入 /compress。',
-            'zh-TW':
-              '受管會話的 /compress 不支援自訂指令。請單獨輸入 /compress。',
-            ru: 'В управляемом сеансе /compress не принимает инструкции. Введите только /compress.',
-            ar: 'لا تدعم الجلسات المُدارة تعليمات مخصصة مع ‎/compress. أدخل ‎/compress وحده.',
-            ja: '管理セッションの /compress はカスタム指示に対応していません。/compress のみを入力してください。',
-          }[language],
-        );
+        notify('error', t('composerCompression.customInstructionsUnsupported'));
       } else if (!current.compression.controls?.canCompress || disabled) {
         notifyCompressionError();
       } else {

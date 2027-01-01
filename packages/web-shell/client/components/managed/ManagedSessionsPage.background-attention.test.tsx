@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { startManagedBackgroundPoll } from './managed-sidebar-bridge';
 import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
 import { stubMatchMedia } from './managed-right-panel.test-helpers';
 import {
@@ -19,14 +20,40 @@ import {
   makeManagedSessionTranscript as transcript,
 } from './managed-sessions-page.test-helpers';
 
+const mockDraft = vi.hoisted(() => ({
+  text: 'unfinished',
+  setText: vi.fn(),
+}));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({ capabilities: { features: [] } }),
   isAgentTool: () => false,
 }));
 vi.mock('../MessageList', () => ({ MessageList: () => null }));
 vi.mock('../ChatEditor', async () => {
-  const { forwardRef } = await import('react');
-  return { ChatEditor: forwardRef(() => <textarea data-draft />) };
+  const React = await import('react');
+  return {
+    ChatEditor: React.forwardRef(function MockChatEditor(_props, ref) {
+      React.useImperativeHandle(
+        ref,
+        () =>
+          ({
+            focus: () => {},
+            getInlineTagPlacements: () => [],
+            getInlineTags: () => [],
+            getReplyQuotes: () => [],
+            getTags: () => [],
+            getText: () => mockDraft.text,
+            hasAttachments: () => false,
+            hasInput: () => false,
+            setText: (text: string) => {
+              mockDraft.setText(text);
+              mockDraft.text = text;
+            },
+          }) as never,
+      );
+      return <textarea data-draft defaultValue={mockDraft.text} />;
+    }),
+  };
 });
 
 const local = 'ws-local';
@@ -39,6 +66,8 @@ let nav: HTMLElement;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  mockDraft.text = 'unfinished';
+  mockDraft.setText.mockClear();
   localStorage.clear();
   sessionStorage.clear();
   stubMatchMedia(true);
@@ -303,6 +332,7 @@ it.each([true, false])(
     await mount();
     const draft = container.querySelector<HTMLTextAreaElement>('[data-draft]')!;
     draft.value = 'unfinished';
+    mockDraft.setText.mockClear();
     expect(row().textContent).toBe(running.title);
     for (const [pendingApproval, pendingQuestion, label] of [
       [true, false, approval],
@@ -319,6 +349,7 @@ it.each([true, false])(
       expect(
         container.querySelector<HTMLTextAreaElement>('[data-draft]')?.value,
       ).toBe('unfinished');
+      expect(mockDraft.setText).not.toHaveBeenCalled();
     }
   },
 );
@@ -616,4 +647,172 @@ it('keeps detail refreshes moving while a list request is slow', async () => {
   expect(row('there').textContent).toBe(done.title);
   expect(row('ticker').textContent).toContain(updated.title);
   expect(row('ticker').textContent).toContain(question);
+});
+
+it('does not apply an in-flight background detail after that session becomes selected', async () => {
+  const stale = Promise.withResolvers<ReturnType<typeof summary>>();
+  const getSession = vi.fn().mockReturnValueOnce(stale.promise);
+  const provider = {
+    storageKey: 'poll',
+    canCancel: false,
+    listSessions: vi.fn(),
+    getSession,
+  } as unknown as ManagedAgentProvider;
+  let selected = 'here';
+  const updates: unknown[] = [];
+  const stop = startManagedBackgroundPoll({
+    provider,
+    clientId: 'client',
+    archiveState: 'unarchived',
+    sidebarQuery: '',
+    read: () => ({
+      detailIds: new Set(['there']),
+      targets: new Map(),
+      sessionId: selected,
+    }),
+    pages: new Map(),
+    nextPage: () => 0,
+    onUpdate: (apply) => updates.push(apply),
+    isListLoading: () => false,
+  });
+  await tick();
+  expect(getSession).toHaveBeenCalledOnce();
+  selected = 'there';
+  await act(async () => stale.resolve(summary('there')));
+  expect(updates).toEqual([]);
+  stop();
+});
+
+it('aborts in-flight detail reads on hide and starts a fresh one on restore', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const first = Promise.withResolvers<ReturnType<typeof summary>>();
+  const getSession = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValue(summary('there', { updatedAt: 200 }));
+  const provider = {
+    storageKey: 'poll',
+    canCancel: false,
+    listSessions: vi.fn(),
+    getSession,
+  } as unknown as ManagedAgentProvider;
+  const updates: unknown[] = [];
+  const stop = startManagedBackgroundPoll({
+    provider,
+    clientId: 'client',
+    archiveState: 'unarchived',
+    sidebarQuery: '',
+    read: () => ({
+      detailIds: new Set(['there']),
+      targets: new Map(),
+      sessionId: 'here',
+    }),
+    pages: new Map(),
+    nextPage: () => 0,
+    onUpdate: (apply) => updates.push(apply),
+    isListLoading: () => false,
+  });
+  await tick();
+  const signal = getSession.mock.calls[0]![1].signal as AbortSignal;
+  expect(signal.aborted).toBe(false);
+  hidden.mockReturnValue(true);
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(signal.aborted).toBe(true);
+  hidden.mockReturnValue(false);
+  await act(async () => {
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(getSession).toHaveBeenCalledTimes(2);
+  expect(getSession.mock.calls[1]![1].signal.aborted).toBe(false);
+  expect(updates).toHaveLength(1);
+  await act(async () => first.resolve(summary('there', { updatedAt: 50 })));
+  expect(updates).toHaveLength(1);
+  stop();
+});
+
+it('does not give a target without a page ledger a rotation slot', async () => {
+  const listSessions = vi.fn().mockResolvedValue({ sessions: [] });
+  const provider = {
+    storageKey: 'poll',
+    canCancel: false,
+    listSessions,
+    getSession: vi.fn(),
+  } as unknown as ManagedAgentProvider;
+  const second = summary('second', {
+    workspace: { workspaceId: local, cwdRelative: '.' },
+    phase: 'agent_running',
+  });
+  const phantom = summary('phantom', {
+    workspace: second.workspace,
+    phase: 'agent_running',
+  });
+  const stop = startManagedBackgroundPoll({
+    provider,
+    clientId: 'client',
+    archiveState: 'unarchived',
+    sidebarQuery: '',
+    read: () => ({
+      detailIds: new Set(),
+      targets: new Map([
+        ['second', second],
+        ['phantom', phantom],
+      ]),
+      sessionId: 'here',
+    }),
+    pages: new Map([['second', { cursor: 'page-2', snapshot: second }]]),
+    nextPage: () => 0,
+    onUpdate: () => {},
+    isListLoading: () => false,
+  });
+  await tick();
+  await tick();
+  await tick();
+  await tick();
+  expect(listSessions.mock.calls.map(([request]) => request.cursor)).toEqual([
+    'page-2',
+    'page-2',
+    'page-2',
+    'page-2',
+  ]);
+  stop();
+});
+
+it('keeps in-flight detail polling while search changes and list loading starts', async () => {
+  const { mount, list, detail, selected, running, done, row } = fixture(
+    local,
+    true,
+  );
+  const pending = Promise.withResolvers<ReturnType<typeof summary>>();
+  detail.mockImplementation((id) =>
+    id === 'here' ? Promise.resolve(selected) : pending.promise,
+  );
+  list.mockResolvedValue({ sessions: [selected, running] });
+  await mount();
+  await tick();
+  const calls = detail.mock.calls.filter(([id]) => id === 'there');
+  expect(calls).toHaveLength(1);
+  const signal = calls[0]![1].signal;
+  await mount('here');
+  expect(signal.aborted).toBe(false);
+  await act(async () => pending.resolve(done));
+  expect(
+    row('there').querySelector('[data-web-shell-session-running]'),
+  ).toBeNull();
+});
+
+it('does not publish a new sidebar snapshot when poll responses are unchanged', async () => {
+  const { mount, list, detail, selected, running, snapshot } = fixture(
+    local,
+    true,
+  );
+  list.mockResolvedValue({ sessions: [selected, running] });
+  detail.mockImplementation(async (id) => (id === 'here' ? selected : running));
+  await mount();
+  await tick();
+  const calls = snapshot.mock.calls.length;
+  await tick();
+  await tick();
+  expect(snapshot.mock.calls.length).toBe(calls);
 });

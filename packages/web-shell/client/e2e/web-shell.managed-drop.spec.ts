@@ -133,17 +133,21 @@ async function openSession(page: Page, state: 'idle' | 'running' | 'external') {
     external ? 0 : 1,
   );
   await editor.fill('Review this');
-  const dialog = page.getByRole('dialog', { name: 'Add dropped file' });
-  async function drop(
-    file = { name: 'notes.txt', type: 'text/plain', data: contents },
+  const dialog = page.getByRole('dialog', {
+    name: /Add (?:dropped file|\d+ dropped files)/,
+  });
+  async function dropRaw(
+    files = [{ name: 'notes.txt', type: 'text/plain', data: contents }],
   ) {
-    await editor.evaluate((element, { name, type, data }) => {
+    await editor.evaluate((element, files) => {
       const dataTransfer = new DataTransfer();
-      const bytes =
-        type === 'image/png'
-          ? Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0))
-          : data;
-      dataTransfer.items.add(new File([bytes], name, { type }));
+      for (const { name, type, data } of files) {
+        const bytes =
+          type === 'image/png'
+            ? Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0))
+            : data;
+        dataTransfer.items.add(new File([bytes], name, { type }));
+      }
       for (const event of ['dragenter', 'dragover', 'drop']) {
         element.dispatchEvent(
           new DragEvent(event, {
@@ -153,22 +157,34 @@ async function openSession(page: Page, state: 'idle' | 'running' | 'external') {
           }),
         );
       }
-    }, file);
+    }, files);
     if (!external) await expect(dialog).toBeVisible();
+  }
+  async function drop(
+    file = { name: 'notes.txt', type: 'text/plain', data: contents },
+  ) {
+    await dropRaw([file]);
     expect(writes).toEqual([]);
   }
-  return { dialog, drop, editor, writes, session };
+  return { dialog, drop, dropRaw, editor, writes, session };
 }
 
 for (const state of ['idle', 'running'] as const) {
   test(`Managed ${state} drop requires an explicit upload choice @smoke`, async ({
     page,
   }) => {
-    const { dialog, drop, editor, writes } = await openSession(page, state);
+    const { dialog, drop, dropRaw, editor, writes } = await openSession(
+      page,
+      state,
+    );
     await drop();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toBeHidden();
     await expect(editor).toHaveText('Review this');
+    await expect(page.getByTitle('notes.txt', { exact: true })).toHaveCount(0);
+    await expect(
+      page.locator('[data-web-shell-composer-attachments]'),
+    ).toHaveCount(0);
     await drop();
     await dialog.getByRole('button', { name: 'Upload to workspace' }).click();
     await expect
@@ -182,8 +198,29 @@ for (const state of ['idle', 'running'] as const) {
           data: contents,
         },
       ]);
+    await expect(dialog).toBeHidden();
+    await expect(editor).toContainText('notes.txt');
+    await dropRaw([{ name: 'again.txt', type: 'text/plain', data: contents }]);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toBeHidden();
+    expect(writes).toHaveLength(1);
   });
 }
+
+test('Managed keeps every file from one multi-file drop @smoke', async ({
+  page,
+}) => {
+  const { dialog, dropRaw, writes } = await openSession(page, 'idle');
+  await dropRaw([
+    { name: 'first.txt', type: 'text/plain', data: contents },
+    { name: 'second.txt', type: 'text/plain', data: contents },
+  ]);
+  await expect(dialog).toContainText('first.txt');
+  await expect(dialog).toContainText('second.txt');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  expect(writes).toEqual([]);
+});
 
 test('Managed running drop sends a text attachment only through the queue @smoke', async ({
   page,

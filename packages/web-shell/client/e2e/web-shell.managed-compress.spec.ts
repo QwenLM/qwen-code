@@ -40,9 +40,6 @@ for (const workspaceId of ['ws-local', 'pw_0123456789abcdef']) {
           },
         }),
       );
-      await page.route('**/v1/personal-workers/**', (route) =>
-        route.fulfill({ status: 404 }),
-      );
       const workspace = {
         workspaceId,
         displayName: 'Project',
@@ -74,22 +71,29 @@ for (const workspaceId of ['ws-local', 'pw_0123456789abcdef']) {
       };
       let submits = 0;
       let polls = 0;
+      const operationDone = Promise.withResolvers<void>();
       const turns: unknown[] = [];
       const queues: unknown[] = [];
-      const operation = () => ({
+      const operation = (completed = false) => ({
         operationId: 'compress-op',
         sessionId: 'local',
         type: 'context_compression',
-        status: polls > 0 ? 'completed' : 'running',
+        status: completed ? 'completed' : 'running',
         expectedCompactionRevision: 0,
         replayed: false,
-        ...(polls > 0 ? { compactionRevision: 0, outcome: 'noop' } : {}),
+        ...(completed ? { compactionRevision: 0, outcome: 'noop' } : {}),
       });
-      await page.route('**/api/agent/web-shell/v1/**', (route) => {
+      await page.route('**/api/agent/web-shell/v1/**', async (route) => {
         const request = route.request();
         const { pathname } = new URL(request.url());
         const path = pathname.split('/v1/')[1];
         const reply = (json: unknown) => route.fulfill({ json });
+        if (path.startsWith('personal-workers/')) {
+          return route.fulfill({
+            status: 404,
+            json: { error: { code: 'not_found', message: 'not found' } },
+          });
+        }
         switch (path) {
           case 'workspaces/query':
             return reply({
@@ -122,7 +126,8 @@ for (const workspaceId of ['ws-local', 'pw_0123456789abcdef']) {
             return route.fulfill({ status: 202, json: operation() });
           case 'operations/query':
             polls += 1;
-            return reply(operation());
+            await operationDone.promise;
+            return reply(operation(true));
           case 'turns/submit':
             turns.push(request.postDataJSON());
             return reply({
@@ -136,7 +141,15 @@ for (const workspaceId of ['ws-local', 'pw_0123456789abcdef']) {
           case 'user-messages/query':
             return reply({ paused: false, messages: [] });
           default:
-            return reply({ data: [], hasMore: false, supported: false });
+            return route.fulfill({
+              status: 500,
+              json: {
+                error: {
+                  code: 'unexpected_request',
+                  message: `Unexpected request: ${path}`,
+                },
+              },
+            });
         }
       });
       await page.setViewportSize({ width, height: 844 });
@@ -155,6 +168,9 @@ for (const workspaceId of ['ws-local', 'pw_0123456789abcdef']) {
       await editor.fill('/compress');
       await page.locator('[data-web-shell-composer-submit]').click();
       await expect.poll(() => submits).toBe(1);
+      await expect.poll(() => polls).toBe(1);
+      await expect(editor).toContainText('/compress');
+      operationDone.resolve();
       await expect(editor.locator('.cm-placeholder')).toBeVisible();
       expect(turns).toEqual([]);
       expect(queues).toEqual([]);
