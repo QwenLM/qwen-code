@@ -296,7 +296,7 @@ it('aborts context reads on matching workspace revocation only', async () => {
   const { post, fetch, model, revoke } = setup();
   const pending = deferred<Response>();
   fetch.mockReturnValueOnce(pending.promise);
-  const running = post('chat', input).then((r) => r.status);
+  const running = post('chat', input).then((r) => r);
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   const signal = fetch.mock.calls[0][1]?.signal;
   revoke('other');
@@ -306,7 +306,9 @@ it('aborts context reads on matching workspace revocation only', async () => {
   expect(signal?.aborted).toBe(true);
   pending.resolve(Response.json(history));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(await running).toBe(401);
+  const revoked = await running;
+  expect(revoked.status).toBe(409);
+  expect(revoked.body).toEqual({ error: 'session_not_chattable' });
   expect(model).not.toHaveBeenCalled();
 });
 
@@ -441,6 +443,28 @@ it('logs prompt-free stage diagnostics for genuine failures', async () => {
   expect(logs).toContain('stage=model');
   expect(logs).not.toContain('secret prompt');
   expect(logs).not.toContain('private prompt');
+});
+
+it('maps upstream control-plane 401s to a generic 502 without invalidating the member session', async () => {
+  const { post, fetch, model, stderr } = setup();
+  fetch.mockResolvedValueOnce(
+    Response.json({ detail: 'private' }, { status: 401 }),
+  );
+  await post('chat', { ...scope, text: 'secret prompt' }).expect(502, {
+    error: 'chat_failed',
+  });
+  expect(model).not.toHaveBeenCalled();
+  fetch
+    .mockResolvedValueOnce(Response.json(history))
+    .mockResolvedValueOnce(new Response('private', { status: 401 }));
+  await post('chat', { ...scope, text: 'secret prompt' }).expect(502, {
+    error: 'chat_failed',
+  });
+  const logs = stderr.mock.calls.map(([line]) => String(line)).join('\n');
+  expect(logs).toContain('stage=context upstream_status=401');
+  expect(logs).toContain('stage=commit upstream_status=401');
+  expect(logs).not.toContain('secret prompt');
+  expect(logs).not.toContain('private');
 });
 
 it('fails closed on invalid history, backend conflicts, model errors and invalid receipts', async () => {

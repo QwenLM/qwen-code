@@ -252,6 +252,12 @@ it('limits plain text by UTF-16 units and reads the transcript only after saved:
   reply({
     items: [
       {
+        itemId: 'u1',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text }],
+      },
+      {
         itemId: '1',
         type: 'message',
         role: 'assistant',
@@ -404,16 +410,18 @@ it('creates empty sessions with a fallback v4 key when crypto.randomUUID is unav
   );
 });
 
-it('replaces Send with a keyed Cancel control so repeated activation cannot cancel', async () => {
+it('keeps Send mounted and disabled beside Cancel so repeated activation cannot cancel', async () => {
   await openReader();
   const chat = deferred<Response>();
   request.mockReturnValueOnce(chat.promise);
   const input = screen.getByRole('textbox');
   fireEvent.change(input, { target: { value: 'Hello' } });
-  const send = screen.getByText('Send');
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
   fireEvent.click(send);
-  await screen.findByText('Cancel');
-  expect(send.isConnected).toBe(false);
+  await screen.findByRole('button', { name: 'Cancel' });
+  expect(send.isConnected).toBe(true);
+  expect(screen.getByRole('button', { name: 'Send' })).toBe(send);
+  expect(send.disabled).toBe(true);
   fireEvent.click(send);
   expect(request.mock.calls.map(([path]) => path)).toEqual([
     '/team/workspaces/query',
@@ -423,6 +431,79 @@ it('replaces Send with a keyed Cancel control so repeated activation cannot canc
   ]);
   reply({ items: [] });
   await act(async () => chat.resolve(Response.json({ saved: true })));
+});
+
+it('keeps a committed draft refreshable when the post-save read fails', async () => {
+  await openReader();
+  request.mockResolvedValueOnce(Response.json({ saved: true }));
+  request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  sendMessage('Committed draft');
+  await screen.findByRole('alert');
+  expect(screen.getByText('Refresh session')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe(
+    'Committed draft',
+  );
+  reply({
+    items: [
+      {
+        itemId: 'u1',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Committed draft' }],
+      },
+      {
+        itemId: 'a1',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Stored reply' }],
+      },
+    ],
+  });
+  fireEvent.click(screen.getByText('Refresh session'));
+  await screen.findByText('Stored reply');
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('');
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    '/team/workspaces/query',
+    '/team/workspaces/sessions/query',
+    '/team/workspaces/sessions/read',
+    '/team/workspaces/sessions/chat',
+    '/team/workspaces/sessions/read',
+    '/team/workspaces/sessions/read',
+  ]);
+});
+
+it('restores composer focus after the action control changes', async () => {
+  await openReader();
+  const chat = deferred<Response>();
+  request.mockReturnValueOnce(chat.promise);
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(input, { target: { value: 'Focus me' } });
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+  send.focus();
+  expect(document.activeElement).toBe(send);
+  fireEvent.click(send);
+  await screen.findByRole('button', { name: 'Cancel' });
+  reply({
+    items: [
+      {
+        itemId: 'u1',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Focus me' }],
+      },
+      {
+        itemId: 'a1',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Focused reply' }],
+      },
+    ],
+  });
+  await act(async () => chat.resolve(Response.json({ saved: true })));
+  await screen.findByText('Focused reply');
+  await waitFor(() => expect(document.activeElement).toBe(input));
 });
 
 it('preserves the transcript when conflict refresh fails and clears the committed draft on success', async () => {
@@ -700,6 +781,59 @@ it('preserves previously loaded older pages when refreshing after send', async (
   await screen.findByText('New answer');
   expect(screen.getByText('Older question')).toBeTruthy();
   expect(screen.getByText('Recent question')).toBeTruthy();
+  expect(screen.queryByText('Load earlier messages')).toBeNull();
+});
+
+it('keeps all retained messages when an unpaged window becomes paged after send', async () => {
+  const initial = Array.from({ length: 25 }, (_, index) => [
+    {
+      itemId: `u${index}`,
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'input_text', text: `Q${index}` }],
+    },
+    {
+      itemId: `a${index}`,
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: `A${index}` }],
+    },
+  ]).flat();
+  reply({ data: [first] });
+  reply({ data: [privateSession] });
+  reply({ items: initial, hasMore: false });
+  render(panel(false));
+  fireEvent.click(
+    await screen.findByRole('button', { name: /View sessions:/ }),
+  );
+  fireEvent.click(await screen.findByText('Read'));
+  await screen.findByText('Q0');
+  expect(document.querySelectorAll('article')).toHaveLength(50);
+  reply({ saved: true });
+  reply({
+    items: [
+      ...initial.slice(2),
+      {
+        itemId: 'new-user',
+        type: 'message',
+        role: 'user',
+        content: [{ type: 'input_text', text: 'Q25' }],
+      },
+      {
+        itemId: 'new-ai',
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'A25' }],
+      },
+    ],
+    hasMore: true,
+    nextCursor: 'older',
+  });
+  sendMessage('Q25');
+  await screen.findByText('A25');
+  expect(document.querySelectorAll('article')).toHaveLength(52);
+  expect(screen.getByText('Q0')).toBeTruthy();
+  expect(screen.getByText('A0')).toBeTruthy();
   expect(screen.queryByText('Load earlier messages')).toBeNull();
 });
 

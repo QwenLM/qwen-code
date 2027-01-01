@@ -406,11 +406,19 @@ class ManagedLocalWorkspaceSessionsTest {
     @Test
     void closedSessionsStayReadableAndShareableWithoutChat() {
         createStream();
+        assertThat(controller.chatCommit(CREATOR, commit(chatVersion(), "closed question", "closed reply")))
+                .isEqualTo(Map.of("saved", true));
+        var items = agent.recentTranscriptItems("tenant", "author", "a", null, 10).items();
+        assertThat(items).hasSize(2);
         jdbc.update("UPDATE ma_session SET status = 'CLOSED'");
         var api = transcriptApi();
         assertThat(api.query(CREATOR, QUERY)).containsEntry("data", List.of(Map.of("sessionId", "a",
                 "title", "a", "mine", true, "shared", false, "canShare", true, "canChat", false)));
-        assertThat(api.read(CREATOR, READ)).containsEntry("items", List.of());
+        assertThat(api.read(CREATOR, READ)).containsEntry("items", List.of(
+                Map.of("itemId", items.getFirst().itemId(), "role", "user",
+                        "content", List.of(Map.of("type", "input_text", "text", "closed question"))),
+                Map.of("itemId", items.getLast().itemId(), "role", "assistant",
+                        "content", List.of(Map.of("type", "output_text", "text", "closed reply")))));
         api.share(CREATOR, SHARE);
         assertThat(api.share(CREATOR, Map.of("workspaceId", "w", "sessionId", "a", "shared", false)))
                 .isEqualTo(Map.of("shared", false, "canChat", false));

@@ -199,6 +199,14 @@ export function createTeamChat(
           signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
         });
         if (!response.ok) {
+          if (response.status === 401) {
+            await response.body?.cancel();
+            writeStderrLine(
+              `[team-chat] request failed stage=${action} upstream_status=401`,
+            );
+            res.status(502).json({ error: 'chat_failed' });
+            return;
+          }
           let error = 'workspace_request_failed';
           if (response.status === 409) {
             const parsed = errorEnvelope.safeParse(
@@ -294,8 +302,10 @@ export function createTeamChat(
       } catch (error) {
         if (!res.destroyed) {
           const abortedBy = job.abortedBy;
-          if (abortedBy === 'logout' || abortedBy === 'revoke') {
+          if (abortedBy === 'logout') {
             res.status(401).json({ error: 'invalid_credentials' });
+          } else if (abortedBy === 'revoke') {
+            res.status(409).json({ error: 'session_not_chattable' });
           } else if (abortedBy === 'close') {
             res.status(503).json({ error: 'unavailable' });
           } else if (abortedBy || signal.aborted) {

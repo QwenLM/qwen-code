@@ -93,6 +93,8 @@ export function TeamSessions({
     selected.canShare === true &&
     selected.canChat === true;
   const heading = useRef<HTMLHeadingElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  const restoreFocus = useRef(false);
   const request = useRef<AbortController | null>(null);
   const drafts = useRef(new Map<string, string>());
   const pendingSends = useRef(
@@ -104,6 +106,11 @@ export function TeamSessions({
   useEffect(() => {
     callbacks.current = { onUnauthorized, onRevoked };
   }, [onUnauthorized, onRevoked]);
+  useEffect(() => {
+    if (!restoreFocus.current || busy) return;
+    restoreFocus.current = false;
+    if (canChat && selected) composer.current?.focus();
+  }, [busy, canChat, selected]);
 
   const run = useCallback(
     async <T,>(
@@ -257,7 +264,10 @@ export function TeamSessions({
     return true;
   }
 
-  function refresh(session: Session, chatFailure = false) {
+  function refresh(
+    session: Session,
+    options?: { chatFailure?: boolean; retryOnError?: boolean },
+  ) {
     const previousMessages = messages;
     const previousOlder = older;
     void run<Page & { items: TeamMessage[] }>(
@@ -277,7 +287,12 @@ export function TeamSessions({
               : undefined,
         );
         const committed = reconcile(session.sessionId, page);
-        if (chatFailure && !committed) setFailed(true);
+        if (options?.chatFailure && !committed) setFailed(true);
+      },
+      {
+        onError: () => {
+          if (options?.retryOnError) setNotice('unconfirmed');
+        },
       },
     );
   }
@@ -291,6 +306,7 @@ export function TeamSessions({
 
   function send(session: Session) {
     if (!canSend) return;
+    restoreFocus.current = true;
     const sentText = text;
     const requestId = randomUUID();
     pendingSends.current.set(session.sessionId, {
@@ -303,9 +319,7 @@ export function TeamSessions({
       { sessionId: session.sessionId, requestId, text: sentText },
       ({ saved }) => {
         if (saved !== true) throw new Error();
-        pendingSends.current.delete(session.sessionId);
-        clearDraftIf(session.sessionId, sentText);
-        refresh(session);
+        refresh(session, { retryOnError: true });
       },
       {
         onError: (failure) => {
@@ -324,7 +338,9 @@ export function TeamSessions({
               ),
             );
           } else setNotice('unconfirmed');
-          refresh(session, failure !== 'session_not_chattable');
+          refresh(session, {
+            chatFailure: failure !== 'session_not_chattable',
+          });
         },
       },
     );
@@ -332,6 +348,7 @@ export function TeamSessions({
 
   function cancel(session: Session) {
     if (!sending) return;
+    restoreFocus.current = true;
     void run<{ cancelled: boolean }>(
       'cancel',
       { sessionId: session.sessionId, requestId: sending },
@@ -418,6 +435,7 @@ export function TeamSessions({
             <div className={styles.composer}>
               <p id={hintId}>{copy.chatHint}</p>
               <Textarea
+                ref={composer}
                 aria-label={copy.messageLabel}
                 aria-describedby={`${hintId} ${counterId}`}
                 value={text}
@@ -441,34 +459,42 @@ export function TeamSessions({
                 >
                   {text.length} / {maxLength}
                 </span>
-                {needsRefresh ? (
-                  <Button
-                    key="refresh"
-                    type="button"
-                    disabled={busy}
-                    onClick={() => refresh(selected)}
-                  >
-                    {copy.refreshSession}
-                  </Button>
-                ) : sending ? (
-                  <Button
-                    key="cancel"
-                    type="button"
-                    variant="outline"
-                    onClick={() => cancel(selected)}
-                  >
-                    {members.cancel}
-                  </Button>
-                ) : (
-                  <Button
-                    key="send"
-                    type="button"
-                    disabled={!canSend}
-                    onClick={() => send(selected)}
-                  >
-                    {copy.send}
-                  </Button>
-                )}
+                <div className="flex items-center gap-2">
+                  {needsRefresh ? (
+                    <Button
+                      key="refresh"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        restoreFocus.current = true;
+                        refresh(selected);
+                      }}
+                    >
+                      {copy.refreshSession}
+                    </Button>
+                  ) : (
+                    <>
+                      {sending && (
+                        <Button
+                          key="cancel"
+                          type="button"
+                          variant="outline"
+                          onClick={() => cancel(selected)}
+                        >
+                          {members.cancel}
+                        </Button>
+                      )}
+                      <Button
+                        key="send"
+                        type="button"
+                        disabled={sending !== undefined || !canSend}
+                        onClick={() => send(selected)}
+                      >
+                        {copy.send}
+                      </Button>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           )}

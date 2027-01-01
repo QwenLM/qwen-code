@@ -313,7 +313,7 @@ it.each(['READER', 'NONE'])(
       sessionId: randomUUID(),
       requestId: randomUUID(),
       text: 'Hello',
-    }).then((response) => response.status);
+    }).then((response) => response);
     await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
     const grant = { workspaceId: 'w', actorId: member.actorId };
     await post('members/set', admin, { ...grant, role: 'OPERATOR' }).expect(
@@ -321,10 +321,46 @@ it.each(['READER', 'NONE'])(
     );
     expect(model.mock.calls[0][1].aborted).toBe(false);
     await post('members/set', admin, { ...grant, role }).expect(200);
-    expect(await running).toBe(401);
+    const revoked = await running;
+    expect(revoked.status).toBe(409);
+    expect(revoked.body).toEqual({ error: 'session_not_chattable' });
     expect(model.mock.calls[0][1].aborted).toBe(true);
   },
 );
+
+it('aborts an in-flight chat model when the member logs out', async () => {
+  const model = vi.fn<TeamTextModel>(
+    (_, signal) =>
+      new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }),
+  );
+  const { login, post, api } = setup(model);
+  const alice = await login('alice');
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ version: 'v1', messages: [] }));
+  onTestFinished(() => {
+    fetch.mockRestore();
+  });
+  const running = post('sessions/chat', alice, {
+    workspaceId: 'w',
+    sessionId: randomUUID(),
+    requestId: randomUUID(),
+    text: 'Hello',
+  }).then((response) => response);
+  await vi.waitFor(() => expect(model).toHaveBeenCalledOnce());
+  await api
+    .post('/team/auth/logout')
+    .auth(alice, { type: 'bearer' })
+    .send({})
+    .expect(204);
+  expect(model.mock.calls[0][1].aborted).toBe(true);
+  const loggedOut = await running;
+  expect(loggedOut.status).toBe(401);
+  expect(loggedOut.body).toEqual({ error: 'invalid_credentials' });
+  expect(fetch).toHaveBeenCalledOnce();
+});
 
 it('enforces the 32KB chat body parser only on accepted chat route spellings', async () => {
   const model = vi.fn<TeamTextModel>().mockResolvedValue('reply');
