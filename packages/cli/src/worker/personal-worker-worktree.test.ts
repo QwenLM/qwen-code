@@ -220,6 +220,7 @@ describe('personal worker workspace worktree', () => {
     expect(JSON.parse(pre.body!)).toEqual({
       isLinkedWorktree: true,
       canonicalRoot: createdBody.canonicalPath,
+      supportsExpectedBranch: true,
       branch: 'feat/isolated-wt',
       canRemove: true,
       forceOverridable: false,
@@ -538,6 +539,7 @@ describe('personal worker workspace worktree', () => {
       markerId: wt1.markerId,
       force: true,
       deleteBranch: true,
+      expectedBranch: 'feat/dirty-case',
     });
     expect(force1.status).toBe(200);
     expect(JSON.parse(force1.body!)).toEqual({
@@ -596,6 +598,7 @@ describe('personal worker workspace worktree', () => {
       markerId: wt2.markerId,
       force: true,
       deleteBranch: true,
+      expectedBranch: 'feat/unpushed-safe',
     });
     expect(safeBranchRm.status).toBe(200);
     expect(JSON.parse(safeBranchRm.body!)).toEqual({
@@ -629,6 +632,7 @@ describe('personal worker workspace worktree', () => {
       markerId: wt3.markerId,
       force: true,
       deleteBranch: true,
+      expectedBranch: 'feat/unpushed-force-delete',
       forceDeleteBranch: true,
     });
     expect(forceBranchRm.status).toBe(200);
@@ -641,6 +645,48 @@ describe('personal worker workspace worktree', () => {
       gitIn(mainRepo, 'branch', '--list', 'feat/unpushed-force-delete').trim(),
     ).toBe('');
   });
+
+  it('rejects missing, switched and detached branch targets even with both force flags', async () => {
+    const root = path.join(tempRoot, 'linked');
+    gitIn(mainRepo, 'worktree', 'add', '-q', root);
+    const { markerId } = await workspaceIdentity(root);
+    const request = {
+      operation: 'remove',
+      path: root,
+      markerId,
+      force: true,
+      deleteBranch: true,
+      forceDeleteBranch: true,
+    };
+    expect((await worktreeReq(agent, request)).status).toBe(400);
+    const pre = await worktreeReq(agent, {
+      operation: 'preflightRemove',
+      path: root,
+      markerId,
+    });
+    const expectedBranch = JSON.parse(pre.body!).branch;
+    expect(expectedBranch).toBe('linked');
+    gitIn(root, 'checkout', '-q', '-b', 'release./v1');
+    const unsupported = await worktreeReq(agent, {
+      operation: 'preflightRemove',
+      path: root,
+      markerId,
+    });
+    expect(JSON.parse(unsupported.body!).branch).toBe('release./v1');
+    expect(JSON.parse(unsupported.body!).supportsExpectedBranch).not.toBe(true);
+    for (const args of [['-b', 'other'], ['--detach']]) {
+      gitIn(root, 'checkout', '-q', ...args);
+      const denied = await worktreeReq(agent, {
+        ...request,
+        operation: 'removeWithBranch',
+        expectedBranch,
+      });
+      expect(denied.errorCode).toBe('worktree_branch_changed');
+      expect(existsSync(root)).toBe(true);
+      for (const name of ['linked', 'other'])
+        gitIn(mainRepo, 'show-ref', '--verify', `refs/heads/${name}`);
+    }
+  }, 30000);
 
   it('refuses to delete the repository default branch once the worktree released it', async () => {
     gitIn(mainRepo, 'checkout', '--detach', '-q');
@@ -663,6 +709,7 @@ describe('personal worker workspace worktree', () => {
       markerId: wt.markerId,
       force: true,
       deleteBranch: true,
+      expectedBranch: 'main',
       forceDeleteBranch: true,
     });
     expect(rm.status).toBe(200);
@@ -959,6 +1006,20 @@ describe('personal worker workspace worktree', () => {
       branchDeleted: false,
       alreadyRemoved: true,
     });
+    const retry = await worktreeReq(agent, {
+      operation: 'removeWithBranch',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+      deleteBranch: true,
+      forceDeleteBranch: true,
+      expectedBranch: 'feat/already-gone',
+    });
+    expect(JSON.parse(retry.body!)).toEqual({
+      ok: true,
+      alreadyRemoved: true,
+      branchDeleted: false,
+    });
+    gitIn(mainRepo, 'show-ref', '--verify', 'refs/heads/feat/already-gone');
     // git worktree prune removed the stale metadata entry.
     expect(gitIn(mainRepo, 'worktree', 'list', '--porcelain')).not.toContain(
       'feat-already-gone',

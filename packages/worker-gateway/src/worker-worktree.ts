@@ -82,7 +82,12 @@ const snap = (w: PersonalWorkspaceRecord) =>
 const OP_SPEC: Record<string, Record<string, (v: unknown) => boolean>> = {
   inspect: {},
   preflightRemove: {},
-  remove: { force: isB, deleteBranch: isB, forceDeleteBranch: isB },
+  remove: {
+    force: isB,
+    deleteBranch: isB,
+    forceDeleteBranch: isB,
+    expectedBranch: (v) => isT(v, 256, true),
+  },
   create: {
     branchName: (v) => isT(v, 256, true),
     baseRef: (v) => isT(v, 256, true),
@@ -128,6 +133,8 @@ function parsePre(b: Obj) {
   const out: Obj = { ...pick(b, ks), blockers };
   if (isB(b['scanComplete'])) out['scanComplete'] = b['scanComplete'];
   if (b['alreadyRemoved'] === true) out['alreadyRemoved'] = true;
+  if (b['supportsExpectedBranch'] === true)
+    out['supportsExpectedBranch'] = true;
   const lk = b['isLinkedWorktree'] as boolean;
   const rm = b['canRemove'] as boolean;
   const ov = b['forceOverridable'] as boolean;
@@ -162,6 +169,11 @@ export async function executeWorkspaceWorktree(
     return !spec[k]!(raw[k]);
   });
   if (!spec || (op === 'create' && !('branchName' in raw)) || badK)
+    fail(400, 'invalid_operation');
+
+  const deleteBranch = raw['deleteBranch'] === true;
+  const expectedBranch = raw['expectedBranch'];
+  if (deleteBranch !== (expectedBranch !== undefined))
     fail(400, 'invalid_operation');
 
   const own = (id: string) =>
@@ -270,9 +282,18 @@ export async function executeWorkspaceWorktree(
           ...e.details,
           workspaceBound: true,
         });
-      const del = raw['existingBranch'] !== true;
-      const c1 = { operation: 'remove', path: p, markerId: m, force: true };
-      const c2 = { deleteBranch: del, forceDeleteBranch: del };
+      const del = raw['existingBranch'] !== true && br === raw['branchName'];
+      const c1 = {
+        operation: del ? 'removeWithBranch' : 'remove',
+        path: p,
+        markerId: m,
+        force: true,
+      };
+      const c2 = {
+        deleteBranch: del,
+        forceDeleteBranch: del,
+        expectedBranch: del ? br : undefined,
+      };
       const msg = { ...c1, ...c2, sourceMainRepoRoot: mn };
       const r = await send(msg).catch((ce) => ({
         status: 0,
@@ -309,6 +330,12 @@ export async function executeWorkspaceWorktree(
       const det = pick(pre.out, `blockers scanComplete ${CNTS.join(' ')}`);
       fail(409, hit?.code ?? fb, hit?.message, det);
     }
+    if (deleteBranch) {
+      if (!pre.out['supportsExpectedBranch'])
+        fail(501, 'worktree_branch_delete_unsupported');
+      if (!pre.out['alreadyRemoved'] && pre.out['branch'] !== expectedBranch)
+        fail(409, 'worktree_branch_changed');
+    }
     const j1 = { tenantId, workspaceId: wid, ownerActorId: actorId };
     const j2 = { operation: 'remove' as const, requestId: newRequestId() };
     if (ctx.java?.manageExternalWorkspace) {
@@ -321,10 +348,16 @@ export async function executeWorkspaceWorktree(
     const src = sId ? ctx.store.findWorkspaceById(tenantId, sId) : null;
     const srcOpt =
       src?.nodeId === nodeId ? { sourceMainRepoRoot: src.canonicalRoot } : {};
-    const db = raw['deleteBranch'] === true;
-    const fdb = raw['forceDeleteBranch'] === true;
-    const rmb = { force, deleteBranch: db, forceDeleteBranch: fdb, ...srcOpt };
-    const rm = await call('remove', rmb);
+    const forceDeleteBranch = raw['forceDeleteBranch'] === true;
+    const rmb = {
+      force,
+      deleteBranch,
+      expectedBranch,
+      forceDeleteBranch,
+      ...srcOpt,
+    };
+    // A reconnect may select an older Worker that silently strips unknown fields.
+    const rm = await call(deleteBranch ? 'removeWithBranch' : 'remove', rmb);
     const bd = rm['branchDeleted'];
     const absent = rm['alreadyRemoved'] === true;
     if (

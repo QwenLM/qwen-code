@@ -51,11 +51,21 @@ const safe = (n: number) => z.string().min(1).max(n).refine(noCtrl);
 const oB = z.boolean().optional();
 const oS = z.string().optional();
 const oP = safe(1024).optional();
-const op = z.enum(['inspect', 'create', 'preflightRemove', 'remove']);
+const op = z.enum([
+  'inspect',
+  'create',
+  'preflightRemove',
+  'remove',
+  'removeWithBranch',
+]);
 const rA = { operation: op, path: safe(1024), markerId: safe(128) };
 const rB = { branchName: oS, baseRef: oS, parentPath: oP };
 const rC = { sourceMainRepoRoot: oP, existingBranch: oB, force: oB };
-const rD = { deleteBranch: oB, forceDeleteBranch: oB };
+const rD = {
+  deleteBranch: oB,
+  forceDeleteBranch: oB,
+  expectedBranch: safe(256).optional(),
+};
 const ReqSchema = z.object({ ...rA, ...rB, ...rC, ...rD });
 type Req = z.infer<typeof ReqSchema>;
 
@@ -110,7 +120,14 @@ function mkPre(
   } = {},
 ) {
   const ov = blockers.length > 0 && blockers.every((b) => b.overridable);
-  const a = { isLinkedWorktree: linked, canonicalRoot: root, branch };
+  const a = {
+    isLinkedWorktree: linked,
+    canonicalRoot: root,
+    branch,
+    ...(branch === null || isBranch(branch)
+      ? { supportsExpectedBranch: true }
+      : {}),
+  };
   const b = { canRemove: linked && !blockers.length, forceOverridable: ov };
   const c = {
     blockers,
@@ -390,7 +407,10 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
     g.w('ls-files', '--stage', '-z').catch(() => null),
     g.w('ls-files', '-v', '-z').catch(() => null),
     g.w(...st.split(' ')).catch(() => null),
-    trim(g.w('symbolic-ref', '--quiet', '--short', 'HEAD')),
+    g
+      .w('symbolic-ref', '--quiet', '--no-recurse', 'HEAD')
+      .then((s) => s.match(/^refs\/heads\/(.+)\n$/)?.[1] ?? '')
+      .catch(() => ''),
     qRev('HEAD^{commit}'),
   ]);
   const items = stage?.split('\0').filter(Boolean) ?? null;
@@ -523,6 +543,14 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
   }
   return withLock(l.commonDir, async () => {
     const g = rGit(l, dl);
+    const branch = p.expectedBranch;
+    if (branch !== undefined) {
+      const current = await g
+        .w('symbolic-ref', '--quiet', '--no-recurse', 'HEAD')
+        .catch(() => null);
+      if (pre.branch !== branch || current !== `refs/heads/${branch}\n`)
+        return fail(409, 'worktree_branch_changed');
+    }
     const fl = p.force === true ? ['--force'] : [];
     const ra = ['worktree', 'remove', ...fl, '--', p.path];
     if (!(await okGit(g.m(false, ...ra))) || (await stat(p.path)))
@@ -531,42 +559,39 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
     if (path.basename(path.dirname(c)) === CONT) await rmdir(c).catch(() => {});
     let branchDeleted = false;
     let reason: string | undefined;
-    if (p.deleteBranch === true && pre.branch && isBranch(pre.branch)) {
+    if (p.deleteBranch === true && branch !== undefined) {
       const flg = p.forceDeleteBranch === true ? '-D' : '-d';
       // Removing the worktree first releases the only guard git has
       // ("branch is checked out"), so deleting the repository's own default
       // branch has to be refused here.
-      const head = await trim(
-        g.m(true, 'symbolic-ref', '--quiet', '--short', 'HEAD'),
-      );
-      const remote = await trim(
-        g.m(
-          true,
-          'for-each-ref',
-          '--format=%(refname:short)',
-          'refs/remotes/*/HEAD',
-        ),
-      );
+      const head = await trim(g.m(true, 'symbolic-ref', '--quiet', 'HEAD'));
+      const remote = await g
+        .m(true, 'for-each-ref', '--format=%(symref)', 'refs/remotes/*/HEAD')
+        .catch(() => null);
       const locals = await trim(
-        g.m(true, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'),
+        g.m(true, 'for-each-ref', '--format=%(refname)', 'refs/heads'),
       );
       const names = locals.split('\n').filter(Boolean);
       // Any remote's HEAD, not just `origin`'s: a repository cloned from a
       // non-origin remote (or renamed afterwards) still names its trunk this way.
-      const trunks = remote
+      const trunks = (remote ?? '')
         .split('\n')
         .filter(Boolean)
-        .map((r) => r.replace(/^[^/]+\//, ''));
+        .map((r) => r.replace(/^refs\/remotes\/[^/]+\//, ''));
+      const ref = `refs/heads/${branch}`;
       const isDefault =
-        head === pre.branch ||
-        trunks.includes(pre.branch) ||
-        (names.length === 1 && names[0] === pre.branch);
+        head === ref ||
+        trunks.includes(branch) ||
+        (names.length === 1 && names[0] === ref);
       if (isDefault) reason = 'branch_is_default';
-      else if (!head && !trunks.length) reason = 'branch_retention_unknown';
+      else if (
+        !names.includes(ref) ||
+        remote === null ||
+        (!head && !trunks.length)
+      )
+        reason = 'branch_retention_unknown';
       else {
-        branchDeleted = await okGit(
-          g.m(false, 'branch', flg, '--', pre.branch),
-        );
+        branchDeleted = await okGit(g.m(false, 'branch', flg, '--', branch));
         if (!branchDeleted)
           reason = flg === '-d' ? 'branch_not_merged' : 'branch_delete_failed';
       }
@@ -603,7 +628,15 @@ export async function handleWorkspaceWorktree(
       const fn = p.operation === 'inspect' ? handleInspect : handleCreate;
       return await fn(p, roots, dl);
     }
-    if (p.operation === 'remove') return await handleRemove(p, roots, dl);
+    if (p.operation === 'remove' || p.operation === 'removeWithBranch') {
+      if (
+        p.deleteBranch === true
+          ? !isBranch(p.expectedBranch)
+          : p.operation === 'removeWithBranch' || p.expectedBranch !== undefined
+      )
+        return fail(400, 'invalid_request');
+      return await handleRemove(p, roots, dl);
+    }
     const res = await evalPreflight(p.path, p.markerId, roots, dl);
     return isReply(res) ? res : ok(res.pre);
   } finally {

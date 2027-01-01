@@ -212,6 +212,7 @@ async function setupWorktreeGateway(options?: SetupOptions) {
               isLinkedWorktree: true,
               canonicalRoot: String(body['path']),
               branch: 'feat/new-wt',
+              supportsExpectedBranch: true,
               canRemove: true,
               forceOverridable: false,
               blockers: [],
@@ -222,7 +223,10 @@ async function setupWorktreeGateway(options?: SetupOptions) {
             }),
           };
         }
-        if (body['operation'] === 'remove') {
+        if (
+          body['operation'] === 'remove' ||
+          body['operation'] === 'removeWithBranch'
+        ) {
           return {
             status: 200,
             body: JSON.stringify({
@@ -358,6 +362,43 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     expect(stored?.isolationClass).toBe('session');
   });
 
+  it('requires a confirmed branch and sends the guarded operation only for a match', async () => {
+    const { gateway, sourceWorkspaceId, worktreeCalls } =
+      await setupWorktreeGateway();
+    const url = `${gateway.publicUrl}/v1/personal-workers/workspaces/${sourceWorkspaceId}/worktree`;
+    const request = {
+      operation: 'remove',
+      force: true,
+      deleteBranch: true,
+      forceDeleteBranch: true,
+    };
+    expect((await postJson(url, request, ownerHeaders())).status).toBe(400);
+    const mismatch = await postJson(
+      url,
+      { ...request, expectedBranch: 'other' },
+      ownerHeaders(),
+    );
+    expect(mismatch.status).toBe(409);
+    expect(mismatch.json).toHaveProperty(
+      'error.code',
+      'worktree_branch_changed',
+    );
+    expect(worktreeCalls.map((c) => c['operation'])).toEqual([
+      'preflightRemove',
+    ]);
+    const match = await postJson(
+      url,
+      { ...request, expectedBranch: 'feat/new-wt' },
+      ownerHeaders(),
+    );
+    expect(match.status).toBe(200);
+    expect(worktreeCalls.at(-1)).toMatchObject({
+      ...request,
+      operation: 'removeWithBranch',
+      expectedBranch: 'feat/new-wt',
+    });
+  });
+
   it('triggers compensating worker removal when registration fails after worktree creation', async () => {
     let materializeCount = 0;
     const { gateway, sourceWorkspaceId, worktreeCalls } =
@@ -394,7 +435,8 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     expect(worktreeCalls).toHaveLength(2);
     expect(worktreeCalls[0]!['operation']).toBe('create');
     expect(worktreeCalls[1]).toMatchObject({
-      operation: 'remove',
+      operation: 'removeWithBranch',
+      expectedBranch: 'feat/rollback-me',
       path: '/Users/dev/.qwen-worker-worktrees/repo/feat-new-wt',
       force: true,
       deleteBranch: true,
@@ -645,6 +687,18 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     expect(events).toEqual([]);
 
     gateway.store.updateLeaseState('lease-active-1', 'STOPPED', Date.now());
+
+    const unsupported = await postJson(
+      wtUrl,
+      { operation: 'remove', deleteBranch: true, expectedBranch: 'feat/fence' },
+      ownerHeaders(),
+    );
+    expect(unsupported.status).toBe(501);
+    expect(unsupported.json).toHaveProperty(
+      'error.code',
+      'worktree_branch_delete_unsupported',
+    );
+    expect(events).toEqual(['worker:preflightRemove']);
 
     // 2. Java Step 2 refusal prevents Worker Step 3 disk removal and retains Gateway row.
     events.length = 0;
