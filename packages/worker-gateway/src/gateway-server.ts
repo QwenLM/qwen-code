@@ -508,7 +508,12 @@ export async function createWorkerGateway(
     }
     if (
       lease.leaseEpoch !== leaseEpoch ||
-      (lease.state === 'STOPPED') !== receiptOnly
+      (lease.state === 'STOPPED') !== receiptOnly ||
+      store.removedWorkspaceRevision(
+        lease.tenantId,
+        lease.actorId,
+        lease.workspaceId,
+      ) !== null
     ) {
       throw new GatewayError(
         403,
@@ -921,6 +926,59 @@ export async function createWorkerGateway(
       return;
     }
 
+    const action =
+      /^\/v1\/personal-workers\/workspaces\/([^/]+)\/(git|manage)$/.exec(
+        pathname,
+      );
+    if (method === 'POST' && action) {
+      if (!config.managementToken?.trim()) {
+        throw new GatewayError(
+          403,
+          'management_unauthorized',
+          'Workspace actions require management authentication.',
+        );
+      }
+      const { tenantId, actorId } = requireActorHeaders(req);
+      const workspaceId = decodePathSegment(action[1]!);
+      const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES);
+      const operation = body['operation'];
+      const keys = Object.keys(body).length;
+      if (
+        action[2] === 'git' &&
+        keys === 1 &&
+        (operation === 'status' || operation === 'diff')
+      ) {
+        const result = await workerService.workspaceGit(
+          tenantId,
+          actorId,
+          workspaceId,
+          operation,
+        );
+        writeJson(res, 200, result);
+        return;
+      }
+      if (
+        action[2] === 'manage' &&
+        ((operation === 'remove' && keys === 1) ||
+          (operation === 'rename' && keys === 2))
+      ) {
+        workerService.manageWorkspace(
+          tenantId,
+          actorId,
+          workspaceId,
+          singleHeader(req.headers, 'x-qwen-workspace-revision'),
+          operation === 'remove' ? null : asString(body['displayName']),
+        );
+        writeJson(res, 200, { ok: true });
+        return;
+      }
+      throw new GatewayError(
+        400,
+        'invalid_operation',
+        'Invalid workspace operation.',
+      );
+    }
+
     const wsDetailMatch = /^\/v1\/personal-workers\/workspaces\/([^/]+)$/.exec(
       pathname,
     );
@@ -932,6 +990,9 @@ export async function createWorkerGateway(
         actorId,
         workspaceId,
       );
+      if (config.managementToken?.trim()) {
+        res.setHeader('X-Qwen-Workspace-Management', '1');
+      }
       writeJson(res, 200, workspace);
       return;
     }

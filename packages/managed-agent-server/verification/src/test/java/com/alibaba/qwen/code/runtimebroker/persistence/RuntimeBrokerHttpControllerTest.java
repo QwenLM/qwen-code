@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -101,6 +102,29 @@ public class RuntimeBrokerHttpControllerTest {
             assertEquals(409, fixture.post("/runtimes:capabilities", body).statusCode());
             assertEquals(2, admissions.get());
             assertNull(fixture.bindings.findActive(new RuntimeProvisionRequest(scope, null, "static")));
+        }
+    }
+
+    @Test
+    void capabilityReadsAnswerTheWorkingDirectoryAndItsProjectDirectory() throws Exception {
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace");
+        HarnessSessionResolver resolver = new HarnessSessionResolver() {
+            @Override public CompletionStage<RuntimeScope> resolve(String id) {
+                throw new AssertionError("Capabilities must use the admission resolver");
+            }
+
+            @Override public CompletionStage<Capabilities> resolveCapabilities(String id, RuntimeLifecycleAuthority authority) {
+                return CompletableFuture.completedFuture(new Capabilities(scope,
+                        new WorkspaceContext(".qwen-managed-worktrees/id/queries", "3", "queries")));
+            }
+        };
+        try (Fixture fixture = new Fixture(false, resolver, scope)) {
+            var response = fixture.post("/runtimes:capabilities", Map.of(
+                    "protocolVersion", 1, "requestId", "capabilities", "harnessSessionId", "harness"));
+            assertEquals(200, response.statusCode(), response.body());
+            assertEquals(Map.of("cwdRelative", ".qwen-managed-worktrees/id/queries", "contextRevision", "3",
+                    "projectRelative", "queries"), JSON.parseObject(response.body()).getJSONObject("workspaceContext"));
         }
     }
 

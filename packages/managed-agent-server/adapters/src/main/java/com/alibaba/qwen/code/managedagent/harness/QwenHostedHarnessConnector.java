@@ -710,6 +710,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 || session.shellEnvironment() && !supportsShellEnvironment()
                 || session.hostInstructions() && !supportsHostInstructions()
                 || session.disabledSkills() && !supportsDisabledSkills()
+                || lacksPinnedRules(session)
                 || session.memoryStoreId() != null && !supportsPersonalMemory()
                 || sessionSkills != null
                         && (!supportsSessionSkills() && sessionSkills.snapshot(tenantId, sessionId) != null
@@ -2160,9 +2161,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             builder.sessionSkillsRef(sessionSkillsRef(session, true)).initialSelection(initialSelection(session));
             if (sessionInstructions != null && sessionStore.isEnabled() && feature(HarnessFeature.MANAGED_INSTRUCTIONS)) {
                 var pinned = sessionInstructions.pin(session.tenantId(), session.sessionId(),
-                        session.workspace() == null ? workspaceId : session.workspace().getWorkspaceId());
+                        session.workspace() == null ? workspaceId : session.workspace().getWorkspaceId(),
+                        feature(HarnessFeature.WORKSPACE_RULES));
                 builder.workspaceInstructionsRef(resourceRef(pinned.workspace()))
-                        .userInstructionsRef(resourceRef(pinned.user()));
+                        .userInstructionsRef(resourceRef(pinned.user()))
+                        .workspaceRulesRef(resourceRef(pinned.rules()));
             }
             StoreModels.SessionLineage lineage = sessions.findChildLineage(
                     session.tenantId(), session.sessionId());
@@ -2644,6 +2647,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (session.disabledSkills() && !supportsDisabledSkills()) {
             throw new IllegalStateException("Hosted Skill disabling is unavailable");
         }
+        if (lacksPinnedRules(session)) {
+            throw new IllegalStateException("Hosted Workspace rules are unavailable");
+        }
         boolean checkEnvironment = !supportsShellEnvironment() && session.workspace() != null;
         boolean checkInstructions = settings.isHostInstructionsEnabled() && !supportsHostInstructions();
         boolean checkDisabledSkills = settings.isSkillDisablingEnabled() && !supportsDisabledSkills();
@@ -3010,6 +3016,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private Map<String, Object> initialSelection(SessionRecord session) {
         return sessionSkills == null ? null : sessionSkills.initialSelection(session.tenantId(), session.sessionId());
+    }
+
+    /** Whether the Session pinned Workspace rules that this Harness would drop. */
+    private boolean lacksPinnedRules(SessionRecord session) {
+        return sessionInstructions != null && !feature(HarnessFeature.WORKSPACE_RULES)
+                && sessionInstructions.hasRules(session.tenantId(), session.sessionId());
     }
 
     private static Map<String, Object> resourceRef(ToolResultResourceRef ref) {

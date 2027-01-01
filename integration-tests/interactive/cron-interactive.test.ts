@@ -14,7 +14,7 @@
  * terminal-capture/test-cron-interactive-e2e.ts.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, afterEach } from 'vitest';
 import { InteractiveSession } from './interactive-session.js';
 
 const SANDBOX_MODE = process.env['QWEN_SANDBOX']?.toLowerCase().trim();
@@ -66,7 +66,7 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
     });
 
     await session.send(
-      'Call cron_create with expression "*/1 * * * *" and prompt "PONG7742" and recurring true. Confirm briefly.',
+      'Call cron_create with expression "*/1 * * * *" and prompt "Reply with exactly PONG7742 and nothing else." and recurring true. Confirm briefly.',
     );
 
     // Wait for the tool confirmation before budgeting for the fire: the first
@@ -79,18 +79,28 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
       CRON_CREATE_CONFIRMATION_TIMEOUT,
     );
 
-    await session.waitForScreen(
-      (scr) => scr.includes('Cron: PONG7742'),
-      'cron notification "Cron: PONG7742"',
+    // PONG7742 is on screen three times before any reply — this typed prompt
+    // echo, cron_create's description (`<cron>: <prompt>`) and the fired notice
+    // (`Cron: <prompt.slice(0, 40)>`, which still holds the token) — so a fixed
+    // count passes on a hung or errored turn. Sampling at the notice and asking
+    // for one more fails too: the job is recurring, so the minute tick fires it
+    // again and a second notice raises the raw count once an errored turn goes
+    // idle and drains the queue. Count the token net of the notices instead —
+    // each notice adds one of each, so only the reply moves the difference.
+    // Assistant turns no longer render a leading `◆` glyph to key off either.
+    const replyEvidence = (scr: string) =>
+      (scr.match(/PONG7742/g) ?? []).length -
+      (scr.match(/Cron: Reply with exactly/g) ?? []).length;
+    const firedNotice = await session.waitForScreen(
+      (scr) => scr.includes('Cron: Reply with exactly'),
+      'cron notification for the fired job',
       60_000,
     );
-
-    await session.idle(5000);
-    const finalScreen = await session.screen();
-    const afterPrompt = finalScreen.slice(
-      finalScreen.lastIndexOf('Cron: PONG7742'),
+    const evidenceAtNotice = replyEvidence(firedNotice);
+    await session.waitForScreen(
+      (scr) => replyEvidence(scr) > evidenceAtNotice,
+      'model replying PONG7742 to the fired cron prompt',
     );
-    expect(afterPrompt).toContain('◆');
   });
 
   it('user input takes priority over cron', { timeout: 480_000 }, async () => {
@@ -146,12 +156,12 @@ const CRON_CREATE_CONFIRMATION_TIMEOUT = 240_000;
       );
 
       // FILEERR88 must show up three times before the model's cron turn is
-      // proven: once from this typed prompt echo, once from the fired cron
-      // prompt rendering, and once from the model's reply. A bare includes()
-      // would pass on the echo alone and never observe the fire. This assumes
-      // the cron notification renders the full prompt text (test 1 above
-      // relies on the same for PONG7742); if a long prompt ever gets
-      // truncated there, this count needs adjusting, not the budget.
+      // proven: once from this typed prompt echo, once from cron_create's
+      // description (`<cron>: <prompt>`), and once from the model's reply. A
+      // bare includes() would pass on the echo alone and never observe the
+      // fire. The fired notice is not one of the three: it renders only
+      // `prompt.slice(0, 40)` and this token sits past that window, so moving
+      // it inside would need this count adjusted, not the budget.
       await session.waitForScreen(
         (scr) => (scr.match(/FILEERR88/g) ?? []).length >= 3,
         'model reporting FILEERR88 from cron prompt',

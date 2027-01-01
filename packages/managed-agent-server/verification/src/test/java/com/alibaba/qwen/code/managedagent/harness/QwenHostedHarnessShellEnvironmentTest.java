@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.daemon.PromptReceipt;
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -27,6 +28,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -138,6 +140,30 @@ class QwenHostedHarnessShellEnvironmentTest {
 
         when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
         assertThat(sent(sessions, client(List.of("shell-environment/1")))).doesNotContainKey("hostInstructionsRef");
+    }
+
+    @Test
+    void aSessionWithWorkspaceRulesNeverGoesToAnOlderHarness() {
+        var sessions = mock(AgentStateStore.class);
+        when(sessions.findSession(TENANT, SESSION_ID)).thenReturn(Optional.of(sessionRecord(false)));
+        when(sessions.requireSession(TENANT, SESSION_ID)).thenReturn(sessionRecord(false));
+        when(sessions.findTurnSelection(TENANT, SESSION_ID, PROMPT_ID)).thenReturn(new TurnSelection(null, null));
+        var instructions = mock(ManagedSessionInstructions.class);
+        var older = connector(sessions, List.of("managed-instructions/1"));
+        older.configureSessionInstructions(instructions);
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isTrue();
+
+        when(instructions.hasRules(TENANT, SESSION_ID)).thenReturn(true);
+        assertThat(older.serves(TENANT, SESSION_ID, null)).isFalse();
+        assertThatThrownBy(() -> older.submit(TENANT, SESSION_ID, PROMPT_ID, CONTENT, DIGEST, "turn-1", () -> true))
+                .hasMessageContaining("Workspace rules");
+
+        // A Harness that knows rules is served without the extra read.
+        clearInvocations(instructions);
+        var current = connector(sessions, List.of("managed-instructions/1", "workspace-rules/1"));
+        current.configureSessionInstructions(instructions);
+        assertThat(current.serves(TENANT, SESSION_ID, null)).isTrue();
+        verify(instructions, never()).hasRules(any(), any());
     }
 
     @Test

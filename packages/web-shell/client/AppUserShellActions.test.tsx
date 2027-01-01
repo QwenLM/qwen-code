@@ -8,6 +8,7 @@ import {
   editorSaveDraftHistory,
   flush,
   mockConnection,
+  mockReleaseWebTerminal,
   mockSessionActions,
   mockWorkspace,
   renderApp,
@@ -205,7 +206,68 @@ describe('App user shell card actions', () => {
     act(() => {
       actions?.onOpenTerminal?.();
     });
-    expect(container.querySelector('[data-terminal-id]')).not.toBeNull();
+    const terminal = container.querySelector('[data-terminal-id]');
+    expect(terminal).not.toBeNull();
+    act(() => actions?.onOpenTerminal?.());
+    expect(container.querySelectorAll('[data-terminal-id]')).toHaveLength(1);
+    expect(container.querySelector('[data-terminal-id]')).toBe(terminal);
+    const id = terminal!.getAttribute('data-terminal-id')!;
+    act(() =>
+      testState.latestArtifactPanelProps!.onTerminalUnavailable!(id, true),
+    );
+    act(() => actions?.onOpenTerminal?.());
+    expect(container.querySelectorAll('[data-terminal-id]')).toHaveLength(2);
+  });
+
+  it('toggles the same terminal without taking shortcuts from focused controls', async () => {
+    mockConnection.capabilities.features = ['web_terminal'];
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    const { container } = renderApp({
+      rightPanel: { items: ['files', 'terminal'] },
+    });
+    await flush();
+    const toggle = (target: EventTarget) => {
+      const event = new KeyboardEvent('keydown', {
+        code: 'Backquote',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        target.dispatchEvent(event);
+      });
+      return event.defaultPrevented;
+    };
+    const input = document.createElement('input');
+    container.append(input);
+    expect(toggle(input)).toBe(false);
+    input.remove();
+    expect(toggle(document.body)).toBe(true);
+    const terminal = container.querySelector('[data-web-terminal]')!;
+    const id = terminal.getAttribute('data-terminal-id');
+    expect(id).toBeTruthy();
+    const panel = () => testState.latestArtifactPanelProps!;
+    act(() => panel().onOpenFiles!());
+    expect(panel().activeTabId).not.toBe(id);
+    expect(toggle(document.body)).toBe(true);
+    expect(panel().activeTabId).toBe(id);
+    act(() => panel().onToggleFullscreen!());
+    expect(panel().fullscreen).toBe(true);
+    expect(toggle(terminal)).toBe(true);
+    expect(container.querySelector('[data-web-terminal]')).toBeNull();
+    expect(toggle(document.body)).toBe(true);
+    expect(
+      container
+        .querySelector('[data-web-terminal]')
+        ?.getAttribute('data-terminal-id'),
+    ).toBe(id);
+    expect(panel().fullscreen).toBe(false);
+    expect(mockReleaseWebTerminal).not.toHaveBeenCalled();
   });
 
   it('omits terminal opening when the web terminal is unavailable', async () => {

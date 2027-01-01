@@ -64,6 +64,16 @@ import {
   type WorkspaceStatusExpected,
 } from './workspace-artifact-status.js';
 import { CountTrackedMap } from './live-summary-tracking.js';
+import {
+  assertArtifactAllowed,
+  canPersistSnapshots,
+  filterVisibleArtifacts,
+  isArtifactAllowed,
+  logPrivateHidden,
+  SessionArtifactValidationError,
+} from './sessionArtifacts-private-policy.js';
+
+export { SessionArtifactValidationError };
 
 export type DaemonSessionArtifactKind =
   | 'file'
@@ -256,18 +266,6 @@ export interface SessionArtifactPersistence {
   recordSnapshot(payload: SessionArtifactSnapshotRecordPayload): Promise<void>;
 }
 
-export class SessionArtifactValidationError extends Error {
-  readonly code = 'VALIDATION_FAILED';
-
-  constructor(
-    message: string,
-    readonly field?: string,
-  ) {
-    super(message);
-    this.name = 'SessionArtifactValidationError';
-  }
-}
-
 export class SessionArtifactAuthorizationError extends Error {
   readonly code = 'SESSION_ARTIFACT_FORBIDDEN';
 
@@ -289,6 +287,7 @@ interface SessionArtifactStoreOptions {
   videoOutputCwd?: () => string;
   sessionId: string;
   workspaceCwd: string;
+  allowWorkspaceArtifacts?: boolean;
   runtimeBaseDir?: string;
   maxArtifacts?: number;
   persistence?: SessionArtifactPersistence;
@@ -352,6 +351,7 @@ function normalizeUnmatchedWorkspaceDropKey(
 export class SessionArtifactStore {
   private readonly sessionId: string;
   private readonly workspaceCwd: string;
+  private readonly allowWorkspaceArtifacts: boolean;
   private readonly videoOutputCwd?: () => string;
   private readonly runtimeBaseDir: string;
   private readonly maxArtifacts: number;
@@ -390,6 +390,7 @@ export class SessionArtifactStore {
   constructor(options: SessionArtifactStoreOptions) {
     this.sessionId = options.sessionId;
     this.workspaceCwd = options.workspaceCwd;
+    this.allowWorkspaceArtifacts = options.allowWorkspaceArtifacts ?? true;
     this.videoOutputCwd = options.videoOutputCwd;
     this.runtimeBaseDir = options.runtimeBaseDir ?? Storage.getRuntimeBaseDir();
     this.maxArtifacts = options.maxArtifacts ?? 200;
@@ -588,6 +589,10 @@ export class SessionArtifactStore {
   async publishVideoArtifact(
     input: Record<string, unknown>,
   ): Promise<{ artifactId: string; changes: SessionArtifactChange[] }> {
+    assertArtifactAllowed(
+      { storage: 'workspace' },
+      this.allowWorkspaceArtifacts,
+    );
     const {
       sessionId,
       turnId,
@@ -687,6 +692,7 @@ export class SessionArtifactStore {
       const warningDetails: SessionArtifactWarningDetail[] = [];
       for (const input of inputs) {
         try {
+          assertArtifactAllowed(input, this.allowWorkspaceArtifacts);
           if (await this.isUnmatchedWorkspaceUpdate(input)) {
             this.logUnmatchedWorkspaceDrop(input.workspacePath);
             continue;
@@ -1253,6 +1259,7 @@ export class SessionArtifactStore {
     const artifacts: DaemonSessionArtifact[] = [];
     const warnings = [...snapshot.warnings];
     for (const artifact of snapshot.artifacts) {
+      if (!isArtifactAllowed(artifact, this.allowWorkspaceArtifacts)) continue;
       if (this.dropLegacyLocalPublished(artifact)) continue;
       if (artifact.retention === 'pinned') {
         warnings.push(
@@ -1406,6 +1413,11 @@ export class SessionArtifactStore {
     }
     return this.enqueue(async () => {
       this.legacyOnlyRestore = false;
+      const { artifacts, hiddenCount: hiddenArtifactCount } =
+        filterVisibleArtifacts(
+          snapshot.artifacts,
+          this.allowWorkspaceArtifacts,
+        );
       const warnings = [...(snapshot?.warnings ?? [])];
       const baselineWarnings = [...warnings];
       const previousState = this.cloneState();
@@ -1416,6 +1428,7 @@ export class SessionArtifactStore {
         : [];
       let restoredCount = 0;
       let expectedExpiredDrops = 0;
+      let hiddenMarkerCount = 0;
       const droppedLegacyIds: string[] = [];
       this.artifacts.clear();
       this.tombstonedIds.clear();
@@ -1441,6 +1454,10 @@ export class SessionArtifactStore {
         ]);
         for (const artifact of snapshot.markerArtifacts ?? []) {
           if (!markerIds.has(artifact.id)) continue;
+          if (!isArtifactAllowed(artifact, this.allowWorkspaceArtifacts)) {
+            hiddenMarkerCount++;
+            continue;
+          }
           const markerArtifact = await this.normalizeRestoredMarkerArtifact(
             artifact,
             warnings,
@@ -1451,7 +1468,8 @@ export class SessionArtifactStore {
             this.markerArtifacts.set(artifact.id, markerArtifact);
         }
       }
-      for (const artifact of snapshot?.artifacts ?? []) {
+      logPrivateHidden(this.sessionId, hiddenArtifactCount + hiddenMarkerCount);
+      for (const artifact of artifacts) {
         if (this.dropLegacyLocalPublished(artifact)) {
           expectedExpiredDrops++;
           droppedLegacyIds.push(artifact.id);
@@ -1575,10 +1593,7 @@ export class SessionArtifactStore {
           );
         }
       }
-      if (
-        snapshot.artifacts.length - expectedExpiredDrops > 0 &&
-        restoredCount === 0
-      ) {
+      if (artifacts.length - expectedExpiredDrops > 0 && restoredCount === 0) {
         this.restoreState(previousState);
         const rollbackWarnings = [
           ...baselineWarnings,
@@ -1638,7 +1653,7 @@ export class SessionArtifactStore {
         }
       }
       const restoredIds = new Set([
-        ...snapshot.artifacts.map((artifact) => artifact.id),
+        ...artifacts.map((artifact) => artifact.id),
         ...preservedLiveEphemeralArtifacts.map((artifact) => artifact.id),
       ]);
       const discarded = [...previousState.artifacts.values()].filter(
@@ -1663,6 +1678,9 @@ export class SessionArtifactStore {
       return [
         'artifact persistence unavailable; restored artifacts not snapshotted',
       ];
+    }
+    if (!canPersistSnapshots(this.allowWorkspaceArtifacts)) {
+      return [];
     }
     return this.enqueue(async () => {
       const recordedAt = new Date().toISOString();
@@ -1958,7 +1976,9 @@ export class SessionArtifactStore {
   }
 
   private async maybeRecordSnapshot(recordedAt: string): Promise<void> {
-    if (!this.persistence) return;
+    const persistence = this.persistence;
+    if (!persistence || !canPersistSnapshots(this.allowWorkspaceArtifacts))
+      return;
     this.durableEventsSinceSnapshot++;
     const snapshotThreshold =
       SNAPSHOT_AFTER_DURABLE_EVENTS *
@@ -1971,7 +1991,7 @@ export class SessionArtifactStore {
     }
     const sequence = this.persistenceSeq + 1;
     try {
-      await this.persistence.recordSnapshot(
+      await persistence.recordSnapshot(
         this.buildSnapshotPayload(recordedAt, sequence),
       );
       this.persistenceSeq = sequence;

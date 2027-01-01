@@ -695,6 +695,9 @@ function ManagedSessionsContent({
       onSessionWorkspaceChange?.(sessionWorkspaceId);
     }
   }, [sessionWorkspaceId, onSessionWorkspaceChange]);
+  const handleClearWorkspace = useCallback(() => {
+    onSessionWorkspaceChange?.(null);
+  }, [onSessionWorkspaceChange]);
   const fileReferences = useManagedFileReferences(
     provider,
     clientId,
@@ -3358,6 +3361,7 @@ function ManagedSessionsContent({
             }
           }}
           onSelectWorkspace={workersNav.leave(onSelectWorkspace)}
+          onClearWorkspace={handleClearWorkspace}
           onSelectSession={openSession}
           onWorkspacesChange={recordWorkspaces}
           onArtifactLibraryChange={gateway ? setCanOpenLibrary : undefined}
