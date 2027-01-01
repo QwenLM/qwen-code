@@ -12144,6 +12144,13 @@ export function App({
     !panelCoveringChat &&
     mainView === 'chat' &&
     !artifactPanelFullscreen;
+  const managedExtensionsPanel = Boolean(
+    activePanel === 'extensions' &&
+      managedMode &&
+      managedAgentProvider?.extensions &&
+      managedWorkspaceId &&
+      managedSessionId,
+  );
   const navigateToMessage = useMessageNavigation(messageListRef, chatActive);
 
   const activePanelRef = useRef(activePanel);
@@ -12193,6 +12200,7 @@ export function App({
       !projectFeaturesAvailable &&
       !isCustomSidebarPageKey(activePanel) &&
       activePanel !== 'status' &&
+      !managedExtensionsPanel &&
       !(
         activePanel === 'settings' &&
         (settingsAvailable || initialConnectionsSettingsCategory)
@@ -12234,6 +12242,7 @@ export function App({
   }, [
     activePanel,
     externalManagedAgentAvailable,
+    managedExtensionsPanel,
     mainView,
     modelDialogMode,
     projectFeaturesAvailable,
@@ -30974,7 +30983,7 @@ export function App({
                 activePanel={activePanel}
                 suspended={preserveSkillsPanel}
                 activeCustomPanel={activeCustomPanel}
-                projectFeaturesAvailable={projectFeaturesAvailable}
+                projectFeaturesAvailable={projectFeaturesAvailable || managedExtensionsPanel}
                 settingsAvailable={settingsAvailable}
                 shadowDomOptions={shadowDomOptions}
                 selectedLanguage={selectedLanguage}
@@ -31631,6 +31640,9 @@ export function App({
                       navigationActive={managedMode}
                       navigationSearch={managedNavigationSearch}
                       onRightPanelOpen={onRightPanelOpen}
+                      onOpenExtensions={managedChatVisible ? () => {
+                        if (openPanel('extensions')) closeMobileDrawer();
+                      } : undefined}
                       onOpenSession={handleOpenManagedSessionFromOverview}
                       onSelectSession={(id, workspaceId) => {
                         if (
