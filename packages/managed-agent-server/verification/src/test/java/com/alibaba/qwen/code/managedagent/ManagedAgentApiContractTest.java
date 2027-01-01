@@ -246,6 +246,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellWorkspaceOrder")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.DiscoveryRequest.class,
                             List.of("WebShellWorkspaceDiscoveryRequest")),
+                    entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.DiscoveryResponse.class,
+                            List.of("WebShellWorkspaceDiscovery")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.QueryRequest.class,
                             List.of("WebShellWorkspaceFileQueryRequest")),
                     entry(com.alibaba.qwen.code.managedagent.api.WorkspaceFileController.ReadRequest.class,

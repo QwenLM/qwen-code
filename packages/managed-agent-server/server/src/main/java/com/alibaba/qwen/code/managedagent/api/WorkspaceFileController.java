@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileUploadStore;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
@@ -82,11 +83,19 @@ public class WorkspaceFileController {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record DiscoveryResponse(Integer discoveredSkills, Integer contextFiles, Integer rules) {
+        static DiscoveryResponse from(Map<String, Integer> counts) {
+            return new DiscoveryResponse(counts.get("discoveredSkills"), counts.get("contextFiles"),
+                    counts.get("rules"));
+        }
+    }
+
     @PostMapping("/api/agent/web-shell/v1/workspaces/discovery/query")
-    public ResponseEntity<Map<String, Integer>> discovery(TenantContext tenant,
+    public ResponseEntity<DiscoveryResponse> discovery(TenantContext tenant,
             @Valid @RequestBody DiscoveryRequest request) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(files.discovery(tenant.tenantId(),
-                tenant.requireActorId(), request.workspaceId(), request.cwdRelative()));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(DiscoveryResponse.from(files.discovery(
+                tenant.tenantId(), tenant.requireActorId(), request.workspaceId(), request.cwdRelative())));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/files/query")

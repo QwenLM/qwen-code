@@ -110,7 +110,12 @@ async function countSkills(base: Directory, check: () => void) {
       descend(config, 'skills', async (skills) => {
         for await (const entry of await fs.opendir(skills.dir)) {
           check();
-          if (!entry.isDirectory() || !isWorkspaceFilePath(entry.name))
+          if (
+            !entry.isDirectory() ||
+            !isWorkspaceFilePath(entry.name) ||
+            /\.backup-\d+-\d+$/.test(entry.name) ||
+            /\.installing-\d+-\d+$/.test(entry.name)
+          )
             continue;
           await descend(skills, entry.name, async (child) => {
             const name = await manifestName(child);

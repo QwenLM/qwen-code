@@ -605,7 +605,8 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             throw changed();
         }
         if ("discovery".equals(files.get("operation")) && !"LOCAL".equals(before.kind())) {
-            throw LocalWorkspaceFiles.unsupported();
+            throw new ManagedAgentException(409, "workspace_files_unsupported",
+                    "Discovery requires a local Workspace.");
         }
         if ("query".equals(files.get("operation"))) {
             files.put("scopeRevision", before.revision());

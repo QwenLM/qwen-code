@@ -831,6 +831,28 @@ class WorkspaceFileStoreTest extends WorkspaceFileStoreFixture {
     }
 
     @Test
+    void discoveryRejectsRemoteStorageBeforeReadingIt() {
+        try (var process = mockStatic(WorkspaceFileProcess.class)) {
+            var remote = properties.getRuntimeBroker().getSsh();
+            remote.setEnabled(true);
+            remote.setNodes(List.of(new SshRuntimeSettings.Node("mac", "Mac", "mac", "/node", "/qwen.js", "/state",
+                    List.of("/work"), 33222, "0.25.1", List.of(new SshRuntimeSettings.Access("tenant", "actor")))));
+            registry.configureSsh(properties);
+            jdbc.update("UPDATE ma_storage SET storage_kind = 'SSH_LOCAL', registration_json = ?", "{\"nodeId\":\"mac\"}");
+            try {
+                assertThatThrownBy(() -> files.discovery("tenant", "actor", workspace, "."))
+                        .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                            assertThat(error.getCode()).isEqualTo("workspace_files_unsupported");
+                            assertThat(error.getMessage()).isEqualTo("Discovery requires a local Workspace.");
+                        });
+            } finally {
+                remote.setEnabled(false);
+            }
+            process.verifyNoInteractions();
+        }
+    }
+
+    @Test
     void rechecksRevokedGrantAfterIo() {
         try (var process = mockStatic(WorkspaceFileProcess.class)) {
             process.when(() -> WorkspaceFileProcess.read(anyString(), anyString(), any())).thenAnswer(call -> {

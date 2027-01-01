@@ -140,6 +140,19 @@ describe('LOCAL workspace discovery', () => {
     },
   );
 
+  it('skips interrupted install artifacts like the core loader does', async () => {
+    await write('.qwen/skills/real/SKILL.md', manifest('real'));
+    await write(
+      '.qwen/skills/real.backup-1234-1700000000/SKILL.md',
+      manifest('ghost'),
+    );
+    await write(
+      '.qwen/skills/pending.installing-99-1700000001/SKILL.md',
+      manifest('pending'),
+    );
+    expect(await discover()).toEqual({ ...empty, discoveredSkills: 1 });
+  });
+
   it('omits only the incomplete metric rather than returning a partial count', async () => {
     await write('.qwen/skills/one/SKILL.md', manifest('one'));
     await write('.qwen/skills/huge/SKILL.md', 'x'.repeat(24 * 1024 + 1));
@@ -202,11 +215,13 @@ describe('LOCAL workspace discovery', () => {
     for (const extra of [
       { files: { ...files, directory: '.' } },
       { localRootIdentity: { device: '0', inode: '0' } },
-      { identity: {} },
       { cwdRelative, sessionFileScope },
     ])
       await expect(
         executeSshBootstrap({ ...request, ...extra }),
       ).rejects.toThrow();
+    await expect(
+      executeSshBootstrap({ ...request, identity: {} }),
+    ).rejects.toThrow(/Discovery requires a local Workspace/);
   });
 });
