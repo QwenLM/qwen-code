@@ -1,7 +1,7 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.MySqlLockProbe;
-import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
@@ -11,7 +11,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -31,6 +30,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 })
 class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
     private static final int ROUNDS = 12;
+
+    @Test
+    void aDispatchWaitingOnTheSourceSeesTheCommittedPolicyChange() throws Exception {
+        String session = delegating();
+        idle(session);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            Future<Row> answer = new TransactionTemplate(transactions).execute(status -> {
+                sessions.changeWebShellSessionApproval(tenant, OWNER, session, "widen", "yolo", 0);
+                return waiting(pool, () -> dispatches.settle(tenant, session, RUN));
+            });
+            assertThat(answer.get(30, TimeUnit.SECONDS).failureCode()).isEqualTo("delegation_approval_mode");
+        }
+        assertThat(sessionsOf("ws-b")).isEmpty();
+    }
 
     @Test
     void aStopWaitsForTheDispatchThatIsAheadOfIt() throws Exception {
@@ -150,8 +163,8 @@ class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
     }
 
     private void create(String session) {
-        sessions.createDelegatedSession(tenant, OWNER, new DelegationOrigin(session, RUN, Set.of()), "ws-b",
-                "Title", "Prompt", "default");
+        sessions.createDelegatedSession(tenant, OWNER, defaultOrigin(session, "ws-b"),
+                new WorkspaceSelection("ws-b", "."), "Title", "Prompt", "default");
     }
 
     private boolean stop(String session) {

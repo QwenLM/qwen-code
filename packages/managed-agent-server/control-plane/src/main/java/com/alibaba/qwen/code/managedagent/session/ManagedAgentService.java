@@ -941,11 +941,11 @@ public class ManagedAgentService implements UserMessagePolicy {
      * the approval mode, and its transaction records the delegation's answer.
      */
     public CommandAdmission createDelegatedSession(String tenantId, String actorId, DelegationOrigin origin,
-            String workspaceId, String title, String prompt, String approvalMode) {
+            WorkspaceSelection selection, String title, String prompt, String approvalMode) {
         return createWorkspaceSession(tenantId, actorId,
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 "qwen-code", null, title, null, List.of(new InputBlock("input_text", prompt)),
-                new WorkspaceSelection(workspaceId, "."), approvalMode, null, null, null, null, null, null, null,
+                Objects.requireNonNull(selection), approvalMode, null, null, null, null, null, null, null,
                 null, null, null, null, null, null, null, null, origin);
     }
 

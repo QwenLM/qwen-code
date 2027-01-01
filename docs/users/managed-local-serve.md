@@ -245,6 +245,22 @@ After a restart, continuing an existing Session may wait for its previous SQL
 writer lease to expire (60 seconds by default). Keep the original data directory
 and retry after that interval; restarting processes does not clear ownership.
 
+### Cross-Workspace delegation (off by default)
+
+Before enabling delegation, open a Session in the default Workspace and in each imported Workspace. Check that each runs in the intended project directory and can read a known file from that project. If an imported Workspace uses the default root instead, keep delegation off. Every server and Hosted Harness must support `cross-workspace-delegation/1`.
+
+Ordinary Sessions alone do not verify delegated creation. Before rollout, test the server in isolation: delegate to an imported Workspace and confirm that a **new** target Session starts in the selected project, not its parent. Replay and follow-ups preserve the existing directory.
+
+To opt in for one launch, set the variable in the shell, not in `.env` or `settings.env`:
+
+```sh
+QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
+```
+
+The same prefix works with `qwen serve --managed`, `qwen daemon start --managed` and `qwen daemon restart --port <port>`. Only the exact value `true` in the launch environment enables it. To turn it off, restart with `false` or unset the variable. New delegations and follow-ups stop; existing delegations can finish.
+
+An eligible public Shell root Session in a LOCAL Workspace can use `create_sub_session` with a different `workspace` ID and `prompt`; add `sessionId` to send a new turn to an existing Session. An EXTERNAL foreground Shell cannot initiate it. Access and approval checks still apply. Everyone who can read the source Session can read the result.
+
 ### Updating from Web Shell
 
 Both dual-track (`qwen serve --managed`) and pure (`qwen serve --managed --managed-only`)

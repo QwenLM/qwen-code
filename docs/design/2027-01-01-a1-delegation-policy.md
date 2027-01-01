@@ -1,0 +1,19 @@
+# A1: Bind managed delegation to the originating Turn
+
+[English](2027-01-01-a1-delegation-policy.md) | [简体中文](2027-01-01-a1-delegation-policy.zh-CN.md)
+
+## Boundary
+
+The [cross-Workspace dispatch](2026-12-29-managed-cross-workspace-delegation.md) used the latest Session mode, and creation does not copy permission rules. A delayed request could gain authority. A1 changes admission only, not the wire format, schema, live policy changes after admission, or D9 directory selection. Same-Workspace dispatch remains refused.
+
+## Decision
+
+Read the ledger first. On a miss, resolve the immutable launch prompt in its tenant and Session. For a result notification trace the successful ledger cause back to the original prompt; missing proof is not current authority. Check destination access before disclosing policy errors. Compare the frozen selection to the current one, refuse Plan sources and rules we cannot reproduce, and apply `DelegatedApprovalMode.of` in `SessionDelegationService`.
+
+Carry the decision in `DelegationOrigin`. In the admission transaction lock the source, recompute the shared matrix with the resolved creation mode or fixed continuation mode, recheck eligibility, people, destination grants and policy including revision, then verify the actual target Turn before recording the answer. Lock both existing Sessions in stable order for follow-ups. A mismatch rolls back admission; the ordinary refusal ledger competes with stop and success. A2 must pass the bound origin alongside the worktree plan, never hold SQL locks during Git preflight, and separately validate checkout identity. Rule transfer remains out of scope.
+
+For delegated creation only, lock the selected Workspace, then lock the tenant's source Session `FOR UPDATE` before looking up the creation receipt. This serializes competing inserts for the same delegation without changing receipt replay or moving policy checks ahead of replay.
+
+## Acceptance
+
+Pending H2 and MySQL 8.4 dispatch and follow-up tests: mode changes including round trips, rules, revocation and stale decisions leave no target work; recorded refusals and successes replay unchanged. Preserve imported project defaults, root replay, result notifications, and stop races. Run `HostedSessionDelegationIT` for the real bridge.
