@@ -4727,6 +4727,8 @@ button.livePendingSession:hover {
   );
 }
 
+/* Status markers stay before the actions in DOM and Tab order even when the
+   cluster wraps below the title; keep that keyboard sequence stable. */
 .sessionRow:has(> .compactPrMarkers) {
   container: compact-pr-row / inline-size;
   flex-wrap: wrap;
@@ -4734,23 +4736,24 @@ button.livePendingSession:hover {
 
 .sessionRow:has(> .compactPrMarkers) > .sessionText {
   flex-basis: 0;
+  min-width: 48px;
 }
 
 .compactPrMarkers {
-  display: contents;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
 }
 
-/* A full background + PR cluster and menu need about 185px before
-   the title. Measure the row after the rail and tree gutter, not the viewport. */
+/* Fallback before row measurement is applied; narrow rows wrap the cluster. */
 @container compact-pr-row (max-width: 244px) {
   .compactPrMarkers {
     order: 1;
     flex: 1 0 100%;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 2px;
     padding-block-end: 4px;
   }
 
@@ -4759,16 +4762,57 @@ button.livePendingSession:hover {
     margin-inline-start: -20px;
   }
 
+  /* Tree rows keep a 6px title gutter; borrowing 4px keeps the RTL PR margin
+     from forcing an extra marker line at the same density. */
+  .sessionRow.compactTreeRow > .compactPrMarkers {
+    margin-inline-start: -4px;
+  }
+
   .sessionStatusSlot {
     top: 17px;
   }
 }
 
-/* A PR alone fits inline about one background tag earlier. */
-@container compact-pr-row (min-width: 205px) {
-  .compactPrMarkers:has(> [data-web-shell-pr-badge]:only-child) {
-    display: contents;
-  }
+/* Measure against the actual title, action slot, tree and marker widths. */
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline'])
+  > .compactPrMarkers {
+  order: 0;
+  flex: 0 1 auto;
+  max-inline-size: var(--compact-pr-marker-limit, none);
+  margin-inline-start: var(--compact-pr-inline-margin, 0px);
+  padding-block-end: 0;
+}
+
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline'])
+  .sessionStatusSlot {
+  top: 50%;
+}
+
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='wrapped'])
+  > .compactPrMarkers {
+  order: 1;
+  flex: 1 0 100%;
+  max-inline-size: none;
+  padding-block-end: 4px;
+}
+
+.sessionRow:not(.compactTreeRow):has(
+    > .compactPrMarkers[data-compact-pr-mode='wrapped']
+  )
+  > .compactPrMarkers {
+  margin-inline-start: -20px;
+}
+
+.sessionRow.compactTreeRow:has(
+    > .compactPrMarkers[data-compact-pr-mode='wrapped']
+  )
+  > .compactPrMarkers {
+  margin-inline-start: -4px;
+}
+
+.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='wrapped'])
+  .sessionStatusSlot {
+  top: 17px;
 }
 
 .compactPrMarkers > .sessionBackgroundTag:has(+ [data-web-shell-pr-badge]) {
