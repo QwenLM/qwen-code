@@ -1,0 +1,95 @@
+# Managed Git Phase 3A: Lossless OpenAPI Contract Compaction
+
+[English](managed-git-phase3a-openapi-compact.md) | [简体中文](managed-git-phase3a-openapi-compact.zh-CN.md)
+
+## Status
+
+Implemented locally on `feat/managed-git-phase3a-openapi-compact` (base `04790c4263c2c0dd5243ec1f892fb54d5fb385a7`); static Node/JSON/Prettier/AJV/Redocly/`openapi-typescript` checks completed, Java contract suites and Web Shell test runner pending CI/Java window.
+
+## Context and Problem
+
+`ManagedAgentApiContractTest.openApiDocumentFitsGitHubInlineContentLimit` enforces that `packages/managed-agent-server/contracts/src/main/resources/openapi/managed-agent-public-api.openapi.json` stays strictly below 1 MiB (`< 1,048,576` bytes, maximum valid size `1,048,575` bytes) because `scripts/check-contract-open-prs.js` fetches open PR contract copies via the GitHub Contents API, which truncates inline content above 1 MiB.
+
+At baseline commit `04790c4263c2c0dd5243ec1f892fb54d5fb385a7` (`info.version` `1.197.0`), the document is `1,026,934` bytes — leaving only `21,641` bytes below the `1,048,575`-byte ceiling (`21,642` bytes strictly below 1 MiB). Upcoming Phase 3B/3C/3D/3E Managed Git remote synchronization (`fetch`, `ffUpdate`, authenticated `fetch`, controlled `push`) and `switchBranch` contract work need reliable headroom without relaxing any contract semantics.
+
+### Structural Audit of Workspace Git Request Schemas
+
+Inspecting the Workspace Git schemas at `1.197.0` highlights the layout gap between `WebShellWorkspaceGitMutateRequest` and `WebShellWorkspaceGitReadRequest`:
+
+- `WebShellWorkspaceGitMutateRequest` (527 lines, `17,659` bytes in-file, `14,854` bytes under 2-space pretty-printing) is the largest schema among all 450 component schemas. It expands 5 mutation groups across 2 locators (`sessionId` vs `{workspaceId, cwdRelative}`) into 10 flattened `oneOf` branches, repeating `requestId`, `target`, `expectedHead`, locator patterns, and the `cwdRelative` description across branches.
+- Adjacent `WebShellWorkspaceGitInspectRequest` (4 `oneOf` branches; only `preview`/`refs` splits by locator) and `WebShellWorkspaceGitCloneResponse` (2 `oneOf` branches) have minor duplication (~300 bytes each if factored).
+- `WebShellWorkspaceGitReadRequest` (84 lines) already uses JSON Schema Draft 2020-12 `allOf` + `unevaluatedProperties: false` to factor locator selection orthogonally from operation selection.
+
+## Goals and Scope Boundaries
+
+- **Goal**: Reclaim at least 8–12 KiB of headroom below `1,048,575` bytes with zero semantic change to request/response validation, preserving all 228 paths, 253 operations, 450 schemas, descriptions, and references.
+- **Invariants**:
+  1. **Validation semantic equivalence**: Identical accepted/rejected payload sets across OpenAPI 3.1 / JSON Schema Draft 2020-12 (`com.networknt.schema`, AJV Draft 2020-12, and Redocly), with no relaxed patterns, bounds, or `additionalProperties`/`unevaluatedProperties` checks.
+  2. **Web Shell generated TypeScript stability**: Prefer lossless compaction that keeps `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` byte-for-byte identical when structural schema rewrites would alter generated TypeScript output.
+  3. **Strict contract versioning and integrity**: Advance `info.version` from `1.197.0` to `1.197.1`, keep zero duplicate JSON keys, preserve all 228 paths, and keep size strictly `< 1,048,576` bytes.
+  4. **Zero surface/parity drift**: Do not add, remove, or rename any HTTP path or method; keep `SurfaceRegistry` and `verification/src/test/resources/capability-parity/managed-surface.txt` unchanged.
+- **Out of scope**: Adding Phase 3B/3C/3D/3E endpoints or operations, modifying Java server code, changing `scripts/check-contract-open-prs.js` to Git Blobs API, or splitting the OpenAPI document.
+
+## Option Comparison and Decision
+
+Four compaction strategies were measured empirically against baseline `1.197.0` (`1,026,934` bytes) using repository Prettier `3.6.1`, `openapi-typescript` `7.13.0` (`packages/web-shell/scripts/generate-managed-agent-api.mjs`), `@redocly/openapi-core` `1.34.20`, and AJV Draft 2020-12 (`ajv` `8.20.0` + `ajv-formats` `3.0.1`):
+
+| Option                                                                                      |  Resulting Size |    Reclaimed | Headroom (`<= 1,048,575` B) | Parsed AST & Token Stream (excl. `info.version`)                                                | `managed-agent-api.ts` Impact                                                                                                    | Decision                         |
+| ------------------------------------------------------------------------------------------- | --------------: | -----------: | --------------------------: | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| Baseline (`1.197.0`)                                                                        |     1,026,934 B |          0 B |                    21,641 B | Baseline                                                                                        | Baseline (`471,480` B)                                                                                                           | —                                |
+| 1. Strict D27 (scalar-only objects `<= 80` cols + Prettier)                                 |     1,023,164 B |      3,770 B |                    25,411 B | Identical                                                                                       | Byte-for-byte identical                                                                                                          | Rejected (below 8–12 KiB target) |
+| 2. Factor `WebShellWorkspaceGitMutateRequest` with `allOf` + `unevaluatedProperties: false` |     1,015,793 B |     11,141 B |                    32,782 B | Structurally altered (Draft 2020-12 equivalent on 76/76 AJV vectors, 0 new Redocly diagnostics) | **Changed** (10-arm flat union becomes `(locator) & { common } & (opUnion)`, requiring regeneration + `packages/web-shell` edit) | Deferred to Phase 3C             |
+| 3. Leaf-only extended D27 (scalar + scalar-array objects `<= 80` cols + Prettier)           |     1,010,574 B |     16,360 B |                    38,001 B | Identical                                                                                       | Byte-for-byte identical                                                                                                          | Viable, superseded by Option 4   |
+| **4. Exhaustive 80-column lossless layout folding + Prettier (Selected)**                   | **1,005,766 B** | **21,168 B** |                **42,809 B** | **Identical across all 96,597 raw JSON tokens**                                                 | **Byte-for-byte identical (`471,480` B)**                                                                                        | **Selected**                     |
+
+### Rationale for Selecting Option 4
+
+1. **Empirical `openapi-typescript` impact of Option 2**: Running `openapi-typescript` `7.13.0` with `webShellContract()` proves that factoring `WebShellWorkspaceGitMutateRequest` into `allOf` + `unevaluatedProperties: false` changes the generated `WebShellWorkspaceGitMutateRequest` type in `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` from a 10-branch union to an intersection-of-unions (`({ sessionId: string } | { workspaceId: string; cwdRelative: string }) & { requestId: string; target: string; expectedHead: string } & (...)`, matching `WebShellWorkspaceGitReadRequest`). Because `packages/web-shell/client/components/managed/managed-agent-api.test.ts` asserts exact string equality with `renderManagedAgentApi()`, Option 2 requires regenerating and committing `managed-agent-api.ts` in `packages/web-shell/`.
+2. **Higher headroom with strictly stronger guarantees**: Option 4 generalizes D27 ([managed-openapi-layout.md](managed-openapi-layout.md)) from scalar-only leaf objects to any JSON object or array whose single-line rendering (including indentation, property key prefix, and trailing comma) fits within 80 columns, followed by repository Prettier formatting (`.prettierrc.json`, `printWidth: 80`). It reclaims **`21,168` bytes (`20.67` KiB)** — 1.90× the `allOf` rewrite alone (`11,141` B) and well above the 8–12 KiB target — while preserving every description, `$ref`, schema combinator, parsed value, raw JSON token, and generated TypeScript byte.
+3. **Prettier stability**: Repository Prettier preserves single-line JSON objects and arrays that fit within 80 columns. Both `prettier --check` and `prettier --experimental-cli --check` pass on the compacted document without re-expanding folded entries.
+
+### Preserved Layout Rule
+
+Any JSON object or array in `managed-agent-public-api.openapi.json` whose single-line form (including indentation, key prefix, and trailing comma) fits within 80 columns is kept on one line, then formatted with repository Prettier. Larger structures remain expanded. Future edits should keep short leaves folded so the reclaimed headroom is not consumed by accidental re-expansion.
+
+## Risks, Trade-offs, and Constraints
+
+- **Diff breadth vs. merge conflicts**: Folding runs across `paths` (`-2,320` B) and `components` (`-18,848` B), reducing the file from `25,414` lines to `23,840` lines (`-1,574` lines). Concurrent PRs modifying the contract may encounter whitespace merge conflicts; because the rule is mechanical and lossless, re-applying the 80-column fold plus Prettier after merging resolves them deterministically.
+- **Pre-existing Redocly diagnostics**: Under `@redocly/openapi-core` `1.34.20` (`minimal` preset), baseline `1.197.0` has 3 pre-existing OpenAPI 3.0 `nullable` errors (`UserMessage.turnId`, `RuntimeDrainReceipt.executionMode`, `RuntimeDrainReceipt.stopScope`) and 232 warnings. Because Phase 3A is strictly zero-semantic-change, those pre-existing entries are intentionally left untouched; diagnostics at `1.197.1` match `1.197.0` identically.
+- **Long-term 1 MiB ceiling**: `42,809` bytes of headroom comfortably covers Phase 3B–3E (~6–8 KiB total under the D75 route design) plus near-term contract work, but does not remove the underlying 1 MiB GitHub Contents API limit in `scripts/check-contract-open-prs.js`.
+
+## Verification Plan and Current Evidence
+
+### Completed Local Static Verification (Node / JSON / Prettier / AJV / Redocly)
+
+All local static checks ran against `HEAD` (`04790c4263c2c0dd5243ec1f892fb54d5fb385a7`) and the compacted contract (`1.197.1`):
+
+1. **Strict JSON & duplicate-key check**: Custom recursive-descent parser confirmed valid JSON and 0 duplicate object keys in both `1.197.0` and `1.197.1`.
+2. **Size & headroom**: `1,026,934` B → `1,005,766` B; net reclaimed `21,168` B (`20.67` KiB); strictly `< 1,048,576` B (`42,809` B below the `1,048,575` B ceiling).
+3. **Contract version gate**: `node scripts/check-contract-version.js` passed (`1.197.1` advances past `1.197.0`).
+4. **AST & raw token identity**: Restoring `info.version` to `1.197.0` in memory yielded exact deep AST equality and exact raw token-stream equality across all `96,597` JSON tokens (only token diff: `"1.197.0"` → `"1.197.1"`).
+5. **Path, operation, schema & surface parity**: All `228` paths, `253` HTTP operations, `450` schemas, and all `253` public/webshell entries in `packages/managed-agent-server/verification/src/test/resources/capability-parity/managed-surface.txt` matched with 0 drift.
+6. **Repository formatting**: Both `prettier --check` and `prettier --experimental-cli --check` (Prettier `3.6.1` with `.prettierrc.json`) passed on the contract document and design docs.
+7. **Web Shell generated TypeScript check**: Running `openapi-typescript` `7.13.0` through the `webShellContract()` filter from `packages/web-shell/scripts/generate-managed-agent-api.mjs` produced output byte-for-byte identical to committed `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` (`471,480` B).
+8. **Redocly OpenAPI 3.1 lint**: `@redocly/openapi-core` `1.34.20` (`minimal`) produced the identical diagnostic set as baseline (`3` pre-existing errors, `232` warnings, `0` new diagnostics).
+9. **AJV Draft 2020-12 semantic matrix**: `76/76` valid and invalid vectors covering all 8 `WebShellWorkspaceGitMutateRequest` operations (`stage`, `unstage`, `commit`, `createBranch`, `switchBranch`, `removeRemote`, `addRemote`, `setRemote`) across both locators (`sessionId` and `{workspaceId, cwdRelative}`), boundary cases (1024 Unicode code points with emoji, maxItems=256, invalid branch/remote/URL patterns, missing/conflicting locators, cross-operation field leakage, unknown fields), plus `Read`/`Inspect`/`Clone` requests matched identically across `1.197.0`, `1.197.1`, and the in-memory `allOf` reference candidate.
+
+### Pending Verification (Not Run Locally in This Slice)
+
+Java/Maven/Docker/VM and full package builds were intentionally not executed locally because a parallel slice (D74) occupies the local Java window. The following checks must run in CI or once the Java window is free:
+
+- `ManagedAgentApiContractTest` (including `openApiDocumentFitsGitHubInlineContentLimit`, `gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions`, `gitCommandResultSchemasMatchHttpEnvelopes`, `gitReadsRequireExactlyOneLocatorAndOnlyOperationFields`).
+- `SurfaceAdmissionAcceptanceTest`, `SurfaceRegistryGateTest`, and `ManagedSurfaceCaptureTest`.
+- `packages/web-shell/client/components/managed/managed-agent-api.test.ts` (under workspace `vitest`) and full repository `Lint & Static` (`prettier --experimental-cli --check`, `scripts/check-contract-version.js`).
+
+## Acceptance Criteria
+
+- `managed-agent-public-api.openapi.json` is strictly `< 1,048,576` bytes with at least 8–12 KiB reclaimed (achieved: `21,168` bytes reclaimed, final size `1,005,766` bytes).
+- `info.version` advances cleanly from `1.197.0` to `1.197.1` with zero duplicate JSON keys and zero AST/token changes outside `info.version`.
+- All 228 paths, 253 operations, `managed-surface.txt`, and `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` remain unchanged.
+- All pending Java contract tests and Web Shell generated-API tests pass in CI before merge.
+
+## Follow-up Work
+
+- **Phase 3C (`ffUpdate`)**: When `WebShellWorkspaceGitMutateRequest` is functionally modified and `managed-agent-api.ts` is regenerated in the same PR, consider migrating `WebShellWorkspaceGitMutateRequest` to the Draft 2020-12 `allOf` + `unevaluatedProperties: false` layout (already validated in memory here against AJV Draft 2020-12 and Redocly) to reclaim an additional `9,565` bytes on top of Option 4 (down to `996,201` bytes) and prevent future mutate operations from duplicating across locators.
+- **Long-term 1 MiB ceiling**: Track migrating `scripts/check-contract-open-prs.js` to the Git Blobs API or splitting Public/WebShell contracts as a separate infrastructure slice if total contract size again approaches 1 MiB.
