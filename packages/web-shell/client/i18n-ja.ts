@@ -2908,6 +2908,12 @@ ${v.url}`
           'インスペクターブリッジセッションを取り消して、直接プレビューに戻る',
       }),
   'terminal.title': 'ターミナル',
+  'terminal.tabs.new': '新しいターミナル',
+  'terminal.tabs.rename': 'ターミナル名を変更',
+  'terminal.tabs.close': '終了して閉じる',
+  'terminal.tabs.confirm':
+    '次のターミナルを終了して閉じますか？実行中のコマンドが停止する場合があります。続行するにはパネルを折りたたんでください。',
+  'terminal.tabs.duplicateTitle': '同じ名前のターミナルが既に存在します。',
   'terminal.open': 'ターミナルを開く',
   'terminal.notice.exited': (v) =>
     `プロセスが終了しました。終了コード ${v?.exitCode ?? '?'}`,
@@ -3138,6 +3144,7 @@ ${v.url}`
   'sidebar.workspaceOrderError':
     'ワークスペースの並び順を読み込みまたは保存できませんでした。再読み込みして、もう一度お試しください。',
   'sidebar.workspaceReadOnly': '読み取り専用',
+  'sidebar.workspaceDiff': '差分',
   'sidebar.workspaceTrustToOpen':
     'セッションを開くには、このワークスペースを信頼してください。',
   'sidebar.addWorkspace': 'ワークスペースを追加',
@@ -3242,6 +3249,7 @@ ${v.url}`
   'workspaceDirectories.removeFailed': 'ディレクトリを削除できませんでした',
   'sidebar.removeWorkspace': 'ワークスペースを削除',
   'sidebar.workspaceActions': 'ワークスペースの操作',
+  'sidebar.workerWorkspaceActions': 'リモートワークスペースの操作',
   'sidebar.renameWorkspace': '名前を変更…',
   'sidebar.renameWorkspaceTitle': 'ワークスペース名を変更',
   'sidebar.workspaceNamePrompt': '表示名',

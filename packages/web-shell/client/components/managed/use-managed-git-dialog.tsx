@@ -16,6 +16,7 @@ import {
   sameRelativeCwd,
   useManagedGitCatalogSync,
 } from './managed-git-session';
+import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
 import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedGitCredentialsDialog } from './ManagedGitCredentialsDialog';
 import { ManagedWorkspaceGitDialog } from './ManagedWorkspaceGitDialog';
@@ -161,10 +162,12 @@ export function useManagedGitDialog({
       return undefined;
     }
   }, [cwdRelative]);
+  const { getWorkspaceMeta } = usePersonalWorkerCatalog();
   const key =
     interactive &&
     discovery &&
     id &&
+    !getWorkspaceMeta(id) &&
     normalizedCwd &&
     (!workspaceId || workspaceId === id)
       ? JSON.stringify({
@@ -455,7 +458,12 @@ export function useManagedGitDialog({
         : undefined,
     gitWorkspace: access && !sessionId ? access.scope : undefined,
     sessionAction(session: ManagedAgentSessionSummary) {
-      if (!openGit || !session.workspace) return;
+      if (
+        !openGit ||
+        !session.workspace ||
+        getWorkspaceMeta(session.workspace.workspaceId)
+      )
+        return;
       if (discovery) {
         const row = sessionScope(session);
         if (

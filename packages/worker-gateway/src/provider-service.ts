@@ -511,7 +511,34 @@ export class ExternalProviderService {
       createdAt: now,
       updatedAt: now,
     };
-    this.#store.upsertLease(leaseRecord);
+    let bindingCurrent = false;
+    this.#store.runInTransaction(() => {
+      bindingCurrent = this.#bindingIsCurrent(leaseRecord);
+      if (bindingCurrent) {
+        this.#store.upsertLease(leaseRecord);
+      }
+    });
+    if (!bindingCurrent) {
+      try {
+        await this.#relay.send(node.tenantId, node.nodeId, {
+          kind: 'STOP',
+          method: 'POST',
+          path: '/stop',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            runtimeInstanceId: translated.runtimeInstanceId,
+          }),
+          timeoutMs: this.#controlTimeoutMs,
+        });
+      } catch {
+        // Best-effort stop compensation; the lease was never persisted.
+      }
+      throw new GatewayError(
+        409,
+        'workspace_changed',
+        'Workspace binding changed during provision.',
+      );
+    }
 
     return {
       protocolVersion: 1,
@@ -621,6 +648,17 @@ export class ExternalProviderService {
     return this.#observeLease(lease);
   }
 
+  #bindingIsCurrent(lease: RuntimeLeaseRecord): boolean {
+    const workspace = this.#store.findWorkspaceById(
+      lease.tenantId,
+      lease.workspaceId,
+    );
+    return (
+      workspace?.registrationRevision === lease.registrationRevision &&
+      workspace.storageRef === lease.storageRef
+    );
+  }
+
   async #observeLease(
     lease: RuntimeLeaseRecord,
   ): Promise<ExternalProviderResponse> {
@@ -633,13 +671,9 @@ export class ExternalProviderService {
       };
     }
 
-    const workspace = this.#store.findWorkspaceById(
-      lease.tenantId,
-      lease.workspaceId,
-    );
     const node = this.#store.findNodeById(lease.tenantId, lease.nodeId);
     if (
-      !workspace ||
+      !this.#bindingIsCurrent(lease) ||
       !node ||
       node.status !== 'ACTIVE' ||
       node.actorId !== lease.actorId
@@ -730,6 +764,7 @@ export class ExternalProviderService {
 
     if (workerState === 'alive') {
       if (
+        !this.#bindingIsCurrent(lease) ||
         observedRuntimeId !== lease.runtimeInstanceId ||
         observedIncarnation !== lease.runtimeIncarnation
       ) {
@@ -989,10 +1024,7 @@ export class ExternalProviderService {
     physicalKey: string | null,
   ): PersonalWorkspaceRecord | null {
     if (workspaceId) {
-      const byId = this.#store.findWorkspaceById(tenantId, workspaceId);
-      if (byId) {
-        return byId;
-      }
+      return this.#store.findWorkspaceById(tenantId, workspaceId);
     }
     if (physicalKey) {
       return this.#store.findWorkspaceByPhysicalKey(tenantId, physicalKey);
