@@ -47,6 +47,16 @@ describe('workspace file changes', () => {
     ['c:\\project\\src\\a.ts', 'C:\\Project', 'src/a.ts'],
     ['C:\\PROJECT\\SRC\\a.ts', 'c:\\project', 'SRC/a.ts'],
     ['/project/Repo/a.ts', '/project/repo', undefined],
+    [
+      '\\\\SERVER\\Share\\Repo\\SRC\\a.ts',
+      '\\\\server\\share\\repo',
+      'SRC/a.ts',
+    ],
+    [
+      '\\\\server\\share\\repo\\..\\outside\\a.ts',
+      '\\\\server\\share\\repo',
+      undefined,
+    ],
     ['C:\\outside\\a.ts', 'C:\\project', undefined],
     ['C:\\project\\..\\..\\outside.ts', 'C:\\project', undefined],
     ['C:/../../outside.ts', 'C:/project', undefined],

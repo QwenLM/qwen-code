@@ -46,6 +46,11 @@ describe('web preview URLs', () => {
     '[::1]',
     'host.docker.internal',
     'x.localhost',
+    'localhost.localdomain',
+    'ip6-localhost',
+    'ip6-loopback',
+    'localhost4.localdomain4',
+    'localhost6.localdomain6',
   ])('protects a daemon configured as %s', (host) => {
     expect(
       parseWebPreviewUrl(
@@ -55,6 +60,23 @@ describe('web preview URLs', () => {
       ),
     ).toBeUndefined();
     expect(parse('http://127.0.0.1:3000')?.port).toBe('3000');
+  });
+
+  it.each([
+    'localhost.localdomain',
+    'ip6-localhost',
+    'ip6-loopback',
+    'localhost4.localdomain4',
+    'localhost6.localdomain6',
+  ])('rejects protected shell origin through loopback alias %s', (host) => {
+    expect(
+      parseWebPreviewUrl(
+        `http://${host}:3000/path`,
+        `http://${host}:3000`,
+        'http://localhost:4170',
+      ),
+    ).toBeUndefined();
+    expect(parse(`http://${host}:3000`)?.port).toBe('3000');
   });
 
   it('preserves other ports and unrelated LAN origins for loopback aliases', () => {

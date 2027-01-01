@@ -48,10 +48,15 @@ export function workspaceRelativeChangePath(
     return undefined;
   if (file.startsWith('/') || /^[a-zA-Z]:\//.test(file)) {
     const prefix = root.endsWith('/') ? root : `${root}/`;
-    const windowsDrive = /^[a-zA-Z]:\//.test(root) && /^[a-zA-Z]:\//.test(file);
-    const contained = windowsDrive
-      ? file.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
-      : file.startsWith(prefix);
+    const windowsRoot = !/^\/(?!\/)/.test(workspaceCwd);
+    const windowsFile =
+      /^[a-zA-Z]:[\\/]/.test(filePath) ||
+      filePath.startsWith('\\\\') ||
+      filePath.startsWith('//');
+    const contained =
+      windowsRoot && windowsFile
+        ? file.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()
+        : file.startsWith(prefix);
     return contained && file.length > prefix.length
       ? file.slice(prefix.length)
       : undefined;

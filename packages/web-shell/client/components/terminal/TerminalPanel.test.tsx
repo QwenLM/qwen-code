@@ -321,6 +321,36 @@ describe('TerminalPanel', () => {
     });
   });
 
+  it('restores terminal focus when a link-only overlay unmounts', async () => {
+    terminal.getSelection.mockReturnValue('src/a.ts:4');
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          links={{
+            baseUrl: 'http://localhost',
+            cwd: '/workspace',
+            remote: false,
+            openFile: vi.fn(),
+          }}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    const preview = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('/workspace/src/a.ts:4'),
+    );
+    expect(preview).toBeDefined();
+    act(() => preview!.focus());
+    expect(document.activeElement).toBe(preview);
+    terminal.focus.mockClear();
+    act(() => {
+      root.render(<TerminalPanel terminalId="terminal:one" cwd="/workspace" />);
+    });
+    expect(terminal.focus).toHaveBeenCalled();
+  });
+
   it('releases a terminal closed before its runtime loads without attaching', async () => {
     act(() => root.render(<TerminalPanel terminalId="terminal:one" />));
     expect(FakeWebSocket.instances).toHaveLength(0);

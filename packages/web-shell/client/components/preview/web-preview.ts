@@ -3,17 +3,33 @@ export interface WebPreviewState {
   viewport: 'desktop' | 'mobile';
 }
 
+const LOOPBACK_PREVIEW_HOSTS = new Set([
+  '0.0.0.0',
+  '[::1]',
+  'host.docker.internal',
+  'ip6-localhost',
+  'ip6-loopback',
+  'localhost',
+  'localhost.localdomain',
+  'localhost4',
+  'localhost4.localdomain4',
+  'localhost6',
+  'localhost6.localdomain6',
+]);
+
+export function isLoopbackPreviewHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  return (
+    LOOPBACK_PREVIEW_HOSTS.has(host) ||
+    host.endsWith('.localhost') ||
+    /^127\./.test(host)
+  );
+}
+
 function protectedOrigin(url: URL): string {
   const normalized = new URL(url);
   normalized.hostname = normalized.hostname.replace(/\.$/, '');
-  if (
-    normalized.hostname === 'localhost' ||
-    normalized.hostname === '[::1]' ||
-    normalized.hostname === '0.0.0.0' ||
-    normalized.hostname === 'host.docker.internal' ||
-    normalized.hostname.endsWith('.localhost') ||
-    /^127\./.test(normalized.hostname)
-  ) {
+  if (isLoopbackPreviewHost(normalized.hostname)) {
     normalized.hostname = 'localhost';
   }
   return normalized.origin;

@@ -498,7 +498,7 @@ export function TerminalPanel({
     ) {
       surfaceRef.current?.focus();
     }
-  }, [active, bridge, bridge?.command, term]);
+  }, [active, bridge, bridge?.command, term, links]);
 
   return (
     <div

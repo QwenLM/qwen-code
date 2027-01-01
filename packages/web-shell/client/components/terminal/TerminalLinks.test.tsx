@@ -87,6 +87,7 @@ it.each([
   ['/work/src/a.ts:9', '/work', 'src/a.ts', { line: 9 }],
   ['C:\\work\\a.ts', 'C:\\work', 'a.ts', undefined],
   ['src\\a.ts', 'C:\\work', 'src/a.ts', undefined],
+  ['src\\a.ts:12', '\\\\server\\share\\repo', 'src/a.ts', { line: 12 }],
   ['c:\\repo\\src\\a.ts', 'C:\\Repo', 'src/a.ts', undefined],
   ['README.md', '/work', 'README.md', undefined],
   ['src/Makefile', '/work', 'src/Makefile', undefined],
@@ -260,6 +261,9 @@ it.each([
   '0x7f000001:3000',
   '127.0.0.1',
   '0.0.0.0',
+  'C:123',
+  'C:12:34',
+  'C:foo\\a.ts',
   'app.localhost:5173',
   '[1/4]',
   '[1/4]:12',
@@ -269,6 +273,27 @@ it.each([
 
 it('keeps POSIX containment case-sensitive', () => {
   expect(render('/work/Repo/a.ts', { cwd: '/work/repo' })).toBeNull();
+});
+
+it('rejects drive-relative targets under Windows roots', () => {
+  expect(render('C:123', { cwd: 'C:\\work' })).toBeNull();
+  expect(render('C:12:34', { cwd: 'C:\\work' })).toBeNull();
+  expect(render('C:foo\\a.ts', { cwd: 'C:\\work' })).toBeNull();
+});
+
+it('formats Windows and UNC file labels with matching separators', () => {
+  const win = render('src\\a.ts:12', { cwd: 'C:\\work' })!;
+  expect(win.textContent).toContain('C:\\work\\src\\a.ts:12');
+  const unc = render('src\\a.ts', { cwd: '\\\\server\\share\\repo' })!;
+  expect(unc.textContent).toContain('\\\\server\\share\\repo\\src\\a.ts');
+});
+
+it.each([
+  'localhost.localdomain:4171',
+  'ip6-localhost:4171',
+  'localhost4.localdomain4:4171',
+])('rejects the protected daemon origin through local alias %s', (host) => {
+  expect(render(`http://${host}`)).toBeNull();
 });
 
 it.each([
