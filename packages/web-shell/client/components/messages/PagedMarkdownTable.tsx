@@ -3,15 +3,27 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { findConversationTextMatch } from '../conversation-search-range';
-import type { ConversationSearchMatch } from '../../utils/conversation-search-snippet';
+import {
+  createConversationSearchSnippet,
+  type ConversationSearchMatch,
+} from '../../utils/conversation-search-snippet';
+import katex from 'katex';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly';
 import { useI18n } from '../../i18n';
+import { useImageProxyConfig } from './image-proxy-auth';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import {
   warnClipboardWriteFailure,
@@ -22,6 +34,7 @@ import { Input } from '../ui/input';
 import {
   MAX_ENHANCED_TABLE_COLUMNS,
   MAX_ENHANCED_TABLE_ROWS,
+  sanitizeForClipboard,
 } from './EnhancedMarkdownTable';
 
 export function indexLargeTable(
@@ -29,8 +42,9 @@ export function indexLargeTable(
   streaming: boolean,
   advanced: boolean,
 ) {
-  if (!source.startsWith('|')) return;
-  const headerEnd = source.indexOf('\n');
+  const headerStart = /^(?:[ \t]*\r?\n)* {0,3}(?=\|)/.exec(source)?.[0].length;
+  if (headerStart === undefined) return;
+  const headerEnd = source.indexOf('\n', headerStart);
   const start = source.indexOf('\n', headerEnd + 1) + 1;
   if (headerEnd < 0 || !start) return;
   const header = source.slice(0, headerEnd);
@@ -41,7 +55,7 @@ export function indexLargeTable(
   )
     return;
   const width = separator.split('|').length - 2;
-  if (header.split('|').length !== width + 2 || /\\|\r[^\n]/.test(source))
+  if (header.split('|').length !== width + 2 || /\\\||\r[^\n]/.test(source))
     return;
   const size = Math.max(1, Math.min(100, Math.floor(1000 / width)));
   const offsets: number[] = [];
@@ -78,13 +92,43 @@ export function indexLargeTable(
   return { source, offsets, size };
 }
 
-const plainTable = /^[\p{L}\p{N} |.,:+%/\t\r\n-]+$/u;
-
-export function pagedTableText(source: string) {
-  return tableTextRows(source).join('\n');
+function imageFallbacks() {
+  const failedImages = new Map<number, string>();
+  const images = {
+    version: 0,
+    record(position: number, label?: string) {
+      if (failedImages.get(position) === label) return;
+      if (label === undefined) failedImages.delete(position);
+      else failedImages.set(position, label);
+      images.version++;
+    },
+    failedImages,
+  };
+  return images;
 }
 
-function tableTextRows(source: string) {
+const plainTable = /^[\p{L}\p{N} |.,:+%/\t\r\n-]+$/u;
+
+const clipboardReaders = new WeakMap<Element, () => string>();
+
+export function pagedTableText(body: HTMLElement) {
+  const input = body.querySelector('[data-table-page]');
+  return input ? clipboardReaders.get(input)?.() : undefined;
+}
+
+export const TableImageFailures = createContext<{
+  failed: Map<number, string>;
+  record: (position: number, label?: string) => void;
+  headerLength: number;
+  shift: number;
+} | null>(null);
+type ImageText = (src: string, alt: string) => string;
+
+function tableTextRows(
+  { source, offsets }: NonNullable<ReturnType<typeof indexLargeTable>>,
+  imageText: ImageText,
+  failedImages: ReadonlyMap<number, string>,
+) {
   const parser = unified()
     .use(remarkParse)
     .use(remarkGfm)
@@ -95,40 +139,74 @@ function tableTextRows(source: string) {
     children?: Inline[];
     value?: string;
     alt?: string | null;
+    url?: string;
+    position?: { start: { offset?: number } };
   };
-  function inline(node: Inline): string {
-    return node.children?.map(inline).join('') ?? node.alt ?? node.value ?? '';
-  }
-  const lines = source.trimEnd().split('\n');
-  const separator = lines.splice(1, 1)[0];
-  return lines.map((line) => {
-    if (!plainTable.test(line)) {
-      const table = parser.parse(`${line}\n${separator}`).children[0];
-      if (table?.type === 'table')
-        return table.children[0].children
-          .map((cell) =>
-            inline(cell)
-              .replace(/^\n+|\n+$/g, '')
-              .replace(/\n+/g, ' '),
-          )
-          .join('\t');
+  const headerStart = source.indexOf('|');
+  function inline(node: Inline, visible: boolean): string {
+    if (visible && node.type === 'image')
+      return (
+        failedImages.get(
+          (offsets[search.length - 1] ?? headerStart) +
+            (node.position?.start.offset ?? 0),
+        ) ?? imageText(node.url ?? '', node.alt ?? '')
+      );
+    if (visible && node.type === 'inlineMath' && node.value) {
+      const span = document.createElement('span');
+      katex.render(node.value, span, { throwOnError: false, output: 'html' });
+      return span.textContent ?? '';
     }
-    return line
-      .slice(1, line.lastIndexOf('|'))
-      .split('|')
-      .map((cell) => cell.trim())
-      .join('\t');
-  });
+    return (
+      node.children?.map((child) => inline(child, visible)).join('') ??
+      node.alt ??
+      node.value ??
+      ''
+    );
+  }
+  const lines = source.trim().split('\n');
+  const separator = lines.splice(1, 1)[0];
+  const search: string[] = [];
+  const copy: string[] = [];
+  for (const line of lines) {
+    const table = !plainTable.test(line)
+      ? parser.parse(`${line}\n${separator}`).children[0]
+      : undefined;
+    const cells =
+      table?.type === 'table' ? table.children[0].children : undefined;
+    const values = cells
+      ? cells.map((cell) => inline(cell, false))
+      : line
+          .slice(1, line.lastIndexOf('|'))
+          .split('|')
+          .map((cell) => cell.trim());
+    search.push(
+      cells
+        ? cells.map((cell) => inline(cell, true)).join('')
+        : values.join(''),
+    );
+    copy.push(
+      values
+        .map((value) => sanitizeForClipboard(value.replace(/[\r\n\t]+/g, ' ')))
+        .join('\t'),
+    );
+  }
+  return { search, copy: copy.join('\n') };
 }
 
 export function PagedMarkdownTable({
   table,
+  streaming,
+  imageText,
   children,
 }: {
+  imageText: ImageText;
+  streaming: boolean;
   table: NonNullable<ReturnType<typeof indexLargeTable>>;
   children: (text: string) => ReactNode;
 }) {
   const { source, offsets, size } = table;
+  const proxy = useImageProxyConfig();
+  const images = useMemo(imageFallbacks, [source, proxy]);
   const { t } = useI18n();
   const [copied, flash] = useCopiedFlash();
   const [selected, setSelected] = useState(1);
@@ -138,20 +216,29 @@ export function PagedMarkdownTable({
   const pageInput = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
     const input = pageInput.current!;
+    let cached: ReturnType<typeof tableTextRows> | undefined;
+    let version = 0;
+    const read = () => {
+      if (!cached || version !== images.version) {
+        version = images.version;
+        cached = tableTextRows(table, imageText, images.failedImages);
+      }
+      return cached;
+    };
+    clipboardReaders.set(input, () => read().copy);
     function reveal(event: Event) {
       const { detail } = event as CustomEvent<ConversationSearchMatch>;
       const { snippet, matchStart, matchEnd } = detail;
       const match = snippet.slice(matchStart, matchEnd);
       if (!match) return;
-      const prefix = snippet.slice(0, matchStart).replace(/^…/, '');
-      const suffix = snippet.slice(matchEnd).replace(/…$/, '');
-      const context = source.indexOf(prefix + match + suffix);
+      const raw = createConversationSearchSnippet(source, match);
       let target = 1;
-      if (context >= 0 && plainTable.test(source)) {
-        while (offsets[target * size] <= context + prefix.length) target++;
+      if (raw?.snippet === snippet && raw.matchStart === matchStart) {
+        const offset = source.indexOf(match);
+        while (offsets[target * size] <= offset) target++;
       } else {
         // Reply quotes include visible context, not the original inline markup.
-        const rows = tableTextRows(source);
+        const rows = read().search;
         let best: ReturnType<typeof findConversationTextMatch>;
         for (let i = 1; i <= pages; i++) {
           const start = (i - 1) * size + 1;
@@ -173,11 +260,20 @@ export function PagedMarkdownTable({
       setDraft(undefined);
     }
     input.addEventListener('qwen:reveal-table-match', reveal);
-    return () => input.removeEventListener('qwen:reveal-table-match', reveal);
-  }, [source, offsets, size, pages]);
-  function jump(input: HTMLInputElement) {
-    const n = input.valueAsNumber;
-    if (Number.isInteger(n) && n >= 1 && n <= pages) setSelected(n);
+    return () => {
+      clipboardReaders.delete(input);
+      input.removeEventListener('qwen:reveal-table-match', reveal);
+    };
+  }, [source, offsets, size, pages, imageText, table, images]);
+  function jump(value: string | number) {
+    const n = Number(value);
+    if (
+      String(n) === String(value) &&
+      Number.isInteger(n) &&
+      n >= 1 &&
+      n <= pages
+    )
+      setSelected(n);
     setDraft(undefined);
   }
   const start = (page - 1) * size;
@@ -190,8 +286,11 @@ export function PagedMarkdownTable({
         data-selection-copy-ignore=""
         className="flex flex-wrap items-center gap-2 text-sm tabular-nums"
       >
-        <span aria-live="polite">
-          {t('markdownTable.rows', { count: offsets.length })}
+        <span>{t('markdownTable.rows', { count: offsets.length })}</span>
+        <span className="sr-only" aria-live="polite">
+          {streaming
+            ? page
+            : t('sessionsOverview.pageInfo', { page, total: pages })}
         </span>
         <div className="flex items-center gap-1" dir="ltr">
           <Button
@@ -200,7 +299,8 @@ export function PagedMarkdownTable({
             className="size-11"
             aria-label={t('managed.result.previous')}
             disabled={page === 1}
-            onClick={() => setSelected(page - 1)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => jump(page - 1)}
           >
             ‹
           </Button>
@@ -208,20 +308,22 @@ export function PagedMarkdownTable({
             ref={pageInput}
             data-table-page=""
             className="h-11 w-20"
-            type="number"
+            type="text"
             inputMode="numeric"
-            min={1}
-            max={pages}
-            value={draft ?? page}
+            value={draft ?? String(page)}
             onChange={(e) => setDraft(e.currentTarget.value)}
             aria-label={t('sessionsOverview.pageInfo', { page, total: pages })}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
-                jump(e.currentTarget);
+                jump(e.currentTarget.value);
+              } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                jump(page + (e.key === 'ArrowUp' ? 1 : -1));
               }
             }}
-            onBlur={(e) => jump(e.currentTarget)}
+            onBlur={(e) => jump(e.currentTarget.value)}
           />
           / {pages}
           <Button
@@ -230,7 +332,8 @@ export function PagedMarkdownTable({
             className="size-11"
             aria-label={t('managed.result.next')}
             disabled={page === pages}
-            onClick={() => setSelected(page + 1)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => jump(page + 1)}
           >
             ›
           </Button>
@@ -252,7 +355,16 @@ export function PagedMarkdownTable({
           )}
         </Button>
       </div>
-      {children(text)}
+      <TableImageFailures.Provider
+        value={{
+          failed: images.failedImages,
+          record: images.record,
+          headerLength: offsets[0],
+          shift: offsets[start] - offsets[0],
+        }}
+      >
+        {children(text)}
+      </TableImageFailures.Provider>
     </>
   );
 }

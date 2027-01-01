@@ -3,7 +3,10 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { chromium, devices, webkit } from '@playwright/test';
 import { createServer } from 'vite';
 
@@ -27,7 +30,18 @@ if (
   throw Error(
     'Expected rows[,rows...] columns desktop|ipad|iphone before|after',
   );
-const dir = `../../.qwen/e2e-tests/table-parsing/${run}`;
+process.chdir(fileURLToPath(new URL('../', import.meta.url)));
+const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+const revision = git('rev-parse', 'HEAD');
+const dirty = !!git('status', '--porcelain', '--', 'client');
+if (
+  run === 'before' &&
+  (dirty || existsSync('client/components/messages/PagedMarkdownTable.tsx'))
+)
+  throw Error(
+    'before requires a clean pre-paging client checkout; this script never switches revisions',
+  );
+const dir = `../../.qwen/e2e-tests/table-parsing/${run}/${revision}${dirty ? '-dirty' : ''}`;
 await mkdir(dir, { recursive: true });
 const server = await createServer({
   server: { host: '127.0.0.1', port: 0, open: false },
@@ -46,9 +60,12 @@ import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {Markdown} from '/components/messages/Markdown.tsx';
+import {AssistantMessage} from '/components/messages/AssistantMessage.tsx';
+import {WebShellCustomizationProvider} from '/customization';
 import {I18nProvider} from '/i18n.tsx';
 import '/styles/globals.css';
 const root=createRoot(document.querySelector('main'));
+window.reply=content=>flushSync(()=>root.render(React.createElement(I18nProvider,{language:'en'},React.createElement(WebShellCustomizationProvider,{value:{markdownTableMode:'advanced'}},React.createElement(AssistantMessage,{content,showFooterActions:true})))));
 window.draw=(content,isStreaming)=>flushSync(()=>root.render(content ? React.createElement(I18nProvider,{language:'en'},React.createElement(Markdown,{content,isStreaming,source:'assistant',tableMode:'advanced'})):null));
 </script>`,
             ),
@@ -82,10 +99,21 @@ try {
             row((i) => `R${r + 1}C${i}`),
           ),
         ].join('\n');
+        window.showReply = () => window.reply(text);
+        const tsv = text
+          .split('\n')
+          .filter((_, i) => i !== 1)
+          .map((line) => line.slice(2, -2).replaceAll(' | ', '\t'))
+          .join('\n');
         Object.defineProperty(navigator, 'clipboard', {
           value: {
             writeText: async (value) => {
-              window.exact = value === text;
+              window.result =
+                value === text
+                  ? 'markdown'
+                  : value === tsv
+                    ? 'tsv'
+                    : 'mismatch';
             },
           },
         });
@@ -101,6 +129,9 @@ try {
             ms: Math.round(performance.now() - start),
             dom: document.querySelectorAll('main *').length,
             rows: document.querySelectorAll('tbody tr').length,
+            cells: document.querySelectorAll('tbody td').length,
+            paged: !!document.querySelector('[data-table-page]'),
+            enhanced: !!document.querySelector('th[aria-sort]'),
             overflow: document.documentElement.scrollWidth - innerWidth,
           };
         }
@@ -109,23 +140,50 @@ try {
         await frame();
         const streaming = await draw(true);
         const end = await draw(false);
-        if (count <= 501 || !document.querySelector('[data-table-page]'))
-          return { first, streaming, end };
+        if (!streaming.paged) return { first, streaming, end };
         window.draw('', false);
-        window.draw(text.slice(0, text.lastIndexOf('\n')), true);
+        window.draw(
+          text.slice(0, text.lastIndexOf(`R${count}C${cols}`) + 1),
+          true,
+        );
+        const input = document.querySelector('[data-table-page]');
+        if (!input) throw Error('Incomplete final row lost paging');
         await new Promise((resolve) => setTimeout(resolve, 100));
         const append = await draw(true);
-        if (
-          !document.querySelector('main')?.textContent.includes(`${count} rows`)
-        )
-          throw Error('Append did not render');
+        if (input !== document.querySelector('[data-table-page]'))
+          throw Error('Append remounted pager');
+        document
+          .querySelector('[data-selection-copy-ignore] > button:last-child')
+          ?.click();
+        if (window.result !== 'markdown')
+          throw Error('Append did not render complete source');
         await draw(false);
         return { first, streaming, end, append };
       },
       { count, cols },
     );
     console.log(path, metrics);
-    await writeFile(path + '.json', JSON.stringify(metrics));
+    const enhanced = count <= 500 && cols <= 50;
+    const paged = !enhanced && (count > 500 || count * cols > 5000);
+    const size = Math.max(1, Math.min(100, Math.floor(1000 / cols)));
+    if (run === 'after') {
+      for (const phase of ['first', 'streaming', 'end', 'append']) {
+        const stream = phase === 'streaming' || phase === 'append';
+        const expectPage = stream ? count > size : paged;
+        if (phase === 'append' && !expectPage) continue;
+        const m = metrics[phase];
+        if (
+          !m ||
+          m.paged !== expectPage ||
+          m.enhanced !== (!stream && enhanced)
+        )
+          throw Error(`${phase}: wrong paging or enhanced state`);
+        if (expectPage && m.cells !== size * cols)
+          throw Error(`${phase}: page cell budget mismatch`);
+        if (m.rows !== (expectPage ? size : count))
+          throw Error(`${phase}: unexpected rows`);
+      }
+    }
     await page.screenshot({ path: path + '.png' });
     if (
       Object.values(metrics).some(
@@ -134,26 +192,45 @@ try {
       !metrics.end.rows
     )
       throw Error('Stop: budget exceeded or missing table');
-    if (
-      run === 'after' &&
-      (count > 500 || cols > 50) &&
-      (count > 500 || count * cols > 5000)
-    ) {
-      if (metrics.end.rows > 100) throw Error('Unbounded rows');
+    if (run === 'after' && paged) {
+      await page.evaluate(() => window.showReply());
       const input = page.locator('[data-table-page]');
+      if (count > size * 2) {
+        await input.fill('3');
+        await page.getByText('›', { exact: true }).click();
+        if ((await input.inputValue()) !== '2')
+          throw Error('Draft and Next both committed');
+      }
       for (const n of [1, Math.ceil(count / 2), count]) {
         await input.fill(String(Math.ceil(n / metrics.end.rows)));
         await input.press('Enter');
         await page
           .getByText(`R${n}C${cols}`, { exact: true })
           .waitFor({ timeout: 3000 });
+        for (const format of ['markdown', 'tsv']) {
+          const result = await page.evaluate((format) => {
+            window.result = null;
+            const button =
+              format === 'markdown'
+                ? document
+                    .querySelector('[data-table-page]')
+                    .parentElement.parentElement.querySelector(
+                      ':scope > button',
+                    )
+                : document.querySelector('button[aria-label="Copy content"]');
+            button.click();
+            return window.result;
+          }, format);
+          if (result !== format)
+            throw Error(`row ${n}: ${format} copy mismatch`);
+        }
       }
-      await page
-        .getByRole('button', { name: 'Copy Markdown', exact: true })
-        .click();
-      await page.waitForFunction(() => window.exact, null, { timeout: 3000 });
     }
     if (errors.length) throw errors[0];
+    await writeFile(
+      path + '.json',
+      JSON.stringify({ revision, dirty, device, count, cols, run, ...metrics }),
+    );
     await page.close();
   }
 } finally {

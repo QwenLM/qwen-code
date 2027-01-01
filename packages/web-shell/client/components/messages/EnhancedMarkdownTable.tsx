@@ -539,7 +539,7 @@ function parseTable(
   };
 }
 
-function sanitizeForClipboard(value: string): string {
+export function sanitizeForClipboard(value: string): string {
   const inspectedValue = value
     .replace(/[\u200B-\u200D\u2060\u00AD\uFEFF]/g, '')
     .trimStart();

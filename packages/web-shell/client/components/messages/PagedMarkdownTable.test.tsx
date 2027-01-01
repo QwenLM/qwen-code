@@ -13,7 +13,8 @@ import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
 import { Markdown } from './Markdown';
 import { AssistantMessage } from './AssistantMessage';
 import { getSelectedReplyContent } from '../../utils/selectionClipboard';
-import { indexLargeTable } from './PagedMarkdownTable';
+import { indexLargeTable, pagedTableText } from './PagedMarkdownTable';
+import katex from 'katex';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let host: HTMLDivElement;
@@ -162,6 +163,9 @@ it('retains trailing blank lines without bypassing the streaming character guard
     ),
   );
   expect(host.querySelector('[data-table-page]')).not.toBeNull();
+  expect(
+    host.querySelector('[data-markdown-streaming-plain-text="true"]'),
+  ).not.toBeNull();
   expect(host.querySelector('pre')?.textContent).toContain('**100**');
   expect(host.textContent).not.toContain('**101**');
 });
@@ -186,6 +190,180 @@ it('keeps document and customized rendering whole', () => {
   );
   expect(transformMarkdown).toHaveBeenCalled();
   expect(host.querySelectorAll('tbody tr')).toHaveLength(1503);
+});
+
+function renderAssistant(content: string, isStreaming = false) {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <Markdown
+          source="assistant"
+          tableMode="advanced"
+          content={content}
+          isStreaming={isStreaming}
+        />
+      </I18nProvider>,
+    ),
+  );
+}
+
+it('keeps 50 columns enhanced but falls back at 51', () => {
+  for (const width of [50, 51]) {
+    const row = '|a'.repeat(width) + '|\n';
+    renderAssistant(row + row.replaceAll('a', '-') + row);
+    if (width === 51) expect(host.querySelectorAll('td')).toHaveLength(51);
+    expect(host.querySelectorAll('th[aria-sort]')).toHaveLength(
+      width === 50 ? 50 : 0,
+    );
+  }
+});
+
+it('leaves HTML export and readonly panes whole', () => {
+  const content = '|A|\n|-|\n' + '|b|\n'.repeat(501);
+  vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
+  try {
+    renderAssistant(content);
+    expect(host.querySelector('[data-table-page]')).toBeNull();
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(501);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  act(() =>
+    root.render(
+      <TranscriptRenderModeProvider value="readonly">
+        <Markdown content={content} source="assistant" />
+      </TranscriptRenderModeProvider>,
+    ),
+  );
+  expect(host.querySelector('[data-table-page]')).toBeNull();
+  expect(host.querySelectorAll('tbody tr')).toHaveLength(501);
+});
+
+it('keeps full Markdown exact and normalizes only TSV fields', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const source =
+    '\r\n  |A|B|\r\n|-|-|\r\n|=1+1|a\tb|\r\n|**@value**|a&#10;b&#13;c&#9;d|\r\n' +
+    '|ok|1|\r\n'.repeat(499);
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <AssistantMessage content={source} showFooterActions />
+        </I18nProvider>,
+      ),
+    );
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(100);
+    const input = typePage('6');
+    act(() => input.blur());
+    await act(async () =>
+      Array.from(host.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Copy Markdown')!
+        .click(),
+    );
+    expect(writeText).toHaveBeenLastCalledWith(source);
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('button[aria-label="Copy content"]')!
+        .click(),
+    );
+    expect(writeText).toHaveBeenLastCalledWith(
+      "A\tB\n'=1+1\ta b\n'@value\ta b c d" + '\nok\t1'.repeat(499),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('shares lazy text with reveal and invalidates it on source changes', () => {
+  const source = '|A|\n|-|\n' + '|ok|\n'.repeat(500) + '|$x^2$|';
+  renderAssistant(source);
+  const render = vi.spyOn(katex, 'render');
+  try {
+    expect(pagedTableText(host)?.endsWith('x^2')).toBe(true);
+    host.querySelector('input')!.dispatchEvent(
+      new CustomEvent('qwen:reveal-table-match', {
+        detail: { snippet: 'missing', matchStart: 0, matchEnd: 7 },
+      }),
+    );
+    expect(pagedTableText(host)?.endsWith('x^2')).toBe(true);
+    expect(render).toHaveBeenCalledTimes(1);
+    renderAssistant(source.replace('x^2', 'y^3'));
+    expect(pagedTableText(host)?.endsWith('y^3')).toBe(true);
+    expect(render).toHaveBeenCalledTimes(2);
+  } finally {
+    render.mockRestore();
+  }
+});
+
+it('validates page input and clamps after shrink', () => {
+  const source = '|A|\n|-|\n' + '|row|\n'.repeat(501);
+  renderAssistant(source + '|last|\n'.repeat(100));
+  const [prev, next] = host.querySelectorAll('button');
+  expect(prev.disabled).toBe(true);
+  for (const value of ['0', '-1', '2.5', '99', '2e0', '0x2', '']) {
+    const input = typePage(value);
+    act(() => input.blur());
+    expect(input.value).toBe('1');
+  }
+  const input = typePage('7');
+  act(() => input.blur());
+  expect(next.disabled).toBe(true);
+  renderAssistant(source);
+  expect(input.value).toBe('6');
+  expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
+});
+
+it('announces navigation, not streamed counts, and discards pending drafts', () => {
+  renderAssistant(text, true);
+  expect(
+    host.querySelector('[aria-live="polite"]')?.textContent ?? '',
+  ).not.toContain('501');
+  renderAssistant(text);
+  const [prev, next] = host.querySelectorAll('button');
+  const input = typePage('5');
+  act(() => next.click());
+  expect(input.value).toBe('2');
+  expect(host.querySelector('[aria-live="polite"]')?.textContent).toContain(
+    'Page 2 of 6',
+  );
+  typePage('4');
+  act(() => prev.click());
+  expect(input.value).toBe('1');
+  act(() => {
+    input.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }),
+    );
+  });
+  expect(host.querySelector('td strong')?.textContent).toBe('101');
+});
+
+it('distinguishes streaming, cell budget and ambiguous syntax', () => {
+  const row = '|x'.repeat(10) + '|\n';
+  const header = row + row.replaceAll('x', '-');
+  expect(
+    indexLargeTable(header + row.repeat(100), true, false),
+  ).toBeUndefined();
+  expect(indexLargeTable(header + row.repeat(149), true, false)?.size).toBe(
+    100,
+  );
+  expect(
+    indexLargeTable(header + row.repeat(500), false, false),
+  ).toBeUndefined();
+  expect(indexLargeTable('\n' + text, false, true)?.offsets).toHaveLength(501);
+  expect(indexLargeTable('    ' + text, false, true)).toBeUndefined();
+  expect(indexLargeTable(text + '\n|a\\|b|', false, true)).toBeUndefined();
+  expect(indexLargeTable(text + '\n|a|b|extra', false, true)).toBeUndefined();
+  expect(
+    indexLargeTable(text.replace('| A | B |', '| A |'), false, true),
+  ).toBeUndefined();
+  expect(
+    indexLargeTable(
+      '|A|\n|-|\n' + '|$\\alpha$ C:\\tmp|\n'.repeat(501),
+      false,
+      true,
+    )?.size,
+  ).toBe(100);
 });
 
 it('preserves the enhanced envelope and bounds wider basic pages', () => {

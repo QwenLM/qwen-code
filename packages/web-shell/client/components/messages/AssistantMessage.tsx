@@ -175,11 +175,12 @@ export const AssistantMessage = memo(function AssistantMessage({
       if (format === 'text') {
         const body = (copySource ?? contentRef).current;
         if (!body) return;
-        if (
-          typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
-          body.querySelector('[data-table-page]')
-        ) {
-          value = pagedTableText(displayContent);
+        const tableText =
+          typeof __QWEN_HTML_EXPORT__ === 'undefined'
+            ? pagedTableText(body)
+            : undefined;
+        if (tableText !== undefined) {
+          value = tableText;
         } else {
           const range = body.ownerDocument.createRange();
           range.selectNodeContents(body);
@@ -191,7 +192,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         .then(format === 'text' ? flashCopied : flashMarkdownCopied)
         .catch(warnClipboardWriteFailure);
     },
-    [content, displayContent, copySource, flashCopied, flashMarkdownCopied],
+    [content, copySource, flashCopied, flashMarkdownCopied],
   );
   // Clicking the lit icon clears the mark; clicking the other one switches it.
   const handleFeedback = useCallback(

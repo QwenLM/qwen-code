@@ -68,6 +68,7 @@ function renderMd(
   content: string,
   mode: TranscriptRenderMode = 'interactive',
   proxyConfig?: ImageProxyConfig,
+  assistant = false,
 ) {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -76,7 +77,10 @@ function renderMd(
     const inner = createElement(
       TranscriptRenderModeProvider,
       { value: mode },
-      createElement(Markdown, { content: nextContent }),
+      createElement(Markdown, {
+        content: nextContent,
+        source: assistant ? 'assistant' : undefined,
+      }),
     );
     const wrapped =
       nextConfig !== undefined
@@ -542,67 +546,107 @@ it('uses the sibling-subdomain daemon /image-proxy even when the page origin has
   }
 });
 
-it('recovers from an image decode onError when host replaces fetch for the same URL and token', async () => {
-  const { revokeObjectURL } = stubObjectUrls();
-  const badFetch = vi.fn(
-    async () =>
-      new Response(new Uint8Array([0x00, 0x01, 0x02]), {
-        status: 200,
-        headers: { 'content-type': 'image/png' },
-      }),
-  );
-  const goodFetch = vi.fn(
-    async () =>
-      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
-        status: 200,
-        headers: { 'content-type': 'image/png' },
-      }),
-  );
+it.each([
+  '![shot](https://example.com/decode.png)',
+  '|A|\n|-|\n|![shot](https://example.com/decode.png)|\n' +
+    '|other|\n'.repeat(500),
+])(
+  'recovers from an image decode onError when host replaces fetch for the same URL and token (#%#)',
+  async (content) => {
+    const { revokeObjectURL } = stubObjectUrls();
+    const badFetch = vi.fn(
+      async () =>
+        new Response(new Uint8Array([0x00, 0x01, 0x02]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+    );
+    const goodFetch = vi.fn(
+      async () =>
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+    );
 
+    const { container, rerender, unmount } = renderMd(
+      content,
+      'interactive',
+      {
+        baseUrl: window.location.origin,
+        token: 'same-token',
+        fetch: badFetch,
+      },
+      true,
+    );
+    if (content.startsWith('|'))
+      expect(container.querySelector('[data-table-page]')).not.toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const firstImg = container.querySelector('img');
+    expect(firstImg?.getAttribute('src')).toBe('blob:test-image-1');
+
+    // Simulate browser decode failure on the first blob URL.
+    act(() => {
+      firstImg?.dispatchEvent(new Event('error'));
+    });
+    expect(container.querySelector('img')).toBeNull();
+    expect(
+      container.querySelector('[class*="imageFallback"]')?.textContent,
+    ).toBe('shot');
+
+    // Swap only the host-provided fetch (same URL, same baseUrl, same token).
+    rerender(content, {
+      baseUrl: window.location.origin,
+      token: 'same-token',
+      fetch: goodFetch,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+    expect(goodFetch).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[class*="imageFallback"]')).toBeNull();
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+      'blob:test-image-2',
+    );
+
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-2');
+  },
+);
+
+it('retries a failed paged blob through the direct proxy after a host change', async () => {
+  stubObjectUrls();
+  const content =
+    '|A|\n|-|\n|![shot](https://example.com/decode.png)|\n' +
+    '|other|\n'.repeat(500);
   const { container, rerender, unmount } = renderMd(
-    '![shot](https://example.com/decode.png)',
+    content,
     'interactive',
     {
       baseUrl: window.location.origin,
-      token: 'same-token',
-      fetch: badFetch,
+      fetch: async () => new Response(null, { status: 404 }),
     },
+    true,
   );
-  await act(async () => {
-    await Promise.resolve();
-  });
-
-  const firstImg = container.querySelector('img');
-  expect(firstImg?.getAttribute('src')).toBe('blob:test-image-1');
-
-  // Simulate browser decode failure on the first blob URL.
-  act(() => {
-    firstImg?.dispatchEvent(new Event('error'));
-  });
-  expect(container.querySelector('img')).toBeNull();
-  expect(container.querySelector('[class*="imageFallback"]')?.textContent).toBe(
-    'shot',
-  );
-
-  // Swap only the host-provided fetch (same URL, same baseUrl, same token).
-  rerender('![shot](https://example.com/decode.png)', {
-    baseUrl: window.location.origin,
-    token: 'same-token',
-    fetch: goodFetch,
-  });
-  await act(async () => {
-    await Promise.resolve();
-  });
-
-  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
-  expect(goodFetch).toHaveBeenCalledTimes(1);
-  expect(container.querySelector('[class*="imageFallback"]')).toBeNull();
-  expect(container.querySelector('img')?.getAttribute('src')).toBe(
-    'blob:test-image-2',
-  );
-
-  unmount();
-  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-2');
+  try {
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-markdown-image-alt]')?.textContent,
+    ).toBe('shot');
+    rerender(content, { baseUrl: window.location.origin });
+    expect(container.querySelector('img')?.getAttribute('src')).toContain(
+      '/image-proxy',
+    );
+  } finally {
+    unmount();
+  }
 });
 
 it('leaves remote image URLs untouched in readonly transcript mode', () => {

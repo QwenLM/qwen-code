@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual';
 import { Markdown } from './messages/Markdown';
+import { createConversationSearchSnippet } from '../utils/conversation-search-snippet';
 import { I18nProvider } from '../i18n';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 
@@ -157,6 +158,172 @@ describe('useMessageLocate', () => {
       },
     };
   }
+
+  it('reveals a raw formula search hit even when the visible text differs', () => {
+    const content =
+      '|A|\n|-|\n|x&#94;2|\n' +
+      '|other|\n'.repeat(499) +
+      '|' +
+      'a'.repeat(70) +
+      '$x^2$' +
+      'b'.repeat(150) +
+      '|';
+    const h = mountHarness(content);
+    h.renderRow();
+    act(() => {
+      h.getApi().flashMessage(
+        {
+          messageId: 'a1',
+          searchMatch: createConversationSearchSnippet(content, 'x^2')!,
+        },
+        'row-a1',
+        1,
+        0,
+      );
+      vi.advanceTimersByTime(20);
+    });
+    tick();
+    expect(host.querySelector('input')?.value).toBe('6');
+    expect(host.querySelector('.katex-html')?.textContent).toBe('x2');
+  });
+
+  it('locates visible KaTeX rather than matching hidden image alt text', () => {
+    const h = mountHarness(
+      '|A|\n|-|\n|![x2](/images/x.png)|\n' +
+        '|other|\n'.repeat(499) +
+        '|$x^2$|',
+    );
+    h.renderRow();
+    expect(host.querySelector('img[alt="x2"]')).not.toBeNull();
+    act(() => {
+      h.getApi().flashMessage(
+        {
+          messageId: 'a1',
+          searchMatch: { snippet: 'x2', matchStart: 0, matchEnd: 2 },
+        },
+        'row-a1',
+        1,
+        0,
+      );
+      vi.advanceTimersByTime(20);
+    });
+    tick();
+    expect(host.querySelector('input')?.value).toBe('6');
+    expect(highlights.get('qwen-conversation-search')?.size).toBe(1);
+  });
+
+  it('scores visible relative-image fallback text against earlier math', () => {
+    const h = mountHarness(
+      '|A|\n|-|\n|$x^2$|\n' +
+        '|other|\n'.repeat(499) +
+        '|target ![x2](./x.png)|',
+    );
+    h.renderRow();
+    act(() => {
+      h.getApi().flashMessage(
+        {
+          messageId: 'a1',
+          searchMatch: { snippet: 'target x2', matchStart: 7, matchEnd: 9 },
+        },
+        'row-a1',
+        1,
+        0,
+      );
+      vi.advanceTimersByTime(20);
+    });
+    tick();
+    expect(host.querySelector('input')?.value).toBe('6');
+    expect(host.querySelector('[data-markdown-image-alt]')?.textContent).toBe(
+      'x2',
+    );
+    expect(highlights.get('qwen-conversation-search')?.size).toBe(1);
+  });
+
+  it('restores a previously failed image label when jumping from a duplicate on another page', () => {
+    const h = mountHarness(
+      '|A|\n|-|\n|First copy of retry backoff.|\n' +
+        '|other|\n'.repeat(499) +
+        '|Second copy of ![retry backoff](</images/缺失 file.png>) with jitter.|',
+    );
+    h.renderRow();
+    const input = host.querySelector('input')!;
+    function go(value: string) {
+      input.focus();
+      act(() => {
+        input.value = value;
+        input.blur();
+      });
+    }
+    h.flash();
+    tick();
+    expect(input.value).toBe('1');
+    tick(1600);
+    go('6');
+    act(() => {
+      host.querySelector('img')!.dispatchEvent(new Event('error'));
+    });
+    expect(host.querySelector('[data-markdown-image-alt]')?.textContent).toBe(
+      'retry backoff',
+    );
+    go('1');
+    h.flash();
+    tick();
+    expect(input.value).toBe('6');
+    const [range] = [...highlights.get('qwen-conversation-search')!.ranges];
+    expect(range.toString()).toBe('retry backoff');
+    expect(
+      range.startContainer.parentElement?.closest('td')?.textContent,
+    ).toContain('Second copy');
+  });
+
+  it('locates the displayed encoded relative path with empty alt', () => {
+    const h = mountHarness(
+      '|A|\n|-|\n' + '|other|\n'.repeat(500) + '|![](<./缺失 file.png>)|',
+    );
+    h.renderRow();
+    const input = host.querySelector('input')!;
+    function go(value: string) {
+      input.focus();
+      act(() => {
+        input.value = value;
+        input.blur();
+      });
+    }
+    go('6');
+    const snippet = host.querySelector(
+      '[data-markdown-image-alt]',
+    )!.textContent!;
+    expect(snippet).toContain('%20');
+    go('1');
+    act(() => {
+      h.getApi().flashMessage(
+        {
+          messageId: 'a1',
+          searchMatch: { snippet, matchStart: 0, matchEnd: snippet.length },
+        },
+        'row-a1',
+        1,
+        0,
+      );
+      vi.advanceTimersByTime(20);
+    });
+    tick();
+    expect(input.value).toBe('6');
+    expect(highlights.get('qwen-conversation-search')?.size).toBe(1);
+  });
+
+  it('can still reveal a local image fallback path', () => {
+    const h = mountHarness(
+      '|A|\n|-|\n' +
+        '|other|\n'.repeat(500) +
+        '|![label](</tmp/retry backoff.png>)|',
+    );
+    h.renderRow();
+    h.flash();
+    tick();
+    expect(host.querySelector('input')?.value).toBe('6');
+    expect(highlights.get('qwen-conversation-search')?.size).toBe(1);
+  });
 
   it('keeps row boundaries when a cell contains a decoded newline', () => {
     const h = mountHarness(
