@@ -88,6 +88,16 @@ async function toggle(id = 'a') {
   });
 }
 
+const cardRow = () =>
+  document.querySelector('[data-web-shell-workspace-overview="extensions"]');
+async function focusHeader() {
+  const header = host.querySelector('[data-managed-workspace="a"] button')!;
+  await act(async () => header.focus());
+  await act(
+    async () => new Promise<void>((resolve) => setTimeout(resolve, 350)),
+  );
+}
+
 function action() {
   const menu = document.querySelector('[role="menu"]')!;
   return Array.from(
@@ -100,6 +110,8 @@ it.each([
   {},
   { supported: 'true', extensions: [] },
   { supported: true },
+  { supported: true, extensions: { length: 2 } },
+  { supported: true, extensions: 'ab' },
 ])('hides unconfirmed catalogs: %j', async (catalog) => {
   list.mockResolvedValue(catalog);
   await render();
@@ -115,6 +127,7 @@ it.each([
       .querySelector('[role="menu"]')
       ?.firstElementChild?.getAttribute('role'),
   ).toBe('menuitem');
+  expect(document.querySelectorAll('[role="separator"]')).toHaveLength(0);
 });
 
 it('retries after failure and manages a supported empty catalog without hover', async () => {
@@ -180,4 +193,19 @@ it('keeps extensions reachable on a workspace that cannot be removed', async () 
   expect(menu.textContent).not.toContain('Remove');
   await act(async () => action()!.click());
   expect(manage).toHaveBeenCalledOnce();
+});
+
+it('hides a catalog the details card cannot confirm', async () => {
+  list.mockResolvedValue({ supported: 'true', extensions: [] });
+  await render();
+  await focusHeader();
+  expect(cardRow()).toBeNull();
+});
+
+it('keeps a supported empty catalog actionable on the details card', async () => {
+  list.mockResolvedValue(empty);
+  await render();
+  await focusHeader();
+  expect(cardRow()?.tagName).toBe('BUTTON');
+  expect(cardRow()?.textContent).toContain('0');
 });
