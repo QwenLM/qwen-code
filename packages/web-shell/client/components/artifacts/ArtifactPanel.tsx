@@ -214,7 +214,10 @@ import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
-import { filePreviewLocationAnchor } from './file-preview-location';
+import {
+  applyFilePreviewLocation,
+  locatedPreviewKind,
+} from './file-preview-location';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
@@ -1889,7 +1892,7 @@ export function ArtifactPanel({
                 }
                 previewKind={
                   sourceHtmlPreview ||
-                  activeTab.location ||
+                  locatedPreviewKind(activeTab) ||
                   (activeTab.previewOnly &&
                     !attachmentPreview &&
                     !isDelimitedTableFile(
@@ -5490,13 +5493,7 @@ function FileArtifactPreview({
       setRenderError(err instanceof Error ? err.message : String(err));
       return undefined;
     }
-    const anchor = filePreviewLocationAnchor(view.state.doc, location);
-    if (anchor !== undefined) {
-      view.dispatch({
-        selection: { anchor },
-        effects: EditorView.scrollIntoView(anchor, { y: 'center' }),
-      });
-    }
+    applyFilePreviewLocation(view, location);
     return () => view.destroy();
   }, [content, sourceRenderer, location]);
 

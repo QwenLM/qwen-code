@@ -219,6 +219,32 @@ describe('ArtifactPanel located file previews', () => {
     const view = editorView();
     expect(view.state.doc.toString()).toBe(content);
   });
+
+  it('keeps located image files on the image preview path', async () => {
+    mocks.actions.stat.mockResolvedValue({
+      kind: 'stat',
+      path: 'logo.png',
+      type: 'file',
+      sizeBytes: 0,
+      modifiedMs: 1,
+    });
+    mocks.actions.readFileBytes.mockResolvedValue({
+      contentBase64: '',
+      offset: 0,
+      returnedBytes: 0,
+      sizeBytes: 0,
+    });
+    await renderPanel(
+      [fileTab('logo.png', { line: 1, column: 1 })],
+      'file:logo.png',
+    );
+    expect(container.querySelector('.cm-editor')).toBeNull();
+    expect(mocks.actions.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(mocks.actions.readFileBytes).toHaveBeenCalledWith(
+      'logo.png',
+      expect.anything(),
+    );
+  });
 });
 
 describe('ArtifactPanel terminal link ownership', () => {
