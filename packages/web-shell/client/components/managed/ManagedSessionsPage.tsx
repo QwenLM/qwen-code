@@ -54,7 +54,6 @@ import {
 } from '../../hooks/useComposerCore';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { Spinner } from '../ui/spinner';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { createManagedMessageProjector } from './managed-session-messages';
 import {
@@ -77,9 +76,12 @@ import {
 } from './ManagedSessionActions';
 import { ManagedSessionHooksDialog } from './ManagedSessionHooksDialog';
 import {
-  useManagedSessionLifecycle,
-  type ManagedLifecycleState,
-} from './use-managed-session-lifecycle';
+  ManagedSessionLifecycleStatusBanner,
+  fallbackLifecycleStateFromSummary,
+  lifecycleCodeText,
+  managedSessionStateLabel,
+} from './ManagedSessionLifecycleStatus';
+import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
 import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { downloadManagedSession } from './managed-session-export';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
@@ -152,7 +154,6 @@ import {
   canRetryManagedLifecycleOperation,
   isManagedSessionRunning,
   isManagedSessionTransitioningLifecycle,
-  managedSessionDisplayLifecycleState,
 } from './managed-agent-provider';
 import { ManagedRightPanel } from './ManagedRightPanel';
 import {
@@ -242,69 +243,6 @@ import {
 
 interface ManagedSessionListError {
   readonly httpError?: JavaManagedAgentHttpError;
-}
-
-function fallbackLifecycleStateFromSummary(
-  summary?: ManagedAgentSessionSummary,
-): ManagedLifecycleState | undefined {
-  if (
-    !summary ||
-    (summary.lifecycleStatus !== 'closing' &&
-      summary.lifecycleStatus !== 'deleting')
-  ) {
-    return undefined;
-  }
-  const op = summary.lifecycleOperation;
-  if (
-    op &&
-    op.status !== 'completed' &&
-    (op.type === 'close' || op.type === 'delete')
-  ) {
-    return {
-      action: op.type,
-      kind: op.type,
-      status: op.status,
-      busy: op.status === 'pending' || op.status === 'running',
-      canConfirm: false,
-      code: op.failureCode ?? undefined,
-    };
-  }
-  const action = summary.lifecycleStatus === 'deleting' ? 'delete' : 'close';
-  return {
-    action,
-    kind: action,
-    status: 'running',
-    busy: true,
-    canConfirm: false,
-  };
-}
-
-function lifecycleCodeText(code: string, t: (key: string) => string): string {
-  if (code === 'turn_active') return t('managed.lifecycle.stopFirst');
-  if (code === 'storage_unavailable')
-    return t('managed.lifecycle.storageUnavailable');
-  if (code === 'workspace_busy')
-    return `${t('managed.lifecycle.workspaceBusy')} (${code})`;
-  return code;
-}
-
-function currentLifecycleBannerTitle(
-  state: ManagedLifecycleState,
-  t: (key: string) => string,
-): string {
-  const kind =
-    state.kind ?? (state.action === 'close_archive' ? 'close' : state.action);
-  if (state.status === 'failed') {
-    if (kind === 'close') return t('managed.lifecycle.closeFailed');
-    if (kind === 'delete') return t('managed.lifecycle.deleteFailed');
-    return `${t(`managed.lifecycle.${state.action}`)}: ${t('managed.lifecycle.failed')}`;
-  }
-  if (state.status === 'unconfirmed') {
-    return `${t(`managed.lifecycle.${state.action}`)}: ${t('managed.lifecycle.unconfirmed')}`;
-  }
-  if (kind === 'close') return t('managed.lifecycle.closingInProgress');
-  if (kind === 'delete') return t('managed.lifecycle.deletingInProgress');
-  return `${t(`managed.lifecycle.${state.action}`)}: ${t(`managed.lifecycle.${state.status}`)}`;
 }
 
 export function ManagedSessionsPage({
@@ -3507,18 +3445,11 @@ function ManagedSessionsContent({
                       {current.title || session.sessionId}
                     </span>
                     <span className="block text-xs text-muted-foreground">
-                      {(() => {
-                        const displayLifecycle =
-                          managedSessionDisplayLifecycleState(
-                            current,
-                            lifecycle.states[current.sessionId],
-                          );
-                        return t(
-                          displayLifecycle
-                            ? `managed.sessionState.${displayLifecycle}`
-                            : `managed.phase.${current.phase}`,
-                        );
-                      })()}
+                      {managedSessionStateLabel(
+                        current,
+                        lifecycle.states[current.sessionId],
+                        t,
+                      )}
                     </span>
                   </span>
                 </Button>
@@ -4120,91 +4051,13 @@ function ManagedSessionsContent({
             </div>
           )}
           {sessionId && currentLifecycleState && (
-            <div
-              role={
-                currentLifecycleState.status === 'failed' ? 'alert' : 'status'
-              }
-              data-managed-lifecycle-status={currentLifecycleState.status}
-              data-managed-lifecycle-action={currentLifecycleState.action}
-              className={`${pageStyles.sessionNoticeBand} my-1 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
-                currentLifecycleState.status === 'failed'
-                  ? 'border-destructive/40 bg-destructive/5 text-foreground'
-                  : 'border-border/70 bg-muted/30 text-foreground'
-              }`}
-            >
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                {currentLifecycleState.busy && (
-                  <Spinner
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                )}
-                <span
-                  className={
-                    currentLifecycleState.status === 'failed'
-                      ? 'font-medium text-destructive'
-                      : 'font-medium text-foreground'
-                  }
-                >
-                  {currentLifecycleBannerTitle(currentLifecycleState, t)}
-                </span>
-                {currentLifecycleState.status === 'recovery_blocked' &&
-                  (currentLifecycleState.kind === 'close' ||
-                    currentLifecycleState.kind === 'delete') && (
-                    <span className="text-muted-foreground">
-                      {t('managed.lifecycle.recovery_blocked')}
-                    </span>
-                  )}
-                {currentLifecycleState.action === 'close_archive' &&
-                  currentLifecycleState.kind === 'archive' &&
-                  ['failed', 'unconfirmed'].includes(
-                    currentLifecycleState.status,
-                  ) && (
-                    <span className="text-muted-foreground">
-                      {t('managed.lifecycle.archiveIncomplete')}
-                    </span>
-                  )}
-                {currentLifecycleState.code && (
-                  <span className="text-muted-foreground">
-                    {lifecycleCodeText(currentLifecycleState.code, t)}
-                  </span>
-                )}
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {currentLifecycleState.code === 'turn_active' && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={!interactive}
-                    onClick={() => void cancel()}
-                  >
-                    {t('managed.cancel')}
-                  </Button>
-                )}
-                {currentLifecycleState.canConfirm &&
-                  !currentLifecycleState.busy &&
-                  (currentLifecycleState.status !== 'failed' ||
-                    canRetryManagedLifecycleOperation(
-                      summary,
-                      currentLifecycleState,
-                    )) && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={!interactive}
-                      onClick={() => lifecycle.confirm(sessionId)}
-                    >
-                      {t(
-                        currentLifecycleState.status === 'failed'
-                          ? 'managed.lifecycle.retry'
-                          : 'managed.lifecycle.confirm',
-                      )}
-                    </Button>
-                  )}
-              </div>
-            </div>
+            <ManagedSessionLifecycleStatusBanner
+              state={currentLifecycleState}
+              summary={summary}
+              interactive={interactive}
+              onCancel={() => void cancel()}
+              onConfirm={() => lifecycle.confirm(sessionId)}
+            />
           )}
           {provider.workspaceBinding &&
             (!sessionId || workspaceCreationOpen) && (
