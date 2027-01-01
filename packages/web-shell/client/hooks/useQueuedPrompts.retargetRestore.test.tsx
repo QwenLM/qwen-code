@@ -15,6 +15,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { getTranslator } from '../i18n';
+import { QueueRemovalReceipts } from './queued-prompt-owner';
 import {
   useQueuedPrompts,
   type UseQueuedPromptsResult,
@@ -36,6 +37,20 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
   };
 });
 
+it('retains live receipts until the corresponding owner reconciles', () => {
+  const receipts = new QueueRemovalReceipts();
+  const onRemoved = vi.fn();
+  for (let i = 0; i <= 200; i++) {
+    receipts.stash(String(i), [
+      { id: i, text: 'sync', serverPromptId: 'same-id', onRemoved },
+    ]);
+  }
+  receipts.reconciled('1');
+  expect(receipts.take('1', 'same-id')).toBeUndefined();
+  expect(receipts.take('0', 'same-id')).toBe(onRemoved);
+  expect(receipts.take('0', 'same-id')).toBeUndefined();
+});
+
 describe('useQueuedPrompts generated prompt restore guard', () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
@@ -49,6 +64,97 @@ describe('useQueuedPrompts generated prompt restore guard', () => {
     container = null;
     vi.restoreAllMocks();
   });
+
+  it.each(['mid-turn', 'promoted'])(
+    'restores the removal receipt only for the original session (%s)',
+    async (mode) => {
+      const onRemoved = vi.fn();
+      const onAdmitted = vi.fn();
+      const text = 'Retarget verification';
+      let id = '';
+      let promoted = false;
+      const sessionActions = {
+        enqueueMidTurnMessage: vi.fn(
+          async (_text: string, options: { messageId: string }) => {
+            id = options.messageId;
+            return { accepted: true, messageId: id };
+          },
+        ),
+        getPendingPrompts: vi.fn(async () => ({
+          pendingPrompts: promoted
+            ? [{ promptId: id, text, state: 'queued' }]
+            : [],
+        })),
+        getMidTurnMessages: vi.fn(async () => ({
+          messages: id && !promoted ? [{ messageId: id, text }] : [],
+          settledMessageIds: [],
+          promotedMessageIds: promoted ? [id] : [],
+        })),
+        removeMidTurnMessage: vi.fn().mockResolvedValue({ removed: true }),
+        removePendingPrompt: vi.fn().mockResolvedValue({ removed: true }),
+      } as unknown as DaemonSessionActions;
+      const store = createDaemonTranscriptStore();
+      let api: UseQueuedPromptsResult;
+      function Harness({ sessionId }: { sessionId: string }) {
+        api = useQueuedPrompts({
+          connected: true,
+          sessionId,
+          workspaceCwd: '/workspace',
+          canMutateMidTurn: true,
+          canQueryMidTurn: true,
+          canQueryPendingPrompts: true,
+          canInjectMidTurnMedia: false,
+          streamingState: 'responding',
+          sessionHasActivePrompt: true,
+          sessionActions,
+          store,
+          editorRef: { current: null },
+          reportError: vi.fn(),
+          t: getTranslator('en'),
+        });
+        return null;
+      }
+      container = document.createElement('div');
+      root = createRoot(container);
+      const render = (sessionId: string) =>
+        act(async () => {
+          root!.render(<Harness sessionId={sessionId} />);
+        });
+      const remove = () =>
+        act(async () => {
+          api.removeQueuedPrompt(api.queuedPrompts[0]!.id);
+        });
+      await render('a');
+      await act(async () => {
+        api.enqueuePrompt(
+          text,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          onAdmitted,
+          text,
+          undefined,
+          undefined,
+          onRemoved,
+          { restoreOnFailure: false },
+        );
+      });
+      expect(onAdmitted).toHaveBeenCalledOnce();
+      expect(api!.queuedPrompts[0]?.midTurnMessageId).toBe(id);
+      await render('b');
+      await remove();
+      expect(onRemoved).not.toHaveBeenCalled();
+      promoted = mode === 'promoted';
+      await render('a');
+      expect(api!.queuedPrompts[0]).toMatchObject(
+        promoted ? { serverPromptId: id } : { midTurnMessageId: id },
+      );
+      await remove();
+      expect(onRemoved).toHaveBeenCalledOnce();
+      expect(onAdmitted).toHaveBeenCalledOnce();
+    },
+  );
 
   it('keeps a failed generated request out of the user draft', async () => {
     const setText = vi.fn();

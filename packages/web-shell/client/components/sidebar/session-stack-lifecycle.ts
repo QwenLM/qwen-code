@@ -679,6 +679,25 @@ const ACTIONABLE_STATES: readonly StackLifecycleState[] = [
   'upstream-blocked',
 ];
 
+// Display ordering drops cycle edges. Both sync entry points need all paths,
+// including weaker evidence and the current header snapshot outside the page.
+function stackUpstreams(
+  workspace: readonly StackSession[],
+  current: StackSession,
+) {
+  const { edges } = collectStackCandidates(
+    workspace.includes(current) ? workspace : [...workspace, current],
+  );
+  const upstreamOf = new Map<string, string[]>();
+  for (const { downstream, upstream } of edges) {
+    if (downstream === upstream) continue;
+    const ids = upstreamOf.get(downstream);
+    if (ids) ids.push(upstream);
+    else upstreamOf.set(downstream, [upstream]);
+  }
+  return upstreamOf;
+}
+
 /**
  * Sessions in `anchor`'s workspace that sit directly downstream of it and need
  * attention. The anchor's own upstream chain is excluded, so a dependency cycle
@@ -692,17 +711,7 @@ export function collectStackDownstream(
   const workspace = sessions
     .filter(isStackSession)
     .filter((session) => session.workspaceCwd === anchor.workspaceCwd);
-  // Display order drops one edge per cycle. Exclusion needs every path,
-  // including weaker evidence and the header's own snapshot of the anchor.
-  const { edges } = collectStackCandidates(
-    workspace.includes(anchor) ? workspace : [...workspace, anchor],
-  );
-  const upstreamOf = new Map<string, string[]>();
-  for (const { downstream, upstream } of edges) {
-    const ids = upstreamOf.get(downstream);
-    if (ids) ids.push(upstream);
-    else upstreamOf.set(downstream, [upstream]);
-  }
+  const upstreamOf = stackUpstreams(workspace, anchor);
   const excluded = new Set([anchor.sessionId]);
   for (const id of excluded) {
     for (const upstream of upstreamOf.get(id) ?? []) excluded.add(upstream);
@@ -770,16 +779,23 @@ function upstreamChainCycles(
   target: StackSession,
   upstream: StackSession,
 ): boolean {
-  const seen = new Set<string>();
-  let current: StackSession | undefined = upstream;
-  while (current) {
-    if (current.sessionId === target.sessionId || seen.has(current.sessionId)) {
-      return true;
-    }
-    seen.add(current.sessionId);
-    current = resolveUpstreamEdge(sessions, current)?.upstream;
+  const workspace = sessions
+    .filter(isStackSession)
+    .filter((session) => session.workspaceCwd === target.workspaceCwd);
+  const upstreamOf = stackUpstreams(workspace, target);
+  // A shared ancestor on two dependency paths is not itself a cycle.
+  const path = new Set([target.sessionId]);
+  const done = new Set<string>();
+  function cycles(id: string): boolean {
+    if (path.has(id)) return true;
+    if (done.has(id)) return false;
+    path.add(id);
+    if (upstreamOf.get(id)?.some(cycles)) return true;
+    path.delete(id);
+    done.add(id);
+    return false;
   }
-  return false;
+  return cycles(upstream.sessionId);
 }
 
 export function pendingRetarget(

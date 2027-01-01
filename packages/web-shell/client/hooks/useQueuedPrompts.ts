@@ -52,6 +52,11 @@ import {
   toStoreImages,
 } from './useQueuedPrompts-media';
 import { onceCallback, removeInjectedFromQueue } from '../midTurnDedup';
+import {
+  queueOwnerKey,
+  QueueRemovalReceipts,
+  resolveStashKey,
+} from './queued-prompt-owner';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import { hasStaleLocalFile } from '../utils/composerTag';
 import { MAX_REPLY_QUOTES_PER_MESSAGE } from '../utils/reply-quote';
@@ -138,37 +143,6 @@ interface UseQueuedPromptsArgs {
 class PromptDispatchBlockedError extends Error {}
 
 const MAX_COMPLETED_PROMPT_IDS = 100;
-
-function queueOwnerKey(
-  workspaceCwd: string | undefined,
-  sessionId: string | undefined,
-): string | undefined {
-  return sessionId ? `${workspaceCwd ?? ''}\u0000${sessionId}` : undefined;
-}
-
-/**
- * Resolve the stash key holding `sessionId`'s prompts as of NOW.
- *
- * The workspace half of an owner key can resolve — or change — at any time, and
- * the owner-change effect relocates the whole stash onto the new key and
- * deletes the old one. A key captured when an insert started can therefore be
- * gone by the time that insert settles; writing through it would silently drop
- * the update. Session ids are unique (the same invariant the relocation itself
- * relies on), so any stash whose session half matches belongs to this session.
- */
-function resolveStashKey(
-  stash: ReadonlyMap<string, QueuedPrompt[]>,
-  capturedKey: string | undefined,
-  sessionId: string | undefined,
-): string | undefined {
-  if (capturedKey !== undefined && stash.has(capturedKey)) return capturedKey;
-  if (!sessionId) return capturedKey;
-  const suffix = `\u0000${sessionId}`;
-  for (const key of stash.keys()) {
-    if (key.endsWith(suffix)) return key;
-  }
-  return capturedKey;
-}
 
 function isLocallyHeldPrompt(prompt: QueuedPrompt): boolean {
   return (
@@ -524,6 +498,7 @@ export function useQueuedPrompts({
       ownerTokenRef.current === token && token.snapshot.isCurrent(),
   );
   const queuedPromptsOwnerRef = useRef(ownerToken);
+  const removalReceipts = useRef(new QueueRemovalReceipts());
   /**
    * Prompts the serial release chain has stamped `submitting` but not yet
    * handed to `submitPendingPrompt`. Each link drops its own id as it fires,
@@ -968,6 +943,10 @@ export function useQueuedPrompts({
           id: nextQueuedPromptIdRef.current++,
           sessionId: targetSessionId,
           text: serverPrompt.text,
+          onRemoved: removalReceipts.current.take(
+            queueOwnerKey(latestWorkspaceCwdRef.current, targetSessionId),
+            serverPrompt.promptId,
+          ),
           ...(serverImages ? { images: serverImages } : {}),
           ...(serverFiles ? { files: serverFiles } : {}),
           serverPromptId: serverPrompt.promptId,
@@ -1556,6 +1535,10 @@ export function useQueuedPrompts({
           id: nextQueuedPromptIdRef.current++,
           sessionId: targetSessionId,
           text: message.text,
+          onRemoved: removalReceipts.current.take(
+            queueOwnerKey(latestWorkspaceCwdRef.current, targetSessionId),
+            message.messageId,
+          ),
           ...(images ? { images } : {}),
           ...(files ? { files } : {}),
           // A hydration-failure placeholder in the snapshot means the row's
@@ -1662,6 +1645,12 @@ export function useQueuedPrompts({
         pendingResult.status === 'refreshed',
       );
       pruneMissingMidTurnRows(waitingIds, targetSessionId);
+      // Both queues have now reattached receipts for every surviving row.
+      if (pendingResult.status === 'refreshed') {
+        removalReceipts.current.reconciled(
+          queueOwnerKey(latestWorkspaceCwdRef.current, targetSessionId),
+        );
+      }
       return snapshot;
     },
     [
@@ -1794,6 +1783,7 @@ export function useQueuedPrompts({
       }
     }
     if (previousOwnerKey) {
+      removalReceipts.current.stash(previousOwnerKey, queuedPromptsRef.current);
       const heldPrompts = queuedPromptsRef.current
         .filter(
           (prompt) =>
@@ -2197,11 +2187,16 @@ export function useQueuedPrompts({
         }
         if (!midTurn?.started)
           midTurnAdmissionCallbacksRef.current.delete(promptId);
-        queuedPromptsRef.current
-          .find(
-            (row) => (row.serverPromptId ?? row.midTurnMessageId) === promptId,
-          )
-          ?.onRemoved?.();
+        const row = queuedPromptsRef.current.find(
+          (item) => (item.serverPromptId ?? item.midTurnMessageId) === promptId,
+        );
+        const onRemoved =
+          row?.onRemoved ??
+          removalReceipts.current.take(
+            queueOwnerKey(latestWorkspaceCwdRef.current, sessionId),
+            promptId,
+          );
+        onRemoved?.();
         hideSettledServerPrompt(promptId);
         const callback = completionCallbacksRef.current.get(promptId);
         completionCallbacksRef.current.delete(promptId);
