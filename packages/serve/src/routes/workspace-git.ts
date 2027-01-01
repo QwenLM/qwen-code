@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import * as path from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { getGitWorkingTreeStatus } from '@qwen-code/qwen-code-core/utils/gitDiff.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -118,14 +119,24 @@ export function registerWorkspaceQualifiedGitRoutes(
       res.status(400).json({ error: 'invalid_paths', code: 'invalid_paths' });
       return;
     }
+    let deferredRelative = '';
     const cwd = await resolveSessionManagedGitCwdForRoute(
       req,
       res,
       runtime,
       route,
       deps.sendBridgeError,
+      {
+        materialize: false,
+        onDeferredSubdirectory: (relative) => {
+          deferredRelative = relative.split(path.sep).join('/');
+        },
+      },
     );
     if (cwd === undefined || res.destroyed) return;
+    const queryPaths = deferredRelative
+      ? paths.map((entry) => path.posix.join(deferredRelative, entry))
+      : paths;
     const abort = new AbortController();
     const onClose = () => {
       if (!res.writableEnded) abort.abort();
@@ -135,13 +146,23 @@ export function registerWorkspaceQualifiedGitRoutes(
       runtime.generationGuard?.assertOpen();
       const ignoredPaths = await getGitIgnoredPaths(
         cwd,
-        paths,
+        queryPaths,
         runtime.env.effectiveEnv ??
           (runtime.env.mode === 'parent-process' ? deps.daemonEnv : {}),
         abort.signal,
       );
       runtime.generationGuard?.assertOpen();
-      if (!res.destroyed) res.json({ v: 1, ignoredPaths });
+      if (!res.destroyed) {
+        if (deferredRelative) {
+          // Callers match original strings. In particular, "dist/" and "dist"
+          // have different Git ignore semantics.
+          const ignored = new Set(ignoredPaths);
+          const matches = paths.filter((_, i) => ignored.has(queryPaths[i]!));
+          res.json({ v: 1, ignoredPaths: [...new Set(matches)] });
+        } else {
+          res.json({ v: 1, ignoredPaths });
+        }
+      }
     } catch (error) {
       if (!res.destroyed && !sendGenerationClosedError(res, error)) {
         res.status(503).json({

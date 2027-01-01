@@ -49,6 +49,7 @@ import {
 } from '../hosted-approval-selection.js';
 import { ChannelGenerationStaleError } from '../hosted-channel-session.js';
 import { ChildMessagesPendingError } from '../hosted-child-agent-session.js';
+import { applyHostedDelegationOperation } from '../hosted-session-delegation.js';
 import { HOSTED_UUID } from '../hosted-file-history.js';
 import { readHostedTurnModelSelection } from '../hosted-model-selection.js';
 import { settlePendingMonitorInputs } from '../hosted-monitor-wake.js';
@@ -66,6 +67,7 @@ import {
   SESSION_MESSAGE_INPUT_SOURCE,
   SessionMessageNotReadyError,
 } from '../hosted-session-message-session.js';
+import { readHostedWakeSettings } from '../hosted-turn-settings.js';
 import { pendingSessionInputs } from '../hosted-wake-intake.js';
 import {
   error,
@@ -233,6 +235,7 @@ export function childAgentsOf(session: HostedSession) {
         const modelSelection = await readHostedTurnModelSelection(
           session.managed,
           promptId,
+          () => readHostedWakeSettings(session, promptId),
         );
         const parentMode =
           selection.mode === 'auto' ? ('default' as const) : selection.mode;
@@ -288,12 +291,24 @@ export function childAgentsOf(session: HostedSession) {
         const active = session.active;
         if (!active) return () => undefined;
         active.childWaits = (active.childWaits ?? 0) + 1;
+        active.childWaitStarted?.();
         return () => {
           active.childWaits = (active.childWaits ?? 1) - 1;
         };
       },
       queueConsumption: (childRunId: string) =>
         session.childConsumption.add(childRunId),
+      ...((session.crossWorkspaceDelegation ||
+        session.sameWorkspaceWorktreeDelegation) &&
+      session.stores
+        ? {
+            delegationEnabled: () => session.crossWorkspaceDelegation === true,
+            worktreeDelegationEnabled: () =>
+              session.sameWorkspaceWorktreeDelegation === true,
+            delegate: (childRunId: string) =>
+              session.stores!.delegationsDispatch(childRunId),
+          }
+        : {}),
     }
   );
 }
@@ -381,6 +396,18 @@ export function registerHostedInteractionRoutes(
       // durable writes and restores the prior stamp on every exit —
       // `try/finally` because a `return` inside any case must close too.
       try {
+        if (children.delegation(childRunId) !== undefined) {
+          const applied = await applyHostedDelegationOperation(
+            children,
+            childRunId,
+            kind,
+            body!,
+          );
+          if (applied === 'invalid')
+            return error(res, 400, 'invalid_child_operation');
+          if (applied === 'done')
+            return res.status(202).json({ operationId, state: 'settled' });
+        }
         switch (kind) {
           case 'dispatch_started': {
             const dispatchId = body?.['dispatchId'];

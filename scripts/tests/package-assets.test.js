@@ -2078,6 +2078,8 @@ describe('package asset scripts', () => {
   it('includes extension examples in the prepared dist package', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
+    writeFile(rootDir, 'dist/examples/stale-template/NOTES.txt', 'stale\n');
+    writeFile(rootDir, 'dist/locales/stale.js', 'stale\n');
     stubConsole();
 
     preparePackage({ rootDir, requireNativeAudioCapture: false });
@@ -2149,6 +2151,15 @@ describe('package asset scripts', () => {
         path.join(rootDir, 'dist', 'examples', 'mcp-server', 'package.json'),
       ),
     ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'examples', 'stale-template')),
+    ).toBe(false);
+    expect(existsSync(path.join(rootDir, 'dist', 'locales', 'stale.js'))).toBe(
+      false,
+    );
+    expect(existsSync(path.join(rootDir, 'dist', 'locales', 'en.json'))).toBe(
+      true,
+    );
   });
 
   it('falls back to the hoisted sharp when core has no nested copy', () => {

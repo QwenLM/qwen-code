@@ -94,9 +94,11 @@ import * as stalled from './llm-chat-stalled-recovery.js';
 import { StalledToolError, StalledToolGuard } from './stalled-tool-guard.js';
 import { statusFilePathFor } from '../services/backgroundShellRegistry.js';
 import {
+  computeRecoveryPromptEstimate,
   ESTIMATE_CLAMP_OVERHEAD_PAD,
   fitCatalogAfterCompaction,
   getHardRescueFailureMessage,
+  hasReportedPromptUsage,
   reactiveRetryBudget,
   shouldStopAfterHardRescue,
   type WindowBudget,
@@ -2385,6 +2387,9 @@ export class LlmChat {
    */
   private lastOutputTokenCount = 0;
 
+  /** Pre-merge parts of the last accepted response, for MAX_TOKENS recovery. */
+  private lastCompletedResponseOutputParts: Part[] | undefined;
+
   /**
    * Per-chat last cached-content token count from usageMetadata. Mirrors
    * UiTelemetryService for the main session so /context in a `serve`
@@ -3180,6 +3185,8 @@ export class LlmChat {
         ? originalTokenCountOverride.isEstimated
         : options?.precomputedEffectiveTokens !== undefined ||
           this.promptCountIsEstimateDerived();
+    const { authType: activeAuthType, baseUrl: activeBaseUrl } =
+      this.config.getContentGeneratorConfig?.() ?? {};
     const originalTokenCount =
       originalTokenCountOverride !== undefined
         ? originalTokenCountOverride.count
@@ -3191,6 +3198,9 @@ export class LlmChat {
                 : this.getHistoryShallow(true),
               resolveSlimmingConfig(this.config.getChatCompression())
                 .imageTokenEstimate,
+              undefined,
+              activeAuthType,
+              activeBaseUrl,
             ))
           : this.lastPromptTokenCount;
     debugLogger.debug(
@@ -3284,6 +3294,9 @@ export class LlmChat {
             committedHistory,
             resolveSlimmingConfig(this.config.getChatCompression())
               .imageTokenEstimate,
+            undefined,
+            activeAuthType,
+            activeBaseUrl,
           ),
         );
         const window =
@@ -3391,7 +3404,15 @@ export class LlmChat {
     // Use the same estimator on both sides so the NOOP gate compares
     // apples to apples. The API-authoritative lastPromptTokenCount is
     // then adjusted by the estimated delta — never replaced wholesale.
-    const beforeEstimate = estimateContentTokens(this.history);
+    const { authType: activeAuthType, baseUrl: activeBaseUrl } =
+      this.config.getContentGeneratorConfig?.() ?? {};
+    const beforeEstimate = estimateContentTokens(
+      this.history,
+      undefined,
+      undefined,
+      activeAuthType,
+      activeBaseUrl,
+    );
     const projectRoot = this.config.getProjectRoot();
     const targetDir = this.config.getTargetDir?.() ?? projectRoot;
     const owner = this.config.getProjectMemoryOwner?.();
@@ -3414,7 +3435,13 @@ export class LlmChat {
       .map((c) => (c.role === 'model' ? stripThoughtPartsFromContent(c) : c))
       .filter((c): c is Content => c !== null);
 
-    const afterEstimate = estimateContentTokens(newHistory);
+    const afterEstimate = estimateContentTokens(
+      newHistory,
+      undefined,
+      undefined,
+      activeAuthType,
+      activeBaseUrl,
+    );
 
     if (afterEstimate >= beforeEstimate) {
       const apiBaseline = this.lastPromptTokenCount || beforeEstimate;
@@ -3757,6 +3784,8 @@ export class LlmChat {
     // OUTPUT_TOKEN_CEILING).
     const cgConfigForThresholds =
       routeConfig ?? this.config.getContentGeneratorConfig();
+    const requestAuthType = cgConfigForThresholds?.authType;
+    const requestBaseUrl = cgConfigForThresholds?.baseUrl;
     const parsedEnvMaxTokensForClamp = parsePositiveIntegerEnvValue(
       process.env['QWEN_CODE_MAX_OUTPUT_TOKENS'],
     );
@@ -3962,6 +3991,8 @@ export class LlmChat {
             this.lastOutputTokenCount,
             imageTokenEstimate,
             conservative,
+            requestAuthType,
+            requestBaseUrl,
           );
         };
         // A non-finite aggregate budget disables the whole send guard. Both
@@ -3972,6 +4003,8 @@ export class LlmChat {
           userContent,
           requestRouteKey,
           contextWindowForClamp,
+          requestAuthType,
+          requestBaseUrl,
         );
         let toolOutputBudget =
           batchBudget !== undefined && !Number.isFinite(batchBudget)
@@ -4341,6 +4374,7 @@ export class LlmChat {
             compressionInfo.compressionStatus === CompressionStatus.COMPRESSED
           ) {
             compressionInfo.triggerReason = 'stalled_tool_calls';
+            this.toolProgress.resumeAfterCompaction();
             // The summary already contains the completed batch. Its tool calls
             // were folded, so sending their responses again would orphan them.
             userContent = {
@@ -4774,6 +4808,7 @@ export class LlmChat {
           effectiveInitialMaxOutputTokens < escalatedLimit;
 
         let lastFinishReason: string | undefined;
+        let lastResponseReportedUsage = false;
 
         /**
          * Contents for the next attempt. Identical to `requestContents` on
@@ -4928,6 +4963,7 @@ export class LlmChat {
             // The processor now owns cancellation persistence for this prefix.
             pendingTransportPrefix = [];
             lastFinishReason = undefined;
+            lastResponseReportedUsage = false;
             self.lastObservedClosedFinishReason = undefined;
             for await (const chunk of stream) {
               // A parked tool-call finish the pipeline released on its error
@@ -4982,6 +5018,7 @@ export class LlmChat {
               if (chunkParts?.some((part) => part.functionCall)) {
                 streamYieldedFunctionCall = true;
               }
+              lastResponseReportedUsage ||= hasReportedPromptUsage(chunk);
               const fr = chunk.candidates?.[0]?.finishReason;
               if (fr) lastFinishReason = fr;
               yield { type: StreamEventType.CHUNK, value: chunk };
@@ -5528,6 +5565,9 @@ export class LlmChat {
                         self.getHistoryShallow(true),
                         resolveSlimmingConfig(self.config.getChatCompression())
                           .imageTokenEstimate,
+                        undefined,
+                        retryRoute.cgConfig?.authType ?? requestAuthType,
+                        retryRoute.cgConfig?.baseUrl ?? requestBaseUrl,
                       )
                     : (retryRoute.cgConfig?.contextWindowSize ??
                       DEFAULT_TOKEN_LIMIT));
@@ -6021,6 +6061,7 @@ export class LlmChat {
             };
             recoveryParams = escalatedParams;
             recoveryFinishReason = undefined;
+            lastResponseReportedUsage = false;
             for await (const event of streamWithInvalidStreamRetries(() => ({
               requestContents,
               params: escalatedParams,
@@ -6028,9 +6069,11 @@ export class LlmChat {
             }))) {
               if (event.type === StreamEventType.RETRY) {
                 recoveryFinishReason = undefined;
+                lastResponseReportedUsage = false;
                 yield event;
                 continue;
               }
+              lastResponseReportedUsage ||= hasReportedPromptUsage(event.value);
               const fr = event.value.candidates?.[0]?.finishReason;
               if (fr) recoveryFinishReason = fr;
               yield event;
@@ -6085,54 +6128,30 @@ export class LlmChat {
             yield { type: StreamEventType.RETRY, isContinuation: true };
             recoveryFinishReason = undefined;
 
-            // Re-clamp maxOutputTokens for THIS iteration: the prompt has
-            // grown by the previous partial response, so the value clamped
-            // before the first send would overflow the window if reused
-            // (prompt + stale max_tokens > window). Two independent
-            // estimates, take the max:
-            // - Count-based: lastPromptTokenCount/lastOutputTokenCount are
-            //   refreshed from each response's usage metadata — authoritative
-            //   when fresh, but a session-level value: a response that OMITS
-            //   usage mid-recovery leaves it frozen while history keeps
-            //   growing (inconsistent usage reporting from self-hosted
-            //   backends is an anticipated failure class here).
-            // - Fresh walk of the actual outgoing contents, padded like the
-            //   first send: structurally reflects in-turn growth no matter
-            //   what usage was reported, while the pad covers the
-            //   system/tool overhead a history walk cannot see.
-            // The max is conservative in the safe direction only: near the
-            // margin the two roughly agree (walk + pad ≈ authoritative
-            // count), and whichever went stale or blind is overruled.
-            const recoveryImageTokenEstimate = resolveSlimmingConfig(
-              self.config.getChatCompression(),
-            ).imageTokenEstimate;
-            const countBasedRecoveryEstimate =
-              self.lastPromptTokenCount > 0
-                ? estimatePromptTokens(
-                    [],
-                    recoveryUserContent,
-                    self.lastPromptTokenCount,
-                    self.lastOutputTokenCount,
-                    recoveryImageTokenEstimate,
-                    /* conservative= */ true,
-                  )
-                : 0;
-            self.history.push(recoveryUserContent);
-            const recoveryContents = self.getRequestHistoryForRoute(
-              currentUserContent,
-              requestModalities,
-              false,
-            );
-            self.history.pop();
-            const walkRecoveryEstimate =
-              estimateContentTokens(
-                recoveryContents,
-                recoveryImageTokenEstimate,
-              ) + ESTIMATE_CLAMP_OVERHEAD_PAD;
-            const recoveryPromptEstimate = Math.max(
-              countBasedRecoveryEstimate,
-              walkRecoveryEstimate,
-            );
+            // Re-clamp maxOutputTokens for this iteration so in-turn growth
+            // cannot overflow the window; see computeRecoveryPromptEstimate.
+            const recoveryPromptEstimate = computeRecoveryPromptEstimate({
+              recoveryUserContent,
+              lastResponseReportedUsage,
+              lastPromptTokenCount: self.lastPromptTokenCount,
+              lastOutputTokenCount: self.lastOutputTokenCount,
+              imageTokenEstimate: resolveSlimmingConfig(
+                self.config.getChatCompression(),
+              ).imageTokenEstimate,
+              authType: retryRoute.cgConfig?.authType ?? requestAuthType,
+              baseUrl: retryRoute.cgConfig?.baseUrl ?? requestBaseUrl,
+              lastResponseOutputParts: self.lastCompletedResponseOutputParts,
+              getRecoveryContents: () => {
+                self.history.push(recoveryUserContent);
+                const contents = self.getRequestHistoryForRoute(
+                  currentUserContent,
+                  requestModalities,
+                  false,
+                );
+                self.history.pop();
+                return contents;
+              },
+            });
             // recoveryParams is always `params` or `escalatedParams`, both of
             // which have maxOutputTokens set; the `?? outputCeiling` is a
             // defensive fallback that never fires in practice.
@@ -6157,6 +6176,7 @@ export class LlmChat {
             };
 
             try {
+              lastResponseReportedUsage = false;
               for await (const event of streamWithInvalidStreamRetries(
                 () => {
                   self.history.push(recoveryUserContent);
@@ -6175,9 +6195,13 @@ export class LlmChat {
               )) {
                 if (event.type === StreamEventType.RETRY) {
                   recoveryFinishReason = undefined;
+                  lastResponseReportedUsage = false;
                   yield event;
                   continue;
                 }
+                lastResponseReportedUsage ||= hasReportedPromptUsage(
+                  event.value,
+                );
                 const fr = event.value.candidates?.[0]?.finishReason;
                 if (fr) recoveryFinishReason = fr;
                 yield event;
@@ -7220,6 +7244,8 @@ export class LlmChat {
     userContent: Content,
     routeKey: string,
     contextWindow: number | undefined,
+    authType?: AuthType,
+    baseUrl?: string,
   ): number | undefined {
     const anchor = this.toolBudgetUsageAnchor;
     const baseChars = this.config.getTruncateToolOutputThreshold?.();
@@ -7264,6 +7290,8 @@ export class LlmChat {
       resolveSlimmingConfig(this.config.getChatCompression())
         .imageTokenEstimate,
       true,
+      authType,
+      baseUrl,
     );
     const remainingTokens =
       (auto - projectedTokens) / CONSERVATIVE_NEW_CONTENT_SAFETY_FACTOR;
@@ -8524,6 +8552,7 @@ export class LlmChat {
     // `pendingPartialAssistantRecord` path below) — the prefix belongs to an
     // attempt that did not survive, and a fresh-restart retry discards it via
     // `resetTransportContinuation`.
+    const responseRemainderParts: Part[] = [...consolidatedHistoryParts];
     if (streamError === null && transportContinuationPrefix) {
       const mergedParts = mergeDeliveredParts(
         transportContinuationPrefix,
@@ -8673,6 +8702,7 @@ export class LlmChat {
       }
     }
     this.unaccountedContextSnapshots = new WeakSet<Part>();
+    this.lastCompletedResponseOutputParts = responseRemainderParts;
     this.history.push({
       role: 'model',
       parts: acceptedTurnParts,

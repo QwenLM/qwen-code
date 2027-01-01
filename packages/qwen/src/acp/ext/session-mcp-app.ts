@@ -5,8 +5,18 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import type { BridgeMcpAppToolResult } from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { MCP_APP_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  asWireRecord,
+  type ProtocolHandler,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
+
+export type SessionMcpAppMethod =
+  | typeof MCP_APP_METHODS.call
+  | typeof MCP_APP_METHODS.cancel;
 
 const MCP_APP_CALL_ID_PREFIX = 'mcp-app-';
 
@@ -45,12 +55,10 @@ export interface SessionMcpAppHost {
 }
 
 export interface SessionMcpAppController {
-  handlers(): ReadonlyArray<
-    readonly [
-      string,
-      (params: Record<string, unknown>) => Promise<Record<string, unknown>>,
-    ]
-  >;
+  handlers(): readonly [
+    ProtocolHandlerEntry<typeof MCP_APP_METHODS.call>,
+    ProtocolHandlerEntry<typeof MCP_APP_METHODS.cancel>,
+  ];
   cancelSession(sessionId: string): void;
   dispose(): void;
 }
@@ -214,14 +222,15 @@ export function createSessionMcpAppControl(
     if (calls.size === 0) activeCalls.delete(sessionId);
   }
 
-  async function handleCall(
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const { sessionId, callId } = requireTrustedAndIds(params, host);
-    const serverName = params['serverName'];
-    const resourceUri = params['resourceUri'];
-    const name = params['name'];
-    const args = params['arguments'];
+  const handleCall: ProtocolHandler<typeof MCP_APP_METHODS.call> = async (
+    params,
+  ): Promise<BridgeMcpAppToolResult> => {
+    const rawParams = asWireRecord(params);
+    const { sessionId, callId } = requireTrustedAndIds(rawParams, host);
+    const serverName = rawParams['serverName'];
+    const resourceUri = rawParams['resourceUri'];
+    const name = rawParams['name'];
+    const args = rawParams['arguments'];
     if (
       typeof serverName !== 'string' ||
       serverName.length === 0 ||
@@ -272,7 +281,9 @@ export function createSessionMcpAppControl(
 
       if (isMcpControlResult(raw)) {
         if (raw.ok) {
-          return isPlainObject(raw.response) ? raw.response : { content: [] };
+          return isPlainObject(raw.response)
+            ? (raw.response as BridgeMcpAppToolResult)
+            : { content: [] };
         }
         const errorMessage =
           typeof raw.error === 'string' && raw.error.length > 0
@@ -290,19 +301,24 @@ export function createSessionMcpAppControl(
         };
       }
 
-      return isPlainObject(raw) ? raw : { content: [] };
+      return isPlainObject(raw)
+        ? (raw as BridgeMcpAppToolResult)
+        : { content: [] };
     } finally {
       if (sessionSignal) {
         sessionSignal.removeEventListener('abort', onSessionAbort);
       }
       releaseCall(sessionId, callId, controller);
     }
-  }
+  };
 
-  async function handleCancel(
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const { sessionId, callId } = requireTrustedAndIds(params, host);
+  const handleCancel: ProtocolHandler<typeof MCP_APP_METHODS.cancel> = async (
+    params,
+  ): Promise<Record<string, never>> => {
+    const { sessionId, callId } = requireTrustedAndIds(
+      asWireRecord(params),
+      host,
+    );
     const calls = activeCalls.get(sessionId);
     const controller = calls?.get(callId);
     if (controller) {
@@ -311,7 +327,7 @@ export function createSessionMcpAppControl(
       controller.abort();
     }
     return {};
-  }
+  };
 
   function cancelSession(sessionId: string): void {
     const key = normalizeSessionId(sessionId);
@@ -334,10 +350,11 @@ export function createSessionMcpAppControl(
   }
 
   return {
-    handlers: () => [
-      [MCP_APP_METHODS.call, handleCall],
-      [MCP_APP_METHODS.cancel, handleCancel],
-    ],
+    handlers: () =>
+      [
+        [MCP_APP_METHODS.call, handleCall],
+        [MCP_APP_METHODS.cancel, handleCancel],
+      ] as const,
     cancelSession,
     dispose,
   };

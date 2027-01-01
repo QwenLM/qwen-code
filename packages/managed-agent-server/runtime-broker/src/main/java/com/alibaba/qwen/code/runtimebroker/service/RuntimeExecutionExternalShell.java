@@ -1,22 +1,31 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
+import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isDetachedCapture;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 
@@ -28,6 +37,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.s
  * settle; only this lane's bytes and their proof live here.
  */
 final class RuntimeExecutionExternalShell {
+    private static final Logger LOG = LoggerFactory.getLogger(RuntimeExecutionExternalShell.class);
     private final RuntimePublicationVerifier publicationVerifier;
     private final ToolExecutionRepository executionRepository;
     // The external channel's horizon renewal is a guarded repository read plus
@@ -50,7 +60,13 @@ final class RuntimeExecutionExternalShell {
     private static boolean ownsDispatch(ToolExecutionRecord current,
             ToolExecutionRecord claimed) {
         return claimed.getDispatchGeneration() == current.getDispatchGeneration()
-                && claimed.getDispatchOwner().equals(current.getDispatchOwner());
+                && Objects.equals(claimed.getDispatchOwner(), current.getDispatchOwner());
+    }
+
+    static boolean unusedChannel(ToolExecutionRecord current) {
+        return current == null || (current.getState() != ToolExecutionRecord.State.UNKNOWN
+                && current.getDispatchOwner() == null
+                && (current.isTerminal() || current.isCancelRequested()));
     }
 
     /**
@@ -64,6 +80,16 @@ final class RuntimeExecutionExternalShell {
             ToolExecutionRecord execution) {
         return WorkspaceExecutionProfile.usesExternalBrokerPull(context.binding().getRequest())
                 && isPublicationV3(execution.getReference());
+    }
+
+    /** Whether the placement takes this Tool v3 payload. The payload admission has asked what the worker declared. */
+    static boolean runs(RuntimeProvisionRequest request, Map<String, Object> payload) {
+        if (ManagedHoldFamily.startedBy(payload) != null) {
+            return WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(request);
+        }
+        return payload != null && "run_shell_command".equals(payload.get("toolName"))
+                && payload.get("input") instanceof Map<?, ?> input
+                && !Boolean.TRUE.equals(input.get("is_monitor"));
     }
 
     void entered(SessionContext context, ToolExecutionRecord executing) {
@@ -110,6 +136,106 @@ final class RuntimeExecutionExternalShell {
         return safeStage(() -> producer.begin(context.lease(), context.binding(), executing, grant));
     }
 
+    CompletionStage<Void> discard(SessionContext context, ToolExecutionRecord executing,
+            RuntimePublicationGrant grant) {
+        return discard(publicationVerifier, context, executing, grant);
+    }
+
+    static CompletionStage<Void> discardUnused(RuntimePublicationVerifier verifier,
+            ToolExecutionRepository executionRepository, SessionContext context,
+            ToolExecutionRecord execution, RuntimePublicationGrant grant) {
+        ToolExecutionRecord current = executionRepository.findByExecutionCallId(
+                execution.getExecutionCallId());
+        return unusedChannel(current)
+                ? discard(verifier, context, execution, grant)
+                : CompletableFuture.completedFuture(null);
+    }
+
+    private static CompletionStage<Void> discard(RuntimePublicationVerifier verifier,
+            SessionContext context, ToolExecutionRecord executing,
+            RuntimePublicationGrant grant) {
+        if (!lane(context, executing)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        var producer = verifier == null ? null : verifier.externalShell();
+        if (producer == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return safeStage(() -> producer.discard(context.lease(), context.binding(), executing, grant))
+                .whenComplete((ignored, error) -> logDiscardFailure(executing, error));
+    }
+
+    static CompletionStage<ToolExecutionRecord> discardRecord(ExternalShellPublication shell,
+            SessionContext context, ToolExecutionRecord record, ToolExecutionRecord result,
+            RuntimePublicationGrant grant) {
+        return safeStage(() -> shell.discard(context.lease(), context.binding(), record, grant))
+                .whenComplete((ignored, error) -> logDiscardFailure(record, error))
+                .handle((ignored, error) -> {
+                    if (RuntimeBrokerSupport.unwrap(error) instanceof Error fatal) {
+                        throw new CompletionException(fatal);
+                    }
+                    return result;
+                });
+    }
+
+    static void logDiscardFailure(ToolExecutionRecord execution, Throwable error) {
+        if (error != null) {
+            LOG.warn("Failed to discard unused external Shell channel for {}",
+                    execution.getExecutionCallId(), error);
+        }
+    }
+
+    CompletionStage<Void> discardSkippedAfterSettle(SessionContext context,
+            ToolExecutionRecord executing, RuntimePublicationGrant grant,
+            boolean skipped, boolean settled, boolean channelOpened) {
+        if (!skipped || !channelOpened) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!settled && !terminalOwnedBy(executing)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return discard(context, executing, grant);
+    }
+
+    private boolean terminalOwnedBy(ToolExecutionRecord executing) {
+        ToolExecutionRecord current = executionRepository.findByExecutionCallId(
+                executing.getExecutionCallId());
+        return current != null && current.isTerminal()
+                && ownsDispatch(current, executing)
+                && current.sameIdentity(executing)
+                && current.sameAuthorization(executing);
+    }
+
+    CompletionStage<Void> discardUnstartedAfterCancel(RuntimeExecutionState executionState,
+            SessionContext context, ToolExecutionRecord claimed, ToolExecutionRecord executing,
+            RuntimePublicationGrant grant) {
+        if (executing == null || !executing.isTerminal()
+                || !ownsDispatch(executing, claimed)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        executionState.settleUnstartedBackgroundSiblings(executing.getExecutionCallId(),
+                executing.getResult());
+        return discard(context, executing, grant);
+    }
+
+    CompletionStage<Void> dispatchOrDiscard(ToolExecutionRecord claimed,
+            SessionContext context, ToolExecutionRecord prepared,
+            RuntimePublicationGrant grant, Supplier<CompletionStage<Void>> dispatch) {
+        if (claimed == null || claimed.getState() != ToolExecutionRecord.State.DISPATCHING) {
+            return discardUnused(publicationVerifier, executionRepository, context,
+                    claimed == null ? prepared : claimed, grant);
+        }
+        return dispatch.get();
+    }
+
+    CompletionStage<Void> discardUnusedAfterWait(SessionContext context,
+            ToolExecutionRecord prepared, RuntimePublicationGrant grant, String externalChannelId) {
+        if (externalChannelId == null) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return discardUnused(publicationVerifier, executionRepository, context, prepared, grant);
+    }
+
     /**
      * Moves the external worker's capture into the original publication before
      * the execution settles: the producer lane requires a live, non-draining
@@ -131,9 +257,10 @@ final class RuntimeExecutionExternalShell {
         boolean captured = started
                 && result.get("capture") instanceof Map<?, ?> capture
                 && "complete".equals(capture.get("captureStatus"));
-        if (!started) {
+        if (!started || isDetachedCapture(result)) {
             // The process never ran, so no channel holds bytes. This is the one
-            // started-less outcome the Harness can record as not-started.
+            // started-less outcome the Harness can record as not-started. Work
+            // that outlives its call has no channel either: its output is pulled.
             return CompletableFuture.completedFuture(result);
         }
         if (!captured) {

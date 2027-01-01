@@ -5,7 +5,9 @@ import org.apache.commons.lang3.StringUtils;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /** Local evidence for one host-verified deployment, never a decision about a session. */
 public final class DeploymentEvidence {
@@ -22,11 +24,12 @@ public final class DeploymentEvidence {
 
     static final class AdmissionDenied extends RuntimeException { }
 
+    private record State(long version, Snapshot snapshot) { }
+
     private final Scope deployment;
     private final Clock clock;
     private final ReentrantLock lock = new ReentrantLock();
-    private long version;
-    private Snapshot current;
+    private final AtomicReference<State> state = new AtomicReference<>(new State(0, null));
 
     DeploymentEvidence(Scope deployment, Clock clock) {
         this.deployment = Objects.requireNonNull(deployment);
@@ -37,26 +40,33 @@ public final class DeploymentEvidence {
     public void replace(long nextVersion, Snapshot snapshot) {
         lock.lock();
         try {
-            current = nextVersion > version ? snapshot : null;
-            version = Math.max(version, nextVersion);
+            state.updateAndGet(previous -> new State(Math.max(previous.version(), nextVersion),
+                    nextVersion > previous.version() ? snapshot : null));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    <T> T handoff(Supplier<T> send) {
+        lock.lock();
+        try {
+            requireCurrent();
+            return send.get();
         } finally {
             lock.unlock();
         }
     }
 
     void requireCurrent() {
-        lock.lock();
-        try {
-            Instant now = clock.instant();
-            if (current == null || !deployment.equals(current.scope())
-                    || current.validUntil() == null || !now.isBefore(current.validUntil())
-                    || current.revocationTrustedUntil() == null || !now.isBefore(current.revocationTrustedUntil())) {
-                current = null;
-                throw RuntimeBrokerSupport.unavailable("runtime_deployment_evidence_required",
-                        "Current Runtime deployment evidence is required", new AdmissionDenied());
-            }
-        } finally {
-            lock.unlock();
+        State observed = state.get();
+        Snapshot snapshot = observed.snapshot();
+        Instant now = clock.instant();
+        if (snapshot == null || !deployment.equals(snapshot.scope())
+                || snapshot.validUntil() == null || !now.isBefore(snapshot.validUntil())
+                || snapshot.revocationTrustedUntil() == null || !now.isBefore(snapshot.revocationTrustedUntil())) {
+            state.compareAndSet(observed, new State(observed.version(), null));
+            throw RuntimeBrokerSupport.unavailable("runtime_deployment_evidence_required",
+                    "Current Runtime deployment evidence is required", new AdmissionDenied());
         }
     }
 }

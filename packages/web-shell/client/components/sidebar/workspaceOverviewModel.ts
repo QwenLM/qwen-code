@@ -146,7 +146,7 @@ export function summarizeSkills(
 
 export interface WorkspaceExtensionsSummary {
   total: number;
-  active: number;
+  active?: number;
 }
 
 export function summarizeExtensions(
@@ -163,8 +163,8 @@ export function summarizeExtensions(
 export interface WorkspaceChannelsSummary {
   configured: number;
   /** Instances whose worker is connected (fully or partially). */
-  connected: number;
-  failed: number;
+  connected?: number;
+  failed?: number;
 }
 
 export function summarizeChannels(
@@ -375,13 +375,15 @@ export function formatOverviewValue(
       return String(snapshot.skills!.enabled);
     case 'extensions': {
       const ext = snapshot.extensions!;
-      return ext.active === ext.total
+      return ext.active === undefined || ext.active === ext.total
         ? String(ext.total)
         : `${ext.active}/${ext.total}`;
     }
     case 'channels': {
       const ch = snapshot.channels!;
-      return ch.configured === 0 ? '0' : `${ch.connected}/${ch.configured}`;
+      return ch.connected === undefined || ch.configured === 0
+        ? String(ch.configured)
+        : `${ch.connected}/${ch.configured}`;
     }
     case 'context':
       return String(snapshot.context!.fileCount);
@@ -419,6 +421,7 @@ export function overviewDetail(
     }
     case 'extensions': {
       const ext = snapshot.extensions!;
+      if (ext.active === undefined) return String(ext.total);
       return t('sidebar.overview.extensionsDetail', {
         total: ext.total,
         active: ext.active,
@@ -426,6 +429,8 @@ export function overviewDetail(
     }
     case 'channels': {
       const ch = snapshot.channels!;
+      if (ch.connected === undefined || ch.failed === undefined)
+        return String(ch.configured);
       return t('sidebar.overview.channelsDetail', {
         configured: ch.configured,
         connected: ch.connected,

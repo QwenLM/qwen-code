@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFile
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry.RegisteredExternalStorage;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -47,6 +48,57 @@ public class WorkspaceGitInspector {
         }
     }
 
+    Map<String, Object> read(String tenant, String actor, WorkspaceFileStore.Locator locator, Map<String, Object> query) {
+        var git = WorkspaceGitProtocol.request(query);
+        if ("capabilities".equals(git.get("operation"))) {
+            return discoverCapabilities(tenant, actor, locator);
+        }
+        var before = store.gitScope(tenant, actor, locator);
+        if (!store.reads.tryAcquire()) {
+            throw new ManagedAgentException(503, "workspace_files_busy", "Workspace file access is busy; try again.");
+        }
+        try {
+            Map<String, Object> result;
+            RegisteredExternalStorage externalBefore = null;
+            if ("SSH_LOCAL".equals(before.kind())) {
+                store.verifySshGitWorktree(tenant, actor, locator, before);
+                result = store.ssh.git(before.binding(), before.sessionFileScope(), git);
+            } else if ("LOCAL".equals(before.kind())) {
+                var root = store.guard.fileRoot(before.binding());
+                var request = store.localProbe(root, before.binding(), before.sessionFileScope());
+                request.put("git", git);
+                var broker = store.properties.getRuntimeBroker();
+                result = store.localFiles.readGit(broker.getNodeExecutable(), broker.getWorkerEntry(), request);
+                if (!root.equals(store.fileRootAfter(before.binding()))) {
+                    throw WorkspaceFileStore.changed();
+                }
+            } else if ("EXTERNAL".equals(before.kind())) {
+                externalBefore = requireExternalStorage(tenant, actor, before);
+                result = store.externalGit.git(before.binding(), externalBefore, git);
+            } else {
+                throw WorkspaceGitProtocol.unsupported();
+            }
+            var after = store.gitScope(tenant, actor, locator);
+            if (!before.equals(after)) {
+                throw WorkspaceFileStore.changed();
+            }
+            if ("SSH_LOCAL".equals(after.kind())) {
+                store.verifySshGitWorktree(tenant, actor, locator, after);
+            } else if ("EXTERNAL".equals(after.kind())) {
+                verifyExternalStorageAfter(tenant, actor, after, externalBefore);
+            }
+            return WorkspaceGitProtocol.result(git, result);
+        } catch (ManagedAgentException failure) {
+            throw WorkspaceFileStore.gitScopeFailure(failure);
+        } catch (RuntimeBrokerException failure) {
+            throw mapGitBrokerFailure(failure);
+        } catch (IllegalArgumentException failure) {
+            throw WorkspaceGitProtocol.invalid();
+        } finally {
+            store.reads.release();
+        }
+    }
+
     Map<String, Object> discoverCapabilities(String tenant, String actor, WorkspaceFileStore.Locator locator) {
         var before = store.gitScope(tenant, actor, locator);
         // Discovery skips the worker's directory check. Only the verified worktree prefix is exempt.
@@ -64,6 +116,7 @@ public class WorkspaceGitInspector {
         try {
             Map<String, Object> result;
             boolean inspect = false;
+            RegisteredExternalStorage externalBefore = null;
             if ("SSH_LOCAL".equals(before.kind())) {
                 store.verifySshGitWorktree(tenant, actor, locator, before);
                 result = store.ssh.git(before.binding(), before.sessionFileScope(), Map.of("protocolVersion", 1, "operation", "capabilities"));
@@ -79,6 +132,10 @@ public class WorkspaceGitInspector {
                 if (!root.equals(store.fileRootAfter(before.binding()))) {
                     throw WorkspaceFileStore.changed();
                 }
+            } else if ("EXTERNAL".equals(before.kind())) {
+                externalBefore = requireExternalStorage(tenant, actor, before);
+                result = store.externalGit.git(before.binding(), externalBefore,
+                        Map.of("protocolVersion", 1, "operation", "capabilities"));
             } else {
                 throw WorkspaceGitProtocol.unsupported();
             }
@@ -89,21 +146,75 @@ public class WorkspaceGitInspector {
             }
             if ("SSH_LOCAL".equals(after.kind())) {
                 store.verifySshGitWorktree(tenant, actor, locator, after);
+            } else if ("EXTERNAL".equals(after.kind())) {
+                verifyExternalStorageAfter(tenant, actor, after, externalBefore);
             }
             return WorkspaceGitProtocol.capabilities(locator, after, result, target != null && WorkspaceGitInspect.oid(target.baseCommit()));
         } catch (ManagedAgentException failure) {
             throw WorkspaceFileStore.gitScopeFailure(failure);
         } catch (RuntimeBrokerException failure) {
-            if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
-                throw WorkspaceGitProtocol.invalid();
-            }
-            throw "workspace_files_unsupported".equals(failure.getCode())
-                    ? WorkspaceGitProtocol.unsupported() : WorkspaceGitProtocol.unavailable();
+            throw mapGitBrokerFailure(failure);
         } catch (IllegalArgumentException failure) {
             throw WorkspaceGitProtocol.invalid();
         } finally {
             store.reads.release();
         }
+    }
+
+    private RegisteredExternalStorage requireExternalStorage(String tenant, String actor, WorkspaceFileStore.Scope scope) {
+        if (store.externalGit == null || store.externalStorage == null || scope.sessionFileScope() != null) {
+            throw WorkspaceGitProtocol.unsupported();
+        }
+        var binding = scope.binding();
+        if (!ExternalWorkspaceSessionPolicies.externalExecutionAllowedOrRefuse(store.registry, binding)) {
+            throw WorkspaceGitProtocol.unsupported();
+        }
+        var registered = store.externalStorage.find(tenant, binding.getStorageId()).orElse(null);
+        String providerId = store.properties.getRuntimeBroker().getExternalProviderId();
+        if (registered == null || !"EXTERNAL".equals(registered.storageKind())
+                || providerId == null || !providerId.equals(registered.providerId())
+                || !binding.getWorkspaceId().equals(registered.tenantWorkspaceId())
+                || (registered.privateOwnerActorId() != null && !registered.privateOwnerActorId().equals(actor))) {
+            throw WorkspaceGitProtocol.unsupported();
+        }
+        return registered;
+    }
+
+    private void verifyExternalStorageAfter(String tenant, String actor, WorkspaceFileStore.Scope after,
+            RegisteredExternalStorage before) {
+        if (before == null || store.externalStorage == null
+                || !ExternalWorkspaceSessionPolicies.externalExecutionAllowedOrRefuse(store.registry, after.binding())) {
+            throw WorkspaceFileStore.changed();
+        }
+        RegisteredExternalStorage current;
+        try {
+            current = store.externalStorage.find(tenant, after.binding().getStorageId()).orElse(null);
+        } catch (RuntimeBrokerException failure) {
+            throw WorkspaceGitProtocol.unavailable();
+        }
+        if (current == null || !"EXTERNAL".equals(current.storageKind())
+                || !Objects.equals(before.providerId(), current.providerId())
+                || !Objects.equals(before.physicalKey(), current.physicalKey())
+                || before.registrationRevision() != current.registrationRevision()
+                || !Objects.equals(before.tenantWorkspaceId(), current.tenantWorkspaceId())
+                || !Objects.equals(before.mountRoot(), current.mountRoot())
+                || !Objects.equals(before.privateOwnerActorId(), current.privateOwnerActorId())
+                || (current.privateOwnerActorId() != null && !current.privateOwnerActorId().equals(actor))) {
+            throw WorkspaceFileStore.changed();
+        }
+    }
+
+    private static ManagedAgentException mapGitBrokerFailure(RuntimeBrokerException failure) {
+        if (failure.getStatusCode() == 400 && "invalid_request".equals(failure.getCode())) {
+            return WorkspaceGitProtocol.invalid();
+        }
+        if ("workspace_git_scope_invalid".equals(failure.getCode())) {
+            return WorkspaceGitProtocol.invalidScope();
+        }
+        if ("workspace_files_unsupported".equals(failure.getCode())) {
+            return WorkspaceGitProtocol.unsupported();
+        }
+        return WorkspaceGitProtocol.unavailable();
     }
 
     private record InspectTarget(WorkspaceFileStore.Scope scope, Map<String, String> root, String baseCommit, String identity) {

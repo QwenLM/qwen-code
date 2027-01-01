@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -111,6 +112,50 @@ class ManagedExtensionConfigurationAdmissionTest {
         ((ObjectNode) child.path("run").required("delivery")).put("state", "cancelled");
         commitChild(journal, child, input, "cancelled", 1_001);
         assertThatCode(() -> transaction(() -> sessions.requireExtensionManagement("tenant", "actor", parent, operation, true))).doesNotThrowAnyException();
+    }
+
+    @Test
+    void preparedAndCommittedPhasesInOneBatchMatchSequentialCommits() throws Exception {
+        String workspace = registerWorkspace();
+        ObjectNode preparing = phase("nullable_preparing", 1, null);
+        ObjectNode prepared = phase("prepared", 2, preparing);
+        ObjectNode committed = phase("prepared", 3, prepared).put("phase", "committed");
+        List<List<Map<String, Object>>> stored = new ArrayList<>();
+        for (boolean batched : List.of(false, true)) {
+            String id = UUID.randomUUID().toString();
+            var journal = publicJournal(id, workspace);
+            commit(journal, id, workspace, preparing, false, false);
+            List<CommitTransactionRequest> requests = new ArrayList<>();
+            for (ObjectNode body : List.of(prepared, committed)) {
+                String phase = body.path("phase").asText();
+                var request = phaseRequest("applyExtensions.apply." + phase, journal, id, workspace, body,
+                        "committed".equals(phase), false, resources());
+                requests.add(request);
+                journal.committed(request);
+            }
+            if (batched) {
+                store.commitBatch("tenant", id, ExtensionRecordJournal.TOKEN, requests);
+            } else {
+                requests.forEach(journal::commit);
+            }
+            assertThat(ManagedMcpSettings.find(jdbc, "tenant", id).path("phase").asText()).isEqualTo("committed");
+            stored.add(storedRows(id));
+        }
+        assertThat(stored.get(1)).isEqualTo(stored.get(0));
+    }
+
+    private List<Map<String, Object>> storedRows(String id) {
+        byte[] session = id.getBytes(StandardCharsets.UTF_8);
+        List<Map<String, Object>> rows = new ArrayList<>(jdbc.queryForList(
+                "SELECT journal_revision, operation, command_id, first_sequence, last_sequence, event_count, commit_digest"
+                        + " FROM ma_session_journal_tx WHERE tenant_id = 'tenant' AND session_id = ? ORDER BY journal_revision", session));
+        rows.addAll(jdbc.queryForList("SELECT journal_revision, committed_sequence, last_commit_digest FROM ma_session_head"
+                + " WHERE tenant_id = 'tenant' AND harness_session_id = ?", session));
+        rows.addAll(jdbc.queryForList("SELECT domain, record_id, revision, first_sequence, settled_at FROM ma_session_record"
+                + " WHERE tenant_id = 'tenant' AND session_id = ? ORDER BY domain, record_id", session));
+        rows.addAll(jdbc.queryForList("SELECT resource_id, owner_kind FROM ma_resource_ref"
+                + " WHERE tenant_id = 'tenant' AND session_id = ? ORDER BY owner_kind, resource_id", session));
+        return rows;
     }
 
     private void commitChild(ExtensionRecordJournal journal, ObjectNode child, CommitResource input, String phase, long occurredAt) {
@@ -580,8 +625,15 @@ class ManagedExtensionConfigurationAdmissionTest {
 
     private void commit(ExtensionRecordJournal journal, String id, String workspace, ObjectNode body,
             boolean binding, boolean mismatch, List<CommitResource> resources) {
+        var request = phaseRequest("commitDomainRecord", journal, id, workspace, body, binding, mismatch, resources);
+        journal.commit(request);
+        journal.committed(request);
+    }
+
+    private CommitTransactionRequest phaseRequest(String storeOperation, ExtensionRecordJournal journal, String id,
+            String workspace, ObjectNode body, boolean binding, boolean mismatch, List<CommitResource> resources) {
         String operation = body.path("operationId").asText();
-        var request = journal.request("commitDomainRecord", operation + ":phase:" + body.path("revision").asLong(), ExtensionRecordJournal.bytes(body), 1000,
+        return journal.request(storeOperation, operation + ":phase:" + body.path("revision").asLong(), ExtensionRecordJournal.bytes(body), 1000,
                 event -> ((ObjectNode) event.path("payload")).put("operationId", operation), records -> {
                     if (!binding) {
                         return records;
@@ -596,8 +648,6 @@ class ManagedExtensionConfigurationAdmissionTest {
                     int cut = records.indexOf('\n') + 1;
                     return records.substring(0, cut) + ExtensionRecordJournal.line(id, "managed_session_event_v1", event) + records.substring(cut);
                 }, binding ? 1 : 0, "config_install", resources);
-        journal.commit(request);
-        journal.committed(request);
     }
 
     private ObjectNode phase(String name, long revision, JsonNode previous) throws Exception {

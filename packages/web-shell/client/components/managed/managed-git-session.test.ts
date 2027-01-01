@@ -111,7 +111,7 @@ it.each([false, true])(
     target.worktree!.gitOperations = ['preview', 'stage', 'commit'];
     listed.worktree!.branch = 'A';
     listed.worktree!.gitOperations = ['preview', 'stage', 'unstage'];
-    const confirmed = {
+    const confirmed: ManagedAgentSessionSummary = {
       ...target,
       worktree: {
         ...target.worktree!,

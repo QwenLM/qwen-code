@@ -137,9 +137,18 @@ test('collapsed resource warnings stay above the footer with the pinned strip of
   await page.locator('[data-web-shell-sidebar-collapse]').click();
   const rail = page.locator('[data-web-shell-navigation-rail]');
   const alert = rail.locator('[data-web-shell-resource-headroom-strip]');
-  await expect(rail.locator('[data-web-shell-resource-trigger]')).toHaveCount(
-    0,
+  const activity = rail.locator('[data-web-shell-resource-trigger]');
+  await expect(activity).toBeVisible();
+  await alert.focus();
+  await page.keyboard.press('Tab');
+  await expect(activity).toBeFocused();
+  await expect(page.getByRole('tooltip')).toContainText(
+    'Resources elevated · Load 1.8x',
   );
+  await activity.press('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(activity).toBeFocused();
   for (const height of [900, 360]) {
     await page.setViewportSize({ width: 1440, height });
     await expect(alert).toBeInViewport({ ratio: 1 });
@@ -148,7 +157,7 @@ test('collapsed resource warnings stay above the footer with the pinned strip of
         alert.evaluate((button) => {
           const footer = button
             .closest('aside')!
-            .querySelector('[data-web-shell-settings-shortcut]')!;
+            .querySelector('[data-web-shell-resource-trigger]')!;
           const gap =
             footer.getBoundingClientRect().top -
             button.getBoundingClientRect().bottom;
@@ -172,6 +181,45 @@ function pinnedReadingsScenario() {
   });
   return scenario;
 }
+
+test('healthy desktop sessions reach the bottom without moving rail controls on collapse', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: baseReport() }),
+  );
+  await page.goto('/?language=en');
+  const body = page.locator('[data-web-shell-sidebar-body]');
+  const activity = page.locator('[data-web-shell-resource-trigger]');
+  await expect(activity).toBeVisible();
+  await expect
+    .poll(() => body.evaluate((el) => el.getBoundingClientRect().bottom))
+    .toBe(page.viewportSize()!.height);
+  const controls = page.locator(
+    '[data-web-shell-resource-trigger], [data-web-shell-rail-more-trigger]',
+  );
+  const positions = () =>
+    controls.evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { x, y } = button.getBoundingClientRect();
+        return [x, y];
+      }),
+    );
+  const expanded = await positions();
+  expect(expanded).toHaveLength(2);
+  const mark = page
+    .locator('[data-web-shell-rail-more-trigger]')
+    .getByTestId('qwen-brand-mark');
+  await expect(mark).toBeVisible();
+  await expect(mark).toHaveCSS('stroke', 'none');
+  await expect(mark).not.toHaveCSS('fill', 'none');
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
+  await expect(body).toBeHidden();
+  await expect.poll(positions).toEqual(expanded);
+  await expect(mark).toBeVisible();
+});
 
 test('the hovered rail summary follows pressure changes without moving the pointer', async ({
   page,
@@ -201,14 +249,11 @@ test('the hovered rail summary follows pressure changes without moving the point
   }
 });
 
-test('all three Japanese readings fit the narrow expanded dock', async ({
-  page,
-  baseURL,
-}) => {
-  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
+function resourceReport() {
   const report = baseReport();
   const gib = 1024 ** 3;
-  Object.assign(report.runtime, {
+  const runtime = {
+    ...report.runtime,
     hostMemory: {
       enabled: true,
       level: 'ok',
@@ -231,24 +276,135 @@ test('all three Japanese readings fit the narrow expanded dock', async ({
         minFreeRatio: 0.25,
       },
     },
-  });
+  };
+  return { ...report, runtime };
+}
+
+test('all three Japanese readings fit the narrow expanded sidebar', async ({
+  page,
+  baseURL,
+}) => {
+  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
   await page.route('**/daemon/status*', (route) =>
-    route.fulfill({ json: report }),
+    route.fulfill({ json: resourceReport() }),
   );
   await page.addInitScript(() =>
     localStorage.setItem('qwen-code-web-shell-sidebar-width', '276'),
   );
   await page.goto('/?language=ja');
   const dock = page.locator('[data-web-shell-unified-footer]');
+  const group = dock.locator('[data-daemon-resource-pills]');
   const pills = dock.locator('[data-daemon-resource-pill]');
-  await expect(dock).toHaveCSS('width', '276px');
+  await expect(dock).toHaveCSS('width', '219px');
   await expect(pills).toHaveText(['負荷0.2x', 'メモリ50%', 'ディスク250G']);
   await page.evaluate(() => document.fonts.ready);
+  expect(await group.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
   expect(
     await pills.evaluateAll((buttons) =>
-      buttons.every((button) => button.scrollWidth <= button.clientWidth),
+      buttons.every(
+        (button) =>
+          button.scrollWidth <= button.clientWidth &&
+          Array.from(
+            button.querySelectorAll('span:not([aria-hidden="true"])'),
+          ).every((span) => span.scrollWidth <= span.clientWidth),
+      ),
     ),
   ).toBe(true);
+});
+
+test('three Japanese readings stay untruncated at extra-large care text', async ({
+  page,
+  baseURL,
+  browserName,
+}) => {
+  await installMockDaemon(page, pinnedReadingsScenario(), { baseURL });
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: resourceReport() }),
+  );
+  await page.addInitScript(() => {
+    localStorage.setItem('qwen-code-web-shell-sidebar-width', '276');
+    localStorage.setItem('qwen-code-web-shell-font-scale', 'xxlarge');
+    localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
+  });
+  await page.goto('/?language=ja');
+  const group = page.locator(
+    '[data-web-shell-unified-footer] [data-daemon-resource-pills]',
+  );
+  const pills = page.locator(
+    '[data-web-shell-unified-footer] [data-daemon-resource-pill]',
+  );
+  await expect(pills).toHaveText(['負荷0.2x', 'メモリ50%', 'ディスク250G']);
+  await page.evaluate(() => document.fonts.ready);
+  expect(await group.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  const tab =
+    browserName === 'webkit' && process.platform === 'darwin'
+      ? 'Alt+Tab'
+      : 'Tab';
+  await pills.first().focus();
+  await page.keyboard.press(tab);
+  await page.keyboard.press(tab);
+  await expect(pills.last()).toBeFocused();
+  await expect(pills.last()).toBeInViewport({ ratio: 1 });
+  expect(
+    await pills.evaluateAll((buttons) =>
+      buttons.every(
+        (button) =>
+          button.scrollWidth <= button.clientWidth &&
+          Array.from(
+            button.querySelectorAll('span:not([aria-hidden="true"])'),
+          ).every((span) => span.scrollWidth <= span.clientWidth),
+      ),
+    ),
+  ).toBe(true);
+});
+
+test('short expanded sidebar keeps sessions and stacked alerts reachable', async ({
+  page,
+  baseURL,
+}) => {
+  const scenario = pinnedReadingsScenario();
+  scenario.settings.fastModelDiagnostic = {
+    state: 'invalid',
+    issue: 'model_not_found',
+  };
+  await installMockDaemon(page, scenario, { baseURL });
+  const report = resourceReport();
+  report.runtime.loadAdmission.overloaded = true;
+  report.runtime.hostMemory.level = 'critical';
+  report.runtime.diskSpace.level = 'critical';
+  await page.route('**/daemon/status*', (route) =>
+    route.fulfill({ json: report }),
+  );
+  await page.setViewportSize({ width: 1280, height: 320 });
+  await page.addInitScript(() =>
+    localStorage.setItem('qwen-code-web-shell-care-mode', 'true'),
+  );
+  await page.goto('/?language=en');
+  const dock = page.locator('[data-web-shell-unified-footer]');
+  await expect(dock.locator(':scope > button')).toHaveCount(4);
+  const readings = dock.locator('[data-daemon-resource-pills]');
+  await expect(readings).toBeInViewport({ ratio: 1 });
+  await dock.locator('[data-web-shell-overload-strip]').hover();
+  const lastAlert = dock.locator('[data-web-shell-fast-model-strip]');
+  for (const [delta, target] of [
+    [500, lastAlert],
+    [-500, readings],
+  ] as const) {
+    // Firefox caps each wheel event at less than one scrollport.
+    await page.mouse.wheel(0, delta);
+    await page.mouse.wheel(0, delta);
+    await expect(target).toBeInViewport({ ratio: 1 });
+  }
+
+  const sessions = page.locator('[data-web-shell-sidebar-body]');
+  await sessions.hover();
+  await page.mouse.wheel(0, 500);
+  await sessions.getByText('Previous Session', { exact: true }).click();
+  await expect(page).toHaveURL(/\/session\/previous-session/);
 });
 
 test('short collapsed rail keeps warnings visible before the pinned readings', async ({
@@ -283,10 +439,10 @@ test('short collapsed rail keeps warnings visible before the pinned readings', a
   await expect(reading).toBeFocused();
   await expect(reading).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('tooltip')).toContainText('Load 1.8x');
-  const settingsShortcut = rail.locator('[data-web-shell-settings-shortcut]');
+  const more = page.locator('[data-web-shell-rail-more-trigger]');
   await page.keyboard.press('Tab');
-  await expect(settingsShortcut).toBeFocused();
-  await expect(settingsShortcut).toBeInViewport({ ratio: 1 });
+  await expect(more).toBeFocused();
+  await expect(more).toBeInViewport({ ratio: 1 });
   await reading.focus();
   await expect(reading).toBeFocused();
   await reading.press('Enter');
@@ -331,14 +487,13 @@ test('pinned readings fit the collapsed rail at extra-large text sizes', async (
     'rgba(0, 0, 0, 0)',
   );
   await expect(
-    dock.locator('[data-web-shell-settings-shortcut]'),
+    page.locator('[data-web-shell-rail-more-trigger]'),
   ).toBeVisible();
+  const height = (await dock.boundingBox())!.height;
+  expect(height).toBeGreaterThanOrEqual(28);
+  expect(height).toBeLessThanOrEqual(32);
   await page.locator('[data-web-shell-sidebar-collapse]').click();
-  await expect(page.locator('[data-web-shell-status-ring]')).toHaveCount(1);
-  await expect(page.locator('[data-web-shell-status-ring]')).toHaveAttribute(
-    'data-level',
-    'normal',
-  );
+  await expect(page.locator('[data-web-shell-status-ring]')).toHaveCount(0);
   const trigger = page.locator('[data-web-shell-resource-trigger]');
   await trigger.hover();
   await expect(page.getByRole('tooltip')).toContainText('123ms');

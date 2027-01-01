@@ -32,6 +32,10 @@ import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import {
+  createDaemonSkillFilesClient,
+  type DaemonSkillFilesClient,
+} from './skill-files.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
@@ -47,6 +51,8 @@ import type * as Cleanup from './cleanup-types.js';
 import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
+import { makeSessionReport } from './report-draft.js';
+import { makeSessionSwarmRequests } from './session-swarm-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as ConflictPreflight from './git-conflict-preflight.js';
@@ -274,6 +280,9 @@ import type {
   DaemonGitCheckoutResult,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeArtifactReleasePreviewResult,
+  DaemonGitWorktreeArtifactReleaseResult,
+  DaemonGitWorktreeHibernatePreviewResult,
   DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
@@ -843,6 +852,8 @@ export interface CreateSessionRequest {
     baseRef?: string;
     /** Optional new branch name; defaults to a detached checkout. */
     branch?: string;
+    /** Internal hint to defer checkout for eligible default Web Shell sessions. */
+    lazy?: boolean;
   };
   /**
    * Create a new git branch and check it out before starting the
@@ -904,6 +915,8 @@ export interface PromptRequest {
    * instead of enqueueing a duplicate turn.
    */
   idempotencyKey?: string;
+  /** Lowercase UUID v4. Requires caller_prompt_id. Also serves as the idempotency key. */
+  promptId?: string;
   promptLinkId?: string;
   promptLinkEdited?: boolean;
   [key: string]: unknown;
@@ -1780,11 +1793,13 @@ export class DaemonClient {
   }
 
   /** Download and verify the checked release without activating it. */
-  async prepareDaemonUpdate(): Promise<DaemonUpdateStatus> {
+  async prepareDaemonUpdate(options?: {
+    adoptRuntime: true;
+  }): Promise<DaemonUpdateStatus> {
     return await this.jsonRequest<DaemonUpdateStatus>(
       '/daemon/update/prepare',
       'POST /daemon/update/prepare',
-      { method: 'POST', body: {}, mode: 'rest' },
+      { method: 'POST', body: options ?? {}, mode: 'rest' },
     );
   }
 
@@ -5343,6 +5358,25 @@ export class DaemonClient {
     );
   }
 
+  private readonly swarmRequests = makeSessionSwarmRequests(
+    this.jsonRequest.bind(this),
+    async (path, label, opts) => {
+      const res = await this._fetch(this.baseUrl + path, {
+        headers: this.headers({ Accept: 'text/event-stream' }, opts.clientId),
+        signal: opts.signal,
+      });
+      if (!res.ok) throw await this.failOnError(res, label);
+      return res;
+    },
+  );
+  readonly sessionSwarm = this.swarmRequests.sessionSwarm;
+  readonly activateSessionSwarm = this.swarmRequests.activateSessionSwarm;
+  readonly stopSessionSwarm = this.swarmRequests.stopSessionSwarm;
+  readonly postSessionSwarmMessage = this.swarmRequests.postSessionSwarmMessage;
+  readonly sendSessionSwarmDirectMessage =
+    this.swarmRequests.sendSessionSwarmDirectMessage;
+  readonly sessionSwarmEvents = this.swarmRequests.sessionSwarmEvents;
+
   acknowledgeSessionGoalStage(
     sessionId: string,
     request: DaemonSessionGoalStageAckRequest = {},
@@ -5699,6 +5733,8 @@ export class DaemonClient {
     return (await res.json()) as DaemonSessionRecapResult;
   }
 
+  readonly sessionReport = makeSessionReport(this.jsonRequest.bind(this));
+
   suggestSessionTitle(
     sessionId: string,
     opts?: DaemonSessionTitleSuggestionOptions,
@@ -5950,8 +5986,11 @@ export class DaemonClient {
     opts?: SessionAttachmentUploadOptions,
   ): Promise<DaemonSessionAttachmentReference> {
     opts?.signal?.throwIfAborted();
-    if (data.size > 8 * 1024 * 1024) {
-      throw new RangeError('Session attachments must not exceed 8 MiB');
+    const maxMiB = /^image\/(bmp|gif|jpeg|png|webp)$/i.test(mimeType.trim())
+      ? 8
+      : 50;
+    if (data.size > maxMiB * 1024 * 1024) {
+      throw new RangeError(`Session attachments must not exceed ${maxMiB} MiB`);
     }
     if (data.size > 512 * 1024) {
       let chunked: boolean;
@@ -5969,6 +6008,11 @@ export class DaemonClient {
           mimeType,
           opts,
         );
+      if (data.size > 8 * 1024 * 1024) {
+        throw new RangeError(
+          'Files over 8 MiB require chunked attachment uploads',
+        );
+      }
     }
     opts?.signal?.throwIfAborted();
     return await this.fetchWithTimeout(
@@ -6925,6 +6969,13 @@ export class DaemonClient {
       `/workspace/config/skills/${urlEncode(skillName)}?scope=${scope}`,
       'Skill',
       { method: 'DELETE', mode: 'rest' },
+    );
+  }
+
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) => this.jsonRequest(path, label, opts),
+      '/workspace/config/skills',
     );
   }
 
@@ -8068,7 +8119,7 @@ export class DaemonClient {
     signal?: AbortSignal,
     clientId?: string,
   ): Promise<PromptResult> {
-    const capabilityCheck = this.requirePinnedPromptCapability(req, signal);
+    const capabilityCheck = this.requirePromptCapabilities(req, signal);
     if (capabilityCheck) await capabilityCheck;
     const releasePromptSlot = this.reservePromptSlot(sessionId);
     let releaseOnExit = true;
@@ -8110,9 +8161,13 @@ export class DaemonClient {
           sessionId,
         );
       }
-      if (req.pinExtensions) {
+      if (req.pinExtensions || req.promptId !== undefined) {
         void discardResponseBody(res);
-        throw new Error('Expected an extension generation admission receipt');
+        throw new Error(
+          req.pinExtensions
+            ? 'Expected an extension generation admission receipt'
+            : 'Expected a prompt ID admission receipt',
+        );
       }
       return (await res.json()) as PromptResult;
     } finally {
@@ -8144,7 +8199,7 @@ export class DaemonClient {
     signal?: AbortSignal,
     clientId?: string,
   ): Promise<NonBlockingPromptAccepted | PromptResult> {
-    const capabilityCheck = this.requirePinnedPromptCapability(req, signal);
+    const capabilityCheck = this.requirePromptCapabilities(req, signal);
     if (capabilityCheck) await capabilityCheck;
     const res = await this.transport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/prompt`,
@@ -8163,9 +8218,13 @@ export class DaemonClient {
     if (!res.ok) {
       throw await this.failOnError(res, 'POST /session/:id/prompt', sessionId);
     }
-    if (req.pinExtensions) {
+    if (req.pinExtensions || req.promptId !== undefined) {
       void discardResponseBody(res);
-      throw new Error('Expected an extension generation admission receipt');
+      throw new Error(
+        req.pinExtensions
+          ? 'Expected an extension generation admission receipt'
+          : 'Expected a prompt ID admission receipt',
+      );
     }
     return (await res.json()) as PromptResult;
   }
@@ -8180,7 +8239,7 @@ export class DaemonClient {
     });
   }
 
-  private requirePinnedPromptCapability(
+  private requirePromptCapabilities(
     req: PromptRequest,
     signal?: AbortSignal,
   ): Promise<void> | undefined {
@@ -8212,11 +8271,11 @@ export class DaemonClient {
       throw new Error(
         'pinExtensions requires a nonnegative safe expectedExtensionGeneration',
       );
-    if (!req.pinExtensions) return undefined;
-    const features = [
-      'turn_extension_lease_only',
-      'turn_extension_store_lease',
-    ];
+    if (!req.pinExtensions && req.promptId === undefined) return undefined;
+    const features = req.pinExtensions
+      ? ['turn_extension_lease_only', 'turn_extension_store_lease']
+      : [];
+    if (req.promptId !== undefined) features.push('caller_prompt_id');
 
     return this.capabilities().then((caps) => {
       signal?.throwIfAborted();
@@ -8237,6 +8296,9 @@ export class DaemonClient {
     req: PromptRequest,
   ): Promise<NonBlockingPromptAccepted> {
     const accepted = (await res.json()) as NonBlockingPromptAccepted;
+    if (req.promptId !== undefined && accepted?.promptId !== req.promptId) {
+      throw new Error('Daemon did not confirm the requested promptId');
+    }
     if (
       req.pinExtensions &&
       (!accepted ||
@@ -10173,6 +10235,39 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
+  workspaceGitWorktreeArtifactReleasePreview(
+    path: string,
+  ): Promise<DaemonGitWorktreeArtifactReleasePreviewResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeArtifactReleasePreviewResult>(
+      this.workspaceSelector,
+      '/git/worktrees/artifacts/release/preview',
+      'POST /workspaces/:workspace/git/worktrees/artifacts/release/preview',
+      { method: 'POST', body: { path }, mode: 'rest' },
+    );
+  }
+
+  workspaceGitWorktreeArtifactRelease(
+    path: string,
+    planId: string,
+  ): Promise<DaemonGitWorktreeArtifactReleaseResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeArtifactReleaseResult>(
+      this.workspaceSelector,
+      '/git/worktrees/artifacts/release',
+      'POST /workspaces/:workspace/git/worktrees/artifacts/release',
+      { method: 'POST', body: { path, planId }, mode: 'rest' },
+    );
+  }
+
+  workspaceGitWorktreeHibernatePreview(
+    path: string,
+  ): Promise<DaemonGitWorktreeHibernatePreviewResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeHibernatePreviewResult>(
+      this.workspaceSelector,
+      '/git/worktrees/hibernate/preview',
+      'POST /workspaces/:workspace/git/worktrees/hibernate/preview',
+      { method: 'POST', body: { path }, mode: 'rest' },
+    );
+  }
   workspaceGitWorktreeStatuses(
     paths: string[],
   ): Promise<DaemonGitWorktreeStatusesResult> {
@@ -10576,6 +10671,19 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       `/config/skills/${urlEncode(skillName)}?scope=${scope}`,
       'DELETE /workspaces/:workspace/config/skills/:name',
       { method: 'DELETE', mode: 'rest' },
+    );
+  }
+
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) =>
+        this.client.workspaceJsonRequest(
+          this.workspaceSelector,
+          path,
+          label,
+          opts,
+        ),
+      '/config/skills',
     );
   }
 

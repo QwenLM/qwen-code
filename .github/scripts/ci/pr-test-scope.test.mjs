@@ -260,6 +260,47 @@ describe('classifyPrTestScope', () => {
     ]);
   });
 
+  it('targets the web-shell join-token drift test on serve-only agent-host-client edits without widening to full web-shell', () => {
+    const targetFile = 'packages/serve/src/agent-host-client.ts';
+    const driftSpec =
+      'packages/web-shell:client/components/workspace-agents/add-runtime-dialog.drift.test.ts';
+    const driftPath =
+      'packages/web-shell/client/components/workspace-agents/add-runtime-dialog.drift.test.ts';
+
+    assert.ok(existsSync(join(REPO_ROOT, driftPath)), driftPath);
+
+    const scope = classifyPrTestScope([mod(targetFile)], REPO_ROOT);
+    assert.ok(scope.affected_workspaces.includes('packages/serve'));
+    assert.ok(!scope.affected_workspaces.includes('packages/web-shell'));
+    assert.ok(scope.extra_tests.includes(driftSpec));
+
+    // Confirm file selection over the serve-only closure omits web-shell, so
+    // extra_tests is what keeps the drift check active without running the full
+    // web-shell suite.
+    const serveOnlySelected = selectAffectedTests([targetFile], REPO_ROOT, {
+      workspaces: scope.affected_workspaces,
+    });
+    assert.equal(serveOnlySelected.mode, 'scoped');
+    assert.equal(serveOnlySelected.workspaces['packages/web-shell'], undefined);
+
+    // When web-shell is already in the closure, extra_tests avoids duplicating
+    // it because the static inline URL edge selects the drift test directly.
+    const mixed = classifyPrTestScope(
+      [mod(targetFile), mod('packages/web-shell/client/App.tsx')],
+      REPO_ROOT,
+    );
+    assert.ok(mixed.affected_workspaces.includes('packages/web-shell'));
+    assert.ok(!mixed.extra_tests.includes(driftSpec));
+
+    const withWebShell = selectAffectedTests([targetFile], REPO_ROOT, {
+      workspaces: ['packages/serve', 'packages/web-shell'],
+    });
+    assert.equal(withWebShell.mode, 'scoped');
+    assert.ok(
+      withWebShell.workspaces['packages/web-shell'].files.includes(driftPath),
+    );
+  });
+
   it('scopes channel adapter edits to the adapter and its consumers without core or web-shell', (t) => {
     const root = createFixtureRepo(t);
     const scope = classifyPrTestScope(
@@ -532,7 +573,7 @@ describe('classifyPrTestScope', () => {
       },
     );
 
-    // generated-ui SKILL.md targets its 3 integration tests and keeps CI-meta
+    // generated-ui SKILL.md targets its readers and keeps CI-meta
     // tests for scripts/tests packaging assertions.
     assert.deepEqual(
       classifyPrTestScope(
@@ -543,6 +584,7 @@ describe('classifyPrTestScope', () => {
         run_ci_meta_tests: true,
         affected_workspaces: [],
         extra_tests: [
+          'integrations/generated-ui:src/app/surface.test.ts',
           'integrations/generated-ui:src/check.test.ts',
           'integrations/generated-ui:src/contracts.test.ts',
           'integrations/generated-ui:src/mcp.integration.test.ts',

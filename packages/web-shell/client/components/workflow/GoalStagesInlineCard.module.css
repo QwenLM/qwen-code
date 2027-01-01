@@ -59,6 +59,7 @@
 
 .toggleButton:focus-visible,
 .controlButton:focus-visible,
+.dismissButton:focus-visible,
 .confirmButton:focus-visible,
 .deliverableChip:focus-visible {
   outline: 2px solid var(--agent-blue-500);
@@ -156,6 +157,7 @@
 }
 
 .controlButton,
+.dismissButton,
 .confirmButton {
   display: inline-flex;
   min-height: 26px;
@@ -185,6 +187,26 @@
   color: var(--foreground);
 }
 
+.confirmationActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dismissButton {
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.dismissButton:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
+  background: var(--accent);
+}
+
 .confirmButton {
   padding: 5px 12px;
   border: 1px solid transparent;
@@ -199,6 +221,7 @@
 }
 
 .controlButton:disabled,
+.dismissButton:disabled,
 .confirmButton:disabled {
   cursor: default;
   opacity: 0.5;

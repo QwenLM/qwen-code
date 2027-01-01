@@ -40,7 +40,7 @@ public class JdbcWakeRecoveryStore
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final int MAX_PROOF_JSON_BYTES = 256 * 1024;
     private static final Set<String> SOURCES = Set.of("monitor", "channel", "child_agent",
-            "workflow", "automation", "session_message", "loop", "pr_event");
+            "workflow", "automation", "session_message", "loop", "pr_event", "session_delegation");
     private static final int PROOF_REVISIONS = 32;
     static final long RETRY_MS = 30_000;
     private static final String UNOWNED = " (h.state = 'SEALED' OR (h.state = 'ACTIVE'"

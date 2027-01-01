@@ -6,6 +6,7 @@
  */
 
 import { collectErrorObjects } from './errors.js';
+import { readRetryAfterHeaderMs } from './retry-after.js';
 
 export interface ExponentialBackoffOptions {
   attempt: number;
@@ -35,12 +36,18 @@ export function nextRetryDelay(
   error: unknown,
   attempt: number,
 ): number | undefined {
+  let headerDelayMs: number | undefined;
   for (const record of collectErrorObjects(error)) {
     const value = record as {
       retryAfterMs?: unknown;
       retry_after_ms?: unknown;
       retryAfterSeconds?: unknown;
+      responseHeaders?: Headers;
     };
+    // Undici and the runtime can use different Headers constructors.
+    if (typeof value.responseHeaders?.get === 'function') {
+      headerDelayMs ??= readRetryAfterHeaderMs(value.responseHeaders);
+    }
     const raw = value.retryAfterMs ?? value.retry_after_ms;
     if (raw === undefined && value.retryAfterSeconds === undefined) continue;
     const ms =
@@ -51,6 +58,7 @@ export function nextRetryDelay(
       ? Math.round(ms)
       : undefined;
   }
+  if (headerDelayMs !== undefined) return headerDelayMs;
   return calculateExponentialBackoffMs({
     attempt,
     baseDelayMs: 500,

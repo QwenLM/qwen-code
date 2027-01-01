@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
-import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -15,7 +14,6 @@ import {
   XIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { workspaceLabel } from '../../utils/workspace';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { restoreSessionDisplayDefaults } from './session-display-options';
@@ -24,11 +22,15 @@ import type {
   SessionSort,
   WorkspaceFilter,
 } from './session-display-options';
-import {
-  MANAGED_WORKSPACE_FILTER_PREFIX,
-  type ManagedSidebarWorkspaceOption,
-} from '../managed/managed-sidebar-bridge';
-import { WorkspaceExecutionPill } from '../managed/compute-nodes/PersonalWorkerWorkspaceBadge';
+
+export interface WorkspaceFilterOption {
+  value: WorkspaceFilter;
+  label: string;
+  ariaLabel: string;
+  title: string;
+  execution?: 'remote-worker' | 'local';
+  content: ReactNode;
+}
 
 const SHEET_Z_CLASS =
   'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)] data-[state=closed]:pointer-events-none';
@@ -44,8 +46,7 @@ export interface SessionSortSheetProps {
   groupValue: SessionGroupBy;
   onGroupChange: (value: SessionGroupBy) => void;
   groupEnabled: boolean;
-  workspaces: readonly DaemonWorkspaceCapability[];
-  managedWorkspaces?: readonly ManagedSidebarWorkspaceOption[];
+  workspaceOptions: readonly WorkspaceFilterOption[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   questionEnabled?: boolean;
@@ -66,8 +67,7 @@ export function SessionSortSheet({
   groupValue,
   onGroupChange,
   groupEnabled,
-  workspaces,
-  managedWorkspaces = [],
+  workspaceOptions,
   sortEnabled = true,
   recencyEnabled = false,
   questionEnabled = true,
@@ -483,73 +483,27 @@ export function SessionSortSheet({
                     />
                   )}
                 </button>
-                {(workspaces.length > 0 || managedWorkspaces.length > 0) && (
+                {workspaceOptions.length > 0 && (
                   <div className="my-1 border-t border-border/60" />
                 )}
-                {workspaces.map((workspace) => {
-                  const filterValue: WorkspaceFilter = `workspace:${workspace.cwd}`;
-                  const checked = workspaceValue === filterValue;
-                  const label =
-                    workspace.kind === 'live'
-                      ? t('sidebar.liveSessions')
-                      : workspaceLabel(workspace);
+                {workspaceOptions.map((option) => {
+                  const checked = workspaceValue === option.value;
                   return (
                     <button
-                      key={workspace.id}
+                      key={option.value}
                       type="button"
                       role="menuitemradio"
                       aria-checked={checked}
+                      aria-label={option.ariaLabel}
+                      title={option.title}
+                      data-workspace-execution={option.execution}
                       className={OPTION_ROW_CLASS}
                       onClick={() => {
-                        onWorkspaceChange(filterValue);
+                        onWorkspaceChange(option.value);
                         handleOpenChange(false);
                       }}
                     >
-                      <span className="min-w-0 flex-1 truncate" title={label}>
-                        {label}
-                      </span>
-                      {checked && (
-                        <CheckIcon
-                          className="size-4 shrink-0 text-primary"
-                          aria-hidden="true"
-                        />
-                      )}
-                    </button>
-                  );
-                })}
-                {managedWorkspaces.map((workspace) => {
-                  const filterValue: WorkspaceFilter = `${MANAGED_WORKSPACE_FILTER_PREFIX}${workspace.workspaceId}`;
-                  const checked = workspaceValue === filterValue;
-                  return (
-                    <button
-                      key={filterValue}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={checked}
-                      title={workspace.title ?? workspace.label}
-                      data-workspace-execution={
-                        workspace.remoteWorker
-                          ? 'remote-worker'
-                          : workspace.executionLabel
-                            ? 'local'
-                            : undefined
-                      }
-                      className={OPTION_ROW_CLASS}
-                      onClick={() => {
-                        onWorkspaceChange(filterValue);
-                        handleOpenChange(false);
-                      }}
-                    >
-                      <span className="min-w-0 flex-1 truncate">
-                        {workspace.label}
-                      </span>
-                      {workspace.executionLabel && (
-                        <WorkspaceExecutionPill
-                          remote={Boolean(workspace.remoteWorker)}
-                        >
-                          {workspace.executionLabel}
-                        </WorkspaceExecutionPill>
-                      )}
+                      {option.content}
                       {checked && (
                         <CheckIcon
                           className="size-4 shrink-0 text-primary"

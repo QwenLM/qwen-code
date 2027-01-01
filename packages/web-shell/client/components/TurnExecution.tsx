@@ -125,6 +125,7 @@ const STAT_ICON_PATHS: Record<TurnStatIconKind, string> = {
   updatedTodos: 'M2.5 5l1.3 1.3L6 4M8 5h5.5M2.5 11l1.3 1.3L6 10M8 11h5.5',
   askedQuestions:
     'M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0M6.3 6.3a1.8 1.8 0 0 1 3.4.6c0 1.2-1.7 1.5-1.7 2.6M8 11.8v.1',
+  waited: 'M2 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0M8 4.5V8l2.5 1.5',
   otherTools: WRENCH_ICON_PATH,
   total: WRENCH_ICON_PATH,
 };
@@ -352,6 +353,7 @@ const SHORT_ACTION_LABELS: Record<
     ranAgents: '智能体',
     updatedTodos: '任务',
     askedQuestions: '提问',
+    waited: '等待',
     otherTools: '其他工具',
   },
   'zh-TW': {
@@ -362,6 +364,7 @@ const SHORT_ACTION_LABELS: Record<
     ranAgents: '智慧體',
     updatedTodos: '任務',
     askedQuestions: '提問',
+    waited: '等待',
     otherTools: '其他工具',
   },
   en: {
@@ -372,6 +375,7 @@ const SHORT_ACTION_LABELS: Record<
     ranAgents: ['agent', 'agents'],
     updatedTodos: ['task update', 'task updates'],
     askedQuestions: ['question', 'questions'],
+    waited: ['wait', 'waits'],
     otherTools: ['other call', 'other calls'],
   },
   ru: {
@@ -382,6 +386,7 @@ const SHORT_ACTION_LABELS: Record<
     ranAgents: 'Агенты',
     updatedTodos: 'Обновления задач',
     askedQuestions: 'Вопросы',
+    waited: 'Ожидания',
     otherTools: 'Другие вызовы',
   },
   ar: {
@@ -392,6 +397,7 @@ const SHORT_ACTION_LABELS: Record<
     ranAgents: 'وكلاء',
     updatedTodos: 'تحديثات المهام',
     askedQuestions: 'أسئلة',
+    waited: 'انتظار',
     otherTools: 'استدعاءات أخرى',
   },
 
@@ -403,6 +409,7 @@ const SHORT_ACTION_LABELS: Record<
     ranAgents: 'エージェント',
     updatedTodos: 'タスク更新',
     askedQuestions: '質問',
+    waited: '待機',
     otherTools: 'その他',
   },
 };

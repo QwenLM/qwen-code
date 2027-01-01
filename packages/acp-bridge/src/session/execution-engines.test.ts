@@ -51,8 +51,10 @@ import {
 } from '../bridgeErrors.js';
 import {
   BridgeTimeoutError,
+  createIdleWorkspaceSkillsStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  type ServeWorkspaceSkillsStatus,
 } from '../status.js';
 import type { PermissionRulesParams } from '@qwen-code/acp-protocol/child/families/mode-model.js';
 import { SessionAttachmentStore } from './sessionAttachments.js';
@@ -1589,10 +1591,10 @@ describe('ACP Bridge execution engines', () => {
     const lifecycle = () => p.bridge.getWorkspaceRuntimeLifecycleSnapshot!();
     const skillsEpoch = async () =>
       (
-        await p.bridge.queryWorkspaceStatus(
+        (await p.bridge.queryWorkspaceStatus(
           SERVE_STATUS_EXT_METHODS.workspaceSkills,
-          (): { runtimeEpoch?: number } => ({}),
-        )
+          () => createIdleWorkspaceSkillsStatus(WS_A),
+        )) as ServeWorkspaceSkillsStatus
       ).runtimeEpoch;
     await p.bridge.preheat();
     const legacyEpoch = lifecycle().runtimeEpoch;
@@ -4519,7 +4521,7 @@ describe('workspace change propagation', () => {
     await expect(
       p.bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-        { reason: 'all' },
+        { cwd: WS_A, reason: 'all' },
       ),
     ).resolves.toEqual({
       sessionsRefreshed: 0,
@@ -4573,6 +4575,7 @@ describe('workspace change propagation', () => {
     try {
       await expect(
         p.bridge.invokeWorkspaceCommand(method, {
+          cwd: WS_A,
           sessionIds: [
             closing.sessionId,
             second.sessionId,
@@ -4590,7 +4593,13 @@ describe('workspace change propagation', () => {
       expect(
         p.managed.agent.extMethodCalls.filter((call) => call.method === method),
       ).toEqual([
-        { method, params: { sessionIds: [second.sessionId, first.sessionId] } },
+        {
+          method,
+          params: {
+            cwd: WS_A,
+            sessionIds: [second.sessionId, first.sessionId],
+          },
+        },
       ]);
       expect(p.legacyFactory).not.toHaveBeenCalled();
     } finally {
@@ -4662,7 +4671,7 @@ describe('workspace change propagation', () => {
     const session = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
     const method = SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh;
     await expect(
-      p.bridge.invokeWorkspaceCommand(method, { sessionIds: [] }),
+      p.bridge.invokeWorkspaceCommand(method, { cwd: WS_A, sessionIds: [] }),
     ).resolves.toEqual({
       sessionsRefreshed: 0,
       sessionsFailed: 0,
@@ -4672,12 +4681,16 @@ describe('workspace change propagation', () => {
     });
     await expect(
       p.bridge.invokeWorkspaceCommand(method, {
+        cwd: WS_A,
         sessionIds: [session.sessionId, 'missing'],
       }),
     ).rejects.toBeInstanceOf(SessionNotFoundError);
     for (const sessionIds of [null, 'all', [1], [' ']]) {
       await expect(
-        p.bridge.invokeWorkspaceCommand(method, { sessionIds }),
+        p.bridge.invokeWorkspaceCommand(method, {
+          cwd: WS_A,
+          sessionIds: sessionIds as string[],
+        }),
       ).rejects.toBeInstanceOf(RequestError);
     }
     expect(p.legacy.agent.extMethodCalls).toEqual([]);
@@ -4704,7 +4717,10 @@ describe('workspace change propagation', () => {
     await expect(
       p.bridge.invokeWorkspaceCommand(
         SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-        { sessionIds: [first.sessionId, second.sessionId, legacy.sessionId] },
+        {
+          cwd: WS_A,
+          sessionIds: [first.sessionId, second.sessionId, legacy.sessionId],
+        },
       ),
     ).resolves.toEqual({
       sessionsRefreshed: 1,
@@ -4730,7 +4746,7 @@ describe('workspace change propagation', () => {
     const session = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
     const refresh = p.bridge.invokeWorkspaceCommand(
       SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-      { sessionIds: [session.sessionId] },
+      { cwd: WS_A, sessionIds: [session.sessionId] },
     );
     try {
       await vi.waitFor(() =>
@@ -4770,7 +4786,7 @@ describe('workspace change propagation', () => {
       await expect(
         p.bridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-          { sessionIds: [session.sessionId] },
+          { cwd: WS_A, sessionIds: [session.sessionId] },
         ),
       ).rejects.toBeInstanceOf(WorkspaceDrainingError);
       expect(
@@ -4900,7 +4916,7 @@ describe('workspace change propagation', () => {
       const refresh = () =>
         p.bridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
-          { includeUserSettings: true },
+          { cwd: WS_A, includeUserSettings: true },
         );
 
       const error = await refresh().catch((caught: unknown) => caught);
@@ -5610,7 +5626,7 @@ describe('workspace change propagation', () => {
       prompt(managed.sessionId, 'running'),
     );
     await vi.waitFor(() => expect(p.managed.agent.promptCalls).toHaveLength(1));
-    for (const reason of ['content', 'settings']) {
+    for (const reason of ['content', 'settings'] as const) {
       await expect(
         p.bridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,

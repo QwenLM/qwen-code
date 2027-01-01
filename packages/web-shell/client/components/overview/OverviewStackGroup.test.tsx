@@ -9,6 +9,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getTranslator } from '../../i18n';
+import prStateStyles from '../SessionPrStateIcon.module.css';
 import type { SessionCard } from './overview-model';
 import { OverviewStackGroup } from './OverviewStackGroup';
 
@@ -146,6 +147,7 @@ describe('OverviewStackGroup', () => {
     render({
       ...props,
       members: [left, member('right', [], ['join']), join],
+      reasonLabel: (reason) => `Reason: ${reason}`,
       dependencies: (card) =>
         card === join
           ? {
@@ -177,9 +179,9 @@ describe('OverviewStackGroup', () => {
       ),
     ).toEqual([
       'Depends on: Blocked',
-      'left · Unknown: ambiguous-pr',
-      'right · Satisfied: merged',
-      'left · Blocked: closed',
+      'left · Unknown: Reason: ambiguous-pr',
+      'right · Satisfied: Reason: merged',
+      'left · Blocked: Reason: closed',
     ]);
   });
 
@@ -318,9 +320,16 @@ describe('OverviewStackGroup', () => {
     card.prs = [
       {
         number: 42,
+        url: 'https://github.com/org/one/pull/42/',
+        state: 'open',
+      },
+      {
+        number: 42,
         url: 'https://github.com/org/one/pull/42',
         state: 'merged',
       },
+      { number: 42, url: 'https://github.com/org/one/pull/42', role: 'verify' },
+      { number: 43, url: 'https://github.com/org/one/pull/42' },
       { number: 42, url: 'https://github.com/org/two/pull/42', role: 'review' },
       {
         number: 42,
@@ -335,10 +344,118 @@ describe('OverviewStackGroup', () => {
       members: [card],
       onOpenPr: vi.fn(),
     });
-    expect(host.querySelector('button')?.getAttribute('aria-label')).toBe(
-      '打开 PR #42',
+    expect(host.querySelectorAll('button')).toHaveLength(1);
+    const button = host.querySelector('button')!;
+    expect(button.getAttribute('aria-label')).toBe('打开 PR #42 · 已合入');
+    expect(button.hasAttribute('title')).toBe(false);
+    expect(button.querySelector('bdi')?.textContent).toBe('#42');
+    expect(
+      button
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateMerged),
+    ).toBe(true);
+    expect(
+      button.querySelector('[data-web-shell-overview-stack-pr-status]')
+        ?.textContent,
+    ).toBe('已合入');
+  });
+
+  it('shows PR lifecycle icons and single highest-priority status on interactive and read-only delivery rows', () => {
+    const card = member('base', [], []);
+    card.prs = [
+      {
+        number: 10,
+        url: 'https://github.com/org/repo/pull/10',
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          isDraft: true,
+          checks: 'failing',
+          failingChecksTotal: 2,
+        },
+      },
+      {
+        number: 11,
+        url: 'https://github.com/org/repo/pull/11',
+        state: 'open',
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          mergeable: 'conflicting',
+          reviewDecision: 'approved',
+        },
+      },
+      {
+        number: 12,
+        url: 'https://github.com/org/repo/pull/12',
+        state: 'closed',
+      },
+      {
+        number: 13,
+        url: 'https://github.com/org/repo/pull/13',
+      },
+    ];
+    render({ ...props, members: [card], onOpenPr: vi.fn() });
+    const buttons = Array.from(host.querySelectorAll('button'));
+    expect(buttons).toHaveLength(4);
+
+    // #10: draft icon + failing CI wins compact status label, aria-label carries both
+    expect(
+      buttons[0]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateDraft),
+    ).toBe(true);
+    expect(
+      buttons[0]!.querySelector('[data-web-shell-overview-stack-pr-status]')
+        ?.textContent,
+    ).toBe('Checks failing (2)');
+    expect(
+      buttons[0]!
+        .querySelector('[data-web-shell-overview-stack-pr-status]')
+        ?.getAttribute('data-pr-tone'),
+    ).toBe('danger');
+    expect(buttons[0]!.getAttribute('aria-label')).toBe(
+      'Open PR #10 · Draft · Checks failing (2)',
     );
-    expect(host.querySelector('button')?.textContent).toBe('#42');
+
+    // #11: conflict outranks approved
+    expect(
+      buttons[1]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateOpen),
+    ).toBe(true);
+    expect(
+      buttons[1]!.querySelector('[data-web-shell-overview-stack-pr-status]')
+        ?.textContent,
+    ).toBe('Merge conflict');
+
+    // #12: closed icon + Closed label
+    expect(
+      buttons[2]!
+        .querySelector('svg')
+        ?.classList.contains(prStateStyles.sessionPrStateClosed),
+    ).toBe(true);
+    expect(
+      buttons[2]!.querySelector('[data-web-shell-overview-stack-pr-status]')
+        ?.textContent,
+    ).toBe('Closed');
+
+    // #13: unknown state renders neutral icon and no status label
+    expect(
+      buttons[3]!.querySelector('svg')?.getAttribute('class') ?? '',
+    ).not.toContain('sessionPrState');
+    expect(
+      buttons[3]!.querySelector('[data-web-shell-overview-stack-pr-status]'),
+    ).toBeNull();
+
+    // Read-only mode preserves the same icons and status labels without buttons
+    act(() => root.render(<OverviewStackGroup {...props} members={[card]} />));
+    expect(host.querySelector('button')).toBeNull();
+    expect(
+      Array.from(
+        host.querySelectorAll('[data-web-shell-overview-stack-pr-status]'),
+        (el) => el.textContent,
+      ),
+    ).toEqual(['Checks failing (2)', 'Merge conflict', 'Closed']);
   });
 
   it('distinguishes same-number deliveries by validated repository in interactive and read-only rows', () => {
@@ -377,6 +494,124 @@ describe('OverviewStackGroup', () => {
       ),
     ).toEqual(labels);
     expect(host.innerHTML).not.toContain('tab=hidden');
+  });
+
+  it('disambiguates repository numbers across visible members only', () => {
+    const left = member('left', [], []);
+    const right = member('right', [], []);
+    left.prs = [{ number: 42, url: 'https://github.com/org/one/pull/42' }];
+    right.prs = [{ number: 42, url: 'https://github.com/org/two/pull/42' }];
+    const members = [left, right];
+    const onOpenPr = vi.fn();
+    render({ ...props, members, onOpenPr });
+    const labels = ['github.com/org/one#42', 'github.com/org/two#42'];
+    const buttons = Array.from(host.querySelectorAll('button'));
+    expect(buttons.map((button) => button.textContent)).toEqual(labels);
+    buttons.forEach((button, i) => {
+      expect(button.getAttribute('aria-label')).toBe(`Open PR ${labels[i]}`);
+      button.click();
+      expect(onOpenPr.mock.calls[i]?.[0]).toBe(members[i]);
+      expect(onOpenPr.mock.calls[i]?.[1]).toBe(members[i]!.prs![0]);
+    });
+    act(() => root.render(<OverviewStackGroup {...props} members={members} />));
+    expect(
+      Array.from(
+        host.querySelectorAll('bdi[dir="ltr"]'),
+        (el) => el.textContent,
+      ),
+    ).toEqual(labels);
+    act(() =>
+      root.render(
+        <OverviewStackGroup {...props} members={[left]} onOpenPr={onOpenPr} />,
+      ),
+    );
+    expect(host.querySelector('button')?.textContent).toBe('#42');
+    expect(host.innerHTML).not.toContain('org/two');
+    const upper = member('upper', [], []);
+    const lower = member('lower', [], []);
+    upper.prs = [{ number: 42, url: 'https://github.com/Org/One/pull/42' }];
+    lower.prs = [{ number: 42, url: 'https://github.com/org/one/pull/42' }];
+    act(() =>
+      root.render(
+        <OverviewStackGroup
+          {...props}
+          members={[upper, lower]}
+          onOpenPr={onOpenPr}
+        />,
+      ),
+    );
+    expect(
+      Array.from(host.querySelectorAll('button'), (el) => [
+        el.textContent,
+        el.getAttribute('aria-label'),
+      ]),
+    ).toEqual([
+      ['#42', 'Open PR #42'],
+      ['#42', 'Open PR #42'],
+    ]);
+  });
+
+  it.each([
+    '/checks',
+    '/files',
+    '/commits',
+    '.patch',
+    '.diff',
+    '/files//',
+    '.patch//',
+    '//',
+  ])('keeps one clickable delivery for a newer %s snapshot', (suffix) => {
+    const card = member('base', [], []);
+    const url = 'https://github.com/org/one/pull/42';
+    const latest = {
+      number: 42,
+      url: url + suffix,
+      state: 'merged' as const,
+    };
+    card.prs = [{ number: 42, url, state: 'open' }, latest];
+    const onOpenPr = vi.fn();
+    render({ ...props, members: [card], onOpenPr });
+    const buttons = host.querySelectorAll('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.getAttribute('aria-label')).toBe('Open PR #42 · Merged');
+    buttons[0]!.click();
+    expect(onOpenPr).toHaveBeenCalledWith(card, latest);
+  });
+
+  it('keeps a saved checks binding without exposing URL details or accepting a wrong number', () => {
+    const card = member('base', [], []);
+    const url = 'https://github.com/org/one/pull/43/checks?tab=private#details';
+    const binding = { url, number: 43 };
+    const uppercase = {
+      url: 'HTTPS://github.com/org/one/pull/46/checks?tab=ci',
+      number: 46,
+    };
+    const uppercasePath = {
+      url: 'https://github.com/org/one/PULL/47/checks?tab=ci',
+      number: 47,
+    };
+    card.prs = [
+      binding,
+      uppercase,
+      uppercasePath,
+      { url, number: 44 },
+      { url: 'https://github.com/org/three/pull/44', number: 43 },
+      { url: 'https://user@github.com/org/one/pull/45/checks', number: 45 },
+    ];
+    const onOpenPr = vi.fn();
+    render({ ...props, members: [card], onOpenPr });
+    expect(host.querySelectorAll('button')).toHaveLength(3);
+    for (const number of [43, 46, 47]) {
+      host
+        .querySelector<HTMLButtonElement>(`[aria-label="Open PR #${number}"]`)!
+        .click();
+    }
+    expect(onOpenPr.mock.calls.map((call) => call[1])).toEqual([
+      binding,
+      uppercase,
+      uppercasePath,
+    ]);
+    expect(host.innerHTML).not.toMatch(/private|details|github\.com/);
   });
 
   it('omits an empty group', () => {

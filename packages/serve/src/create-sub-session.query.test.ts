@@ -422,6 +422,229 @@ describe('sub-session queryOutgoing across workspaces, follow-ups, and linked da
     expect(snapshot).not.toHaveProperty('tasks.0.result');
   });
 
+  it('does not cache an incomplete linked reply when only the background observer sees completion', async () => {
+    let subscriptions = 0;
+    const { url } = await linkedTarget({
+      events: (pid) =>
+        ++subscriptions === 1
+          ? [chunk('partial')]
+          : [chunk('partial answer'), turnComplete(pid)],
+    });
+    const { launcherA } = linkedCaller(url);
+    const launch = await launcherA.launch(launchInfo('first-turn'));
+    expect(launch).toMatchObject({
+      result: 'partial',
+      stopReason: 'incomplete',
+    });
+    const snapshot = await launcherA.queryOutgoing(
+      { callerSessionId: 'caller', taskIds: [launch.sessionId] },
+      new AbortController().signal,
+    );
+    expect(snapshot.tasks[0]).toMatchObject({
+      status: 'completed',
+      resultUnavailable: true,
+      unavailableReason: 'not_recorded',
+    });
+    expect(snapshot.tasks[0]).not.toHaveProperty('result');
+  });
+
+  it.each([
+    {
+      stopReason: 'end_turn',
+      result: 'done',
+      status: 'completed',
+      lostContact: false,
+    },
+    {
+      stopReason: 'error',
+      result: '[turn error] boom',
+      status: 'failed',
+      lostContact: false,
+    },
+    {
+      stopReason: 'shutdown',
+      result: 'partial',
+      status: 'cancelled',
+      lostContact: false,
+    },
+    {
+      stopReason: 'cancelled',
+      result: 'partial',
+      status: 'cancelled',
+      lostContact: false,
+    },
+    {
+      stopReason: 'blocked',
+      result: 'partial',
+      status: 'failed',
+      lostContact: false,
+    },
+    {
+      stopReason: 'unknown',
+      result: 'partial',
+      status: 'failed',
+      lostContact: false,
+    },
+    {
+      stopReason: 'timeout',
+      result: 'partial',
+      status: 'failed',
+      lostContact: true,
+    },
+    {
+      stopReason: 'incomplete',
+      result: 'partial',
+      status: 'failed',
+      lostContact: true,
+    },
+  ] as const)(
+    'keeps a confirmed linked first-turn $stopReason outcome when the stream ends before settled',
+    async ({ stopReason, result, status, lostContact }) => {
+      const { url, streams } = await heldTarget();
+      const { launcherA } = linkedCaller(url);
+      const launch = launcherA.launch(launchInfo('first-turn'));
+      await vi.waitFor(() => expect(streams).toHaveLength(1));
+      streams[0]!.write(
+        `event: first_turn\ndata: ${JSON.stringify({ result, stopReason })}\n\n`,
+      );
+      const launched = await launch;
+      expect(launched).toMatchObject({ result, stopReason });
+      streams[0]!.end();
+      await vi.waitFor(() =>
+        expect(launcherA.listOutgoing('caller')[0]).toMatchObject({ status }),
+      );
+      if (lostContact) {
+        expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+          lostContact: true,
+        });
+      } else {
+        expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
+          'lostContact',
+        );
+      }
+      if (status === 'completed') {
+        await expect(
+          launcherA.queryOutgoing(
+            { callerSessionId: 'caller', taskIds: [launched.sessionId] },
+            new AbortController().signal,
+          ),
+        ).resolves.toMatchObject({
+          tasks: [{ status: 'completed', result }],
+        });
+      }
+    },
+  );
+
+  it('lets a later failed settled event override a confirmed linked first-turn completion', async () => {
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url);
+    const launch = launcherA.launch(launchInfo('first-turn'));
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    streams[0]!.write(
+      'event: first_turn\ndata: {"result":"done","stopReason":"end_turn"}\n\n',
+    );
+    const launched = await launch;
+    expect(launched).toMatchObject({ result: 'done', stopReason: 'end_turn' });
+    streams[0]!.end(
+      'event: settled\ndata: {"status":"failed","lostContact":true}\n\n',
+    );
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+        status: 'failed',
+        lostContact: true,
+      }),
+    );
+    const snapshot = await launcherA.queryOutgoing(
+      { callerSessionId: 'caller', taskIds: [launched.sessionId] },
+      new AbortController().signal,
+    );
+    expect(snapshot.tasks[0]).toMatchObject({
+      status: 'failed',
+      lostContact: true,
+      resultUnavailable: true,
+      unavailableReason: 'lost_contact',
+    });
+  });
+
+  it.each(['error', 'blocked', 'cancelled', 'shutdown', 'unknown'])(
+    'does not cache a linked %s first-turn reply when settled reports completed',
+    async (stopReason) => {
+      const { url, streams } = await heldTarget();
+      const { launcherA } = linkedCaller(url);
+      const launch = launcherA.launch(launchInfo('first-turn'));
+      await vi.waitFor(() => expect(streams).toHaveLength(1));
+      streams[0]!.write(
+        `event: first_turn\ndata: ${JSON.stringify({ result: 'partial', stopReason })}\n\n`,
+      );
+      const launched = await launch;
+      expect(launched).toMatchObject({ result: 'partial', stopReason });
+      streams[0]!.end('event: settled\ndata: {"status":"completed"}\n\n');
+      await vi.waitFor(() =>
+        expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+      );
+      const snapshot = await launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: [launched.sessionId] },
+        new AbortController().signal,
+      );
+      expect(snapshot.tasks[0]).toMatchObject({
+        status: 'completed',
+        resultUnavailable: true,
+        unavailableReason: 'not_recorded',
+      });
+      expect(snapshot.tasks[0]).not.toHaveProperty('result');
+    },
+  );
+
+  it('marks a linked first-turn observation timeout as lost contact', async () => {
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url);
+    const launch = launcherA.launch(launchInfo('first-turn'));
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    streams[0]!.write(
+      'event: first_turn\ndata: {"result":"partial","stopReason":"timeout"}\n\n',
+    );
+    await expect(launch).resolves.toMatchObject({
+      result: 'partial',
+      stopReason: 'timeout',
+    });
+    streams[0]!.end(
+      'event: settled\ndata: {"status":"failed","lostContact":true}\n\n',
+    );
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]).toMatchObject({
+        status: 'failed',
+        lostContact: true,
+      }),
+    );
+  });
+
+  it('does not mark a linked settlement without lostContact', async () => {
+    const { url, streams } = await heldTarget();
+    const { launcherA } = linkedCaller(url);
+    const launch = launcherA.launch(launchInfo('first-turn'));
+    await vi.waitFor(() => expect(streams).toHaveLength(1));
+    streams[0]!.write(
+      'event: first_turn\ndata: {"result":"done","stopReason":"end_turn"}\n\n',
+    );
+    const { sessionId, result } = await launch;
+    expect(result).toBe('done');
+    streams[0]!.end('event: settled\ndata: {"status":"completed"}\n\n');
+    await vi.waitFor(() =>
+      expect(launcherA.listOutgoing('caller')[0]?.status).toBe('completed'),
+    );
+    expect(launcherA.listOutgoing('caller')[0]).not.toHaveProperty(
+      'lostContact',
+    );
+    await expect(
+      launcherA.queryOutgoing(
+        { callerSessionId: 'caller', taskIds: [sessionId] },
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({
+      tasks: [{ status: 'completed', result: 'done' }],
+    });
+  });
+
   it('wakes concurrent any/all waits on distinct changes after a timeout', async () => {
     const { url, streams } = await heldTarget();
     const { launcherA } = linkedCaller(url);

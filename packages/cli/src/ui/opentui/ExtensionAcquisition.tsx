@@ -452,6 +452,7 @@ export function ExtensionPluginChoice({
         showScrollArrows={window.showScrollArrows}
         showNumbers={false}
         onHover={select.highlightIndex}
+        onWheel={select.wheelScroll}
         onSelectIndex={select.selectIndex}
         renderLabel={(item) => (
           <text fg={C.text}>

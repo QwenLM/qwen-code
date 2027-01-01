@@ -10,7 +10,9 @@ Session Overview already groups stacks. A chain shows order but leaves dependenc
 
 Render `OverviewStackGroup.tsx` on demand in `packages/web-shell/client/components/overview`. Keep the supplied `SessionCard` order. Label both direct adjacency lists separately, resolving names only within the filtered group. Never infer edges from positions. Use shared buttons to pass the original card and exact delivery PR binding back to the host. The component does not select a workspace, open URLs or derive readiness.
 
-When session names repeat, reuse the overview's distinguishing suffix on each row, its button and all references to that session. Keep missing or ambiguous IDs anonymous. If validated delivery PR numbers repeat on a row, include the host and repository in both the visible and accessible labels. The overview catalog supplies the action text.
+When session names repeat, reuse the overview's distinguishing suffix on each row, its button and all references to that session. Keep missing or ambiguous IDs anonymous. If a validated delivery PR number appears in different repositories in the visible group, include the host and repository in both the visible and accessible labels. The overview catalog supplies the action text.
+
+Sidebar, overview and lifecycle exclude `source: review` and `role: review` or `verify` from PR evidence without removing independent Git or explicit edges. Validate saved `/checks` links against the PR number and open the parent PR without query or fragment. Use lowercase `/pull/` for navigation and preserve the selected host and repository, including `github.com`, in file and decision requests. A console returning `void` handles the action. Only refusal or absence needs external fallback.
 
 The optional A4 input contains summary and ordered edge display fields, not candidate data. Preserve repeated edges and use supplied localized labels and reasons for `unknown`, `blocked` and `satisfied`. A validated exact prerequisite can show its number as plain text without an owner. Only name a unique visible external owner in the same workspace. Without a summary, show topology only.
 

@@ -4,6 +4,7 @@ import type {
   DaemonSessionGoalStage,
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
+import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
 import type { Message } from '../../adapters/types';
 import { adaptGoalStages } from './goal-stages-adapter';
 import {
@@ -69,6 +70,45 @@ const sampleGoal: GoalSnapshotV2 = {
 };
 
 describe('goal-stages-timeline', () => {
+  it('keeps grouped stage events separate from tool execution intervals', () => {
+    const stages = sampleStages.slice(0, 1);
+    const adapted = adaptGoalStages(stages, { goalStatus: 'paused' });
+    const times = [1000, 65_000];
+    const messages = transcriptBlocksToDaemonMessages(
+      times.map((time, i) => ({
+        kind: 'tool',
+        id: `block-${i}`,
+        toolCallId: `update-${i}`,
+        toolName: 'task_update',
+        title: 'Update stage',
+        preview: { kind: 'generic' },
+        rawInput: { taskId: '1', status: i ? 'completed' : 'in_progress' },
+        status: 'completed',
+        createdAt: time,
+        updatedAt: time,
+        clientReceivedAt: time,
+      })),
+    );
+    expect(messages).toHaveLength(1);
+    const [group] = messages;
+    if (group.role !== 'tool_group') throw new Error('Expected a tool group');
+    expect(group.tools).toHaveLength(2);
+    for (const tool of group.tools) {
+      expect(tool.startTime).toBeUndefined();
+      expect(tool.endTime).toBeUndefined();
+      expect(tool.durationMs).toBeUndefined();
+    }
+    const log = buildGoalStageLogEntries(messages, stages, [], null);
+    const frames = buildGoalStageTimelineFrames(
+      messages,
+      stages,
+      adapted.todos,
+      adapted.pendingActionStageIds,
+    );
+    expect(log.map((entry) => entry.timestamp)).toEqual(times);
+    expect(frames.map((frame) => frame.timestamp)).toEqual(times);
+  });
+
   it('extracts chronological log entries and progressive replay frames from transcript tool calls', () => {
     const messages: Message[] = [
       {

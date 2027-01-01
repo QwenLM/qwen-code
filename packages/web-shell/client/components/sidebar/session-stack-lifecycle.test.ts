@@ -930,6 +930,38 @@ describe('stack derivations agree on the same binding', () => {
     expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
   });
 
+  it('accepts an uppercase PULL PR URL in both derivations', () => {
+    const { upstream, target, sessions } = twoBindingStack();
+    upstream.prs = upstream.prs!.map((entry) => ({
+      ...entry,
+      url: entry.url.replace('/pull/', '/PULL/'),
+    }));
+    target.prs = target.prs!.map((entry) => ({
+      ...entry,
+      url: entry.url.replace('/pull/', '/PULL/'),
+    }));
+
+    expect(deriveSessionStacks(sessions).get('down')?.stackChain).toEqual([
+      'up',
+      'down',
+    ]);
+    expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
+  });
+
+  it('matches PR URLs across http and https in both derivations', () => {
+    const { upstream, sessions } = twoBindingStack();
+    upstream.prs = upstream.prs!.map((entry) => ({
+      ...entry,
+      url: entry.url.replace(/^https:/, 'http:'),
+    }));
+
+    expect(deriveSessionStacks(sessions).get('down')?.stackChain).toEqual([
+      'up',
+      'down',
+    ]);
+    expect(collectStackDownstream(sessions, upstream)).toHaveLength(1);
+  });
+
   it('derives the edge from the base-naming binding, not the open-first pick', () => {
     // The newest binding is open but publishes no base; only the older merged
     // one names the upstream branch. With no Git base to fall back on, an

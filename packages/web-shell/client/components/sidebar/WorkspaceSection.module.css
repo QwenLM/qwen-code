@@ -52,6 +52,27 @@
   gap: 6px;
 }
 
+.headerRow:has([data-worker-status]) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  container-type: inline-size;
+}
+
+/* Non-mixed row actions are normally absolute overlays; keep them in flow so flex-wrap reserves space. */
+.headerRow:has([data-worker-status]) > [data-workspace-actions] {
+  position: static;
+  margin-inline-end: 6px;
+  transform: none;
+}
+
+.headerContent:has([data-worker-status]) {
+  flex-wrap: wrap;
+}
+
+.headerContent:has([data-worker-status]) > .name {
+  min-width: 3rem;
+}
+
 .chevron {
   display: inline-flex;
   align-items: center;
@@ -150,7 +171,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-bottom: 12px;
+  margin-bottom: var(--sidebar-workspace-margin, 12px);
 }
 
 .empty {

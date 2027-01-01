@@ -18,7 +18,19 @@ import {
   createManager,
 } from './manager.mjs';
 
-import './manager.quota.test.mjs';
+import './manager-quota-cases.mjs';
+import './manager-job-cases.mjs';
+import './manager-drain-cases.mjs';
+import './manager-pool-cases.mjs';
+import './manager.quota-cases.test.mjs';
+import './manager.quota-review-cases.test.mjs';
+import './manager.quota-shutdown-cases.test.mjs';
+import './manager.quota-reset-cases.test.mjs';
+import './manager.quota-round2-cases.test.mjs';
+import './manager.marker-cases.test.mjs';
+import './manager.drain-cases.test.mjs';
+import './manager-reconciliation-cases.mjs';
+import './manager-orphan-cases.mjs';
 
 test('creates a new runner and container per job and keeps GitHub token out of Docker', async (t) => {
   const previousToken = process.env.GH_TOKEN;
@@ -385,8 +397,8 @@ test('rejects same-name runner with a different ID without deleting it', async (
     if (program === 'gh' && args.some((arg) => arg.includes('?per_page=')))
       return Promise.resolve(
         JSON.stringify({
-          runners: [{ name: state.runnerName, id: 43 }],
           total_count: 1,
+          runners: [{ name: state.runnerName, id: 43 }],
         }),
       );
     return f.command(program, args, options);
@@ -576,35 +588,6 @@ test('multi-identity orphan pile without slot state self-heals instead of stalli
   );
 });
 
-test('the identity-less sweep never deletes an online registration', async (t) => {
-  const f = await fixture(t);
-  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
-  });
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
-  });
-  f.setRunner({
-    id: 77,
-    name: 'ecs-qwen-trial-01-deadbeef',
-    status: 'online',
-    busy: true,
-  });
-  await createManager(f.config, { command: f.command }).cycle(1);
-  assert.ok(
-    !f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'an online registration may belong to a live runner elsewhere',
-  );
-});
-
 test('the identity-less sweep keeps the HTTP status of a rejected deletion', async (t) => {
   // A 403/429 on the sweep's DELETE must escape with .status intact so the
   // retry loop can pick the rate-limit backoff ladder; a bare rewrap would
@@ -625,45 +608,6 @@ test('the identity-less sweep keeps the HTTP status of a rejected deletion', asy
     createManager(f.config, { command: f.command }).cycle(1),
     (error) =>
       error.status === 429 && /deletion was rejected/.test(error.message),
-  );
-});
-
-test('a rejected deletion keeps rate-limit metadata through the rewrap', async (t) => {
-  const f = await fixture(t);
-  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
-  });
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
-  });
-  f.setRunner({ id: 77, name: 'ecs-qwen-trial-01-deadbeef' });
-  const retryAt = Date.now() + 60_000;
-  const command = (program, args, options) => {
-    if (program === 'gh' && args.includes('DELETE')) {
-      return Promise.reject(
-        Object.assign(new Error('gh failed (exit 1, HTTP 403)'), {
-          status: 403,
-          limitMessage: true,
-          remaining: 0,
-          retryAt,
-        }),
-      );
-    }
-    return f.command(program, args, options);
-  };
-  await assert.rejects(
-    createManager(f.config, { command }).cycle(1),
-    (error) => {
-      assert.equal(error.status, 403);
-      assert.equal(error.limitMessage, true);
-      assert.equal(error.remaining, 0);
-      assert.ok(error.retryAt > Date.now());
-      assert.match(error.message, /deletion was rejected/);
-      return true;
-    },
   );
 });
 
@@ -822,34 +766,6 @@ test('a foreign or missing identity blocks sweeping even this slot offline regis
   );
 });
 
-test('the identity-less sweep never deletes a registration without a status', async (t) => {
-  const f = await fixture(t);
-  const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',
-  });
-  f.addOrphanContainer({
-    ...pool,
-    'qwen.instance': 'ecs-qwen-trial-1-bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb',
-  });
-  f.setRunner({
-    id: 77,
-    name: 'ecs-qwen-trial-01-deadbeef',
-    status: undefined,
-  });
-  await createManager(f.config, { command: f.command }).cycle(1);
-  assert.ok(
-    !f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'only registrations GitHub explicitly reports offline may be swept',
-  );
-});
-
 test('the identity-less sweep only deletes registrations under the slot naming scheme', async (t) => {
   const f = await fixture(t);
   const pool = { 'qwen.pool': 'trial', 'qwen.slot': '1' };
@@ -946,10 +862,6 @@ test('accepts immutable local image IDs and rejects mutable tags and invalid con
     () => createManager({ ...f.config, cpus: Infinity }),
     /Invalid manager configuration/,
   );
-  assert.throws(
-    () => createManager({ ...f.config, repo: `${'a'.repeat(101)}/repo` }),
-    /Invalid manager configuration/,
-  );
   assert.doesNotThrow(() => createManager({ ...f.config, slots: 30 }));
   const labels = Array.from({ length: 100 }, (_, i) => `label-${i}`);
   assert.doesNotThrow(() => createManager({ ...f.config, labels }));
@@ -1007,7 +919,11 @@ test('HTTP 429 rejection does not leave uncertain state and the next cycle can r
     return f.command(program, args, options);
   };
   const manager = createManager(f.config, { command });
-  await assert.rejects(manager.cycle(1), (error) => error.status === 429);
+  await assert.rejects(manager.cycle(1), (error) => {
+    assert.equal(error.status, 429);
+    assert.match(error.stderr, /API rate limit exceeded/);
+    return true;
+  });
   await assert.rejects(manager.cycle(1), /budget paused/);
   const resumed = Date.now() + 30001;
   t.mock.method(Date, 'now', () => resumed);
@@ -1949,7 +1865,7 @@ test('a rejected runner deletion keeps slot state so the next cycle retries it',
   );
 });
 
-test('a rejected JIT request reconciles a leftover registration instead of orphaning it', async (t) => {
+test('a rejected JIT request does not own a colliding registration', async (t) => {
   const f = await fixture(t);
   let rejectedName;
   let rejected = false;
@@ -1970,15 +1886,8 @@ test('a rejected JIT request reconciles a leftover registration instead of orpha
   };
   const manager = createManager(f.config, { command });
   await assert.rejects(manager.cycle(1), (error) => error.status === 422);
-  assert.ok(
-    f.calls.some(
-      (c) =>
-        c.program === 'gh' &&
-        c.args.includes('DELETE') &&
-        c.args.includes('/repos/owner/repo/actions/runners/77'),
-    ),
-    'deletes the registration that would reject every later request',
-  );
+  assert.equal(f.runnerList()[0].id, 77);
+  assert.ok(!f.calls.some((c) => c.args.includes('DELETE')));
   await manager.cycle(1);
 });
 
@@ -2308,8 +2217,8 @@ test('drain keeps draining when GitHub refuses the registration retirement', asy
   for (const status of [422, 404]) {
     f.setRejectFirstDelete(status);
     const callStart = f.calls.length;
-    const jobStartsAt = clock.now + 10_000;
-    const jobEndsAt = clock.now + 20_000;
+    const jobStartsAt = clock.now + (status === 404 ? 20_000 : 10_000);
+    const jobEndsAt = clock.now + (status === 404 ? 60_000 : 20_000);
     let workerSeen = false;
     let removedBeforeWorker = 0;
     let releaseWait;
@@ -2419,7 +2328,7 @@ test('drain retires the registration before removing the container', async (t) =
 });
 
 for (const [status, retry, expectedGap] of [
-  [403, undefined, 10_000],
+  [403, undefined, 20_000],
   [429, 60, 65_000],
   [429, undefined, 20_000],
 ])

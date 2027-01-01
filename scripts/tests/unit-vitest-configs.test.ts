@@ -50,6 +50,7 @@ import serveConfig, {
 import settingsConfig from '../../packages/settings/vitest.config.js';
 import vscodeCompanionConfig from '../../packages/vscode-ide-companion/vitest.config.js';
 import webShellConfig from '../../packages/web-shell/vitest.config.js';
+import webTemplatesConfig from '../../packages/web-templates/vitest.config.js';
 import workerGatewayConfig from '../../packages/worker-gateway/vitest.config.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
 import scriptsTestsConfig from './vitest.config.js';
@@ -147,6 +148,7 @@ const configs: Record<string, ExemptionConfig> = {
   'packages/settings': settingsConfig,
   'packages/vscode-ide-companion': vscodeCompanionConfig,
   'packages/web-shell': webShellConfig,
+  'packages/web-templates': webTemplatesConfig,
   'packages/worker-gateway': workerGatewayConfig,
   'scripts/tests': scriptsTestsConfig,
 };
@@ -377,6 +379,8 @@ const configModules: Record<
     import('../../packages/vscode-ide-companion/vitest.config.js'),
   'packages/web-shell': () =>
     import('../../packages/web-shell/vitest.config.js'),
+  'packages/web-templates': () =>
+    import('../../packages/web-templates/vitest.config.js'),
   'packages/worker-gateway': () =>
     import('../../packages/worker-gateway/vitest.config.js'),
   'scripts/tests': () => import('./vitest.config.js'),
@@ -458,6 +462,7 @@ describe('shared-pool test timeout', () => {
     'packages/qwen',
     'packages/settings',
     'packages/web-shell',
+    'packages/web-templates',
     'packages/worker-gateway',
   ] as const;
 
@@ -1008,6 +1013,86 @@ describe('serve built-workspace alias fast path', () => {
     );
     expect(findAlias(aliases, '@qwen-code/acp-bridge/spawnChannel')).toBe(
       resolve(repoRoot, 'packages/acp-bridge/src/channel/spawnChannel.ts'),
+    );
+  });
+});
+
+describe('scripts suite core source aliases', () => {
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const aliases =
+    (
+      scriptsTestsConfig as {
+        resolve?: {
+          alias?: Array<{ find: string | RegExp; replacement: string }>;
+        };
+      }
+    ).resolve?.alias ?? [];
+
+  const findAlias = (specifier: string): string | undefined => {
+    for (const entry of aliases) {
+      if (typeof entry.find === 'string') {
+        if (entry.find === specifier) return entry.replacement;
+      } else if (entry.find.test(specifier)) {
+        return normalize(specifier.replace(entry.find, entry.replacement));
+      }
+    }
+    return undefined;
+  };
+
+  it('resolves every core export and subpath from TypeScript source without packages/core/dist', () => {
+    const corePkg = JSON.parse(
+      readFileSync(join(repoRoot, 'packages/core/package.json'), 'utf8'),
+    ) as { exports: Record<string, string | { import?: string }> };
+    for (const [subpath, entry] of Object.entries(corePkg.exports)) {
+      if (
+        subpath === '.' ||
+        subpath === './package.json' ||
+        subpath.includes('*')
+      ) {
+        continue;
+      }
+      const target = typeof entry === 'string' ? entry : entry.import;
+      if (!target || !target.startsWith('./dist/') || !target.endsWith('.js')) {
+        continue;
+      }
+      const specifier = `@qwen-code/qwen-code-core/${subpath.slice(2)}`;
+      const expected = resolve(
+        repoRoot,
+        'packages/core',
+        target.slice('./dist/'.length).replace(/\.js$/, '.ts'),
+      );
+      expect(findAlias(specifier), specifier).toBe(expected);
+    }
+
+    expect(
+      findAlias(
+        '@qwen-code/qwen-code-core/managed-runtime/managed-shell-environment.js',
+      ),
+    ).toBe(
+      resolve(
+        repoRoot,
+        'packages/core/src/managed-runtime/managed-shell-environment.js',
+      ),
+    );
+    expect(findAlias('@qwen-code/qwen-code-core/omni/sub.js')).toBe(
+      resolve(repoRoot, 'packages/core/src/omni/sub.js'),
+    );
+    expect(findAlias('@qwen-code/qwen-code-core')).toBe(
+      resolve(repoRoot, 'packages/core/index.ts'),
+    );
+    expect(findAlias('@qwen-code/qwen-code-core/package.json')).toBeUndefined();
+    expect(
+      findAlias('@qwen-code/qwen-code-core/dist/index.js'),
+    ).toBeUndefined();
+    expect(findAlias('@qwen-code/qwen-code-core/src/index.ts')).toBeUndefined();
+  });
+
+  it('loads hosted-harness-contract.ts when packages/core/dist is absent', async () => {
+    const mod = await import(
+      '../../packages/serve/src/hosted-harness-contract.js'
+    );
+    expect(mod.HOSTED_HARNESS_CAPABILITY_DIGEST_ENV).toBe(
+      'QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST',
     );
   });
 });

@@ -29,6 +29,8 @@ export interface SubSessionSpawnRequest {
   /** `'sent'` = resolve as soon as the prompt is dispatched; `'first-turn'` =
    * resolve after the sub-session's first turn finishes (result returned). */
   completion: 'sent' | 'first-turn';
+  /** Tell the caller when the prompt's turn ends. Only with `'sent'`. */
+  notifyOnCompletion?: true;
   /** Optional model service id for the sub-session. */
   model?: string;
   /** Optional reasoning effort for a new sub-session. */

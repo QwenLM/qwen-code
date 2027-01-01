@@ -155,6 +155,10 @@ export async function rehydrateSessionHistoryFromTranscript(
   // the rebuilt history may already open with it; prepending would duplicate
   // the startup context and collapse the compressed-prefix accounting.
   const rebuilt = restored.apiHistory;
+  await config.restoreSessionImages?.(rebuilt);
+  if (isCancelled?.()) {
+    return { fullHistory: [], completedToolCallIds: [] };
+  }
   const fullHistory =
     getStartupContextLength(rebuilt) > 0 ? rebuilt : [...prelude, ...rebuilt];
   const llmClient = config.getLlmClient();

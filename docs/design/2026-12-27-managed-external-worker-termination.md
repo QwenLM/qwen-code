@@ -115,7 +115,7 @@ The container also takes the backups that `write_file` and `edit` make before th
 
 Three other places follow the same rule:
 
-- **Close.** A Session that has not moved yet closes without moving. What it held on the old generation counts as released, and no container is started. Nothing in the close needs one: on an external Worker, `SessionEnd` Hooks do not run at the close today, also without a loss.
+- **Close.** A Session that has not moved yet closes without moving. What it held on the old generation counts as released, and no container is started. Nothing in the close needs one: on an external Worker, `SessionEnd` Hooks do not run at the close today, also without a loss. A call that the loss cut off does not block the close, because the termination record proves that its writers have stopped; see [calls that were given up](workspace-profile-lifecycle.md#calls-that-were-given-up).
 - **A stopping Harness.** It hands its Sessions over. What a Session held on a terminated generation counts as released here too.
 - **A Hook that was running.** Nobody can report its result any more. The Harness stops waiting and records the outcome as unknown, and a cancel then ends the Hook and the Turn. An asynchronous Hook ends at once, because no Turn waits for it. A request to an MCP server that was running fails.
 
@@ -124,6 +124,8 @@ Three other places follow the same rule:
 If a request that needs the Worker of a shared (workspace-isolated) external binding fails, the Broker asks the provider about this binding, at most once every 10 seconds. The caller does not wait for this. It covers the start of a command, the wait for a running one, reads of its state, and the cancel. An answer other than a termination changes nothing.
 
 Without this step, a running Turn learns of the loss only when some other Session uses the Workspace.
+
+The Broker also asks at the start of a Turn. A follow-up Turn accepts a confirmation of the last 30 seconds and does not check the Worker again ([#23371](2026-11-16-managed-workspace-provisioning-retry.md#hot-turn-amendment-23371)), but the container can be deleted in this time. So the provider still gets this one question, and the Turn waits for the answer for at most 2 seconds. After a termination, the Turn starts on a new container. No answer, or any other answer, changes nothing.
 
 ### What the user sees
 
@@ -139,12 +141,12 @@ Without this step, a running Turn learns of the loss only when some other Sessio
 
 ## Limits
 
-- A Session with an `ABANDONED` call cannot be closed. This limit exists today; see [the restart design](2026-12-23-managed-external-worker-restart-active-turns.md). It was confirmed here. The proof that the writers have stopped would allow a later change to lift it.
 - A child Session bound to one exact generation stays refused with `409 runtime_binding_changed` and does not re-bind to the replacement generation.
 - A Session without a hosted-extension configuration record (`config_install`) that uses legacy MCP settings or agent-definition-defined MCP servers or Hooks can still close, suspend, and cancel cut-off calls after a confirmed termination, but cannot move its legacy MCP/Hook owner to a new container for continued MCP/Hook tool use.
 - State inside the container is lost: background processes, files outside the Workspace, and the undo of earlier file changes. File-history records written before this change carry no `runtimeBindingId` and are treated fail-closed as same-container (refused) until a Turn records the binding.
 - A change of packages that the loss cut off after its commit stays in recovery, and the Session with it. The time for this is short.
 - If the provider cannot confirm the termination, the Workspace stays blocked, as today.
+- A container that is deleted after a Turn has started is noticed only when this Turn needs it. The Turn can then fail.
 
 ## Results
 
@@ -191,6 +193,7 @@ With a real server, Harness, Worker and MySQL:
 - All cases of the results table work. A stopping Harness does not wait for a terminated generation.
 - A container that is lost while a Hook runs does not block the Workspace, and the Turn can be cancelled.
 - The cut-off command runs exactly once.
+- A Session with a cut-off Hook, MCP call and command closes after their Turns were cancelled.
 - The Workspace stays blocked for: `GONE` without a record, a record with a wrong ID, a record with extra or missing fields, and a paused container (`UNKNOWN`).
 - Two server replicas that learn of the termination at the same time create one new generation.
 - Ephemeral storage and the other Runtime providers behave as before.

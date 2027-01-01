@@ -167,6 +167,8 @@ Do not change any other cell.`;
     expect(sourceText(notebook.cells[0]!.source)).toBe('# Analysis\n');
   });
 
+  // HTTP 429 retries on the shared model endpoint can push this multi-turn
+  // case past the suite's 5-minute default (#22247).
   it('inserts a markdown cell and deletes a target cell using notebook_edit', async () => {
     rig = new TestRig();
     await rig.setup('notebook edit insert and delete cells');
@@ -241,5 +243,5 @@ Do not change the calculate code cell.`;
     expect(sourceText(insertedCell!.source).trimEnd()).toBe(insertedMarkdown);
     expect(notebook.cells.at(-1)?.id).toBe('calculate');
     expect(sourceText(notebook.cells.at(-1)!.source)).toBe('value = 10\n');
-  });
+  }, 600_000);
 });

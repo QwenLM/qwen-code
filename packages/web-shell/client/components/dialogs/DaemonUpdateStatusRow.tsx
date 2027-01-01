@@ -77,11 +77,14 @@ function DaemonUpdateStatusRowInner({
   const mountedRef = useRef(true);
   const generationRef = useRef(0);
   const inFlightRef = useRef(false);
+  const trackingPrepareRef = useRef(false);
   const startedClientRef = useRef<Required<DaemonUpdateStatusClient> | null>(
     null,
   );
   const [state, setState] = useState<UpdateRowState>(INITIAL_STATE);
   const [preparing, setPreparing] = useState(false);
+  const [prepareFailed, setPrepareFailed] = useState(false);
+  const [pollTick, setPollTick] = useState(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -91,15 +94,28 @@ function DaemonUpdateStatusRowInner({
   }, []);
 
   const runCheck = useCallback(
-    async (refresh = false) => {
+    async (refresh = false, silent = false) => {
       if (inFlightRef.current) return;
       inFlightRef.current = true;
       const generation = generationRef.current;
-      setState((prev) => ({ ...prev, phase: 'checking', checkFailed: false }));
+      if (!silent) {
+        setState((prev) => ({
+          ...prev,
+          phase: 'checking',
+          checkFailed: false,
+        }));
+      }
       try {
         const next = await client.daemonUpdateStatus(refresh);
         if (!mountedRef.current || generationRef.current !== generation) {
           return;
+        }
+        if (next.state === 'error') {
+          if (trackingPrepareRef.current) setPrepareFailed(true);
+          trackingPrepareRef.current = false;
+        } else if (next.state !== 'installing') {
+          trackingPrepareRef.current = false;
+          setPrepareFailed(false);
         }
         setState({
           phase: isUnsupportedState(next) ? 'unavailable' : 'ready',
@@ -110,7 +126,11 @@ function DaemonUpdateStatusRowInner({
         if (!mountedRef.current || generationRef.current !== generation) {
           return;
         }
-        setState({ phase: 'unavailable', status: null, checkFailed: true });
+        setState((prev) =>
+          silent && prev.status?.state === 'installing'
+            ? prev
+            : { phase: 'unavailable', status: null, checkFailed: true },
+        );
       } finally {
         if (generationRef.current === generation) {
           inFlightRef.current = false;
@@ -126,33 +146,59 @@ function DaemonUpdateStatusRowInner({
     startedClientRef.current = client;
     generationRef.current += 1;
     inFlightRef.current = false;
+    trackingPrepareRef.current = false;
     setPreparing(false);
+    setPrepareFailed(false);
     setState(INITIAL_STATE);
     void runCheck(false);
   }, [client, runCheck]);
+
+  useEffect(() => {
+    if (state.status?.state !== 'installing') return;
+    const timer = setTimeout(() => {
+      void runCheck(false, true).finally(() => {
+        if (mountedRef.current) setPollTick((value) => value + 1);
+      });
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [state.status?.state, pollTick, runCheck]);
 
   const prepareUpdate = useCallback(async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
     const generation = generationRef.current;
+    trackingPrepareRef.current = true;
     setPreparing(true);
+    setPrepareFailed(false);
     try {
-      const next = await client.prepareDaemonUpdate();
+      const next = await client.prepareDaemonUpdate(
+        state.status?.canAdoptRuntime === true
+          ? { adoptRuntime: true }
+          : undefined,
+      );
       if (!mountedRef.current || generationRef.current !== generation) return;
+      if (next.state === 'error') {
+        setPrepareFailed(true);
+        trackingPrepareRef.current = false;
+      } else if (next.state !== 'installing') {
+        trackingPrepareRef.current = false;
+      }
       setState({
         phase: isUnsupportedState(next) ? 'unavailable' : 'ready',
         status: next,
         checkFailed: false,
       });
     } catch {
-      // Keep the current available state so the user can retry preparation.
+      if (!mountedRef.current || generationRef.current !== generation) return;
+      trackingPrepareRef.current = false;
+      setPrepareFailed(true);
     } finally {
       if (generationRef.current === generation) {
         inFlightRef.current = false;
         if (mountedRef.current) setPreparing(false);
       }
     }
-  }, [client]);
+  }, [client, state.status?.canAdoptRuntime]);
 
   const { phase, status, checkFailed } = state;
   const version = statusVersion(status, currentVersion);
@@ -174,6 +220,9 @@ function DaemonUpdateStatusRowInner({
   } else if (statusState === 'available') {
     if (status?.canInstall) {
       value = t('daemon.update.available', { version });
+      canPrepare = true;
+    } else if (status?.canAdoptRuntime) {
+      value = `${t('update.adoptTitle', { version })} — ${t('update.adoptHint')}`;
       canPrepare = true;
     } else {
       value = t('daemon.update.manual', { version });
@@ -206,6 +255,15 @@ function DaemonUpdateStatusRowInner({
       >
         {value}
       </span>
+      {prepareFailed && (
+        <span
+          className={styles.updateStatusValue}
+          role="alert"
+          data-daemon-update-error=""
+        >
+          {t('update.failed')}
+        </span>
+      )}
       <span className={styles.updateStatusActions}>
         {canPrepare && (
           <button
@@ -213,11 +271,14 @@ function DaemonUpdateStatusRowInner({
             className={styles.updateStatusAction}
             disabled={preparing || phase === 'checking'}
             data-daemon-update-prepare=""
+            title={status?.canAdoptRuntime ? t('update.adoptHint') : undefined}
             onClick={() => void prepareUpdate()}
           >
             {preparing
               ? t('daemon.update.preparing')
-              : t('daemon.update.prepare')}
+              : status?.canAdoptRuntime
+                ? t('update.adoptButton')
+                : t('daemon.update.prepare')}
           </button>
         )}
         <button

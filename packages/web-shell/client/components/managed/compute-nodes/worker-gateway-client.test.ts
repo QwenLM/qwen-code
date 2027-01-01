@@ -5,11 +5,15 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { SIMPLIFIED_ONLY_GLYPHS } from '../../../test/zh-tw-glyphs';
 import {
   COMPUTE_NODES_MESSAGES_EN,
   COMPUTE_NODES_MESSAGES_ZH,
+  COMPUTE_NODES_MESSAGES_ZH_TW,
   formatWorkerGatewayError,
+  getComputeNodesMessages,
 } from './compute-nodes-messages';
+import { getWorkerWorkspaceMessages } from './worker-workspace-messages';
 import {
   WorkerGatewayClientError,
   buildLoopbackReverseTunnelCommand,
@@ -370,6 +374,38 @@ describe('worker-gateway-client', () => {
     ]);
   });
 
+  it('rejects malformed runner toggle responses', async () => {
+    const request = vi.fn(async () => jsonResponse({ enabled: 'true' }));
+    const client = createWorkerGatewayClient({ request });
+    await expect(
+      client.setRunnerEnabled('node-1', { enabled: true, revision: 'r1' }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+    expect(request).toHaveBeenCalledWith(
+      '/v1/personal-workers/nodes/node-1/runner',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: true, revision: 'r1' }),
+      }),
+    );
+  });
+
+  it('treats a node list containing malformed entries as unsupported', async () => {
+    const fetchMalformed = vi.fn(async () =>
+      jsonResponse({ nodes: [makeNode(), { nodeId: 123 }, null] }),
+    );
+    const client = createWorkerGatewayClient({
+      baseUrl: 'https://gw.example.com',
+      fetch: fetchMalformed,
+    });
+    await expect(client.listNodes()).rejects.toMatchObject({
+      status: 502,
+      code: 'invalid_response',
+    });
+  });
+
   it('gracefully degrades listNodes and listWorkspaces on 404 or non-gateway JSON', async () => {
     const fetch404 = vi.fn(
       async () => new Response('Not Found', { status: 404 }),
@@ -455,6 +491,68 @@ describe('worker-gateway-client', () => {
     expect(COMPUTE_NODES_MESSAGES_ZH.slotCounts(1, 2, 3, 4, 5)).toContain(
       '排空中（含前述槽位）：5',
     );
+    expect(Object.keys(COMPUTE_NODES_MESSAGES_ZH_TW).sort()).toEqual(
+      Object.keys(COMPUTE_NODES_MESSAGES_EN).sort(),
+    );
+    expect(getComputeNodesMessages('zh-CN').title).toBe('远端计算节点');
+    expect(getComputeNodesMessages('zh-TW').title).toBe('遠端計算節點');
+    expect(COMPUTE_NODES_MESSAGES_ZH_TW.statusRevoked).toBe('已撤銷');
+    expect(COMPUTE_NODES_MESSAGES_ZH_TW.statusRevoked).toBe(
+      getWorkerWorkspaceMessages('zh-TW').statusRevoked,
+    );
+    expect(getComputeNodesMessages('en').title).toBe(
+      COMPUTE_NODES_MESSAGES_EN.title,
+    );
+    const samples: Record<string, unknown[]> = {
+      summaryCounts: [1, 2, 1],
+      capacitySessions: [1, 2],
+      capacityTurns: [1, 2],
+      capacityWeight: [1],
+      allowedRootsLabel: [['/srv/ws']],
+      nodeActionUnsupported: ['drain'],
+      workspacesTitle: [2],
+      sessionModeExternalUserControls: [{ terminal: true, userShell: false }],
+      placementSelected: ['node-1'],
+      placementScore: [0.5],
+      placementIneligible: ['offline'],
+      pairingApprovedFeedback: ['dev'],
+      pairingExpiresIn: ['01:00'],
+      loopbackTunnelDescription: [8080],
+      workspaceBindTitle: ['node'],
+      workspaceCreateSummary: ['node', '/tmp', 'shared'],
+      workspaceProbeAllowed: ['/tmp'],
+      workspaceProbeBlocked: ['denied'],
+      workspaceCreatedFeedback: ['ws', '/mnt'],
+      locationNodeLabel: ['dev', 'linux', 'online'],
+      existingWorkspaceDifferentIsolation: ['shared'],
+    };
+    for (const [key, value] of Object.entries(COMPUTE_NODES_MESSAGES_ZH_TW)) {
+      const text =
+        typeof value === 'function'
+          ? String(value(...(samples[key] ?? [])))
+          : Array.isArray(value)
+            ? value.join('')
+            : String(value);
+      expect(`${key}: ${text}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
+    for (const reason of [
+      'outside_allowed_roots',
+      'not_found',
+      'path_not_found',
+      'not_a_directory',
+      'invalid_path',
+      'path_unreadable',
+      'directory_unreadable',
+      'no_allowed_roots_configured',
+      'path_unsupported',
+      'local_policy_denied',
+      'path_too_long',
+      'path_exceeds_1024_characters',
+    ]) {
+      expect(
+        `${reason}: ${COMPUTE_NODES_MESSAGES_ZH_TW.workspaceProbeBlocked(reason)}`,
+      ).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+    }
     expect(formatCapacityBytes(16 * 1024 * 1024 * 1024)).toBe('16.0 GiB');
     expect(formatCapacityBytes(512 * 1024 * 1024)).toBe('512 MiB');
     expect(formatCapacityBytes(null)).toBeNull();

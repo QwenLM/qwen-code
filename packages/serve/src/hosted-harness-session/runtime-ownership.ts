@@ -470,9 +470,11 @@ export function createHostedRuntimeOwnership(
     for (const id of sessionReloadStableOwnerIds(session)) {
       if (live.has(id)) continue;
       try {
-        await new HostedWorkspaceBroker(brokerOptions, sessionKey, id).release({
-          drain: true,
-        });
+        await new HostedWorkspaceBroker(
+          { ...brokerOptions, lifecycleAuthority: () => session.lifecycle },
+          sessionKey,
+          id,
+        ).release({ drain: true });
       } catch (cause) {
         // Exactly what both held-Runtime drains tolerate (R25-1/R17-1): a 404
         // means nothing remains to stop, and a Broker restarted beside the

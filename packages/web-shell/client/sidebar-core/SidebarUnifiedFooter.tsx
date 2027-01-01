@@ -39,10 +39,11 @@ export interface SidebarUnifiedFooterProps {
   above?: ReactNode;
   expanded?: ExpandedSidebarFooter;
   theme: WebShellTheme;
+  mobileOpen?: boolean;
+  disconnected?: boolean;
   railFooterSlot?: ReactNode;
   statusLevel?: 'normal' | 'elevated' | 'warning' | 'critical';
   showStatusRing?: boolean;
-  settings?: ReactNode;
   moreVisible: boolean;
   moreActive?: boolean;
   moreOpen: boolean;
@@ -55,10 +56,11 @@ export function SidebarUnifiedFooter({
   above,
   expanded,
   theme,
+  mobileOpen,
+  disconnected,
   railFooterSlot,
   statusLevel = 'normal',
   showStatusRing = true,
-  settings,
   moreVisible,
   moreActive,
   moreOpen,
@@ -70,19 +72,22 @@ export function SidebarUnifiedFooter({
   const brandName = useBrandName();
   const overflowOpener = useRef<HTMLButtonElement | null>(null);
   const { waterline, primary, actions, versionLabel } = expanded ?? {};
-  const hasRow = Boolean(
-    moreVisible || primary || actions || (expanded && settings),
-  );
+  const hasRow = Boolean(moreVisible || primary || actions);
   if (!waterline && !above && !hasRow) return null;
 
+  const desktopRail = !expanded && !mobileOpen;
+  const defaultRail = desktopRail && railFooterSlot == null;
+  const showDisconnect = desktopRail && disconnected;
   const label = expanded ? (
     (primary ?? (
       <>
-        <span
-          className={styles.dockStatusDot}
-          data-level={statusLevel}
-          aria-hidden="true"
-        />
+        {showStatusRing && (
+          <span
+            className={styles.dockStatusDot}
+            data-level={statusLevel}
+            aria-hidden="true"
+          />
+        )}
         <span className={styles.dockPrimaryLabel}>{brandName}</span>
         {versionLabel && (
           <span className={styles.dockVersion}>{versionLabel}</span>
@@ -99,11 +104,11 @@ export function SidebarUnifiedFooter({
       {railFooterSlot ?? (
         <SidebarBrandMark theme={theme} className={styles.railBrandMark} />
       )}
-      {showStatusRing && (
+      {(showDisconnect || (!defaultRail && showStatusRing)) && (
         <span
           className={styles.railStatusRing}
           data-web-shell-status-ring
-          data-level={statusLevel}
+          data-level={showDisconnect ? 'critical' : statusLevel}
           aria-hidden="true"
         />
       )}
@@ -137,9 +142,14 @@ export function SidebarUnifiedFooter({
                   className={
                     expanded
                       ? styles.unifiedPrimaryTrigger
-                      : styles.railBrandButton
+                      : defaultRail
+                        ? `${styles.collapseButton} ${styles.railMoreButton}`
+                        : styles.railBrandButton
                   }
                   aria-label={t('sidebar.more')}
+                  aria-description={
+                    showDisconnect ? t('status.disconnected') : undefined
+                  }
                   title={expanded ? undefined : t('sidebar.more')}
                   aria-current={moreActive ? 'page' : undefined}
                   data-web-shell-rail-more-trigger
@@ -183,7 +193,6 @@ export function SidebarUnifiedFooter({
           ) : (
             primary
           )}
-          {expanded && settings}
           {actions && (
             <div className={styles.unifiedFooterActions}>{actions}</div>
           )}

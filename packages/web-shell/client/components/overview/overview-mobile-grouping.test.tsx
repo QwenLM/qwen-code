@@ -672,6 +672,7 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
   it('routes only the selected delivery binding to its own workspace console', async () => {
     const url = 'https://example.invalid/org/repo/pull/42';
     const openConsole = vi.fn();
+    const external = vi.spyOn(window, 'open').mockReturnValue(null);
     const root = makeCard('root', {
       stack: {
         stackPosition: 1,
@@ -685,7 +686,11 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
     const leaf = makeCard('leaf', {
       workspaceCwd: '/other',
       prs: [
-        { url, number: 42, role: 'fix' },
+        {
+          url: 'https://example.invalid/org/repo/PULL/42/checks?tab=private#ci',
+          number: 42,
+          role: 'fix',
+        },
         { url, number: 55 },
         { url: 'javascript:void(0)', number: 1 },
       ],
@@ -720,6 +725,15 @@ describe('OverviewMobileList grouping touch targets and signal row contracts', (
       workspaceCwd: '/other',
     });
     expect(details.isConnected).toBe(false);
+    expect(external).not.toHaveBeenCalled();
+    openConsole.mockReturnValue(false);
+    await act(async () => {
+      click(q(mobileRows()[0]!, '[data-web-shell-overview-stack]')!);
+    });
+    act(() => click(q(portalRoot!, '[aria-label="Open PR #42"]')!));
+    expect(external).toHaveBeenCalledTimes(1);
+    expect(external).toHaveBeenCalledWith(url, '_blank', 'noopener,noreferrer');
+    external.mockRestore();
   });
 
   it('renders stack pills, impact signals, and stack-group badges on mobile rows', () => {

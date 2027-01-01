@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
+  DaemonSessionLiveState,
   DaemonSessionSubSessionTaskStatus,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
@@ -21,10 +22,55 @@ import { useSubSessionAttention } from './use-sub-session-attention';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { requestToast } from '../components/ToastHost';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
+import { subSessionSummaryKey } from '../components/panels/sub-session-fleet-model';
 
 // The daemon pushes a change event; this only backs it up if one is missed.
 const RUNNING_POLL_INTERVAL_MS = 10_000;
 const EMPTY_SUMMARIES: ReadonlyMap<string, DaemonSessionSummary> = new Map();
+const EMPTY_TASKS: DaemonSessionSubSessionTaskStatus[] = [];
+
+function sameFleetSummary(
+  left: DaemonSessionSummary,
+  right: DaemonSessionSummary,
+): boolean {
+  return (
+    left === right ||
+    (left.sessionId === right.sessionId &&
+      left.workspaceCwd === right.workspaceCwd &&
+      left.recencyAt === right.recencyAt &&
+      left.isWaitingForPermission === right.isWaitingForPermission &&
+      left.isWaitingForUserQuestion === right.isWaitingForUserQuestion &&
+      left.worktree?.branch === right.worktree?.branch &&
+      left.worktree?.slug === right.worktree?.slug &&
+      left.branch?.name === right.branch?.name &&
+      JSON.stringify(left.prs) === JSON.stringify(right.prs))
+  );
+}
+
+function fillMissingSummaryFields(
+  summary: DaemonSessionSummary,
+  live: DaemonSessionLiveState | undefined,
+): DaemonSessionSummary {
+  if (!live) return summary;
+  const needsPermission = summary.isWaitingForPermission === undefined;
+  const needsQuestion = summary.isWaitingForUserQuestion === undefined;
+  const summaryRecency = Date.parse(summary.recencyAt ?? '');
+  const liveRecency = Date.parse(live.recencyAt ?? '');
+  const useLiveRecency =
+    Number.isFinite(liveRecency) &&
+    (!Number.isFinite(summaryRecency) || liveRecency > summaryRecency);
+  if (!needsPermission && !needsQuestion && !useLiveRecency) return summary;
+  return {
+    ...summary,
+    ...(useLiveRecency ? { recencyAt: live.recencyAt } : {}),
+    ...(needsPermission
+      ? { isWaitingForPermission: live.isWaitingForPermission }
+      : {}),
+    ...(needsQuestion
+      ? { isWaitingForUserQuestion: live.isWaitingForUserQuestion }
+      : {}),
+  };
+}
 
 /**
  * The launches this session made that the daemon lists for it: a person's
@@ -131,9 +177,16 @@ function useSubSessionTasks(
         : tasks,
     [lockedWorkspaceCwd, tasks],
   );
+  const hasTaskSnapshot =
+    enabled &&
+    successfulRequest !== undefined &&
+    successfulRequest.owner === owner &&
+    successfulRequest.sessionId === sessionId;
+  const snapshotTasks = hasTaskSnapshot ? visible : EMPTY_TASKS;
   return {
-    tasks: visible,
-    currentTasks: successfulRequest === request ? visible : undefined,
+    tasks: snapshotTasks,
+    currentTasks: successfulRequest === request ? snapshotTasks : undefined,
+    hasTaskSnapshot,
   };
 }
 
@@ -205,7 +258,7 @@ export function useEnvironmentSubSessions(deps: {
     setEnvironmentPanelOpen,
     persistEnvironmentPanelOpen,
   } = deps;
-  const { tasks, currentTasks } = useSubSessionTasks(
+  const { tasks, currentTasks, hasTaskSnapshot } = useSubSessionTasks(
     connection.sessionId,
     tasksSupported &&
       connection.status === 'connected' &&
@@ -254,10 +307,12 @@ export function useEnvironmentSubSessions(deps: {
   const localWorkspaceCwdsKey = useMemo(() => {
     const cwds = new Set<string>();
     for (const task of tasks) {
-      if (!task.daemonLink && task.workspaceCwd) cwds.add(task.workspaceCwd);
+      if (task.daemonLink) continue;
+      const cwd = task.workspaceCwd || workspaceCwd;
+      if (cwd) cwds.add(cwd);
     }
     return JSON.stringify([...cwds].sort());
-  }, [tasks]);
+  }, [tasks, workspaceCwd]);
 
   const readSummaries = useCallback(() => {
     if (!client) {
@@ -272,11 +327,31 @@ export function useEnvironmentSubSessions(deps: {
     const map = new Map<string, DaemonSessionSummary>();
     for (const task of tasksRef.current) {
       if (task.daemonLink) continue;
-      const summary = store.peekSessionSummary(
-        task.sessionId,
-        task.workspaceCwd || workspaceCwd,
-      );
-      if (summary) map.set(task.sessionId, summary);
+      const cwd = task.workspaceCwd || workspaceCwd;
+      if (!cwd) continue;
+      const peeked = store.peekSessionSummary(task.sessionId, cwd);
+      const summary = peeked?.workspaceCwd === cwd ? peeked : undefined;
+      const live =
+        typeof store.getLiveSession === 'function'
+          ? store.getLiveSession(cwd, task.sessionId)
+          : undefined;
+      let resolved: DaemonSessionSummary;
+      if (summary) {
+        resolved = fillMissingSummaryFields(summary, live);
+      } else if (live) {
+        resolved = {
+          sessionId: task.sessionId,
+          workspaceCwd: cwd,
+          ...(live.recencyAt !== undefined
+            ? { recencyAt: live.recencyAt }
+            : {}),
+          isWaitingForPermission: live.isWaitingForPermission,
+          isWaitingForUserQuestion: live.isWaitingForUserQuestion,
+        };
+      } else {
+        continue;
+      }
+      map.set(subSessionSummaryKey(task.sessionId, cwd), resolved);
     }
     setCatalogSummaries((prev) => {
       if (map.size === 0) {
@@ -284,11 +359,11 @@ export function useEnvironmentSubSessions(deps: {
       }
       if (prev.size === map.size) {
         let unchanged = true;
-        for (const [sessionId, summary] of map) {
-          if (prev.get(sessionId) !== summary) {
-            unchanged = false;
-            break;
-          }
+        for (const [key, summary] of map) {
+          const old = prev.get(key);
+          if (old && sameFleetSummary(old, summary)) continue;
+          unchanged = false;
+          break;
         }
         if (unchanged) return prev;
       }
@@ -306,10 +381,24 @@ export function useEnvironmentSubSessions(deps: {
     if (cwds.length === 0) return;
     const store = getSessionCatalogStore(client);
     if (typeof store.subscribeWorkspacePages !== 'function') return;
-    const unsubs = cwds.map((cwd) =>
-      store.subscribeWorkspacePages(cwd, readSummaries),
-    );
+    let active = true;
+    const readAfterLiveUpdate = () => {
+      // applyLiveState notifies live listeners before rewriting cached page rows.
+      queueMicrotask(() => {
+        if (active) readSummaries();
+      });
+    };
+    const unsubs = cwds.flatMap((cwd) => {
+      const subscriptions = [store.subscribeWorkspacePages(cwd, readSummaries)];
+      if (typeof store.subscribeLiveSessions === 'function') {
+        subscriptions.push(
+          store.subscribeLiveSessions(cwd, readAfterLiveUpdate),
+        );
+      }
+      return subscriptions;
+    });
     return () => {
+      active = false;
       for (const unsub of unsubs) unsub();
     };
   }, [client, localWorkspaceCwdsKey, readSummaries]);
@@ -365,6 +454,7 @@ export function useEnvironmentSubSessions(deps: {
     () => ({
       tasks,
       currentTasks,
+      hasTaskSnapshot,
       acknowledgedTasks: acknowledged,
       props: {
         subSessions: tasks,
@@ -377,6 +467,7 @@ export function useEnvironmentSubSessions(deps: {
       },
       fleet: {
         subSessions: tasks.filter((task) => !acknowledged.has(task)),
+        hasOverviewHistory: tasks.length > 0,
         onAcknowledge: acknowledge,
         baseWorkspaceCwd: workspaceCwd,
         catalogSummaries,
@@ -392,6 +483,7 @@ export function useEnvironmentSubSessions(deps: {
       cancellingIds,
       catalogSummaries,
       currentTasks,
+      hasTaskSnapshot,
       onCancelSubSession,
       onOpenPanel,
       onOpenSubSession,

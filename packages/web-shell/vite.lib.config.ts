@@ -470,6 +470,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/artifacts/artifact-list-messages.ts',
+      './client/components/artifacts/artifact-list-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/workspace-tool-scope-messages.ts',
+      './client/components/workspace-tool-scope-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/context-compression-ux-messages.ts',
       './client/components/context-compression-ux-messages.transcript-stub.ts',
     ],
@@ -602,6 +610,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
     ],
     [
+      './client/components/skills/skill-editor-messages.ts',
+      './client/components/skills/skill-editor-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/scheduled-task-webhook-messages.ts',
       './client/components/dialogs/scheduled-task-webhook-messages.transcript-stub.ts',
     ],
@@ -638,6 +650,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/worktree-lock-messages.transcript-stub.ts',
     ],
     [
+      './client/components/messages/LiveCommandSummary.tsx',
+      './client/components/messages/LiveCommandSummary.transcript-stub.ts',
+    ],
+    [
       './client/components/messages/live-command-messages.ts',
       './client/components/messages/live-command-messages.transcript-stub.ts',
     ],
@@ -656,6 +672,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/team/TeamOpenActions.tsx',
       './client/components/team/TeamOpenActions.transcript-stub.tsx',
+    ],
+    [
+      './client/components/swarm/swarm-messages.ts',
+      './client/components/swarm/swarm-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/swarm/SwarmOpenActions.tsx',
+      './client/components/swarm/SwarmOpenActions.transcript-stub.tsx',
     ],
     [
       './client/components/new-session-policy-messages.ts',

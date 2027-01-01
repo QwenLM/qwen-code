@@ -120,6 +120,31 @@ class ExternalWorkerTerminationTest {
     }
 
     @Test
+    void aContainerDeletedRightAfterItsConfirmationIsReplacedByTheNextTurn() {
+        try (var fixture = new Fixture(h2()); var broker = fixture.broker("broker")) {
+            broker.configureConfirmFreshness(Duration.ofMinutes(5));
+            RuntimeBindingRecord original = join(broker.warm("s1"));
+            int before = fixture.provider.observes.get();
+            assertTrue(broker.isWarm("s1"));
+            assertEquals(original.getBindingId(), join(broker.warm("s1")).getBindingId());
+            assertEquals(before + 1, fixture.provider.observes.get());
+
+            // Only a confirmed termination ends the confirmation: not a loss that nobody confirmed, nor a silent provider.
+            fixture.provider.gone(original, null);
+            assertTrue(broker.isWarm("s1"));
+            fixture.provider.silent = true;
+            assertTrue(broker.isWarm("s1"));
+            fixture.provider.silent = false;
+
+            fixture.provider.terminate(original);
+            assertFalse(broker.isWarm("s1"));
+            assertEquals(original.getGeneration() + 1, join(broker.warm("s1")).getGeneration());
+            assertTrue(broker.isWarm("s1"));
+            assertEquals(2, fixture.provider.provisions.get());
+        }
+    }
+
+    @Test
     void mcpDefinitionsLookupOnATerminatedWorkerCarriesTerminatedDetail() {
         try (var fixture = new Fixture(h2())) {
             RuntimeBindingRecord original;
@@ -414,6 +439,7 @@ class ExternalWorkerTerminationTest {
         private final Map<String, Map<String, Object>> states = new ConcurrentHashMap<>();
         private Map<String, Object> storage;
         private boolean failFirst;
+        private volatile boolean silent;
 
         @Override
         public CompletionStage<Map<String, Object>> provision(Map<String, Object> request) {
@@ -432,7 +458,8 @@ class ExternalWorkerTerminationTest {
         @Override
         public CompletionStage<Map<String, Object>> observe(Map<String, Object> request) {
             observes.incrementAndGet();
-            return CompletableFuture.completedFuture(states.get((String) request.get("provisionRequestId")));
+            return silent ? new CompletableFuture<>()
+                    : CompletableFuture.completedFuture(states.get((String) request.get("provisionRequestId")));
         }
 
         @Override

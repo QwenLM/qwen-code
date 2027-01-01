@@ -6,6 +6,16 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { RequestError } from '@agentclientprotocol/sdk';
+import {
+  CLIENT_MCP_OVER_WS_CONFIG_FLAG,
+  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
+  type RuntimeMcpServerAddParams,
+  type RuntimeMcpServerAddResult,
+  type RuntimeMcpServerRemoveParams,
+  type RuntimeMcpServerRemoveResult,
+  type ServeMcpTransport,
+  type SessionRuntimeMcpServerParams,
+} from '@qwen-code/acp-protocol/child/families/mcp.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   getProjectMcpJsonPath,
@@ -21,6 +31,7 @@ import {
   getSystemSettingsPath,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
+import { asWireRecord, type ProtocolHandlerEntry } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 import {
   canonicalizeCwd,
@@ -28,8 +39,12 @@ import {
 } from './workspace-mcp-control.js';
 import type { DaemonMcpListLike } from './workspace-mcp-status.js';
 
-export const CLIENT_MCP_OVER_WS_CONFIG_FLAG = '__clientMcpOverWs';
-export const RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG = '__runtimeMcpIfAbsent';
+export {
+  CLIENT_MCP_OVER_WS_CONFIG_FLAG,
+  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
+  type RuntimeMcpServerAddResult,
+  type RuntimeMcpServerRemoveResult,
+};
 
 const MAX_RUNTIME_SERVER_NAME_LENGTH = 256;
 // Matches Harness `normalizeMcpSegment` fixed points: alphanumeric/hyphen
@@ -44,35 +59,7 @@ const RESERVED_SERVER_NAMES = new Set([
   'hasOwnProperty',
 ]);
 
-export type RuntimeMcpTransport = 'stdio' | 'sse' | 'http' | 'tcp' | 'sdk';
-
-export type RuntimeMcpServerAddResult =
-  | {
-      name: string;
-      transport: RuntimeMcpTransport;
-      replaced: boolean;
-      shadowedSettings: boolean;
-      toolCount: number;
-      originatorClientId: string;
-    }
-  | {
-      name: string;
-      skipped: true;
-      reason: 'runtime_name_conflict';
-    };
-
-export type RuntimeMcpServerRemoveResult =
-  | {
-      name: string;
-      removed: true;
-      wasShadowingSettings: boolean;
-      originatorClientId: string;
-    }
-  | {
-      name: string;
-      skipped: true;
-      reason: 'not_present';
-    };
+export type RuntimeMcpTransport = ServeMcpTransport;
 
 export interface RuntimeMcpControlHost {
   isLive(sessionId: string): boolean;
@@ -203,13 +190,13 @@ function normalizeAndInferRuntimeTransport(
   if (rawType === 'ws' || rawType === 'websocket') {
     if (typeof config['url'] === 'string' && config['url'].length > 0) {
       config['type'] = 'ws';
-      return 'tcp';
+      return 'websocket';
     }
     if (isWebSocketUrl(config['tcp'])) {
       config['url'] = config['tcp'];
       config['type'] = 'ws';
       delete config['tcp'];
-      return 'tcp';
+      return 'websocket';
     }
     return undefined;
   }
@@ -231,7 +218,7 @@ function normalizeAndInferRuntimeTransport(
     config['url'] = config['tcp'];
     config['type'] = 'ws';
     delete config['tcp'];
-    return 'tcp';
+    return 'websocket';
   }
   if (typeof config['command'] === 'string' && config['command'].length > 0) {
     return 'stdio';
@@ -447,13 +434,25 @@ function extractToolCount(
   return mcpManager?.getClientByName?.(name)?.getDiscoveredTools().length ?? 0;
 }
 
+export type RuntimeMcpMethod =
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd
+  | typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove;
+
 export interface RuntimeMcpController {
-  handlers(): Array<
-    [
-      string,
-      (params: Record<string, unknown>) => Promise<Record<string, unknown>>,
-    ]
-  >;
+  handlers(): readonly [
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd>,
+    ProtocolHandlerEntry<
+      typeof SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove
+    >,
+    ProtocolHandlerEntry<
+      typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd
+    >,
+    ProtocolHandlerEntry<
+      typeof SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove
+    >,
+  ];
   replayWorkspaceServersToSession(sessionId: string): Promise<void>;
   cleanupSession(sessionId: string): void;
 }
@@ -874,8 +873,9 @@ export function createRuntimeMcpControl(
   }
 
   async function handleSessionRuntimeAdd(
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+    rawParams: RuntimeMcpServerAddParams & SessionRuntimeMcpServerParams,
+  ): Promise<RuntimeMcpServerAddResult> {
+    const params = asWireRecord(rawParams);
     const rawSessionId = params['sessionId'];
     if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
       throw RequestError.invalidParams(
@@ -892,13 +892,13 @@ export function createRuntimeMcpControl(
     }
     const request = readRuntimeMcpAddRequest(params);
     const firstParty = host.isTrustedParent() && params['firstParty'] === true;
-    const result = await applyAddToSession(sessionId, request, { firstParty });
-    return result as unknown as Record<string, unknown>;
+    return applyAddToSession(sessionId, request, { firstParty });
   }
 
   async function handleSessionRuntimeRemove(
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+    rawParams: RuntimeMcpServerRemoveParams & SessionRuntimeMcpServerParams,
+  ): Promise<RuntimeMcpServerRemoveResult> {
+    const params = asWireRecord(rawParams);
     const rawSessionId = params['sessionId'];
     if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
       throw RequestError.invalidParams(
@@ -915,15 +915,18 @@ export function createRuntimeMcpControl(
     }
     const request = readRuntimeMcpRequest(params);
     const firstParty = host.isTrustedParent() && params['firstParty'] === true;
-    const result = await applyRemoveFromSession(sessionId, request, {
+    return applyRemoveFromSession(sessionId, request, {
       firstParty,
     });
-    return result as unknown as Record<string, unknown>;
   }
 
   async function handleWorkspaceRuntimeAdd(
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+    rawParams: RuntimeMcpServerAddParams & {
+      cwd?: string;
+      firstParty?: boolean;
+    },
+  ): Promise<RuntimeMcpServerAddResult> {
+    const params = asWireRecord(rawParams);
     const request = readRuntimeMcpAddRequest(params);
     const workspaceCwd = resolveWorkspaceCwd(params, host);
     const filterByCwd =
@@ -1023,8 +1026,12 @@ export function createRuntimeMcpControl(
   }
 
   async function handleWorkspaceRuntimeRemove(
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+    rawParams: RuntimeMcpServerRemoveParams & {
+      cwd?: string;
+      firstParty?: boolean;
+    },
+  ): Promise<RuntimeMcpServerRemoveResult> {
+    const params = asWireRecord(rawParams);
     const request = readRuntimeMcpRequest(params);
     const workspaceCwd = resolveWorkspaceCwd(params, host);
     const filterByCwd =
@@ -1123,7 +1130,7 @@ export function createRuntimeMcpControl(
           SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
           handleWorkspaceRuntimeRemove,
         ],
-      ];
+      ] as const;
     },
 
     async replayWorkspaceServersToSession(sessionId: string): Promise<void> {

@@ -5,31 +5,19 @@
  */
 
 import {
+  STATUS_SCHEMA_VERSION,
+  type ServeWorkspaceToolStatus,
+  type ServeWorkspaceToolsStatus,
+} from '@qwen-code/acp-protocol/child/families/context-status.js';
+import {
   DiscoveredMCPTool,
   getToolAliases,
   type AnyDeclarativeTool,
   type ToolRegistry,
 } from '@qwen-code/core';
-import {
-  STATUS_SCHEMA_VERSION,
-  type ServeStatusCell,
-} from './workspace-mcp-status.js';
+import { asWireRecord } from '../child-protocol.js';
 
-export interface ServeWorkspaceToolStatus {
-  name: string;
-  displayName?: string;
-  description?: string;
-  enabled: boolean;
-}
-
-export interface ServeWorkspaceToolsStatus {
-  v: typeof STATUS_SCHEMA_VERSION;
-  workspaceCwd: string;
-  initialized: true;
-  acpChannelLive: boolean;
-  tools: ServeWorkspaceToolStatus[];
-  errors?: ServeStatusCell[];
-}
+export type { ServeWorkspaceToolStatus, ServeWorkspaceToolsStatus };
 
 export interface WorkspaceToolsHost {
   resolve(params: Record<string, unknown>): {
@@ -97,10 +85,12 @@ export function projectWorkspaceToolsStatus(
 }
 
 export function handleWorkspaceToolsStatus(
-  params: Record<string, unknown>,
+  rawParams: { cwd?: string },
   host: WorkspaceToolsHost,
 ): ServeWorkspaceToolsStatus {
-  const { workspaceCwd, toolRegistry, excludeTools } = host.resolve(params);
+  const { workspaceCwd, toolRegistry, excludeTools } = host.resolve(
+    asWireRecord(rawParams),
+  );
   if (!toolRegistry) {
     return {
       v: STATUS_SCHEMA_VERSION,

@@ -25,18 +25,11 @@ export function deriveSidebarStacks(
     byIdentity.set(identityOf(session), session);
   }
   const stackSessions = [...byIdentity.values()];
-  // Cross-workspace PR details can only resolve an ID with one owner.
-  const owners = new Map<string, string | undefined>();
-  for (const [identity, session] of byIdentity) {
-    const id = session.sessionId;
-    owners.set(id, owners.has(id) ? undefined : identity);
-  }
-  const unique = stackSessions.filter(
-    (session) => owners.get(session.sessionId) !== undefined,
-  );
+  const stacks = deriveSessionStacks(stackSessions);
   const stacksByIdentity = new Map<string, SessionStackInfo>();
-  for (const [id, stack] of deriveSessionStacks(unique)) {
-    stacksByIdentity.set(owners.get(id)!, stack);
+  for (const [identity, session] of byIdentity) {
+    const stack = stacks.get(session.sessionId);
+    if (stack) stacksByIdentity.set(identity, stack);
   }
   return { stackSessions, stacksByIdentity };
 }

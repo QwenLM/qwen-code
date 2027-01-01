@@ -22,6 +22,17 @@ import {
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import type {
+  ChannelDeliveryHostResult,
+  ChannelDeliveryTarget,
+  ScheduledDeliveryStage,
+} from '@qwen-code/acp-protocol/child/families/channel.js';
+import type {
+  LiveScreenContextCaptureInfo,
+  LiveScreenContextCaptureResult,
+  LiveSpeakToUserInfo,
+  LiveTaskToolRequestInfo,
+} from '@qwen-code/acp-protocol/child/families/live.js';
+import type {
   CreateSubSessionParams,
   CreateSubSessionResult,
   QuerySubSessionsParams,
@@ -35,11 +46,14 @@ import type {
   CurrentSessionScheduledTaskCreateParams,
   CurrentSessionScheduledTaskCreateResult,
 } from '@qwen-code/acp-protocol/child/families/tasks.js';
+import type {
+  ExternalToolGuardPrepareParams,
+  ExternalToolGuardPrepareResult,
+} from '@qwen-code/acp-protocol/child/families/tool-guard.js';
 import type { ChannelFactory } from './channel/channel.js';
 import type { PermissionPolicy } from './permission/permission.js';
 import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
 import type {
-  ScheduledDeliveryStage,
   ServePreflightCell,
   ServeSessionWorkflowTaskStatus,
   ServeWorkspaceEnvStatus,
@@ -167,34 +181,13 @@ export type BridgeMcpAuthenticationAdmission = (
  * `sessionId` and `promptId` are revalidated by BridgeClient against its
  * runtime-owned active entry before this reaches the host handler.
  */
-export interface ExternalToolGuardPrepareRequest {
-  readonly sessionId: string;
-  /**
-   * Runtime-owned active-prompt binding. Absent for context-less shell
-   * checks: subagent reasoning loops, cron turns, background notifications,
-   * and resumed background agents run without an invocation context by
-   * design. A host policy that requires a live prompt must fail closed when
-   * the binding is missing.
-   */
-  readonly promptId?: string;
-  readonly toolCallId: string;
-  readonly toolName: string;
-  readonly arguments: Readonly<Record<string, unknown>>;
-  /** Child-runtime provenance, not a model argument or an OS credential. */
-  readonly permissionChecked?: boolean;
+export interface ExternalToolGuardPrepareRequest
+  extends ExternalToolGuardPrepareParams {
   /** Daemon-owned current session working directory. */
   readonly effectiveCwd?: string;
-  /**
-   * Directory the child will actually run the tool in, when it differs from
-   * the session's own. Untrusted: the host validates it against state it
-   * owns before using it as a containment basis.
-   */
-  readonly invocationCwd?: string;
 }
 
-export type ExternalToolGuardPrepareResult =
-  | { readonly allowed: true }
-  | { readonly allowed: false; readonly reason?: string };
+export type { ExternalToolGuardPrepareResult };
 
 export type ExternalToolGuardHandler = (
   request: ExternalToolGuardPrepareRequest,
@@ -601,6 +594,19 @@ export interface BridgeOptions {
   promptLedger?: PromptLedgerSink;
 
   /**
+   * Use the child's filesystem and transcript. Denies ACP host file requests
+   * even when `fileSystem` is provided, disables same-host staging and
+   * workspace artifacts, and reads transcript pages and workflow history
+   * from the child.
+   *
+   * Skips host restoration of titles, recency, and the last user prompt time,
+   * automatic Git `baseCommit` capture, host prompt-time persistence, and the
+   * host prompt ledger. The bridge uses explicit `baseCommit` values and tracks
+   * live prompt times in memory.
+   */
+  privateTranscript?: boolean;
+
+  /**
    * Whether ACP text reads are delegated to the client filesystem service.
    * Defaults to true for generic ACP, IDE, remote, and virtual-filesystem
    * compatibility. Same-host runtimes may set false so the child uses its
@@ -936,36 +942,17 @@ export type CurrentSessionScheduledTaskCreateHandler = (
 
 export const MAX_LIVE_SCREEN_CONTEXT_TEXT_CHARS = 32_000;
 
-export interface LiveScreenContextCaptureInfo {
-  callerSessionId: string;
-}
-
-export interface LiveScreenContextCaptureResult {
-  appName: string;
-  windowTitle?: string;
-  accessibilityText: string;
-  screenshotPath: string;
-}
+export type { LiveScreenContextCaptureInfo, LiveScreenContextCaptureResult };
 
 export type LiveScreenContextCaptureHandler = (
   info: LiveScreenContextCaptureInfo,
 ) => Promise<LiveScreenContextCaptureResult>;
 
-export const LIVE_TASK_TOOL_NAMES = [
-  'list_threads',
-  'read_thread',
-  'wait_threads',
-  'send_message_to_thread',
-  'create_thread',
-] as const;
-
-export type LiveTaskToolName = (typeof LIVE_TASK_TOOL_NAMES)[number];
-
-export interface LiveTaskToolRequestInfo {
-  callerSessionId: string;
-  name: LiveTaskToolName;
-  arguments: Record<string, unknown>;
-}
+export {
+  LIVE_TASK_TOOL_NAMES,
+  type LiveTaskToolName,
+} from '@qwen-code/acp-protocol/child/families/live.js';
+export type { LiveTaskToolRequestInfo };
 
 export type LiveTaskToolRequestHandler = (
   info: LiveTaskToolRequestInfo,
@@ -973,10 +960,7 @@ export type LiveTaskToolRequestHandler = (
 
 export const MAX_LIVE_SPEAK_TO_USER_MESSAGE_CHARS = 32_000;
 
-export interface LiveSpeakToUserInfo {
-  callerSessionId: string;
-  message: string;
-}
+export type { LiveSpeakToUserInfo };
 
 export type LiveSpeakToUserHandler = (
   info: LiveSpeakToUserInfo,
@@ -984,14 +968,6 @@ export type LiveSpeakToUserHandler = (
 
 // Canonical set — cli channel-delivery-ipc.ts and bridgeClient.ts import this;
 // sdk-typescript events.ts carries an independent copy with a cross-check test.
-export type ChannelDeliveryErrorCode =
-  | 'channel_worker_unavailable'
-  | 'channel_delivery_timeout'
-  | 'channel_delivery_invalid'
-  | 'channel_delivery_rejected'
-  | 'channel_delivery_queue_full'
-  | 'channel_delivery_failed';
-
 export const CHANNEL_DELIVERY_ERROR_CODES: ReadonlySet<string> = new Set([
   'channel_worker_unavailable',
   'channel_delivery_timeout',
@@ -1001,11 +977,11 @@ export const CHANNEL_DELIVERY_ERROR_CODES: ReadonlySet<string> = new Set([
   'channel_delivery_failed',
 ]);
 
-export interface ChannelDeliveryTarget {
-  channelName: string;
-  type: 'user' | 'chat';
-  id: string;
-}
+export type {
+  ChannelDeliveryErrorCode,
+  ChannelDeliverySingleHostResult,
+} from '@qwen-code/acp-protocol/child/families/channel.js';
+export type { ChannelDeliveryHostResult, ChannelDeliveryTarget };
 
 export function isChannelDeliveryReplyStarts(
   value: unknown,
@@ -1051,27 +1027,6 @@ export type ChannelDeliveryInfo = {
       firedAt: number;
     }
 );
-
-export type ChannelDeliverySingleHostResult =
-  | { status: 'delivered' }
-  | { status: 'skipped' }
-  | {
-      status: 'failed';
-      code: ChannelDeliveryErrorCode;
-      error: string;
-    };
-
-export type ChannelDeliveryHostResult =
-  | ChannelDeliverySingleHostResult
-  | {
-      status: 'batch';
-      results: Array<
-        ChannelDeliverySingleHostResult & {
-          deliveryId: string;
-          channelName: string;
-        }
-      >;
-    };
 
 export type ChannelDeliveryHandler = (
   info: ChannelDeliveryInfo,

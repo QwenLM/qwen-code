@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { DaemonChannelEventsQuery } from '@qwen-code/sdk/daemon';
 import { useDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
 import type {
@@ -23,12 +23,15 @@ interface DaemonChannelEventsOptions extends DaemonResourceOptions {
   channel?: string;
   types?: readonly DaemonChannelEventEntry['type'][];
   limit?: number;
+  activityLimit?: number;
 }
 
 /** A loaded journal together with the query that produced it. */
 interface ChannelEventsSnapshot {
   queryKey: string;
   list: DaemonChannelEventList;
+  // null means backfill failed; undefined means the shared list was sufficient.
+  activity?: DaemonChannelEventList['events'] | null;
 }
 
 /**
@@ -55,7 +58,7 @@ export function useDaemonChannelEvents(
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
-  const { channel, limit } = resourceOptions;
+  const { channel, limit, activityLimit } = resourceOptions;
   // An array literal from props changes identity on every render, which would
   // restart the poll on each one; the joined key keeps it stable.
   const typesKey = (resourceOptions.types ?? []).join(',');
@@ -79,7 +82,16 @@ export function useDaemonChannelEvents(
     channel ?? '',
     typesKey,
     limit ?? '',
+    activityLimit ?? '',
   ].join('\u0000');
+
+  const activityCacheRef = useRef<
+    | {
+        key: string;
+        activity: DaemonChannelEventList['events'];
+      }
+    | undefined
+  >(undefined);
 
   const load = useCallback(async (): Promise<ChannelEventsSnapshot> => {
     if (!workspaceCwd) {
@@ -90,11 +102,51 @@ export function useDaemonChannelEvents(
       ...(channel ? { channels: [channel] } : {}),
       ...(types ? { types } : {}),
     };
-    const list = workspaceClient
-      ? await workspaceClient.workspaceChannelEvents(query)
-      : await actions.listChannelEvents(query);
+    const read = (request: DaemonChannelEventsQuery) =>
+      workspaceClient
+        ? workspaceClient.workspaceChannelEvents(request)
+        : actions.listChannelEvents(request);
+    const list = await read(query);
+    const nonTask = list.events.filter((event) => event.type !== 'task');
+    if (
+      activityLimit &&
+      list.truncated &&
+      types?.includes('task') &&
+      nonTask.length < list.events.length &&
+      nonTask.length < activityLimit
+    ) {
+      // Reuse the restored history while the non-task portion of the shared
+      // list is unchanged, even if task activity keeps adding rows every poll.
+      const signature = `${queryKey}\u0000${nonTask
+        .map(
+          (event) =>
+            `${event.at}\u0000${event.channel}\u0000${event.type}\u0000${event.outcome}\u0000${event.sessionId ?? ''}`,
+        )
+        .join('\n')}`;
+      const cached = activityCacheRef.current;
+      if (cached?.key === signature) {
+        return { queryKey, list, activity: cached.activity };
+      }
+      const activity = await read({
+        ...query,
+        types: types.filter((type) => type !== 'task'),
+        limit: activityLimit,
+      }).catch(() => undefined);
+      if (!activity) return { queryKey, list, activity: null };
+      activityCacheRef.current = { key: signature, activity: activity.events };
+      return { queryKey, list, activity: activity.events };
+    }
     return { queryKey, list };
-  }, [actions, channel, limit, queryKey, types, workspaceClient, workspaceCwd]);
+  }, [
+    actions,
+    activityLimit,
+    channel,
+    limit,
+    queryKey,
+    types,
+    workspaceClient,
+    workspaceCwd,
+  ]);
   const resource = useDaemonResource(load, {
     ...resourceOptions,
     autoLoad: false,
@@ -146,7 +198,7 @@ export function useDaemonChannelEvents(
     };
   }, [enabled, reload]);
 
-  const data =
-    resource.data?.queryKey === queryKey ? resource.data.list : undefined;
-  return { ...resource, data };
+  const snapshot =
+    resource.data?.queryKey === queryKey ? resource.data : undefined;
+  return { ...resource, data: snapshot?.list, activity: snapshot?.activity };
 }

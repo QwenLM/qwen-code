@@ -113,47 +113,31 @@ describe('SidebarRail', () => {
   });
 
   it.each([true, false])(
-    'opens Settings directly without activating More (expanded: %s)',
+    'keeps More active when Settings is its only entry (expanded: %s)',
     (expanded) => {
-      const onSettingsClick = vi.fn();
       mount({
         expandedFooter: expanded ? {} : undefined,
         settingsVisible: true,
         settingsActive: true,
-        onSettingsClick,
       });
-      const footer = host!.querySelector('[data-web-shell-rail-footer]')!;
-      const gears = host!.querySelectorAll(
-        '[data-web-shell-settings-shortcut]',
-      );
-      expect(gears).toHaveLength(1);
-      const gear = gears[0]!;
-      expect(gear.closest('[data-web-shell-navigation-rail]') !== null).toBe(
-        !expanded,
-      );
-      expect(gear.getAttribute('aria-current')).toBe('page');
-      click(gear);
-      expect(onSettingsClick).toHaveBeenCalledTimes(1);
-      const trigger = footer.querySelector(
+      expect(host!.querySelector('button[aria-label="Settings"]')).toBeNull();
+      const trigger = host!.querySelector(
         '[data-web-shell-rail-more-trigger]',
       )!;
-      expect(trigger.hasAttribute('aria-current')).toBe(false);
-      if (expanded) return;
-      expect(
-        trigger.querySelector('[data-testid="qwen-brand-mark"]'),
-      ).not.toBeNull();
+      expect(trigger.getAttribute('aria-current')).toBe('page');
+      expect(trigger.getAttribute('aria-label')).toBe('More');
     },
   );
 
   it.each([true, false])(
-    'omits the Settings shortcut when Settings is hidden (expanded: %s)',
+    'omits More when Settings is hidden and no entries remain (expanded: %s)',
     (expanded) => {
       mount({
         expandedFooter: expanded ? {} : undefined,
         settingsVisible: false,
       });
       expect(
-        host!.querySelectorAll('[data-web-shell-settings-shortcut]'),
+        host!.querySelectorAll('[data-web-shell-rail-more-trigger]'),
       ).toHaveLength(0);
     },
   );
@@ -411,7 +395,7 @@ describe('SidebarRail', () => {
     ).toBeNull();
   });
 
-  it('keeps a single More trigger in the expanded footer and stacks readings only while collapsed', () => {
+  it('keeps Activity in the rail even with an expanded host footer', () => {
     mount({
       expandedFooter: {},
       hasBaseMoreContent: true,
@@ -422,7 +406,7 @@ describe('SidebarRail', () => {
         '[data-web-shell-unified-footer] [data-web-shell-rail-footer] [data-web-shell-rail-more-trigger]',
       ),
     ).toHaveLength(1);
-    expect(host!.querySelector('[data-testid="rail-headroom"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="rail-headroom"]')).not.toBeNull();
     act(() => root!.unmount());
     host!.remove();
     mount({

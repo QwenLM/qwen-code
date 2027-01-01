@@ -23,6 +23,7 @@ import {
   STATUS_LINE_DIALOG_FIXED_ROWS,
   STATUS_LINE_DIALOG_SEARCH_ROWS,
   STATUS_LINE_DIALOG_MIN_ITEMS,
+  STATUS_LINE_DIALOG_MAX_ITEMS,
 } from '../status-line-model.js';
 
 interface StatusLineDialogProps {
@@ -139,7 +140,7 @@ export function StatusLineDialog({
   const maxItemsToShow = Math.max(
     1,
     Math.min(
-      10,
+      STATUS_LINE_DIALOG_MAX_ITEMS,
       hasFullLayout
         ? terminalHeight - STATUS_LINE_DIALOG_FIXED_ROWS
         : terminalHeight - (hasSearch ? STATUS_LINE_DIALOG_SEARCH_ROWS : 0),
@@ -152,30 +153,50 @@ export function StatusLineDialog({
       borderColor={theme.border.default}
       flexDirection="column"
       paddingX={1}
-      paddingY={hasFullLayout ? 1 : 0}
+      paddingY={0}
       width="100%"
     >
       {hasFullLayout && (
-        <>
-          <Text bold wrap="truncate">
-            Configure Status Line
-          </Text>
-          <Text color={theme.text.secondary} wrap="truncate">
-            Select which items to display in the status line.
-          </Text>
-        </>
-      )}
-
-      {hasSearch && (
-        <Box marginTop={1} flexDirection="column">
-          <Text color={theme.text.secondary} wrap="truncate">
-            Type to search
-          </Text>
-          <Text wrap="truncate">{query ? `> ${query}` : '>'}</Text>
+        <Box
+          flexDirection="row"
+          justifyContent="space-between"
+          width="100%"
+          height={1}
+          overflow="hidden"
+        >
+          <Box flexShrink={1}>
+            <Text bold wrap="truncate">
+              Configure Status Line
+            </Text>
+          </Box>
+          <Box flexShrink={0} marginLeft={1}>
+            <Text color={theme.ui.comment} wrap="truncate">
+              {`${selectedKeys.length} active`}
+            </Text>
+          </Box>
         </Box>
       )}
 
-      <Box marginTop={hasFullLayout ? 1 : 0} flexDirection="column">
+      {hasSearch && (
+        <Box marginBottom={hasFullLayout ? 1 : 0} height={1} overflow="hidden">
+          <Text
+            color={query ? theme.text.primary : theme.ui.comment}
+            wrap="truncate"
+          >
+            {query ? (
+              <>
+                <Text color={theme.text.accent}>{'/ '}</Text>
+                {query}
+                <Text color={theme.text.accent}>▌</Text>
+              </>
+            ) : (
+              '/ Search status items…'
+            )}
+          </Text>
+        </Box>
+      )}
+
+      <Box flexDirection="column">
         {filteredOptions.length > 0 ? (
           <MultiSelect
             items={filteredOptions}
@@ -186,6 +207,7 @@ export function StatusLineDialog({
             checkedText="[x]"
             showActiveMarker
             truncateLabels
+            highlightStyle="palette"
             maxItemsToShow={maxItemsToShow}
           />
         ) : (
@@ -196,14 +218,11 @@ export function StatusLineDialog({
       </Box>
 
       {hasFullLayout && (
-        <>
-          <Box marginTop={1}>
-            <Text color={theme.text.secondary} wrap="truncate">
-              Use up/down to navigate, space to select, enter to confirm, esc to
-              cancel
-            </Text>
-          </Box>
-        </>
+        <Box marginTop={1}>
+          <Text color={theme.ui.comment} wrap="truncate">
+            ↑↓ navigate · Space toggle · Enter save · Esc close
+          </Text>
+        </Box>
       )}
     </Box>
   );

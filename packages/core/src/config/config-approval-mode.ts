@@ -10,6 +10,7 @@ import {
   resetDenialState,
   type AutoModeDenialState,
 } from '../permissions/denialTracking.js';
+import type { ClassifierHealth } from '../permissions/classifier-health.js';
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -77,6 +78,7 @@ interface ApprovalModeConfigState {
   manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
   manualPlanExitNoticeCursorState?: ManualPlanExitNoticeCursorState;
   autoModeDenialState: AutoModeDenialState;
+  classifierHealth?: { scope: string; health: ClassifierHealth };
   permissionManager: PermissionManager | null;
   goalProposalApprovalController?: AbortController;
   isSessionAgentSession?: () => boolean;
@@ -282,6 +284,7 @@ export function deriveApprovalModeConfig(
     approvalModeRevision: number;
     manualPlanExitNoticeEventState: ManualPlanExitNoticeEventState;
     autoModeDenialState: AutoModeDenialState;
+    classifierHealth?: { scope: string; health: ClassifierHealth };
     permissionManager: PermissionManager | null;
   };
   state.approvalMode = initialMode;
@@ -304,6 +307,8 @@ export function deriveApprovalModeConfig(
     ).manualPlanExitNoticeEventState ?? { version: 0, kind: 'clear' }),
   };
   state.autoModeDenialState = createDenialState();
+  // A local revision restarts at 0, so never inherit the parent's earlier scope.
+  state.classifierHealth = undefined;
 
   Object.defineProperty(derived, 'setApprovalMode', {
     value: (

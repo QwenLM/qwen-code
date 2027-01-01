@@ -6,6 +6,19 @@
 
 import { randomUUID } from 'node:crypto';
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import type {
+  ParamsOf,
+  ResultOf,
+} from '@qwen-code/acp-protocol/child/contract.js';
+import type { ApprovalModeValue } from '@qwen-code/acp-protocol/child/families/mode-model.js';
+import type {
+  CreateSubSessionParams as WireCreateSubSessionParams,
+  CreateSubSessionResult,
+  SessionReferencePage,
+  SubSessionQueryResult,
+  SubSessionsRequestsToDaemon,
+  SubSessionWorkspaceBinding,
+} from '@qwen-code/acp-protocol/child/families/sub-sessions.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import {
   MAX_SUB_SESSION_PROMPT_CHARS,
@@ -24,6 +37,7 @@ import {
   type ToolResult,
   type ToolUseContext,
 } from '@qwen-code/core';
+import { requestDaemon } from './child-protocol.js';
 import { normalizeSessionId } from './session-id.js';
 
 export const CREATE_SUB_SESSION_TOOL_NAME = 'create_sub_session';
@@ -80,12 +94,7 @@ const SESSION_REFERENCE_CLOSE = '</qwen:session-references>';
 
 const CANCELLED = Symbol('daemon-sub-sessions:cancelled');
 
-export interface SubSessionWorkspaceBinding {
-  readonly workspaceId: string;
-  readonly workspaceCwd: string;
-  readonly workspaceGeneration: string;
-  readonly sameWorkspace: boolean;
-}
+export type { SessionReferencePage, SubSessionWorkspaceBinding };
 
 export interface AuthorizedSessionReference {
   readonly sessionId: string;
@@ -93,18 +102,7 @@ export interface AuthorizedSessionReference {
   readonly workspaceGeneration?: string;
 }
 
-export interface SessionReferencePage {
-  readonly text: string;
-  readonly truncated: boolean;
-  readonly nextCursor?: string;
-}
-
-export type DaemonApprovalMode =
-  | 'plan'
-  | 'default'
-  | 'auto-edit'
-  | 'auto'
-  | 'yolo';
+export type DaemonApprovalMode = ApprovalModeValue;
 
 export interface DaemonSubSessionsHost {
   isTrustedParent(): boolean;
@@ -1412,46 +1410,35 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
 
   async createSubSession(
     callerSessionId: string,
-    params: Record<string, unknown>,
-  ): Promise<{
-    sessionId: string;
-    taskId?: string;
-    worktreePath?: string;
-    workspaceCwd?: string;
-    result?: string;
-    stopReason?: string;
-    parentSessionPersisted?: boolean;
-  }> {
+    params: Omit<WireCreateSubSessionParams, 'callerSessionId'>,
+  ): Promise<CreateSubSessionResult> {
     const resp = await this.request(
       SERVE_CONTROL_EXT_METHODS.createSubSession,
       callerSessionId,
       params,
     );
-    if (
-      typeof resp['sessionId'] !== 'string' ||
-      resp['sessionId'].length === 0
-    ) {
+    if (typeof resp.sessionId !== 'string' || resp.sessionId.length === 0) {
       throw new Error(
         'create_sub_session: bridge returned non-string sessionId',
       );
     }
     return {
-      sessionId: resp['sessionId'],
-      ...(typeof resp['taskId'] === 'string' && resp['taskId'].length > 0
-        ? { taskId: resp['taskId'] }
+      sessionId: resp.sessionId,
+      ...(typeof resp.taskId === 'string' && resp.taskId.length > 0
+        ? { taskId: resp.taskId }
         : {}),
-      ...(typeof resp['worktreePath'] === 'string'
-        ? { worktreePath: resp['worktreePath'] }
+      ...(typeof resp.worktreePath === 'string'
+        ? { worktreePath: resp.worktreePath }
         : {}),
-      ...(typeof resp['workspaceCwd'] === 'string'
-        ? { workspaceCwd: resp['workspaceCwd'] }
+      ...(typeof resp.workspaceCwd === 'string'
+        ? { workspaceCwd: resp.workspaceCwd }
         : {}),
-      ...(typeof resp['result'] === 'string' ? { result: resp['result'] } : {}),
-      ...(typeof resp['stopReason'] === 'string'
-        ? { stopReason: resp['stopReason'] }
+      ...(typeof resp.result === 'string' ? { result: resp.result } : {}),
+      ...(typeof resp.stopReason === 'string'
+        ? { stopReason: resp.stopReason }
         : {}),
-      ...(typeof resp['parentSessionPersisted'] === 'boolean'
-        ? { parentSessionPersisted: resp['parentSessionPersisted'] }
+      ...(typeof resp.parentSessionPersisted === 'boolean'
+        ? { parentSessionPersisted: resp.parentSessionPersisted }
         : {}),
     };
   }
@@ -1464,7 +1451,7 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
       timeoutMs?: number;
     },
     signal: AbortSignal,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<SubSessionQueryResult> {
     signal.throwIfAborted();
     const requestId = randomUUID();
     try {
@@ -1521,7 +1508,7 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
           callerSessionId,
           { promptId, sessionId: targetSessionId },
         );
-        const workspaceGeneration = probe['workspaceGeneration'];
+        const workspaceGeneration = probe.workspaceGeneration;
         if (
           typeof workspaceGeneration === 'string' &&
           workspaceGeneration.length > 0
@@ -1623,19 +1610,19 @@ export class DaemonSubSessionsPlugin implements AppPlugin {
     };
   }
 
-  private async request(
-    method: string,
+  private async request<M extends keyof SubSessionsRequestsToDaemon>(
+    method: M,
     callerSessionId: string,
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
+    params: Omit<ParamsOf<SubSessionsRequestsToDaemon, M>, 'callerSessionId'>,
+  ): Promise<ResultOf<SubSessionsRequestsToDaemon, M>> {
     if (!this.connection || !this.isReady(callerSessionId)) {
       throw new Error(DAEMON_ONLY_MESSAGE);
     }
     try {
-      return await this.connection.extMethod(method, {
+      return await requestDaemon(this.connection, method, {
         ...params,
         callerSessionId,
-      });
+      } as ParamsOf<SubSessionsRequestsToDaemon, M>);
     } catch (error) {
       throw unwrapRpcError(error);
     }

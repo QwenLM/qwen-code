@@ -44,7 +44,7 @@
 ### 2. 目标 PR 即时直达与跨仓库安全（V1）
 
 - 给 `GitHubPrsContent` 传入 `initialPrNumber` / `initialPrUrl` 时，若列表已加载且严格匹配则直接选中，否则立即构造轻量占位 PR 挂载 `GitHubPrDetailView` 并发起 `/decision` 与 `/files` 请求，不再串行等待列表返回或触发 `gh pr list --search=<url>`（GitHub Search 对完整 URL 恒 0 命中，且消耗每分钟 30 次的 Search API 配额）。
-- `extractRepoSlugFromPrUrl` 从 `initialPrUrl` 解析可选 `repo`（`github.com` 为 `owner/repo`，企业版为 `<host>/owner/repo`）。它读取 URL 的 `host` 而非 `hostname`，因此非默认端口会被保留（`ghe.corp.example:8443/owner/repo`），默认 `:443`/`:80` 则被省略——与后端 `canonicalGhRepoHost` 比较的端点拼写一致，避免非默认端口的企业版 PR 被 host 白名单拒绝。`matchesTargetPullRequest` 同时校验 PR 编号与所属仓库，防止跨仓 PR 与当前工作区同编号 PR 撞号误开。
+- `extractRepoSlugFromPrUrl` 匹配 `pull` 路径段时忽略大小写，从 `initialPrUrl` 提取 `<host>/owner/repo`。显式保留 `github.com` 可防止企业版 `GH_HOST` 将公网 PR 指向其他主机。URL 的 `host` 保留非默认端口（`ghe.corp.example:8443/owner/repo`）并省略默认端口 `:443`/`:80`，与后端 `canonicalGhRepoHost` 一致。`matchesTargetPullRequest` 同时校验编号和仓库。只提供编号时仍在工作区内解析。
 - `repo` 经由 `PrDecisionConsole` 的 `selector` 透传至 `workspaceGitHubPullRequestFiles`、`fetchWorkspaceGitHubPrDecision` 和所有 PR 写操作。`liveDecision` 返回后，`GitHubPrDetailView` 自动回填权威标题、状态、分支、作者、CI 与 URL；后台并发加载的列表在点击「返回」时即可浏览。
 
 ### 3. 受信任验证结论解析与决策台渲染（V2）

@@ -318,14 +318,15 @@ function ManagedLocalOpsCardBody({
     return () => window.clearInterval(timer);
   }, [liveTakeoverActive]);
 
-  const fleet = standalone ? (
-    <RemoteComputeNodesCard
-      request={requester}
-      fleetOnly
-      refreshKey={fleetRefreshKey}
-      pollingPaused={paused && !unavailable}
-    />
-  ) : null;
+  const fleet =
+    standalone && (status !== null || unavailable || error !== null) ? (
+      <RemoteComputeNodesCard
+        request={requester}
+        fleetOnly
+        refreshKey={fleetRefreshKey}
+        pollingPaused={!unavailable && paused}
+      />
+    ) : null;
   if (unavailable) return fleet;
 
   const formatProcess = (

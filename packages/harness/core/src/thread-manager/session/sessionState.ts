@@ -57,6 +57,26 @@ export class SessionState {
   /** 会话创建期固化的模型身份附件开关快照。 */
   readonly modelIdentityAttachmentEnabled: boolean;
 
+  private activeRetrySkip?: () => boolean;
+
+  registerRetrySkip(skip: () => boolean): () => void {
+    this.activeRetrySkip = skip;
+
+    return () => {
+      // 上一次等待的清理可能晚于下一次注册，只能移除自己注册的回调。
+      if (this.activeRetrySkip === skip) {
+        this.activeRetrySkip = undefined;
+      }
+    };
+  }
+
+  skipRetryDelay(): boolean {
+    const skip = this.activeRetrySkip;
+    // 先清空再调用，避免连续点击时重复触发同一个回调。
+    this.activeRetrySkip = undefined;
+    return skip?.() ?? false;
+  }
+
   private constructor(init: SessionStateInit) {
     this.sessionId = init.sessionId;
     this.startedInYolo = init.startedInYolo ?? false;

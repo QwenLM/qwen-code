@@ -67,6 +67,15 @@ public final class RuntimeToolMeasurements {
         return attach(protocol, result, null, DigestUtils.sha256Hex(canonical(measured(protocol, result, null))));
     }
 
+    /** A broker-synthesized terminal result that no Worker measured. */
+    public static boolean locallySettledWithoutDiagnostics(
+            Map<String, Object> reference, Map<String, Object> result) {
+        return selected(reference)
+                && result != null
+                && !result.containsKey(FIELD)
+                && Set.of("not_started", "cancelled").contains(result.get("executionStatus"));
+    }
+
     private static JsonNode measured(int protocol, Map<String, Object> result, Object measurements) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("executionProtocol", protocol);

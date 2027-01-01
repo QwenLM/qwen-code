@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONReader;
-import com.alibaba.fastjson2.JSONWriter;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
@@ -132,7 +131,7 @@ final class ToolExecutionRows {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, record.getState().name());
             statement.setString(2, record.getExecutionStatus());
-            statement.setString(3, toJson(record.getResult()));
+            statement.setString(3, toJson(record.getResult(), "result_json"));
             statement.setLong(4, record.getLastSequence());
             statement.setBoolean(5, record.isCancelRequested());
             JdbcRepositorySupport.setIdentity(statement, 6, record.getDispatchOwner());
@@ -165,10 +164,10 @@ final class ToolExecutionRows {
         JdbcRepositorySupport.setIdentity(statement, 7, record.getTurnId());
         JdbcRepositorySupport.setIdentity(statement, 8, record.getToolCallId());
         statement.setString(9, record.getRequestDigest());
-        statement.setString(10, toJson(record.getReference()));
+        statement.setString(10, toJson(record.getReference(), "reference_json"));
         statement.setString(11, record.getState().name());
         statement.setString(12, record.getExecutionStatus());
-        statement.setString(13, toJson(record.getResult()));
+        statement.setString(13, toJson(record.getResult(), "result_json"));
         statement.setLong(14, record.getLastSequence());
         statement.setBoolean(15, record.isCancelRequested());
         JdbcRepositorySupport.setIdentity(statement, 16, record.getDispatchOwner());
@@ -216,10 +215,8 @@ final class ToolExecutionRows {
                 result.getObject("authorized_binding_version", Long.class));
     }
 
-    static String toJson(Map<String, Object> value) {
-        return value == null ? null
-                : JSON.toJSONString(value, JSONWriter.Feature.WriteNulls,
-                        JSONWriter.Feature.WriteBigDecimalAsPlain);
+    static String toJson(Map<String, Object> value, String fieldName) {
+        return ToolExecutionRecord.encodeJsonWithinLimit(value, fieldName);
     }
 
     static Map<String, Object> fromJson(String value) {

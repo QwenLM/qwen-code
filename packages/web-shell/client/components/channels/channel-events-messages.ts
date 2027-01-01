@@ -96,6 +96,7 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
     'channelEvents.emptyDescription':
       'Events appear as soon as a Channel polls, receives a message, or publishes a reply.',
     'channelEvents.errorTitle': 'Could not load Channel events',
+    'channelEvents.channelsErrorTitle': 'Could not load the Channel list',
     'channelEvents.unavailable':
       'Channel events need Channel management in this workspace.',
     'channelEvents.truncated': 'Older events are not shown.',
@@ -213,6 +214,7 @@ export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
     'channelEvents.emptyDescription':
       'チャンネルがポーリング、メッセージ受信、または返信の公開を行うと、すぐにイベントが表示されます。',
     'channelEvents.errorTitle': 'Channel のイベントを読み込めませんでした',
+    'channelEvents.channelsErrorTitle': 'チャンネル一覧を読み込めませんでした',
     'channelEvents.unavailable':
       'チャンネルイベントには、このワークスペースでのチャンネル管理が必要です。',
     'channelEvents.truncated': '古いイベントは表示されません。',
@@ -312,6 +314,7 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
     'channelEvents.emptyDescription':
       '频道轮询、收到消息或发表回复后，事件会出现在这里。',
     'channelEvents.errorTitle': '无法加载频道事件',
+    'channelEvents.channelsErrorTitle': '无法加载频道列表',
     'channelEvents.unavailable': '当前工作区未启用频道管理，无法查看频道事件。',
     'channelEvents.truncated': '更早的事件未显示。',
     'channelEvents.loading': '正在加载事件…',
@@ -417,6 +420,7 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
     'channelEvents.emptyDescription':
       'События появляются, как только Channel опрашивает, получает сообщение или публикует ответ.',
     'channelEvents.errorTitle': 'Не удалось загрузить события Channel',
+    'channelEvents.channelsErrorTitle': 'Не удалось загрузить список каналов',
     'channelEvents.unavailable':
       'События Channel требуют управления Channel в этой рабочей области.',
     'channelEvents.truncated': 'Более ранние события не показаны.',

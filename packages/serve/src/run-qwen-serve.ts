@@ -80,10 +80,10 @@ import {
   createRestartWorkspaceValidator,
   isReservedConversationWorkspacePath,
   normalizeServeListenHostname,
+  validateAndCanonicalizeWorkspaceInput,
   validateDistinctNonNestedWorkspaces,
   validateServeConnectionCaps,
   validateServeTuningBounds,
-  WorkspaceDirectoryUnavailableError,
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from './support/serve/ssh-workspace-store.js';
@@ -162,10 +162,6 @@ import {
   createChildHeapPolicy,
   type ChildHeapPolicy,
 } from '@qwen-code/acp-bridge/childHeapPolicy';
-import {
-  canonicalizeWorkspace,
-  translateAndCheckAbsoluteWorkspacePath,
-} from '@qwen-code/acp-bridge/workspacePaths';
 import type {
   TelemetryRuntimeConfig,
   TelemetrySettings,
@@ -1947,7 +1943,11 @@ export interface RunQwenServeDeps {
   /** Only CLI entrypoints opt into replacing their own daemon process. */
   updateRestartArgv?: readonly string[];
   /** Custom update restarter (used by multi-process launchers like `runManagedLocalServe`). */
-  restartForUpdate?: (launcher: string) => Promise<void>;
+  restartForUpdate?: (
+    launcher: string,
+    recoveryStamp?: string,
+  ) => Promise<void>;
+  managedUpdate?: import('./managed-local-update.js').ManagedUpdate;
   /** Optional manual-only update instructions override (e.g. colocated bundles). */
   daemonUpdateManualOnlyInstructions?: (
     latestVersion: string,
@@ -3095,59 +3095,7 @@ interface DaemonLoggerLifecycleCallbacks {
   reporterInstalled(reporter: LoaderKeyRejectionReporter): void;
 }
 
-/**
- * Validates and canonicalizes a `--workspace` boot argument. Extracted to
- * module scope (from the runQwenServe closure) so the #7139 sandbox path
- * translation ahead of the absolute-path guard is testable — this is the
- * primary reproduction path of that issue.
- */
-export function validateAndCanonicalizeWorkspaceInput(
-  rawWorkspace: string,
-): string {
-  // #7139: inside a Linux container sandbox a Windows host forwards
-  // `--workspace C:\…` in host shape; translate to the bind-mount
-  // location BEFORE the absolute-path guard, which would otherwise
-  // reject it (`path.isAbsolute('C:\…')` is false on POSIX).
-  const workspace = translateAndCheckAbsoluteWorkspacePath(rawWorkspace);
-  if (workspace === null) {
-    throw new Error(
-      `Invalid --workspace "${rawWorkspace}": must be an absolute path.`,
-    );
-  }
-  try {
-    const stats = fs.statSync(workspace);
-    if (!stats.isDirectory()) {
-      throw new WorkspaceDirectoryUnavailableError(
-        `Invalid --workspace "${workspace}": exists but is not a directory.`,
-      );
-    }
-  } catch (err) {
-    if (err && typeof err === 'object' && 'code' in err) {
-      const code = (err as { code?: unknown }).code;
-      if (code === 'ENOENT') {
-        throw new WorkspaceDirectoryUnavailableError(
-          `Invalid --workspace "${workspace}": directory does not exist.`,
-        );
-      }
-      // EACCES / EPERM: the path exists but the current user can't
-      // stat it (typical for SIP-protected paths on macOS, root-owned
-      // dirs the daemon's user can't traverse, etc.). The raw Node
-      // SystemError has the path AND the syscall but no operator-
-      // facing breadcrumb that this came from `--workspace`. Wrap
-      // both codes so the boot failure points at the flag the
-      // operator actually set.
-      if (code === 'EACCES' || code === 'EPERM') {
-        throw new Error(
-          `Invalid --workspace "${workspace}": permission denied ` +
-            `(${String(code)}). The path exists but cannot be stat'd ` +
-            `by the current user.`,
-        );
-      }
-    }
-    throw err;
-  }
-  return canonicalizeWorkspace(workspace);
-}
+export { validateAndCanonicalizeWorkspaceInput };
 
 export async function runQwenServe(
   optsIn: RunQwenServeOptions,
@@ -5355,6 +5303,10 @@ async function runQwenServeImpl(
         `qwen serve: could not read full settings for runtime startup ` +
           `(${err instanceof Error ? err.message : String(err)}); falling back to defaults.`,
       );
+    }
+    for (const warning of runtimeBootSettings?.githubPrTaskSettingsWarnings ??
+      []) {
+      writeStderrLine(`qwen serve: ${warning}`);
     }
     await sandbox.assertRuntime(
       runtimeBootSettings?.merged,
@@ -9184,6 +9136,7 @@ async function runQwenServeImpl(
         ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }
         : {}),
       restartForUpdate,
+      managedUpdate: deps.managedUpdate,
       daemonUpdateManualOnlyInstructions:
         deps.daemonUpdateManualOnlyInstructions,
       maxChannelControlWorkspaces: MAX_CHANNEL_CONTROL_WORKSPACES,

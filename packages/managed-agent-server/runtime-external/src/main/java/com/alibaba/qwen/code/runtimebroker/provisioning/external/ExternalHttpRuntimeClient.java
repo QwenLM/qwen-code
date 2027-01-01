@@ -11,6 +11,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -21,8 +22,15 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, A
     static final String PROVISION_PATH = "provision";
     static final String OBSERVE_PATH = "observe";
     static final String REATTACH_PATH = "reattach";
+    static final String WORKSPACE_GIT_PATH = "workspace-git";
     private static final int REQUEST_LIMIT = 64 * 1024;
     private static final int RESPONSE_LIMIT = 64 * 1024;
+    private static final int WORKSPACE_GIT_RESPONSE_LIMIT = 2 * 1024 * 1024;
+    private static final Set<String> WORKSPACE_GIT_SCOPE_ERROR_CODES = Set.of(
+            "external_storage_registration_mismatch",
+            "external_storage_scope_mismatch",
+            "personal_worker_inactive",
+            "workspace_git_scope_invalid");
     private final URI base;
     private final String token;
     private final HttpClient client;
@@ -77,20 +85,26 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, A
 
     @Override
     public CompletionStage<Map<String, Object>> provision(Map<String, Object> request) {
-        return post(PROVISION_PATH, request);
+        return post(PROVISION_PATH, request, RESPONSE_LIMIT, false);
     }
 
     @Override
     public CompletionStage<Map<String, Object>> observe(Map<String, Object> request) {
-        return post(OBSERVE_PATH, request);
+        return post(OBSERVE_PATH, request, RESPONSE_LIMIT, false);
     }
 
     @Override
     public CompletionStage<Map<String, Object>> reattach(Map<String, Object> request) {
-        return post(REATTACH_PATH, request);
+        return post(REATTACH_PATH, request, RESPONSE_LIMIT, false);
     }
 
-    private CompletionStage<Map<String, Object>> post(String path, Map<String, Object> body) {
+    @Override
+    public CompletionStage<Map<String, Object>> workspaceGit(Map<String, Object> request) {
+        return post(WORKSPACE_GIT_PATH, request, WORKSPACE_GIT_RESPONSE_LIMIT, true);
+    }
+
+    private CompletionStage<Map<String, Object>> post(String path, Map<String, Object> body,
+            int responseLimit, boolean workspaceGit) {
         HttpRequest request;
         try {
             byte[] bytes = JsonCodec.encode(body);
@@ -112,11 +126,14 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, A
                 .attribute("http.route", path)
                 .startDetached();
         var exchange = client.sendAsync(request,
-                ignored -> new HttpRuntimeTransport.BoundedBodySubscriber(RESPONSE_LIMIT));
+                ignored -> new HttpRuntimeTransport.BoundedBodySubscriber(responseLimit));
         var result = exchange.thenApply(response -> {
             int status = response.statusCode();
             span.setAttribute("http.response.status_code", (long) status);
             if (status != 200) {
+                if (workspaceGit) {
+                    throw workspaceGitFailure(status, response.body());
+                }
                 // Only 408/429/5xx are retryable; every other non-200 (3xx, 4xx) is a permanent answer.
                 throw failure(status, status == 408 || status == 429 || status >= 500);
             }
@@ -142,6 +159,51 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, A
             }
             return CompletableFuture.failedFuture(cause instanceof RuntimeBrokerException ? cause : failure(503, true));
         });
+    }
+
+    private static RuntimeBrokerException workspaceGitFailure(int status,
+            HttpRuntimeTransport.BoundedBody body) {
+        if (status == 400) {
+            return new RuntimeBrokerException(400, "invalid_request",
+                    "External Workspace Git request is invalid.", false);
+        }
+        String code = body.overflow() ? null : extractErrorCode(body.bytes());
+        if (status == 404 || status == 405 || status == 501) {
+            if (status == 404 && "external_storage_registration_not_found".equals(code)) {
+                return new RuntimeBrokerException(409, "workspace_git_scope_invalid",
+                        "External Workspace Git registration not found.", false);
+            }
+            return new RuntimeBrokerException(409, "workspace_files_unsupported",
+                    "External Workspace Git access is not supported.", false);
+        }
+        if (status == 409) {
+            if (code != null && WORKSPACE_GIT_SCOPE_ERROR_CODES.contains(code)) {
+                return new RuntimeBrokerException(409, "workspace_git_scope_invalid",
+                        "External Workspace Git scope is invalid.", false);
+            }
+            return new RuntimeBrokerException(409, "workspace_files_unsupported",
+                    "External Workspace Git access is not supported.", false);
+        }
+        return failure(status, status == 408 || status == 429 || status >= 500);
+    }
+
+    private static String extractErrorCode(byte[] bytes) {
+        if (bytes == null || bytes.length == 0 || bytes.length > RESPONSE_LIMIT) {
+            return null;
+        }
+        try {
+            Map<String, Object> payload = JsonCodec.parseObject(bytes, "External Runtime error");
+            if (payload.get("code") instanceof String top && !top.isBlank()) {
+                return top;
+            }
+            if (payload.get("error") instanceof Map<?, ?> nested
+                    && nested.get("code") instanceof String nestedCode && !nestedCode.isBlank()) {
+                return nestedCode;
+            }
+            return null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private static RuntimeBrokerException failure(int status, boolean retryable) {

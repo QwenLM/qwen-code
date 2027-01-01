@@ -10,6 +10,17 @@ import { WebSocketServer } from 'ws';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
 import { runPersonalWorkerStreamSession } from './personal-worker-stream.js';
 
+// Keep the no-grep registration contract independent of the host's rg probe.
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/ripgrepUtils.js',
+  async (original) => ({
+    ...(await original<
+      typeof import('@qwen-code/qwen-code-core/utils/ripgrepUtils.js')
+    >()),
+    canUseRipgrep: async () => false,
+  }),
+);
+
 const send = vi.fn();
 
 afterEach(() => {
@@ -18,7 +29,29 @@ afterEach(() => {
   send.mockClear();
 });
 
-async function gateway(managed: boolean, fetchImpl?: typeof fetch) {
+const fileCapabilities = ['files/1', 'files/list-dir/1', 'workspace/git/1'];
+
+it('omits file preview on non-loopback HTTP before connecting', () => {
+  const agent = new PersonalWorkerAgent({
+    config: {
+      version: 1,
+      serverUrl: 'http://worker.invalid',
+      nodeId: 'node',
+      displayName: 'private',
+      deviceToken: 'test',
+      allowShell: false,
+      allowedRoots: [process.cwd()],
+    },
+    clientVersion: 'test',
+  });
+  expect(agent.capabilities()).toEqual(fileCapabilities);
+});
+
+async function gateway(
+  managed: boolean,
+  fetchImpl?: typeof fetch,
+  allowShell = false,
+) {
   vi.stubEnv('QWEN_MANAGED_WORKER_IPC', managed ? '1' : undefined);
   vi.stubGlobal(
     'process',
@@ -38,19 +71,21 @@ async function gateway(managed: boolean, fetchImpl?: typeof fetch) {
       nodeId: 'node',
       displayName: 'private',
       deviceToken: 'secret',
-      allowShell: false,
+      allowShell,
       allowedRoots: [process.cwd()],
     },
     clientVersion: 'test',
-    heartbeatIntervalMs: 50,
+    heartbeatIntervalMs: 500,
     initialReconnectDelayMs: 5000,
     fetchImpl,
   });
+  const capabilities = agent.capabilities();
   const connected = once(server, 'connection');
   const running = agent.start();
   const [ws] = await connected;
   return {
     ws,
+    capabilities,
     welcome: {
       type: 'welcome',
       nodeId: 'node',
@@ -100,6 +135,39 @@ it.each([true, false])(
       await close();
     }
     if (!managed) expect(events()).toEqual([]);
+  },
+);
+
+it.each([false, true])(
+  'sends exact capabilities and resources on hello and heartbeat (allowShell: %s)',
+  async (allowShell) => {
+    const { ws, welcome, close, capabilities } = await gateway(
+      false,
+      undefined,
+      allowShell,
+    );
+    try {
+      const shell = allowShell ? ['fg-shell/1', 'terminal/1'] : [];
+      expect([
+        [...fileCapabilities, ...shell],
+        [...fileCapabilities, 'workspace/files/1', ...shell],
+      ]).toContainEqual(capabilities);
+      const [hello] = await once(ws, 'message');
+      ws.send(JSON.stringify(welcome));
+      const [heartbeat] = await once(ws, 'message');
+      for (const [type, frame] of Object.entries({ hello, heartbeat })) {
+        expect(JSON.parse(String(frame))).toMatchObject({
+          type,
+          capabilities,
+          resources: {
+            arch: process.arch,
+            singleRootFreeBytes: expect.any(Number),
+          },
+        });
+      }
+    } finally {
+      await close();
+    }
   },
 );
 
@@ -184,7 +252,7 @@ it('requires a matching poll response and invalidates it on transport failure', 
     .mockResolvedValueOnce(Response.json({ nodeId: 'other', requests: [] }))
     .mockResolvedValueOnce(Response.json({ nodeId: 'node', requests: [] }))
     .mockRejectedValue(new Error('private network error'));
-  const { ws, close } = await gateway(true, poll);
+  const { ws, close, capabilities } = await gateway(true, poll);
   try {
     ws.close();
     await vi.waitFor(() =>
@@ -199,4 +267,11 @@ it('requires a matching poll response and invalidates it on transport failure', 
     await close();
   }
   expect(events().at(-1)).toEqual(event('offline'));
+  expect(JSON.parse(String(poll.mock.calls[0][1]?.body))).toMatchObject({
+    capabilities,
+    resources: {
+      arch: process.arch,
+      singleRootFreeBytes: expect.any(Number),
+    },
+  });
 });

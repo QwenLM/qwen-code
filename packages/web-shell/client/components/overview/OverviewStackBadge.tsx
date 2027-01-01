@@ -6,12 +6,22 @@
 
 import { useState } from 'react';
 import { ListTreeIcon } from 'lucide-react';
-import type { SessionStackInfo } from '../sidebar/session-stack';
+import {
+  selectStackMemberDeliveryPr,
+  stackDeliveryUrl,
+  type SessionStackInfo,
+} from '../sidebar/session-stack';
 import styles from '../SessionOverviewPanel.module.css';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { getStackMemberLabel, type SessionCard } from './overview-model';
+import {
+  stackMemberSummary,
+  StackPrStatusLabel,
+  useStackPrAttention,
+} from '../StackPrStatus';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
-import { usePrConsoleOpener } from '../SessionPrBadge';
+import { describeCompactPrStatus, usePrConsoleOpener } from '../SessionPrBadge';
+import { SessionPrStateIcon } from '../SessionPrStateIcon';
 import { OverviewStackGroup } from './OverviewStackGroup';
 
 type Translate = (
@@ -35,6 +45,7 @@ export function OverviewStackBadge({
   t: Translate;
 }) {
   const [open, setOpen] = useState(false);
+  useStackPrAttention(open && !groupMembers);
   const openConsole = usePrConsoleOpener();
   const openExternal = useExternalLinkOpener();
   const positionLabel = t('sessionsOverview.stackPosition', {
@@ -49,10 +60,13 @@ export function OverviewStackBadge({
           className={styles.stackBadgeTrigger}
           data-web-shell-overview-stack={`${stack.stackPosition}/${stack.stackSize}`}
           aria-label={positionLabel}
-          title={positionLabel}
           onClick={(event) => event.stopPropagation()}
         >
-          <span className={styles.stackBadge}>
+          <span
+            className={styles.stackBadge}
+            aria-hidden="true"
+            title={positionLabel}
+          >
             <ListTreeIcon className="size-3 shrink-0" aria-hidden="true" />
             <span>
               {stack.stackPosition}/{stack.stackSize}
@@ -67,7 +81,7 @@ export function OverviewStackBadge({
         className={
           groupMembers
             ? 'w-96 max-w-[var(--radix-popover-content-available-width)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto overscroll-contain p-1'
-            : 'w-64 gap-1.5 p-2'
+            : 'w-72 max-w-[var(--radix-popover-content-available-width)] gap-1.5 p-2'
         }
         role="dialog"
         aria-label={positionLabel}
@@ -85,7 +99,9 @@ export function OverviewStackBadge({
               setOpen(false);
               onOpenCard(card);
             }}
-            onOpenPr={({ workspaceCwd }, { number, url }) => {
+            onOpenPr={({ workspaceCwd }, pr) => {
+              const { number } = pr;
+              const url = stackDeliveryUrl(pr);
               setOpen(false);
               if (
                 workspaceCwd &&
@@ -113,9 +129,21 @@ export function OverviewStackBadge({
               {stack.stackChain.map((sessionId, index) => {
                 const member = cardsById.get(sessionId);
                 const current = sessionId === currentSessionId;
+                const pr = selectStackMemberDeliveryPr(member?.prs);
                 const name = member
-                  ? getStackMemberLabel(member, sessionId)
+                  ? getStackMemberLabel(member, sessionId, pr)
                   : '—';
+                const prStatus = pr
+                  ? describeCompactPrStatus(sessionId, pr, t)
+                  : undefined;
+                const memberSummary = stackMemberSummary(name, prStatus);
+                const statusBadge = (
+                  <StackPrStatusLabel
+                    overview
+                    status={prStatus}
+                    className="ms-auto max-w-[55%] shrink-0 truncate"
+                  />
+                );
                 return (
                   <div
                     key={sessionId}
@@ -127,35 +155,62 @@ export function OverviewStackBadge({
                     {member && !current ? (
                       <button
                         type="button"
-                        className={`min-w-0 flex-1 cursor-pointer truncate rounded-sm border-0 bg-transparent px-1 py-1 text-start text-xs text-current hover:bg-muted ${styles.stackMemberButton}`}
+                        className={`flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-1 py-1 text-start text-xs text-current hover:bg-muted ${styles.stackMemberButton}`}
                         data-web-shell-overview-stack-member={index + 1}
-                        aria-label={t('sessionsOverview.stackMember', { name })}
-                        title={name}
+                        aria-label={t('sessionsOverview.stackMember', {
+                          name: memberSummary,
+                        })}
                         onClick={(event) => {
                           event.stopPropagation();
                           setOpen(false);
                           onOpenCard(member);
                         }}
                       >
-                        {name}
+                        {pr && (
+                          <span className={styles.stackMemberPrIcon}>
+                            <SessionPrStateIcon
+                              state={pr.state}
+                              isDraft={prStatus?.isDraft}
+                            />
+                          </span>
+                        )}
+                        <span
+                          className="min-w-0 truncate"
+                          aria-hidden="true"
+                          title={memberSummary}
+                        >
+                          {name}
+                        </span>
+                        {statusBadge}
                       </button>
                     ) : (
                       <span
                         className={
                           current
-                            ? 'min-w-0 flex-1 truncate px-1 py-1 font-medium text-foreground'
-                            : 'min-w-0 flex-1 truncate px-1 py-1 text-muted-foreground'
+                            ? 'flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1 font-medium text-foreground'
+                            : 'flex min-w-0 flex-1 items-center gap-1.5 px-1 py-1 text-muted-foreground'
                         }
                         data-web-shell-overview-stack-member={index + 1}
                         data-web-shell-overview-stack-current={
                           current ? '' : undefined
                         }
-                        title={name}
+                        title={memberSummary}
                       >
-                        {name}
-                        {current
-                          ? ` (${t('sessionsOverview.stackCurrent')})`
-                          : ''}
+                        {pr && (
+                          <span className={styles.stackMemberPrIcon}>
+                            <SessionPrStateIcon
+                              state={pr.state}
+                              isDraft={prStatus?.isDraft}
+                            />
+                          </span>
+                        )}
+                        <span className="min-w-0 truncate">
+                          {name}
+                          {current
+                            ? ` (${t('sessionsOverview.stackCurrent')})`
+                            : ''}
+                        </span>
+                        {statusBadge}
                       </span>
                     )}
                   </div>

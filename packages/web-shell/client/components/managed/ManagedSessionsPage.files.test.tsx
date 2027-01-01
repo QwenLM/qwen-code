@@ -108,11 +108,7 @@ describe('Managed session Files contribution', () => {
     async (hostSessionOnly) => {
       const provider = makeProvider(session);
       await render(provider, hostSessionOnly);
-      const opener = hostSessionOnly
-        ? folder()
-        : [...container.querySelectorAll('button')].find(
-            (button) => button.textContent === 'Files',
-          );
+      const opener = folder();
       expect(opener).toBeTruthy();
       expect(browser()).toBeNull();
       expect(provider.workspaceFiles?.query).not.toHaveBeenCalled();
@@ -330,9 +326,7 @@ describe('Managed session Files contribution', () => {
   it('keeps Files mounted while a revision reload briefly drops the summary', async () => {
     const provider = makeProvider(session);
     await render(provider, false);
-    const opener = [...container.querySelectorAll('button')].find(
-      (button) => button.textContent === 'Files',
-    );
+    const opener = folder();
     expect(opener).toBeTruthy();
     await act(async () => opener!.click());
     expect(browser()).toBeTruthy();

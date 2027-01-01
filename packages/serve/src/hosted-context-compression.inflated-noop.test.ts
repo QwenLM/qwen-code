@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Content } from '@google/genai';
+import type { Content, Part } from '@google/genai';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import { parseHistoryMaintenance } from '@qwen-code/qwen-code-core/managed-runtime/managed-history-maintenance-record.js';
@@ -19,10 +19,12 @@ import {
 import { enableManagedSessionDiagnostics } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-diagnostics.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { ChatCompressionService } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
+import { estimateContentTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
 import { startModelInvocationObservation } from '@qwen-code/qwen-code-core/telemetry/model-observation.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCliConfig } from './support/config/config.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
+import { resolveHostedResumeTokenCounts } from './hosted-turn-token-counts.js';
 
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({
@@ -156,11 +158,14 @@ beforeEach(async () => {
     activationLeaseDurationMs: 60_000,
     create: { definitionRef: ref, rootSnapshotRef: ref, createdBy: 'test' },
   });
+  await writeTurn([{ text: 'ALPHA-42' }]);
+  compression = createCompression(session);
+});
+
+async function writeTurn(assistantParts: Part[]) {
+  const { sessionKey } = session.authority.sessionHeader;
   const promptId = randomUUID();
-  for (const [type, text] of [
-    ['user', 'Echo marker ALPHA-42.'],
-    ['assistant', 'ALPHA-42'],
-  ] as const) {
+  for (const type of ['user', 'assistant'] as const) {
     await session.sink.write({
       uuid: randomUUID(),
       parentUuid: null,
@@ -172,7 +177,10 @@ beforeEach(async () => {
       daemonPromptId: promptId,
       message: {
         role: type === 'user' ? 'user' : 'model',
-        parts: [{ text }],
+        parts:
+          type === 'user'
+            ? [{ text: 'Echo marker ALPHA-42.' }]
+            : assistantParts,
       },
     });
   }
@@ -192,8 +200,7 @@ beforeEach(async () => {
       endedAt: Date.now(),
     },
   });
-  compression = createCompression(session);
-});
+}
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -284,6 +291,39 @@ describe('Hosted context compression inflated summary handling', () => {
       );
     },
   );
+
+  it('excludes unsent signatures from the resumed OpenAI prompt count', async () => {
+    await writeTurn([
+      {
+        thought: true,
+        text: 'prior reasoning',
+        thoughtSignature: 's'.repeat(80_000),
+      },
+      { text: 'visible history '.repeat(500) },
+    ]);
+    await writeTurn([{ text: 'Done.' }]);
+    mockRealCompression(
+      '<state_snapshot><overall_goal>Echo ALPHA-42.</overall_goal></state_snapshot>',
+      {
+        promptTokenCount: 3000,
+        candidatesTokenCount: 20,
+        totalTokenCount: 3020,
+      },
+    );
+    const operationId = randomUUID();
+    await compression.admit({ operationId, expectedCompactionRevision: 0 });
+    await compression.wait();
+    expect(compression.status(operationId)?.outcome).toBe('compressed');
+
+    await reopen();
+    const counts = resolveHostedResumeTokenCounts(
+      await session.sink.projectModelRecords(),
+      { model: 'model', authType: AuthType.USE_OPENAI },
+      undefined,
+    );
+    const { apiHistory } = await session.sink.projectModelHistory();
+    expect(counts?.promptTokenCount).toBe(estimateContentTokens(apiHistory));
+  });
 
   it('commits once and advances revision for a beneficial summary', async () => {
     const generateText = mockRealCompression(

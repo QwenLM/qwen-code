@@ -28,7 +28,10 @@
 S4 向已有 worktree 会话安全恢复/追派；S5 有界排队与公平调度；S6 批次派发与
 统一 worktree 基线；S7 Web Shell 机群总览；S8 更广的资源观测与执行/交付双
 状态。S1、S2、S3 随 PR A 一起交付，上述切片名只表示职责边界，不是独立发布。
-`first-turn` 完成路径及其超时语义保持不变。
+`first-turn` 工具返回的结果与 `stopReason`（包括自身等待超时的 `"timeout"`）保持
+不变；但后台观察超时、事件流不完整或订阅失败时，任务结算为 `failed` 且
+`lostContact: true`，最终状态保持未知，除非前台首回合等待已确认回合结果
+或派发失败。
 
 ## 目标
 
@@ -37,8 +40,9 @@ S4 向已有 worktree 会话安全恢复/追派；S5 有界排队与公平调度
 - 对真正未知的两类情况做有界处理：无进展、失联；不是简单调大超时。
 - 等待权限或提问交互期间暂停预算。
 - 取消与各终态路径只结算一次。
-- 保留 first-turn 行为、既有任务 `status` 联合类型，以及对不发送新可选字段的
-  旧 daemon 的兼容性。
+- 保留 first-turn 的返回结果与 `stopReason`、既有任务 `status` 联合类型，以及对
+  不发送新可选字段的旧 daemon 的兼容性；仅因观察结束的 first-turn 任务使用
+  `lostContact: true`。
 
 ## 设计
 
@@ -100,9 +104,13 @@ drain 内的单一 `settled` 闩锁与 `OutgoingReport.settled` 既有的仅运�
 
 ### 兼容性与风险
 
-- `first-turn` 仍走 `awaitFirstTurn`，自身超时仍返回 `stopReason: "timeout"`。
+- `first-turn` 仍走 `awaitFirstTurn`，自身超时仍返回 `stopReason: "timeout"`；
+  但观察超时、事件流不完整或订阅失败会将任务结算为 `failed` 且
+  `lostContact: true`，除非前台首回合等待已确认回合结果或派发失败。
 - 不引入新的任务 `status` 值；最终结果未知沿用既有 `lostContact` 标志。
-- daemon-link 启动流协议不变；链式目标靠既有的 keepalive 将流保持到 drain 结算。
+- daemon-link 启动流在首回合观察提前结束或 sent drain 失联时，于 `settled`
+  事件增加可选 `lostContact` 字段，缺省时保持旧行为；链式目标仍靠既有
+  keepalive 将流保持到 drain 结算。
 - 真正卡死的回合由双窗口无进展出口兜底；持续有进展的长回合会无限重置预算，
   对应实测的误判场景。无进展与重连时间可通过 launcher 选项覆盖，用于短时钟测试。
 

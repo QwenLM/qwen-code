@@ -76,7 +76,12 @@ export function resolveWorkerRole(
         },
       };
     case 'managed-runtime-worker':
-      return { skipsStartup: false, run: () => runRuntimeWorker(args) };
+      return args[0] === 'seed-extension-cache'
+        ? {
+            skipsStartup: true,
+            run: () => runSeedExtensionCache(args.slice(1)),
+          }
+        : { skipsStartup: false, run: () => runRuntimeWorker(args) };
     case 'agents':
       return args[0] === 'session-send-mcp'
         ? { skipsStartup: false, run: () => runSessionSend(args.slice(1)) }
@@ -84,6 +89,13 @@ export function resolveWorkerRole(
     default:
       return undefined;
   }
+}
+
+async function runSeedExtensionCache(args: string[]): Promise<void> {
+  const { runSeedExtensionCacheCli } = await import(
+    './managed-extension-cache-seed.js'
+  );
+  await runSeedExtensionCacheCli(args);
 }
 
 async function runRuntimeWorker(args: string[]): Promise<void> {

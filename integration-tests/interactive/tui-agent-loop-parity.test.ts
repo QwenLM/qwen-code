@@ -403,7 +403,7 @@ describeTui(SUITE, () => {
         async () =>
           (await session!.viewport())
             .split('\n')
-            .some((line) => /^\(\d+\/\d+\)$/.test(line.trim())),
+            .some((line) => /^(?:▼\s+)?\(\d+\/\d+\)$/.test(line.trim())),
         'slash commands load',
         30_000,
         () => session!.viewport(),

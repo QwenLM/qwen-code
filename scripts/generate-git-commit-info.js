@@ -18,7 +18,7 @@
 // limitations under the License.
 
 import { execSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readPackageUp } from 'read-package-up';
@@ -61,4 +61,9 @@ export const GIT_COMMIT_INFO = '${gitCommitInfo}';
 export const CLI_VERSION = '${cliVersion}';
 `;
 
-writeFileSync(cliGitCommitFile, fileContent);
+if (
+  !existsSync(cliGitCommitFile) ||
+  readFileSync(cliGitCommitFile, 'utf-8') !== fileContent
+) {
+  writeFileSync(cliGitCommitFile, fileContent);
+}

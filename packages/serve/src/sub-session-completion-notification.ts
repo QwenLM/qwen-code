@@ -53,6 +53,15 @@ export function sentCompletionStatus(
   return 'failed';
 }
 
+export function confirmedFirstTurnStatus(
+  stopReason: string,
+): 'completed' | 'failed' | 'cancelled' | undefined {
+  if (stopReason === 'timeout' || stopReason === 'incomplete') {
+    return undefined;
+  }
+  return sentCompletionStatus(stopReason);
+}
+
 function truncateCodePoints(value: string, max: number): string {
   const codePoints = Array.from(value);
   if (codePoints.length <= max) return value;

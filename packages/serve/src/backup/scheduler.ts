@@ -7,12 +7,25 @@
 export interface BackupJob {
   id: string;
   name: string;
-  type: 'directory';
+  type: 'directory' | 'oss';
   intervalMinutes: number;
   run(signal: AbortSignal): Promise<void>;
 }
 
+export function isValidBackupInterval(intervalMinutes: number): boolean {
+  return (
+    Number.isInteger(intervalMinutes) &&
+    intervalMinutes >= 1 &&
+    intervalMinutes * 60_000 <= 0x7fffffff
+  );
+}
+
 export type BackupWarning =
+  | 'Invalid id'
+  | 'Invalid type'
+  | 'Invalid name'
+  | 'Invalid intervalMinutes'
+  | 'Duplicate id (all matching schedules disabled)'
   | 'Possible backup source loss'
   | 'Backup failed'
   | 'Backup cancelled'
@@ -39,27 +52,45 @@ export class BackupScheduler {
     onWarning?: (id: string, category: BackupWarning) => void,
   ) {
     this.#onWarning = onWarning;
-    const seen = new Set<string>();
-    for (const job of jobs) {
+    const seen = new Map<string, number>();
+    const duplicateReported = new Set<string>();
+    for (const [index, job] of jobs.entries()) {
       const { id, name, intervalMinutes } = job;
-      if (
-        typeof id !== 'string' ||
-        !/^[a-zA-Z0-9_-]{1,64}$/.test(id) ||
-        job.type !== 'directory' ||
-        typeof name !== 'string' ||
-        !/^[\p{L}\p{N} _-]{1,80}$/u.test(name) ||
-        !name.trim() ||
-        !Number.isInteger(intervalMinutes) ||
-        intervalMinutes < 1 ||
-        intervalMinutes * 60_000 > 0x7fffffff
-      ) {
+      const position = `#${index + 1}`;
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+        this.#warn(position, 'Invalid id');
         continue;
       }
-      if (seen.has(id)) {
+      if (job.type !== 'directory' && job.type !== 'oss') {
+        this.#warn(position, 'Invalid type');
+        continue;
+      }
+      if (
+        typeof name !== 'string' ||
+        !/^[\p{L}\p{N} _-]{1,80}$/u.test(name) ||
+        !name.trim()
+      ) {
+        this.#warn(position, 'Invalid name');
+        continue;
+      }
+      if (!isValidBackupInterval(intervalMinutes)) {
+        this.#warn(position, 'Invalid intervalMinutes');
+        continue;
+      }
+      const first = seen.get(id);
+      if (first !== undefined) {
+        if (!duplicateReported.has(id)) {
+          duplicateReported.add(id);
+          this.#warn(
+            `#${first}`,
+            'Duplicate id (all matching schedules disabled)',
+          );
+        }
+        this.#warn(position, 'Duplicate id (all matching schedules disabled)');
         this.#states.delete(id);
         continue;
       }
-      seen.add(id);
+      seen.set(id, index + 1);
       this.#states.set(id, { job, status: 'idle' });
     }
   }

@@ -272,6 +272,15 @@ export function createInboxExperienceStore(deps: InboxExperienceStoreDeps) {
       if (workspaceId !== undefined) {
         requireAuthorizedWorkspace(workspaceId);
       }
+      const authorization = new Map<string, boolean>();
+      const isAuthorized = (id: string) => {
+        let allowed = authorization.get(id);
+        if (allowed === undefined) {
+          allowed = deps.isWorkspaceAuthorized(id);
+          authorization.set(id, allowed);
+        }
+        return allowed;
+      };
       const result: InboxExperienceEntry[] = [];
       for (const row of rows.values()) {
         if (workspaceId !== undefined && row.workspaceId !== workspaceId) {
@@ -280,10 +289,7 @@ export function createInboxExperienceStore(deps: InboxExperienceStoreDeps) {
         if (status !== undefined && row.status !== status) {
           continue;
         }
-        if (
-          workspaceId === undefined &&
-          !deps.isWorkspaceAuthorized(row.workspaceId)
-        ) {
+        if (workspaceId === undefined && !isAuthorized(row.workspaceId)) {
           continue;
         }
         result.push(structuredClone(row));

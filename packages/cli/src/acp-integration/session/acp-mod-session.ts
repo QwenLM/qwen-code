@@ -28,6 +28,7 @@ import {
   drawsTranslatedRows,
   modsWanted,
 } from '../../services/display-translation-mod.js';
+import { notifyDaemon } from '../child-protocol.js';
 import { AcpDisplayTranslationRows } from './acp-display-translation-rows.js';
 
 const debugLogger = createDebugLogger('MODS');
@@ -146,11 +147,13 @@ export class AcpModSession {
       this.translationRows = new AcpDisplayTranslationRows(config);
     }
     const send = (plugin: string, text: string) =>
-      void client
-        .extNotification(MOD_LOG_NOTIFICATION, { sessionId, plugin, text })
-        .catch((error: unknown) =>
-          debugLogger.debug(`Mod log not delivered: ${String(error)}`),
-        );
+      void notifyDaemon(client, MOD_LOG_NOTIFICATION, {
+        sessionId,
+        plugin,
+        text,
+      }).catch((error: unknown) =>
+        debugLogger.debug(`Mod log not delivered: ${String(error)}`),
+      );
     // A client that draws rows is the desktop the Mods draw on.
     this.session = ModSession.create(config, settings, {
       surface: sites.length ? 'desktop' : null,

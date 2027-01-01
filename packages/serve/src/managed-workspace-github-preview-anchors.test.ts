@@ -12,6 +12,13 @@ import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 import { workspaceFileDirectories } from './managed-workspace-files.js';
 import { readGitHubRepoIdentity } from './managed-workspace-github-repo.js';
 
+vi.mock('./routes/workspace-github-prs.js', () => {
+  throw new Error('Managed PR operations must not load HTTP routes');
+});
+vi.mock('./server/pr-watch-observation.js', () => {
+  throw new Error('Managed PR operations must not load PR watch observation');
+});
+
 const hooks = vi.hoisted(() => ({
   duringFetch: undefined as undefined | (() => void),
 }));

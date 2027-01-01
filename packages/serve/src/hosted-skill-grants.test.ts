@@ -485,6 +485,50 @@ describe('hosted-skill-grants', () => {
     }
   });
 
+  it('suspends the rules of a loaded Skill in a Turn that disables it', async () => {
+    const pinned = (skill: HostedSkill, permittedRules: string[]) => ({
+      ...PIN_V1,
+      skillName: skill.name,
+      permittedRules,
+      refusedGrants: [],
+    });
+    const authorization: ManagedSessionSkillGrantAuthorization = {
+      policyVersion: 'v1:all',
+      skills: [
+        pinned(EXTENSION_SKILL, ['Bash(git status)']),
+        pinned(DANGEROUS_SKILL, ['Read']),
+      ],
+    };
+    const catalog = new HostedSkillCatalog([EXTENSION_SKILL, DANGEROUS_SKILL]);
+    const managed = await openSession(randomUUID(), true);
+    try {
+      const open = async (skills: HostedSkillCatalog) =>
+        createHostedSkillGrantRuntime({
+          managed,
+          activePins: [PIN_V1],
+          initialActivations: await readHostedSkillActivations(managed),
+          authorization,
+          skills,
+        });
+      const first = await open(catalog);
+      await first.activate(EXTENSION_SKILL, 'prompt-1', 'call-1');
+      await first.activate(DANGEROUS_SKILL, 'prompt-1', 'call-2');
+      expect(first.effectiveAllowRules('default')).toEqual([
+        'Bash(git status)',
+        'Read',
+      ]);
+      const disabled = await open(catalog.without(['diag']));
+      expect(disabled.effectiveAllowRules('default')).toEqual(['Read']);
+      // Another activation in that Turn keeps the suspended one for later.
+      await disabled.activate(DANGEROUS_SKILL, 'prompt-2', 'call-3');
+      expect((await open(catalog)).effectiveAllowRules('default')).toEqual(
+        expect.arrayContaining(['Bash(git status)', 'Read']),
+      );
+    } finally {
+      await managed.close();
+    }
+  });
+
   it('prunes inactive-pin entries when committing a new activation', async () => {
     const sessionId = randomUUID();
     const skillV2: HostedSkill = {

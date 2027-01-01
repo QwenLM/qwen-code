@@ -108,7 +108,9 @@ export function sliceTextByVisualHeight(
   );
   const visualWidth = Math.max(1, Math.floor(maxWidth));
   const overflowDirection = options.overflowDirection ?? 'top';
+  // Ring buffer for overflowDirection === 'top' avoids O(lines * height) shift().
   const visibleLines: string[] = [];
+  let ringIndex = 0;
   let visualLineCount = 0;
   let currentLine = '';
   let currentLineWidth = 0;
@@ -123,9 +125,11 @@ export function sliceTextByVisualHeight(
       return;
     }
 
-    visibleLines.push(line);
-    if (visibleLines.length > visibleContentHeight) {
-      visibleLines.shift();
+    if (visibleLines.length < visibleContentHeight) {
+      visibleLines.push(line);
+    } else {
+      visibleLines[ringIndex] = line;
+      ringIndex = (ringIndex + 1) % visibleContentHeight;
     }
   };
 
@@ -135,13 +139,17 @@ export function sliceTextByVisualHeight(
     currentLineWidth = 0;
   };
 
-  for (const char of toCodePoints(text)) {
+  for (const char of text) {
     if (char === '\n') {
       flushCurrentLine();
       continue;
     }
 
-    const charWidth = Math.max(getCachedStringWidth(char), 1);
+    const code = char.charCodeAt(0);
+    const charWidth =
+      code >= 0x20 && code <= 0x7e
+        ? 1
+        : Math.max(getCachedStringWidth(char), 1);
     if (currentLineWidth > 0 && currentLineWidth + charWidth > visualWidth) {
       flushCurrentLine();
     }
@@ -160,8 +168,13 @@ export function sliceTextByVisualHeight(
     return { text, hiddenLinesCount: 0 };
   }
 
+  const orderedLines =
+    overflowDirection === 'top' && ringIndex > 0
+      ? [...visibleLines.slice(ringIndex), ...visibleLines.slice(0, ringIndex)]
+      : visibleLines;
+
   return {
-    text: visibleLines.join('\n'),
+    text: orderedLines.join('\n'),
     hiddenLinesCount: visualLineCount - visibleContentHeight,
   };
 }

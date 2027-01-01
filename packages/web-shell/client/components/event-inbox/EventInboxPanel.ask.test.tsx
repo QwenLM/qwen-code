@@ -1023,4 +1023,75 @@ describe('EventInboxPanel Ask AI integration', () => {
       },
     });
   });
+
+  it('asks before the Ask AI handoff discards a dirty settings draft', async () => {
+    mocks.scopedSessions = [makeSession()];
+    mockClient.getInboxAgentSettings.mockResolvedValue({
+      revision: 1,
+      workspaceIds: ['ws-a'],
+      modelServiceIds: ['model-a'],
+      settings: {
+        mode: 'off',
+        workspaceIds: ['ws-a'],
+        instructions: '',
+        policies: [],
+        knowledge: [],
+        limits: {
+          maxConcurrentTasks: 3,
+          maxTasksPerWorkspace: 2,
+          maxConcurrentDecisions: 2,
+          maxModelCallsPerHour: 60,
+          maxNewSessionsPerDay: 10,
+          maxAttemptsPerCase: 2,
+        },
+        session: {
+          strategy: 'prefer_existing',
+          allowCreate: false,
+          useWorktree: true,
+          archive: 'never',
+          archiveDelayMinutes: 30,
+        },
+      },
+    });
+    mockClient.analyzeInbox.mockResolvedValue(
+      makeAnalysis({ actions: [action('act-a')] }),
+    );
+    await act(async () => {
+      renderPanel();
+    });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Smart processing settings' }),
+    );
+    const instructions = await screen.findByLabelText('Instructions');
+    fireEvent.change(instructions, { target: { value: 'keep my draft' } });
+    await waitFor(() =>
+      expect(screen.getByText(/Unsaved changes/)).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('event-inbox-ask-ai-button'));
+    fireEvent.change(screen.getByTestId('inbox-ask-input'), {
+      target: { value: 'What should I do?' },
+    });
+    fireEvent.click(screen.getByTestId('inbox-ask-submit'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-ask-answer')).toBeTruthy(),
+    );
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    fireEvent.click(screen.getByTestId('inbox-ask-open-manual'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('inbox-ask-drawer')).toBeTruthy();
+    expect(screen.getByTestId('inbox-scheduler-settings-panel')).toBeTruthy();
+    expect(
+      (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value,
+    ).toBe('keep my draft');
+    fireEvent.click(screen.getByTestId('inbox-ask-open-manual'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    await waitFor(() =>
+      expect(screen.queryByTestId('inbox-scheduler-settings-panel')).toBeNull(),
+    );
+    expect(screen.queryByTestId('inbox-ask-drawer')).toBeNull();
+    confirm.mockRestore();
+  });
 });

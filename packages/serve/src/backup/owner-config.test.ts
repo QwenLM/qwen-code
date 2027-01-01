@@ -6,6 +6,7 @@
 
 import {
   chmod,
+  chown,
   link,
   mkdir,
   mkdtemp,
@@ -19,6 +20,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DirectoryBackupStorage } from './directory.js';
 import { BackupService } from './engine.js';
+import { isValidOssPrefix, OssBackupStorage } from './oss.js';
 import { loadOwnerBackupTargets } from './owner-config.js';
 import { createBackupScheduler, protectedBackupRoots } from './targets.js';
 
@@ -52,7 +54,21 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
     await writeFile(file, JSON.stringify({ targets: [target()] }), privateMode);
   });
   afterEach(async () => {
+    vi.unstubAllGlobals();
     await rm(base, { recursive: true, force: true });
+  });
+
+  it('rechecks private ancestors for config and lazy key reads without exposing paths', async () => {
+    const [disk] = await loadOwnerBackupTargets(file, []);
+    await chmod(base, 0o770);
+    for (const read of [
+      () => loadOwnerBackupTargets(file, []),
+      () => disk.loadRecoveryKey(),
+    ]) {
+      await expect(read()).rejects.toMatchObject({
+        cause: { message: 'Unsafe private directory' },
+      });
+    }
   });
 
   it('follows the user memory root but excludes private files and repositories there', async () => {
@@ -189,8 +205,273 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
         JSON.stringify({ targets: [{ ...target(), ...extra }] }),
       );
       await expect(loadOwnerBackupTargets(file, [])).rejects.toThrow(
-        /^Invalid or inaccessible private --backup-config file$/,
+        /^Invalid or inaccessible private --backup-config file: /,
       );
+    }
+  });
+
+  const cloud = () => ({
+    type: 'oss',
+    id: 'cloud',
+    name: 'Cloud',
+    intervalMinutes: 1,
+    region: 'cn-hangzhou',
+    bucket: 'synthetic-bucket',
+    prefix: 'daily',
+    repositoryId,
+    keyFile,
+    credentialsFile: join(base, 'sts'),
+  });
+  const credentials = {
+    accessKeyId: 'fixture',
+    accessKeySecret: 'synthetic',
+    securityToken: 'first',
+  };
+
+  it('accepts only CLI-addressable OSS prefixes at startup', async () => {
+    const load = async (prefix: string) => {
+      await writeFile(
+        file,
+        JSON.stringify({ targets: [target(), { ...cloud(), prefix }] }),
+      );
+      return loadOwnerBackupTargets(file, [home]);
+    };
+    const limit = 'a'.repeat(906);
+    for (const prefix of ['', '/a', 'a/', 'a//b', 'a/.b', 'a b', `${limit}b`]) {
+      await expect(load(prefix)).rejects.toThrow(
+        /^Invalid or inaccessible private --backup-config file: /,
+      );
+    }
+    for (const prefix of [limit, 'A_1/-daily.v2']) {
+      await expect(load(prefix)).resolves.toMatchObject([
+        { type: 'directory', directory },
+        { type: 'oss', prefix },
+      ]);
+    }
+  });
+
+  it('rejects endpoint overrides and rechecks private STS files across targets', async () => {
+    for (const extra of [
+      { endpoint: 'https://example.invalid' },
+      { credentials },
+    ]) {
+      await writeFile(
+        file,
+        JSON.stringify({ targets: [{ ...cloud(), ...extra }] }),
+      );
+      await expect(loadOwnerBackupTargets(file, [])).rejects.toThrow(
+        /^Invalid or inaccessible private --backup-config file: /,
+      );
+    }
+    const roots = protectedBackupRoots({ qwenHome: home, runtimeRoot: home });
+    const alias = join(base, 'repo-alias');
+    await symlink(directory, alias);
+    for (const dir of [directory, base]) {
+      const credentialsFile = join(dir, 'sts');
+      await writeFile(
+        credentialsFile,
+        JSON.stringify(credentials),
+        privateMode,
+      );
+      await writeFile(
+        file,
+        JSON.stringify({
+          targets: [
+            { ...cloud(), credentialsFile },
+            { ...target(), directory: alias },
+          ],
+        }),
+      );
+      const [oss, disk] = await loadOwnerBackupTargets(file, roots);
+      expect(disk).toMatchObject({ type: 'directory', directory });
+      if (oss.type !== 'oss') throw new Error();
+      if (dir === base) {
+        await expect(oss.loadCredentials()).resolves.toEqual(credentials);
+        await chmod(base, 0o770);
+        await expect(oss.loadCredentials()).rejects.toMatchObject({
+          cause: { message: 'Unsafe private directory' },
+        });
+        await chmod(base, 0o700);
+        await chmod(credentialsFile, 0o644);
+        await expect(oss.loadCredentials()).rejects.toThrow(
+          /^Cannot read private backup STS credentials: /,
+        );
+        await chmod(credentialsFile, 0o600);
+        await symlink(base, join(home, 'memories'));
+      }
+      await expect(oss.loadCredentials()).rejects.toThrow(
+        /^Cannot read private backup STS credentials: /,
+      );
+    }
+  });
+
+  it('cancels pending OSS requests and redacts transport errors', async () => {
+    const oss = cloud();
+    await writeFile(file, JSON.stringify({ targets: [oss] }));
+    await writeFile(
+      oss.credentialsFile,
+      JSON.stringify(credentials),
+      privateMode,
+    );
+    const transport = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new Error(oss.credentialsFile)),
+          );
+        }),
+    );
+    vi.stubGlobal('fetch', transport);
+    const warn = vi.fn();
+    const scheduler = createBackupScheduler(
+      await loadOwnerBackupTargets(file, [home]),
+      { qwenHome: home, runtimeRoot: home },
+      warn,
+    );
+    scheduler.start();
+    try {
+      scheduler.run('cloud');
+      await vi.waitFor(() => expect(transport).toHaveBeenCalledOnce());
+    } finally {
+      await scheduler.close();
+    }
+    expect(transport.mock.calls[0][1].signal?.aborted).toBe(true);
+    expect(warn.mock.calls).toEqual([['cloud', 'Backup cancelled']]);
+  });
+
+  it('rotates STS on mixed ticks and publishes only authenticated, loss-safe OSS snapshots', async () => {
+    const oss = cloud();
+    const objects = new Map<string, ArrayBuffer>();
+    const tokens = new Set<string>();
+    let versioned = false;
+    const transport = vi.fn(async (url: string, init: RequestInit) => {
+      const { origin, pathname, searchParams } = new URL(url);
+      expect(origin).toBe(
+        'https://synthetic-bucket.oss-cn-hangzhou.aliyuncs.com',
+      );
+      expect(init.redirect).toBe('error');
+      const headers = new Headers(init.headers);
+      tokens.add(headers.get('x-oss-security-token')!);
+      if (searchParams.has('versioning'))
+        return new Response(
+          versioned
+            ? '<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>'
+            : '<VersioningConfiguration/>',
+        );
+      if (searchParams.has('prefix')) {
+        const entries = [...objects.keys()]
+          .filter((k) => k.startsWith(searchParams.get('prefix')!))
+          .map((k) => `<Contents><Key>${k}</Key></Contents>`)
+          .join('');
+        return new Response(
+          `<ListBucketResult>${entries}<IsTruncated>false</IsTruncated></ListBucketResult>`,
+        );
+      }
+      const name = pathname.slice(1);
+      expect(name.startsWith(`daily/qwen-code/${repositoryId}/`)).toBe(true);
+      if (init.method === 'PUT') {
+        expect(headers.get('x-oss-forbid-overwrite')).toBe('true');
+        expect(objects.has(name)).toBe(false);
+        objects.set(name, await new Response(init.body).arrayBuffer());
+        return new Response();
+      }
+      return objects.has(name)
+        ? new Response(objects.get(name))
+        : new Response('<Error><Code>NoSuchKey</Code></Error>', {
+            status: 404,
+          });
+    });
+    vi.stubGlobal('fetch', transport);
+    const disk = await BackupService.initialize(
+      await DirectoryBackupStorage.create({
+        directory,
+        repositoryId,
+        protectedRoots: [home],
+      }),
+      repositoryId,
+      key,
+    );
+    await writeFile(
+      file,
+      JSON.stringify({
+        targets: [{ ...target(), keyFile: join(base, 'disk-key') }, oss],
+      }),
+    );
+    await writeFile(join(base, 'disk-key'), key, privateMode);
+    await writeFile(
+      oss.credentialsFile,
+      JSON.stringify(credentials),
+      privateMode,
+    );
+    const context = join(home, 'CUSTOM.md');
+    await writeFile(context, 'synthetic fixture');
+    const warn = vi.fn();
+    const scheduler = createBackupScheduler(
+      await loadOwnerBackupTargets(file, [home]),
+      { qwenHome: home, runtimeRoot: home },
+      warn,
+      'CUSTOM.md',
+    );
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    scheduler.start();
+    async function tick(status: string) {
+      tokens.clear();
+      vi.advanceTimersByTime(60000);
+      expect(scheduler.list().map((t) => t.status)).toEqual([
+        'running',
+        'running',
+      ]);
+      await vi.waitFor(() =>
+        expect(scheduler.list().map((t) => t.status)).toEqual(['idle', status]),
+      );
+    }
+    try {
+      await tick('failed');
+      expect(objects.size).toBe(0);
+      const service = await BackupService.initialize(
+        new OssBackupStorage({ ...oss, credentials }),
+        repositoryId,
+        key,
+      );
+      await writeFile(keyFile, Buffer.alloc(32));
+      await tick('failed');
+      expect(objects.size).toBe(1);
+      await writeFile(keyFile, key);
+      versioned = true;
+      transport.mockClear();
+      await tick('failed');
+      expect(
+        transport.mock.calls.some(([url]) => url.endsWith('?versioning')),
+      ).toBe(true);
+      expect(
+        transport.mock.calls.every(([, init]) => init.method === 'GET'),
+      ).toBe(true);
+      expect(objects.size).toBe(1);
+      versioned = false;
+      for (const securityToken of ['first', 'second']) {
+        await writeFile(
+          oss.credentialsFile,
+          JSON.stringify({ ...credentials, securityToken }),
+        );
+        await tick('idle');
+        expect([...tokens]).toEqual([securityToken]);
+      }
+      expect(await disk.list()).toHaveLength(5);
+      await writeFile(context, 'x');
+      expect(scheduler.run('cloud')).toBe('accepted');
+      await vi.waitFor(() => expect(scheduler.list()[1].status).toBe('failed'));
+      expect(warn.mock.calls).toEqual([
+        ...Array(3).fill(['cloud', 'Backup failed']),
+        ['cloud', 'Possible backup source loss'],
+      ]);
+      const snapshots = await service.list();
+      expect(snapshots).toHaveLength(2);
+      expect(
+        (await service.restore(snapshots[0].snapshotId))[0].data.toString(),
+      ).toBe('synthetic fixture');
+    } finally {
+      await scheduler.close();
+      vi.useRealTimers();
     }
   });
 
@@ -240,7 +521,7 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
       );
       const [badKey] = await loadOwnerBackupTargets(file, []);
       await expect(badKey.loadRecoveryKey()).rejects.toThrow(
-        /^Cannot read private backup recovery key$/,
+        /^Cannot read private backup recovery key: /,
       );
     }
   });
@@ -252,7 +533,7 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
     ]) {
       await writeFile(file, JSON.stringify(body), privateMode);
       await expect(loadOwnerBackupTargets(file, [])).rejects.toThrow(
-        /^Invalid or inaccessible private --backup-config file$/,
+        /^Invalid or inaccessible private --backup-config file: /,
       );
     }
   });
@@ -277,7 +558,7 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
     );
     const [loaded] = await loadOwnerBackupTargets(file, []);
     await expect(loaded.loadRecoveryKey()).rejects.toThrow(
-      /^Cannot read private backup recovery key$/,
+      /^Cannot read private backup recovery key: /,
     );
   });
 
@@ -324,7 +605,170 @@ describe.skipIf(!process.geteuid)('private owner schedules', () => {
     });
     const [retargeted] = await loadOwnerBackupTargets(file, excluded);
     await expect(retargeted.loadRecoveryKey()).rejects.toThrow(
-      /^Cannot read private backup recovery key$/,
+      /^Cannot read private backup recovery key: /,
     );
+  });
+
+  it('checks deep ancestors, allows sticky ancestors and rejects foreign owners', async () => {
+    const outer = join(base, 'outer');
+    const inner = join(outer, 'inner');
+    await mkdir(inner, { recursive: true, mode: 0o700 });
+    await chmod(outer, 0o700);
+    const deepFile = join(inner, 'config');
+    await writeFile(
+      deepFile,
+      JSON.stringify({ targets: [target()] }),
+      privateMode,
+    );
+    await expect(loadOwnerBackupTargets(deepFile, [])).resolves.toHaveLength(1);
+    for (const mode of [0o775, 0o770, 0o707]) {
+      await chmod(outer, mode);
+      await expect(loadOwnerBackupTargets(deepFile, [])).rejects.toMatchObject({
+        cause: { message: 'Unsafe private directory' },
+      });
+    }
+    for (const mode of [0o1770, 0o1777]) {
+      await chmod(outer, mode);
+      await expect(loadOwnerBackupTargets(deepFile, [])).resolves.toHaveLength(
+        1,
+      );
+    }
+    await chmod(outer, 0o700);
+    if (process.geteuid?.() === 0) {
+      await chown(outer, 65534, 65534);
+      await expect(loadOwnerBackupTargets(deepFile, [])).rejects.toMatchObject({
+        cause: { message: 'Unsafe private directory' },
+      });
+      await chown(outer, process.getuid!(), process.getgid!());
+    }
+  });
+
+  it('maps malformed JSON, invalid schema and blank STS fields to fixed redacted categories', async () => {
+    const secret = 'SECRET_MARKER_9f8e';
+    for (const body of [
+      `{"targets":[${secret}`,
+      JSON.stringify({ targets: [{ ...target(), id: secret, extra: 1 }] }),
+      JSON.stringify({ targets: [], secret }),
+    ]) {
+      await writeFile(file, body, privateMode);
+      const error = (await loadOwnerBackupTargets(file, []).catch(
+        (reason: unknown) => reason,
+      )) as Error;
+      expect(error.message).toBe(
+        'Invalid or inaccessible private --backup-config file: Invalid configuration format',
+      );
+      expect((error.cause as Error).message).toBe(
+        'Invalid configuration format',
+      );
+      expect(
+        `${error.message}\n${(error.cause as Error).message}`,
+      ).not.toContain(secret);
+    }
+    const oss = cloud();
+    await writeFile(file, JSON.stringify({ targets: [oss] }), privateMode);
+    for (const accessKeyId of ['', '   ']) {
+      await writeFile(
+        oss.credentialsFile,
+        JSON.stringify({ ...credentials, accessKeyId }),
+        privateMode,
+      );
+      const [loaded] = await loadOwnerBackupTargets(file, []);
+      if (loaded.type !== 'oss') throw new Error();
+      await expect(loaded.loadCredentials()).rejects.toMatchObject({
+        message:
+          'Cannot read private backup STS credentials: Invalid configuration format',
+        cause: { message: 'Invalid configuration format' },
+      });
+    }
+    await writeFile(
+      oss.credentialsFile,
+      JSON.stringify({
+        accessKeyId: ' fixture ',
+        accessKeySecret: ' synthetic ',
+        securityToken: ' first ',
+      }),
+      privateMode,
+    );
+    const [trimmed] = await loadOwnerBackupTargets(file, []);
+    if (trimmed.type !== 'oss') throw new Error();
+    await expect(trimmed.loadCredentials()).resolves.toEqual(credentials);
+  });
+
+  it('keeps owner-config prefixes, buckets and regions aligned with OssBackupStorage', async () => {
+    const adapterAccepts = (
+      prefix: string,
+      bucket = 'synthetic-bucket',
+      region = 'cn-hangzhou',
+    ) => {
+      try {
+        new OssBackupStorage({
+          bucket,
+          region,
+          prefix,
+          repositoryId,
+          credentials,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const prefixes = [
+      '',
+      'a',
+      'ab',
+      'daily',
+      'A_1/-daily.v2',
+      '/a',
+      'a/',
+      'a//b',
+      'a/.b',
+      'a b',
+      'é',
+      'a'.repeat(906),
+      'a'.repeat(907),
+    ];
+    for (const prefix of prefixes) {
+      expect(adapterAccepts(prefix)).toBe(isValidOssPrefix(prefix));
+      await writeFile(
+        file,
+        JSON.stringify({ targets: [target(), { ...cloud(), prefix }] }),
+        privateMode,
+      );
+      const ownerAccepts = await loadOwnerBackupTargets(file, [home]).then(
+        () => true,
+        () => false,
+      );
+      expect(ownerAccepts).toBe(prefix.length > 0 && isValidOssPrefix(prefix));
+    }
+    for (const [bucket, region] of [
+      ['', 'cn-hangzhou'],
+      ['Bad_Bucket', 'cn-hangzhou'],
+      ['synthetic-bucket', ''],
+      ['synthetic-bucket', 'cn hangzhou'],
+    ]) {
+      await writeFile(
+        file,
+        JSON.stringify({
+          targets: [{ ...cloud(), bucket, region }],
+        }),
+        privateMode,
+      );
+      await expect(loadOwnerBackupTargets(file, [home])).rejects.toMatchObject({
+        cause: { message: 'Invalid configuration format' },
+      });
+      expect(adapterAccepts('daily', bucket, region)).toBe(false);
+    }
+    expect(adapterAccepts('daily')).toBe(true);
+    expect(
+      () =>
+        new OssBackupStorage({
+          bucket: 'synthetic-bucket',
+          region: 'cn-hangzhou',
+          prefix: 'daily',
+          repositoryId,
+          credentials: { ...credentials, securityToken: '   ' },
+        }),
+    ).toThrow('OSS STS credentials required');
   });
 });

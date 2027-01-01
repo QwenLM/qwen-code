@@ -89,7 +89,7 @@ describe('Live Host OSS mirror workflow', () => {
 
   it('publishes qwen-live from the committed pnpm graph', () => {
     const install = getWorkflowStep(
-      getWorkflowJob(releaseWorkflow, 'publish'),
+      getWorkflowJob(releaseWorkflow, 'build_qwen_live'),
       'Install dependencies',
     );
     expect(install).toContain(

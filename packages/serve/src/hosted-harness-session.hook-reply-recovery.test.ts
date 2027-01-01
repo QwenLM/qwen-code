@@ -31,10 +31,7 @@ import path from 'node:path';
 import supertest from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
-import {
-  LocalJsonlManagedSessionJournalHandle,
-  LocalJsonlManagedSessionJournalStore,
-} from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
+import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { ManagedSessionRecordSink } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-record-sink.js';
 import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
@@ -722,10 +719,6 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
 
   it('saves the model request inside the existing model.attempt transaction with no extra journal append', async () => {
     const runAndCountAppends = async (saveRequest: boolean) => {
-      const appendSpy = vi.spyOn(
-        LocalJsonlManagedSessionJournalHandle.prototype,
-        'appendTransaction',
-      );
       state.model.mockImplementationOnce(async (input) => {
         const modelInput = input as unknown as ModelInput;
         const attempt = saveRequest
@@ -753,7 +746,10 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
           ...HOOKS,
         })
         .expect(200);
-      appendSpy.mockClear();
+      const journalHandle = state.openedJournals.find(
+        (opened) => opened.sessionKey.sessionId === sessionId,
+      )!;
+      const appendSpy = vi.spyOn(journalHandle, 'appendTransaction');
       const prompt = [{ type: 'text', text: 'hello' }];
       await headers(supertest(server).post(`/session/${sessionId}/prompt`))
         .set('X-Qwen-Client-Id', created.body.clientId)
@@ -774,7 +770,12 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
         },
         { timeout: settleTimeoutMs() },
       );
-      const count = appendSpy.mock.calls.length;
+      // Activation renewal commits on a heartbeat timer, not from the turn.
+      const count = appendSpy.mock.calls.filter(
+        ([records]) =>
+          (records.at(-1) as { managedSession?: { operation?: unknown } })
+            ?.managedSession?.operation !== 'renewActivation',
+      ).length;
       appendSpy.mockRestore();
       return count;
     };

@@ -274,6 +274,64 @@ describe('Managed reading exports', () => {
     expect(html).not.toContain('SECRET');
     expect(html).not.toContain('PRIVATE');
   });
+  it('omits mount wait-only items from reading exports', async () => {
+    const waits = [
+      {
+        ...item('wait-queued'),
+        type: 'tool_call' as const,
+        content: [],
+        status: 'in_progress',
+        attributes: {
+          kind: 'tool_call_update',
+          status: 'queued',
+          name: 'task_create',
+          toolCallId: 'wait-call',
+        },
+      },
+      {
+        ...item('wait-pending'),
+        type: 'tool_call' as const,
+        content: [],
+        status: 'cancelled',
+        attributes: {
+          kind: 'tool_call_update',
+          status: 'pending',
+          name: 'task_create',
+          toolCallId: 'wait-call',
+        },
+      },
+    ];
+    const tool = {
+      ...item('real-tool'),
+      type: 'tool_call' as const,
+      content: [],
+      status: 'completed',
+      attributes: {
+        kind: 'tool_call_update',
+        status: 'completed',
+        name: 'read_file',
+        title: 'Read README',
+      },
+    };
+    const data = await collectManagedReadingExport(
+      provider([
+        {
+          items: [...waits, tool],
+          hasMore: false,
+          snapshotThroughSequence: 2,
+        },
+      ]),
+      'c',
+      's',
+      new AbortController().signal,
+    );
+    expect(data.blocks).toHaveLength(1);
+    for (const format of ['html', 'md'] as const) {
+      const output = renderManagedReadingExport(data, format);
+      expect(output).toContain('Read README');
+      expect(output).not.toContain('task_create');
+    }
+  });
   it('marks unavailable tool details instead of implying a complete transcript', async () => {
     const tool = item('1');
     tool.type = 'tool_call';

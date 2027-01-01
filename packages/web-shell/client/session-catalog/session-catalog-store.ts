@@ -149,7 +149,7 @@ interface Subscriber {
 
 interface Waiter {
   revision: number;
-  liveStateCoordinated: boolean;
+  mode: 'direct' | 'live' | 'interactive-live';
   resolve: (page: DaemonSessionListPage) => void;
   reject: (error: Error) => void;
 }
@@ -1202,10 +1202,13 @@ export class SessionCatalogStore {
     query: SessionCatalogQuery,
     options: { interactive?: boolean } = {},
   ): Promise<DaemonSessionListPage> {
-    return this.requestFresh(
-      this.getOrCreateEntry(query),
-      options.interactive === true,
-    );
+    const retryMode =
+      options.interactive === true
+        ? 'bypass'
+        : options.interactive === false
+          ? 'respect'
+          : undefined;
+    return this.requestFresh(this.getOrCreateEntry(query), retryMode);
   }
 
   async loadOnce(
@@ -1231,7 +1234,7 @@ export class SessionCatalogStore {
       options.fresh !== true &&
       (reusableRunningRequest || reusableQueuedRequest)
     ) {
-      request = this.createWaiter(entry, entry.desiredRevision, false);
+      request = this.createWaiter(entry, entry.desiredRevision);
       if (entry.queuedJob || entry.runningRevision !== entry.desiredRevision) {
         this.ensureScheduled(entry, PRIORITY.interactive, false);
       }
@@ -1283,7 +1286,7 @@ export class SessionCatalogStore {
         // flight) can never be resolved by the live-state reconcile path,
         // and their presence blocks `stageWorkspaceRefresh` for the whole
         // workspace — schedule a real job so they settle.
-        if (entry.waiters.some((waiter) => !waiter.liveStateCoordinated)) {
+        if (entry.waiters.some((waiter) => waiter.mode === 'direct')) {
           this.ensureScheduled(entry, PRIORITY.interactive, false);
         }
         continue;
@@ -1625,8 +1628,25 @@ export class SessionCatalogStore {
     return streak;
   }
 
-  recordLiveStateError(workspaceCwd: string, error: unknown): void {
+  recordLiveStateError(
+    workspaceCwd: string,
+    error: unknown,
+    failInteractiveRefresh = false,
+  ): void {
     const normalized = normalizeError(error);
+    // A manual refresh can outlive its poll if the catalog changed during
+    // reconciliation. Settle it before deduplicating repeated errors.
+    if (failInteractiveRefresh) {
+      for (const entry of this.entries.values()) {
+        if (!entry.waiters.length || entry.query.workspaceCwd !== workspaceCwd)
+          continue;
+        entry.waiters = entry.waiters.filter((waiter) => {
+          if (waiter.mode !== 'interactive-live') return true;
+          waiter.reject(normalized);
+          return false;
+        });
+      }
+    }
     const previous = this.liveStateErrors.get(workspaceCwd);
     if (previous?.message === normalized.message) return;
     this.liveStateErrors.set(workspaceCwd, normalized);
@@ -1922,7 +1942,7 @@ export class SessionCatalogStore {
     );
     if (
       workspaceEntries.some((entry) =>
-        entry.waiters.some((waiter) => !waiter.liveStateCoordinated),
+        entry.waiters.some((waiter) => waiter.mode === 'direct'),
       )
     ) {
       return { workspaceCwd, pages: [], complete: false };
@@ -2226,27 +2246,49 @@ export class SessionCatalogStore {
 
   private requestFresh(
     entry: CatalogEntry,
-    bypassRetry = false,
+    retryMode?: 'bypass' | 'respect',
   ): Promise<DaemonSessionListPage> {
     if (this.paused) return Promise.reject(new DaemonUnavailableError());
-    entry.desiredRevision += 1;
-    const revision = entry.desiredRevision;
-    this.setSnapshot(entry, { ...entry.snapshot, stale: true });
     const liveStateCoordinated = this.isWorkspaceLiveStateEnabled(
       entry.query.workspaceCwd,
     );
-    const promise = this.createWaiter(entry, revision, liveStateCoordinated);
+    if (
+      !liveStateCoordinated &&
+      retryMode === 'respect' &&
+      entry.retryAt !== undefined
+    ) {
+      const delay = entry.retryAt - Date.now();
+      if (delay > 0) {
+        if (entry.runningRevision !== undefined || entry.queuedJob) {
+          return this.createWaiter(entry, entry.desiredRevision);
+        }
+        if (!this.isHidden()) this.scheduleEntryTimer(entry, delay);
+        // Settles when the retry timer runs requestBackground (or an interactive
+        // refresh bypasses backoff) and bumps desiredRevision to this revision.
+        return this.createWaiter(entry, entry.desiredRevision + 1);
+      }
+    }
+    entry.desiredRevision += 1;
+    const revision = entry.desiredRevision;
+    this.setSnapshot(entry, { ...entry.snapshot, stale: true });
     if (liveStateCoordinated) {
+      const bypassRetry = retryMode === 'bypass';
+      const promise = this.createWaiter(
+        entry,
+        revision,
+        bypassRetry ? 'interactive-live' : 'live',
+      );
       this.requestLiveStateRefresh(
         entry.query.workspaceCwd,
         'interactive',
         bypassRetry,
       );
-      if (entry.waiters.some((waiter) => !waiter.liveStateCoordinated)) {
+      if (entry.waiters.some((waiter) => waiter.mode === 'direct')) {
         this.ensureScheduled(entry, PRIORITY.interactive, false);
       }
       return promise;
     }
+    const promise = this.createWaiter(entry, revision);
     this.ensureScheduled(entry, PRIORITY.interactive, false);
     return promise;
   }
@@ -2254,12 +2296,12 @@ export class SessionCatalogStore {
   private createWaiter(
     entry: CatalogEntry,
     revision: number,
-    liveStateCoordinated: boolean,
+    mode: Waiter['mode'] = 'direct',
   ): Promise<DaemonSessionListPage> {
     return new Promise<DaemonSessionListPage>((resolve, reject) => {
       entry.waiters.push({
         revision,
-        liveStateCoordinated,
+        mode,
         resolve,
         reject,
       });

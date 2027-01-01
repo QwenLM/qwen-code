@@ -6469,13 +6469,14 @@ describe('runNonInteractive', () => {
       ids: string[],
       name: string,
       promptId: string,
+      args: Record<string, unknown> = {},
     ): ServerLlmStreamEvent[] {
       return ids.map((callId) => ({
         type: LlmEventType.ToolCallRequest,
         value: {
           callId,
           name,
-          args: {},
+          args,
           isClientInitiated: false,
           prompt_id: promptId,
         },
@@ -6768,14 +6769,36 @@ describe('runNonInteractive', () => {
       }
     });
 
-    it('adds the retry directive when a call fails validation three rounds in a row', async () => {
+    it.each([
+      ['warns after three consecutive validation failures', false],
+      ['resets retry counts across a mixed Mod batch', true],
+    ])('%s', async (_label, mixed) => {
       setupMetricsMock();
       const tool = new ReadFileTool(mockConfig);
       vi.mocked(mockToolRegistry.getTool).mockReturnValue(tool);
       mockToolRegistry.ensureTool = vi.fn().mockResolvedValue(tool);
       mockConfig.getMessageBus = () => undefined;
       mockConfig.getDisableAllHooks = () => true;
+      if (mixed) {
+        const hearsWriteFile = (name: string) => name === ToolNames.WRITE_FILE;
+        useSharedLoopWithModToolHooks(undefined, hearsWriteFile);
+        mockCoreExecuteToolCall.mockResolvedValue({
+          responseParts: [{ text: 'ok' }],
+          resultDisplay: 'ok',
+          executionStatus: 'success',
+        });
+      }
       for (const id of ['r-1', 'r-2', 'r-3']) {
+        if (mixed && id === 'r-3') {
+          mockLlmClient.sendMessageStream.mockReturnValueOnce(
+            createStreamFromEvents([
+              ...toolCallEvents(['valid-read'], tool.name, 'p-r', {
+                file_path: '/tmp/fixture.txt',
+              }),
+              ...toolCallEvents(['write'], ToolNames.WRITE_FILE, 'p-r'),
+            ]),
+          );
+        }
         mockLlmClient.sendMessageStream.mockReturnValueOnce(
           createStreamFromEvents(toolCallEvents([id], tool.name, 'p-r')),
         );
@@ -6789,7 +6812,12 @@ describe('runNonInteractive', () => {
       const warned = mockLlmClient.sendMessageStream.mock.calls.map(
         ([message]) => JSON.stringify(message).includes('RETRY LOOP DETECTED'),
       );
-      expect(warned).toEqual([false, false, false, true]);
+      expect(warned).toEqual(
+        mixed
+          ? [false, false, false, false, false]
+          : [false, false, false, true],
+      );
+      if (mixed) expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(2);
     });
 
     it('degrades a malformed string-arguments envelope without throwing', async () => {
@@ -7529,7 +7557,7 @@ describe('runNonInteractive', () => {
       approvalRequired: true as const,
       reason:
         'Tool "run_shell_command" was not run: it needs the user\'s confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.',
-      expected: 'use the -y flag (YOLO mode)',
+      expected: 'allow it with a rule',
       unexpected: 'was not run',
     },
     {
@@ -8564,6 +8592,7 @@ describe('runNonInteractive', () => {
             // With Mod tool hooks the shared loop runs each call through
             // `executeToolCall`, which these tests mock.
             hasToolHooks: true,
+            hearsTool: () => true,
             toolCall: () => undefined,
             startTurn,
             submitPrompt,

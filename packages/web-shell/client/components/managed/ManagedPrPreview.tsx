@@ -8,11 +8,19 @@ import type { components } from './generated/managed-agent-api';
 
 type Preview = components['schemas']['WebShellPrPreview'];
 type Row = components['schemas']['WebShellPrPreviewRow'];
+type PreviewRow = Omit<Row, 'ci'> & {
+  ci: Row['ci'] | components['schemas']['WebShellPrPreviewCi'];
+};
+type PreviewState = Omit<Preview, 'rows'> & { rows: PreviewRow[] };
+type SummaryCacheMode = NonNullable<
+  components['schemas']['WebShellPrPreviewRequest']['summaryCacheMode']
+>;
 type Props = {
   api: NonNullable<NonNullable<ManagedAgentProvider['githubPrs']>['preview']>;
   workspaceId: string;
   cwdRelative: string;
   clientId: string;
+  summaryCacheEnabled?: boolean;
   modalRestoreFocusRef?: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   onOpenFull: () => void;
@@ -24,23 +32,50 @@ const labels = {
   none: 'managed.prPreviewNone',
 } as const;
 
-function validRows(data: Preview) {
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+function validRows(data: Preview, negotiated: boolean) {
   if (
+    !data ||
+    typeof data !== 'object' ||
     data.kind !== 'preview' ||
     data.version !== 1 ||
     typeof data.previewId !== 'string' ||
-    !data.previewId ||
+    !data.previewId.trim() ||
     !Number.isSafeInteger(data.observedAt) ||
+    data.observedAt < 0 ||
+    data.observedAt > MAX_DATE_MS ||
     typeof data.hasMore !== 'boolean' ||
     !Array.isArray(data.rows) ||
     data.rows.length > 30 ||
     (data.hasMore && data.rows.length !== 30)
   )
     return false;
+  if (negotiated) {
+    if (typeof data.fromCache !== 'boolean') return false;
+    if (data.fromCache) {
+      if (
+        typeof data.cachedAt !== 'number' ||
+        !Number.isSafeInteger(data.cachedAt) ||
+        data.cachedAt <= 0 ||
+        data.cachedAt > MAX_DATE_MS
+      )
+        return false;
+    } else if ('cachedAt' in data && data.cachedAt !== undefined) {
+      return false;
+    }
+  } else if (
+    ('fromCache' in data && data.fromCache !== undefined) ||
+    ('cachedAt' in data && data.cachedAt !== undefined)
+  ) {
+    return false;
+  }
   const seen = new Set<number>();
   let repo: string | undefined;
   for (const row of data.rows) {
     if (
+      !row ||
+      typeof row !== 'object' ||
       !Number.isSafeInteger(row.number) ||
       row.number <= 0 ||
       seen.has(row.number) ||
@@ -50,7 +85,9 @@ function validRows(data: Preview) {
       typeof row.title !== 'string' ||
       (row.author !== null && typeof row.author !== 'string') ||
       typeof row.isDraft !== 'boolean' ||
-      !Number.isSafeInteger(row.updatedAt)
+      !Number.isSafeInteger(row.updatedAt) ||
+      !row.ci ||
+      typeof row.ci !== 'object'
     )
       return false;
     const match =
@@ -76,9 +113,33 @@ function validRows(data: Preview) {
 }
 
 export function ManagedPrPreview(props: Props) {
-  const [revision, setRevision] = useState(0);
+  const scopeKey = JSON.stringify([
+    props.workspaceId,
+    props.cwdRelative,
+    props.clientId,
+  ]);
+  const [loadState, setLoadState] = useState<{
+    scopeKey: string;
+    revision: number;
+    manualRefresh: boolean;
+  }>({ scopeKey, revision: 0, manualRefresh: false });
+  if (loadState.scopeKey !== scopeKey) {
+    setLoadState({
+      scopeKey,
+      revision: loadState.revision,
+      manualRefresh: false,
+    });
+  }
   const refresh = useRef<HTMLButtonElement>(null);
   const { t } = useI18n();
+  const isManualRefresh =
+    loadState.scopeKey === scopeKey && loadState.manualRefresh;
+  const summaryCacheMode: SummaryCacheMode | undefined =
+    props.summaryCacheEnabled
+      ? isManualRefresh
+        ? 'refresh'
+        : 'prefer'
+      : undefined;
   return (
     <DialogShell
       title={t('managed.prPreview')}
@@ -91,7 +152,13 @@ export function ManagedPrPreview(props: Props) {
           ref={refresh}
           variant="outline"
           size="sm"
-          onClick={() => setRevision((n) => n + 1)}
+          onClick={() =>
+            setLoadState((old) => ({
+              scopeKey,
+              revision: old.revision + 1,
+              manualRefresh: true,
+            }))
+          }
         >
           {t('common.refresh')}
         </Button>
@@ -101,11 +168,12 @@ export function ManagedPrPreview(props: Props) {
       </div>
       <PreviewBody
         refresh={refresh}
+        summaryCacheMode={summaryCacheMode}
         key={JSON.stringify([
           props.workspaceId,
           props.cwdRelative,
           props.clientId,
-          revision,
+          loadState.revision,
         ])}
         {...props}
       />
@@ -118,11 +186,21 @@ function PreviewBody({
   workspaceId,
   cwdRelative,
   clientId,
+  summaryCacheEnabled,
+  summaryCacheMode,
   refresh,
-}: Props & { refresh: React.RefObject<HTMLButtonElement | null> }) {
+}: Props & {
+  refresh: React.RefObject<HTMLButtonElement | null>;
+  summaryCacheMode?: SummaryCacheMode;
+}) {
   const body = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
-  const [data, setData] = useState<Preview>();
+  const [data, setData] = useState<PreviewState>();
+  const [ageSample, setAgeSample] = useState<{
+    baseMs: number;
+    atPerf: number;
+    nowPerf: number;
+  }>();
   const [error, setError] = useState<
     | 'managed.prPreviewExpired'
     | 'managed.prPreviewError'
@@ -133,8 +211,30 @@ function PreviewBody({
   const [loading, setLoading] = useState<number>();
   const [retry, setRetry] = useState<number[]>([]);
   const [times, setTimes] = useState<Record<number, number>>({});
-  const load = useRef<(row: Row) => void>(() => {});
+  const load = useRef<(row: PreviewRow) => void>(() => {});
   const restoreFocus = useRef<string | null>(null);
+  const cacheModeRef = useRef(summaryCacheMode);
+  useEffect(() => {
+    cacheModeRef.current = summaryCacheMode;
+  }, [summaryCacheMode]);
+  const clearOnCapabilityLoss = useRef<(() => void) | null>(null);
+  const hadCacheCapability = useRef(summaryCacheEnabled === true);
+  useEffect(() => {
+    if (hadCacheCapability.current && !summaryCacheEnabled) {
+      hadCacheCapability.current = false;
+      clearOnCapabilityLoss.current?.();
+    } else if (summaryCacheEnabled) {
+      hadCacheCapability.current = true;
+    }
+  }, [summaryCacheEnabled]);
+  useEffect(() => {
+    if (hidden || data?.fromCache !== true) return;
+    const timer = setInterval(() => {
+      const nowPerf = performance.now();
+      setAgeSample((old) => (old ? { ...old, nowPerf } : old));
+    }, 1_000);
+    return () => clearInterval(timer);
+  }, [hidden, data?.fromCache]);
   useLayoutEffect(() => {
     if (hidden || !restoreFocus.current) return;
     const key = restoreFocus.current;
@@ -153,7 +253,17 @@ function PreviewBody({
   }, [hidden, refresh]);
   useEffect(() => {
     const abort = new AbortController();
-    const request = { version: 1 as const, workspaceId, cwdRelative, clientId };
+    const baseRequest = {
+      version: 1 as const,
+      workspaceId,
+      cwdRelative,
+      clientId,
+    };
+    const cacheMode = cacheModeRef.current;
+    const listRequest = cacheMode
+      ? { ...baseRequest, summaryCacheMode: cacheMode }
+      : baseRequest;
+    const negotiated = cacheMode !== undefined;
     const start = performance.now(),
       wall = Date.now();
     let deadline = 60000,
@@ -174,12 +284,15 @@ function PreviewBody({
       abort.abort();
       clearTimeout(timer);
       setData(undefined);
+      setAgeSample(undefined);
       setError(expired ? 'managed.prPreviewExpired' : message);
       setLoading(undefined);
       setTimes({});
       setRetry([]);
       load.current = () => {};
     };
+    clearOnCapabilityLoss.current = () =>
+      clear(false, 'managed.prPreviewUnavailable');
     const checkTime = () => {
       if (abort.signal.aborted) return false;
       const now = elapsed();
@@ -199,6 +312,10 @@ function PreviewBody({
         }
       }
       checkTime();
+      if (!document.hidden && !abort.signal.aborted) {
+        const nowPerf = performance.now();
+        setAgeSample((old) => (old ? { ...old, nowPerf } : old));
+      }
       setHidden(document.hidden);
     };
     const schedule = (
@@ -233,6 +350,7 @@ function PreviewBody({
         );
     };
     setData(undefined);
+    setAgeSample(undefined);
     setError(undefined);
     setLoading(undefined);
     setRetry([]);
@@ -241,11 +359,21 @@ function PreviewBody({
     window.addEventListener('focus', visibility);
     schedule(30_000, 'managed.prPreviewUnavailable');
     void api
-      .list(request, abort.signal)
+      .list(listRequest, abort.signal)
       .then((page) => {
         if (!checkTime()) return;
-        if (!validRows(page)) throw new Error('Invalid PR preview');
+        if (!validRows(page, negotiated)) throw new Error('Invalid PR preview');
         if (!remaining(page.remainingMs, 0)) return;
+        const atPerf = performance.now();
+        setAgeSample(
+          page.fromCache === true
+            ? {
+                baseMs: Math.max(0, 60_000 - page.remainingMs),
+                atPerf,
+                nowPerf: atPerf,
+              }
+            : undefined,
+        );
         setData({
           ...page,
           rows: [...page.rows].sort(
@@ -261,7 +389,7 @@ function PreviewBody({
           schedule(sent + 30_000, 'managed.prPreviewUnavailable');
           try {
             const result = await api.checks(
-              { ...request, previewId: page.previewId, number, headSha },
+              { ...baseRequest, previewId: page.previewId, number, headSha },
               abort.signal,
             );
             if (!checkTime()) return;
@@ -285,6 +413,10 @@ function PreviewBody({
             if (
               result.kind !== 'previewChecks' ||
               !Number.isSafeInteger(result.observedAt) ||
+              result.observedAt < 0 ||
+              result.observedAt > MAX_DATE_MS ||
+              !result.ci ||
+              typeof result.ci !== 'object' ||
               result.ci.state !== 'confirmed' ||
               typeof result.ci.value !== 'string' ||
               !Object.hasOwn(labels, result.ci.value)
@@ -311,6 +443,7 @@ function PreviewBody({
       })
       .catch(fail);
     return () => {
+      clearOnCapabilityLoss.current = null;
       abort.abort();
       clearTimeout(timer);
       load.current = () => {};
@@ -332,6 +465,19 @@ function PreviewBody({
       </p>
     );
   const rows = draft ? data.rows.filter((r) => r.isDraft) : data.rows;
+  const cachedAgeSeconds =
+    data.fromCache === true
+      ? Math.max(
+          0,
+          Math.floor(
+            ((ageSample?.baseMs ?? 60_000 - data.remainingMs) +
+              (ageSample
+                ? Math.max(0, ageSample.nowPerf - ageSample.atPerf)
+                : 0)) /
+              1000,
+          ),
+        )
+      : undefined;
   return (
     <div ref={body} className="min-h-0 overflow-y-auto px-4 pb-4 text-sm">
       <div className="flex flex-wrap items-center gap-2 py-2">
@@ -349,9 +495,47 @@ function PreviewBody({
           {t('managed.prPreviewCoverage')}{' '}
           {rows.filter((r) => r.ci.state === 'confirmed').length}/{rows.length}
         </span>
-        <time className="text-muted-foreground">
-          {new Date(data.observedAt).toLocaleTimeString()}
-        </time>
+        {data.fromCache === true ? (
+          <>
+            <span
+              role="note"
+              data-preview-cache="hit"
+              className="inline-flex items-center rounded border border-border bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+            >
+              {t('managed.prPreviewCachedBadge')}
+            </span>
+            <span
+              data-preview-observed="cached"
+              className="text-xs text-muted-foreground tabular-nums"
+            >
+              {t('managed.prPreviewCachedObserved', {
+                seconds: cachedAgeSeconds ?? 0,
+              })}{' '}
+              · {t('managed.prPreviewObservedAt')}{' '}
+              <time dateTime={new Date(data.observedAt).toISOString()}>
+                {new Date(data.observedAt).toLocaleTimeString()}
+              </time>
+            </span>
+            {data.cachedAt !== undefined && (
+              <span
+                data-preview-cached-at="true"
+                className="text-xs text-muted-foreground tabular-nums"
+              >
+                {t('managed.prPreviewCachedAt')}{' '}
+                <time dateTime={new Date(data.cachedAt).toISOString()}>
+                  {new Date(data.cachedAt).toLocaleTimeString()}
+                </time>
+              </span>
+            )}
+          </>
+        ) : (
+          <time
+            className="text-muted-foreground"
+            dateTime={new Date(data.observedAt).toISOString()}
+          >
+            {new Date(data.observedAt).toLocaleTimeString()}
+          </time>
+        )}
       </div>
       <p className="pb-2 text-xs text-muted-foreground">
         {t(data.hasMore ? 'managed.prPreviewLimit' : 'managed.prPreviewNotice')}
@@ -387,7 +571,7 @@ function PreviewBody({
                   {[
                     row.author,
                     row.isDraft ? t('managed.prPreviewDraft') : null,
-                    times[row.number]
+                    times[row.number] !== undefined
                       ? new Date(times[row.number]).toLocaleTimeString()
                       : null,
                   ]

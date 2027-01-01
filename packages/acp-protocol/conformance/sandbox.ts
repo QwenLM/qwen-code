@@ -20,6 +20,8 @@ export interface Sandbox {
   readonly project: string;
   /** Where the daemon and the child keep the sessions. */
   readonly runtimeDir: string;
+  /** The temp directory of the child. */
+  readonly tmp: string;
   /** HOME, XDG, temp and git config all point inside the sandbox. */
   readonly env: Record<string, string>;
   cleanup(): Promise<void>;
@@ -72,6 +74,7 @@ export async function createSandbox(): Promise<Sandbox> {
     home,
     project,
     runtimeDir,
+    tmp,
     env,
     // The child's last writes can race the removal.
     cleanup: () => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }),

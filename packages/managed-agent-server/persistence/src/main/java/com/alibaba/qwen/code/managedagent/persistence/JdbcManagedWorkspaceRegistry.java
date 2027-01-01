@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
@@ -97,6 +98,20 @@ public class JdbcManagedWorkspaceRegistry
 
     public boolean externalShellAvailable() {
         return externalShellActivation.getAsBoolean();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public String externalCreationProfile(String tenantId, String actorId, String workspaceId, boolean shellEnabled) {
+        var binding = resolveForRead(tenantId, actorId, new WorkspaceSelection(workspaceId, ".")).binding();
+        if (!isExternal(binding)) {
+            return null;
+        }
+        if (shellEnabled && ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(
+                this, binding, WorkspaceToolProfiles.SHELL)) {
+            return WorkspaceToolProfiles.SHELL;
+        }
+        return ExternalWorkspaceSessionPolicies.defaultProfile(this, binding);
     }
 
     public boolean externalExtensionsAvailable() {
@@ -287,6 +302,11 @@ public class JdbcManagedWorkspaceRegistry
 
     public List<WorkspaceSummary> listReadable(String tenantId,
             String actorId, String afterId, int limit) {
+        return listReadable(tenantId, actorId, afterId, limit, true);
+    }
+
+    public List<WorkspaceSummary> listReadable(String tenantId,
+            String actorId, String afterId, int limit, boolean includeRemoved) {
         ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
         String after = afterId == null ? "" : afterId;
         List<Object> arguments = new ArrayList<>();
@@ -296,12 +316,14 @@ public class JdbcManagedWorkspaceRegistry
         String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
                 jdbc, tenantId, actorId, arguments, "r.storage_id");
         arguments.add(limit);
+        String removedClause = includeRemoved ? "" : " AND r.state <> 'REMOVED'";
         List<WorkspaceRow> rows = jdbc.query("SELECT r.workspace_id, r.display_name, r.state, r.workspace_kind, r.workspace_generation,"
                         + " r.storage_id, r.config_ref, r.policy_ref, s.storage_kind, a.role FROM ma_workspace r"
                         + " JOIN ma_workspace_access a ON a.tenant_id = r.tenant_id AND a.workspace_id = r.workspace_id"
                         + " LEFT JOIN ma_storage s ON s.tenant_id = r.tenant_id AND s.storage_id = r.storage_id"
                         + " WHERE r.tenant_id = ? AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
-                        + " AND r.workspace_id > ?" + privateClause + " ORDER BY r.workspace_id LIMIT ?",
+                        + " AND r.workspace_id > ?" + removedClause
+                        + privateClause + " ORDER BY r.workspace_id LIMIT ?",
                 (result, row) -> workspaceRow(result), arguments.toArray());
         return withDefaults(tenantId, summarize(tenantId, rows));
     }

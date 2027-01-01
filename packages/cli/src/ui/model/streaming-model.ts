@@ -15,6 +15,8 @@
  * `npm run check:tui-dep-direction`).
  */
 
+import type { SkillActivation } from '@qwen-code/qwen-code-core/services/user-input-record-payloads.js';
+
 export type StreamEvent =
   | {
       type: 'user';
@@ -24,11 +26,18 @@ export type StreamEvent =
       promptId?: string;
       /** False when the echoed command was handled locally (never sent). */
       sentToModel?: boolean;
+      skillActivation?: SkillActivation;
     }
   | { type: 'thinking'; delta: string }
   | { type: 'thinking-end' }
   | { type: 'text'; delta: string }
-  | { type: 'tool-start'; id: string; tool: string; title: string }
+  | {
+      type: 'tool-start';
+      id: string;
+      tool: string;
+      title: string;
+      skillActivation?: SkillActivation;
+    }
   /** The whole output so far, not an increment — a tool card replaces its
    * output per event, unlike the incremental `text`/`thinking` above. */
   | { type: 'tool-output'; id: string; output: string }
@@ -45,11 +54,13 @@ export type HistoryItem =
       text: string;
       promptId?: string;
       sentToModel?: boolean;
+      skillActivation?: SkillActivation;
     }
   | { kind: 'thinking'; id: string; text: string; done: boolean }
   | { kind: 'assistant'; id: string; text: string; streaming: boolean }
   | {
       kind: 'tool';
+      skillActivation?: SkillActivation;
       id: string;
       tool: string;
       title: string;
@@ -123,6 +134,9 @@ export function reduceStreamEvent(
         text: event.text,
         promptId: event.promptId,
         sentToModel: event.sentToModel,
+        ...(event.skillActivation && {
+          skillActivation: event.skillActivation,
+        }),
       });
       break;
     }
@@ -164,6 +178,9 @@ export function reduceStreamEvent(
         kind: 'tool',
         id: event.id,
         tool: event.tool,
+        ...(event.skillActivation && {
+          skillActivation: event.skillActivation,
+        }),
         title: event.title,
         output: '',
         done: false,

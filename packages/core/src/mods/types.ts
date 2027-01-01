@@ -9,6 +9,7 @@ import type {
   ModToolCheckInput,
   ModToolCheckResult,
   ModToolResult,
+  ModToolsHeard,
 } from './tool-events.js';
 import type {
   ModRenderInput,
@@ -90,6 +91,14 @@ export interface ModSessionUsage {
   // Claude Code declares `tokens` optional; Qwen Code always reports it.
   context: { tokens?: number; window: number; percent?: number };
   rateLimits: Array<{ kind: string; percentUsed: number; resetsAt?: string }>;
+}
+
+/** What one Mod registers and calls, as its module says. */
+export interface ModInspection {
+  /** Each hook's event pattern, and the sites a `ui.render` hook may hear. */
+  hooks: Array<{ pattern: string; sites: ModRenderSite[] | null }>;
+  /** The `$.noun.method` calls written in its source. */
+  calls: string[];
 }
 
 /** Read on the main thread when a dispatch starts; `$.session` answers from it. */
@@ -317,6 +326,8 @@ export type ModRequest =
       /** Whether the host answers `$.env.get` and `$.settings.read`. */
       reads?: boolean;
     }
+  /** Loads one Mod and says what it registers; no hook runs. */
+  | { type: 'inspect'; plugins: [ModPlugin] }
   | {
       type: 'command';
       command: string;
@@ -350,7 +361,12 @@ export type ModRequest =
   | { type: 'read-result'; id: number; value?: unknown; error?: string };
 
 export type ModReply =
-  | { type: 'result'; json: string }
+  | {
+      type: 'result';
+      json: string;
+      /** The load's bounded tool summary uses space outside the JSON result. */
+      toolsHeard?: ModToolsHeard;
+    }
   | { type: 'error'; message: string }
   | { type: 'host-call'; id: number; input: ModToolCallInput }
   | { type: 'host-cancel'; ids: number[] }

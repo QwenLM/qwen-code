@@ -15,6 +15,7 @@
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hookIfProblem } from './hook-if-condition.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
+import type { SkillHookPin } from './skill-hook-trust.js';
 import type { SkillHooksSettings, SkillConfig } from '../skills/types.js';
 import {
   HookType,
@@ -45,6 +46,7 @@ export function registerSkillHooks(
   sessionHooksManager: SessionHooksManager,
   sessionId: string,
   skill: SkillConfig,
+  skillPin?: SkillHookPin,
 ): number {
   if (!skill.hooks) {
     debugLogger.debug(`Skill '${skill.name}' has no hooks to register`);
@@ -107,6 +109,7 @@ export function registerSkillHooks(
             getSkillHookConfigKey(entry.config, eventName) === configKey,
         );
         if (existing) {
+          if (skillPin) existing.skillPin = skillPin;
           precedingHookIds.add(existing.hookId);
           debugLogger.debug(
             `Hook for ${eventName} with matcher '${matcherPattern}' from skill '${skill.name}' already registered; skipping duplicate`,
@@ -131,6 +134,7 @@ export function registerSkillHooks(
           hookConfig,
           {
             skillRoot: skill.skillRoot,
+            ...(skillPin && { skillPin }),
             trustGated: skill.level === 'project',
             once: once === true,
             beforeHookId: next?.hookId,

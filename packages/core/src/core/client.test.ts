@@ -2493,6 +2493,22 @@ describe('Gemini Client (client.ts)', () => {
           );
       },
     );
+    it('records the submitted skill separately from the expanded model input', async () => {
+      const skillInvocation = {
+        displayText: '/probe sample',
+        skillActivation: { trigger: 'manual', source: 'user' },
+      } as const;
+      await run([{ text: 'expanded body' }], 'skill-turn', {
+        type: SendMessageType.UserQuery,
+        skillInvocation,
+      });
+      expect(recorder.recordUserMessage).toHaveBeenCalledExactlyOnceWith(
+        [{ text: 'expanded body' }],
+        undefined,
+        { ...skillInvocation, hookContext: '' },
+        'skill-turn',
+      );
+    });
     it('uses each Goal permit identity even when the foreground prompt id is reused', async () => {
       recorder.recordGoalRuntimeMessage = vi.fn();
       for (const turnId of ['goal-one', 'goal-two']) {

@@ -766,4 +766,51 @@ describe('useOpenSubSessionInPanel', () => {
       label: 'Remote minimal',
     });
   });
+
+  it('reports local success and forwards remote open options', () => {
+    const openRemote = vi.fn();
+    const openLocal = vi
+      .fn()
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(false);
+    let openSubSession!: ReturnType<typeof useOpenSubSessionInPanel>;
+    function Capture() {
+      openSubSession = useOpenSubSessionInPanel(openRemote, openLocal);
+      return null;
+    }
+    mountReact(createElement(Capture));
+    const onOpened = vi.fn();
+    const isCurrent = vi.fn(() => true);
+    const local = {
+      sessionId: 'local-1',
+      workspaceCwd: '/ws/a',
+      label: 'Local child',
+    };
+    openSubSession(local, { onOpened, isCurrent });
+    expect(onOpened).toHaveBeenCalledTimes(1);
+    openSubSession(local, { onOpened, isCurrent });
+    expect(onOpened).toHaveBeenCalledTimes(1);
+
+    const remote = {
+      daemonLink: 'devbox',
+      sessionId: 'remote-1',
+      workspaceCwd: '/srv/b',
+      workspaceId: 'ws-b',
+      workspaceGeneration: 'gen-b',
+      label: 'Remote child',
+    };
+    openSubSession(remote, { onOpened, isCurrent });
+    expect(openRemote).toHaveBeenLastCalledWith(
+      {
+        daemonLink: 'devbox',
+        sessionId: 'remote-1',
+        workspaceCwd: '/srv/b',
+        workspaceId: 'ws-b',
+        workspaceGeneration: 'gen-b',
+        label: 'Remote child',
+      },
+      false,
+      { beforeOpen: onOpened, isCurrent },
+    );
+  });
 });

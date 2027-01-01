@@ -109,6 +109,7 @@ async function connect(
     } as unknown as WorkspaceContext,
     false,
     undefined,
+    undefined,
     pooled,
   );
   await client.connect();
