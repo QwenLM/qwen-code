@@ -155,6 +155,7 @@ import {
   OverviewStatusCell,
 } from './overview/OverviewProgressBadges';
 import { OverviewStackBadge } from './overview/OverviewStackBadge';
+import { OverviewRetargetProvider } from './overview/OverviewRetarget';
 import {
   overviewViewport,
   OverviewWithSideSession,
@@ -285,6 +286,7 @@ interface SessionOverviewPanelProps {
     options?: { historyMode?: 'replace'; onRestoreAccepted?: () => void },
   ) => void | Promise<void>;
   parentScope?: SubSessionsOverviewProps['parentScope'];
+  onSendStackRetarget?: (id: string, prompt: string) => Promise<void>;
   onOpenSessionInPanel?: (
     target: SubSessionOpenTarget,
     options?: SubSessionOpenOptions,
@@ -312,6 +314,7 @@ interface SessionOverviewPanelProps {
 
 function SessionOverviewPanelInner({
   parentScope,
+  onSendStackRetarget,
   onOpenSession,
   onOpenSessionInPanel,
   onOpenSplit,
@@ -4227,7 +4230,26 @@ function SessionOverviewPanelInner({
       onOpenFullScreen={openSessionFullScreen}
       onOpenInNewTab={openInNewTab}
     >
-      {overviewContent}
+      <OverviewRetargetProvider
+        callerId={connection.sessionId}
+        workspaceCwd={connection.workspaceCwd}
+        sessions={mergedSessions}
+        send={
+          (!workspaceCwd || workspaceCwd === connection.workspaceCwd) &&
+          (workspaceCatalogAdvertised
+            ? registeredWorkspaces?.some(
+                (entry) =>
+                  entry.cwd === connection.workspaceCwd &&
+                  entry.trusted &&
+                  entry.kind !== 'live',
+              )
+            : connection.workspaceCwd === primaryCwd)
+            ? onSendStackRetarget
+            : undefined
+        }
+      >
+        {overviewContent}
+      </OverviewRetargetProvider>
     </OverviewWithSideSession>
   );
 }

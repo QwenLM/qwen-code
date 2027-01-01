@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { getTranslator, I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { deriveSessionCards } from './overview-model';
+import { OverviewStackBadge } from './OverviewStackBadge';
+import { OverviewRetargetProvider } from './OverviewRetarget';
+
+function stack(base = 'release/1'): DaemonSessionSummary[] {
+  return ['parent', 'child', 'grandchild'].map((sessionId, index) => ({
+    sessionId,
+    workspaceCwd: '/repo',
+    prs: [
+      {
+        number: 41 + index,
+        url: `https://github.com/acme/widgets/pull/${41 + index}`,
+        state: index === 0 ? 'merged' : 'open',
+        headRefName: `feat/${index}`,
+        baseRefName: index === 0 ? base : `feat/${index - 1}`,
+      },
+    ],
+  }));
+}
+
+describe('overview stack retarget', () => {
+  let root: Root;
+  const host = document.createElement('div');
+  const portal = document.createElement('div');
+  const send = vi.fn<(id: string, prompt: string) => Promise<void>>();
+  const openCard = vi.fn();
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    document.body.append(host, portal);
+    root = createRoot(host);
+    send.mockReset().mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    portal.remove();
+    vi.unstubAllGlobals();
+  });
+
+  function render({
+    caller = 'parent',
+    cwd = '/repo',
+    writable = true,
+    grouped = false,
+    sessions = stack(),
+  } = {}) {
+    const cards = deriveSessionCards(sessions, caller, [], cwd);
+    const cardsById = new Map(cards.map((card) => [card.sessionId, card]));
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <OverviewRetargetProvider
+              callerId={caller}
+              workspaceCwd={cwd}
+              sessions={sessions}
+              send={writable ? send : undefined}
+            >
+              {cards.slice(0, 2).map((card) => (
+                <OverviewStackBadge
+                  key={card.sessionId}
+                  stack={card.stack!}
+                  groupMembers={grouped ? cards : undefined}
+                  currentSessionId={card.sessionId}
+                  cardsById={cardsById}
+                  onOpenCard={openCard}
+                  t={getTranslator('en')}
+                />
+              ))}
+            </OverviewRetargetProvider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      ),
+    );
+  }
+  const action = (id: string) =>
+    portal.querySelector<HTMLButtonElement>(
+      `[data-testid="overview-retarget-${id}"]`,
+    );
+  const click = async (id: string | number) =>
+    act(async () => {
+      (typeof id === 'number'
+        ? host.querySelectorAll('button')[id]
+        : action(id))!.click();
+    });
+
+  it.each([false, true])(
+    'confirms only the direct dependent and shares receipts (grouped: %s)',
+    async (grouped) => {
+      render({ grouped });
+      await click(1);
+      expect(
+        portal.querySelectorAll('[data-testid="overview-retarget-trigger"]'),
+      ).toHaveLength(1);
+      await click('trigger');
+      expect(portal.textContent).toContain('feat/0 → release/1');
+      await click('cancel');
+      expect(send).not.toHaveBeenCalled();
+      await click('trigger');
+      await click('confirm');
+      expect(send).toHaveBeenCalledWith(
+        'child',
+        expect.stringContaining('PR #42'),
+      );
+      expect(send.mock.calls[0]![1]).toContain('origin/release/1');
+      expect(openCard).not.toHaveBeenCalled();
+      await click(1);
+      await click(0);
+      expect(portal.textContent).toContain('Sync request sent');
+      expect(action('trigger')).toBeNull();
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    { caller: 'child' },
+    { caller: '' },
+    { cwd: '/other' },
+    { writable: false },
+  ])('withholds dispatch for %o', async (options) => {
+    render(options);
+    await click(0);
+    expect(
+      portal.querySelector('[data-web-shell-overview-stack-details]'),
+    ).not.toBeNull();
+    expect(action('trigger')).toBeNull();
+  });
+
+  it.each(['standalone', 'qwen-live'])(
+    'excludes %s targets in the same catalog',
+    async (sourceType) => {
+      const sessions = stack();
+      sessions[1]!.sourceType = sourceType;
+      render({ sessions });
+      await click(0);
+      expect(action('trigger')).toBeNull();
+    },
+  );
+
+  it('revokes an open confirmation when the caller loses write access', async () => {
+    render();
+    await click(0);
+    await click('trigger');
+    expect(action('confirm')).not.toBeNull();
+    render({ writable: false });
+    expect(action('confirm')).toBeNull();
+    render();
+    expect(action('trigger')).not.toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('invalidates confirmation on base change and permits retry only after rejection', async () => {
+    render();
+    await click(0);
+    await click('trigger');
+    render({ sessions: stack('stable') });
+    expect(action('confirm')).toBeNull();
+    await click('trigger');
+    const request = Promise.withResolvers<void>();
+    send.mockReturnValueOnce(request.promise);
+    await act(async () => {
+      const confirm = action('confirm')!;
+      confirm.click();
+      confirm.click();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    await click(0);
+    await act(async () => request.reject(new Error('denied')));
+    await click(1);
+    expect(portal.querySelector('[role="alert"]')).not.toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    await click('trigger');
+    await click('confirm');
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(portal.textContent).toContain('Sync request sent');
+  });
+});

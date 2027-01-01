@@ -18,6 +18,7 @@ import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { describeCompactPrStatus, usePrConsoleOpener } from '../SessionPrBadge';
 import { SessionPrStateIcon } from '../SessionPrStateIcon';
 import { OverviewStackGroup } from './OverviewStackGroup';
+import { OverviewRetarget } from './OverviewRetarget';
 
 type Translate = (
   key: string,
@@ -72,7 +73,7 @@ export function OverviewStackBadge({
         className={
           groupMembers
             ? 'w-96 max-w-[var(--radix-popover-content-available-width)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto overscroll-contain p-1'
-            : 'w-72 max-w-[var(--radix-popover-content-available-width)] gap-1.5 p-2'
+            : 'w-72 max-w-[var(--radix-popover-content-available-width)] max-h-[var(--radix-popover-content-available-height)] gap-1.5 overflow-y-auto overscroll-contain p-2'
         }
         role="dialog"
         aria-label={positionLabel}
@@ -212,6 +213,15 @@ export function OverviewStackBadge({
               })}
             </div>
           </>
+        )}
+        {open && (
+          <OverviewRetarget
+            members={stack.stackMembers}
+            visibleCards={
+              groupMembers ?? stack.stackChain.map((id) => cardsById.get(id))
+            }
+            anchorId={currentSessionId}
+          />
         )}
       </PopoverContent>
     </Popover>

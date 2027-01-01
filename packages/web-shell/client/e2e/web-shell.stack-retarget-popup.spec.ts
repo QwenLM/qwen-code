@@ -1,0 +1,149 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, test } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+  installMockDaemon,
+  replayCompleteEvent,
+} from './utils/mockDaemon';
+
+for (const width of [1280, 375]) {
+  test(`retarget from Session Overview at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    const narrow = width === 375;
+    const evidence = (step: string) =>
+      testInfo.outputPath(`${step}-${width}.png`);
+    await page.setViewportSize({ width, height: 800 });
+    await page.emulateMedia({ colorScheme: narrow ? 'dark' : 'light' });
+    const scenario = createWebShellDaemonScenario({
+      capabilities: {
+        features: [
+          ...DEFAULT_DAEMON_CAPABILITIES_FEATURES,
+          'session_sub_session_send',
+        ],
+      },
+    });
+    const caller = scenario.sessions[0]!;
+    const targetSessionId = 'dependent-pr';
+    const branch = 'stack/sidebar-narrow-elm/05-title';
+    caller.displayName = 'Merged parent';
+    caller.prs = [
+      {
+        number: 41,
+        url: 'https://github.com/acme/widgets/pull/41',
+        state: 'merged',
+        source: 'create',
+        headRefName: branch,
+        baseRefName: 'release/1',
+      },
+    ];
+    scenario.sessions.push({
+      sessionId: targetSessionId,
+      workspaceCwd: caller.workspaceCwd,
+      displayName: 'Dependent PR',
+      clientCount: 0,
+      hasActivePrompt: false,
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/acme/widgets/pull/42',
+          state: 'open',
+          source: 'create',
+          headRefName: 'feat/b',
+          baseRefName: branch,
+        },
+      ],
+    });
+    const daemon = await installMockDaemon(page, scenario, {
+      baseURL: String(testInfo.project.use.baseURL),
+    });
+    await page.goto(`/session/${caller.sessionId}?language=en-US`);
+    await daemon.sse.waitForConnection(caller.sessionId);
+    await daemon.sendEvent(
+      replayCompleteEvent({
+        sessionId: caller.sessionId,
+        replayedCount: scenario.events.length,
+      }),
+    );
+    if (narrow) {
+      await page
+        .getByRole('button', { name: 'Toggle menu', exact: true })
+        .click();
+      await page.locator('[data-web-shell-navigation-trigger]').click();
+    } else {
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+    }
+    await page
+      .locator('[data-web-shell-sidebar-more]')
+      .getByRole('button', { name: 'Session Overview', exact: true })
+      .click();
+    const panel = page.locator('[data-web-shell-session-panel]');
+    const badge = panel.locator('[data-web-shell-overview-stack="1/2"]');
+    await expect(badge).toBeVisible();
+    const overviewUrl = page.url();
+    const sends: Array<{ path: string; body: Record<string, unknown> }> = [];
+    await page.route(
+      (url) => /\/session\/[^/]+\/sub-sessions$/.test(url.pathname),
+      async (route) => {
+        const request = route.request();
+        if (request.method() !== 'POST') return route.fallback();
+        sends.push({
+          path: new URL(request.url()).pathname,
+          body: request.postDataJSON() as Record<string, unknown>,
+        });
+        await route.fulfill({
+          status: 202,
+          json: { sessionId: targetSessionId, taskId: 'task-e2e' },
+        });
+      },
+    );
+    await badge.click();
+    const details = page.locator('[data-web-shell-overview-stack-details]');
+    await expect(details).toContainText('#42');
+    const trigger = details.getByTestId('overview-retarget-trigger');
+    const confirm = details.getByTestId('overview-retarget-confirm');
+    const cancel = details.getByTestId('overview-retarget-cancel');
+    await expect(trigger).toBeInViewport();
+    await page.screenshot({
+      path: evidence('after'),
+      animations: 'disabled',
+    });
+    await trigger.press('Enter');
+    await expect(cancel).toBeFocused();
+    await expect(confirm).toBeInViewport();
+    await expect(cancel).toBeInViewport();
+    await expect(details).toContainText('release/1');
+    await page.screenshot({
+      path: evidence('confirm'),
+      animations: 'disabled',
+    });
+    await cancel.click();
+    await expect(confirm).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(sends).toHaveLength(0);
+    await trigger.click();
+    await confirm.click();
+    await expect(details).toContainText('Sync request sent');
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({
+      path: `/session/${caller.sessionId}/sub-sessions`,
+      body: { targetSessionId, prompt: expect.stringContaining('PR #42') },
+    });
+    expect(sends[0]?.body['prompt']).toContain('release/1');
+    await page.keyboard.press('Escape');
+    await expect(details).toBeHidden();
+    await expect(badge).toBeFocused();
+    await badge.press('Enter');
+    await expect(details).toContainText('Sync request sent');
+    await expect(page).toHaveURL(overviewUrl);
+    await expect(panel).toBeVisible();
+    expect(sends).toHaveLength(1);
+    expect(daemon.promptRequests()).toHaveLength(0);
+  });
+}

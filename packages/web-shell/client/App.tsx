@@ -29318,6 +29318,18 @@ export function App({
       case 'sessions':
         return (
           <SessionOverviewPanel
+            onSendStackRetarget={
+              sendCommandAvailable &&
+              !managedMode &&
+              !sessionWriteBlocked &&
+              !sidebarSwitchingSessionId &&
+              !showMissingSessionState &&
+              connection.status === 'connected' &&
+              !connection.runtimeStopped &&
+              !isGoalGateBlocked()
+                ? sendStackSyncFollowUp
+                : undefined
+            }
             onOpenSession={handleOpenSessionFromOverview}
             onOpenSessionInPanel={openSubSessionInPanel}
             // Split view cannot exist below the breakpoint; the
