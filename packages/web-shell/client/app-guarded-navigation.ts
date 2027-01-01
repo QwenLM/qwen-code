@@ -67,6 +67,23 @@ export function runGuardedAction<T>(proceed: () => T): T | false {
   return ran ? result : false;
 }
 
+export function useGuardedPanelOpen<P>(
+  openPanel: (panel: P) => boolean,
+  deps: DependencyList,
+): (panel: P, after?: () => void) => boolean {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const guarded = useCallback(openPanel, deps);
+  return useCallback(
+    (panel: P, after?: () => void) =>
+      runGuardedAction(() => {
+        if (!guarded(panel)) return false;
+        after?.();
+        return true;
+      }),
+    [guarded],
+  );
+}
+
 export function useGuardedCallbackAsync<Args extends unknown[]>(
   callback: (approval: NavigationApproval, ...args: Args) => Promise<void>,
   deps: DependencyList,

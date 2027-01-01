@@ -12180,6 +12180,10 @@ export function App({
     },
     [showChat],
   );
+  const openPanelGuarded = navGuards.useGuardedPanelOpen<BuiltinActivePanel>(
+    openPanel,
+    [openPanel],
+  );
   const navigateToPlugins = navGuards.useNavigateToPlugins(
     setPluginInitialTab,
     setPluginWorkspaceCwd,
@@ -12212,9 +12216,8 @@ export function App({
     return {
       ...hostCustomization,
       modelPicker: {
-        onManageModels: ({ workspaceCwd }) => {
-          if (handleOpenModelSettings()) setSettingsWorkspaceCwd(workspaceCwd);
-        },
+        onManageModels: ({ workspaceCwd }) =>
+          handleOpenModelSettings(() => setSettingsWorkspaceCwd(workspaceCwd)),
         ...hostCustomization.modelPicker,
       },
     };
@@ -25940,21 +25943,19 @@ export function App({
     prevNotifiedCustomPanelIdRef.current = activeCustomPanelId;
     onActiveCustomSidebarItemChange?.(activeCustomPanelId);
   }, [activeCustomPanelId, onActiveCustomSidebarItemChange]);
-  const openSessionsOverviewFromSidebar = useCallback(() => {
-    if (!openPanel('sessions')) return false;
-    closeMobileDrawer();
-    return true;
-  }, [closeMobileDrawer, openPanel]);
+  const openSessionsOverviewFromSidebar = useCallback(
+    () => openPanelGuarded('sessions', closeMobileDrawer),
+    [closeMobileDrawer, openPanelGuarded],
+  );
   const openSplitViewFromSidebar = useCallback(() => {
     if (!openSplitView()) return false;
     closeMobileDrawer();
     return true;
   }, [closeMobileDrawer, openSplitView]);
-  const openWorkspacesOverview = navGuards.useGuardedCallback(() => {
-    if (!openPanel('workspaces')) return false;
-    closeMobileDrawer();
-    return true;
-  }, [closeMobileDrawer, openPanel]);
+  const openWorkspacesOverview = useCallback(
+    () => openPanelGuarded('workspaces', closeMobileDrawer),
+    [closeMobileDrawer, openPanelGuarded],
+  );
   // The sidebar buttons' own availability gates, passed to WebShellSidebar
   // below and shared with the view hotkeys; the rail table reads the same
   // predicate, so button and chord cannot drift apart.
@@ -30061,65 +30062,62 @@ export function App({
                     });
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
-                  onOpenSettings={() => {
-                    if (!openPanel('settings')) return false;
-                    closeMobileDrawer();
-                  }}
+                  onOpenSettings={() =>
+                    openPanelGuarded('settings', closeMobileDrawer)
+                  }
                   commandPalette={appCommandPalette}
                   onOpenLive={
                     liveSidebarEnabled
-                      ? () => {
-                          if (!openPanel('live')) return false;
-                          closeMobileDrawer();
-                          // Leaving split view for a section column restores
-                          // the rail column just like the Home entry does.
-                          if (splitFoldedSidebarRef.current) {
-                            handleSidebarCollapsedChange(false, {
-                              exitFoldBand: true,
-                            });
-                          }
-                        }
+                      ? () =>
+                          openPanelGuarded('live', () => {
+                            closeMobileDrawer();
+                            // Leaving split view for a section column restores
+                            // the rail column just like the Home entry does.
+                            if (splitFoldedSidebarRef.current) {
+                              handleSidebarCollapsedChange(false, {
+                                exitFoldBand: true,
+                              });
+                            }
+                          })
                       : undefined
                   }
                   onLiveVoiceSlotChange={setLiveVoiceSlot}
                   onOpenAgents={
                     collaborationAvailable
-                      ? (view = 'agents') => {
-                          if (!openPanel('agents')) return false;
-                          setAgentsNav((current) => ({
-                            view,
-                            request: current.request + 1,
-                          }));
-                          closeMobileDrawer();
-                          setAgentsCreateScope(null);
-                        }
+                      ? (view = 'agents') =>
+                          openPanelGuarded('agents', () => {
+                            setAgentsNav((current) => ({
+                              view,
+                              request: current.request + 1,
+                            }));
+                            closeMobileDrawer();
+                            setAgentsCreateScope(null);
+                          })
                       : undefined
                   }
                   onOpenPlugins={() => navigateToPlugins('extensions')}
-                  onOpenChannels={() => {
-                    if (!openPanel('channels')) return false;
-                    closeMobileDrawer();
-                    if (
-                      splitFoldedSidebarRef.current &&
-                      channelSidebarEnabled
-                    ) {
-                      handleSidebarCollapsedChange(false, {
-                        exitFoldBand: true,
-                      });
-                    }
-                  }}
+                  onOpenChannels={() =>
+                    openPanelGuarded('channels', () => {
+                      closeMobileDrawer();
+                      if (
+                        splitFoldedSidebarRef.current &&
+                        channelSidebarEnabled
+                      ) {
+                        handleSidebarCollapsedChange(false, {
+                          exitFoldBand: true,
+                        });
+                      }
+                    })
+                  }
                   onOpenChannelEvents={
                     channelNavigationEnabled
-                      ? () => {
-                          if (!openPanel('channel-events')) return false;
-                          closeMobileDrawer();
-                        }
+                      ? () =>
+                          openPanelGuarded('channel-events', closeMobileDrawer)
                       : undefined
                   }
-                  onOpenEventInbox={() => {
-                    if (!openPanel('event-inbox')) return false;
-                    closeMobileDrawer();
-                  }}
+                  onOpenEventInbox={() =>
+                    openPanelGuarded('event-inbox', closeMobileDrawer)
+                  }
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
@@ -30200,14 +30198,15 @@ export function App({
                   // not managed-gated: it reconciles the same daemon issues in
                   // every mode, so the badge has to count them here too.
                   daemonIssues={daemonIssues}
-                  onInspectOverload={() => {
-                    if (!openPanel('status')) return false;
-                    closeMobileDrawer();
-                    setDaemonStatusTabRequest((prev) => ({
-                      tab: 'metrics',
-                      key: prev.key + 1,
-                    }));
-                  }}
+                  onInspectOverload={() =>
+                    openPanelGuarded('status', () => {
+                      closeMobileDrawer();
+                      setDaemonStatusTabRequest((prev) => ({
+                        tab: 'metrics',
+                        key: prev.key + 1,
+                      }));
+                    })
+                  }
                   loadAdmission={activeLoadAdmission}
                   hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
@@ -30227,14 +30226,15 @@ export function App({
                       : undefined
                   }
                   showResourceStrip={showSidebarResourceStrip}
-                  onInspectDiskSpace={() => {
-                    if (!openPanel('status')) return false;
-                    closeMobileDrawer();
-                    setDaemonStatusTabRequest((prev) => ({
-                      tab: 'overview',
-                      key: prev.key + 1,
-                    }));
-                  }}
+                  onInspectDiskSpace={() =>
+                    openPanelGuarded('status', () => {
+                      closeMobileDrawer();
+                      setDaemonStatusTabRequest((prev) => ({
+                        tab: 'overview',
+                        key: prev.key + 1,
+                      }));
+                    })
+                  }
                   onOverloadRefused={() => {
                     pushToast(
                       'warning',
