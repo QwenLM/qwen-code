@@ -38,7 +38,8 @@ mandatory and do not translate an off request into unsupported `none`.
 
 Recognize the explicit GPT-6 / 6.1 / 6.2 variants (using dotted `6.1` / `6.2`
 minor naming), along with their dated snapshots, numeric patch versions, and
-provider prefixes, while leaving bare `gpt-6` and unknown suffixes unrecognized.
+provider prefixes, while leaving bare `gpt-6`, `gpt-6.1`, and `gpt-6.2` as well as
+unknown suffixes unrecognized.
 GPT-6 Astra (`gpt-6-astra`) supports all five tiers (`low` through `max`),
 requires thinking, and starts enabled at `medium`. The other recognized
 GPT-6 / 6.1 / 6.2 variants cap at

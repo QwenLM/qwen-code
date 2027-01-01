@@ -117,6 +117,8 @@ describe('getGptReasoningCapabilities', () => {
     'openai/gpt-5.2-chat-latest:batch',
     'gpt-5.4custom:free',
     'gpt-6',
+    'gpt-6.1',
+    'gpt-6.2',
     'gpt-6-astra-custom',
     'my-gpt-6-astra',
     'gpt-6-astra-chat-latest',
