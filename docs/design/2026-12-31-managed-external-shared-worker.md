@@ -141,7 +141,7 @@ The Broker sends `stop-drained` with the token of the binding, as today. Today t
 1. The Worker writes the proof to `drained.json` **before** it answers `drained`. If it cannot write the file, it answers `unknown`.
 2. From then on, the token opens nothing except `stop-drained`, which returns the same proof.
 3. The Worker closes the terminals and the MCP connections of the slot. The slot no longer counts for the limit, and its directory can be used by a new binding.
-4. A restarted Worker does not serve a directory with `drained.json`. It only returns the saved proof.
+4. A restarted Worker does not serve a directory with `drained.json`. It only returns the saved proof. It reads all these directories before it starts any slot, so that a second directory with the same identity cannot start a drained binding again. A registration of such a directory gets `409 managed_runtime_pool_drained`.
 
 When the Broker has released the binding, the provider removes the slot with the existing unregister route and deletes the directory.
 
