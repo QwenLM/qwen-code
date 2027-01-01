@@ -296,10 +296,52 @@ function inferredEdge(
   const { upstream, matches } = edges.reduce((best, edge) =>
     edge.upstream.sessionId < best.upstream.sessionId ? edge : best,
   );
-  if (conflictingUpstreamPrs(edges.flatMap((edge) => edge.matches))) {
+  const snapshotConflict = conflictingBranchUpstreamSnapshots(
+    candidates,
+    branch,
+    repo,
+  );
+  if (
+    snapshotConflict ||
+    conflictingUpstreamPrs(edges.flatMap((edge) => edge.matches))
+  ) {
     return { upstream, dependencyAmbiguous: true };
   }
   return { upstream, matchedPr: matches[0] };
+}
+
+/**
+ * A matching head only identifies an upstream PR if every delivery snapshot
+ * for that binding agrees across sessions. Filtering by head first would hide
+ * a conflicting snapshot with a different head from the ambiguity check.
+ */
+export function conflictingBranchUpstreamSnapshots(
+  sessions: readonly StackSession[],
+  branch: string,
+  repo?: string,
+): boolean {
+  const byIdentity = new Map<string, StackPrInfo[]>();
+  const matchingIdentities = new Set<string>();
+  for (const session of sessions) {
+    for (const pr of deliveryPrs(session)) {
+      const identity =
+        prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
+      const list = byIdentity.get(identity) ?? [];
+      list.push(pr);
+      byIdentity.set(identity, list);
+      const head = nonEmpty(pr.headRefName);
+      if (
+        head &&
+        shortBranchName(head) === branch &&
+        (!repo || prRepoKey(pr) === repo)
+      ) {
+        matchingIdentities.add(identity);
+      }
+    }
+  }
+  return [...matchingIdentities].some((identity) =>
+    conflictingUpstreamPrs(byIdentity.get(identity)!),
+  );
 }
 
 /**
@@ -789,14 +831,14 @@ function refToken(value: string | undefined): string {
  * prompt adds `origin/` itself. Strip the prefix here so the instruction never
  * reads `origin/origin/main`.
  */
-function branchRefToken(value: string | undefined): string {
+export function branchRefToken(value: string | undefined): string {
   if (typeof value !== 'string' || value.search(CONTROL_OR_BACKTICK) >= 0)
     return '';
   const trimmed = nonEmpty(value);
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
-function upstreamChainCycles(
+export function upstreamChainCycles(
   sessions: readonly StackSession[],
   target: StackSession,
   upstream: StackSession,
@@ -805,19 +847,21 @@ function upstreamChainCycles(
     .filter(isStackSession)
     .filter((session) => session.workspaceCwd === target.workspaceCwd);
   const upstreamOf = stackUpstreams(workspace, target);
-  // A shared ancestor on two dependency paths is not itself a cycle.
-  const path = new Set([target.sessionId]);
-  const done = new Set<string>();
-  function cycles(id: string): boolean {
-    if (path.has(id)) return true;
-    if (done.has(id)) return false;
-    path.add(id);
-    if (upstreamOf.get(id)?.some(cycles)) return true;
-    path.delete(id);
-    done.add(id);
+  const direct = new Set(upstreamOf.get(target.sessionId) ?? []);
+  direct.add(upstream.sessionId);
+  const reachesTarget = (startId: string): boolean => {
+    const visited = new Set<string>();
+    const pending = [startId];
+    while (pending.length) {
+      const id = pending.pop()!;
+      if (id === target.sessionId) return true;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      pending.push(...(upstreamOf.get(id) ?? []));
+    }
     return false;
-  }
-  return cycles(upstream.sessionId);
+  };
+  return [...direct].some(reachesTarget);
 }
 
 export function pendingRetarget(
