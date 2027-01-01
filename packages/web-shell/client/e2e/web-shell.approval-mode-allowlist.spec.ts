@@ -93,8 +93,10 @@ async function expectChoices(page: Page, modes: string[]) {
     page.locator('[data-web-shell-mode-popover]').locator(diagnostics),
   ).toHaveCount(count);
   for (const [index, mode] of modes.entries()) {
-    await expect(page.locator(menuOptions).nth(index)).toContainText(
-      `(${mode})`,
+    const option = page.locator(menuOptions).nth(index);
+    await expect(option).toHaveAttribute('data-model-id', mode);
+    await expect(option).toContainText(
+      mode === 'auto' ? 'Auto (automatic approval)' : `(${mode})`,
     );
   }
   await page.keyboard.press('Escape');
@@ -389,7 +391,9 @@ test('both split panes respect host mode choices and hide only built-ins @smoke'
     await pane.locator(modeButton).click();
     await expect(page.locator(menuOptions)).toHaveCount(2);
     await expect(page.locator(menuOptions).nth(0)).toContainText('(default)');
-    await expect(page.locator(menuOptions).nth(1)).toContainText('(auto)');
+    await expect(page.locator(menuOptions).nth(1)).toContainText(
+      'Auto (automatic approval)',
+    );
     await page.keyboard.press('Escape');
   }
 });
@@ -423,7 +427,9 @@ test('host allowlist applies to an actual side-task panel', async ({
   await sideTask.locator(modeButton).click();
   await expect(page.locator(menuOptions)).toHaveCount(2);
   await expect(page.locator(menuOptions).nth(0)).toContainText('(default)');
-  await expect(page.locator(menuOptions).nth(1)).toContainText('(auto)');
+  await expect(page.locator(menuOptions).nth(1)).toContainText(
+    'Auto (automatic approval)',
+  );
 });
 
 for (const split of [false, true]) {
@@ -487,7 +493,9 @@ for (const split of [false, true]) {
       const pane = page.getByTestId('chat-pane').first();
       await pane.locator(modeButton).click();
       await expect(page.locator(menuOptions)).toHaveCount(1);
-      await expect(page.locator(menuOptions)).toContainText('(auto)');
+      await expect(page.locator(menuOptions)).toContainText(
+        'Auto (automatic approval)',
+      );
     } else {
       await expectChoices(page, ['auto']);
       await expectCycle(page, daemon, ['auto']);
