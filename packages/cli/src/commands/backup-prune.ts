@@ -6,6 +6,7 @@
 
 import type { BackupService } from '@qwen-code/serve/backup/engine.js';
 import { BACKUP_SOURCES } from '@qwen-code/serve/backup/sources.js';
+import type { BackupSource } from '@qwen-code/serve/backup/sources.js';
 
 const MS_PER_DAY = 86_400_000;
 
@@ -71,8 +72,8 @@ export async function previewPrune(
   ) {
     throw new Error('Unexpected retention policy');
   }
-  const now = Date.now();
   const { snapshots } = await service.listStats();
+  const now = Date.now();
   const lastCutoff =
     keepLast === undefined
       ? undefined
@@ -99,14 +100,14 @@ export async function previewPrune(
       throw new PreviewPolicyError(
         `Unexpected backup creation time (${snapshotId})`,
       );
-    const managed = sources.includes('managed');
+    const managed = sources.includes('managed' satisfies BackupSource);
     if (
       sources.some((source) => !knownSources.has(source)) ||
       (managed && sources.length !== 1)
     )
       throw new PreviewPolicyError(`Unexpected backup sources (${snapshotId})`);
     const groups =
-      managed || sources.includes('sessions')
+      managed || sources.includes('sessions' satisfies BackupSource)
         ? sources
         : [...sources, 'ordinary'];
     let keep = lastCutoff !== undefined && time >= lastCutoff;

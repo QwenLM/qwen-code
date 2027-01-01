@@ -267,6 +267,50 @@ it('does not let a Managed snapshot displace the latest ordinary-only snapshot',
   }
 });
 
+it('does not let a sessions-only snapshot displace the latest ordinary-only snapshot', async () => {
+  const { create, prune } = await fixture();
+  const ordinary = await create(1, 'global');
+  const mixed = await create(2, 'global', 'sessions');
+  const sessionsOnly = await create(3, 'sessions');
+  for (const bucketArgs of [
+    ['--keep-last', '1'],
+    ['--keep-daily', '1'],
+  ]) {
+    const report = await prune('--dry-run', ...bucketArgs);
+    expect(report.candidates).toEqual([]);
+    expect(report.kept).toEqual([sessionsOnly, mixed, ordinary]);
+  }
+});
+
+it('samples the preview clock after listing so snapshots published during listing pass', async () => {
+  let clock = 1000;
+  const spy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  try {
+    const row = {
+      snapshotId: 'b'.repeat(32),
+      createdAt: '1970-01-01T00:00:01.500Z',
+      sources: ['global'],
+      fileCount: 1,
+      logicalBytes: 1,
+    };
+    const report = await previewPrune(
+      {
+        listStats: async () => {
+          clock = 2000;
+          return spaceStats([row]);
+        },
+      },
+      { keepLast: 1 },
+    );
+    expect(report.candidates).toEqual([]);
+    expect(report.kept).toEqual([
+      { snapshotId: row.snapshotId, logicalBytes: 1 },
+    ]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it('orders same-millisecond ties by descending code-point ID independent of locale', async () => {
   const collator = new Intl.Collator('da-DK');
   const spy = vi
