@@ -314,10 +314,10 @@ it.each([
     upstream
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(Response.json({ workspaceId, state }));
-    await post('manage', { operation: 'remove' }).expect(
+    const response = await post('manage', { operation: 'remove' }).expect(
       status,
-      ...(status === 200 ? [{ ok: true }] : []),
     );
+    if (status === 200) expect(response.body).toEqual({ ok: true });
     expectStateQuery(true);
     expect(upstream).toHaveBeenCalledTimes(2);
   },
