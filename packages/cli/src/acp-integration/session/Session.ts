@@ -17693,15 +17693,16 @@ export class Session implements SessionContext {
 
           if (
             status === 'success' &&
-            policyToolName === ToolNames.SHELL &&
+            (policyToolName === ToolNames.SHELL ||
+              policyToolName === ToolNames.EXEC) &&
             responseParts[0]
           ) {
             const source = getToolOutputProvenance(responseParts[0]);
             if (source?.truncated === false) {
-              source.shellReadKey = await getShellReadKey(
-                invocation.params,
-                toolResult,
-              );
+              source.shellReadKey =
+                policyToolName === ToolNames.SHELL
+                  ? await getShellReadKey(invocation.params, toolResult)
+                  : toolResult.shellReadKey;
             }
           }
           const interruptedBeforeCompletion =

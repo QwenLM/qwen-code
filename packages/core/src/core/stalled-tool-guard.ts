@@ -295,12 +295,16 @@ export class StalledToolGuard {
       byId.delete(result.id);
       const name = canonicalToolName(call.name);
       const source = getToolOutputProvenance(part);
-      const shell =
+      const nativeSingle =
         parts.length === 1 &&
-        name === ToolNames.SHELL &&
         source?.toolType === 'native' &&
         source.callId === result.id
           ? source
+          : undefined;
+      const shell = name === ToolNames.SHELL ? nativeSingle : undefined;
+      const shellRead =
+        name === ToolNames.SHELL || name === ToolNames.EXEC
+          ? nativeSingle
           : undefined;
       if (result.response?.['error'] !== undefined) {
         if (shell?.shellFailure) {
@@ -311,17 +315,22 @@ export class StalledToolGuard {
       }
       const args = call.args ?? {};
       const output = result.response?.['output'];
-      if (typeof output !== 'string' || !output || output.length > 256_000) {
+      if (typeof output !== 'string' || output.length > 256_000) {
         this.reset();
         return;
       }
-      if (shell?.shellReadKey && shell.truncated === false) {
+      if (shellRead?.shellReadKey && shellRead.truncated === false) {
         const last = this.lastShellRead;
         const repeated =
-          last?.key === shell.shellReadKey && now - last.at < POLL_INTERVAL_MS;
+          last?.key === shellRead.shellReadKey &&
+          now - last.at < POLL_INTERVAL_MS;
         if (!repeated) this.reset();
-        this.lastShellRead = { key: shell.shellReadKey, at: now };
+        this.lastShellRead = { key: shellRead.shellReadKey, at: now };
         return repeated ? this.escalate('shellRead', pending) : undefined;
+      }
+      if (!output) {
+        this.reset();
+        return;
       }
       if (this.shellFailures.length || this.lastShellRead) this.reset();
       const started = this.waitStarted;
