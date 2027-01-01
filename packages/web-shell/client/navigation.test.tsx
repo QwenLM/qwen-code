@@ -491,11 +491,9 @@ describe('navigation ownership', () => {
     expect(history.state.__qwenWebShellNavigation.source).toContain(
       'workspace=source',
     );
-
     act(() => notify(undefined));
     const length = history.length;
     act(() => confirmMove('destination'));
-
     expect(location.pathname).toBe('/agentic-code/settings');
     expect(history.length).toBe(length);
     expect(history.state.host).toBe('kept');
@@ -508,7 +506,6 @@ describe('navigation ownership', () => {
       workspaceId: 'destination',
     });
   });
-
   it('repairs a previously saved panel after the navigation boundary remounts', () => {
     const source = '/agentic-code/session/a?workspace=source';
     history.replaceState(null, '', source);
@@ -516,12 +513,10 @@ describe('navigation ownership', () => {
     act(() => notify('a', 'source'));
     act(() => controller!.openPage('settings'));
     const savedPanel = history.state;
-
     history.replaceState(null, '', source);
     act(() => window.dispatchEvent(new PopStateEvent('popstate')));
     act(() => notify('a', 'source'));
     act(() => controller!.trackSessionMove('a', 'source')('destination'));
-
     act(() => root.unmount());
     root = createRoot(container);
     render();
@@ -629,7 +624,6 @@ describe('navigation ownership', () => {
         '/agentic-code',
       ),
     ).toEqual({ page: 'settings', category: 'Review' });
-
     expect(
       buildNavigationUrl(
         new URL('https://host.example/agentic-code/?instanceId=abc'),
@@ -639,7 +633,6 @@ describe('navigation ownership', () => {
     ).toBe(
       'https://host.example/agentic-code/settings?instanceId=abc&category=Daemon&scope=user',
     );
-
     expect(
       buildNavigationUrl(
         new URL(
@@ -649,7 +642,6 @@ describe('navigation ownership', () => {
         '/agentic-code',
       ).href,
     ).toBe('https://host.example/agentic-code/plugins?instanceId=abc');
-
     expect(
       buildNavigationUrl(
         new URL(
@@ -660,7 +652,6 @@ describe('navigation ownership', () => {
       ).href,
     ).toBe('https://host.example/agentic-code/session/s1?instanceId=abc');
   });
-
   it('syncs settings category and scope with replaceState without polluting history', () => {
     window.history.replaceState(
       null,
@@ -669,19 +660,16 @@ describe('navigation ownership', () => {
     );
     render();
     const beforeOpen = history.length;
-
     act(() => controller!.openPage('settings'));
     expect(location.pathname).toBe('/agentic-code/settings');
     expect(location.search).toBe('?instanceId=host');
     expect(history.length).toBe(beforeOpen + 1);
     const revAfterOpen = controller!.revision;
-
     act(() => controller!.replaceSettingsParams({ category: 'Daemon' }));
     expect(location.search).toBe('?instanceId=host&category=Daemon');
     expect(history.length).toBe(beforeOpen + 1);
     expect(controller!.revision).toBe(revAfterOpen);
     expect(controller!.route).toEqual({ page: 'settings', category: 'Daemon' });
-
     act(() => controller!.replaceSettingsParams({ scope: 'user' }));
     expect(location.search).toBe('?instanceId=host&category=Daemon&scope=user');
     expect(history.length).toBe(beforeOpen + 1);
@@ -690,28 +678,23 @@ describe('navigation ownership', () => {
       category: 'Daemon',
       scope: 'user',
     });
-
     // Opening settings with explicit options while already on settings replaces
     // rather than pushing another history entry.
     act(() => controller!.openPage('settings', { category: 'Review' }));
     expect(location.search).toBe('?instanceId=host&category=Review');
     expect(history.length).toBe(beforeOpen + 1);
-
     // Calling openPage('settings') without options while already on settings
     // keeps the current category/scope untouched.
     act(() => controller!.openPage('settings'));
     expect(location.search).toBe('?instanceId=host&category=Review');
-
     act(() => controller!.returnToChat());
     expect(location.pathname).toBe('/agentic-code/session/s1');
     expect(location.search).toBe('?instanceId=host');
-
     // replaceSettingsParams is ignored outside the settings page.
     act(() => controller!.replaceSettingsParams({ category: 'Daemon' }));
     expect(location.pathname).toBe('/agentic-code/session/s1');
     expect(location.search).toBe('?instanceId=host');
   });
-
   it('hydrates settings category and scope on cold load and popstate', () => {
     window.history.replaceState(
       null,

@@ -298,6 +298,26 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     );
     expect(editorTextarea()).toBeNull();
   });
+  it('keeps same-named skills at different levels distinct after creating a global duplicate', async () => {
+    const project = skillsState.current.skills[0]!;
+    const user = { ...project, level: 'user' as const };
+    skillsState.current.skills = [project, user];
+    skillsState.current.reloadConfig.mockResolvedValue({
+      skills: [project, user],
+    });
+    skillsState.current.create.mockResolvedValue({
+      skillName: 'gh-skill',
+      scope: 'global',
+      installedPath: '/home/demo/.qwen/skills/gh-skill/SKILL.md',
+    });
+    mockSkillFiles();
+    await renderPage();
+    await submitCreateDialog('gh-skill', 'Global copy');
+    await flush();
+    expect(skillsState.current.listFiles).toHaveBeenCalledWith('gh-skill', {
+      level: 'user',
+    });
+  });
   it('hides create and inline editor surfaces when daemon lacks workspace_skill_files', async () => {
     workspaceState.current.capabilities.features = ['workspace_skill_manage'];
     await renderPage();

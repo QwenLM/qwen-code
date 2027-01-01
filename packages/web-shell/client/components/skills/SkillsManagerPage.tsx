@@ -42,7 +42,6 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   filterSkills,
-  preserveSkillSelection,
   skillExtensionLabel,
   type SkillLevelFilter,
   type SkillStatusFilter,
@@ -137,6 +136,12 @@ type LeaveAction = 'list' | 'close' | 'embedded-back' | 'run';
 type PendingLeaveAction =
   | { type: 'internal'; action: LeaveAction }
   | { type: 'external'; proceed: () => void; cancel: () => void };
+
+function skillKeyOf(
+  skill: Pick<DaemonWorkspaceSkillStatus, 'level' | 'name'>,
+): string {
+  return `${skill.level}:${skill.name}`;
+}
 
 function skillLevelLabel(
   skill: DaemonWorkspaceSkillStatus,
@@ -264,7 +269,7 @@ export function SkillsManagerPage({
   const [levelFilter, setLevelFilter] = useState<SkillLevelFilter>('all');
   const [statusFilter, setStatusFilter] =
     useState<SkillStatusFilter>('enabled');
-  const [selectedName, setSelectedName] = useState<string | null>(null);
+  const [selectedSkillKey, setSelectedSkillKey] = useState<string | null>(null);
   const [busySkill, setBusySkill] = useState<string | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -314,13 +319,14 @@ export function SkillsManagerPage({
   } | null>(null);
   const displayedSkills = skills;
   const selectedSkill = useMemo(
-    () => displayedSkills.find((skill) => skill.name === selectedName),
-    [displayedSkills, selectedName],
+    () =>
+      displayedSkills.find((skill) => skillKeyOf(skill) === selectedSkillKey),
+    [displayedSkills, selectedSkillKey],
   );
   const hasSelectedSkill = selectedSkill !== undefined;
   const selectedSkillKeyRef = useRef<string | null>(null);
   selectedSkillKeyRef.current = selectedSkill
-    ? `${selectedSkill.level}:${selectedSkill.name}`
+    ? skillKeyOf(selectedSkill)
     : null;
   const toggleScopeEpoch = useRef(0);
   const archiveScope = useMemo(
@@ -445,13 +451,11 @@ export function SkillsManagerPage({
     if (pendingCreated) {
       if (
         displayedSkills.some(
-          (skill) =>
-            skill.name === pendingCreated.name &&
-            skill.level === pendingCreated.level,
+          (skill) => skillKeyOf(skill) === skillKeyOf(pendingCreated),
         )
       ) {
         pendingCreatedSkillRef.current = null;
-        setSelectedName(pendingCreated.name);
+        setSelectedSkillKey(skillKeyOf(pendingCreated));
         return;
       }
       if (displayedSkills.some((skill) => skill.name === pendingCreated.name)) {
@@ -461,7 +465,11 @@ export function SkillsManagerPage({
         );
       }
     }
-    setSelectedName((name) => preserveSkillSelection(name, displayedSkills));
+    setSelectedSkillKey((key) =>
+      key && displayedSkills.some((skill) => skillKeyOf(skill) === key)
+        ? key
+        : null,
+    );
   }, [displayedSkills, t]);
 
   useEffect(() => {
@@ -589,7 +597,7 @@ export function SkillsManagerPage({
         )
       ) {
         pendingCreatedSkillRef.current = null;
-        setSelectedName(result.skillName);
+        setSelectedSkillKey(`${createdLevel}:${result.skillName}`);
       } else if (
         refreshed.skills.some((skill) => skill.name === result.skillName)
       ) {
@@ -691,7 +699,7 @@ export function SkillsManagerPage({
       if (!deleteScope.active) return;
       setDeleteOpen(false);
       if (selectedSkillKeyRef.current === skillKey) {
-        setSelectedName(null);
+        setSelectedSkillKey(null);
       }
       setListNotice(t('skills.delete.succeeded', { name: skill.name }));
       await reloadConfig().catch(() => undefined);
@@ -712,7 +720,7 @@ export function SkillsManagerPage({
   }
 
   function returnToList(): void {
-    setSelectedName(null);
+    setSelectedSkillKey(null);
     void reload();
   }
 
@@ -1295,7 +1303,7 @@ export function SkillsManagerPage({
                 <h2 className="text-sm font-medium">{t(label)}</h2>
                 {items.map((skill) => (
                   <Button
-                    key={skill.name}
+                    key={skillKeyOf(skill)}
                     variant="outline"
                     className="max-w-full"
                     aria-label={`${t('skills.run')}: /${skill.name}`}
@@ -1317,7 +1325,7 @@ export function SkillsManagerPage({
           >
             {filteredSkills.map((skill) => (
               <Card
-                key={skill.name}
+                key={skillKeyOf(skill)}
                 size="sm"
                 role="button"
                 tabIndex={0}
@@ -1325,13 +1333,13 @@ export function SkillsManagerPage({
                 className="cursor-pointer transition-colors hover:bg-accent/30 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
                 onClick={() => {
                   pendingCreatedSkillRef.current = null;
-                  setSelectedName(skill.name);
+                  setSelectedSkillKey(skillKeyOf(skill));
                 }}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
                     pendingCreatedSkillRef.current = null;
-                    setSelectedName(skill.name);
+                    setSelectedSkillKey(skillKeyOf(skill));
                   }
                 }}
               >
