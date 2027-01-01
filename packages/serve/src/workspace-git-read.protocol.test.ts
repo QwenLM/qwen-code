@@ -88,6 +88,132 @@ describe.skipIf(process.platform === 'win32')(
       rmSync(root, { recursive: true, force: true });
     });
 
+    function stash(text: string) {
+      writeFileSync(join(root, 'base.txt'), text);
+      git('-c', 'user.name=T', '-c', 'user.email=t@t', 'stash', 'push', '-q');
+    }
+
+    it('shares only the selected repository stash across subdirectories and linked sessions', async () => {
+      const query = { protocolVersion: 1, operation: 'status' };
+      const id = await identity(root);
+      const sub = join(root, 'sub');
+      mkdirSync(sub);
+      const status = () =>
+        runManagedWorkspaceGit(
+          root,
+          'sub',
+          query,
+          id,
+          undefined,
+          readWorkspaceGit,
+        );
+      expect(await status()).toMatchObject({ data: { stashCount: 0 } });
+      stash('one');
+      expect(await status()).toMatchObject({ data: { stashCount: 1 } });
+      stash('two');
+      git('pack-refs', '--all');
+      const cwdRelative = '.qwen-managed-worktrees/child';
+      const target = join(root, cwdRelative);
+      git('worktree', 'add', '-qb', 'child', target);
+      writeFileSync(join(root, 'base.txt'), 'main only');
+      const snapshot = () => [
+        git('show-ref'),
+        ...['HEAD', 'index', 'logs/refs/stash', 'worktrees/child/index'].map(
+          (file) => readFileSync(join(root, '.git', file)),
+        ),
+      ];
+      const before = snapshot();
+      expect(await status()).toMatchObject({
+        data: { branch: 'main', unstaged: 1, stashCount: 2 },
+      });
+      const scope = {
+        sessionId: 's',
+        contextDigest: `sha256:${'a'.repeat(64)}`,
+        worktreeId: 'child',
+        worktreeRevision: 1,
+        cwdRelative,
+        worktreeRootIdentity: await identity(target),
+      };
+      expect(
+        await runManagedWorkspaceGit(
+          root,
+          cwdRelative,
+          query,
+          id,
+          scope,
+          readWorkspaceGit,
+        ),
+      ).toMatchObject({
+        data: { branch: 'child', unstaged: 0, stashCount: 2 },
+      });
+      expect(snapshot()).toEqual(before);
+      git('-C', sub, 'init', '-qb', 'nested');
+      expect(await status()).toMatchObject({
+        data: { branch: 'nested', stashCount: 0 },
+      });
+    });
+
+    it('omits unknown stash counts without losing status', async () => {
+      stash('one');
+      const log = join(root, '.git/logs/refs/stash');
+      const valid = readFileSync(log);
+      const unknown = async () => {
+        const response = await runManaged({
+          protocolVersion: 1,
+          operation: 'status',
+        });
+        expect(response).toMatchObject({ data: { branch: 'main' } });
+        expect(response['data']).not.toHaveProperty('stashCount');
+      };
+      writeFileSync(
+        log,
+        valid
+          .toString()
+          .replace(git('rev-parse', 'refs/stash'), git('rev-parse', 'HEAD')),
+      );
+      await unknown();
+      writeFileSync(log, 'invalid\n');
+      await unknown();
+      writeFileSync(log, valid.subarray(0, -1));
+      await unknown();
+      writeFileSync(
+        log,
+        valid.toString().repeat(Math.ceil((1024 * 1024) / valid.length) + 1),
+      );
+      await unknown();
+      rmSync(log);
+      await unknown();
+    });
+
+    it('keeps the request deadline for the optional stash probe', async () => {
+      const bin = join(root, 'bin');
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, 'git'),
+        `#!/bin/sh
+PATH=\${PATH#*:}
+for a in "$@"; do
+  if [ "$a" = refs/stash ]; then
+    touch probe-started
+    exec /bin/sleep 10
+  fi
+done
+exec git "$@"
+`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv('PATH', `${bin}:${process.env['PATH']}`);
+      const start = Date.now();
+      await expect(
+        readWorkspaceGit(root, { operation: 'status' }, start + 2000),
+      ).rejects.toMatchObject({
+        code: 'workspace_git_unavailable',
+        cause: 'timeout',
+      });
+      expect(readFileSync(join(root, 'probe-started'))).toHaveLength(0);
+      expect(Date.now() - start).toBeLessThan(5000);
+    });
+
     it('rejects Java-blank branch names while allowing non-breaking space', async () => {
       git('checkout', '-qb', '\u3000');
       await expect(

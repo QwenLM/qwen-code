@@ -171,7 +171,7 @@ it('matches daemon counts, numstat, deletions, renames and hunks without refresh
   expect(status).toEqual({
     v: 2,
     ...(await getGitWorkingTreeStatus(root, { lightweight: true })),
-    stashCount: undefined,
+    stashCount: 0,
   });
   const core = await fetchGitDiff(root);
   expect(core).not.toBeNull();
