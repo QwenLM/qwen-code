@@ -4,12 +4,12 @@
 
 ## Problem and decision
 
-The Workspace menu treated the presence of a provider method as support. Like the details card, it must require `extensions.list` to confirm `supported === true` and return an array. A count of zero still permits management. Keep the existing active, matching session and workspace checks; a read-only hover count does not grant access.
+The Workspace menu treated the presence of a provider method as support. The menu and the details card now both require `extensions.list` to confirm `supported === true` and return an array. A count of zero still permits management. Keep the existing active, matching session and workspace checks; a read-only hover count does not grant access.
 
 ## Lifetime and trade-off
 
-Each open surface reads independently. The menu queries only its eligible workspace, never the whole list. A second read after hover avoids caching stale permissions. Scope results to the provider, client, workspace and selected session. Cancel on close or scope change and ignore late completions. No changes to other capabilities or the manager's own checks.
+Each open surface reads independently. The menu queries only its eligible workspace, never the whole list. A second read after hover avoids caching stale permissions. Scope results to the provider, client, workspace and selected session. Cancel on close or scope change and ignore late completions. The opened manager takes focus on its heading, and returning focus from a dismissed menu stays programmatic so the details card does not reopen. No changes to other capabilities or the manager's own checks.
 
 ## Acceptance
 
-Open directly with keyboard and touch. Pending, failed, malformed and unsupported responses leave no action or stray separator. A supported empty catalog opens the manager. Switch sessions and workspaces during a pending read and verify isolation, then reopen to retry.
+Open directly with keyboard and touch. Pending, failed, malformed and unsupported responses leave no action or stray separator. A supported empty catalog opens the manager. Switch sessions and workspaces during a pending read and verify isolation, then reopen to retry. The count reads once, not as a repeated label.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type Ref } from 'react';
 import { ArrowLeftIcon, RefreshCwIcon } from 'lucide-react';
 import { useOptionalWorkspace } from '../../daemon-react-sdk';
 import { useI18n } from '../../i18n';
@@ -47,6 +47,7 @@ export interface ManagedExtensionsManagerPageProps {
   sessionId?: string;
   onClose: () => void;
   view?: 'extensions' | 'skills';
+  initialFocusRef?: Ref<HTMLHeadingElement>;
 }
 
 function samePin(a: ManagedExtensionPin, b: ManagedExtensionPin) {
@@ -63,6 +64,7 @@ export function ManagedExtensionsManagerPage({
   sessionId,
   onClose,
   view = 'extensions',
+  initialFocusRef,
 }: ManagedExtensionsManagerPageProps) {
   const { t } = useI18n();
   const daemon = useOptionalWorkspace();
@@ -274,7 +276,11 @@ export function ManagedExtensionsManagerPage({
     >
       <header className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">
+          <h2
+            ref={initialFocusRef}
+            tabIndex={-1}
+            className="text-lg font-semibold outline-none"
+          >
             {t(
               view === 'skills'
                 ? 'managed.install.skillsTitle'

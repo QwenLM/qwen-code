@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentProvider } from './managed-agent-provider';
@@ -10,6 +10,7 @@ import type {
 } from './managed-extension-types';
 import { I18nProvider } from '../../i18n';
 import { ManagedExtensionsManagerPage } from './ManagedExtensionsManagerPage';
+import { ExtensionsManagerPage } from '../extensions/ExtensionsManagerPage';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 
 vi.mock('../../daemon-react-sdk', () => ({
@@ -422,3 +423,28 @@ it.each([
     );
   },
 );
+
+it('forwards the panel focus ref to the managed heading', async () => {
+  const target = provider();
+  const ref = createRef<HTMLHeadingElement>();
+  await act(async () =>
+    root.render(
+      <I18nProvider language="en">
+        <ExtensionsManagerPage
+          managed={{
+            provider: target.value,
+            workspaceId: 'workspace',
+            sessionId: 'session-a',
+          }}
+          onClose={vi.fn()}
+          initialFocusRef={ref}
+        />
+      </I18nProvider>,
+    ),
+  );
+  await vi.waitFor(() => expect(ref.current).not.toBeNull());
+  expect(ref.current!.tagName).toBe('H2');
+  expect(ref.current!.tabIndex).toBe(-1);
+  await act(async () => ref.current!.focus());
+  expect(document.activeElement).toBe(ref.current);
+});

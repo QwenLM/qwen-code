@@ -10,7 +10,7 @@ import {
   handleShadowMenuKeyDown,
 } from '../ui/shadow-menu';
 
-export function useManagedGitMenu() {
+export function useManagedGitMenu(restoreFocus?: () => void) {
   const handingOff = useRef(false);
   return {
     beginHandoff() {
@@ -27,6 +27,11 @@ export function useManagedGitMenu() {
         if (handingOff.current) {
           event.preventDefault();
           handingOff.current = false;
+          return;
+        }
+        if (restoreFocus) {
+          event.preventDefault();
+          restoreFocus();
         }
       },
     },

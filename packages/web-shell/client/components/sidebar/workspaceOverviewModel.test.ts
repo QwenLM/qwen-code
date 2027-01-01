@@ -794,4 +794,22 @@ describe('formatOverviewValue', () => {
       ),
     ).toBeUndefined();
   });
+
+  it('labels a managed extension count once and keeps channels numeric', () => {
+    const t = (key: string) => `T(${key})`;
+    expect(
+      overviewDetail(
+        t as never,
+        { extensions: { total: 3 }, fetchedAt: 1 },
+        'extensions',
+      ),
+    ).toBe('3');
+    expect(
+      overviewDetail(
+        t as never,
+        { channels: { configured: 2 }, fetchedAt: 1 },
+        'channels',
+      ),
+    ).toBe('2');
+  });
 });
