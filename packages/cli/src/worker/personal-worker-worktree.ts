@@ -134,6 +134,10 @@ async function realRoots(rs: Roots) {
   const ps = await Promise.all(rs.map((r) => realpath(r).catch(() => '')));
   return [...new Set(ps.filter(Boolean))];
 }
+// A worktree checkout is a normal directory, so without this a second create
+// could nest itself inside one and pollute that workspace's `git status`.
+const WORKTREE_NS = `${path.sep}.qwen-worker-worktrees${path.sep}`;
+const insideWorktreeNs = (d: string) => `${d}${path.sep}`.includes(WORKTREE_NS);
 const badParent = (d: string, l: Layout) =>
   isPrivateQwenStatePath(d) ||
   isPathWithinRoots(d, [l.mainRepoRoot, l.commonDir]);
@@ -163,11 +167,15 @@ async function loadLayout(d: string, rs: Roots, dl: number, id?: string) {
 }
 async function resolveParent(l: Layout, rs: Roots, p: string, eq: boolean) {
   const cRoots = await realRoots(rs);
-  const suggestedParents = cRoots.filter((r) => !badParent(r, l));
+  const suggestedParents = cRoots.filter(
+    (r) => !badParent(r, l) && !insideWorktreeNs(r),
+  );
   const pa = await evaluateDirectoryAccess(p, rs);
   const cp = pa.allowed ? pa.canonicalPath : undefined;
   const parent = cp && (!eq || cp === p) ? cp : undefined;
-  const valid = Boolean(parent && !badParent(parent, l));
+  const valid = Boolean(
+    parent && !badParent(parent, l) && !insideWorktreeNs(parent!),
+  );
   const parentDir = parent ?? p;
   const cmd = `qwen worker roots add ${JSON.stringify(parentDir)}`;
   const hint = !valid && !parent ? cmd : undefined;

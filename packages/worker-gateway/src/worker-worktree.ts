@@ -168,7 +168,10 @@ export async function executeWorkspaceWorktree(
     const { canonicalRoot: path, markerId: mid, nodeId } = ws;
     const h1 = { kind: 'WORKSPACE_WORKTREE' as const, method: 'POST' };
     const headers = { 'content-type': 'application/json' };
-    const timeoutMs = Math.max(ctx.timeout, 45_000);
+    // The worker spends up to 45s inside fixed git commands; the relay must
+    // outlive that budget or every slow create loses its reply and the caller
+    // never learns whether the worktree was made.
+    const timeoutMs = Math.max(ctx.timeout, 55_000);
     const h2 = { path: '/workspace-worktree', headers, timeoutMs };
     const send = (b: Obj) => {
       const req = { ...h1, ...h2, body: JSON.stringify(b) };

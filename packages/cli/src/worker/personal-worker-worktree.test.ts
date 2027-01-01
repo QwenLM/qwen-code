@@ -288,6 +288,29 @@ describe('personal worker workspace worktree', () => {
     }
   });
 
+  it('refuses to nest a new worktree inside an existing worktree checkout', async () => {
+    const first = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'feat/outer-wt',
+    });
+    const outer = JSON.parse(first.body!) as { canonicalPath: string };
+
+    const nested = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'feat/inner-wt',
+      parentPath: outer.canonicalPath,
+    });
+    expect(nested.status).toBe(409);
+    expect(nested.errorCode).toBe('worktree_parent_outside_allowed_roots');
+    expect(
+      existsSync(path.join(outer.canonicalPath, '.qwen-worker-worktrees')),
+    ).toBe(false);
+  }, 30000);
+
   it('rejects option injection, invalid refs, symlink containers, and malicious hooks without executing them', async () => {
     for (const badBranch of [
       '--exec=evil',
