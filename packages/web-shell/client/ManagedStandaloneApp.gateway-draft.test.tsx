@@ -168,6 +168,47 @@ it('switches from a session deep link to a draft and restores both targets on po
   expect(create).not.toHaveBeenCalled();
 });
 
+it('gives managedSession precedence over a draft workspace parameter on deep links', async () => {
+  await mount(
+    `/?managed=1&managedSession=one&managedDraftWorkspace=${worker.workspaceId}#draft`,
+  );
+  const newTask = [...host.querySelectorAll('button')].find((node) =>
+    node.textContent?.includes('New managed task'),
+  )!;
+  await act(async () => newTask.click());
+  expect(submit().dataset['submit']).toBe(local.workspaceId);
+  expect(
+    new URL(window.location.href).searchParams.get('managedDraftWorkspace'),
+  ).toBeNull();
+});
+
+it('keeps the targeted workspace when starting another managed task', async () => {
+  const entry = `/?managed=1&managedDraftWorkspace=${worker.workspaceId}#draft`;
+  await mount(entry);
+  expect(submit().dataset['submit']).toBe(worker.workspaceId);
+  const length = window.history.length;
+  const newTask = [...host.querySelectorAll('button')].find((node) =>
+    node.textContent?.includes('New managed task'),
+  )!;
+  await act(async () => newTask.click());
+  expect(window.location.href).toBe(window.location.origin + entry);
+  expect(submit().dataset['submit']).toBe(worker.workspaceId);
+  expect(window.history.length).toBe(length);
+});
+
+it('does not guard directory switches while the retained workspace loads', async () => {
+  const slow = Promise.withResolvers<Response>();
+  get.mockReturnValueOnce(slow.promise);
+  await mount('/?managed=1&managedDraftWorkspace=local_project#draft');
+  const target = '/?managed=1';
+  await act(async () => {
+    window.history.replaceState(null, '', target);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  expect(window.location.href).toBe(window.location.origin + target);
+  await act(async () => slow.resolve(Response.json(local)));
+});
+
 it('retains an explicitly targeted directory while validating, cancelling and revisiting a switch', async () => {
   const entry = '/?managed=1&managedDraftWorkspace=other#draft';
   await mount(entry);

@@ -3111,7 +3111,8 @@ function ManagedSessionsContent({
   }
 
   function newSession() {
-    goHome();
+    if (gateway && gatewayDraft?.workspaceId) goHome(gatewayDraft.workspaceId);
+    else goHome();
     setText('');
   }
 

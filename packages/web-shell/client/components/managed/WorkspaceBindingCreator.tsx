@@ -2071,9 +2071,7 @@ export function WorkspaceBindingCreator({
   );
 
   const needsDirectoryConfirmation =
-    cwdRelative !==
-    (items.find((item) => item.workspaceId === selected)?.defaultCwdRelative ??
-      '.');
+    !loading && !unconfirmedRetention && cwdRelative !== defaultCwd;
   useImperativeHandle<string | null, string | null>(
     guardedWorkspaceRef,
     () => (needsDirectoryConfirmation ? selected : null),
