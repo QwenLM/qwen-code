@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
 import {
+  loadSessionCatalogOnce,
   isSessionCatalogArchived,
   markSessionCatalogArchived,
   markSessionCatalogDeleted,
@@ -263,6 +264,43 @@ it('ignores live sessions but resolves a legacy session to the primary workspace
   expect(
     await render({ sessionId: '1' }, false, true, { context: 'legacy' }),
   ).toEqual(['/one:1']);
+});
+
+it('recovers a first visit outside a partial page from the tree only until a complete read', async () => {
+  const target = { workspaceCwd: '/two', sessionId: 'older' };
+  list.mockResolvedValueOnce({
+    sessions: [{ ...session('older'), workspaceCwd: '/two' }],
+  });
+  await loadSessionCatalogOnce(client, {
+    routeKind: 'legacy',
+    workspaceCwd: '/two',
+    options: { archiveState: 'active', pageSize: 1000 },
+  });
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now + 10_000);
+  list
+    .mockClear()
+    .mockResolvedValue({
+      sessions: Array.from({ length: 50 }, (_, i) => session(`new-${i}`)),
+      nextCursor: 'more',
+    });
+  await render();
+  expect(await render(target)).toEqual(['/two:older']);
+  expect(
+    list.mock.calls.some(
+      ([cwd, options]) => cwd === '/two' && options.pageSize === 50,
+    ),
+  ).toBe(true);
+  expect(await render(target, false, true, { view: 'activity' })).not.toContain(
+    '/two:older',
+  );
+  act(() => markSessionCatalogArchived(client, ['older'], '/two'));
+  expect(await render(target, false, true, { view: 'visited' })).toEqual([]);
+  act(() => unmarkSessionCatalogArchived(client, ['older'], '/two'));
+  expect(await render(target)).toEqual(['/two:older']);
+  list.mockResolvedValue({ sessions: [] });
+  refreshKey++;
+  expect(await render(target)).toEqual([]);
 });
 
 it('keeps visited rows when sort or grouping changes after a partial page', async () => {

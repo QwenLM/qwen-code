@@ -716,6 +716,7 @@ export function RecentSessions({
   const [catalog, setCatalog] = useState<{
     client: DaemonClient;
     entries: RecentSessionEntry[];
+    partialScopes?: ReadonlySet<string | undefined>;
     standalone?: RecentSessionEntry[];
   }>({ client, entries: [] });
   const rawEntries = catalog.entries;
@@ -1178,6 +1179,7 @@ export function RecentSessions({
               : [];
           return {
             client,
+            partialScopes: partial,
             standalone: standaloneRows,
             entries: [
               ...allEntries,
@@ -1314,13 +1316,25 @@ export function RecentSessions({
     supplemental ? workspaceListRef : undefined,
   );
   const candidates = visited
-    ? visits.map(({ sessionId, workspaceCwd }) =>
-        rawEntries.find(
+    ? visits.map(({ sessionId, workspaceCwd }) => {
+        const listed = rawEntries.find(
           (entry) =>
             entry.workspaceCwd === workspaceCwd &&
             entry.session.sessionId === sessionId,
-        ),
-      )
+        );
+        if (
+          listed ||
+          !workspaceCwd ||
+          catalog.client !== client ||
+          !workspaceCwds.has(workspaceCwd) ||
+          !catalog.partialScopes?.has(workspaceCwd)
+        )
+          return listed;
+        const session = getSessionCatalogStore(client)
+          .peekWorkspaceSessions(workspaceCwd, sessionId)
+          .find((row) => row.sessionId === sessionId);
+        return session && { workspaceCwd, session, stale: true };
+      })
     : entries;
   const renderableRows = [];
   for (const entry of candidates) {
