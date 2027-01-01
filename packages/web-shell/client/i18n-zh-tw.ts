@@ -3736,6 +3736,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'shell.result.empty': '無輸出',
   'shell.result.unavailable': '無法獲取此工具呼叫的輸出。',
   'shell.result.exited': (v) => `退出碼 ${v?.code}`,
+  'shell.wait.title': '定時等待',
+  'shell.wait.planned': '計畫時長',
+  'shell.wait.actual': '實際耗時',
   'shell.card.aborted': '已中止',
   'shell.card.timedOut': '已逾時',
   'shell.card.failed': '失敗',
@@ -5688,6 +5691,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     v?.compact
       ? `詢問 ${v.count ?? 0} 個問題`
       : `已詢問 ${v?.count ?? 0} 個問題`,
+  'toolGroup.summary.waited': (v) =>
+    `${v?.compact ? '' : '已'}等待 ${v?.count ?? 0} 次`,
   'toolGroup.summary.otherTools': (v) =>
     v?.compact
       ? `其他工具 ${v.count ?? 0} 次`
