@@ -234,6 +234,35 @@ describe('App — retained worktree restore', () => {
     }
   });
 
+  it('announces an unavailable restoration in the persistent live region', async () => {
+    const target = {
+      sessionId: 'session-1',
+      workspaceCwd: mockConnection.workspaceCwd,
+    };
+    const connection = Object.assign(mockConnection, {
+      status: 'error' as const,
+      sessionContext: { kind: 'workspace' as const, cwd: target.workspaceCwd },
+      retainedWorktree: target,
+    });
+    connection.capabilities.features = [];
+    try {
+      const { container } = renderApp({ language: 'zh-CN' });
+      await flush();
+      const text = '当前工作区没有可用的 Worktree 快照';
+      expect(
+        container.querySelector('[data-testid="retained-worktree-status"]')
+          ?.textContent,
+      ).toBe(text);
+      const banner = container.querySelector(
+        '[data-testid="retained-worktree"]',
+      );
+      expect(banner?.textContent).toContain(text);
+      expect(banner?.querySelector('button')).toBeNull();
+    } finally {
+      Reflect.deleteProperty(connection, 'retainedWorktree');
+    }
+  });
+
   it.each([
     [
       new DaemonHttpError(

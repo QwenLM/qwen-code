@@ -82,7 +82,7 @@ let container: HTMLDivElement;
 const openSessions = vi.fn();
 const loadSession = vi.fn();
 
-function renderSidebar(canOpenSessionsOverview = true): void {
+function renderSidebar(): void {
   act(() => {
     root.render(
       <I18nProvider language="en">
@@ -93,7 +93,7 @@ function renderSidebar(canOpenSessionsOverview = true): void {
           onOpenDaemonStatus={() => {}}
           onOpenScheduledTasks={() => {}}
           onOpenGoals={() => {}}
-          canOpenSessionsOverview={canOpenSessionsOverview}
+          canOpenSessionsOverview={true}
           onOpenSessions={openSessions}
           onOpenSplitView={() => {}}
           onNewSession={() => false}
