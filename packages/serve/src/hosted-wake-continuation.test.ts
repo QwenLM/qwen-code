@@ -210,13 +210,17 @@ describe('durable wake continuation', () => {
     ))!;
     const read = managed.resources.read.bind(managed.resources);
     let reads = 0;
+    const fault = new Error('temporary context read failure');
     vi.spyOn(managed.resources, 'read').mockImplementation(async (ref) => {
-      if (++reads === 2) throw new Error('temporary context read failure');
+      if (++reads === 2) throw fault;
       return read(ref);
     });
-    await expect(
-      readHostedWakeContinuation(managed, turnId),
-    ).rejects.toBeInstanceOf(MonitorWakeTransientReadError);
+    const failure = await readHostedWakeContinuation(managed, turnId).catch(
+      (cause: unknown) => cause,
+    );
+    expect(failure).toBeInstanceOf(MonitorWakeTransientReadError);
+    // The pump decides by the cause whether a later read can succeed.
+    expect((failure as Error).cause).toBe(fault);
     expect(pending()).toEqual([notification, turnId]);
   });
 

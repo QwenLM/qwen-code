@@ -568,14 +568,13 @@ class WorkspaceFileProcessTest {
     @Test
     void gitIdentityUsesTheSameGitHomeAndPathAsLiveRequests() {
         var command = List.of(nodePath(), "-p", "JSON.stringify([process.env.HOME, process.env.PATH])");
-        byte[] input = {'\n'};
-        var live = HostCommandRunner.run(command, input, Duration.ofSeconds(5));
-        var identity = HostCommandRunner.runGitIdentity(command, input);
+        var live = HostCommandRunner.probe(command, Duration.ofSeconds(5));
+        var identity = HostCommandRunner.runGitIdentity(command, new byte[0]);
         assertThat(live.exitCode()).isZero();
         assertThat(identity.exitCode()).isZero();
         assertThat(identity.stdout()).isEqualTo(live.stdout());
         var keysRun = HostCommandRunner.runGitIdentity(
-                List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), input);
+                List.of(nodePath(), "-p", "Object.keys(process.env).sort().join(',')"), new byte[0]);
         assertThat(keysRun.exitCode()).isZero();
         var allowedKeys = Set.of("path", "home", "systemroot");
         for (String key : new String(keysRun.stdout(), StandardCharsets.UTF_8).trim().split(",")) {
@@ -612,8 +611,8 @@ class WorkspaceFileProcessTest {
     }
 
     private static String nodePath() {
-        var result = HostCommandRunner.run(List.of(System.getProperty("node.executable", "node"),
-                "-p", "process.execPath"), new byte[]{'\n'}, Duration.ofSeconds(5));
+        var result = HostCommandRunner.probe(List.of(System.getProperty("node.executable", "node"),
+                "-p", "process.execPath"), Duration.ofSeconds(5));
         assertThat(result.exitCode()).isZero();
         return new String(result.stdout(), java.nio.charset.StandardCharsets.UTF_8).strip();
     }

@@ -824,6 +824,10 @@ import { Button } from './components/ui/button';
 import * as subSessionsTabs from './App-parent-sub-session-overview';
 import { isDesktopShell, openExternalUrl } from './utils/externalOpen';
 import {
+  DESKTOP_PANEL_TAB_KINDS,
+  writeUiPreference,
+} from './config/desktop-ui-preferences';
+import {
   installWebShellShadowStyles,
   resolveWebShellShadowDom,
   type WebShellShadowDom,
@@ -2135,10 +2139,7 @@ function readSidebarCollapsed(defaultCollapsed: boolean): boolean {
 
 function writeSidebarCollapsed(collapsed: boolean): void {
   try {
-    window.localStorage.setItem(
-      SIDEBAR_COLLAPSED_STORAGE_KEY,
-      String(collapsed),
-    );
+    writeUiPreference(SIDEBAR_COLLAPSED_STORAGE_KEY, String(collapsed));
   } catch {
     // localStorage can be unavailable in private or embedded contexts.
   }
@@ -2179,7 +2180,7 @@ function writeStoredBooleanMap(
       if (!oldestSessionKey) break;
       delete value[oldestSessionKey];
     }
-    window.localStorage.setItem(key, JSON.stringify({ v: 1, ...value }));
+    writeUiPreference(key, JSON.stringify({ v: 1, ...value }));
   } catch (error) {
     console.warn(
       '[web-shell] failed to persist environment panel state:',
@@ -3041,6 +3042,26 @@ function readStoredArtifactPanelStates(
   return {};
 }
 
+function desktopPanelStates(
+  states: Record<string, ArtifactPanelPersistedState>,
+) {
+  const result: Record<string, ArtifactPanelPersistedState> = {};
+  for (const [key, state] of Object.entries(states)) {
+    const tabs = state.tabs.filter((tab) =>
+      DESKTOP_PANEL_TAB_KINDS.has(tab.kind),
+    );
+    if (!tabs.length) continue;
+    result[key] = {
+      open: state.open,
+      activeTabId: tabs.some((tab) => tab.id === state.activeTabId)
+        ? state.activeTabId
+        : null,
+      tabs,
+    };
+  }
+  return JSON.stringify({ v: 1, ...result });
+}
+
 function writeStoredArtifactPanelStates(
   key: string,
   states: Record<string, ArtifactPanelPersistedState>,
@@ -3052,7 +3073,9 @@ function writeStoredArtifactPanelStates(
     )) {
       delete states[evictedKey];
     }
-    window.localStorage.setItem(key, JSON.stringify({ v: 1, ...states }));
+    writeUiPreference(key, JSON.stringify({ v: 1, ...states }), () =>
+      desktopPanelStates(states),
+    );
   } catch (error) {
     console.warn('[web-shell] failed to persist right panel state:', error);
   }
@@ -3075,7 +3098,7 @@ function readChatWidthMode(): ChatWidthMode {
 
 function writeChatWidthMode(mode: ChatWidthMode): void {
   try {
-    window.localStorage.setItem(CHAT_WIDTH_STORAGE_KEY, mode);
+    writeUiPreference(CHAT_WIDTH_STORAGE_KEY, mode);
   } catch {
     // localStorage can be unavailable in private or embedded contexts.
   }
