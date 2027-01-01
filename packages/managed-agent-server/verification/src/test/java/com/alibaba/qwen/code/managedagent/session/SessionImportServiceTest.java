@@ -502,6 +502,19 @@ public class SessionImportServiceTest {
                     assertThat(ex.getStatus()).isEqualTo(409);
                     assertThat(ex.getCode()).isEqualTo("workspace_execution_unavailable");
                 });
+
+        // The refusal is bound to the compiled mode: a pinned Shell definition
+        // that starts from an asking policy stays importable (#13271).
+        String askingShellDefinition = "{\"instructions\":\"You are a shell agent.\","
+                + "\"permission_policy\":{\"approval_mode\":\"default\"},"
+                + "\"tools\":[{\"type\":\"hosted_profile\",\"profile\":\""
+                + WorkspaceToolProfiles.EXTERNAL_SHELL + "\"}]}";
+        when(definitions.latest(TENANT, "shell-agent-asking")).thenReturn(Optional.of(
+                new DefinitionRevision("shell-agent-asking", 4L, "f".repeat(64), askingShellDefinition, 100L)));
+        InitiateView pinnedAsking = service.initiate(TENANT, ACTOR, "ext-shell-pinned-default", new InitiateRequest(
+                "shell-agent-asking", null, null, new WorkspaceSelection("ws-ext-shell", "."),
+                null, null, SessionImportService.SOURCE_FORMAT_V1, 64L, null, null));
+        assertThat(pinnedAsking.view().phase()).isEqualTo("awaiting_upload");
     }
 
     @Test
