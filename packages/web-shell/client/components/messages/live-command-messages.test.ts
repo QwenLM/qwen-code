@@ -26,6 +26,7 @@ describe('live-command i18n catalog parity & transcript stub', () => {
     expect(enKeys).toEqual([
       'runningCommands.live.background',
       'runningCommands.live.outputAge',
+      'runningCommands.live.packages',
       'runningCommands.live.remaining',
       'runningCommands.live.running',
       'runningCommands.live.waiting',

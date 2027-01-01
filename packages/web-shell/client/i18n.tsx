@@ -6689,6 +6689,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'The workspace no longer matches. Check the original workspace and session directory.',
         'worktreeRestore.session':
           'The session could not be uniquely located in the active list. Refresh the list and check archived sessions.',
+        'worktreeRestore.superseded':
+          'This worktree session was replaced by a newer session. Refresh the session list and open the replacement session.',
         'worktreeRestore.checkout':
           'The worktree is missing or inaccessible. Check the original directory and its permissions.',
         'worktreeRestore.integrity':
