@@ -288,6 +288,7 @@ describe('handleWorkspaceModelProvidersReload', () => {
     ]);
     const cancelActiveTurn = vi.fn(async () => {});
     const stopBackgroundTasks = vi.fn(async () => {});
+    const resetModelRouting = vi.fn();
     const emitModelUpdate = vi.fn();
 
     await expect(
@@ -298,6 +299,7 @@ describe('handleWorkspaceModelProvidersReload', () => {
           getSessionConfig: (id) => map.get(id),
           cancelActiveTurn,
           stopBackgroundTasks,
+          resetModelRouting,
           emitModelUpdate,
         },
       ),
@@ -305,6 +307,11 @@ describe('handleWorkspaceModelProvidersReload', () => {
       configsRefreshed: 3,
       configsFailed: 0,
     });
+
+    expect(resetModelRouting).toHaveBeenCalledTimes(3);
+    expect(resetModelRouting).toHaveBeenCalledWith('sub-prefix');
+    expect(resetModelRouting).toHaveBeenCalledWith('sub-auth');
+    expect(resetModelRouting).toHaveBeenCalledWith('custom');
 
     expect(cancelActiveTurn).toHaveBeenCalledTimes(2);
     expect(cancelActiveTurn).toHaveBeenCalledWith('sub-prefix');
@@ -346,7 +353,8 @@ describe('handleWorkspaceModelProvidersReload', () => {
               protocol: 'openai',
               routing: {
                 summary: 'qwen-subscription/qwen3.8-max',
-                subagent: 'removed-model',
+                subagent: 'qwen3.8-flash',
+                stalePurpose: 'removed-model',
               },
             },
           },
@@ -383,6 +391,7 @@ describe('handleWorkspaceModelProvidersReload', () => {
         'qwen-subscription': expect.objectContaining({
           routing: {
             summary: 'qwen-subscription/qwen3.8-max',
+            subagent: 'qwen3.8-flash',
             utility: 'qwen3.8-flash',
             session_title: 'qwen3.8-flash',
             compact: 'qwen3.8-max',

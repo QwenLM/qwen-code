@@ -16,6 +16,7 @@ import {
   type BashUnifiedTask,
   type UnifiedTask,
 } from '@qwen-code/core';
+import { normalizeSessionId } from '../session-id.js';
 
 const MAX_SHELL_ROOT_SAMPLES = 32;
 // ExecutionLifecycleService allocates synthetic IDs starting here when an OS
@@ -25,6 +26,37 @@ const NON_PROCESS_EXECUTION_ID_START = 2_000_000_000;
 export interface LiveSessionTasksEntry {
   readonly sessionId: string;
   readonly tasks: readonly UnifiedTask[];
+}
+
+export interface SessionTaskSource {
+  readonly getActiveSessionIds: () => readonly string[];
+  readonly getCanonicalSessionId: (sessionId: string) => string;
+  readonly getSessionTasks: (
+    sessionId: string,
+  ) => readonly UnifiedTask[] | undefined;
+}
+
+export function collectSessionTasksForResource(
+  source: SessionTaskSource,
+): LiveSessionTasksEntry[] {
+  const entries: LiveSessionTasksEntry[] = [];
+  for (const sessionId of source.getActiveSessionIds()) {
+    try {
+      const allTasks = source.getSessionTasks(sessionId);
+      if (!allTasks) continue;
+      const canonicalId = source.getCanonicalSessionId(sessionId);
+      const tasks = allTasks.filter(
+        (task) =>
+          task.sessionId === undefined ||
+          task.sessionId === 'default' ||
+          normalizeSessionId(task.sessionId) === canonicalId,
+      );
+      entries.push({ sessionId, tasks });
+    } catch {
+      continue;
+    }
+  }
+  return entries;
 }
 
 export interface WorkspaceResourceHandlerOptions {
@@ -89,7 +121,13 @@ function sampleShellRoots(
   for (const { sessionId, tasks } of options.listSessionTasks()) {
     for (const task of tasks) {
       if (samples.length >= MAX_SHELL_ROOT_SAMPLES) return samples;
-      if (!isBashTask(task) || !isActiveStatus(task.status)) continue;
+      if (
+        !isBashTask(task) ||
+        task.kind === 'monitor' ||
+        !isActiveStatus(task.status)
+      ) {
+        continue;
+      }
       const pid = resolveShellOsPid(task);
       if (pid === undefined || seenPids.has(pid)) continue;
       seenPids.add(pid);

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
 import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import type { BashUnifiedTask, UnifiedTask } from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +12,10 @@ import {
   disposeCreatedQwenAcpServers,
   setupQwenAcpServer,
 } from '../qwen-acp-server.test-helpers.js';
-import { createWorkspaceResourceHandler } from './workspace-resource.js';
+import {
+  collectSessionTasksForResource,
+  createWorkspaceResourceHandler,
+} from './workspace-resource.js';
 
 function makeBashTask(
   overrides: Partial<BashUnifiedTask> & { osPid?: number } = {},
@@ -77,6 +81,7 @@ describe('createWorkspaceResourceHandler', () => {
       [505, procStatus({ ppid: 500, state: 'X (dead)', vmRssKb: 100 })],
       [606, procStatus({ ppid: 500, vmRssKb: 512 })],
       [707, procStatus({ ppid: 500, vmRssKb: 0 })],
+      [909, procStatus({ ppid: 500, vmRssKb: 256 })],
       [2_000_000_099, procStatus({ ppid: 500, vmRssKb: 64 })],
     ]);
     const readProcStatus = vi.fn((pid: number) => statusByPid.get(pid));
@@ -117,6 +122,14 @@ describe('createWorkspaceResourceHandler', () => {
               id: 'b-done',
               executionId: 606,
               status: 'completed',
+            }),
+            // Monitor tasks share type='local_bash' but must not be reported as shell roots.
+            makeBashTask({
+              id: 'b-monitor',
+              kind: 'monitor',
+              executionId: 909,
+              ownerAgentId: 'agent-alpha',
+              toolUseId: 'call-monitor',
             }),
             // Non-bash tasks are ignored.
             {
@@ -196,50 +209,123 @@ describe('createWorkspaceResourceHandler', () => {
     expect(capped.shellRoots![31]?.pid).toBe(1031);
   });
 
-  it('wires workspaceResource on QwenAcpServer and ignores uninitialized task registries', async () => {
-    const { server, manager } = setupQwenAcpServer();
-    const sessionId = '11111111-1111-4111-8111-11111111111a';
-    Object.assign(manager, {
-      getActiveSessionIds: () => [sessionId, 'broken-session'],
-      get: (id: string) =>
-        id === sessionId
-          ? {
-              requireConfig: () => ({ getSessionId: () => sessionId }),
-              taskRegistry: {
-                all: () => [
-                  makeBashTask({
-                    id: 'b-own',
-                    sessionId,
-                    executionId: 12345,
-                  }),
-                  makeBashTask({
-                    id: 'b-foreign',
-                    sessionId: '22222222-2222-4222-8222-22222222222b',
-                    executionId: 12346,
-                  }),
-                ],
-              },
-            }
-          : {
-              requireConfig: () => ({ getSessionId: () => id }),
-              taskRegistry: {
-                all: () => {
-                  throw new Error('registry tearing down');
-                },
-              },
-            },
+  it('filters foreign session tasks and isolates throwing sessions in collectSessionTasksForResource', () => {
+    const sessionA = '11111111-1111-4111-8111-11111111111a';
+    const sessionB = '22222222-2222-4222-8222-22222222222b';
+    const ownTask = makeBashTask({
+      id: 'b-own',
+      sessionId: sessionA.toUpperCase(),
+      executionId: 101,
+    });
+    const defaultTask = makeBashTask({
+      id: 'b-default',
+      sessionId: 'default',
+      executionId: 102,
+    });
+    const unassignedTask = makeBashTask({
+      id: 'b-unassigned',
+      sessionId: undefined,
+      executionId: 103,
+    });
+    const foreignTask = makeBashTask({
+      id: 'b-foreign',
+      sessionId: sessionB,
+      executionId: 104,
     });
 
-    const result = await server.extMethod(
-      SERVE_STATUS_EXT_METHODS.workspaceResource,
-      { cwd: process.cwd() },
-    );
-    expect(typeof result['rssBytes']).toBe('number');
-    expect(typeof result['cpuPercent']).toBe('number');
-    if (process.platform === 'linux') {
-      expect(Array.isArray(result['shellRoots'])).toBe(true);
-    } else {
-      expect(result['shellRoots']).toBeUndefined();
+    const entries = collectSessionTasksForResource({
+      getActiveSessionIds: () => [sessionA, 'broken-session'],
+      getCanonicalSessionId: (id) => id.toLowerCase(),
+      getSessionTasks: (id) => {
+        if (id === 'broken-session') {
+          throw new Error('registry tearing down');
+        }
+        return [ownTask, defaultTask, unassignedTask, foreignTask];
+      },
+    });
+
+    expect(entries).toEqual([
+      {
+        sessionId: sessionA,
+        tasks: [ownTask, defaultTask, unassignedTask],
+      },
+    ]);
+  });
+
+  it('wires workspaceResource on QwenAcpServer, filters foreign sessions, and ignores tearing-down registries', async () => {
+    const { server, manager } = setupQwenAcpServer();
+    const sessionId = '11111111-1111-4111-8111-11111111111a';
+    const foreignSessionId = '22222222-2222-4222-8222-22222222222b';
+    const ownChild =
+      process.platform === 'linux'
+        ? spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+            stdio: 'ignore',
+          })
+        : undefined;
+    const foreignChild =
+      process.platform === 'linux'
+        ? spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+            stdio: 'ignore',
+          })
+        : undefined;
+
+    try {
+      const ownPid = ownChild?.pid ?? 12345;
+      const foreignPid = foreignChild?.pid ?? 12346;
+      Object.assign(manager, {
+        getActiveSessionIds: () => [sessionId, 'broken-session'],
+        get: (id: string) =>
+          id === sessionId
+            ? {
+                requireConfig: () => ({ getSessionId: () => sessionId }),
+                taskRegistry: {
+                  all: () => [
+                    makeBashTask({
+                      id: 'b-own',
+                      sessionId,
+                      executionId: ownPid,
+                      toolUseId: 'call-own',
+                    }),
+                    makeBashTask({
+                      id: 'b-foreign',
+                      sessionId: foreignSessionId,
+                      executionId: foreignPid,
+                      toolUseId: 'call-foreign',
+                    }),
+                  ],
+                },
+              }
+            : {
+                requireConfig: () => ({ getSessionId: () => id }),
+                taskRegistry: {
+                  all: () => {
+                    throw new Error('registry tearing down');
+                  },
+                },
+              },
+      });
+
+      const result = await server.extMethod(
+        SERVE_STATUS_EXT_METHODS.workspaceResource,
+        { cwd: process.cwd() },
+      );
+      expect(typeof result['rssBytes']).toBe('number');
+      expect(typeof result['cpuPercent']).toBe('number');
+      if (process.platform === 'linux') {
+        expect(result['shellRoots']).toEqual([
+          expect.objectContaining({
+            pid: ownPid,
+            sessionId,
+            agentId: null,
+            callId: 'call-own',
+          }),
+        ]);
+      } else {
+        expect(result['shellRoots']).toBeUndefined();
+      }
+    } finally {
+      ownChild?.kill('SIGKILL');
+      foreignChild?.kill('SIGKILL');
     }
   });
 });

@@ -7,7 +7,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SettingsService } from '@qwen-code/resource';
+import type { LoadedSettingsFile, SettingsService } from '@qwen-code/resource';
 import { describe, expect, it } from 'vitest';
 import { QwenSettingsService } from './settings-preparation.js';
 
@@ -138,9 +138,15 @@ describe('QwenSettingsService auxiliary model routing hot-sync', () => {
     }
   });
 
-  it('ignores workspace fastModel and compactionModel when the workspace is untrusted', () => {
+  it('ignores workspace settings.json and settings.local.json auxiliary models when the workspace is untrusted', () => {
     const fixture = createFixture(false);
     try {
+      const localFile = join(
+        fixture.root,
+        'repo',
+        '.qwen',
+        'settings.local.json',
+      );
       writeFileSync(
         fixture.userFile,
         JSON.stringify({
@@ -159,6 +165,13 @@ describe('QwenSettingsService auxiliary model routing hot-sync', () => {
       );
       writeFileSync(
         fixture.projectFile,
+        JSON.stringify({
+          fastModel: 'openai:gpt-4o-mini',
+          compactionModel: 'openai:gpt-4o-mini',
+        }),
+      );
+      writeFileSync(
+        localFile,
         JSON.stringify({
           fastModel: 'openai:gpt-4o-mini',
           compactionModel: 'openai:gpt-4o-mini',
@@ -334,6 +347,157 @@ describe('QwenSettingsService auxiliary model routing hot-sync', () => {
         utility: 'gpt-4o',
         session_title: 'gpt-4o',
         summary: 'gpt-4o',
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('preserves lower-layer routing when a higher-layer selector is unresolvable', () => {
+    const fixture = createFixture(true);
+    try {
+      writeFileSync(
+        fixture.userFile,
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'gpt-4o', baseUrl: 'https://api.example/v1', envKey: 'K' },
+              {
+                id: 'gpt-4o-mini',
+                baseUrl: 'https://api.example/v1',
+                envKey: 'K',
+              },
+            ],
+          },
+          fastModel: 'openai:gpt-4o',
+          compactionModel: 'openai:gpt-4o-mini',
+        }),
+      );
+      writeFileSync(
+        fixture.projectFile,
+        JSON.stringify({
+          fastModel: 'openai:gpt-5-nonexistent',
+          compactionModel: 'qwen-subscription:qwen3-max',
+        }),
+      );
+
+      const loaded = fixture.resolve();
+      const providers = loaded.merged.providers as Record<
+        string,
+        { routing?: Record<string, string> }
+      >;
+      expect(providers['openai']?.routing).toEqual({
+        utility: 'gpt-4o',
+        session_title: 'gpt-4o',
+        summary: 'gpt-4o',
+        compact: 'gpt-4o-mini',
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('preserves same-layer explicit routing, removal-path explicit routing, flag precedence, and existing project providers', () => {
+    const fixture = createFixture(true);
+    try {
+      const localFile = join(
+        fixture.root,
+        'repo',
+        '.qwen',
+        'settings.local.json',
+      );
+      writeFileSync(
+        fixture.userFile,
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'gpt-4o', baseUrl: 'https://api.example/v1', envKey: 'K' },
+              {
+                id: 'gpt-4o-mini',
+                baseUrl: 'https://api.example/v1',
+                envKey: 'K',
+              },
+            ],
+          },
+          fastModel: 'openai:gpt-4o',
+        }),
+      );
+      writeFileSync(
+        fixture.projectFile,
+        JSON.stringify({
+          providers: {
+            anthropic: {
+              protocol: 'anthropic',
+              baseUrl: 'https://anthropic.example/v1',
+              apiKey: '${A}',
+              models: [{ model: 'claude-haiku' }],
+            },
+            openai: {
+              protocol: 'openai',
+              baseUrl: 'https://api.example/v1',
+              apiKey: '${K}',
+              models: [{ model: 'gpt-4o' }, { model: 'gpt-4o-mini' }],
+              routing: { utility: 'gpt-4o', summary: 'gpt-4o' },
+            },
+          },
+          fastModel: 'openai:gpt-4o-mini',
+        }),
+      );
+
+      // 1. Same-layer explicit routing (utility/summary = gpt-4o) survives same-layer fastModel (gpt-4o-mini).
+      const loaded = fixture.resolve();
+      const providers = () =>
+        loaded.merged.providers as Record<
+          string,
+          { routing?: Record<string, string> }
+        >;
+      expect(providers()['openai']?.routing).toEqual({
+        utility: 'gpt-4o',
+        summary: 'gpt-4o',
+        session_title: 'gpt-4o-mini',
+      });
+      // Project's own providers map was not mutated to add derived routing onto anthropic.
+      expect(
+        (
+          loaded.project.settings.providers as Record<
+            string,
+            { routing?: Record<string, string> }
+          >
+        )?.['anthropic']?.routing,
+      ).toBeUndefined();
+
+      // 2. Removal-path explicit guard: local sets fastModel to another provider (anthropic),
+      // while project explicitly pinned openai.routing.utility/summary = gpt-4o.
+      writeFileSync(
+        localFile,
+        JSON.stringify({
+          fastModel: 'anthropic:claude-haiku',
+        }),
+      );
+      loaded.reload({ rejectInvalid: true });
+      expect(providers()['openai']?.routing).toEqual({
+        utility: 'gpt-4o',
+        summary: 'gpt-4o',
+      });
+      expect(providers()['anthropic']?.routing).toEqual({
+        utility: 'claude-haiku',
+        session_title: 'claude-haiku',
+        summary: 'claude-haiku',
+      });
+
+      // 3. Flag layer overrides local fastModel.
+      const flagData = { fastModel: 'openai:gpt-4o-mini' };
+      loaded.setFlagSettings({
+        path: '<flag>',
+        settings: flagData,
+        originalSettings: flagData,
+        readOnly: true,
+      } as unknown as LoadedSettingsFile);
+      expect(providers()['anthropic']?.routing).toBeUndefined();
+      expect(providers()['openai']?.routing).toEqual({
+        utility: 'gpt-4o-mini',
+        session_title: 'gpt-4o-mini',
+        summary: 'gpt-4o-mini',
       });
     } finally {
       fixture.cleanup();

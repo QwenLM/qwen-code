@@ -208,6 +208,12 @@ function mergeAuxiliaryModelRouting(
     }
     if (winningIndex === -1) continue;
 
+    const winningMatch =
+      winningSelector === undefined
+        ? undefined
+        : findRoutingProvider(nextProviders, winningSelector);
+    if (winningSelector !== undefined && !winningMatch) continue;
+
     for (let i = 0; i < winningIndex; i += 1) {
       const lowerSelector = (activeLayers[i] as SettingsRoot)[key];
       if (
@@ -249,8 +255,6 @@ function mergeAuxiliaryModelRouting(
       }
     }
 
-    if (!winningSelector) continue;
-    const winningMatch = findRoutingProvider(nextProviders, winningSelector);
     if (!winningMatch) continue;
     const provider = nextProviders[winningMatch.id];
     if (!isRecord(provider)) continue;

@@ -251,7 +251,10 @@ import {
 } from './ext/vscode-direct.js';
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceReload } from './ext/workspace-reload.js';
-import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
+import {
+  collectSessionTasksForResource,
+  createWorkspaceResourceHandler,
+} from './ext/workspace-resource.js';
 import { mapSkillLevel } from './ext/workspace-skills-status.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import { PermissionCancellationTracker } from './permission-cancellation.js';
@@ -1186,30 +1189,14 @@ export class QwenAcpServer extends AcpServer {
         this.hiddenInheritedSessions.has(normalizeSessionId(sessionId)),
     };
     const workspaceResourceHandler = createWorkspaceResourceHandler({
-      listSessionTasks: () => {
-        const entries = [];
-        for (const sessionId of this.manager.getActiveSessionIds?.() ?? []) {
-          try {
-            const registry = this.getLiveTaskRegistry(
-              this.getLiveSession(sessionId),
-            );
-            if (!registry) continue;
-            const canonicalId = this.getLiveSessionCanonicalId(sessionId);
-            const tasks = registry
-              .all()
-              .filter(
-                (task) =>
-                  task.sessionId === undefined ||
-                  task.sessionId === 'default' ||
-                  normalizeSessionId(task.sessionId) === canonicalId,
-              );
-            entries.push({ sessionId, tasks });
-          } catch {
-            continue;
-          }
-        }
-        return entries;
-      },
+      listSessionTasks: () =>
+        collectSessionTasksForResource({
+          getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+          getCanonicalSessionId: (sessionId) =>
+            this.getLiveSessionCanonicalId(sessionId),
+          getSessionTasks: (sessionId) =>
+            this.getLiveTaskRegistry(this.getLiveSession(sessionId))?.all(),
+        }),
     });
     this.protocolHandlers = {
       [SERVE_STATUS_EXT_METHODS.channelPing]: async (request) =>
