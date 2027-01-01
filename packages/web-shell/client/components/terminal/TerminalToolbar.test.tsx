@@ -292,11 +292,13 @@ it('closes search from its X without discarding a visible preview', () => {
   act(() => term.element.dispatchEvent(paste));
   click('search');
   expect(host.querySelector('input')).not.toBeNull();
+  term.focus.mockClear();
   act(() =>
     host
       .querySelector<HTMLButtonElement>('[aria-label="common.close"]')!
       .click(),
   );
+  expect(term.focus).not.toHaveBeenCalled();
   expect(host.querySelector('input')).toBeNull();
   expect(host.querySelector('pre')?.textContent).toBe('a\nb');
   expect(document.activeElement).toBe(
@@ -312,6 +314,22 @@ it('closes search from its X without discarding a visible preview', () => {
       .click(),
   );
   expect(host.querySelector('input')).toBeNull();
+});
+
+it('keeps preview Cancel focused when the desktop search shortcut reopens search', () => {
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'a\nb' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  const cancel = host.querySelector<HTMLButtonElement>(
+    '[role="group"] button',
+  )!;
+  click('search');
+  expect(host.querySelector('input')).not.toBeNull();
+  expect(document.activeElement).toBe(cancel);
+  expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
+  expect(document.activeElement).toBe(cancel);
 });
 
 it('keeps desktop paste available while search is open', async () => {
@@ -390,7 +408,7 @@ it('keeps preview focus over search and returns to search when the preview close
   )!;
   expect(document.activeElement).toBe(cancel);
   click('search');
-  const search = host.querySelector('input')!;
+  expect(host.querySelector('input')).not.toBeNull();
   expect(document.activeElement).toBe(cancel);
   // Toggling search closed keeps the preview and Cancel; reopening keeps Cancel.
   click('search');
