@@ -55,6 +55,7 @@ export interface WorktreePreflightRemoveResult {
   readonly isLinkedWorktree: boolean;
   readonly canonicalRoot: string;
   readonly branch: string | null;
+  readonly supportsExpectedBranch?: boolean;
   readonly canRemove: boolean;
   readonly forceOverridable: boolean;
   readonly blockers: readonly WorktreeBlockerInfo[];
@@ -67,11 +68,18 @@ export interface WorktreePreflightRemoveResult {
   readonly alreadyRemoved?: boolean;
 }
 
-export interface WorktreeRemoveRequest {
-  readonly force?: boolean;
-  readonly deleteBranch?: boolean;
-  readonly forceDeleteBranch?: boolean;
-}
+export type WorktreeRemoveRequest = { readonly force?: boolean } & (
+  | {
+      readonly deleteBranch?: false;
+      readonly expectedBranch?: never;
+      readonly forceDeleteBranch?: false;
+    }
+  | {
+      readonly deleteBranch: true;
+      readonly expectedBranch: string;
+      readonly forceDeleteBranch?: boolean;
+    }
+);
 
 export interface WorktreeRemoveResult {
   readonly ok: true;
@@ -317,6 +325,9 @@ export function parseWorktreePreflightRemoveResult(
     dirtyCount,
     untrackedCount,
     unpushedCount,
+    ...(raw['supportsExpectedBranch'] === true
+      ? { supportsExpectedBranch: true }
+      : {}),
     ignoredCount: raw['ignoredCount'],
     scanComplete: raw['scanComplete'],
     ...(raw['workspaceUnbound'] === true ? { workspaceUnbound: true } : {}),
@@ -406,11 +417,13 @@ export function createWorkerWorktreeMethods(options: {
     async removeWorktree(workspaceId, request = {}, signal) {
       const body: Record<string, unknown> = { operation: 'remove' };
       if (request.force !== undefined) body['force'] = request.force;
-      if (request.deleteBranch !== undefined) {
-        body['deleteBranch'] = request.deleteBranch;
-      }
-      if (request.forceDeleteBranch !== undefined) {
-        body['forceDeleteBranch'] = request.forceDeleteBranch;
+      if (request.deleteBranch === true) {
+        if (!isValidWorktreeBranchName(request.expectedBranch)) {
+          throw new Error('Invalid worktree branch confirmation.');
+        }
+        body['deleteBranch'] = true;
+        body['expectedBranch'] = request.expectedBranch;
+        body['forceDeleteBranch'] = request.forceDeleteBranch === true;
       }
       const result = await postWorktree(workspaceId, body, signal);
       return parseWorktreeRemoveResult(result, invalidResponse);

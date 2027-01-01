@@ -149,6 +149,7 @@ export interface WorkerWorkspaceMessages {
   readonly removeWorktreeScanUnknown: string;
   readonly removeWorktreeAbsent: string;
   readonly removeWorktreeUnbound: string;
+  readonly branchDeleteUnavailable: string;
   readonly removeWorktreeChanged: string;
   readonly removeWorktreeRecheck: string;
   readonly removeWorktreeClose: string;
@@ -321,6 +322,8 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeUnbound: 'Workspace unbound.',
   removeWorktreeChanged:
     'Worktree status changed. Review the branch and confirm again.',
+  branchDeleteUnavailable:
+    'Branch deletion is unavailable. Worktree cleanup will keep the branch.',
   removeWorktreeRecheck: 'Recheck worktree',
   removeWorktreeClose: 'Close',
   removeWorktreeBranchKeptTitle: 'Worktree deleted; local branch kept',
@@ -509,6 +512,7 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeAbsent: '无法确认目录是否已删除。',
   removeWorktreeUnbound: '工作区已解绑。',
   removeWorktreeChanged: 'Worktree 状态已变化，请核对分支并重新确认。',
+  branchDeleteUnavailable: '当前不支持删除分支。清理 Worktree 时将保留分支。',
   removeWorktreeRecheck: '重新检查 Worktree',
   removeWorktreeClose: '关闭',
   removeWorktreeBranchKeptTitle: 'Worktree 已删除，本地分支已保留',
@@ -697,6 +701,7 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeAbsent: '無法確認目錄是否已刪除。',
   removeWorktreeUnbound: '工作區已解除繫結。',
   removeWorktreeChanged: 'Worktree 狀態已變更，請核對分支並重新確認。',
+  branchDeleteUnavailable: '目前不支援刪除分支。清理 Worktree 時將保留分支。',
   removeWorktreeRecheck: '重新檢查 Worktree',
   removeWorktreeClose: '關閉',
   removeWorktreeBranchKeptTitle: 'Worktree 已刪除，本機分支已保留',
@@ -895,6 +900,8 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeUnbound: 'ワークスペースの紐付けを解除しました。',
   removeWorktreeChanged:
     'ワークツリーの状態が変わりました。ブランチを確認し、再度承認してください。',
+  branchDeleteUnavailable:
+    'ブランチの削除は利用できません。ワークツリーを削除してもブランチは残ります。',
   removeWorktreeRecheck: 'ワークツリーを再確認',
   removeWorktreeClose: '閉じる',
   removeWorktreeBranchKeptTitle:
@@ -1098,6 +1105,8 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeUnbound: 'Рабочая область отвязана.',
   removeWorktreeChanged:
     'Состояние worktree изменилось. Проверьте ветку и подтвердите ещё раз.',
+  branchDeleteUnavailable:
+    'Удаление ветки недоступно. При удалении worktree ветка сохранится.',
   removeWorktreeRecheck: 'Проверить worktree ещё раз',
   removeWorktreeClose: 'Закрыть',
   removeWorktreeBranchKeptTitle: 'Worktree удалён; локальная ветка сохранена',
@@ -1293,6 +1302,8 @@ const AR_MESSAGES: WorkerWorkspaceMessages = {
   removeWorktreeAbsent: 'لم يتأكد حذف المجلد.',
   removeWorktreeUnbound: 'تم فك ربط مساحة العمل.',
   removeWorktreeChanged: 'تغيّرت حالة شجرة العمل. راجع الفرع وأكّد مجددًا.',
+  branchDeleteUnavailable:
+    'حذف الفرع غير متاح. سيُحتفظ بالفرع عند إزالة شجرة العمل.',
   removeWorktreeRecheck: 'إعادة فحص worktree',
   removeWorktreeClose: 'إغلاق',
   removeWorktreeBranchKeptTitle: 'تم حذف worktree والاحتفاظ بالفرع المحلي',

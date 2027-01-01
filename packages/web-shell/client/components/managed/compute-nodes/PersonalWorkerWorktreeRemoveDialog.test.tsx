@@ -21,6 +21,7 @@ function makePreflight(
     isLinkedWorktree: true,
     canonicalRoot: '/srv/git/.qwen-worker-worktrees/qwen-code/feat-dw5',
     branch: 'feat/dw5',
+    supportsExpectedBranch: true,
     canRemove: true,
     forceOverridable: true,
     blockers: [],
@@ -166,7 +167,7 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
 
     expect(removeWorktree).toHaveBeenCalledWith(
       'pw_fedcba9876543210',
-      { force: false, deleteBranch: false, forceDeleteBranch: false },
+      { force: false },
       expect.any(AbortSignal),
     );
     expect(onRemoved).toHaveBeenCalledTimes(1);
@@ -300,7 +301,7 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
 
     expect(removeWorktree).toHaveBeenCalledWith(
       'pw_fedcba9876543210',
-      { force: true, deleteBranch: false, forceDeleteBranch: false },
+      { force: true },
       expect.any(AbortSignal),
     );
   });
@@ -360,7 +361,12 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
 
     expect(removeWorktree).toHaveBeenCalledWith(
       'pw_fedcba9876543210',
-      { force: false, deleteBranch: true, forceDeleteBranch: false },
+      {
+        force: false,
+        deleteBranch: true,
+        forceDeleteBranch: false,
+        expectedBranch: 'feat/dw5',
+      },
       expect.any(AbortSignal),
     );
     // Dialog remains open to explain the unmerged branch was preserved
@@ -377,12 +383,10 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it('stops before deletion if the checked branch changes', async () => {
-    const check = vi
-      .fn()
-      .mockResolvedValueOnce(makePreflight())
-      .mockResolvedValue(makePreflight({ branch: 'other' }));
-    const remove = vi.fn();
+  async function renderBranchDialog(
+    check: () => Promise<WorktreePreflightRemoveResult>,
+    remove: ReturnType<typeof vi.fn>,
+  ) {
     await act(async () =>
       root.render(
         <I18nProvider language="en">
@@ -399,22 +403,151 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
       ),
     );
     await flushMicrotasks();
+  }
+
+  async function confirmBranchDeletion() {
     await act(async () => checkboxByLabel('Also delete local branch')!.click());
     await act(async () =>
       checkboxByLabel('Force-delete local branch')!.click(),
     );
     await act(async () => buttonByText('Delete worktree & unbind')!.click());
     await flushMicrotasks();
+  }
+
+  it('does not submit if the workspace disappears during the branch recheck', async () => {
+    let finish!: (preflight: WorktreePreflightRemoveResult) => void;
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce(makePreflight())
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    const remove = vi.fn();
+    await renderBranchDialog(check, remove);
+    await confirmBranchDeletion();
     expect(check).toHaveBeenCalledTimes(2);
-    expect(dialog().textContent).toContain('Worktree status changed');
-    expect(
-      checkboxByLabel('Also delete local branch "other"')!.getAttribute(
-        'aria-checked',
-      ),
-    ).toBe('false');
+    await act(async () => root.render(null));
+    finish(makePreflight());
+    await flushMicrotasks();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { supportsExpectedBranch: undefined },
+    { supportsExpectedBranch: false },
+    { branch: null },
+    { branch: 'HEAD' },
+    { branch: 'feat/../invalid' },
+    { branch: ' feat/task' },
+  ])('allows only directory cleanup for %j', async (overrides) => {
+    const check = vi.fn().mockResolvedValue(makePreflight(overrides));
+    const remove = vi.fn().mockResolvedValue({
+      ok: true,
+      worktreeRemoved: true,
+      branchDeleted: false,
+    });
+    await renderBranchDialog(check, remove);
+    expect(checkboxByLabel('Also delete local branch')).toBeUndefined();
+    expect(checkboxByLabel('Force-delete local branch')).toBeUndefined();
+    await act(async () => buttonByText('Delete worktree & unbind')!.click());
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove.mock.calls[0][1]).toStrictEqual({ force: false });
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { branch: 'other', supportsExpectedBranch: true },
+    { branch: null, supportsExpectedBranch: true },
+    { branch: 'feat/dw5', supportsExpectedBranch: undefined },
+  ])('stops before deletion on recheck change %j', async (latest) => {
+    const check = vi
+      .fn()
+      .mockResolvedValueOnce(makePreflight())
+      .mockResolvedValue(makePreflight(latest));
+    const remove = vi.fn();
+    await renderBranchDialog(check, remove);
+    await confirmBranchDeletion();
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(dialog().textContent).toContain(
+      latest.supportsExpectedBranch
+        ? 'Worktree status changed'
+        : 'Branch deletion is unavailable',
+    );
+    if (latest.branch === 'other') {
+      expect(
+        checkboxByLabel('Also delete local branch "other"')!.getAttribute(
+          'aria-checked',
+        ),
+      ).toBe('false');
+    } else {
+      expect(checkboxByLabel('Also delete local branch')).toBeUndefined();
+    }
     expect(checkboxByLabel('Force-delete local branch')).toBeUndefined();
     expect(remove).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [409, 'worktree_branch_changed', 'Worktree status changed'],
+    [
+      501,
+      'worktree_branch_delete_unsupported',
+      'Branch deletion is unavailable',
+    ],
+  ] as const)(
+    'clears branch consent on %i %s and keeps unbinding evidence',
+    async (status, code, notice) => {
+      const branch = 'Feat/原名-Case';
+      const confirmed = makePreflight({ branch });
+      const check = vi
+        .fn()
+        .mockResolvedValueOnce(confirmed)
+        .mockResolvedValueOnce(confirmed)
+        .mockResolvedValue(makePreflight({ branch: 'other' }));
+      const remove = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new WorkerGatewayClientError(status, code, 'rejected', {
+            workspaceUnbound: true,
+          }),
+        )
+        .mockResolvedValue({
+          ok: true,
+          worktreeRemoved: true,
+          branchDeleted: false,
+        });
+      await renderBranchDialog(check, remove);
+      expect(dialog().textContent).toContain(branch);
+      await confirmBranchDeletion();
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(remove.mock.calls[0][1]).toStrictEqual({
+        force: false,
+        deleteBranch: true,
+        forceDeleteBranch: true,
+        expectedBranch: branch,
+      });
+      expect(dialog().textContent).toContain(notice);
+      expect(dialog().textContent).toContain('Workspace unbound.');
+      expect(buttonByText('Delete worktree & unbind')!.disabled).toBe(true);
+      expect(check).toHaveBeenCalledTimes(2);
+      await act(async () => buttonByText('Recheck worktree')!.click());
+      await flushMicrotasks();
+      expect(check).toHaveBeenCalledTimes(3);
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(dialog().textContent).toContain('Workspace unbound.');
+      expect(
+        checkboxByLabel('Also delete local branch "other"')!.getAttribute(
+          'aria-checked',
+        ),
+      ).toBe('false');
+      expect(checkboxByLabel('Force-delete local branch')).toBeUndefined();
+      await act(async () => buttonByText('Delete worktree & unbind')!.click());
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(remove.mock.calls[1][1]).toStrictEqual({ force: false });
+    },
+  );
 
   it('sends forceDeleteBranch: true when both branch checkboxes are explicitly checked', async () => {
     const preflightRemoveWorktree = vi.fn().mockResolvedValue(makePreflight());
@@ -454,7 +587,12 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
 
     expect(removeWorktree).toHaveBeenCalledWith(
       'pw_fedcba9876543210',
-      { force: false, deleteBranch: true, forceDeleteBranch: true },
+      {
+        force: false,
+        deleteBranch: true,
+        forceDeleteBranch: true,
+        expectedBranch: 'feat/dw5',
+      },
       expect.any(AbortSignal),
     );
   });
@@ -698,7 +836,7 @@ describe('PersonalWorkerWorktreeRemoveDialog', () => {
 
       expect(removeWorktree).toHaveBeenLastCalledWith(
         'pw_fedcba9876543210',
-        { force: true, deleteBranch: false, forceDeleteBranch: false },
+        { force: true },
         expect.any(AbortSignal),
       );
     },

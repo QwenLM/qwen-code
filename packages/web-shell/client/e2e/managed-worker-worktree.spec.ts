@@ -3,15 +3,16 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { expect, test } from './utils/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', async ({
-  page,
-}, testInfo) => {
+async function openWorkerWorkspace(
+  page: Page,
+  scenario: 'legacy' | 'branch' | 'sync',
+) {
   const source = {
     workspaceId: 'pw_1234567890abcdef',
     displayName: 'Project',
@@ -28,7 +29,7 @@ test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', a
     sourceWorkspaceId: source.workspaceId,
     markerId: 'linked',
   };
-  const workspaces = [source];
+  const workspaces = scenario === 'branch' ? [source, linked] : [source];
   const operations: string[] = [];
   const dirty = {
     dirtyCount: 1,
@@ -70,7 +71,8 @@ test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', a
   );
   await page.route('**/api/agent/web-shell/v1/**', (route) => {
     const path = new URL(route.request().url()).pathname;
-    const data = workspaces.map(({ workspaceId, displayName }) => ({
+    const active = operations.includes('remove') ? [source] : workspaces;
+    const data = active.map(({ workspaceId, displayName }) => ({
       workspaceId,
       displayName,
       state: 'active',
@@ -143,6 +145,17 @@ test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', a
       if (body.operation === 'create') {
         expect(body.branchName).toBe('task');
         workspaces.push(linked);
+        if (scenario === 'sync')
+          return route.fulfill({
+            status: 502,
+            json: {
+              error: {
+                code: 'worker_gateway_request_failed',
+                message: 'Sync failed',
+                details: { workspaceBound: true },
+              },
+            },
+          });
         return route.fulfill({
           json: {
             workspace: linked,
@@ -154,41 +167,66 @@ test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', a
       }
     }
     expect(path).toContain(`/${linked.workspaceId}/worktree`);
+    const branch = scenario === 'branch' && retry ? 'feature/Next' : 'task';
+    const blocked = scenario === 'legacy' && retry;
     if (body.operation === 'preflightRemove')
       return route.fulfill({
         json: {
           isLinkedWorktree: true,
           canonicalRoot: linked.canonicalRoot,
-          branch: 'task',
-          canRemove: !retry,
-          forceOverridable: retry,
+          branch,
+          ...(scenario === 'branch' ? { supportsExpectedBranch: true } : {}),
+          canRemove: !blocked,
+          forceOverridable: blocked,
           blockers: [],
           dirtyCount: 0,
           untrackedCount: 0,
           unpushedCount: 0,
           ignoredCount: 0,
           scanComplete: true,
-          ...(retry ? dirty : {}),
+          ...(blocked ? dirty : {}),
         },
       });
     expect(body.operation).toBe('remove');
-    expect(body.force ?? false).toBe(retry);
-    expect(body.deleteBranch ?? false).toBe(false);
-    expect(body.forceDeleteBranch ?? false).toBe(false);
-    if (!retry)
-      return route.fulfill({
-        status: 409,
-        json: {
-          error: { code: 'worktree_dirty', message: 'Changed', details: dirty },
-        },
-      });
+    expect(body.force ?? false).toBe(blocked);
+    if (scenario === 'branch') {
+      expect(body.deleteBranch).toBe(true);
+      expect(body.expectedBranch).toBe(branch);
+      expect(body.forceDeleteBranch ?? false).toBe(!retry);
+      if (!retry)
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'worktree_branch_changed',
+              message: 'HEAD moved',
+              details: { workspaceUnbound: true },
+            },
+          },
+        });
+    } else {
+      expect(body).not.toHaveProperty('expectedBranch');
+      expect(body).not.toHaveProperty('deleteBranch');
+      expect(body).not.toHaveProperty('forceDeleteBranch');
+      if (!retry)
+        return route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'worktree_dirty',
+              message: 'Changed',
+              details: dirty,
+            },
+          },
+        });
+    }
     workspaces.pop();
     return route.fulfill({
       json: {
         ok: true,
         workspaceUnbound: true,
         worktreeRemoved: true,
-        branchDeleted: false,
+        branchDeleted: scenario === 'branch',
       },
     });
   });
@@ -198,6 +236,20 @@ test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', a
   await expect(
     page.getByRole('button', { name: /Project Managed Build node/ }),
   ).toBeVisible();
+  return {
+    menu,
+    operations,
+    dialog: page.getByRole('dialog', { name: /worktree/i }),
+  };
+}
+
+test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', async ({
+  page,
+}, testInfo) => {
+  const { menu, operations, dialog } = await openWorkerWorkspace(
+    page,
+    'legacy',
+  );
   await menu('Project').click();
   await expect(
     page.getByRole('menuitem', { name: 'Remove workspace' }),
@@ -212,7 +264,6 @@ test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', a
   await page
     .getByRole('menuitem', { name: /Create isolated worktree/ })
     .click();
-  const dialog = page.getByRole('dialog', { name: /worktree/i });
   await dialog.getByLabel('New branch name').fill('task');
   await dialog.getByLabel(/Workspace display name/).fill('Isolated');
   await page.screenshot({
@@ -231,9 +282,19 @@ test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', a
     page.getByRole('menuitem', { name: 'Remove workspace' }),
   ).toBeVisible();
   await page.getByRole('menuitem', { name: /Delete worktree/ }).click();
-  await dialog
-    .getByRole('button', { name: 'Delete worktree & unbind' })
-    .click();
+  const cleanup = dialog.getByRole('button', {
+    name: 'Delete worktree & unbind',
+  });
+  await expect(cleanup).toBeEnabled();
+  await page.screenshot({
+    animations: 'disabled',
+    path: testInfo.outputPath('legacy.png'),
+  });
+  await expect(
+    dialog.getByRole('checkbox', { name: /delete local branch/i }),
+  ).toHaveCount(0);
+  await expect(dialog).toContainText('Branch deletion is unavailable');
+  await cleanup.click();
   await expect(dialog).toContainText('Workspace unbound.');
   await expect(dialog).toContainText(
     '1 modified file · 2 untracked files · 3 unpushed commits · 4 ignored files',
@@ -278,4 +339,92 @@ test('creates a Worker worktree and rechecks cleanup after a conflict @smoke', a
     'preflightRemove',
     'remove',
   ]);
+});
+
+test('confirms the exact Worker branch again after HEAD moves @smoke', async ({
+  page,
+}, testInfo) => {
+  const { menu, operations, dialog } = await openWorkerWorkspace(
+    page,
+    'branch',
+  );
+  await menu('Isolated').click();
+  await page.getByRole('menuitem', { name: /Delete worktree/ }).click();
+  const submit = dialog.getByRole('button', {
+    name: 'Delete worktree & unbind',
+  });
+  await dialog
+    .getByRole('checkbox', { name: /Also delete local branch "task"/ })
+    .check();
+  const forceBranch = dialog.getByRole('checkbox', {
+    name: /Force-delete local branch/,
+  });
+  await forceBranch.check();
+  await page.screenshot({
+    animations: 'disabled',
+    path: testInfo.outputPath('confirmed.png'),
+  });
+  await submit.click();
+  await expect(dialog).toContainText('Workspace unbound.');
+  await expect(dialog).toContainText('Worktree status changed');
+  await expect(submit).toBeDisabled();
+  await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+  await page.screenshot({
+    animations: 'disabled',
+    path: testInfo.outputPath('branch-changed.png'),
+  });
+  await dialog.getByRole('button', { name: 'Recheck worktree' }).click();
+  const next = dialog.getByRole('checkbox', {
+    name: /Also delete local branch "feature\/Next"/,
+  });
+  await expect(next).toBeVisible();
+  await expect(next).not.toBeChecked();
+  await expect(forceBranch).toHaveCount(0);
+  await expect(dialog).toContainText('Workspace unbound.');
+  expect(operations).toEqual([
+    'preflightRemove',
+    'preflightRemove',
+    'remove',
+    'preflightRemove',
+  ]);
+  await next.check();
+  await expect(forceBranch).not.toBeChecked();
+  await submit.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(menu('Isolated')).toHaveCount(0);
+  await expect(menu('Project')).toBeVisible();
+  expect(operations).toEqual([
+    'preflightRemove',
+    'preflightRemove',
+    'remove',
+    'preflightRemove',
+    'preflightRemove',
+    'remove',
+  ]);
+});
+
+test('refreshes an already bound Worker workspace after a sync error @smoke', async ({
+  page,
+}, testInfo) => {
+  const { menu, operations, dialog } = await openWorkerWorkspace(page, 'sync');
+  await menu('Project').click();
+  await page
+    .getByRole('menuitem', { name: /Create isolated worktree/ })
+    .click();
+  await dialog.getByLabel('New branch name').fill('task');
+  await dialog.getByRole('button', { name: 'Create worktree' }).click();
+  await expect(dialog).toContainText('Workspace already bound');
+  await expect(
+    dialog.getByRole('button', { name: 'Create worktree' }),
+  ).toHaveCount(0);
+  await page.screenshot({
+    animations: 'disabled',
+    path: testInfo.outputPath('bound.png'),
+  });
+  await dialog
+    .getByRole('button', { name: 'Close', exact: true })
+    .last()
+    .click();
+  await expect(menu('Isolated')).toBeVisible();
+  expect(operations).toEqual(['inspect', 'create']);
 });

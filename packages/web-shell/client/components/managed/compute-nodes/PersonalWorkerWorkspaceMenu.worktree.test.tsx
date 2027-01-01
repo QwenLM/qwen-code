@@ -215,6 +215,8 @@ describe('PersonalWorkerWorkspaceMenu worktree integration', () => {
     await flushMicrotasks();
 
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('Branch deletion is unavailable');
+    expect(dialog.textContent).not.toContain('Also delete local branch');
     const submit = Array.from(
       dialog.querySelectorAll<HTMLButtonElement>('button'),
     ).find((btn) => btn.textContent?.includes('Delete worktree & unbind'))!;
@@ -225,7 +227,7 @@ describe('PersonalWorkerWorkspaceMenu worktree integration', () => {
 
     expect(catalog.removeWorktree).toHaveBeenCalledWith(
       workspaceId,
-      { force: false, deleteBranch: false, forceDeleteBranch: false },
+      { force: false },
       expect.any(AbortSignal),
     );
     expect(catalog.notifyWorkspaceRemoved).toHaveBeenCalledWith(workspaceId);

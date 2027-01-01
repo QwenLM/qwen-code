@@ -39,6 +39,7 @@ import {
 } from './worker-gateway-client';
 import {
   extractWorktreeErrorDetails,
+  isValidWorktreeBranchName,
   withWorktreeTimeout,
   type WorktreeBlockerInfo,
   type WorktreePreflightRemoveResult,
@@ -94,7 +95,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
   const [preflightNonce, setPreflightNonce] = useState(0);
 
   const [forceRemove, setForceRemove] = useState(false);
-  const [deleteBranch, setDeleteBranch] = useState(false);
+  const [expectedBranch, setExpectedBranch] = useState<string>();
   const [forceDeleteBranch, setForceDeleteBranch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -170,7 +171,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
     setPreflightError(null);
     setUnsupported(false);
     setForceRemove(false);
-    setDeleteBranch(false);
+    setExpectedBranch(undefined);
     setForceDeleteBranch(false);
     setSubmitError(null);
     setConflict(undefined);
@@ -210,6 +211,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
 
     return () => {
       controller.abort();
+      submitControllerRef.current?.abort();
     };
   }, [open, workspaceId, preflightRemoveWorktree, preflightNonce]);
 
@@ -261,12 +263,14 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
       scan.ignoredCount,
     );
 
-  const showBranchOptions = Boolean(
-    preflight &&
-      !hasHardBlocker &&
-      preflight.branch &&
-      !preflight.alreadyRemoved,
-  );
+  const deletableBranch =
+    preflight?.supportsExpectedBranch === true &&
+    !hasHardBlocker &&
+    !preflight.alreadyRemoved &&
+    preflight.branch &&
+    isValidWorktreeBranchName(preflight.branch)
+      ? preflight.branch
+      : undefined;
 
   const canSubmit = Boolean(
     !preflightLoading &&
@@ -275,6 +279,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
       !preflightError &&
       !completedResult &&
       !conflict &&
+      (expectedBranch === undefined || expectedBranch === deletableBranch) &&
       preflight &&
       !hasHardBlocker &&
       (!needsForce || forceRemove),
@@ -286,11 +291,8 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
     setSubmitError(null);
     const controller = new AbortController();
     submitControllerRef.current = controller;
-    const requestedDeleteBranch = showBranchOptions && deleteBranch;
-    const requestedForceDeleteBranch =
-      requestedDeleteBranch && forceDeleteBranch;
     try {
-      if (requestedDeleteBranch) {
+      if (expectedBranch) {
         const latest = await withWorktreeTimeout(controller.signal, (signal) =>
           preflightRemoveWorktree(workspaceId, signal),
         );
@@ -299,20 +301,23 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
         if (JSON.stringify(latest) !== JSON.stringify(preflight)) {
           setPreflight(latest);
           setForceRemove(false);
-          setDeleteBranch(false);
+          setExpectedBranch(undefined);
           setForceDeleteBranch(false);
-          setSubmitError(copy.removeWorktreeChanged);
+          setSubmitError(
+            latest.supportsExpectedBranch === true
+              ? copy.removeWorktreeChanged
+              : copy.branchDeleteUnavailable,
+          );
           return;
         }
       }
+      const force = needsForce && forceRemove;
       const result = await withWorktreeTimeout(controller.signal, (signal) =>
         removeWorktree(
           workspaceId,
-          {
-            force: needsForce ? forceRemove : false,
-            deleteBranch: requestedDeleteBranch,
-            forceDeleteBranch: requestedForceDeleteBranch,
-          },
+          expectedBranch
+            ? { force, deleteBranch: true, expectedBranch, forceDeleteBranch }
+            : { force },
           signal,
         ),
       );
@@ -321,7 +326,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
       if (
         result.alreadyRemoved ||
         !result.worktreeRemoved ||
-        (requestedDeleteBranch && !result.branchDeleted && preflight.branch)
+        (expectedBranch && !result.branchDeleted)
       ) {
         setCompletedResult(result);
         return;
@@ -336,17 +341,21 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
       if (details.workspaceUnbound === true) setUnboundId(workspaceId);
       setConflict(details);
       setForceRemove(false);
-      setDeleteBranch(false);
+      setExpectedBranch(undefined);
       setForceDeleteBranch(false);
       setSubmitError(
-        error?.status === 501 || error?.code === 'worktree_unsupported'
-          ? copy.worktreeUnsupported
-          : error?.code === 'personal_worker_offline'
-            ? copy.worktreeWorkerOffline
-            : copy.worktreeBlockerMessage(
-                error?.code ?? '',
-                copy.removeWorktreeFailed,
-              ),
+        error?.code === 'worktree_branch_delete_unsupported'
+          ? copy.branchDeleteUnavailable
+          : error?.code === 'worktree_branch_changed'
+            ? copy.removeWorktreeChanged
+            : error?.status === 501 || error?.code === 'worktree_unsupported'
+              ? copy.worktreeUnsupported
+              : error?.code === 'personal_worker_offline'
+                ? copy.worktreeWorkerOffline
+                : copy.worktreeBlockerMessage(
+                    error?.code ?? '',
+                    copy.removeWorktreeFailed,
+                  ),
       );
     } finally {
       if (submitControllerRef.current === controller) {
@@ -585,16 +594,26 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
               </Alert>
             ) : null}
 
-            {!conflict && showBranchOptions && preflight.branch && (
+            {!conflict &&
+              !submitError &&
+              !hasHardBlocker &&
+              !preflight.alreadyRemoved &&
+              preflight.branch &&
+              !deletableBranch && (
+                <p className="text-sm text-muted-foreground">
+                  {copy.branchDeleteUnavailable}
+                </p>
+              )}
+            {!conflict && deletableBranch && (
               <div className="grid gap-2.5 rounded-lg border px-3 py-2.5">
                 <div className="flex items-start gap-2.5">
                   <Checkbox
                     id={deleteBranchCheckboxId}
-                    checked={deleteBranch}
+                    checked={expectedBranch === deletableBranch}
                     disabled={submitting}
                     onCheckedChange={(checked) => {
                       const next = checked === true;
-                      setDeleteBranch(next);
+                      setExpectedBranch(next ? deletableBranch : undefined);
                       if (!next) setForceDeleteBranch(false);
                     }}
                     className="mt-0.5"
@@ -603,11 +622,11 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
                     htmlFor={deleteBranchCheckboxId}
                     className="leading-snug font-normal text-foreground [overflow-wrap:anywhere]"
                   >
-                    {copy.removeWorktreeDeleteBranchLabel(preflight.branch)}
+                    {copy.removeWorktreeDeleteBranchLabel(deletableBranch)}
                   </Label>
                 </div>
 
-                {deleteBranch && (
+                {expectedBranch && (
                   <div className="flex items-start gap-2.5 ps-6">
                     <Checkbox
                       id={forceDeleteBranchCheckboxId}
@@ -623,7 +642,7 @@ export const PersonalWorkerWorktreeRemoveDialog = React.forwardRef<
                       className="leading-snug font-normal text-destructive [overflow-wrap:anywhere]"
                     >
                       {copy.removeWorktreeForceDeleteBranchLabel(
-                        preflight.branch,
+                        expectedBranch,
                       )}
                     </Label>
                   </div>

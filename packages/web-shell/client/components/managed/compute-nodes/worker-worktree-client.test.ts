@@ -86,6 +86,7 @@ describe('worker-worktree-client & gateway worktree API', () => {
         unpushedCount: 0,
         ignoredCount: 0,
         scanComplete: true,
+        supportsExpectedBranch: true,
         workspaceUnbound: true,
       },
       {
@@ -127,7 +128,12 @@ describe('worker-worktree-client & gateway worktree API', () => {
 
     const removed = await client.removeWorktree(
       'pw_fedcba9876543210',
-      { force: false, deleteBranch: true, forceDeleteBranch: false },
+      {
+        force: false,
+        deleteBranch: true,
+        expectedBranch: 'feat/new',
+        forceDeleteBranch: false,
+      },
       signal,
     );
     expect(removed).toEqual({
@@ -166,6 +172,7 @@ describe('worker-worktree-client & gateway worktree API', () => {
           operation: 'remove',
           force: false,
           deleteBranch: true,
+          expectedBranch: 'feat/new',
           forceDeleteBranch: false,
         },
       ],
