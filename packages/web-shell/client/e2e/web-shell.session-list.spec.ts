@@ -297,9 +297,15 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
   const more = row.getByRole('button', { name: 'More actions' });
   const pr = row.locator('[data-web-shell-pr-badge]');
   await page.evaluate(() => document.fonts.ready);
+  const modes = [
+    [260, 'wrapped'],
+    [300, 'wrapped'],
+    [360, 'inline'],
+    [420, 'inline'],
+  ] as const;
   for (const direction of ['ltr', 'rtl'] as const) {
     await sidebar.evaluate((el, dir) => el.setAttribute('dir', dir), direction);
-    for (const width of [260, 300, 360, 420]) {
+    for (const [width, expectedMode] of modes) {
       await page.mouse.move(0, 0);
       await sidebar.evaluate((el, px) => {
         el.style.setProperty('--web-shell-sidebar-width', `${px}px`);
@@ -312,11 +318,11 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
           }),
       );
       await expect(control).toHaveCSS('height', '34px');
-      if (width <= 300) {
-        await expect(cluster).toHaveAttribute(
-          'data-compact-pr-mode',
-          'wrapped',
-        );
+      await expect(cluster).toHaveAttribute(
+        'data-compact-pr-mode',
+        expectedMode,
+      );
+      if (expectedMode === 'wrapped') {
         const clusterBox = await cluster.boundingBox();
         const titleBox = await title.boundingBox();
         expect(clusterBox).toBeTruthy();
@@ -325,8 +331,7 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
           titleBox!.y + titleBox!.height - 1,
         );
         expect((await row.boundingBox())!.height).toBeGreaterThan(34);
-      } else if (width === 420) {
-        await expect(cluster).toHaveAttribute('data-compact-pr-mode', 'inline');
+      } else {
         await expect(row).toHaveCSS('height', '34px');
       }
       for (const hover of [false, true]) {
@@ -335,7 +340,9 @@ test('compact PR rows keep the title and menu inside the sidebar @smoke', async 
         expect(
           await row.evaluate((el) => el.scrollWidth - el.clientWidth),
         ).toBe(0);
-        if (width === 420) await expect(row).toHaveCSS('height', '34px');
+        if (expectedMode === 'inline') {
+          await expect(row).toHaveCSS('height', '34px');
+        }
       }
       await expect(row.locator('div[class*="sessionActions"]')).toHaveCSS(
         'opacity',

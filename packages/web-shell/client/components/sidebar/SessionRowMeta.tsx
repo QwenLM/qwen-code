@@ -29,10 +29,10 @@ interface CompactPrLayoutJob {
 }
 
 const pendingCompactPrLayouts = new Map<symbol, CompactPrLayoutJob>();
-let cancelScheduledCompactPrFlush: (() => void) | null = null;
+let compactPrFlushQueued = false;
 
 function flushCompactPrLayouts() {
-  cancelScheduledCompactPrFlush = null;
+  compactPrFlushQueued = false;
   const jobs = Array.from(pendingCompactPrLayouts.values());
   pendingCompactPrLayouts.clear();
   const results: Array<{
@@ -48,22 +48,13 @@ function flushCompactPrLayouts() {
 
 function scheduleCompactPrLayout(job: CompactPrLayoutJob) {
   pendingCompactPrLayouts.set(job.id, job);
-  if (cancelScheduledCompactPrFlush) return;
-  if (typeof requestAnimationFrame === 'function') {
-    const frame = requestAnimationFrame(flushCompactPrLayouts);
-    cancelScheduledCompactPrFlush = () => cancelAnimationFrame(frame);
-  } else {
-    const timer = setTimeout(flushCompactPrLayouts, 0);
-    cancelScheduledCompactPrFlush = () => clearTimeout(timer);
-  }
+  if (compactPrFlushQueued) return;
+  compactPrFlushQueued = true;
+  queueMicrotask(flushCompactPrLayouts);
 }
 
 function unscheduleCompactPrLayout(id: symbol) {
   pendingCompactPrLayouts.delete(id);
-  if (pendingCompactPrLayouts.size === 0 && cancelScheduledCompactPrFlush) {
-    cancelScheduledCompactPrFlush();
-    cancelScheduledCompactPrFlush = null;
-  }
 }
 
 type CompactPrResizeListener = () => void;
@@ -115,6 +106,8 @@ function unobserveCompactPrResize(
 const compactPrDirectionListeners = new Set<() => void>();
 let sharedCompactPrDirectionObserver: MutationObserver | null = null;
 
+/* A dir flip changes resolved physical margins: compact PR badges keep a
+   physical left margin alongside a logical start margin, so RTL can differ. */
 function subscribeCompactPrDirection(listener: () => void) {
   compactPrDirectionListeners.add(listener);
   if (
@@ -253,7 +246,6 @@ function useCompactPrRowLayout(active: boolean) {
 
     function onResize() {
       schedule();
-      syncTargets();
     }
 
     function syncTargets() {
@@ -293,8 +285,7 @@ function useCompactPrRowLayout(active: boolean) {
     mutationObserver?.observe(wrapper, { childList: true });
     const unsubscribeDirection = subscribeCompactPrDirection(schedule);
     syncTargets();
-    const initial = measure();
-    if (initial) apply(initial);
+    schedule();
 
     if (document.fonts?.ready) {
       void document.fonts.ready

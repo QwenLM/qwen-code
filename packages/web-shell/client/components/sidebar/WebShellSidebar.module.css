@@ -4728,7 +4728,9 @@ button.livePendingSession:hover {
 }
 
 /* Status markers stay before the actions in DOM and Tab order even when the
-   cluster wraps below the title; keep that keyboard sequence stable. */
+   cluster wraps below the title; keep that keyboard sequence stable.
+   compact-pr-row remains the named container contract consumed by the stacked
+   PR badge compaction layer; the row itself measures with JS. */
 .sessionRow:has(> .compactPrMarkers) {
   container: compact-pr-row / inline-size;
   flex-wrap: wrap;
