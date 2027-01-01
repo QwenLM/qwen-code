@@ -15,16 +15,19 @@ export function createAutoApprovalReviews(
   notify: () => void,
   getSessionId: () => string | undefined,
 ): AutoApprovalReviews {
-  return new AutoApprovalReviews(notify, (request, snapshot) => {
-    const sessionId = getSessionId();
-    if (sessionId) {
-      uiTelemetryService?.recordAutoApproval?.(
-        sessionId,
-        request.callId,
-        snapshot,
-      );
-    }
-  });
+  return new AutoApprovalReviews(
+    notify,
+    (request, snapshot, sessionId) => {
+      if (sessionId) {
+        uiTelemetryService?.recordAutoApproval?.(
+          sessionId,
+          request.callId,
+          snapshot,
+        );
+      }
+    },
+    getSessionId,
+  );
 }
 
 export type AutoApprovalRequest = ToolCallRequestInfo;
