@@ -105,7 +105,8 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-testid="compute-node-row-node-mac-1"] button[aria-expanded]',
     )!;
-    expect(trigger.textContent).toContain('Mac Studio');
+    expect(trigger.getAttribute('aria-label')).toContain('Mac Studio');
+    expect(trigger.textContent).not.toContain('Mac Studio');
     expect(trigger.textContent).toContain('Last report');
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(request).toHaveBeenCalledTimes(3);

@@ -129,13 +129,19 @@ export function NodeCapabilities({
     Array.isArray(reported) &&
     keys.some((key) => reported.includes(capabilities[key]));
 
+  const title =
+    state !== 'ONLINE' && hasReport
+      ? `${copy.title} · ${copy.last}`
+      : copy.title;
+
   return (
     <Collapsible className="w-full min-w-0 text-xs text-foreground [overflow-wrap:anywhere]">
-      <CollapsibleTrigger className="flex min-h-8 max-w-full items-center gap-1 rounded text-start font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:[&>svg]:rotate-180">
+      <CollapsibleTrigger
+        aria-label={`${title} · ${name}`}
+        className="flex min-h-8 max-w-full items-center gap-1 rounded text-start font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:[&>svg]:rotate-180"
+      >
         <ChevronDownIcon aria-hidden className="size-3.5 shrink-0" />
-        {copy.title}
-        <span className="sr-only"> · {name}</span>
-        {state !== 'ONLINE' && hasReport && ` · ${copy.last}`}
+        {title}
       </CollapsibleTrigger>
       <CollapsibleContent className="max-w-sm space-y-2 pb-1">
         {hasReport ? (
