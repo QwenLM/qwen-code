@@ -75,6 +75,12 @@ import {
   ManagedLifecycleConfirmation,
 } from './ManagedSessionActions';
 import { ManagedSessionHooksDialog } from './ManagedSessionHooksDialog';
+import {
+  ManagedSessionLifecycleStatusBanner,
+  fallbackLifecycleStateFromSummary,
+  lifecycleCodeText,
+  managedSessionStateLabel,
+} from './ManagedSessionLifecycleStatus';
 import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
 import { notifyManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import { downloadManagedSession } from './managed-session-export';
@@ -147,7 +153,11 @@ import {
   ManagedArchivedSessions,
   type ManagedArchivedSessionsStatus,
 } from './ManagedArchivedSessions';
-import { isManagedSessionRunning } from './managed-agent-provider';
+import {
+  canRetryManagedLifecycleOperation,
+  isManagedSessionRunning,
+  isManagedSessionTransitioningLifecycle,
+} from './managed-agent-provider';
 import { ManagedRightPanel } from './ManagedRightPanel';
 import {
   hasAnyManagedRightPanelSurface,
@@ -1399,10 +1409,21 @@ function ManagedSessionsContent({
                     : 0
             ]) ?? summary.failure.message)
     : undefined;
+  const currentLifecycleState =
+    (sessionId ? lifecycle.states[sessionId] : undefined) ??
+    fallbackLifecycleStateFromSummary(summary);
+  const sessionTransitioningLifecycle = isManagedSessionTransitioningLifecycle(
+    summary,
+    currentLifecycleState,
+  );
   const recoveryError =
     recovery.value &&
     recovery.value.state !== 'ready' &&
-    recovery.value.reasonCode !== 'turn_active'
+    recovery.value.reasonCode !== 'turn_active' &&
+    !(
+      recovery.value.reasonCode === 'session_not_active' &&
+      sessionTransitioningLifecycle
+    )
       ? recoveryText(
           recovery.value.reasonCode === 'session_not_active'
             ? 'managed.recovery.explanation.ended'
@@ -3162,6 +3183,7 @@ function ManagedSessionsContent({
   });
   const headerWorkspaceDisplay = useManagedSessionHeaderWorkspaceDisplay({
     summary,
+    lifecycleState: currentLifecycleState,
     workspaceLabelMap,
     showManagedSessionHeader,
   });
@@ -3198,15 +3220,7 @@ function ManagedSessionsContent({
             ['failed', 'unconfirmed'].includes(state.status) && (
               <span>{t('managed.lifecycle.archiveIncomplete')}</span>
             )}
-          {state.code && (
-            <span>
-              {state.code === 'turn_active'
-                ? t('managed.lifecycle.stopFirst')
-                : state.code === 'storage_unavailable'
-                  ? t('managed.lifecycle.storageUnavailable')
-                  : state.code}
-            </span>
-          )}
+          {state.code && <span>{lifecycleCodeText(state.code, t)}</span>}
           {state.code === 'turn_active' && (
             <Button
               variant="outline"
@@ -3232,13 +3246,9 @@ function ManagedSessionsContent({
           {state.canConfirm &&
             !state.busy &&
             (state.status !== 'failed' ||
-              lifecycleSummaries.some(
-                (session) =>
-                  session.sessionId === id &&
-                  (session.capabilities.sessionClose ||
-                    session.capabilities.sessionDelete ||
-                    session.capabilities.sessionArchive ||
-                    session.capabilities.sessionUnarchive),
+              canRetryManagedLifecycleOperation(
+                lifecycleSummaries.find((session) => session.sessionId === id),
+                state,
               )) && (
               <Button
                 variant="outline"
@@ -3439,11 +3449,10 @@ function ManagedSessionsContent({
                       {current.title || session.sessionId}
                     </span>
                     <span className="block text-xs text-muted-foreground">
-                      {t(
-                        current.lifecycleStatus &&
-                          current.lifecycleStatus !== 'active'
-                          ? `managed.sessionState.${current.lifecycleStatus}`
-                          : `managed.phase.${current.phase}`,
+                      {managedSessionStateLabel(
+                        current,
+                        lifecycle.states[current.sessionId],
+                        t,
                       )}
                     </span>
                   </span>
@@ -4066,6 +4075,15 @@ function ManagedSessionsContent({
               )}
             </div>
           )}
+          {sessionId && currentLifecycleState && (
+            <ManagedSessionLifecycleStatusBanner
+              state={currentLifecycleState}
+              summary={summary}
+              interactive={interactive}
+              onCancel={() => void cancel()}
+              onConfirm={() => lifecycle.confirm(sessionId)}
+            />
+          )}
           {provider.workspaceBinding &&
             (!sessionId || workspaceCreationOpen) && (
               <WorkspaceBindingCreator
@@ -4469,15 +4487,22 @@ function ManagedSessionsContent({
                         <ManagedComposerStatus notice={composerStatus.notice} />
                       </div>
                     )}
-                    {userMessages.snapshot && (
-                      <ManagedUserMessageQueue
-                        key={sessionId}
-                        snapshot={userMessages.snapshot}
-                        command={userMessages.command}
-                        active={active}
-                        docked
-                      />
-                    )}
+                    {userMessages.snapshot &&
+                      (!(
+                        sessionEnded ||
+                        sessionTransitioningLifecycle ||
+                        (summary?.lifecycleStatus !== undefined &&
+                          summary.lifecycleStatus !== 'active')
+                      ) ||
+                        userMessages.snapshot.messages.length > 0) && (
+                        <ManagedUserMessageQueue
+                          key={sessionId}
+                          snapshot={userMessages.snapshot}
+                          command={userMessages.command}
+                          active={active}
+                          docked
+                        />
+                      )}
                   </>
                 }
                 commands={[

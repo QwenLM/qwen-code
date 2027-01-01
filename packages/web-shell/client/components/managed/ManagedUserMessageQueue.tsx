@@ -68,19 +68,24 @@ export function ManagedUserMessageQueue({
   const hasBlocked = snapshot.messages.some(
     (message) => message.state === 'recovery_blocked',
   );
+  const isEmptyPaused = snapshot.paused && snapshot.messages.length === 0;
+  const headerLabel = isEmptyPaused
+    ? t('managed.queue.pausedTitle')
+    : `${t('managed.queue.title')}${snapshot.paused ? ` · ${t('managed.queue.paused')}` : ''}`;
   const content = (
     <section
-      aria-label={t('managed.queue.title')}
+      aria-label={t(
+        isEmptyPaused ? 'managed.queue.pausedTitle' : 'managed.queue.title',
+      )}
       data-web-shell-queued-prompts=""
+      data-queue-paused={snapshot.paused ? 'true' : undefined}
+      data-queue-empty={isEmptyPaused ? 'true' : undefined}
       className="flex flex-col gap-1.5 px-3 py-2 text-xs text-foreground"
     >
       <div className="flex min-h-6 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
           <ListOrderedIcon className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate">
-            {t('managed.queue.title')}
-            {snapshot.paused && ` · ${t('managed.queue.paused')}`}
-          </span>
+          <span className="truncate">{headerLabel}</span>
         </div>
         {(snapshot.paused || canSendNow) && (
           <div className="flex shrink-0 items-center gap-1.5">
@@ -93,7 +98,11 @@ export function ManagedUserMessageQueue({
                 onClick={() => void run({ action: 'resume' })}
               >
                 <PlayIcon className="size-3" aria-hidden="true" />
-                {t('managed.queue.resume')}
+                {t(
+                  isEmptyPaused
+                    ? 'managed.queue.resumeEmpty'
+                    : 'managed.queue.resume',
+                )}
               </Button>
             )}
             {canSendNow && (
@@ -111,6 +120,11 @@ export function ManagedUserMessageQueue({
           </div>
         )}
       </div>
+      {isEmptyPaused && (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t('managed.queue.emptyPausedNotice')}
+        </p>
+      )}
       {snapshot.messages.map((message) => {
         const messageText = message.input
           .filter((block) => block.type === 'text')
