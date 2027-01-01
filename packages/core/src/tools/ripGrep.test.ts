@@ -1349,6 +1349,27 @@ describe('RipGrepTool', () => {
     });
   });
 
+  it.each([false, true])(
+    'bounds zero-match output (incomplete=%s)',
+    async (incomplete) => {
+      const tool = new RipGrepTool(mockConfig, {
+        containmentRoot: tempRootDir,
+        maxOutputChars: 100,
+        maxOutputBytes: 120,
+      });
+      rgReturns('{"type":"summary"}\n', { incomplete });
+      const result = await search({ pattern: '😀'.repeat(100) }, tool);
+      const output = String(result.llmContent);
+      expect(output).toMatch(
+        incomplete ? /^Search did not complete/ : /^No matches/,
+      );
+      expect(output.length).toBeLessThanOrEqual(100);
+      expect(Buffer.byteLength(output)).toBeLessThanOrEqual(120);
+      expect(Buffer.from(output).toString()).toBe(output);
+      expect(output).not.toContain('\uFFFD');
+    },
+  );
+
   it('sanitizes timeout and max_buffer errors under containmentRoot', async () => {
     const contained = new RipGrepTool(mockConfig, {
       containmentRoot: tempRootDir,

@@ -148,9 +148,29 @@ describe('ManagedToolExecutor grep_search containment and isolation', () => {
     await exec.close();
   });
 
-  it('blocks path traversal, glob escape, negated glob escape, and overly complex brace globs', async () => {
+  it('accepts the exact pattern and glob limits', async () => {
+    const exec = makeExecutor();
+    const input = { pattern: 'a'.repeat(1000), glob: 'x'.repeat(256) };
+    try {
+      const result = await exec.execute(
+        makeRef('limits', input),
+        ToolNames.GREP,
+        input,
+      );
+      expect(result.executionStatus).toBe('success');
+      expect(responseText(result)).toContain('No matches found');
+    } finally {
+      await exec.close();
+    }
+  });
+
+  it('rejects invalid patterns, paths and glob filters', async () => {
     const exec = makeExecutor();
     const cases: Array<[string, Record<string, unknown>, RegExp]> = [
+      ['empty', { pattern: '' }, /Grep pattern/],
+      ['long', { pattern: 'a'.repeat(1001) }, /Grep pattern/],
+      ['nul', { pattern: 'a\0b' }, /Grep pattern/],
+      ['glob-long', { pattern: 'a', glob: 'x'.repeat(257) }, /256/],
       [
         'path-up',
         { pattern: 'HOST', path: '../outside' },
@@ -250,6 +270,45 @@ describe('ManagedToolExecutor grep_search containment and isolation', () => {
       await exec.close();
     },
   );
+
+  it('checks ownership in batches before limiting matches and stops on cancellation', async () => {
+    for (let i = 0; i < 30; i++) {
+      await fs.writeFile(path.join(workspaceDir, `file-${i}.ts`), 'BATCH\n');
+    }
+    const input = { pattern: 'BATCH', limit: 1 };
+    const ref = makeRef('batch-cancel', input);
+    let cancel = false;
+    const ownsSibling = vi.fn(
+      async (_id: string, paths: string | readonly string[]) => {
+        if (Array.isArray(paths) && paths.length === 30 && cancel)
+          exec.cancel(ref);
+        return false;
+      },
+    );
+    const exec = makeExecutor({ ownsSibling });
+    try {
+      const result = await exec.execute(
+        makeRef('batch', input),
+        ToolNames.GREP,
+        input,
+      );
+      expect(responseText(result)).toContain('Found 30 matches');
+      expect(ownsSibling.mock.calls.length).toBeLessThanOrEqual(5);
+      const batches = () =>
+        ownsSibling.mock.calls.filter(
+          ([, paths]) => Array.isArray(paths) && paths.length === 30,
+        );
+      expect(batches()).toHaveLength(2);
+      ownsSibling.mockClear();
+      cancel = true;
+      const stopped = await exec.execute(ref, ToolNames.GREP, input);
+      expect(stopped.executionStatus).toBe('cancelled');
+      expect(batches()).toHaveLength(1);
+      expect(responseText(stopped)).not.toContain('file-');
+    } finally {
+      await exec.close();
+    }
+  });
 
   it('hides sibling sessions without existence oracle (pre-exclusion, direct path, and concurrent race)', async () => {
     const exec = makeExecutor();

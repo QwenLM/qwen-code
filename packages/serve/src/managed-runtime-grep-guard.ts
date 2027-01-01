@@ -21,6 +21,7 @@ const escapes = (rel: string) =>
   rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
 
 export interface ManagedGrepGuardContext {
+  readonly signal: AbortSignal;
   readonly sessionId: string;
   readonly root: string;
   readonly ownsAnotherSessionDir?: (
@@ -48,8 +49,21 @@ export async function prepareManagedGrep(
     }
   | undefined
 > {
+  const pattern = params['pattern'];
+  if (
+    typeof pattern !== 'string' ||
+    !pattern.length ||
+    pattern.length > 1000 ||
+    pattern.includes('\0')
+  ) {
+    throw new Error(
+      'Grep pattern must contain 1 to 1000 characters and no NUL.',
+    );
+  }
   if (typeof params['glob'] === 'string' && params['glob'].length > 0) {
     const raw = params['glob'];
+    if (raw.length > 256)
+      throw new Error('Grep glob must contain at most 256 characters.');
     if (
       [...raw].some((ch) => {
         const code = ch.charCodeAt(0);
@@ -88,11 +102,12 @@ export async function prepareManagedGrep(
     }
   }
 
+  const ownsSibling = ctx.ownsAnotherSessionDir;
   const guard: RipGrepExecutionGuard = {
     ...(excludeGlobs.length > 0 && { excludeGlobs }),
-    ...(ctx.ownsAnotherSessionDir && {
-      isExcludedPath: (p) =>
-        ctx.ownsAnotherSessionDir!(ctx.sessionId, p, realRoot),
+    ...(ownsSibling && {
+      isExcludedPath: (p) => ownsSibling(ctx.sessionId, p, realRoot),
+      hasExcludedPaths: (paths) => ownsSibling(ctx.sessionId, paths, realRoot),
     }),
   };
 
@@ -128,15 +143,18 @@ export async function prepareManagedGrep(
   return {
     invocation: invocation!,
     verify: async (result: ToolResult): Promise<ToolResult> => {
+      ctx.signal.throwIfAborted();
       const liveRoot = await ctx.realpathDeepestExisting(ctx.root);
       const paths = result.collectedFilePaths ?? result.resultFilePaths;
       if (Array.isArray(paths) && paths.length > 0) {
         const unique = [
           ...new Set(paths.filter((p): p is string => typeof p === 'string')),
         ];
-        const checked = (
+        const checked: string[] = [];
+        for (let offset = 0; offset < unique.length; offset += 64) {
+          ctx.signal.throwIfAborted();
           await Promise.all(
-            unique.map(async (hit) => {
+            unique.slice(offset, offset + 64).map(async (hit) => {
               const [realParent, realFile] = await Promise.all([
                 ctx.realpathDeepestExisting(path.dirname(hit)),
                 ctx.realpathDeepestExisting(hit),
@@ -149,12 +167,12 @@ export async function prepareManagedGrep(
                 throw new Error(
                   'Grep results must stay within the Session working directory.',
                 );
-              return effective === realFile
-                ? [realFile]
-                : [realFile, effective];
+              checked.push(realFile);
+              if (effective !== realFile) checked.push(effective);
             }),
-          )
-        ).flat();
+          );
+        }
+        ctx.signal.throwIfAborted();
         if (
           checked.length > 0 &&
           (await ctx.ownsAnotherSessionDir?.(ctx.sessionId, checked, liveRoot))
@@ -163,6 +181,7 @@ export async function prepareManagedGrep(
             'Grep results must stay within the Session working directory.',
           );
       }
+      ctx.signal.throwIfAborted();
       const scrub = (text: string) =>
         ctx.relativizeText(ctx.relativizeText(text, liveRoot), ctx.root);
       return {

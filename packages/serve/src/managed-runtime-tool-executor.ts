@@ -3773,6 +3773,7 @@ export class ManagedToolExecutor {
           tool,
           params,
           {
+            signal: entry.controller.signal,
             sessionId: entry.reference.sessionId,
             root: tools.directory,
             ownsAnotherSessionDir: this.ownsAnotherSessionDir,

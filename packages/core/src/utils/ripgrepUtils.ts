@@ -584,8 +584,13 @@ export function withSingleRipgrepThread(
   args: readonly string[],
   expectedThreads?: string,
 ): string[] | null {
-  const stop = args.includes('--') ? args.indexOf('--') : args.length;
-  for (let i = stop - 2; i >= 0; i--) {
+  for (let i = 0; i < args.length - 1; i++) {
+    // A pattern or glob can itself be the literal "--".
+    if (args[i] === '--regexp' || args[i] === '--glob') {
+      i++;
+      continue;
+    }
+    if (args[i] === '--') break;
     if (args[i] !== '--threads') continue;
     const v = args[i + 1];
     if (

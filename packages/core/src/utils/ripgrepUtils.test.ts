@@ -699,6 +699,16 @@ describe('ripgrepUtils', () => {
 
     it('retries --threads 2 on EAGAIN and ignores --threads after --', async () => {
       expect(
+        withSingleRipgrepThread([
+          '--regexp',
+          '--',
+          '--threads',
+          '4',
+          '--',
+          '.',
+        ]),
+      ).toEqual(['--regexp', '--', '--threads', '1', '--', '.']);
+      expect(
         withSingleRipgrepThread(['--json', '--threads', '2', '--', '.']),
       ).toEqual(['--json', '--threads', '1', '--', '.']);
       expect(

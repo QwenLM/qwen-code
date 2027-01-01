@@ -51,7 +51,7 @@ export const MANAGED_RIPGREP_BASE_OPTIONS: Omit<
   maxBufferBytes: 4 * 1024 * 1024,
   defaultMaxMatches: 200,
   maxMatchesLimit: 500,
-  maxFileSize: '2M',
+  maxFileSizeBytes: 2 * 1024 * 1024,
   maxColumns: 500,
   maxOutputChars: 25_000,
   maxOutputBytes: 32_768,

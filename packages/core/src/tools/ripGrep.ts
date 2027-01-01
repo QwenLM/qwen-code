@@ -19,6 +19,8 @@ import {
   unescapePath,
 } from '../utils/paths.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { GitIgnoreParser } from '../utils/gitIgnoreParser.js';
+import { isGitRepository } from '../utils/gitUtils.js';
 import { getSearchDefaultPermission } from './file-read-permission.js';
 import type { Config } from '../config/config.js';
 import {
@@ -70,7 +72,7 @@ export interface RipGrepToolOptions {
   readonly maxOutputBytes?: number;
   readonly defaultMaxMatches?: number;
   readonly maxMatchesLimit?: number;
-  readonly maxFileSize?: string;
+  readonly maxFileSizeBytes?: number;
   readonly maxColumns?: number;
   readonly threads?: number;
 }
@@ -78,12 +80,13 @@ export interface RipGrepToolOptions {
 export interface RipGrepExecutionGuard {
   readonly excludeGlobs?: readonly string[];
   readonly isExcludedPath?: (canonicalPath: string) => Promise<boolean>;
+  readonly hasExcludedPaths?: (paths: readonly string[]) => Promise<boolean>;
 }
 
 function resolveContainedSearchPath(
   containmentRoot: string,
   rawPath?: string,
-): { realRoot: string; targetPath: string } {
+): { realRoot: string; targetPath: string; fileSize?: number } {
   let realRoot: string;
   try {
     realRoot = (fs.realpathSync.native ?? fs.realpathSync)(
@@ -103,28 +106,32 @@ function resolveContainedSearchPath(
       `Path '${rawPath}' is not within the Session working directory.`,
     );
   try {
-    fs.statSync(realTarget);
+    const stat = fs.statSync(realTarget);
+    return {
+      realRoot,
+      targetPath: realTarget,
+      fileSize: stat.isFile() ? stat.size : undefined,
+    };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
       throw new Error(`Path does not exist: ${rawPath}`);
     throw error;
   }
-  return { realRoot, targetPath: realTarget };
 }
 
-function truncateUtf8(text: string, maxChars: number, maxBytes: number) {
-  const sliced = text.slice(0, maxChars);
+function truncateUtf8(text: string, maxChars: number, maxBytes = Infinity) {
+  let end = Math.max(0, maxChars);
+  if (end < text.length && text.codePointAt(end - 1)! > 0xffff) end--;
+  const sliced = text.slice(0, end);
   if (Buffer.byteLength(sliced, 'utf8') <= maxBytes) return sliced;
-  return Buffer.from(sliced, 'utf8')
-    .subarray(0, Math.max(maxBytes, 0))
-    .toString('utf8')
-    .replace(/\uFFFD+$/, '');
+  const bytes = new Uint8Array(Math.max(0, maxBytes));
+  return sliced.slice(0, new TextEncoder().encodeInto(sliced, bytes).read);
 }
 
 function formatMatchLine(match: RipgrepMatchLine, maxColumns?: number): string {
   const text =
     maxColumns !== undefined && (match.text?.length ?? 0) > maxColumns
-      ? `${match.text!.slice(0, maxColumns)}...`
+      ? `${truncateUtf8(match.text!, maxColumns)}...`
       : (match.text ?? '');
   return `${match.filePath}:${match.lineNumber}:${text}`;
 }
@@ -256,12 +263,28 @@ class GrepToolInvocation extends BaseToolInvocation<
     );
   }
 
+  private boundOutput(text: string): string {
+    const chars = this.options.maxOutputChars ?? Infinity;
+    const bytes = this.options.maxOutputBytes ?? Infinity;
+    if (
+      text.length <= chars &&
+      (bytes === Infinity || Buffer.byteLength(text) <= bytes)
+    ) {
+      return text;
+    }
+    const suffix = '...'.slice(0, Math.min(chars, bytes));
+    return (
+      truncateUtf8(text, chars - suffix.length, bytes - suffix.length) + suffix
+    );
+  }
+
   async execute(signal: AbortSignal): Promise<ToolResult> {
     try {
       // Determine which paths to search
       const searchPaths: string[] = [];
       let searchDirDisplay: string;
       let realRoot: string | undefined;
+      let skipFile = false;
 
       if (this.options.containmentRoot !== undefined) {
         const contained = resolveContainedSearchPath(
@@ -274,6 +297,10 @@ class GrepToolInvocation extends BaseToolInvocation<
           );
         }
         realRoot = contained.realRoot;
+        // rg applies --max-filesize during traversal only.
+        skipFile =
+          contained.fileSize !== undefined &&
+          contained.fileSize > (this.options.maxFileSizeBytes ?? Infinity);
         searchPaths.push(contained.targetPath);
         searchDirDisplay = this.params.path
           ? path
@@ -300,13 +327,16 @@ class GrepToolInvocation extends BaseToolInvocation<
       }
 
       // Get raw ripgrep output
-      const searchResult = await this.performRipgrepSearch({
-        pattern: this.params.pattern,
-        paths: searchPaths,
-        glob: this.params.glob,
-        signal,
-        realRoot,
-      });
+      const searchResult = skipFile
+        ? { stdout: '', incomplete: false, error: undefined }
+        : await this.performRipgrepSearch({
+            pattern: this.params.pattern,
+            paths: searchPaths,
+            glob: this.params.glob,
+            signal,
+            realRoot,
+          });
+      if (realRoot !== undefined) signal.throwIfAborted();
       const rawOutput = searchResult.stdout;
 
       // Build search description
@@ -392,10 +422,23 @@ class GrepToolInvocation extends BaseToolInvocation<
           realRoot,
           searchPaths,
           resolvedPathCache,
+          signal,
         );
       }
 
       const filteringOptions = this.getFileFilteringOptions();
+      // Explicit files and positive --glob rules override rg's Git ignores.
+      if (
+        realRoot &&
+        filteringOptions.respectGitIgnore &&
+        (this.params.path || this.params.glob) &&
+        isGitRepository(realRoot)
+      ) {
+        const git = new GitIgnoreParser(realRoot, false);
+        allLines = allLines.filter(
+          (line) => !git.isIgnored(line.absolutePath!),
+        );
+      }
       if (filteringOptions.respectQwenIgnore) {
         allLines = this.filterQwenIgnoredMatches(
           allLines,
@@ -432,7 +475,7 @@ class GrepToolInvocation extends BaseToolInvocation<
             searchResult.error,
           );
           return {
-            llmContent: incompleteMsg,
+            llmContent: this.boundOutput(incompleteMsg),
             returnDisplay: 'Error: Search incomplete',
             ...(collectedFilePaths !== undefined && { collectedFilePaths }),
             ...(codeMode && { codeModeData: { matches: [], truncated: true } }),
@@ -440,7 +483,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         }
         const noMatchMsg = `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
         return {
-          llmContent: noMatchMsg,
+          llmContent: this.boundOutput(noMatchMsg),
           returnDisplay: `No matches found`,
           ...(collectedFilePaths !== undefined && { collectedFilePaths }),
           ...(codeMode && {
@@ -469,96 +512,76 @@ class GrepToolInvocation extends BaseToolInvocation<
           : requestedLimit,
       );
 
-      // Apply line limit first (if specified)
-      let truncatedByLineLimit = false;
-      let linesToInclude = allLines;
-      if (allLines.length > lineLimit) {
-        linesToInclude = allLines.slice(0, lineLimit);
-        truncatedByLineLimit = true;
+      const incompleteNotice = searchResult.incomplete
+        ? `\n---\n[${RIPGREP_INCOMPLETE_NOTICE}]`
+        : '';
+      const bounded =
+        this.options.maxOutputChars !== undefined || Number.isFinite(byteLimit);
+      const byteLength = (text: string) =>
+        Number.isFinite(byteLimit) ? Buffer.byteLength(text) : 0;
+      // The CLI threshold applies to the body. Managed limits cover the whole response.
+      let remainingChars =
+        charLimit - (bounded ? header.length + incompleteNotice.length : 0);
+      let remainingBytes =
+        byteLimit - byteLength(header) - incompleteNotice.length;
+      const parts: string[] = [];
+      for (const line of allLines) {
+        if (parts.length >= lineLimit) break;
+        const raw = formatMatchLine(line, this.options.maxColumns);
+        const sep = parts.length ? 1 : 0;
+        const bytes = byteLength(raw);
+        if (raw.length + sep > remainingChars || bytes + sep > remainingBytes)
+          break;
+        parts.push(raw);
+        remainingChars -= raw.length + sep;
+        remainingBytes -= bytes + sep;
       }
 
-      // Build output and track how many lines we include, respecting char/byte limits
-      let grepOutput = '';
-      let truncatedByCharLimit = false;
-      let includedLines = 0;
-      const visibleLines: RipgrepMatchLine[] = [];
-      if (Number.isFinite(charLimit) || Number.isFinite(byteLimit)) {
-        const parts: string[] = [];
-        let currentLength = 0;
-        let currentBytes = 0;
-        const bodyByteBudget = Number.isFinite(byteLimit)
-          ? Math.max(byteLimit - Buffer.byteLength(header, 'utf8') - 192, 0)
-          : Number.POSITIVE_INFINITY;
-
-        for (const line of linesToInclude) {
-          const sep = includedLines > 0 ? 1 : 0;
-          const rawLine = formatMatchLine(line, this.options.maxColumns);
-          const projectedLength = currentLength + rawLine.length + sep;
-          const projectedBytes =
-            currentBytes +
-            (Number.isFinite(byteLimit)
-              ? Buffer.byteLength(rawLine, 'utf8')
-              : 0) +
-            sep;
-          if (
-            projectedLength <= charLimit &&
-            projectedBytes <= bodyByteBudget
-          ) {
-            parts.push(rawLine);
+      const truncated = parts.length < totalMatches;
+      let notice = '';
+      if (bounded && truncated) {
+        // Reserve space only after we know that the full result doesn't fit.
+        const reserve = `\n---\n[${totalMatches} lines truncated] ...`.length;
+        while (
+          parts.length &&
+          (remainingChars < reserve || remainingBytes < reserve)
+        ) {
+          const removed = parts.pop()!;
+          const sep = parts.length ? 1 : 0;
+          remainingChars += removed.length + sep;
+          remainingBytes += byteLength(removed) + sep;
+        }
+        remainingChars -= reserve;
+        remainingBytes -= reserve;
+      }
+      const includedLines = parts.length;
+      const visibleLines = allLines.slice(0, includedLines);
+      if (truncated) {
+        const omitted = totalMatches - includedLines;
+        notice = `\n---\n[${omitted} ${omitted === 1 ? 'line' : 'lines'} truncated] ...`;
+        if (includedLines < lineLimit) {
+          const line = allLines[includedLines];
+          const raw = formatMatchLine(line, this.options.maxColumns);
+          const sep = includedLines ? 1 : 0;
+          const partial = bounded
+            ? truncateUtf8(
+                raw,
+                remainingChars - sep - 3,
+                remainingBytes - sep - 3,
+              )
+            : raw.slice(0, Math.max(remainingChars - sep, 10));
+          if (!bounded || partial.length >= 10) {
+            parts.push(partial + '...');
             visibleLines.push(line);
-            includedLines++;
-            currentLength = projectedLength;
-            currentBytes = projectedBytes;
-          } else {
-            const remaining = Math.max(charLimit - currentLength - sep, 10);
-            const partialLine = Number.isFinite(byteLimit)
-              ? truncateUtf8(
-                  rawLine,
-                  remaining,
-                  Math.max(bodyByteBudget - currentBytes - sep - 3, 0),
-                )
-              : rawLine.slice(0, remaining);
-            if (!Number.isFinite(byteLimit) || partialLine.length >= 10) {
-              parts.push(partialLine + '...');
-              visibleLines.push(line);
-            }
-            truncatedByCharLimit = true;
-            break;
           }
         }
-
-        grepOutput = parts.join('\n');
-      } else {
-        grepOutput = linesToInclude
-          .map((line) => formatMatchLine(line, this.options.maxColumns))
-          .join('\n');
-        visibleLines.push(...linesToInclude);
-        includedLines = linesToInclude.length;
       }
-
-      // Build result
-      let llmContent = header + grepOutput;
-
-      // Add truncation notice if needed
-      if (truncatedByLineLimit || truncatedByCharLimit) {
-        const omittedMatches = totalMatches - includedLines;
-        llmContent += `\n---\n[${omittedMatches} ${omittedMatches === 1 ? 'line' : 'lines'} truncated] ...`;
-      }
-
-      if (searchResult.incomplete) {
-        llmContent += `\n---\n[${RIPGREP_INCOMPLETE_NOTICE}]`;
-      }
-      if (
-        Number.isFinite(byteLimit) &&
-        Buffer.byteLength(llmContent.trim(), 'utf8') > byteLimit
-      ) {
-        llmContent = `${truncateUtf8(llmContent.trim(), charLimit, Math.max(byteLimit - 3, 0))}...`;
-      }
+      const llmContent = header + parts.join('\n') + notice + incompleteNotice;
 
       // Build display message (show real count, not truncated)
       let displayMessage = `Found ${totalMatches} ${matchTerm}`;
       const displayTags: string[] = [];
-      if (truncatedByLineLimit || truncatedByCharLimit) {
+      if (truncated) {
         displayTags.push('truncated');
       }
       if (searchResult.incomplete) {
@@ -590,7 +613,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         : undefined;
 
       return {
-        llmContent: llmContent.trim(),
+        llmContent: this.boundOutput(llmContent.trim()),
         returnDisplay: displayMessage,
         resultFilePaths,
         ...(collectedFilePaths !== undefined && { collectedFilePaths }),
@@ -608,16 +631,18 @@ class GrepToolInvocation extends BaseToolInvocation<
         // existed only inside the append loop that skipped it, and rebuilding
         // the full render to count it is the allocation the limit avoids;
         // declare it unknown instead (#13652 R2-5).
-        ...(truncatedByLineLimit || truncatedByCharLimit
+        ...(truncated
           ? { rawOutputSize: null, truncatedByProducer: true }
           : {}),
       };
     } catch (error) {
       debugLogger.error('Error during ripgrep search operation:', error);
-      const errorMessage = getErrorMessage(error);
+      const errorMessage = this.boundOutput(getErrorMessage(error));
       return {
-        llmContent: `Error during grep search operation: ${errorMessage}`,
-        returnDisplay: `Error: ${errorMessage}`,
+        llmContent: this.boundOutput(
+          `Error during grep search operation: ${errorMessage}`,
+        ),
+        returnDisplay: this.boundOutput(`Error: ${errorMessage}`),
         error: {
           message: errorMessage,
           type: ToolErrorType.GREP_EXECUTION_ERROR,
@@ -631,24 +656,19 @@ class GrepToolInvocation extends BaseToolInvocation<
     realRoot: string,
     searchPaths: string[],
     resolvedPathCache: Map<string, string>,
+    signal: AbortSignal,
   ): Promise<RipgrepMatchLine[]> {
     const realCache = new Map<string, string>();
-    const excludedCache = new Map<string, boolean>();
     const resolveReal = (p: string) =>
       realCache.get(p) ??
       (realCache.set(p, realpathNearestExisting(p)), realCache.get(p)!);
-    const isExcluded = async (p: string) => {
-      if (!this.guard?.isExcludedPath) return false;
-      const cached = excludedCache.get(p);
-      if (cached !== undefined) return cached;
-      const value = await this.guard.isExcludedPath(p);
-      excludedCache.set(p, value);
-      return value;
-    };
     const bases =
       searchPaths[0] === realRoot ? searchPaths : [...searchPaths, realRoot];
-    const kept: RipgrepMatchLine[] = [];
+    const targets = new Set<string>();
+    const files = new Map<string, { realFile: string; effective: string }>();
     for (const line of lines) {
+      if (files.has(line.filePath)) continue;
+      signal.throwIfAborted();
       const absPath = toAbsoluteResultPath(
         line.filePath,
         bases,
@@ -661,11 +681,29 @@ class GrepToolInvocation extends BaseToolInvocation<
           'Grep results must stay within the Session working directory.',
         );
       const effective = path.join(realParent, path.basename(absPath));
-      if (
-        (await isExcluded(realFile)) ||
-        (effective !== realFile && (await isExcluded(effective)))
-      )
-        continue;
+      targets.add(realFile);
+      targets.add(effective);
+      files.set(line.filePath, { realFile, effective });
+    }
+
+    // Usually no sibling appeared during rg. Only a mixed batch needs
+    // individual decisions to keep the caller's own hits.
+    const excluded = new Set<string>();
+    if (
+      targets.size &&
+      this.guard?.isExcludedPath &&
+      (await this.guard.hasExcludedPaths?.([...targets])) !== false
+    ) {
+      for (const target of targets) {
+        signal.throwIfAborted();
+        if (await this.guard.isExcludedPath(target)) excluded.add(target);
+      }
+    }
+    signal.throwIfAborted();
+    const kept: RipgrepMatchLine[] = [];
+    for (const line of lines) {
+      const { realFile, effective } = files.get(line.filePath)!;
+      if (excluded.has(realFile) || excluded.has(effective)) continue;
       kept.push({
         ...line,
         filePath:
@@ -813,8 +851,8 @@ class GrepToolInvocation extends BaseToolInvocation<
     for (const excludeGlob of this.guard?.excludeGlobs ?? []) {
       rgArgs.push('--glob', excludeGlob);
     }
-    if (this.options.maxFileSize) {
-      rgArgs.push('--max-filesize', this.options.maxFileSize);
+    if (this.options.maxFileSizeBytes !== undefined) {
+      rgArgs.push('--max-filesize', String(this.options.maxFileSizeBytes));
     }
     if (this.options.maxColumns !== undefined) {
       rgArgs.push(

@@ -44,7 +44,7 @@ describe('RipGrepTool containmentRoot (real ripgrep)', () => {
       maxBufferBytes: 4 * 1024 * 1024,
       defaultMaxMatches: 200,
       maxMatchesLimit: 500,
-      maxFileSize: '2M',
+      maxFileSizeBytes: 2 * 1024 * 1024,
       maxColumns: 500,
       maxOutputChars: 25_000,
       maxOutputBytes: 32_768,
@@ -229,13 +229,70 @@ describe('RipGrepTool containmentRoot (real ripgrep)', () => {
     expect(mixedBody).not.toContain('race-sibling');
   });
 
+  it('keeps Git and Qwen ignore rules when narrowing a search with a glob', async () => {
+    await fs.mkdir(path.join(workspaceDir, '.git'));
+    await fs.mkdir(path.join(workspaceDir, 'src'));
+    await fs.writeFile(path.join(workspaceDir, '.gitignore'), 'generated.ts\n');
+    await fs.writeFile(path.join(workspaceDir, 'src/.gitignore'), 'temp.ts\n');
+    await fs.writeFile(path.join(workspaceDir, '.qwenignore'), 'other.ts\n');
+    for (const file of [
+      'keep.ts',
+      'generated.ts',
+      'temp.ts',
+      'other.ts',
+      'x.js',
+    ]) {
+      await fs.writeFile(path.join(workspaceDir, 'src', file), 'FILTER_ME\n');
+    }
+    const tool = makeContainedTool();
+    for (const glob of ['*.ts', 'src/*.ts', '**/*.{ts,tsx}']) {
+      const result = await tool
+        .build({ pattern: 'FILTER_ME', glob })
+        .execute(signal);
+      expect(result.returnDisplay).toBe('Found 1 match');
+      expect(result.collectedFilePaths).toEqual([
+        path.join(workspaceDir, 'src/keep.ts'),
+      ]);
+    }
+  });
+
+  it('caps the full response and preserves Unicode at the column boundary', async () => {
+    const content = 'MATCH' + 'x'.repeat(494) + '😀\n';
+    await fs.writeFile(path.join(workspaceDir, 'a.txt'), content.repeat(60));
+    const result = await makeContainedTool()
+      .build({ pattern: 'MATCH' })
+      .execute(signal);
+    const output = String(result.llmContent);
+    expect(output).toContain('a.txt:1:MATCH');
+    expect(output).toContain('lines truncated');
+    expect(output.length).toBeLessThanOrEqual(25_000);
+    expect(Buffer.from(output).toString()).toBe(output);
+    expect(output).not.toContain('\uFFFD');
+  });
+
+  it('keeps every match when the full response exactly fits both budgets', async () => {
+    await fs.writeFile(path.join(workspaceDir, 'a'), '猫\n猫\n');
+    const input = { pattern: '猫' };
+    const full = await makeContainedTool().build(input).execute(signal);
+    expect(full.returnDisplay).toBe('Found 2 matches');
+    const text = String(full.llmContent);
+    const exact = await makeContainedTool({
+      maxOutputChars: text.length,
+      maxOutputBytes: Buffer.byteLength(text),
+    })
+      .build(input)
+      .execute(signal);
+    expect(exact.llmContent).toBe(text);
+    expect(exact.truncatedByProducer).toBeUndefined();
+  });
+
   it('enforces maxMatchesLimit, defaultMaxMatches, maxOutputChars, maxOutputBytes (UTF-8), maxFileSize, and maxColumns', async () => {
     const tool = makeContainedTool({
       defaultMaxMatches: 3,
       maxMatchesLimit: 5,
       maxOutputChars: 25_000,
       maxOutputBytes: 420,
-      maxFileSize: '1K',
+      maxFileSizeBytes: 1024,
       maxColumns: 40,
     });
 
@@ -252,6 +309,11 @@ describe('RipGrepTool containmentRoot (real ripgrep)', () => {
       .build({ pattern: 'HUGE_FILE_TOKEN' })
       .execute(signal);
     expect(hugeRes.returnDisplay).toBe('No matches found');
+    const explicit = await tool
+      .build({ pattern: 'HUGE_FILE_TOKEN', path: 'huge.txt' })
+      .execute(signal);
+    expect(explicit.returnDisplay).toBe('No matches found');
+    expect(explicit.collectedFilePaths).toEqual([]);
 
     // Long line capped by --max-columns 40 (and JSON line formatting).
     await fs.writeFile(
@@ -304,6 +366,7 @@ describe('RipGrepTool containmentRoot (real ripgrep)', () => {
       .execute(signal);
     expect(charRes.error).toBeUndefined();
     expect(charRes.returnDisplay).toContain('truncated');
+    expect(String(charRes.llmContent).length).toBeLessThanOrEqual(60);
 
     // Workspace-internal absolute path is relativized in header too.
     const absInWsRes = await tool

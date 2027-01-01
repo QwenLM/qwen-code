@@ -164,7 +164,7 @@ export const HOSTED_GREP_TOOL: FunctionDeclaration = {
 1. **输入校验（`packages/serve/src/hosted-workspace-tool-turn.ts`，紧邻 `:4957-5005` 的 `call.name === 'glob'` 分支）**：
    - `pattern`：必须为非空字符串、长度 `<= 1000` 且不含 NUL（`\0`）字节。
    - `path`：空串或 `null` 视为省略（`delete input['path']`，与 `glob` 在 `:4975-4984` 的语义一致）；否则经 `normalizeWorkspaceRelativePath(rawPath.trim())` 归一化，使绝对路径、`..` 穿越与宿主机路径在派发前直接作为模型可纠正校验错误拒绝，不消耗持久化 Runtime 执行记录。
-   - `glob`：可选；空串或 `null` 视为省略；否则最多剥离一个前导 `'!'`（支持 ripgrep 反向排除过滤，如 `!*.test.ts`），拒绝 NUL/控制字符，并对剩余部分调用 `checkHostedGlobPattern()`（`packages/serve/src/hosted-glob-pattern.ts`：最长 256 字符、花括号配平、最多 64 个展开分支、禁止绝对/`..` 逃逸段）。
+   - `glob` 为可选项。空串或 `null` 视为省略。先限制原始值最多 256 个字符并拒绝控制字符，再对去掉前导 `!` 的过滤器调用 `checkHostedGlobPattern()`，检查花括号配平、最多 64 个展开分支和路径范围。
    - `limit`：可选；必须为 `[1, 500]` 范围内的安全整数。
 2. **只读并发派发（`packages/serve/src/hosted-workspace-tool-turn-parallel.ts`）**：
    - `HOSTED_READONLY_BROKER_TOOL_NAMES`（`:37-42`）**已包含 `ToolNames.GREP`**，无需改动即可与 `read_file`、`glob` 一同享受最多 6 路只读并发。
@@ -184,16 +184,16 @@ export const HOSTED_GREP_TOOL: FunctionDeclaration = {
 
 ### 5.1 `RipGrepTool` 相对 `GlobTool` 的安全与资源缺口对照
 
-| 维度           | `GlobTool`（`4945a222710`，`packages/core/src/tools/glob.ts`）                                                                                               | `RipGrepTool`（`4945a222710`，`packages/core/src/tools/ripGrep.ts`）                                                                                                                | DW2 设计修复                                                                                                                                                                                                                                         |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 围栏根目录     | 支持 `GlobToolOptions.containmentRoot`（`glob.ts:125, 187-196`），并在 `glob-contained-native.ts:249-255` 与 `glob-search.ts:66-68` 中用 `realpath` 规范化。 | 硬编码 `allowExternalPaths: true`（`ripGrep.ts:198, 788`），无 `containmentRoot`。                                                                                                  | 新增 `RipGrepToolOptions.containmentRoot`；对目标 `path` 与每一条输出命中均强制规范 `realpath` 包含检查。                                                                                                                                            |
-| CLI 选项分隔   | 不适用（原生遍历 / `fd`）。                                                                                                                                  | `rgArgs.push(...paths)`（`ripGrep.ts:597`）前 **缺少 `'--'` 分隔符**。                                                                                                              | 在 `performRipgrepSearch` 中始终于 `...paths` 之前插入 `'--'`。                                                                                                                                                                                      |
-| 符号链接防护   | 在 `containmentRoot` 下绝不跟随指向外部的符号链接。                                                                                                          | 不传 `--follow`（`-L`），且强制 `--no-config` + `RIPGREP_CONFIG_PATH=''`，**但 `rg` 会直接跟随显式传入 `paths` 命令行参数的符号链接**。                                             | 启动 `rg` 前用 `realpathNearestExisting` / `realpathDeepestExisting` 规范化 `params.path`；后置校验同时验证命中文件自身与父目录的 `realpath`。                                                                                                       |
-| 跨会话隔离     | 输入与输出均执行 `ownsAnotherSessionDir` 检查（`managed-runtime-tool-executor.ts:3739, 4018`）。                                                             | 无。                                                                                                                                                                                | 输入拒绝 + 执行前 `--glob '!<relDir>/**'` 与 `'!<relDir>'` 排除 + 后置竞态兄弟命中在 `totalMatches` 计算前静默剔除（消除存在性预言机）。                                                                                                             |
-| 超时与取消     | `executionTimeoutMs: 5_000`（`managed-worker-tool-config.ts:544`）。                                                                                         | 硬编码 `RIPGREP_RUN_TIMEOUT_MS = 10_000`（`ripgrepUtils.ts:40`）；默认 `SIGTERM`；`runRipgrep`（`:796`）未把 `signal` 传给 `resolveHealthyRipgrep`。                                | 新增 `RipgrepRunOptions`（`timeoutMs`、`maxBufferBytes`、`killSignal: 'SIGKILL'`）；将 `signal` 透传至 `resolveHealthyRipgrep`；托管 Worker 设为 `executionTimeoutMs: 10_000`。                                                                      |
-| 输出与内存上限 | `maxInlineResourceBytes` 兜底 + Worker 上限。                                                                                                                | `RIPGREP_BUFFER_LIMIT = 20_000_000`（`ripgrepUtils.ts:21`，20 MB）；无 `--max-filesize` / `--max-columns`；`DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES = 1000`（`config-constants.ts:8`）。 | 托管 Worker 配置 `maxBufferBytes: 4 * 1024 * 1024`（4 MiB）、`--max-filesize 2M`、`--max-columns 500`、`--max-columns-preview`、`defaultMaxMatches: 200`、`maxMatchesLimit: 500`、`maxOutputChars: 25_000`、`maxOutputBytes: 32_768`、`threads: 2`。 |
-| 全集后置校验   | 返回未截断的 `collectedFilePaths` 供执行器校验（`managed-runtime-tool-executor.ts:3995`）。                                                                  | 仅返回截断后可见行的 `resultFilePaths`（`ripGrep.ts:422-428`）。                                                                                                                    | 在 `GrepToolInvocation` 内部于计算 `totalMatches` 与截断前对 **全部** 已解析命中完成围栏与兄弟过滤，并输出 `collectedFilePaths` 供执行器做纵深复核。                                                                                                 |
-| 宿主机路径脱敏 | 成功与异常 `catch` 路径均执行 `relativizeGlobResult` / `relativizeGlobText`（`managed-runtime-tool-executor.ts:4032, 4132-4142`）。                          | `llmContent` 与 `resultFilePaths` 直接携带绝对路径。                                                                                                                                | `RipGrepTool` 按 `containmentRoot` 输出相对路径，同时 `ManagedToolExecutor` 在成功与异常路径统一运行 `relativizeGlobResult` / `relativizeGlobText`。                                                                                                 |
+| 维度           | `GlobTool`（`4945a222710`，`packages/core/src/tools/glob.ts`）                                                                                               | `RipGrepTool`（`4945a222710`，`packages/core/src/tools/ripGrep.ts`）                                                                                                                | DW2 设计修复                                                                                                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 围栏根目录     | 支持 `GlobToolOptions.containmentRoot`（`glob.ts:125, 187-196`），并在 `glob-contained-native.ts:249-255` 与 `glob-search.ts:66-68` 中用 `realpath` 规范化。 | 硬编码 `allowExternalPaths: true`（`ripGrep.ts:198, 788`），无 `containmentRoot`。                                                                                                  | 新增 `RipGrepToolOptions.containmentRoot`；对目标 `path` 与每一条输出命中均强制规范 `realpath` 包含检查。                                                                                                                                                 |
+| CLI 选项分隔   | 不适用（原生遍历 / `fd`）。                                                                                                                                  | `rgArgs.push(...paths)`（`ripGrep.ts:597`）前 **缺少 `'--'` 分隔符**。                                                                                                              | 在 `performRipgrepSearch` 中始终于 `...paths` 之前插入 `'--'`。                                                                                                                                                                                           |
+| 符号链接防护   | 在 `containmentRoot` 下绝不跟随指向外部的符号链接。                                                                                                          | 不传 `--follow`（`-L`），且强制 `--no-config` + `RIPGREP_CONFIG_PATH=''`，**但 `rg` 会直接跟随显式传入 `paths` 命令行参数的符号链接**。                                             | 启动 `rg` 前用 `realpathNearestExisting` / `realpathDeepestExisting` 规范化 `params.path`；后置校验同时验证命中文件自身与父目录的 `realpath`。                                                                                                            |
+| 跨会话隔离     | 输入与输出均执行 `ownsAnotherSessionDir` 检查（`managed-runtime-tool-executor.ts:3739, 4018`）。                                                             | 无。                                                                                                                                                                                | 输入拒绝 + 执行前 `--glob '!<relDir>/**'` 与 `'!<relDir>'` 排除 + 后置竞态兄弟命中在 `totalMatches` 计算前静默剔除（消除存在性预言机）。                                                                                                                  |
+| 超时与取消     | `executionTimeoutMs: 5_000`（`managed-worker-tool-config.ts:544`）。                                                                                         | 硬编码 `RIPGREP_RUN_TIMEOUT_MS = 10_000`（`ripgrepUtils.ts:40`）；默认 `SIGTERM`；`runRipgrep`（`:796`）未把 `signal` 传给 `resolveHealthyRipgrep`。                                | 新增 `RipgrepRunOptions`（`timeoutMs`、`maxBufferBytes`、`killSignal: 'SIGKILL'`）；将 `signal` 透传至 `resolveHealthyRipgrep`；托管 Worker 设为 `executionTimeoutMs: 10_000`。                                                                           |
+| 输出与内存上限 | `maxInlineResourceBytes` 兜底 + Worker 上限。                                                                                                                | `RIPGREP_BUFFER_LIMIT = 20_000_000`（`ripgrepUtils.ts:21`，20 MB）；无 `--max-filesize` / `--max-columns`；`DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES = 1000`（`config-constants.ts:8`）。 | 托管 Worker 配置 `maxBufferBytes: 4 * 1024 * 1024`（4 MiB）、`--max-filesize 2097152`、`--max-columns 500`、`--max-columns-preview`、`defaultMaxMatches: 200`、`maxMatchesLimit: 500`、`maxOutputChars: 25_000`、`maxOutputBytes: 32_768`、`threads: 2`。 |
+| 全集后置校验   | 返回未截断的 `collectedFilePaths` 供执行器校验（`managed-runtime-tool-executor.ts:3995`）。                                                                  | 仅返回截断后可见行的 `resultFilePaths`（`ripGrep.ts:422-428`）。                                                                                                                    | 在 `GrepToolInvocation` 内部于计算 `totalMatches` 与截断前对 **全部** 已解析命中完成围栏与兄弟过滤，并输出 `collectedFilePaths` 供执行器做纵深复核。                                                                                                      |
+| 宿主机路径脱敏 | 成功与异常 `catch` 路径均执行 `relativizeGlobResult` / `relativizeGlobText`（`managed-runtime-tool-executor.ts:4032, 4132-4142`）。                          | `llmContent` 与 `resultFilePaths` 直接携带绝对路径。                                                                                                                                | `RipGrepTool` 按 `containmentRoot` 输出相对路径，同时 `ManagedToolExecutor` 在成功与异常路径统一运行 `relativizeGlobResult` / `relativizeGlobText`。                                                                                                      |
 
 ### 5.2 `RipGrepTool` 与 `ripgrepUtils` 增强（`packages/core`）
 
@@ -223,12 +223,12 @@ export const HOSTED_GREP_TOOL: FunctionDeclaration = {
        readonly maxOutputBytes?: number;
        readonly defaultMaxMatches?: number;
        readonly maxMatchesLimit?: number;
-       readonly maxFileSize?: string;
+       readonly maxFileSizeBytes?: number;
        readonly maxColumns?: number;
        readonly threads?: number;
      }
      ```
-   - 同时为托管执行器提供内部按次调用的排除参数通道（`excludeGlobs?: readonly string[]` 与 `isExcludedPath?: (canonicalPath: string) => Promise<boolean>`），不污染面向模型的公开 JSON Schema。
+   - 内部参数 `excludeGlobs`、`isExcludedPath` 和 `hasExcludedPaths` 分别负责预先排除目录、单路径判断和批量判断。模型侧 JSON Schema 保持不变。
    - **配置 `containmentRoot` 时的围栏语义**：
      - 规范化 `realRoot = realpathNearestExisting(containmentRoot)`（若 `containmentRoot` 不存在或无法规范化则 fail-closed）。
      - 绝不传递 `allowExternalPaths: true`。在 `validateToolParamValues()` 与 `execute()` 两处：
@@ -236,14 +236,15 @@ export const HOSTED_GREP_TOOL: FunctionDeclaration = {
        - 显式检查单个符号链接目标文件（`lstat`/`realpath`）必须落在 `realRoot` 内，封堵 `rg <symlink-file>` 绕过缺口。
      - `performRipgrepSearch()` 始终在 `...paths` 前插入 `'--'`。
      - 绝不传入 `--follow`（`-L`）、`--pre` 或 `--replace`，始终保留 `--no-config`。
-     - 按配置追加 `--max-filesize <maxFileSize>`（`2M`）、`--max-columns <maxColumns>`（`500`）、`--max-columns-preview`、`--threads <threads>`（`2`）以及兄弟会话排除参数（`--glob !<relDir>/**`、`--glob !<relDir>`）。
+     - 按配置追加 `--max-filesize <maxFileSizeBytes>`（`2097152`）、`--max-columns <maxColumns>`（`500`）、`--max-columns-preview`、`--threads <threads>`（`2`）以及兄弟会话排除参数（`--glob !<relDir>/**`、`--glob !<relDir>`）。
+     - `rg` 只在遍历目录时执行文件大小限制。显式文件在启动前用相同的字节上限检查，超限时按未命中处理。显式路径和正向 glob 的结果在计数前复核 Git 忽略规则。
      - **解析后、计数与截断前的全集校验**：
        - 按唯一父目录缓存 `realpath`，并校验每个唯一命中文件自身的 `realpath`。
        - 若任一命中文件的规范父目录或规范文件路径逃出 `realRoot`（例如扫描期间的 TOCTOU 符号链接替换），直接抛出通用围栏错误（`'Grep results must stay within the Session working directory.'`），不泄露逃逸路径。
-       - 若提供 `isExcludedPath` 且命中了并发新建的兄弟会话目录，在计算 `totalMatches`、`lineLimit` 与 `charLimit` **之前**静默剔除该条命中，确保不暴露兄弟内容也不形成匹配条数预言机。
+       - 对全部去重路径批量检查兄弟会话归属。若发现并发出现的兄弟目录，再逐项剔除其命中，之后才计数和截断。最终仍独立复核所有保留路径，并在批次之间响应取消。
      - **有界输出与相对路径呈现**：
        - 将有效行数上限收紧为 `Math.min(params.limit ?? defaultMaxMatches, maxMatchesLimit, config.getTruncateToolOutputLines())`。
-       - 拼接输出行时同时受 `maxOutputChars`（`25_000`）与 UTF-8 `maxOutputBytes`（`32_768`）双重约束，防止多字节 CJK 内容击穿 `64 KiB` 会话存储内联上限。
+       - 最终文本（含标题、截断提示、无匹配和搜索未完成消息）同时受 `maxOutputChars`（`25_000`）与 UTF-8 `maxOutputBytes`（`32_768`）约束，截断时保留完整 Unicode 码点。
        - 在 `containmentRoot` 模式下，所有输出路径均按 `realRoot` 格式化为使用 `/` 分隔的相对路径，并随结果返回未截断的规范命中路径集合 `collectedFilePaths` 供 `ManagedToolExecutor` 独立复核。
 
 ### 5.3 Worker 执行器接线（`packages/serve`）
@@ -261,7 +262,7 @@ export const HOSTED_GREP_TOOL: FunctionDeclaration = {
          maxOutputBytes: 32_768,
          defaultMaxMatches: 200,
          maxMatchesLimit: 500,
-         maxFileSize: '2M',
+         maxFileSizeBytes: 2 * 1024 * 1024,
          maxColumns: 500,
          threads: 2,
        });
@@ -381,30 +382,33 @@ _（后续阶段——不在 DW2 范围内）_：**本地托管工作区开启**
 **生产代码文件（切片 1 —— 已实现）：**
 
 1. `packages/core/src/utils/ripgrepUtils.ts` —— 新增 `RipgrepRunOptions`（`timeoutMs`、`maxBufferBytes`、`killSignal`、`cwd`），将 `signal` 透传给 `resolveHealthyRipgrep`，识别 `killSignal` 超时分类，并泛化 `withSingleRipgrepThread` 以在 `'--'` 之前兼容 `--threads <N>`（`N > 1`）。
-2. `packages/core/src/tools/ripGrep.ts` —— 新增 `RipGrepToolOptions`（`containmentRoot`、`executionTimeoutMs`、`maxBufferBytes`、`maxOutputChars`、`maxOutputBytes`、`defaultMaxMatches`、`maxMatchesLimit`、`maxFileSize`、`maxColumns`、`threads`）与按次调用的 `RipGrepExecutionGuard`（`excludeGlobs`、`isExcludedPath`），在 `...paths` 前始终插入 `'--'`，以 `cwd: realRoot` 启动 `rg` 使根锚定兄弟排除（`!/<rel>/**`、`!/<rel>`）位于用户 `--glob` 之后且不误伤深层同名目录，按 `realRoot` 与 `isExcludedPath` 校验忽略文件，在格式化 JSON 匹配行时执行 `maxColumns` 行宽截断（因 ripgrep `--json` 打印器会忽略 `--max-columns`），对输入与截断前全部命中执行规范 `realpath` 包含检查，返回 `collectedFilePaths`，并在围栏模式下输出相对 `realRoot` 的路径。
+2. `packages/core/src/tools/ripGrep.ts` —— 新增 `RipGrepToolOptions`（`containmentRoot`、`executionTimeoutMs`、`maxBufferBytes`、`maxOutputChars`、`maxOutputBytes`、`defaultMaxMatches`、`maxMatchesLimit`、`maxFileSizeBytes`、`maxColumns`、`threads`）与按次调用的 `RipGrepExecutionGuard`（`excludeGlobs`、`isExcludedPath`、`hasExcludedPaths`），在 `...paths` 前始终插入 `'--'`，以 `cwd: realRoot` 启动 `rg` 使根锚定兄弟排除（`!/<rel>/**`、`!/<rel>`）位于用户 `--glob` 之后且不误伤深层同名目录，按 `realRoot` 与 `isExcludedPath` 校验忽略文件，在格式化 JSON 匹配行时执行 `maxColumns` 行宽截断（因 ripgrep `--json` 打印器会忽略 `--max-columns`），对输入与截断前全部命中执行规范 `realpath` 包含检查，返回 `collectedFilePaths`，并在围栏模式下输出相对 `realRoot` 的路径。
 3. `packages/serve/src/managed-worker-tool-config.ts` —— 将 `ToolNames.GREP` 加入 `ALL_MANAGED_TOOL_NAMES`，导出 `MANAGED_RIPGREP_BASE_OPTIONS`，并接入 `importToolFactory` 懒加载工厂。
 4. `packages/serve/src/managed-runtime-toolset.ts` —— 在 `createManagedToolSet` 中注册同配置有界围栏 `RipGrepTool`。
-5. `packages/serve/src/managed-runtime-grep-guard.ts` —— 独立同级围栏模块（确保 `managed-runtime-tool-executor.ts` 保持在 `ts-file-size-ratchet` 增长阈值之下），实现 `prepareManagedGrep`（`glob` 逃逸/复杂度/控制字符校验、兄弟 `excludeGlobs` + `isExcludedPath` 组装、`params.path` 的 `realpathDeepestExisting` + `ownsAnotherSessionDir` 拦截，以及执行后全集 `collectedFilePaths` 父目录+文件 `realpath` 复核与双根 `relativizeText` 脱敏）。
+5. `packages/serve/src/managed-runtime-grep-guard.ts` —— 独立同级围栏模块（确保 `managed-runtime-tool-executor.ts` 保持在 `ts-file-size-ratchet` 增长阈值之下），实现 `prepareManagedGrep`（`glob` 逃逸/复杂度/控制字符校验、兄弟 `excludeGlobs` + `isExcludedPath` + `hasExcludedPaths` 组装、`params.path` 的 `realpathDeepestExisting` + `ownsAnotherSessionDir` 拦截，以及执行后全集 `collectedFilePaths` 父目录+文件 `realpath` 复核与双根 `relativizeText` 脱敏）。
 6. `packages/serve/src/managed-runtime-tool-executor.ts` —— 将 `RipGrepTool.Name` 加入 `ADMITTED_TOOL_NAMES`，接入 `prepareManagedGrep` / 后置校验，排除多余 `file_path` 字段，归类为非变更 `fileHistory` 工具，并纳入 `catch` 异常路径宿主机路径脱敏。
 7. `packages/serve/src/managed-context-worker.ts` —— 在 `ownsAnotherSessionDir` 与 `siblingSessionDirsFor` 之间复用 `scanSiblingDirectories` 兄弟目录解析逻辑，当 `mount.rootDirectory()` 不可用或扫描期间发生变化时 fail-closed 返回 `undefined`。
+8. `packages/core/src/utils/gitIgnoreParser.ts` —— 托管搜索复核 Git 忽略规则时跳过符号链接，其他调用方沿用默认行为。
 
 **配套测试文件（遵循 `AGENTS.md` 优先拆分同级主题测试文件，控制在 1,000 行以内）：**
 
-1. `packages/core/src/tools/ripGrep.containment.test.ts` —— 新增独立测试套件，覆盖 `RipGrepTool` 的 `containmentRoot`、`--` 分隔符、符号链接/悬空符号链接拒绝、上限约束（`limit`、`maxOutputBytes`、`maxFileSize`、`maxColumns`）、超时/取消 `SIGKILL` 与 `EAGAIN` 单线程重试。
-2. `packages/core/src/utils/ripgrepUtils.test.ts` —— 补充 `RipgrepRunOptions`、`signal` 透传 `resolveHealthyRipgrep` 与 `--threads 2` 下 `withSingleRipgrepThread` 断言。
+1. `packages/core/src/tools/ripGrep.containment.test.ts` —— 通过真实搜索验证目录围栏、glob 与忽略规则的组合、显式文件大小、恰好达到输出上限、Unicode 截断和取消。
+2. `packages/core/src/utils/ripgrepUtils.test.ts` —— 验证进程参数、取消、超时分类与 EAGAIN 单线程重试，包括搜索词为字面量 `--` 的情况。
 3. `packages/serve/src/managed-runtime-tool-executor.grep.test.ts` —— 新增独立测试套件，覆盖 `ManagedToolExecutor` 的 `grep_search` 安全围栏（输入校验、符号链接逃逸、TOCTOU 后置校验、跨会话前置排除与零存在性预言机、成功与报错路径脱敏、只读零副作用、取消中断）。
 4. `packages/serve/src/managed-runtime-toolset.test.ts` —— 更新准入工具列表断言以包含 `'grep_search'`。
+5. `packages/core/src/tools/ripGrep.test.ts` —— 验证无匹配和搜索未完成时的输出上限，以及超时和缓冲区错误。
+6. `packages/core/src/utils/gitIgnoreParser.test.ts` —— 验证默认模式和托管模式对符号链接忽略文件的处理。
 
 ### 7.2 核心安全不变量清单
 
 - **S1 —— 严格规范输入围栏**：配置 `containmentRoot` 时，`params.path`（经 `unescapePath` 后）必须经 `realpathNearestExisting` / `realpathDeepestExisting` 解析落在 `realRoot` 内；词法 `..`、根外绝对路径、根外 `~` 路径、指向外部的悬空符号链接以及指向外部文件的符号链接均在启动 `rg` 前拒绝。
 - **S2 —— 遍历阶段绝不跟随符号链接**：`rg` 永不传入 `--follow` / `-L`；`--no-config` 与 `RIPGREP_CONFIG_PATH=''` 彻底屏蔽用户 `~/.ripgreprc`（防止注入 `--follow` 或 `--pre` 任意命令执行）。
 - **S3 —— 选项终止符保护**：`rgArgs` 在 `...paths` 前恒带 `'--'`，任何路径拼写（如 `-e`、`--pre=sh`）都不会被 ripgrep 解析为命令行选项。
-- **S4 —— Glob 过滤器复杂度与逃逸限制**：`params.glob`（最多剥离一个前导 `'!'` 后）在 Harness 与 Worker 两侧均须通过 `checkHostedGlobPattern`（最长 256 字符、花括号配平、最多 64 个展开分支、无 `..`/绝对路径段、无 NUL/控制字符）。
+- **S4 —— Glob 过滤器限制**：Harness 和 Worker 对原始 `params.glob` 单独限制为 256 字符，拒绝控制字符，再调用共享的 `checkHostedGlobPattern` 检查路径与复杂度。
 - **S5 —— 跨会话隔离与零存在性预言机**：兄弟会话私有目录在输入阶段被 `ownsAnotherSessionDir` 拦截、在扫描前经 `--glob '!<relDir>/**'` 与 `'!<relDir>'` 排除，并在并发竞态下于 `totalMatches` 计数前静默剔除，既不泄露兄弟内容也不泄露命中条数。
 - **S6 —— 截断前全集后置校验**：输出围栏覆盖截断前的 **全部** 已解析命中（而非仅校验截断后的可见切片），并同时校验父目录 `realpath` 与文件自身 `realpath` 以防御 TOCTOU 符号链接替换。
 - **S7 —— 宿主机物理路径脱敏**：所有面向模型的通道（`llmContent`、`returnDisplay`、`resultFilePaths` 以及返回错误与抛出异常中的 `error.message`）均针对 `realRoot` 与 `root` 双重相对化，物理路径绝不进入模型上下文或持久化会话记录。
-- **S8 —— 资源与传输硬上限**：托管 `rg` 强制 `timeoutMs = 10_000`（`SIGKILL`）、`maxBufferBytes = 4 MiB`、`maxFileSize = '2M'`、`maxColumns = 500`、`threads = 2`、`defaultMaxMatches = 200`、`maxMatchesLimit = 500`、`maxOutputChars = 25_000`、`maxOutputBytes = 32_768`，再叠加上层 Harness `64 KiB` 整行截断兜底。
+- **S8 —— 资源与传输硬上限**：托管 `rg` 强制 `timeoutMs = 10_000`（`SIGKILL`）、`maxBufferBytes = 4 MiB`、`maxFileSizeBytes = 2_097_152`、`maxColumns = 500`、`threads = 2`、`defaultMaxMatches = 200`、`maxMatchesLimit = 500`、`maxOutputChars = 25_000`、`maxOutputBytes = 32_768`，再叠加上层 Harness `64 KiB` 整行截断兜底。
 - **S9 —— 严格只读零副作用**：`grep_search` 不修改工作区文件、不获取 `fileHistory` 锁、不触发工作区产物自动登记、不写入 `FileReadCache`（`getFileReadCacheDisabled() === true`）。
 - **S10 —— fail-closed 向后兼容**：旧注册记录默认 `allowsGrep() == false`；`rg` 缺失或不健康的 Personal Worker 不宣告 `files/grep/1`；Harness 仅在 `/runtimes:capabilities` 明确返回 `grepSupported: true` 时声明 `HOSTED_GREP_TOOL`；`WorkspaceRuntimeTransport` 在 `allowsGrep()` 为 `false` 时于发往网络前直接拒绝 `grep_search`。
 
@@ -418,7 +422,7 @@ _（后续阶段——不在 DW2 范围内）_：**本地托管工作区开启**
 | **T4**  | 悬空符号链接逃逸           | 将 `dangling -> /outside/nonexistent` 作为 `path` 传入                                                                                                | 经 `realpathNearestExisting` 叶子链接解析后按逃逸围栏拒绝，不误判为工作区内不存在路径。                                                                                                                                           | 1        |
 | **T5**  | TOCTOU 后置校验逃逸        | 构造规范路径落于 `realRoot` 之外的模拟命中（含超过 `limit` 截断位置之后的命中）                                                                       | 执行器/Core 以通用错误 `'Grep results must stay within the Session working directory.'` fail-closed，不暴露逃逸路径或命中计数。                                                                                                   | 1        |
 | **T6**  | 跨会话目录隔离             | Session A 绑定在挂载根；Session B 拥有含 `SECRET_TOKEN` 的 `sessions/b/secret.txt`；Session A 在根目录与 `path: "sessions/b"` 分别搜索 `SECRET_TOKEN` | 显式 `path: "sessions/b"` 被拒绝；根目录搜索返回 **无匹配**（与 `sessions/b` 不存在时行为完全一致，无报错预言机与条数泄露），涵盖前置排除后的并发新建兄弟目录竞态。                                                               | 1        |
-| **T7**  | Glob 过滤器滥用            | `glob` 含 `../**`、`/abs/**`、超 256 字符、未配平 `{a,b`、超过 64 个花括号分支（`{a,b}{c,d}...`）或 NUL 字节                                          | 在 Harness 与 Worker 两侧均被 `checkHostedGlobPattern` 拦截，返回有界提示（`HOSTED_GLOB_TOO_COMPLEX` / 围栏拒绝）。                                                                                                               | 1、3     |
+| **T7**  | Glob 过滤器滥用            | `glob` 含 `../**`、`/abs/**`、超 256 字符、未配平 `{a,b`、超过 64 个花括号分支（`{a,b}{c,d}...`）或 NUL 字节                                          | 在 Harness、Worker 两侧由 grep 长度与控制字符检查或 `checkHostedGlobPattern` 拦截。                                                                                                                                               | 1、3     |
 | **T8**  | CLI 选项注入               | 以 `-` 开头的 `pattern`（如 `--files`）或以 `-` 开头的路径/文件名（如 `-e`、`--pre=id`）                                                              | `pattern` 紧随 `--regexp`，路径紧随 `'--'`；均按字面正则/路径处理，绝不作为 `rg` 选项执行。                                                                                                                                       | 1        |
 | **T9**  | 大仓与传输截断             | 含 10,000+ 命中、50 KB 单行压缩文件、5 MB 大文件以及接近/超过 64 KiB 的 CJK 多字节命中                                                                | Worker 限制匹配条数（默认 `200` / 上限 `500`）、跳过 >2M 文件、长行截断于 500 列、严守 25k 字符 / 32 KiB UTF-8；Harness 按行截断兜底确保落库 `tool_result <= 64 KiB`（`outputTruncated: true`，常规文本不触发 `outputOmitted`）。 | 1、3     |
 | **T10** | 超时与 `AbortSignal` 取消  | 慢速 `rg`（或模拟慢进程）被 `AbortSignal` 取消或超过 `executionTimeoutMs`                                                                             | 子进程收到 `SIGKILL`，无孤儿进程残留，执行器干净结算为 `cancelled` 或有界 `incomplete`/超时结果。                                                                                                                                 | 1        |
@@ -445,5 +449,5 @@ _（后续阶段——不在 DW2 范围内）_：**本地托管工作区开启**
 
 1. **发布分阶段边界（DW2 仅覆盖 External 还是同期覆盖本地托管工作区）**：本设计将 DW2 聚焦于 `hosted-workspace-external-files/1` 与 `hosted-workspace-external-shell/1`，把本地托管工作区（`hosted-workspace-files/*`、`hosted-workspace-shell/*`、`hosted-workspace-read/1`）拆入后续小 PR，避免将 Plan Mode、扩展资产、子代理固定、CSI Worker 与本地 prompt 快照耦合进 DW2。请确认是否采纳该分阶段策略。
 2. **能力标识与存储字段命名**：请确认 Personal Worker 能力标识采用 `'files/grep/1'`（与 `'files/1'`、`'files/list-dir/1'` 同构）且 `ExternalStorageRegistration` 持久化 JSON 字段采用 `alias.grepSupported`（与 `alias.foregroundShellSupported` 同构），还是改为引入通用的 `alias.workerCapabilities: string[]` 数组。
-3. **托管 Worker 资源上限默认值**：请确认默认上限（`executionTimeoutMs = 10_000`、`maxBufferBytes = 4 MiB`、`defaultMaxMatches = 200`、`maxMatchesLimit = 500`、`maxFileSize = '2M'`、`maxColumns = 500`、`maxOutputChars = 25_000`、`maxOutputBytes = 32_768`、`threads = 2`）。
+3. **托管 Worker 资源上限默认值**：请确认默认上限（`executionTimeoutMs = 10_000`、`maxBufferBytes = 4 MiB`、`defaultMaxMatches = 200`、`maxMatchesLimit = 500`、`maxFileSizeBytes = 2_097_152`、`maxColumns = 500`、`maxOutputChars = 25_000`、`maxOutputBytes = 32_768`、`threads = 2`）。
 4. **切片粒度（3 片 vs 2 片）**：请确认将 Java 控制面/Broker（切片 2）与 `worker-gateway` + Personal Worker + Harness（切片 3）拆为两片，以便单语言 CI 独立验证并天然满足 `FAIL_ON_UNKNOWN_PROPERTIES` 的滚动发布顺序。
