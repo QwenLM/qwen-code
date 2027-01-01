@@ -22,8 +22,13 @@ import {
   stackBranchInferenceSuppressed,
 } from './session-stack';
 import {
+  branchRefToken,
   buildStackSyncFollowUpPrompt,
+  conflictingBranchUpstreamSnapshots,
+  conflictingUpstreamPrs,
   deriveStackLifecycle,
+  pendingRetarget,
+  upstreamChainCycles,
   type StackLifecycle,
   type StackPrInfo,
   type StackSession,
@@ -322,6 +327,16 @@ export function deriveSessionPrStackRetargetContext(
     lifecycle !== undefined &&
     (lifecycle.targetPr === undefined ||
       lifecycle.targetPr.number === displayedPr.number);
+  const pendingLifecycleRetarget =
+    lifecycleAppliesToThisPr && lifecycle?.state === 'upstream-merged-retarget'
+      ? pendingRetarget(patchedSessions, patchedSession)
+      : undefined;
+  const pendingMatchesDisplayed =
+    pendingLifecycleRetarget?.targetPr?.number === displayedPr.number;
+  const lifecycleRetargetBlocked =
+    lifecycleAppliesToThisPr &&
+    lifecycle?.state === 'upstream-merged-retarget' &&
+    !pendingMatchesDisplayed;
 
   let upstreamSession = lifecycleAppliesToThisPr
     ? lifecycle.upstream
@@ -340,11 +355,20 @@ export function deriveSessionPrStackRetargetContext(
     normalizedBase !== undefined &&
     !isTrunkBranch(normalizedBase) &&
     !stackBranchInferenceSuppressed(patchedSession);
+  const fallbackCandidates: StackSession[] = [];
   if (!lifecycleAppliesToThisPr && !upstreamPr && branchInferenceAllowed) {
+    const candidateSessions = patchedSessions.filter(
+      (candidate) =>
+        candidate.sessionId !== session.sessionId &&
+        candidate.workspaceCwd === session.workspaceCwd,
+    );
+    const conflictingSnapshots = conflictingBranchUpstreamSnapshots(
+      candidateSessions as StackSession[],
+      normalizedBase,
+      prRepo,
+    );
     const matches: Array<{ session: StackSession; pr: StackPrInfo }> = [];
-    for (const candidate of patchedSessions) {
-      if (candidate.sessionId === session.sessionId) continue;
-      if (candidate.workspaceCwd !== session.workspaceCwd) continue;
+    for (const candidate of candidateSessions) {
       for (const candidatePr of candidate.prs ?? []) {
         if (!isDelivery(candidatePr)) continue;
         const candidateHead = normalizedStackBranch(candidatePr.headRefName);
@@ -356,25 +380,31 @@ export function deriveSessionPrStackRetargetContext(
           continue;
         }
         if (prRepo && prRepoKey(candidatePr) !== prRepo) continue;
-        if (candidatePr.state === 'closed') continue;
+        const stackCandidate = candidate as StackSession;
         matches.push({
-          session: candidate as StackSession,
+          session: stackCandidate,
           pr: candidatePr as StackPrInfo,
         });
+        if (
+          !fallbackCandidates.some(
+            (item) => item.sessionId === stackCandidate.sessionId,
+          )
+        ) {
+          fallbackCandidates.push(stackCandidate);
+        }
       }
     }
-    if (matches.length > 0) {
-      matches.sort((a, b) => {
-        const aOpen = a.pr.state !== 'merged' && a.pr.state !== 'closed';
-        const bOpen = b.pr.state !== 'merged' && b.pr.state !== 'closed';
-        if (aOpen !== bOpen) return aOpen ? -1 : 1;
-        if (a.session.sessionId !== b.session.sessionId) {
-          return a.session.sessionId < b.session.sessionId ? -1 : 1;
-        }
-        return a.pr.number - b.pr.number;
-      });
-      upstreamSession = matches[0]!.session;
-      upstreamPr = matches[0]!.pr;
+    if (
+      !conflictingSnapshots &&
+      matches.length > 0 &&
+      matches[0]!.pr.state !== 'closed' &&
+      !conflictingUpstreamPrs(matches.map(({ pr }) => pr))
+    ) {
+      const match = matches.reduce((a, b) =>
+        a.session.sessionId < b.session.sessionId ? a : b,
+      );
+      upstreamSession = match.session;
+      upstreamPr = match.pr;
     }
   }
 
@@ -387,17 +417,40 @@ export function deriveSessionPrStackRetargetContext(
     !isTrunkBranch(upstreamHead) &&
     upstreamHead === normalizedBase;
 
+  const mergedRetargetBase = normalizedStackBranch(upstreamPr?.baseRefName);
+  const retargetTargetIsOwnHead =
+    mergedRetargetBase !== undefined &&
+    mergedRetargetBase === normalizedStackBranch(headRefName);
+  const upstreamRepoMatches =
+    prRepo !== undefined &&
+    upstreamPr !== undefined &&
+    prRepoKey(upstreamPr) === prRepo;
+  const retargetDestinationValid =
+    mergedRetargetBase !== undefined &&
+    branchRefToken(upstreamPr?.baseRefName) !== '';
+  const fallbackRetargetBlockedByCycle = fallbackCandidates.some((candidate) =>
+    upstreamChainCycles(patchedSessions, patchedSession, candidate),
+  );
+  const fallbackRetargetAllowed =
+    !lifecycleAppliesToThisPr &&
+    upstreamPr?.state === 'merged' &&
+    upstreamHeadMatchesBase &&
+    upstreamRepoMatches &&
+    retargetDestinationValid &&
+    upstreamSession !== undefined &&
+    !fallbackRetargetBlockedByCycle;
   const needsRetargetAfterUpstreamMerge =
-    (lifecycleAppliesToThisPr &&
-      lifecycle?.state === 'upstream-merged-retarget') ||
-    (upstreamPr?.state === 'merged' && upstreamHeadMatchesBase);
+    !retargetTargetIsOwnHead &&
+    !lifecycleRetargetBlocked &&
+    (pendingMatchesDisplayed || fallbackRetargetAllowed);
 
   const targetsOpenUpstreamPr =
     !needsRetargetAfterUpstreamMerge &&
     upstreamPr !== undefined &&
     upstreamPr.state !== 'merged' &&
     upstreamPr.state !== 'closed' &&
-    upstreamHeadMatchesBase;
+    upstreamHeadMatchesBase &&
+    upstreamRepoMatches;
 
   const targetsNonDefaultBranch =
     !needsRetargetAfterUpstreamMerge &&
@@ -413,16 +466,19 @@ export function deriveSessionPrStackRetargetContext(
     targetsNonDefaultBranch;
 
   const recommendedBaseBranch = needsRetargetAfterUpstreamMerge
-    ? normalizedStackBranch(upstreamPr?.baseRefName)
+    ? pendingLifecycleRetarget && pendingMatchesDisplayed
+      ? pendingLifecycleRetarget.to
+      : mergedRetargetBase
     : undefined;
 
   let syncFollowUpPrompt: string | undefined;
   if (
-    lifecycleAppliesToThisPr &&
-    lifecycle?.state === 'upstream-merged-retarget'
+    needsRetargetAfterUpstreamMerge &&
+    pendingMatchesDisplayed &&
+    pendingLifecycleRetarget
   ) {
     syncFollowUpPrompt = buildStackSyncFollowUpPrompt(
-      lifecycle,
+      pendingLifecycleRetarget.lifecycle,
       patchedSession,
     );
   } else if (needsRetargetAfterUpstreamMerge && upstreamPr) {
