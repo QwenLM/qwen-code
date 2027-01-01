@@ -16,7 +16,7 @@ unknown minor versions and family suffixes keep the generic provider behavior. R
 the shared model normalizer for provider prefixes, whitespace and routing tags.
 Strip `:batch` locally before normalization; other capability lookups retain
 their existing token-limit and modality behavior.
-Dated snapshots and numeric patch versions inherit a known model's capabilities.
+Dated snapshots and numeric patch versions of a recognized model inherit its capabilities.
 Chat variants remain excluded. Use the existing `low`, `medium`, `high`, `xhigh`,
 `max` ladder without adding CLI tiers.
 
@@ -37,8 +37,9 @@ The shared SDK union is not a per-model support list. Keep these three models
 mandatory and do not translate an off request into unsupported `none`.
 
 Recognize the explicit GPT-6 / 6.1 / 6.2 variants (using dotted `6.1` / `6.2`
-minor naming), along with their dated snapshots, numeric patch versions, and
-provider prefixes, while leaving bare `gpt-6`, `gpt-6.1`, and `gpt-6.2` as well as
+minor naming), along with their dated snapshots, numeric patch versions of a
+named variant, and provider prefixes, while leaving bare `gpt-6`, `gpt-6.1`,
+and `gpt-6.2` (including bare patch versions such as `gpt-6.2.1`) as well as
 unknown suffixes unrecognized.
 GPT-6 Astra (`gpt-6-astra`) supports all five tiers (`low` through `max`),
 requires thinking, and starts enabled at `medium`. The other recognized

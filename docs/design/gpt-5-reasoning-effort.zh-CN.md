@@ -6,13 +6,13 @@ GPT-5 模型目前在 ACP 和 Web Shell 预览中缺少按模型区分的推理�
 
 ## 设计
 
-在 core 现有的 reasoning-effort 模块中共享 GPT 模型能力。识别显式列出的有文档记录的 GPT-5 和 GPT-6 / 6.1 / 6.2 模型；未知的次版本号和家族后缀保持通用提供商行为。复用共享的模型规范化器来处理提供商前缀、空白字符和路由标签。在规范化前于本地剥离 `:batch`；其他能力查询保持现有的 token 上限和模态行为。带日期的快照版本和数字补丁版本继承对应已知模型的能力。Chat 变体继续排除在外。复用现有的 `low`、`medium`、`high`、`xhigh`、`max` 档位阶梯，不新增 CLI 档位。
+在 core 现有的 reasoning-effort 模块中共享 GPT 模型能力。识别显式列出的有文档记录的 GPT-5 和 GPT-6 / 6.1 / 6.2 模型；未知的次版本号和家族后缀保持通用提供商行为。复用共享的模型规范化器来处理提供商前缀、空白字符和路由标签。在规范化前于本地剥离 `:batch`；其他能力查询保持现有的 token 上限和模态行为。已识别模型的带日期快照版本和数字补丁版本继承其能力。Chat 变体继续排除在外。复用现有的 `low`、`medium`、`high`、`xhigh`、`max` 档位阶梯，不新增 CLI 档位。
 
 GPT-5 和 GPT-5.1 最高支持到 `high`，但 GPT-5.1-Codex-Max 除外，其支持 `xhigh`。已知的 GPT-5.2、GPT-5.3 Codex、GPT-5.4 和 GPT-5.5 变体支持 `xhigh`；GPT-5.6（Sol、Terra 和 Luna）支持 `max`。Pro 变体从 `medium` 起步（GPT-5 Pro 仅支持 `high`）。所列出的 GPT-5、Codex 和 Pro 模型均为强制思考。GPT-5.1、GPT-5.2 和 GPT-5.4 默认关闭思考；基础版 GPT-5.5 和 GPT-5.6 默认启用 `medium` 并支持关闭。GPT-5 Pro 和 GPT-5.5 Pro 默认 `high`；GPT-5.2 Pro 和 GPT-5.4 Pro 默认 `medium`。这些 Pro 变体均为强制思考。
 
 [GPT-5 系列指南](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5) 列出了 `gpt-5`、`gpt-5-mini` 和 `gpt-5-nano`，支持 `minimal`、`low`、`medium` 和 `high`。它们的 `minimal` 模式仍然使用推理；`none` 是在 [GPT-5.1](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.1) 中引入的。共享的 SDK 联合类型并不是按模型区分的支持列表。保持这三个模型为强制思考，不要把关闭请求转换为不受支持的 `none`。
 
-识别显式的 GPT-6 / 6.1 / 6.2 变体（采用带点号的 `6.1` / `6.2` 次版本命名），以及它们的日期快照、数字补丁版本和提供商前缀，同时保持裸 `gpt-6`、`gpt-6.1` 和 `gpt-6.2` 及未知后缀不被识别。GPT-6 Astra（`gpt-6-astra`）支持全部五个档位（从 `low` 到 `max`），为强制思考，并默认启用 `medium`。其余已识别的 GPT-6 / 6.1 / 6.2 变体上限为 `xhigh`（`low`、`medium`、`high`、`xhigh`）并默认启用 `medium`：`gpt-6-luna`、`gpt-6-sol` 和 `gpt-6.1-terra` 允许关闭思考（`none`），而 `gpt-6.1-sol`、`gpt-6.2-astra` 和 `gpt-6.2-sol` 为强制思考并拒绝关闭。共享辅助函数同时覆盖这两代 GPT 模型。管线的强制思考校验必须针对实际发送的模型（wire model）消费同一套能力定义，包括扁平关闭值和 OpenRouter 自动关闭请求。
+识别显式的 GPT-6 / 6.1 / 6.2 变体（采用带点号的 `6.1` / `6.2` 次版本命名），以及它们的日期快照、已命名变体的数字补丁版本和提供商前缀，同时保持裸 `gpt-6`、`gpt-6.1` 和 `gpt-6.2`（包括 `gpt-6.2.1` 这类裸补丁版本）及未知后缀不被识别。GPT-6 Astra（`gpt-6-astra`）支持全部五个档位（从 `low` 到 `max`），为强制思考，并默认启用 `medium`。其余已识别的 GPT-6 / 6.1 / 6.2 变体上限为 `xhigh`（`low`、`medium`、`high`、`xhigh`）并默认启用 `medium`：`gpt-6-luna`、`gpt-6-sol` 和 `gpt-6.1-terra` 允许关闭思考（`none`），而 `gpt-6.1-sol`、`gpt-6.2-astra` 和 `gpt-6.2-sol` 为强制思考并拒绝关闭。共享辅助函数同时覆盖这两代 GPT 模型。管线的强制思考校验必须针对实际发送的模型（wire model）消费同一套能力定义，包括扁平关闭值和 OpenRouter 自动关闭请求。
 
 Chat Completions 提供商（包括提供 GPT 模型的 DashScope 兼容网关）将配置的推理强度映射到扁平传输字段，并钳制到该模型支持的子集。显式的 `samplingParams` 和 `extra_body` 推理覆盖保持现有优先级。OpenRouter 保持其嵌套的 reasoning 协议。仅从嵌套对象中移除经转换的 effort 字段；同级字段（如推理预算）予以保留。nullish 和空字符串的扁平占位值不会抑制已配置的推理强度。当推理处于开启状态时，原始嵌套的 `reasoning`（包括 `null`）仍作为显式的整对象覆盖处理，不解释为已清除的扁平字段。与推理无关的采样选项不得抑制 GPT 的已配置推理强度。在支持关闭思考的模型上禁用思考时，管线对原生 GPT 端点发送扁平的 `none`；OpenRouter 则接收其嵌套的关闭结构。
 
