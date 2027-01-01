@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -70,21 +71,25 @@ describe('Worker Gateway workspace actions', () => {
       diff: 'patch',
       extra: true,
     };
-    const worker = await connectSimulatedWorker({
-      publicUrl: gateway.publicUrl,
-      deviceToken,
-      connectionId: 'workspace',
-      capabilities,
-      onRequest: (req) => ({
-        status: 200,
-        body: JSON.stringify(
-          req['kind'] === 'REGISTER_STORAGE'
-            ? { allowed: true, canonicalRoot: '/repo', markerId }
-            : git,
-        ),
-      }),
-    });
-    cleanups.push(() => worker.close());
+    const connect = async (advertised: string[]) => {
+      const stream = await connectSimulatedWorker({
+        publicUrl: gateway.publicUrl,
+        deviceToken,
+        connectionId: 'workspace',
+        capabilities: advertised,
+        onRequest: async (req) => ({
+          status: 200,
+          body: JSON.stringify(
+            req['kind'] === 'REGISTER_STORAGE'
+              ? { allowed: true, canonicalRoot: '/repo', markerId }
+              : await git,
+          ),
+        }),
+      });
+      cleanups.push(() => stream.close());
+      return stream;
+    };
+    const worker = await connect(capabilities);
     const base = `${gateway.publicUrl}/v1/personal-workers/workspaces`;
     const register = () => postJson(base, { nodeId, path: '/alias' }, owner);
     const result = await register();
@@ -93,6 +98,7 @@ describe('Worker Gateway workspace actions', () => {
     return {
       gateway,
       worker,
+      connect,
       register,
       id,
       url: `${base}/${id}`,
@@ -211,6 +217,99 @@ describe('Worker Gateway workspace actions', () => {
     expect(
       worker.receivedRequests.filter((req) => req['kind'] === 'WORKSPACE_GIT'),
     ).toHaveLength(1);
+  });
+
+  it('discards a late Git result after removal and re-registration of the same root', async () => {
+    const { worker, register, url, id, setGit, setMarker } = await setup();
+    let release!: () => void;
+    setGit(
+      new Promise((resolve) => {
+        release = () => resolve({ branch: 'old', changed: 1 });
+      }),
+    );
+    const received = once(worker.ws, 'message');
+    let settled = false;
+    const pending = postJson(
+      `${url}/git`,
+      { operation: 'status' },
+      owner,
+    ).finally(() => {
+      settled = true;
+    });
+    try {
+      await Promise.race([received, pending]);
+      expect(worker.receivedRequests[1]).toMatchObject({
+        kind: 'WORKSPACE_GIT',
+      });
+      const removed = await postJson(
+        `${url}/manage`,
+        { operation: 'remove' },
+        { ...owner, ...revision },
+      );
+      expect(removed.status).toBe(200);
+      setMarker('new-marker');
+      const rebound = await register();
+      expect(rebound.status).toBe(200);
+      const nextId = String(rebound.json['workspaceId']);
+      expect(nextId).not.toBe(id);
+      setGit({ branch: 'new', changed: 0 });
+      const fresh = await postJson(
+        `${url.replace(id, nextId)}/git`,
+        { operation: 'status' },
+        owner,
+      );
+      expect(fresh.status).toBe(200);
+      expect(fresh.json).toEqual({ branch: 'new', changed: 0 });
+      expect(settled).toBe(false);
+    } finally {
+      release();
+      await pending;
+    }
+    expect(await pending).toMatchObject({
+      status: 404,
+      json: { error: { code: 'personal_worker_not_found' } },
+    });
+    expect(
+      worker.receivedRequests
+        .filter(({ kind }) => kind === 'WORKSPACE_GIT')
+        .map(({ body }) => JSON.parse(String(body))),
+    ).toEqual([
+      { path: '/repo', markerId: 'marker', operation: 'status' },
+      { path: '/repo', markerId: 'new-marker', operation: 'status' },
+    ]);
+  });
+
+  it('rechecks Git support across same-ID stream replacements without rebinding', async () => {
+    const { worker, connect, url, setGit } = await setup();
+    const read = () => postJson(`${url}/git`, { operation: 'status' }, owner);
+    expect(await read()).toMatchObject({
+      status: 200,
+      json: { branch: 'main', changed: 2 },
+    });
+    const legacy = await connect(['files/1']);
+    expect((await worker.closedPromise).code).toBe(4409);
+    expect(await read()).toMatchObject({
+      status: 501,
+      json: { error: { code: 'personal_worker_git_unsupported' } },
+    });
+    setGit({ branch: 'recovered', changed: 0 });
+    const restored = await connect(['workspace/git/1']);
+    expect((await legacy.closedPromise).code).toBe(4409);
+    expect(await read()).toMatchObject({
+      status: 200,
+      json: { branch: 'recovered', changed: 0 },
+    });
+    expect(worker.receivedRequests.map(({ kind }) => kind)).toEqual([
+      'REGISTER_STORAGE',
+      'WORKSPACE_GIT',
+    ]);
+    expect(legacy.receivedRequests).toEqual([]);
+    expect(restored.receivedRequests).toMatchObject([
+      { kind: 'WORKSPACE_GIT' },
+    ]);
+    expect(restored.receivedRequests[0]!['body']).toBe(
+      worker.receivedRequests[1]!['body'],
+    );
   });
 
   it('requires explicit registration to pin a legacy directory and refuses a changed marker', async () => {
@@ -363,6 +462,23 @@ describe('Worker Gateway workspace actions', () => {
     expect((await register()).json['workspaceId']).toBe(
       rebound.json['workspaceId'],
     );
+  });
+
+  it('rejects bidi overrides on every consecutive rename without lastIndex carry-over', async () => {
+    const { url } = await setup();
+    const manage = (displayName: string) =>
+      postJson(
+        `${url}/manage`,
+        { operation: 'rename', displayName },
+        { ...owner, ...revision },
+      );
+    // Back-to-back rejections: a stateful `g` regex used with `.test()` would
+    // let the second attempt through because `lastIndex` survives the throw.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect((await manage('aaaa\u202e')).status).toBe(400);
+      expect((await manage('aaaa\u202eb')).status).toBe(400);
+    }
+    expect((await manage('Clean Name')).json).toEqual({ ok: true });
   });
 
   it('advances deterministic IDs across removals without resolving stale IDs by physical key', async () => {

@@ -171,7 +171,7 @@ it('matches daemon counts, numstat, deletions, renames and hunks without refresh
   expect(status).toEqual({
     v: 2,
     ...(await getGitWorkingTreeStatus(root, { lightweight: true })),
-    stashCount: undefined,
+    stashCount: 0,
   });
   const core = await fetchGitDiff(root);
   expect(core).not.toBeNull();
@@ -748,7 +748,7 @@ it('orders merge history by --date-order matching daemon so parents never preced
   }
 });
 
-it('keeps index bytes and mtime unchanged on stat-dirty tracked files', async () => {
+it('keeps index bytes and mtime unchanged on stat-dirty tracked files without phantom diffs', async () => {
   write('a', 'same\n');
   commit();
   const indexPath = join(root, '.git/index');
@@ -757,7 +757,14 @@ it('keeps index bytes and mtime unchanged on stat-dirty tracked files', async ()
   const later = new Date(Date.now() + 120000);
   utimesSync(join(root, 'a'), later, later);
   await read({ operation: 'status' });
-  await read({ operation: 'diff' });
+  // A stat-only touch must not fabricate a diff row.
+  expect(await read({ operation: 'diff' })).toMatchObject({
+    filesCount: 0,
+    hiddenCount: 0,
+    linesAdded: 0,
+    linesRemoved: 0,
+    files: [],
+  });
   expect(statSync(indexPath).mtimeMs).toBe(beforeMtime);
   expect(readFileSync(indexPath)).toEqual(beforeBytes);
 });

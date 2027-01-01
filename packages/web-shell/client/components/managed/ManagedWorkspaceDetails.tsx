@@ -16,6 +16,7 @@ import {
   type ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import { normalizeGitCwd } from './managed-workspace-git';
+import { useManagedExtensionCount } from './use-managed-extension-count';
 
 export function ManagedWorkspaceDetails({
   provider,
@@ -28,6 +29,8 @@ export function ManagedWorkspaceDetails({
   readWorkerGit,
   onOpenGit,
   onOpenExtensions,
+  sessionId,
+  extensionProvider,
   sessions,
   truncated,
   children,
@@ -42,6 +45,8 @@ export function ManagedWorkspaceDetails({
   readWorkerGit?: WorkerGatewayClient['readWorkspaceGit'];
   onOpenGit?: (trigger: HTMLButtonElement | null) => void;
   onOpenExtensions?: () => void;
+  sessionId?: string;
+  extensionProvider?: ManagedAgentProvider;
   sessions: ManagedAgentSessionSummary[];
   truncated: boolean;
   children: ReactElement;
@@ -50,6 +55,12 @@ export function ManagedWorkspaceDetails({
   const [status, setStatus] = useState<DaemonWorkspaceGitStatus>();
   const [overview, setOverview] = useState<WorkspaceOverviewSnapshot>();
   const remote = Boolean(worker);
+  const extensions = useManagedExtensionCount(
+    open && !remote ? extensionProvider : undefined,
+    clientId,
+    workspaceId,
+    sessionId,
+  );
   useEffect(() => {
     if (!open || !provider) return;
     const abort = new AbortController();
@@ -74,20 +85,6 @@ export function ManagedWorkspaceDetails({
         setStatus({ ...result.data, workspaceCwd: scope.cwdRelative });
       }
     };
-    const loadExtensions = async () => {
-      if (remote || !provider.extensions) return;
-      const catalog = await provider.extensions.list(workspaceId, {
-        clientId,
-        signal,
-      });
-      if (!signal.aborted && catalog.supported) {
-        setOverview((previous) => ({
-          ...previous,
-          fetchedAt: Date.now(),
-          extensions: { total: catalog.extensions.length },
-        }));
-      }
-    };
     const loadChannels = async () => {
       if (remote || !provider.status) return;
       const summary = await provider.status.getSummary(
@@ -110,7 +107,7 @@ export function ManagedWorkspaceDetails({
         channels: { configured: summary.channels.length },
       }));
     };
-    void Promise.allSettled([loadGit(), loadExtensions(), loadChannels()]);
+    void Promise.allSettled([loadGit(), loadChannels()]);
     return () => {
       abort.abort();
       setStatus(undefined);
@@ -146,7 +143,7 @@ export function ManagedWorkspaceDetails({
         ).length,
         truncated,
       }}
-      overview={overview}
+      overview={extensions ? { ...overview, ...extensions } : overview}
       items={['extensions', 'channels']}
       onOpenGit={onOpenGit}
       manageableItems={new Set(['extensions'] as const)}

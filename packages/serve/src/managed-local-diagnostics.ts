@@ -1484,7 +1484,8 @@ async function readRuntimeWorkersSummary(
       const startedAt = resolveWorkerStartedAt(started, bootTimeSeconds);
       const version =
         typeof record['version'] === 'number' &&
-        Number.isInteger(record['version'])
+        Number.isInteger(record['version']) &&
+        record['version'] >= 1
           ? record['version']
           : 1;
       if (!state || pid === null) continue;
@@ -1752,8 +1753,20 @@ export async function collectManagedLocalOpsStatus(
   }
 
   const runtimeInfo = options.localOps?.runtimeInfo;
+  let resolvedHostCliVersion = runtimeInfo?.hostCliVersion;
+  if (runtimeInfo?.resolveHostCliVersion) {
+    try {
+      resolvedHostCliVersion =
+        runtimeInfo.resolveHostCliVersion() ?? resolvedHostCliVersion;
+    } catch {
+      // Fall back to static hostCliVersion if dynamic lookup fails.
+    }
+  }
   const runtime: ManagedLocalOpsRuntimeConfig = {
     ...(runtimeInfo?.cliVersion ? { cliVersion: runtimeInfo.cliVersion } : {}),
+    ...(resolvedHostCliVersion
+      ? { hostCliVersion: resolvedHostCliVersion }
+      : {}),
     ...(runtimeInfo?.javaVersion
       ? { javaVersion: runtimeInfo.javaVersion }
       : {}),

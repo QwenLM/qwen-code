@@ -86,12 +86,51 @@ final class IdleBindingCheck {
                 && binding.getDrainReceipt() != null && binding.getDrainReceipt().matches(binding);
     }
 
+    private static boolean personalStorage(JdbcExternalWorkspaceOwnership.Owner owner) {
+        return !owner.fenced() && owner.registration().ownerSelfRecovery()
+                && "local-user".equals(owner.registration().privateOwnerActorId()) && !owner.registration().ephemeral();
+    }
+
+    // The binding and physical owner are locked by the stop transaction. A cancelled
+    // waiter can stop its own Worker only if every turn missed the mount.
+    static boolean cancelledShellWaiter(Connection connection, JdbcExternalWorkspaceOwnership.Owner owner,
+            RuntimeBindingRecord binding) throws SQLException {
+        var request = binding.getRequest();
+        if (!WorkspaceExecutionProfile.isExternalShellRequest(request) || !personalStorage(owner)
+                || binding.getState() != RuntimeBindingRecord.State.DRAINING || !binding.isDrainRequested()
+                || binding.getDrainReceipt() != null || !RuntimeAdmissionFences.isHarnessDraining(connection,
+                        request.getScope().getTenantId(), request.getIsolationKey())) {
+            return false;
+        }
+        try (var statement = connection.prepareStatement("""
+                SELECT COUNT(*) FROM ma_runtime_binding b
+                JOIN ma_session s ON s.tenant_id = b.tenant_id AND s.session_id = b.isolation_key
+                JOIN ma_runtime_session r ON r.binding_id = b.binding_id
+                LEFT JOIN ma_turn t ON t.tenant_id = s.tenant_id AND t.session_id = s.session_id AND t.prompt_id = r.runtime_session_id
+                WHERE b.binding_id = ? AND s.status = 'CLOSING'
+                  AND NOT EXISTS (SELECT 1 FROM ma_tool_execution e WHERE e.binding_id = b.binding_id)
+                  AND NOT EXISTS (SELECT 1 FROM ma_runtime_stage g WHERE g.binding_id = ?)
+                  AND NOT EXISTS (SELECT 1 FROM ma_runtime_binding other WHERE other.binding_id <> b.binding_id
+                      AND other.provisioner_kind = b.provisioner_kind AND other.binding_state <> 'RELEASED'
+                      AND other.runtime_instance_id = b.runtime_instance_id)
+                HAVING COUNT(*) > 0 AND COUNT(*) = SUM(CASE WHEN r.runtime_generation = b.runtime_generation
+                  AND r.scope_id = b.scope_id AND r.tenant_id = b.tenant_id AND r.harness_session_id = b.isolation_key
+                  AND r.session_state = 'RELEASED' AND r.turn_kind = 'bootstrap' AND t.status = 'CANCELLED'
+                  AND r.execution_storage_id IS NULL AND r.is_rewind_pending = 0
+                  AND r.mount_operation_id IS NULL AND r.mount_operation_until IS NULL THEN 1 ELSE 0 END)
+                """)) {
+            statement.setString(1, binding.getBindingId());
+            JdbcRepositorySupport.setIdentity(statement, 2, binding.getBindingId());
+            try (var rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
     private static boolean personalHolder(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         try {
             var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
-            if (owner.fenced() || !owner.registration().ownerSelfRecovery()
-                    || !"local-user".equals(owner.registration().privateOwnerActorId())
-                    || owner.registration().ephemeral()) {
+            if (!personalStorage(owner)) {
                 return false;
             }
             if (!binding.getBindingId().equals(owner.bindingId())) {

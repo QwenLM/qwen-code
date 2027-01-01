@@ -73,6 +73,30 @@ describe('controlSessionWorkflowTask start input', () => {
     return calls[calls.length - 1]?.params as Record<string, unknown>;
   }
 
+  it('rejects mismatched budgets without contacting the session runtime', async () => {
+    const { bridge, handle, session } = await setup();
+    try {
+      for (const [action, input] of [
+        ['run-saved', { budget: { maxAgents: 2 } }],
+        ['rerun', { budget: { concurrency: 1 } }],
+        ['run-saved-with-budget', undefined],
+      ] as const) {
+        await expect(
+          bridge.controlSessionWorkflowTask(
+            session.sessionId,
+            'deep-review',
+            action,
+            { clientId: session.clientId },
+            input,
+          ),
+        ).rejects.toMatchObject({ code: -32602 });
+      }
+      expect(lastWorkflowParams(handle)).toBeUndefined();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('forwards args, sourceRef and script to the session runtime', async () => {
     const { bridge, handle, session } = await setup();
     try {
@@ -154,6 +178,57 @@ describe('controlSessionWorkflowTask start input', () => {
         action: 'run-saved',
         args: null,
       });
+      const budget = { maxAgents: 2, defaultModel: 'test:small' };
+      await bridge.controlSessionWorkflowTask(
+        session.sessionId,
+        'deep-review',
+        'run-saved-with-budget',
+        { clientId: session.clientId },
+        readServeWorkflowActionInput({ budget, args: null }),
+      );
+      expect(lastWorkflowParams(handle)).toMatchObject({
+        action: 'run-saved-with-budget',
+        budget,
+        args: null,
+      });
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('tracks run-saved-with-budget as an active side request while in flight', async () => {
+    let release!: (value: Record<string, unknown>) => void;
+    const inflight = new Promise<Record<string, unknown>>((resolve) => {
+      release = resolve;
+    });
+    const handle = makeChannel({
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction
+          ? inflight
+          : {},
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const pending = bridge.controlSessionWorkflowTask(
+        session.sessionId,
+        'deep-review',
+        'run-saved-with-budget',
+        { clientId: session.clientId },
+        { budget: { maxAgents: 2 } },
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(
+        bridge.getSessionSummary(session.sessionId).hasActiveSideRequest,
+      ).toBe(true);
+      release({ changed: true, status: 'running', taskId: 'wf_budget1' });
+      await expect(pending).resolves.toMatchObject({
+        changed: true,
+        taskId: 'wf_budget1',
+      });
+      expect(
+        bridge.getSessionSummary(session.sessionId).hasActiveSideRequest,
+      ).toBeUndefined();
     } finally {
       await bridge.shutdown();
     }

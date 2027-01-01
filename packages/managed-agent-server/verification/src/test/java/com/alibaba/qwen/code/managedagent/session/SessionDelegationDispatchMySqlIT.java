@@ -37,6 +37,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
     private static final int ROUNDS = 12;
 
+    @Override
+    void completeDelivery(String parent, String target, Runnable completion) throws Exception {
+        var order = List.of(parent, target).stream().sorted().toList();
+        String lock = "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE";
+        long deadlocks = MySqlLockProbe.innodbDeadlocks(jdbc);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            Future<?> delivery = new TransactionTemplate(transactions).execute(status -> {
+                // Pause follow-up admission after its first lock. Delivery must leave the second row free.
+                jdbc.queryForList(lock, tenant, order.getFirst());
+                var pending = waiting(pool, Executors.callable(completion));
+                jdbc.queryForList(lock + " NOWAIT", tenant, order.getLast());
+                return pending;
+            });
+            delivery.get(30, TimeUnit.SECONDS);
+        }
+        assertThat(MySqlLockProbe.innodbDeadlocks(jdbc)).isEqualTo(deadlocks);
+    }
+
     @ParameterizedTest
     @NullSource
     @ValueSource(ints = 100)

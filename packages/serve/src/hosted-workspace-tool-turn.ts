@@ -61,6 +61,7 @@ import {
 } from './hosted-workspace-tool-tracing.js';
 import { buildHostedDiagnosticObservation } from './hosted-tool-diagnostics.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   HOSTED_PAGED_READ_FILE_TOOL,
   HOSTED_WORKSPACE_FILE_TOOLS,
@@ -274,20 +275,30 @@ import {
 import {
   abandonChildWait,
   admitHostedDelegation,
+  DELEGATION_STATUS_UNAVAILABLE,
+  delegationListAllowed,
   dispatchHostedDelegation,
+  HOSTED_DELEGATION_LIST_TOOL,
+  HOSTED_DELEGATION_WAIT_TOOL,
+  validDelegationWait,
+  readHostedDelegation,
   HOSTED_DELEGATION_MOUNT_HELD_TEXT,
   HOSTED_DELEGATION_NOT_STARTED_TEXT,
   HOSTED_DELEGATION_TOOL,
   HOSTED_DELEGATION_UNAVAILABLE_TEXT,
   hostedDelegationArgumentError,
+  hostedDelegationTool,
   hostedDelegationRefusedText,
   hostedDelegationSentAnswer,
+  matchingHostedDelegationTool,
   type HostedDelegationDispatch,
 } from './hosted-session-delegation.js';
 import {
   CHILD_LEDGER_TOOL_NAMES,
   HOSTED_AGENT_CALL_NOT_ADMITTED_TEXT,
   hostedChildBackgroundStartedText,
+  hostedChildRunIdFor,
+  parkHostedChild,
 } from './hosted-child-call-answers.js';
 import {
   memberMessageContent,
@@ -336,7 +347,6 @@ import {
   broadcastMessageId,
   broadcastRunId,
   firstInputOpensWithMemberPreamble,
-  hostedCallKey,
   hostedFirstInputText,
   hostedPromptKey,
   hostedRouteDetails,
@@ -807,6 +817,7 @@ export const HOSTED_INPUT_PREVIEW_TOOLS: readonly string[] = [
   'task_update',
   'workflow',
   HOSTED_DELEGATION_TOOL.name!,
+  HOSTED_DELEGATION_WAIT_TOOL.name,
   'request_shutdown',
   'exit_plan_mode',
   'team_plan_approval',
@@ -1535,22 +1546,7 @@ export async function journaledToolResultIds(
   );
 }
 
-/**
- * The one derivation of the child run id shared by the launcher, the
- * recovery probe and the gap fill: a wake turn's turn id already embeds
- * its commissioning child run (`<childRunId>:accept:notify` or
- * `<childRunId>:blocked:notify`), so using it verbatim as the launch base
- * grows the next run id one suffix per hop and walks a chained helper
- * into the 128-char lineage bound by the third hop. The replay-stable key
- * needs determinism, not readability: collapse the wake turn's identity
- * to a bounded digest of its own stable name — never grow across hops,
- * always 17 chars plus the call id. Calls keyed verbatim for every other
- * turn — re-driven batches and resumed Hook results both name the same
- * run again and again.
- */
-export function hostedChildRunIdFor(promptId: string, callId: string): string {
-  return hostedCallKey(promptId, callId);
-}
+export { hostedChildRunIdFor };
 
 /** H4e-b1: what a member's started answer adds once its join committed. */
 export function hostedTeamJoinedText(member: {
@@ -1668,7 +1664,7 @@ function skipsRuntimeBroker(request: HostedPreparedRequest): boolean {
       request.todo ||
       request.loop ||
       request.cronCreate ||
-      request.call.name === 'get_worker_info' ||
+      worker.isLocalInfoTool(request.call.name) ||
       request.cronList ||
       request.cronDelete ||
       request.memory ||
@@ -1842,6 +1838,8 @@ export class HostedWorkspaceToolTurn {
   private readonly delegate?: HostedDelegationDispatch;
   private childModelRoute?: { modelId: string; route: PublicChildModelRoute };
   private readonly publicChildren: boolean;
+  private readonly delegationEnabled?: () => boolean;
+  private readonly worktreeDelegationEnabled?: () => boolean;
   private readonly externalPackageChildren: boolean;
   private readonly childLaunchEnabled: () => boolean;
   private readonly childSnapshot?: (
@@ -1971,6 +1969,8 @@ export class HostedWorkspaceToolTurn {
         readonly childWait?: () => () => void;
         /** #22906: set while the control plane lets this Session delegate. */
         readonly delegate?: HostedDelegationDispatch;
+        readonly delegationEnabled?: () => boolean;
+        readonly worktreeDelegationEnabled?: () => boolean;
       };
       messages?: HostedSessionMessageSession;
       teams?: HostedTeamSession;
@@ -2105,6 +2105,9 @@ export class HostedWorkspaceToolTurn {
     this.teams = this.foregroundOnly ? undefined : extras?.teams;
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
+    this.delegationEnabled = extras?.childAgents?.delegationEnabled;
+    this.worktreeDelegationEnabled =
+      extras?.childAgents?.worktreeDelegationEnabled;
     this.workerRestart = new HostedWorkerRestart({
       session,
       promptId,
@@ -2399,11 +2402,45 @@ export class HostedWorkspaceToolTurn {
     );
   }
 
+  private delegationAllowed(args: Readonly<Record<string, unknown>>): boolean {
+    return 'isolation' in args ||
+      (args['sessionId'] !== undefined &&
+        args['workspace'] ===
+          this.session.authority.sessionHeader.sessionKey.workspaceId)
+      ? this.worktreeDelegationEnabled?.() === true
+      : this.delegationEnabled?.() !== false;
+  }
+
   private delegationsAdmitted(): boolean {
     return (
       this.childAgents !== undefined &&
       this.delegate !== undefined &&
       this.childDepth === 0
+    );
+  }
+
+  private delegationTool() {
+    return hostedDelegationTool(
+      this.delegationEnabled?.() !== false,
+      this.worktreeDelegationEnabled?.() === true,
+    );
+  }
+
+  private canListDelegations(wait = false): boolean {
+    const deny = this.approval?.settings.permissionRules?.deny;
+    return (
+      this.delegationsAdmitted() &&
+      (wait
+        ? this.worktreeDelegationEnabled?.() === true
+        : this.delegationEnabled?.() !== false) &&
+      isHostedWorkspacePublicShellProfile(this.profile) &&
+      !this.planning &&
+      !this.memberPlanMode &&
+      delegationListAllowed(
+        this.allowedToolNames,
+        deny,
+        wait ? ToolNames.WAIT_SUB_SESSIONS : ToolNames.LIST_SUB_SESSIONS,
+      )
     );
   }
 
@@ -2572,6 +2609,7 @@ export class HostedWorkspaceToolTurn {
     // board commands — resolved once, both declarations follow it.
     const memberCommands = await this.memberCommandsDeclared();
     const skill = this.skills?.declaration();
+    const delegation = this.delegationsAdmitted() && this.delegationTool();
     const todoTool = this.declaresTodoTool();
     const recordArtifactTool = this.declaresRecordArtifactTool();
     const clientFilesTools = this.clientFilesDeclarations();
@@ -2683,7 +2721,9 @@ export class HostedWorkspaceToolTurn {
       // Agent tool, behind its own kind reader — a child Session neither
       // advertises it nor may admit it (#13803 decision 5).
       ...(this.workflowsAdmitted() ? [HOSTED_WORKFLOW_TOOL] : []),
-      ...(this.delegationsAdmitted() ? [HOSTED_DELEGATION_TOOL] : []),
+      ...(delegation ? [delegation] : []),
+      ...(this.canListDelegations() ? [HOSTED_DELEGATION_LIST_TOOL] : []),
+      ...(this.canListDelegations(true) ? [HOSTED_DELEGATION_WAIT_TOOL] : []),
     ];
     // H4e-b3: a member's board tools are its commands to the leader,
     // declared only on a lineage Session whose run's first input carries
@@ -3598,7 +3638,9 @@ export class HostedWorkspaceToolTurn {
         // approval never reaches the accept path and carries no
         // executionStatus, so it must not fire an outcome hook. Not gated on
         // success, so an executed-but-failed call fires PostToolUseFailure.
-        (this.clientFilesDeclaredNames.has(call.name) &&
+        ((this.clientFilesDeclaredNames.has(call.name) ||
+          call.name === HOSTED_DELEGATION_LIST_TOOL.name ||
+          call.name === HOSTED_DELEGATION_WAIT_TOOL.name) &&
           response?.['executionStatus'] !== undefined) ||
         toolResultRef.isDispatchedToolResultRead(call, response) ||
         // A team tool commits only to the journal and answers a refusal as
@@ -4309,7 +4351,9 @@ export class HostedWorkspaceToolTurn {
               !this.externalPackageChildren
               ? HOSTED_AGENT_TOOL
               : item.call.name === HOSTED_DELEGATION_TOOL.name
-                ? HOSTED_DELEGATION_TOOL
+                ? matchingHostedDelegationTool(definition)
+                  ? this.delegationTool()
+                  : undefined
                 : declarations.find((tool) => tool.name === item.call.name),
           )
         )
@@ -4369,7 +4413,8 @@ export class HostedWorkspaceToolTurn {
           delegation: item.call.name === HOSTED_DELEGATION_TOOL.name,
           agentBackground:
             item.call.name === HOSTED_DELEGATION_TOOL.name
-              ? item.call.args['completion'] === 'sent'
+              ? item.call.args['completion'] === 'sent' ||
+                item.call.args['isolation'] === 'worktree'
               : !(
                   item.call.args['run_in_background'] === false ||
                   (typeof item.call.args['run_in_background'] === 'string' &&
@@ -4463,7 +4508,7 @@ export class HostedWorkspaceToolTurn {
           !(
             singlePlanExit ||
             singleQuestion ||
-            request.call.name === 'get_worker_info' ||
+            worker.isLocalInfoTool(request.call.name) ||
             request.memory ||
             (this.confined && request.call.name === 'run_shell_command') ||
             request.mcp ||
@@ -5073,9 +5118,19 @@ export class HostedWorkspaceToolTurn {
             ...(timezone === undefined ? {} : { timezone }),
             ...(gate === undefined ? {} : { gate }),
           };
-        } else if (call.name === 'get_worker_info') {
+        } else if (call.name === HOSTED_DELEGATION_WAIT_TOOL.name) {
+          input = { ...call.args };
+          if (!this.canListDelegations(true))
+            validationError = denied(DELEGATION_STATUS_UNAVAILABLE);
+          else if (!validDelegationWait(input))
+            validationError =
+              'wait_sub_sessions requires a taskId returned by create_sub_session and an integer timeoutMs from 0 to 60000.';
+        } else if (worker.isLocalInfoTool(call.name)) {
+          const listing = call.name === HOSTED_DELEGATION_LIST_TOOL.name;
           if (!isDeepStrictEqual(call.args, {}))
-            validationError = 'get_worker_info takes no arguments.';
+            validationError = `${call.name} takes no arguments.`;
+          else if (listing && !this.canListDelegations())
+            validationError = denied(DELEGATION_STATUS_UNAVAILABLE);
           input = {};
         } else if (call.name === 'cron_list') {
           input = {};
@@ -5364,12 +5419,15 @@ export class HostedWorkspaceToolTurn {
           input = { ...args };
         } else if (call.name === HOSTED_DELEGATION_TOOL.name) {
           input = { ...call.args };
-          agentBackground = input['completion'] === 'sent';
-          delegationAdmitted = this.delegationsAdmitted();
+          agentBackground =
+            input['completion'] === 'sent' || input['isolation'] === 'worktree';
+          delegationAdmitted =
+            this.delegationsAdmitted() && this.delegationAllowed(call.args);
           validationError = delegationAdmitted
             ? hostedDelegationArgumentError(
                 call.args,
                 this.session.authority.sessionHeader.sessionKey.workspaceId,
+                this.session.authority,
               )
             : denied(HOSTED_DELEGATION_UNAVAILABLE_TEXT);
           if (
@@ -5737,7 +5795,7 @@ export class HostedWorkspaceToolTurn {
       this.mcp ||
       requests.some(
         (request) =>
-          request.call.name !== 'get_worker_info' &&
+          !worker.isLocalInfoTool(request.call.name) &&
           !request.skill &&
           !request.todo &&
           !request.memory &&
@@ -5885,7 +5943,7 @@ export class HostedWorkspaceToolTurn {
         ),
         restoredRuntime:
           restored &&
-          requests.every(({ call }) => call.name === 'get_worker_info')
+          requests.every(({ call }) => worker.isLocalInfoTool(call.name))
             ? restored.saved.plan.runtime
             : undefined,
         releaseQuestionMount: restored
@@ -6612,7 +6670,7 @@ export class HostedWorkspaceToolTurn {
       const reusesResult = (request: HostedPreparedRequest) =>
         request.memory ||
         request.toolResult ||
-        request.call.name === 'get_worker_info';
+        worker.isLocalInfoTool(request.call.name);
       const memoryRecords =
         restored && requests.some(reusesResult)
           ? await this.session.sink.project()
@@ -7213,10 +7271,20 @@ export class HostedWorkspaceToolTurn {
       responses.push(...converted);
       return;
     }
-    if (request.memory || request.call.name === 'get_worker_info') {
+    if (request.memory || worker.isLocalInfoTool(request.call.name)) {
       let result: Record<string, unknown>;
       let confirmed = true;
-      if (!request.memory) {
+      if (!request.memory && request.call.name !== 'get_worker_info') {
+        result = await readHostedDelegation(
+          this.session.authority,
+          request.call.name,
+          request.input,
+          (wait) => this.canListDelegations(wait),
+          this.childWait,
+          signal,
+        );
+        confirmed = !('error' in result);
+      } else if (!request.memory) {
         result = worker.workerInfo(
           this.broker,
           this.planning ? [] : this.advertised!,
@@ -8720,19 +8788,7 @@ export class HostedWorkspaceToolTurn {
         signal,
         async () => {
           const launched = await admit();
-          await this.harness.commitAwaitAgent(
-            [
-              {
-                childRunId,
-                functionCallId: request.call.callId,
-                toolName: request.call.name,
-                modelMessageId,
-                consumed: false,
-              },
-            ],
-            { turnId: this.promptId, promptId: this.promptId },
-            { attemptId: modelMessageId, routeRef: launched.inputRef },
-          );
+          await this.parkChild(request.call, modelMessageId, launched.inputRef);
         },
         () =>
           this.awaitChildToolResult(
@@ -8889,19 +8945,7 @@ export class HostedWorkspaceToolTurn {
       // The durable wait (#13708), parked exactly as acceptChildAgent parks
       // it: without it a Harness restart declines this Turn with
       // unresolved_after_settle while the child keeps running.
-      await this.harness.commitAwaitAgent(
-        [
-          {
-            childRunId,
-            functionCallId: request.call.callId,
-            toolName: request.call.name,
-            modelMessageId,
-            consumed: false,
-          },
-        ],
-        { turnId: this.promptId, promptId: this.promptId },
-        { attemptId: modelMessageId, routeRef: launched.inputRef },
-      );
+      await this.parkChild(request.call, modelMessageId, launched.inputRef);
       return await this.awaitChildToolResult(
         children,
         request,
@@ -8923,8 +8967,16 @@ export class HostedWorkspaceToolTurn {
     return started;
   }
 
+  private parkChild(
+    call: ToolCallRequestInfo,
+    message: string,
+    route: ManagedSessionDurableRef,
+  ) {
+    return parkHostedChild(this.harness, this.promptId, call, message, route);
+  }
+
   /**
-   * #22906: start one Session in another Workspace. The record commits before
+   * #22906: start or continue a delegated Session. The record commits before
    * the control plane is asked, so a re-driven call or a recovered wait asks
    * again for the same target, and the relay settles whatever this Turn
    * leaves open.
@@ -8953,10 +9005,11 @@ export class HostedWorkspaceToolTurn {
     const admitted = await admitHostedDelegation(children, {
       childRunId,
       ownerScopeId: sessionId,
+      authority: this.session.authority,
       completion: request.agentBackground ? 'sent' : 'tool',
       sourcePromptId: this.promptId,
       args,
-      available: this.delegationsAdmitted(),
+      available: this.delegationsAdmitted() && this.delegationAllowed(args),
       closing: this.session.authority.currentActivation?.phase !== 'active',
     });
     if ('refusal' in admitted) {
@@ -8968,19 +9021,7 @@ export class HostedWorkspaceToolTurn {
     }
     this.agentDispatched.add(callId);
     if (!request.agentBackground)
-      await this.harness.commitAwaitAgent(
-        [
-          {
-            childRunId,
-            functionCallId: callId,
-            toolName: name,
-            modelMessageId,
-            consumed: false,
-          },
-        ],
-        { turnId: this.promptId, promptId: this.promptId },
-        { attemptId: modelMessageId, routeRef: admitted.inputRef },
-      );
+      await this.parkChild(request.call, modelMessageId, admitted.inputRef);
     const started = this.delegate
       ? await dispatchHostedDelegation(children, this.delegate, childRunId)
       : undefined;

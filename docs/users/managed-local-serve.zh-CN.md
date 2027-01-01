@@ -214,6 +214,18 @@ QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED=true qwen serve --managed 
 
 符合条件的 LOCAL 工作区公开 Shell 根会话可用 `create_sub_session` 指定另一工作区的 `workspace` ID 和 `prompt`；加上 `sessionId` 可向已有会话发送新一轮请求。EXTERNAL 前台 Shell 不能发起委派。权限和审批检查照常生效，能读取来源会话的人都能看到结果。
 
+### 在同一 LOCAL 工作区中新建工作树委派
+
+默认关闭。服务端与 Hosted Harness 均支持 `same-workspace-worktree-delegation/1` 后，由操作者在 Shell 中显式开启：
+
+```sh
+QWEN_MANAGED_LOCAL_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
+```
+
+同一前缀也适用于 `qwen serve --managed`、`qwen daemon start --managed` 和 `qwen daemon restart --port <port>`。仅精确的 `true` 生效，不能通过工作区设置、`.env` 或 `settings.env` 开启。取消设置后重启即可关闭。原地更新和回滚沿用最初的决定。此开关不改变跨工作区委派、外部 Shell 或终端权限。
+
+在非 Windows 主机上使用已注册 LOCAL 工作区中符合条件的公开 Shell 根会话。Git 仓库必须位于存储根目录下，不能是根目录本身。以 `{"isolation":"worktree","prompt":"运行测试"}` 调用 `create_sub_session`，发送后即返回。新工作树从已提交的 HEAD 开始，不含未提交更改。不支持从已有私有检出发起、递归委派、续接、堆叠或降级到共享目录。
+
 ### 在 Web Shell 中一键更新
 
 在受支持的托管 npm 或标准 standalone CLI 安装形态下，双轨（`qwen serve --managed`）

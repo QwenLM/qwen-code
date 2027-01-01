@@ -39,10 +39,13 @@ export interface ServeCapabilityDescriptor {
 export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
 export const SESSION_PR_ACTIONS_CAPABILITY = 'session_pr_actions' as const;
 export const SESSION_PR_MERGE_CAPABILITY = 'session_pr_merge' as const;
+export const SESSION_PR_RETARGET_CAPABILITY = 'session_pr_retarget' as const;
 export const WORKSPACE_GITHUB_PR_DECISION_CAPABILITY =
   'workspace_github_pr_decision' as const;
 export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
+export const WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY =
+  'workspace_github_pr_retarget' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
 export const SCHEDULED_TASK_WEBHOOKS_CAPABILITY =
@@ -410,6 +413,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // (`review`, `state`, `labels`, `rerun-failed-checks`, `merge-info`,
   // `merge`, `auto-merge`, `update-branch`, `blocking-reviews`, `dismiss`).
   workspace_github_pr_actions: { since: 'v1' },
+  // Workspace-scoped GitHub PR base-branch retarget inspection and mutation
+  // (`GET`/`POST /workspaces/:workspace/github/prs/:number/retarget-info` and
+  // `/retarget`) with live `expectedBaseRefName` concurrency verification.
+  workspace_github_pr_retarget: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/:number/discussion` returns one PR's
   // bounded full discussion (description, issue comments, reviews, and review
   // threads with cursor pagination), and `POST .../comments` posts a new issue
@@ -780,6 +787,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // enable auto-merge (`POST .../prs/:number/auto-merge`), and disable
   // auto-merge (`POST .../prs/:number/auto-merge/disable`).
   session_pr_merge: { since: 'v1' },
+  // Workspace-qualified GitHub PR base-branch retarget inspection and mutation
+  // on a session's bound pull request (`GET .../prs/:number/retarget-info` and
+  // `POST .../prs/:number/retarget`) with live `expectedBaseRefName` check.
+  session_pr_retarget: { since: 'v1' },
   // Explicit removal of a bound pull request via `unbindPr` on the session
   // metadata PATCH routes and ACP `_qwen/session/update_metadata`. Clients
   // gate unbind UI and `/pr` unbind commands on this tag so older daemons

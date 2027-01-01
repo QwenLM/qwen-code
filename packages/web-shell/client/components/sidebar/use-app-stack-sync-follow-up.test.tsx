@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  activeGoalSnapshot,
+  deferred,
+  editorClear,
+  flush,
+  mockConnection,
+  mockSessionActions,
+  rawEnqueuePrompt,
+  renderApp,
+  testState,
+} from '../../test/app-fixture';
+
+const prompt = 'Stack sync request from the Web Shell.';
+const sync = () =>
+  testState.sendStackSyncFollowUp!('session-1', prompt, '/tmp/project');
+
+describe('App stack sync in the current session', () => {
+  it('queues only the sync prompt without clearing an unrelated draft', async () => {
+    testState.streamingState = 'responding';
+    renderApp({ language: 'en' });
+    await flush();
+    testState.prompt = 'unfinished draft';
+    await act(async () => {
+      await sync();
+    });
+    expect(rawEnqueuePrompt.mock.calls.at(-1)?.[0]).toBe(prompt);
+    expect(rawEnqueuePrompt.mock.calls.at(-1)?.[9]).toBe(true);
+    expect(editorClear).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('unfinished draft');
+  });
+
+  it('preserves the draft and waits for admission after host preparation', async () => {
+    const preparation = deferred<undefined>();
+    const prepareSubmit = vi.fn(() => preparation.promise);
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      async (_text, options) => {
+        options.onAdmitted({ promptId: 'sync' });
+      },
+    );
+    renderApp({ language: 'en', prepareSubmit });
+    await flush();
+    testState.prompt = 'unfinished draft';
+    const sent = vi.fn();
+    await act(async () => {
+      const result = sync().then(sent);
+      await Promise.resolve();
+      expect(sent).not.toHaveBeenCalled();
+      preparation.resolve(undefined);
+      await result;
+    });
+    expect(prepareSubmit).toHaveBeenCalledOnce();
+    expect(sent).toHaveBeenCalledOnce();
+    expect(mockSessionActions.sendPrompt.mock.calls[0]?.[0]).toBe(prompt);
+    expect(mockSessionActions.sendPrompt.mock.calls[0]?.[1]).toMatchObject({
+      suppressInputHistory: true,
+    });
+    expect(editorClear).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('unfinished draft');
+  });
+
+  it('keeps the editor empty when the session refuses a sync before admission', async () => {
+    mockSessionActions.sendPrompt.mockRejectedValueOnce(new Error('refused'));
+    renderApp({ language: 'en' });
+    await flush();
+    testState.prompt = '';
+    await act(async () => {
+      await expect(sync()).rejects.toThrow('not accepted');
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    expect(editorClear).not.toHaveBeenCalled();
+    expect(testState.prompt).toBe('');
+  });
+
+  it('reports delivery-unknown when admission started and the connection drops', async () => {
+    mockSessionActions.sendPrompt.mockImplementationOnce(
+      async (_text, options) => {
+        options.onAdmissionStarted?.();
+        throw new Error('socket closed');
+      },
+    );
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      await expect(sync()).rejects.toThrow('Delivery could not be confirmed');
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    expect(editorClear).not.toHaveBeenCalled();
+  });
+
+  it('blocks provider-driven sync while a Goal gate owns the session', async () => {
+    mockConnection.goalState = activeGoalSnapshot('ship it');
+    renderApp({ language: 'en' });
+    await flush();
+    await act(async () => {
+      await expect(sync()).rejects.toThrow('not accepted');
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+    expect(editorClear).not.toHaveBeenCalled();
+  });
+
+  it('reports an early refusal even when host preparation is configured', async () => {
+    mockConnection.loadingTranscript = true;
+    const prepareSubmit = vi.fn(async () => undefined);
+    renderApp({ language: 'en', prepareSubmit });
+    await flush();
+    await act(async () => {
+      await expect(sync()).rejects.toThrow('not accepted');
+    });
+    expect(prepareSubmit).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+  });
+
+  it.each(['idle', 'responding'] as const)(
+    'reports a rejected host preflight while %s',
+    async (state) => {
+      testState.streamingState = state;
+      const onSubmitBefore = vi.fn().mockRejectedValue(new Error('cancelled'));
+      renderApp({ language: 'en', onSubmitBefore });
+      await flush();
+      await act(async () => {
+        await expect(sync()).rejects.toThrow('not accepted');
+      });
+      expect(onSubmitBefore).toHaveBeenCalledOnce();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(rawEnqueuePrompt).not.toHaveBeenCalled();
+      expect(editorClear).not.toHaveBeenCalled();
+    },
+  );
+});
