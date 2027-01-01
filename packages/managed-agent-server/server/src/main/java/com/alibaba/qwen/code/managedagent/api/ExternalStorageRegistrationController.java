@@ -75,7 +75,7 @@ public final class ExternalStorageRegistrationController {
     }
 
     public record UpdateCapabilitiesRequest(String providerId, String tenantWorkspaceId,
-            Boolean foregroundShellSupported, String requestId) {
+            Boolean foregroundShellSupported, Boolean grepSupported, String requestId) {
     }
 
     @PostMapping(value = "/internal/managed-workspaces/v1/storage:update-capabilities", consumes = "application/json")
@@ -104,7 +104,8 @@ public final class ExternalStorageRegistrationController {
         RequestIdFilter.useClientId(request, response, input.requestId());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
                 store.updateExternalStorageCapabilities(
-                        tenant, input.providerId(), input.tenantWorkspaceId(), input.foregroundShellSupported()));
+                        tenant, input.providerId(), input.tenantWorkspaceId(),
+                        input.foregroundShellSupported(), input.grepSupported()));
     }
 
     public record MaterializeRequest(String registeredAliasId, String displayName, String ownerActorId,

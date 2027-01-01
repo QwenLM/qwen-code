@@ -931,11 +931,18 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     private static void requireExternalFile(Context context, Map<String, Object> reference) {
-        if (external(context)
-                && !WorkspaceExecutionProfile.isExternalShellRequest(context.runtime().getRequest())
-                && !isExternalWorkspaceExecutionRequest(context.runtime().getRequest())
+        if (!external(context) || isExternalWorkspaceExecutionRequest(context.runtime().getRequest())) {
+            return;
+        }
+        Object toolName = reference.get("toolName");
+        if ("grep_search".equals(toolName) && !context.grepSupported()) {
+            throw new RuntimeBrokerException(409, "workspace_tool_unsupported",
+                    "The external workspace does not support grep_search.", false);
+        }
+        if (!WorkspaceExecutionProfile.isExternalShellRequest(context.runtime().getRequest())
                 && (reference.containsKey("runtimeProtocol")
-                || !Set.of("read_file", "write_file", "edit", "glob").contains(reference.get("toolName")))) {
+                || !(toolName instanceof String tool
+                        && Set.of("read_file", "write_file", "edit", "glob", "grep_search").contains(tool)))) {
             throw WorkspaceExecutionStore.unavailable();
         }
     }
@@ -993,7 +1000,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                         session.getScope().getWorkspaceGeneration())) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        return new Context(binding, selected.session(), runtime);
+        return new Context(binding, selected.session(), runtime, resolved.grepSupported());
     }
 
     private Context context(RuntimeLease lease, RuntimeSession session, boolean authorize) {
@@ -1002,6 +1009,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
 
     private Context context(RuntimeLease lease, RuntimeSession session, boolean authorize, boolean hook) {
         ContextBinding binding;
+        boolean grepSupported = false;
         if (authorize) {
             var resolved = hook ? resolver.resolveHook(session.getHarnessSessionId(), session.getScope().getLifecycleAuthority())
                     : resolver.resolve(session.getHarnessSessionId(), session.getScope().getLifecycleAuthority());
@@ -1009,6 +1017,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 throw WorkspaceExecutionStore.unavailable();
             }
             binding = resolved.binding();
+            grepSupported = resolved.grepSupported();
         } else {
             binding = savedBindings.apply(session.getHarnessSessionId());
         }
@@ -1035,7 +1044,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             record = new RuntimeSessionRecord(session, record.getBindingId(), record.getRuntimeGeneration(),
                     record.getState(), record.getVersion(), record.getLastActiveAt());
         }
-        return new Context(binding, record, runtime);
+        return new Context(binding, record, runtime, grepSupported);
     }
 
     private static boolean managed(RuntimeSession session) {
@@ -1049,6 +1058,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                 && left.getLeaseId().equals(right.getLeaseId()) && left.getEpoch() == right.getEpoch();
     }
 
-    private record Context(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord runtime) {
+    private record Context(ContextBinding binding, RuntimeSessionRecord session, RuntimeBindingRecord runtime,
+            boolean grepSupported) {
     }
 }

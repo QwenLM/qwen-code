@@ -311,6 +311,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                         result.put("workspaceContext", Map.of("cwdRelative", context.cwdRelative(),
                                 "contextRevision", context.contextRevision(), "projectRelative", context.projectRelative()));
                     }
+                    result.put("grepSupported", value.grepSupported());
                     return result;
                 });
                 return;

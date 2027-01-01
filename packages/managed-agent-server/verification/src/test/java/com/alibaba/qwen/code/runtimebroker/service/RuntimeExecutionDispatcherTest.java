@@ -1823,6 +1823,7 @@ class RuntimeExecutionDispatcherTest {
 
         private final RuntimeExecutionState state = mock(RuntimeExecutionState.class);
         private final RuntimeBindingRegistry registry = mock(RuntimeBindingRegistry.class);
+        private final RuntimeBindingRepository bindings = mock(RuntimeBindingRepository.class);
         private final ToolExecutionRepository executions = mock(ToolExecutionRepository.class);
         private final RuntimeProvisioner provisioner = mock(RuntimeProvisioner.class);
         private final RuntimeTransport transport = mock(RuntimeTransport.class);
@@ -1842,7 +1843,6 @@ class RuntimeExecutionDispatcherTest {
         private final RuntimeExecutionDispatcher dispatcher;
 
         private Fixture() {
-            var bindings = mock(RuntimeBindingRepository.class);
             var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                     WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
             when(binding.getRequest()).thenReturn(new RuntimeProvisionRequest(scope, "harness", "local"));
@@ -2010,9 +2010,10 @@ class RuntimeExecutionDispatcherTest {
     // as the foreground Shell. Those calls are ordinary Tool v2 reservations
     // (deferred, no grant), so the Shell lane must not demand a publication
     // for them; refusing here made every advertised file Tool unusable.
-    @Test
+    @ParameterizedTest
+    @ValueSource(strings = {"read_file", "grep_search"})
     @Timeout(15)
-    void aDeferredFileToolDispatchesOnTheExternalShellPlacement() {
+    void aDeferredFileToolDispatchesOnTheExternalShellPlacement(String toolName) {
         var fixture = new Fixture();
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
@@ -2028,8 +2029,10 @@ class RuntimeExecutionDispatcherTest {
                 "dispatchMode", "deferred");
         when(fixture.prepared.getReference()).thenReturn(reference);
         when(fixture.executing.getReference()).thenReturn(reference);
-        Map<String, Object> payload = Map.of("toolName", "read_file",
-                "input", Map.of("absolute_path", "/workspace/witness"));
+        Map<String, Object> payload = Map.of("toolName", toolName,
+                "input", "grep_search".equals(toolName)
+                        ? Map.of("pattern", "needle")
+                        : Map.of("absolute_path", "/workspace/witness"));
         Map<String, Object> result = Map.of("executionStatus", "success",
                 "responseParts", List.of());
         when(fixture.transport.execute(eq(fixture.lease), eq(fixture.session), eq(reference),
@@ -2041,5 +2044,36 @@ class RuntimeExecutionDispatcherTest {
                 eq(payload));
         verify(fixture.state).settleExecution(fixture.executing, result);
         verify(fixture.state, never()).markUnknown(any());
+    }
+
+    @Test
+    void grepSearchAdmitsExternalFilesAndSettlesUnstartedReadOnAuthorizationFailure() {
+        var fixture = new Fixture();
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        var request = new RuntimeProvisionRequest(scope, "harness", "external-workspace", "workspace");
+        when(fixture.binding.getRequest()).thenReturn(request);
+        when(fixture.binding.getBindingId()).thenReturn("binding");
+        when(fixture.binding.getGeneration()).thenReturn(1L);
+        when(fixture.prepared.isCancelRequested()).thenReturn(false);
+        Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "turn",
+                "callId", "call", "argsDigest", "sha256:" + "a".repeat(64), "dispatchMode", "deferred");
+        when(fixture.prepared.getReference()).thenReturn(reference);
+
+        Map<String, Object> unknown = Map.of("toolName", "unknown_tool", "input", Map.of());
+        RuntimeBrokerException rejected = assertThrows(RuntimeBrokerException.class,
+                () -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, unknown));
+        assertEquals("runtime_payload_invalid", rejected.getCode());
+
+        var verifiedGrep = com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "grep_search");
+        assertTrue(verifiedGrep.readOnly());
+        Map<String, Object> grep = Map.of("toolName", "grep_search", "input", Map.of("pattern", "needle"));
+        var denied = new RuntimeBrokerException(409, "runtime_admission_closed", "closed", false);
+        when(fixture.bindings.authorizeDispatch(eq(fixture.sessions), eq(fixture.executions),
+                eq(fixture.prepared), eq("broker"), eq(7L))).thenThrow(denied);
+        assertThrows(RuntimeBrokerException.class,
+                () -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, grep, null, verifiedGrep));
+        verify(fixture.state).settleFailedReadClaim(fixture.prepared, denied);
+        verifyNoInteractions(fixture.transport);
     }
 }
