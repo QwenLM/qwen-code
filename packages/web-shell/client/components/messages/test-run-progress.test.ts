@@ -259,13 +259,15 @@ it('withdraws an unverifiable failure summary without poisoning later samples', 
 
 it('rejects a failure summary without enough observed rows', () => {
   expect(
-    playwrightParser()({ outputTail: header + ' 1 failed' }),
+    playwrightParser()({
+      outputTail: header + '  ✓  1 f › one (2ms)\n  2 failed',
+    }),
   ).toBeUndefined();
 });
 
 it('does not remember a failure summary from an unaccepted sample', () => {
   const playwright = playwrightParser();
-  expect(playwright({ outputTail: header + ' 0 failed' })).toBeUndefined();
+  expect(playwright({ outputTail: header + '  0 failed' })).toBeUndefined();
   expect(
     playwright({
       outputTail:
