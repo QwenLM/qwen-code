@@ -15,6 +15,7 @@ export const BACKGROUND_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': 'Background tasks also running',
   'bgStatus.details.lastChat': (v) => `Last chat · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': 'Main chat idle',
+  'bgStatus.details.mainChatRunning': 'Main chat running',
   'bgStatus.composer.backgroundIdleTag': 'BG',
   'bgStatus.composer.backgroundIdleAria':
     'Main chat idle · background task running',
@@ -45,6 +46,7 @@ export const BACKGROUND_STATUS_MESSAGES_JA: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': 'バックグラウンドタスクも実行中',
   'bgStatus.details.lastChat': (v) => `前回のチャット · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': 'メインチャット待機中',
+  'bgStatus.details.mainChatRunning': 'メインチャット実行中',
   'bgStatus.composer.backgroundIdleTag': 'BG',
   'bgStatus.composer.backgroundIdleAria':
     'メインチャット待機中 · バックグラウンドタスク実行中',
@@ -77,6 +79,7 @@ export const BACKGROUND_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': '同时有后台任务运行中',
   'bgStatus.details.lastChat': (v) => `上次对话 · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': '主对话空闲',
+  'bgStatus.details.mainChatRunning': '主对话执行中',
   'bgStatus.composer.backgroundIdleTag': '后台',
   'bgStatus.composer.backgroundIdleAria': '主对话空闲 · 后台任务运行中',
   'bgStatus.composer.stopAria': (v) => `停止 ${v?.label ?? ''}`,
@@ -105,6 +108,7 @@ export const BACKGROUND_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': '同時有背景任務執行中',
   'bgStatus.details.lastChat': (v) => `上次對話 · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': '主對話空閒',
+  'bgStatus.details.mainChatRunning': '主對話執行中',
   'bgStatus.composer.backgroundIdleTag': '背景',
   'bgStatus.composer.backgroundIdleAria': '主對話空閒 · 背景任務執行中',
   'bgStatus.composer.stopAria': (v) => `停止 ${v?.label ?? ''}`,
@@ -134,6 +138,7 @@ export const BACKGROUND_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': 'Также выполняются фоновые задачи',
   'bgStatus.details.lastChat': (v) => `Последний чат · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': 'Основной чат свободен',
+  'bgStatus.details.mainChatRunning': 'Основной чат активен',
   'bgStatus.composer.backgroundIdleTag': 'Фон',
   'bgStatus.composer.backgroundIdleAria':
     'Основной чат свободен · выполняется фоновая задача',
@@ -166,6 +171,7 @@ export const BACKGROUND_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'bgStatus.sidebar.concurrentAria': 'تعمل مهام خلفية أيضاً',
   'bgStatus.details.lastChat': (v) => `آخر محادثة · ${v?.time ?? ''}`,
   'bgStatus.details.mainChatIdle': 'المحادثة الرئيسية خاملة',
+  'bgStatus.details.mainChatRunning': 'المحادثة الرئيسية نشطة',
   'bgStatus.composer.backgroundIdleTag': 'خلفية',
   'bgStatus.composer.backgroundIdleAria':
     'المحادثة الرئيسية خاملة · مهمة خلفية قيد التشغيل',
