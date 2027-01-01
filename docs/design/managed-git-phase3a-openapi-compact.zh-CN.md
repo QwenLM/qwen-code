@@ -74,20 +74,26 @@
 8. **Redocly OpenAPI 3.1 静态检查**：`@redocly/openapi-core` `1.34.20` 的 `minimal` 规则集输出与基线完全一致，包含 `UserMessage.turnId`、`RuntimeDrainReceipt.executionMode`、`RuntimeDrainReceipt.stopScope` 三处既有 `nullable` 诊断；没有新增或消失任何一条。error/warning 的绝对拆分取决于规则装载方式，故不作断言。
 9. **AJV Draft 2020-12 语义对照测试**：`68/68` 组正反样例覆盖全部 8 个 `WebShellWorkspaceGitMutateRequest` 操作（`stage`、`unstage`、`commit`、`createBranch`、`switchBranch`、`removeRemote`、`addRemote`、`setRemote`）× 双定位器（`sessionId` 与 `{workspaceId, cwdRelative}`）、边界样例（1024 码点路径、`maxItems=257` 拒绝、非法分支/远端/URL 正则、缺失/冲突定位器、跨操作字段串用、未知字段）以及 `Read`/`Inspect`/`Clone` 请求；`1.198.0` 与 `1.198.1` 校验结果 100% 一致。
 
-### 待验项（本切片未在本地运行）
+### Java 契约套件（在隔离 Maven 仓库中本机运行）
 
-因并行切片 D74 正占用本机 Java 窗口，本切片严格未运行任何 Java / Maven / 构建 / Docker / VM；以下检查须在 CI 或 Java 窗口释放后补齐：
+本机共享 Maven 仓库里的 `qwencode-sdk` 早于 `LoadHarnessSession.withSameWorkspaceWorktreeDelegation`，因此改用该仓库的写时复制克隆、把当前 SDK 装进克隆后再跑，共享仓库未被修改。
 
-- `ManagedAgentApiContractTest`（含 `openApiDocumentFitsGitHubInlineContentLimit`、`gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions`、`gitCommandResultSchemasMatchHttpEnvelopes`、`gitReadsRequireExactlyOneLocatorAndOnlyOperationFields`）。
-- `SurfaceAdmissionAcceptanceTest`、`SurfaceRegistryGateTest` 与 `ManagedSurfaceCaptureTest`。
-- `packages/web-shell/client/components/managed/managed-agent-api.test.ts`（在工作区 `vitest` 中运行）以及仓库 `Lint & Static`（`prettier --experimental-cli --check`、`scripts/check-contract-version.js`）。
+- `ManagedAgentApiContractTest`：36 项，0 失败，0 错误（含 `openApiDocumentFitsGitHubInlineContentLimit`）。
+- `SurfaceAdmissionAcceptanceTest`：720 项，0 失败，0 错误。
+- `SurfaceRegistryGateTest`：6 项，0 失败，0 错误。
+- `packages/web-shell/client/components/managed/managed-agent-api.test.ts`：工作区 `vitest` 下 2 项通过。
+- 仓库 `Lint & Static` 与 `Build unit-test tree` 在 CI 的 PR head 上通过。
+
+### 尚未覆盖
+
+- `ManagedSurfaceCaptureTest` 未在本切片本机重跑；`managed-surface.txt` 与 `main` 逐字节相同，按构造会比对相等，权威运行由 CI 的托管分片承担。
 
 ## 验收标准
 
 - `managed-agent-public-api.openapi.json` 严格 `< 1,048,576` 字节，且净收回至少 8–12 KiB（实际收回 `21,168` 字节，终值 `1,006,393` 字节）。
 - `info.version` 从 `1.198.0` 递增至 `1.198.1`，无重复 JSON 键，除 `info.version` 外 AST 与原始词法流零差异。
 - 全部 228 条路径、253 个操作、`managed-surface.txt` 与 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` 保持零变动。
-- 合入前全部待验的 Java 契约测试与 Web Shell 生成类型测试在 CI 通过。
+- Java 契约与路由准入套件、Web Shell 生成类型测试在本机与 CI 均通过。
 
 ## 后续工作
 

@@ -4,7 +4,7 @@
 
 ## Status
 
-Implemented locally on `feat/managed-git-phase3a-openapi-compact`, now merged with `main` at `afa651fc86161dc25623b3f15c1ae5e01f625430`; static Node/JSON/Prettier/AJV/Redocly/`openapi-typescript` checks completed against that base, Java contract suites and Web Shell test runner pending CI/Java window.
+Implemented locally on `feat/managed-git-phase3a-openapi-compact`, now merged with `main` at `afa651fc86161dc25623b3f15c1ae5e01f625430`; static Node/JSON/Prettier/AJV/Redocly/`openapi-typescript` checks completed against that base, and the Java contract, surface-admission and Web Shell generated-API suites pass locally and in CI.
 
 ## Context and Problem
 
@@ -76,18 +76,26 @@ All local static checks ran against `origin/main` `afa651fc86161dc25623b3f15c1ae
 
 ### Pending Verification (Not Run Locally in This Slice)
 
-Java/Maven/Docker/VM and full package builds were intentionally not executed locally because a parallel slice (D74) occupies the local Java window. The following checks must run in CI or once the Java window is free:
+### Java Contract Suites (Run Locally in an Isolated Maven Repository)
 
-- `ManagedAgentApiContractTest` (including `openApiDocumentFitsGitHubInlineContentLimit`, `gitCommandSchemasRequireUnambiguousLocatorsAndPreconditions`, `gitCommandResultSchemasMatchHttpEnvelopes`, `gitReadsRequireExactlyOneLocatorAndOnlyOperationFields`).
-- `SurfaceAdmissionAcceptanceTest`, `SurfaceRegistryGateTest`, and `ManagedSurfaceCaptureTest`.
-- `packages/web-shell/client/components/managed/managed-agent-api.test.ts` (under workspace `vitest`) and full repository `Lint & Static` (`prettier --experimental-cli --check`, `scripts/check-contract-version.js`).
+The shared local Maven repository held a stale `qwencode-sdk` artifact that predates `LoadHarnessSession.withSameWorkspaceWorktreeDelegation`, so the suite was run against a copy-on-write clone of that repository with the current SDK installed into it; the shared repository was not modified.
+
+- `ManagedAgentApiContractTest`: 36 tests, 0 failures, 0 errors (includes `openApiDocumentFitsGitHubInlineContentLimit`).
+- `SurfaceAdmissionAcceptanceTest`: 720 tests, 0 failures, 0 errors.
+- `SurfaceRegistryGateTest`: 6 tests, 0 failures, 0 errors.
+- `packages/web-shell/client/components/managed/managed-agent-api.test.ts`: 2 tests passed under workspace `vitest`.
+- Repository `Lint & Static` and `Build unit-test tree` passed on the PR head in CI.
+
+### Not Yet Covered
+
+- `ManagedSurfaceCaptureTest` was not re-run locally in this slice; `managed-surface.txt` is byte-identical to `main`, so the capture would compare equal by construction, and CI's managed tier owns the authoritative run.
 
 ## Acceptance Criteria
 
 - `managed-agent-public-api.openapi.json` is strictly `< 1,048,576` bytes with at least 8–12 KiB reclaimed (achieved: `21,168` bytes reclaimed, final size `1,006,393` bytes).
 - `info.version` advances cleanly from `1.198.0` to `1.198.1` with zero duplicate JSON keys and zero AST/token changes outside `info.version`.
 - All 228 paths, 253 operations, `managed-surface.txt`, and `packages/web-shell/client/components/managed/generated/managed-agent-api.ts` remain unchanged.
-- All pending Java contract tests and Web Shell generated-API tests pass in CI before merge.
+- The Java contract and surface-admission suites and the Web Shell generated-API test pass (verified locally and in CI).
 
 ## Follow-up Work
 
