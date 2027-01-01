@@ -94,7 +94,7 @@ function call(
 }
 
 function createTurn(
-  options: { depth?: number; offered?: boolean } = {},
+  options: { depth?: number; offered?: boolean; local?: boolean } = {},
 ): HostedWorkspaceToolTurn {
   return new HostedWorkspaceToolTurn(
     { baseUrl: 'http://127.0.0.1:1', token: 'test' },
@@ -128,6 +128,8 @@ function createTurn(
         depth: options.depth ?? 0,
         queueConsumption: (childRunId) => consumed.push(childRunId),
         ...(options.offered === false ? {} : { delegate: dispatch }),
+        worktreeDelegationEnabled: () => options.local === true,
+        delegationEnabled: () => !options.local,
       },
     },
   );
@@ -246,6 +248,25 @@ describe('create_sub_session admission', () => {
     expect(await offers(createTurn())).toBe(true);
     expect(await offers(createTurn({ offered: false }))).toBe(false);
     expect(await offers(createTurn({ depth: 1 }))).toBe(false);
+  });
+
+  it('accepts only explicit new local worktrees', () => {
+    const args = { isolation: 'worktree', prompt: 'x' };
+    expect(hostedDelegationArgumentError(args, 'here')).toBeUndefined();
+    for (const extra of [
+      { isolation: 'shared' },
+      { workspace: 'other' },
+      { completion: 'first-turn' },
+      { sessionId: 'id' },
+      { baseRef: 'main' },
+      { baseSessionId: 'id' },
+      { name: 'n' },
+      { prompt: ' ' },
+    ]) {
+      expect(
+        hostedDelegationArgumentError({ ...args, ...extra }, 'here'),
+      ).toBeDefined();
+    }
   });
 
   it('names what is wrong with the arguments', () => {
@@ -389,6 +410,30 @@ describe('create_sub_session admission', () => {
 
 describe('create_sub_session with completion "sent"', () => {
   const sent = [call({ ...ARGS, completion: 'sent', name: ' Build ' })];
+
+  it('binds a local-only call to the root and its prompt before dispatch', async () => {
+    const args = { isolation: 'worktree', prompt: 'Build' };
+    await execute([call(args, 'legacy')]);
+    await execute([call(ARGS, 'cross')], { turn: createTurn({ local: true }) });
+    expect(dispatch).not.toHaveBeenCalled();
+    dispatch.mockResolvedValue(TARGET);
+    await execute([call(args)], { turn: createTurn({ local: true }) });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(RUN);
+    expect(record()).toMatchObject({
+      ownerScopeId: sessionKey.sessionId,
+      targetWorkspaceId: sessionKey.workspaceId,
+      completion: 'sent',
+    });
+    expect(
+      decodeDelegationLaunchEnvelope(
+        await session.resources.read(record()!.inputRef),
+      ),
+    ).toMatchObject({
+      ...args,
+      sourcePromptId: 'prompt',
+      targetWorkspaceId: sessionKey.workspaceId,
+    });
+  });
 
   it('commits the intent before it asks, then the target it was given', async () => {
     dispatch.mockImplementation(async (childRunId) => {

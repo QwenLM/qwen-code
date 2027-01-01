@@ -127,6 +127,7 @@ export interface ManagedStatusSummary {
   quotas: ManagedStatusQuotas;
   workspaces: readonly ManagedStatusWorkspace[];
   channels: readonly ManagedStatusChannel[];
+  channelsIncomplete?: boolean;
   schedulesSummary: ManagedStatusSchedulesSummary;
   prWatchSummary: ManagedStatusPrWatchSummary;
   attentionCounts: ManagedStatusAttentionCounts;

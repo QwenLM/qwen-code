@@ -129,21 +129,34 @@ public class SessionDelegationService {
             throw refused(SessionDelegationStore.STOP_REQUESTED, "The delegation was stopped before it started.");
         }
         Source source = delegations.source(tenantId, sessionId);
-        if (!settings.getHarness().isCrossWorkspaceDelegationEnabled()
-                || source == null || !source.mayDelegate()) {
+        String targetWorkspaceId = record.required("targetWorkspaceId").textValue();
+        if (source == null || !source.mayDelegate()) {
+            throw refused("delegation_unavailable", "This Session cannot delegate work.");
+        }
+        boolean local = targetWorkspaceId.equals(source.workspaceId());
+        if (local && !settings.getHarness().isSameWorkspaceWorktreeDelegationEnabled()) {
+            throw refused("delegation_same_workspace", "This Session cannot delegate in this Workspace.");
+        }
+        if (!local && !settings.getHarness().isCrossWorkspaceDelegationEnabled()) {
             throw refused("delegation_unavailable", "This Session cannot delegate work to another Workspace.");
         }
-        if (!harness.supportsCrossWorkspaceDelegation()) {
+        if (local && !harness.supportsSameWorkspaceWorktreeDelegation()) {
+            throw refused("delegation_unavailable", "The Harness cannot start an isolated Session.");
+        }
+        if (!local && !harness.supportsCrossWorkspaceDelegation()) {
             // An unreachable Harness answers this way too, so it is no refusal.
             throw new ManagedAgentException(503, "delegation_harness_unavailable",
                     "The Hosted Harness does not support delegation now.");
         }
-        String targetWorkspaceId = record.required("targetWorkspaceId").textValue();
-        if (targetWorkspaceId.equals(source.workspaceId())) {
-            throw refused("delegation_same_workspace",
-                    "The destination is this Session's own Workspace. Use the agent tool instead.");
-        }
         JsonNode launch = launch(tenantId, sessionId, record);
+        JsonNode tree = launch.path("worktree");
+        if (local != launch.has("worktree") || local && (!sessionId.equals(record.path("ownerScopeId").textValue())
+                || !"sent".equals(record.path("completion").textValue()) || launch.size() != 4
+                || !launch.path("schemaVersion").isIntegralNumber() || !"1".equals(launch.path("schemaVersion").asText())
+                || !tree.isObject() || tree.size() != 2 || !"worktree".equals(tree.path("isolation").textValue())
+                || StringUtils.isBlank(tree.path("prompt").textValue()))) {
+            throw refused("delegation_same_workspace", "An explicit isolated worktree launch is required.");
+        }
         String sourcePromptId = sourcePrompt(tenantId, sessionId, targetWorkspaceId, launch);
         if (delegations.isDelegatedTurn(tenantId, sessionId, sourcePromptId)) {
             throw refused("delegation_unavailable", "A Turn that a delegation started cannot delegate work.");
@@ -175,7 +188,17 @@ public class SessionDelegationService {
         String mode = approvalMode(frozen, destination.mode(), followUp != null);
         var binding = new DelegationOrigin.Binding(sourcePromptId, frozen.mode(), frozen.revision(),
                 targetWorkspaceId, targetSessionId, mode, destination.revision(), destination.planMode());
-        var origin = new DelegationOrigin(sessionId, childRunId, others, binding);
+        var project = local ? delegations.localProject(tenantId, sessionId) : null;
+        if (local && (project == null || !targetWorkspaceId.equals(project.getWorkspaceId()))) {
+            throw targetUnavailable();
+        }
+        var origin = new DelegationOrigin(sessionId, childRunId, others, binding, project);
+        if (local) {
+            sessions.createDelegatedSession(tenantId, acting, origin,
+                    new WorkspaceSelection(targetWorkspaceId, project.getCwdRelative()), null,
+                    tree.required("prompt").textValue(), mode);
+            return;
+        }
         if (followUp != null) {
             sessions.submitDelegatedTurn(tenantId, acting, origin, targetSessionId, followUp.required("prompt").textValue(),
                     admission -> delegations.admitTurn(tenantId, origin, acting, admission));
