@@ -3278,9 +3278,7 @@ export function EnhancedTable({
       setHasMeasuredOverflow(false);
       return;
     }
-    const nodes = scroller.querySelectorAll<HTMLElement>(
-      `.${styles.cellText}, .${styles.detailValueContent}:not(.${styles.emptyValue}) > .${styles.detailValueText}`,
-    );
+    const nodes = scroller.querySelectorAll<HTMLElement>('[data-clamp-node]');
     let overflowing = false;
     let layoutAvailable = false;
     // Measure the same clamp in both modes before the browser paints.
@@ -3301,8 +3299,9 @@ export function EnhancedTable({
         scroller.classList.remove(styles.measureClampedCells);
         // The temporary shorter table can clamp the scroller's position.
         if (
-          scroller.scrollTop !== scrollTop ||
-          scroller.scrollLeft !== scrollLeft
+          (scrollTop !== 0 || scrollLeft !== 0) &&
+          (scroller.scrollTop !== scrollTop ||
+            scroller.scrollLeft !== scrollLeft)
         )
           scroller.scrollTo({
             top: scrollTop,
@@ -3899,6 +3898,7 @@ export function EnhancedTable({
       >
         <div
           className={styles.cellText}
+          data-clamp-node={hasContent ? 'cell' : undefined}
           data-overflow-tooltip={collapsed ? 'cell' : undefined}
         >
           {cell.content}
@@ -3923,6 +3923,7 @@ export function EnhancedTable({
       >
         <div
           className={styles.detailValueText}
+          data-clamp-node={isEmpty ? undefined : 'detail-value'}
           data-overflow-tooltip={collapsed ? 'detail-value' : undefined}
           data-row-index={collapsed ? rowIndex : undefined}
           data-column-index={collapsed ? columnIndex : undefined}
