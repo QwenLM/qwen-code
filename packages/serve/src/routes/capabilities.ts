@@ -73,6 +73,7 @@ interface RegisterCapabilitiesRoutesDeps {
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
   generatedUiRoutesMounted?: boolean;
   prSettingsDisabled?: boolean;
+  prRoutesMounted?: boolean;
   agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
     forPass?: () => (workspaceCwd: string) => boolean;
   };
@@ -183,6 +184,8 @@ export function registerCapabilitiesRoutes(
       );
       const inboxPrEligible = Boolean(
         !deps.prSettingsDisabled &&
+          deps.prRoutesMounted !== false &&
+          !deps.executionSandboxEnabled &&
           activeRuntime &&
           trusted &&
           !entry.internal &&

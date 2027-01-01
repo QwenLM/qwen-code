@@ -126,6 +126,8 @@ async function createCapabilitiesApp(options?: {
   features?: () => string[];
   generatedUiRoutesMounted?: boolean;
   prSettingsDisabled?: boolean;
+  prRoutesMounted?: boolean;
+  executionSandboxEnabled?: boolean;
   agentCollaborationEnabledFor?: ((cwd: string) => boolean) & {
     forPass?: () => (cwd: string) => boolean;
   };
@@ -166,6 +168,8 @@ async function createCapabilitiesApp(options?: {
     daemonEnv: {},
     generatedUiRoutesMounted: options?.generatedUiRoutesMounted,
     prSettingsDisabled: options?.prSettingsDisabled,
+    prRoutesMounted: options?.prRoutesMounted,
+    executionSandboxEnabled: options?.executionSandboxEnabled,
     agentCollaborationEnabledFor: options?.agentCollaborationEnabledFor,
   });
   return {
@@ -372,6 +376,24 @@ describe('GET /capabilities caching and ETag / 304', () => {
         (row: { inboxPrEligible?: boolean }) => row.inboxPrEligible,
       ),
     ).toEqual([false, false]);
+  });
+
+  it('marks workspaces ineligible when PR task routes are not mounted', async () => {
+    const { app } = await createCapabilitiesApp({
+      workspaceCount: 1,
+      prRoutesMounted: false,
+    });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(res.body.workspaces[0].inboxPrEligible).toBe(false);
+  });
+
+  it('marks workspaces ineligible when execution sandbox is enabled', async () => {
+    const { app } = await createCapabilitiesApp({
+      workspaceCount: 1,
+      executionSandboxEnabled: true,
+    });
+    const res = await request(app).get('/capabilities').expect(200);
+    expect(res.body.workspaces[0].inboxPrEligible).toBe(false);
   });
 
   it('invalidates inboxPrEligible and its ETag when the generation guard closes', async () => {

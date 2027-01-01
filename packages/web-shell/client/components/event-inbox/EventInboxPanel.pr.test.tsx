@@ -581,6 +581,16 @@ describe('EventInboxPanel PR settings and tasks', () => {
       .mockResolvedValueOnce(settings)
       .mockRejectedValueOnce(new Error('409'))
       .mockResolvedValue(latest);
+    let wsACalls = 0;
+    mockClient.getInboxPrTasks.mockImplementation(
+      async (workspaceId: string) => {
+        if (workspaceId !== 'ws-a') return [];
+        wsACalls += 1;
+        return wsACalls === 1
+          ? [prTask('ws-a', 42, 'task-a')]
+          : [prTask('ws-a', 42, 'task-a'), prTask('ws-a', 43, 'task-b')];
+      },
+    );
     mockClient.getInboxAgent.mockResolvedValue({
       models: [{ id: 'model', label: 'Model' }],
       messages: [],
@@ -591,7 +601,8 @@ describe('EventInboxPanel PR settings and tasks', () => {
       new Error('unavailable'),
     );
     renderPanel();
-    fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+    expect(await screen.findByText('acme/tools #42')).toBeTruthy();
+    fireEvent.click(screen.getByText('Automated GitHub PR settings'));
     fireEvent.click(save());
     await screen.findByText(/Could not save/);
     expect(mockClient.inboxPrSettings).toHaveBeenCalledTimes(2);
@@ -607,6 +618,8 @@ describe('EventInboxPanel PR settings and tasks', () => {
     );
     expect(mockClient.inboxPrSettings.mock.calls[2]).toEqual([]);
     expect(await screen.findByDisplayValue('4')).toBeTruthy();
+    expect(await screen.findByText('acme/tools #43')).toBeTruthy();
+    expect(wsACalls).toBe(2);
   });
 
   it('ignores unrelated catalog changes but resets on scoped generation change', async () => {
@@ -888,5 +901,70 @@ describe('EventInboxPanel PR settings and tasks', () => {
     fireEvent.click(screen.getByTestId('event-inbox-tab-inbox'));
     expect(screen.getByText('report text')).toBeTruthy();
     expect(mockClient.getInboxPrTasks).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides PR panels for an exact numbered event deep link and restores them', async () => {
+    window.history.replaceState(null, '', '/event-inbox?inboxEvent=E123');
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    mockClient.getInboxPrTasks.mockResolvedValue([
+      prTask('ws-a', 42, 'task-a'),
+    ]);
+    mockClient.getInboxEvent.mockResolvedValue({
+      event: {
+        id: 'ev-alpha',
+        version: 'v1',
+        kind: 'turn_completed',
+        eventNumber: 123,
+        workspaceId: 'ws-a',
+        sessionId: 'alpha-session',
+        summary: 'Exact record',
+        occurredAt: 5,
+      },
+    });
+    renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    expect(await screen.findByText('Exact record')).toBeTruthy();
+    expect(
+      screen.getByText('Automated GitHub PR settings').closest('[hidden]'),
+    ).not.toBeNull();
+    expect(
+      screen.queryByRole('heading', { name: /Automated GitHub PR tasks/ }),
+    ).toBeNull();
+    act(() => {
+      window.history.replaceState(null, '', '/event-inbox');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByText('Automated GitHub PR settings').closest('[hidden]'),
+      ).toBeNull(),
+    );
+    expect(
+      await screen.findByRole('heading', {
+        name: 'Automated GitHub PR tasks · alpha',
+      }),
+    ).toBeTruthy();
+  });
+
+  it('suppresses the empty inbox placeholder when PR tasks are present', async () => {
+    mockClient.inboxPrSettings.mockResolvedValue(settings);
+    mockClient.getInboxPrTasks.mockResolvedValue([
+      prTask('ws-a', 42, 'task-a'),
+    ]);
+    renderPanel({
+      workspaceCwd: '/repo/alpha',
+      includeOtherWorkspaces: false,
+    });
+    expect(await screen.findByText('acme/tools #42')).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByTestId('event-inbox-empty')).toBeNull(),
+    );
+    expect(
+      screen
+        .getByText('Automated GitHub PR settings')
+        .closest('[data-inbox-pr]'),
+    ).not.toBeNull();
   });
 });

@@ -74,6 +74,7 @@ export function createPrQuery(
       runtime?.trusted !== true ||
       runtime.workspaceId !== id ||
       runtime.workspaceCwd !== entry.workspaceCwd ||
+      runtime.routeFileSystemFactory?.sshWorkspace ||
       (runtime.provenance && runtime.provenance !== 'existing')
     )
       return;

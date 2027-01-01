@@ -14,6 +14,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
+import { useLayoutEffect, useRef } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { GitHubPrSettings } from './GitHubPrSettings';
@@ -205,7 +206,7 @@ it('clears a load failure when switching to a working client', async () => {
   ).toBeNull();
 });
 
-it('hides the loaded form while a replacement client is pending', async () => {
+it('hides the loaded form before passive effects while a replacement client is pending', async () => {
   const clientA = {
     inboxPrSettings: vi.fn().mockResolvedValue(settings()),
   };
@@ -218,11 +219,27 @@ it('hides the loaded form while a replacement client is pending', async () => {
         }),
     ),
   };
-  const view = (client: typeof clientA) =>
-    mount(client as unknown as { inboxPrSettings: ReturnType<typeof vi.fn> });
-  const { rerender } = render(view(clientA));
+  const seen: boolean[] = [];
+  function Probe({ client }: { client: typeof clientA }) {
+    const ref = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+      seen.push(ref.current?.querySelector('form') !== null);
+    });
+    return (
+      <div ref={ref}>
+        {mount(
+          client as unknown as {
+            inboxPrSettings: ReturnType<typeof vi.fn>;
+          },
+        )}
+      </div>
+    );
+  }
+  const { rerender } = render(<Probe client={clientA} />);
   await screen.findByText('Automated GitHub PR settings');
-  rerender(view(clientB));
+  seen.length = 0;
+  rerender(<Probe client={clientB} />);
+  expect(seen).toEqual([false]);
   expect(screen.queryByText('Automated GitHub PR settings')).toBeNull();
   await act(async () => {
     finishB(settings({ maxConcurrentTasks: 6 }));
@@ -573,12 +590,14 @@ it('keeps focus when removing a row that uncovers a preserved collision', async 
     target: { value: 'github.com/team/b' },
   });
   expect(screen.getByRole('group', { name: 'Mapping 2' })).toBeTruthy();
-  fireEvent.click(
-    screen.getByRole('button', {
-      name: 'Remove mapping 1 (github.com/team/b)',
-    }),
+  const remove = screen.getByRole('button', {
+    name: 'Remove mapping 1 (github.com/team/b)',
+  });
+  remove.focus();
+  fireEvent.click(remove);
+  expect(document.activeElement).toBe(
+    screen.getByText('+ GitHub → Workspace').closest('button'),
   );
-  expect(document.activeElement).not.toBe(document.body);
 });
 
 it('falls back to the form when removal disables the add button', async () => {
@@ -595,16 +614,39 @@ it('falls back to the form when removal disables the add button', async () => {
     ),
   );
   fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
-  fireEvent.click(
-    screen.getByRole('button', {
-      name: 'Remove mapping 1 (github.com/team/a)',
-    }),
-  );
-  expect(document.activeElement).not.toBe(document.body);
-  expect((document.activeElement as HTMLElement).tagName).toBe('FORM');
+  const remove = screen.getByRole('button', {
+    name: 'Remove mapping 1 (github.com/team/a)',
+  });
+  const form = remove.closest('form')!;
+  remove.focus();
+  fireEvent.click(remove);
+  expect(document.activeElement).toBe(form);
 });
 
-it('keeps row focus when a save response reconciles rows', async () => {
+it('re-submits hidden preserved mappings on a locked save', async () => {
+  const inboxPrSettings = vi.fn().mockResolvedValue(
+    settings({
+      repositories: {
+        'github.com/team/a': 'ws',
+        'github.com/team/b': 'ws-b',
+      },
+    }),
+  );
+  render(mount({ inboxPrSettings }, { lockedCwd: '/work' }));
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  fireEvent.click(screen.getByText('Save for next daemon start'));
+  await waitFor(() => expect(inboxPrSettings).toHaveBeenCalledTimes(2));
+  expect(inboxPrSettings).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      repositories: {
+        'github.com/team/a': 'ws',
+        'github.com/team/b': 'ws-b',
+      },
+    }),
+  );
+});
+
+it('keeps row focus when a save response reconciles a case-normalized repo', async () => {
   const value = settings({
     modelServiceId: 'test-flash(openai)',
     repositories: { 'github.com/team/a': 'ws' },
@@ -622,6 +664,7 @@ it('keeps row focus when a save response reconciles rows', async () => {
   render(mount({ inboxPrSettings }));
   fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
   const repo = screen.getByLabelText('GitHub repository') as HTMLInputElement;
+  fireEvent.change(repo, { target: { value: 'github.com/Team/A' } });
   repo.focus();
   fireEvent.submit(repo.closest('form')!);
   await screen.findByText('Saved. Restart the daemon to apply.');
@@ -629,7 +672,44 @@ it('keeps row focus when a save response reconciles rows', async () => {
     'GitHub repository',
   ) as HTMLInputElement;
   expect(liveRepo).toBe(repo);
+  expect(liveRepo.value).toBe('github.com/team/a');
   expect(document.activeElement).toBe(liveRepo);
+});
+
+it('restores focus after a slow save explicitly blurs the focused field', async () => {
+  const value = settings({
+    modelServiceId: 'test-flash(openai)',
+    repositories: { 'github.com/team/a': 'ws' },
+  });
+  let finish!: (value: ReturnType<typeof settings>) => void;
+  const inboxPrSettings = vi
+    .fn()
+    .mockResolvedValueOnce(value)
+    .mockReturnValueOnce(
+      new Promise<ReturnType<typeof settings>>((resolve) => {
+        finish = resolve;
+      }),
+    );
+  render(mount({ inboxPrSettings }));
+  fireEvent.click(await screen.findByText('Automated GitHub PR settings'));
+  const repo = screen.getByLabelText('GitHub repository') as HTMLInputElement;
+  repo.focus();
+  fireEvent.submit(repo.closest('form')!);
+  expect(repo.closest('form')!.getAttribute('aria-busy')).toBe('true');
+  const summary = screen.getByText('Automated GitHub PR settings');
+  (summary.closest('summary') as HTMLElement).focus();
+  expect(document.activeElement).not.toBe(repo);
+  await act(async () => {
+    finish(
+      settings({
+        revision: 'two',
+        modelServiceId: 'test-flash(openai)',
+        repositories: { 'github.com/team/a': 'ws' },
+      }),
+    );
+  });
+  await waitFor(() => expect(repo.isConnected).toBe(true));
+  expect(document.activeElement).toBe(repo);
 });
 
 it('clears the saved notice when the checkbox, model, or limit changes', async () => {

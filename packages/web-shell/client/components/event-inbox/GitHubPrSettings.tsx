@@ -122,6 +122,7 @@ function ReviewForm({
   const focusTargets = useRef(new Map<string, HTMLElement>());
   const pendingFocus = useRef<string | null>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
+  const wasBusy = useRef(false);
   const addRef = useRef<HTMLButtonElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const registerFocus =
@@ -217,7 +218,9 @@ function ReviewForm({
   }, [rows]);
 
   useEffect(() => {
-    if (busy) return;
+    const finished = wasBusy.current && !busy;
+    wasBusy.current = busy;
+    if (!finished) return;
     const target = restoreFocus.current;
     restoreFocus.current = null;
     if (

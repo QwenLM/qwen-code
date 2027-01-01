@@ -20,11 +20,13 @@ export function WorkspacePrTasks({
   workspaceId,
   revision,
   workspaceLabel,
+  onTasksChange,
 }: {
   client: PrClient;
   workspaceId: string;
   revision: number;
   workspaceLabel?: string;
+  onTasksChange?: (workspaceId: string, hasTasks: boolean) => void;
 }) {
   const [result, setResult] = useState<{
     client: PrClient;
@@ -55,6 +57,16 @@ export function WorkspacePrTasks({
       clearTimeout(timer);
     };
   }, [client, workspaceId, revision]);
+  const hasTasks =
+    result?.client === client &&
+    result.workspaceId === workspaceId &&
+    result.tasks.length > 0;
+  useEffect(() => {
+    onTasksChange?.(workspaceId, hasTasks);
+    return () => {
+      if (hasTasks) onTasksChange?.(workspaceId, false);
+    };
+  }, [hasTasks, onTasksChange, workspaceId]);
   if (
     result?.client !== client ||
     result.workspaceId !== workspaceId ||

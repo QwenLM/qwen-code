@@ -759,6 +759,21 @@ export function EventInboxPanel({
   ]);
 
   const [activeTab, setActiveTab] = useState<EventInboxTab>('inbox');
+  const [prTaskWorkspaceIds, setPrTaskWorkspaceIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const handlePrTaskPresence = useCallback(
+    (workspaceId: string, hasTasks: boolean) => {
+      setPrTaskWorkspaceIds((previous) => {
+        if (previous.has(workspaceId) === hasTasks) return previous;
+        const next = new Set(previous);
+        if (hasTasks) next.add(workspaceId);
+        else next.delete(workspaceId);
+        return next;
+      });
+    },
+    [],
+  );
   const [filter, setFilter] = useState<EventInboxFilter>('all');
   const [workspaceFilter, setWorkspaceFilter] = useState<string>(
     ALL_WORKSPACES_FILTER,
@@ -1372,6 +1387,14 @@ export function EventInboxPanel({
         label: workspaceLabelOf(entry.cwd),
       })),
   );
+  const hasVisiblePrTasks =
+    prPanelsVisible &&
+    taskWorkspaces.some(
+      ({ entry }) =>
+        prTaskWorkspaceIds.has(entry.id) &&
+        (workspaceFilter === ALL_WORKSPACES_FILTER ||
+          workspaceFilter === entry.cwd),
+    );
   function clearFilters() {
     setFilter('all');
     setBinding('all');
@@ -1989,7 +2012,10 @@ export function EventInboxPanel({
               </div>
             )}
             {prClient && hasLockedPrWorkspace && (
-              <div hidden={!prPanelsVisible}>
+              <div
+                hidden={!prPanelsVisible}
+                {...(hasVisiblePrTasks ? { 'data-inbox-pr': '' } : {})}
+              >
                 <GitHubPrSettings
                   key={prSettingsKey}
                   client={prClient}
@@ -2015,6 +2041,7 @@ export function EventInboxPanel({
                       workspaceId={entry.id}
                       revision={recoveryRevision}
                       workspaceLabel={label}
+                      onTasksChange={handlePrTaskPresence}
                     />
                   </div>
                 ))}
@@ -2047,7 +2074,8 @@ export function EventInboxPanel({
             ) : visibleItems.length === 0 ? (
               eventNumber ||
               recordsOpen ||
-              (snapshotFailure && !filtered) ? null : (
+              (snapshotFailure && !filtered) ||
+              hasVisiblePrTasks ? null : (
                 <div
                   className={styles.emptyState}
                   data-testid="event-inbox-empty"

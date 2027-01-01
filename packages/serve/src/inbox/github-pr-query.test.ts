@@ -138,6 +138,13 @@ it('limits tasks and checked receipts to the current trusted generation', async 
       () => {
         entry.current.guard.closed = true;
       },
+      () => {
+        Object.assign(entry.current.runtime, {
+          routeFileSystemFactory: {
+            sshWorkspace: { host: 'remote', directory: '/' },
+          },
+        });
+      },
     ]) {
       change();
       expect(query.list(workspaceId)).toBeUndefined();
@@ -148,6 +155,7 @@ it('limits tasks and checked receipts to the current trusted generation', async 
       entry.current.runtime.provenance = undefined;
       entry.current.runtime.trusted = true;
       entry.current.guard.closed = false;
+      Reflect.deleteProperty(entry.current.runtime, 'routeFileSystemFactory');
     }
     expect(JSON.stringify(query.list(workspaceId))).not.toContain('private');
     target = 'other';
@@ -205,6 +213,15 @@ it('limits tasks and checked receipts to the current trusted generation', async 
         maxTokens: 10,
         elapsedMs: 8,
       });
+      Object.assign(entry.current.runtime, {
+        routeFileSystemFactory: {
+          sshWorkspace: { host: 'remote', directory: '/' },
+        },
+      });
+      expect(query.list(workspaceId)).toBeUndefined();
+      expect(await query.report(workspaceId, taskId)).toBeUndefined();
+      expect(await query.usage(workspaceId, taskId)).toBeUndefined();
+      Reflect.deleteProperty(entry.current.runtime, 'routeFileSystemFactory');
       for (const name of [reportFile, usageFile]) await chmod(name, 0o644);
       expect(await query.report(workspaceId, taskId)).toBeUndefined();
       expect(await query.usage(workspaceId, taskId)).toBeUndefined();
