@@ -162,6 +162,60 @@ describe('DaemonCronPlugin', () => {
       kind: 'allow',
       extra: { decisionPoint: 'cron_create_default.allow' },
     });
+
+    const denyCtx = {
+      rulesForTool: {
+        toolLevel: {
+          deny: {
+            localSettings: [
+              {
+                source: 'localSettings',
+                ruleBehavior: 'deny',
+                ruleValue: { toolName: CRON_CREATE_TOOL_NAME },
+              },
+            ],
+          },
+          ask: {},
+          allow: {},
+        },
+        toolDetailLevel: { deny: {}, ask: {}, allow: {} },
+      },
+    } as unknown as Parameters<NonNullable<typeof checker>['check']>[1];
+    const deniedDurable = checker!.check(
+      { cron: '*/5 * * * *', prompt: 'ping', durable: true },
+      denyCtx,
+    );
+    expect(deniedDurable).toMatchObject({ kind: 'deny' });
+
+    const allowCtx = {
+      rulesForTool: {
+        toolLevel: {
+          deny: {},
+          ask: {},
+          allow: {
+            localSettings: [
+              {
+                source: 'localSettings',
+                ruleBehavior: 'allow',
+                ruleValue: { toolName: CRON_CREATE_TOOL_NAME },
+              },
+            ],
+          },
+        },
+        toolDetailLevel: { deny: {}, ask: {}, allow: {} },
+      },
+    } as unknown as Parameters<NonNullable<typeof checker>['check']>[1];
+    const allowedDurable = checker!.check(
+      { cron: '*/5 * * * *', prompt: 'ping', durable: true },
+      allowCtx,
+    );
+    expect(allowedDurable).toEqual({
+      kind: 'allow',
+      extra: {
+        decisionPoint: 'rule.tool_allow.allow',
+        explicitAllow: true,
+      },
+    });
   });
 
   it('routes durable CronCreate through serve RPC without starting CronManager', async () => {

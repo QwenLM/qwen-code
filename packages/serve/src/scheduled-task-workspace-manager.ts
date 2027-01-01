@@ -9,6 +9,7 @@ import {
   taskHasLegacyCondition,
   type DurableCronTask,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   startScheduledTaskKeepalive,
   type KeepaliveSessionResumeRequest,
@@ -18,6 +19,28 @@ import {
   type DaemonScheduledTaskScheduler,
 } from './scheduled-task-scheduler.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function resolveRuntimeRecurringMaxAgeMs(
+  runtime: Pick<WorkspaceRuntime, 'workspaceCwd' | 'trusted'> & {
+    env?: WorkspaceRuntime['env'];
+  },
+): number | undefined {
+  try {
+    const settings = readSettingsSnapshot(runtime.workspaceCwd, {
+      environment: runtime.env?.effectiveEnv ?? {},
+      workspaceTrusted: runtime.trusted,
+    });
+    const days: unknown = settings.merged.experimental?.cronRecurringMaxAgeDays;
+    if (typeof days === 'number' && Number.isFinite(days) && days >= 0) {
+      return days * DAY_MS;
+    }
+  } catch {
+    // Fall back to env / default when workspace settings cannot be read.
+  }
+  return undefined;
+}
 
 export interface StartWorkspaceScheduledTaskManagerOptions {
   runtime: WorkspaceRuntime;
@@ -126,6 +149,7 @@ export function startWorkspaceScheduledTaskManager(
           getWorktreeRoot: opts.getWorktreeRoot,
           cleanupSession: opts.cleanupSession,
           runtimeEnv: runtime.env?.effectiveEnv,
+          recurringMaxAgeMs: resolveRuntimeRecurringMaxAgeMs(runtime),
           ...(runtime.generationGuard
             ? {
                 assertGenerationOpen: () =>
@@ -230,7 +254,7 @@ export function startWorkspaceScheduledTaskManager(
       .then((tasks) => {
         if (workspaceStopped || opts.isStopping()) return;
         probeCapabilityIfNeeded(tasks);
-        return opts.onTasksRead(tasks);
+        return opts.runWithRuntimeStorage(() => opts.onTasksRead(tasks));
       })
       .catch(() => {});
   }

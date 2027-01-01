@@ -16,7 +16,12 @@ import {
   writeCronTasks,
   type DurableCronTask,
 } from './cronTasksFile.js';
-import { tryAcquireLock, releaseLock } from './cronTasksLock.js';
+import {
+  DAEMON_BOUND_LOCK_FILENAME,
+  getLockFilePath,
+  tryAcquireLock,
+  releaseLock,
+} from './cronTasksLock.js';
 
 describe('CronScheduler workspace mode & confirmBeforeFire', () => {
   let tmpRoot: string;
@@ -24,6 +29,8 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
   let runtimeBaseDir: string;
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(Date.UTC(2027, 0, 1, 10, 0, 30)));
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cron-ws-mode-'));
     projectRoot = path.join(tmpRoot, 'project');
     runtimeBaseDir = path.join(tmpRoot, 'runtime');
@@ -32,6 +39,7 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
@@ -385,6 +393,142 @@ describe('CronScheduler workspace mode & confirmBeforeFire', () => {
       s2.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 25)));
       await s2.stopAndRelease();
       expect(fired2).toHaveLength(0);
+    });
+  });
+
+  it('releases the unbound lock if daemon-bound lock acquisition throws during enableDurable', async () => {
+    await inRuntime(async () => {
+      const boundLockPath = getLockFilePath(
+        projectRoot,
+        DAEMON_BOUND_LOCK_FILENAME,
+      );
+      await fs.mkdir(boundLockPath, { recursive: true });
+
+      const scheduler = new CronScheduler(projectRoot, undefined, {
+        durableOwnerMode: 'workspace',
+        confirmBeforeFire: true,
+      });
+      await expect(
+        scheduler.enableDurable('daemon:broken-bound'),
+      ).rejects.toThrow();
+      await scheduler.stopAndRelease();
+
+      const otherAcquired = await tryAcquireLock(
+        projectRoot,
+        'other-session',
+        'other-lock',
+      );
+      expect(otherAcquired).toBe(true);
+      await releaseLock(projectRoot, 'other-session', 'other-lock');
+    });
+  });
+
+  it('adopts and cleanly releases the unbound lock when the bound lock probe rejects', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date(Date.UTC(2027, 0, 1, 10, 0, 30)));
+    await inRuntime(async () => {
+      expect(await tryAcquireLock(projectRoot, 'holder-1', 'lock-1')).toBe(
+        true,
+      );
+      expect(
+        await tryAcquireLock(
+          projectRoot,
+          'holder-1',
+          'lock-1',
+          DAEMON_BOUND_LOCK_FILENAME,
+        ),
+      ).toBe(true);
+
+      const d2 = new CronScheduler(projectRoot, undefined, {
+        durableOwnerMode: 'workspace',
+        confirmBeforeFire: true,
+      });
+      await d2.enableDurable('daemon:probe-2');
+      expect(d2.isLockOwner).toBe(false);
+      expect(d2.isBoundLockOwner).toBe(false);
+
+      await releaseLock(projectRoot, 'holder-1', 'lock-1');
+      await releaseLock(
+        projectRoot,
+        'holder-1',
+        'lock-1',
+        DAEMON_BOUND_LOCK_FILENAME,
+      );
+      const boundLockPath = getLockFilePath(
+        projectRoot,
+        DAEMON_BOUND_LOCK_FILENAME,
+      );
+      await fs.mkdir(boundLockPath, { recursive: true });
+
+      await vi.advanceTimersByTimeAsync(5_500);
+      await vi.waitFor(() => {
+        expect(d2.isLockOwner).toBe(true);
+      });
+      expect(d2.isBoundLockOwner).toBe(false);
+
+      await d2.stopAndRelease();
+      const otherAcquired = await tryAcquireLock(
+        projectRoot,
+        'other-session',
+        'other-lock',
+      );
+      expect(otherAcquired).toBe(true);
+      await releaseLock(projectRoot, 'other-session', 'other-lock');
+    });
+  });
+
+  it('re-arms durable jobs and restores lastFiredAt when a confirmBeforeFire tick persist fails', async () => {
+    await inRuntime(async () => {
+      const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+      await writeCronTasks(projectRoot, [
+        {
+          id: 'onefail0',
+          cron: '* * * * *',
+          prompt: 'one-shot persist fail',
+          recurring: false,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-pfail',
+        },
+        {
+          id: 'recfail0',
+          cron: '* * * * *',
+          prompt: 'recurring persist fail',
+          recurring: true,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-pfail',
+        },
+      ]);
+
+      const scheduler = new CronScheduler(projectRoot, undefined, {
+        durableOwnerMode: 'workspace',
+        confirmBeforeFire: true,
+      });
+      const fired: CronJob[] = [];
+      await scheduler.enableDurable('daemon:persist-fail');
+      scheduler.start((job) => fired.push(job));
+
+      const tasksDir = path.dirname(getLockFilePath(projectRoot));
+      await fs.chmod(tasksDir, 0o555);
+      try {
+        scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+        await new Promise((r) => setTimeout(r, 80));
+      } finally {
+        await fs.chmod(tasksDir, 0o755);
+      }
+      expect(fired).toHaveLength(0);
+
+      // Once the directory is writable again, the next tick must retry both
+      // the one-shot and the recurring task without needing an external write.
+      scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 25)));
+      await vi.waitFor(() => {
+        expect(fired.map((j) => j.id).sort()).toEqual(['onefail0', 'recfail0']);
+      });
+      await scheduler.stopAndRelease();
     });
   });
 });

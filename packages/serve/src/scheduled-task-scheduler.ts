@@ -34,6 +34,7 @@ import {
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_DRAIN_TIMEOUT_MS = 5_000;
 
 export type DaemonScheduledTaskBridge = KeepaliveBridge &
   ScheduledTasksSessionBridge & {
@@ -50,6 +51,7 @@ export interface StartDaemonScheduledTaskSchedulerOptions {
   assertGenerationOpen?: () => void;
   runtimeEnv?: Readonly<NodeJS.ProcessEnv>;
   recurringMaxAgeMs?: number;
+  drainTimeoutMs?: number;
   sharedBinding?: Map<string, Promise<string | undefined>>;
   onChannelDeliveryUnsupported?: (info: {
     taskId: string;
@@ -72,9 +74,6 @@ function resolveRecurringMaxAgeMs(
   runtimeEnv?: Readonly<NodeJS.ProcessEnv>,
 ): number {
   const defaultMs = DEFAULT_RECURRING_MAX_AGE_DAYS * DAY_MS;
-  if (overrideMs !== undefined) {
-    return normalizeRecurringMaxAge(overrideMs, defaultMs);
-  }
   const raw = runtimeEnv?.['QWEN_CODE_CRON_MAX_AGE_DAYS'];
   if (raw !== undefined && raw.trim() !== '') {
     const parsed = Number(raw);
@@ -84,6 +83,9 @@ function resolveRecurringMaxAgeMs(
         defaultMs,
       );
     }
+  }
+  if (overrideMs !== undefined) {
+    return normalizeRecurringMaxAge(overrideMs, defaultMs);
   }
   return defaultMs;
 }
@@ -507,9 +509,10 @@ export function startDaemonScheduledTaskScheduler(
 
     try {
       const bound = await resolveOrBindSession(job, signal);
-      if (!bound || isCancelled(signal)) return;
+      if (!bound) return;
       const { sessionId } = bound;
       resolvedSessionId = sessionId;
+      if (isCancelled(signal)) return;
 
       if (
         originalBoundSessionId === null &&
@@ -568,9 +571,10 @@ export function startDaemonScheduledTaskScheduler(
     }
   };
 
+  const inFlightDispatches = new Set<Promise<void>>();
   const onFire = (job: CronJob): void => {
     activeDispatches++;
-    void handleFire(job)
+    const dispatch = handleFire(job)
       .catch((error) => {
         if (stopped || stopController.signal.aborted) return;
         writeStderrLine(
@@ -580,7 +584,26 @@ export function startDaemonScheduledTaskScheduler(
       })
       .finally(() => {
         activeDispatches--;
+        inFlightDispatches.delete(dispatch);
       });
+    inFlightDispatches.add(dispatch);
+  };
+
+  const drainInFlightDispatches = async (): Promise<void> => {
+    if (inFlightDispatches.size === 0) return;
+    const drainTimeoutMs = opts.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled([...inFlightDispatches]),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, drainTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   };
 
   // Start inside the workspace's runtimeBaseDir AsyncLocalStorage context so
@@ -623,6 +646,7 @@ export function startDaemonScheduledTaskScheduler(
       }
       await ready;
       await runInRuntime(() => scheduler.stopAndRelease());
+      await drainInFlightDispatches();
     },
   };
 }

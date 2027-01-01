@@ -767,15 +767,33 @@ function createDaemonCronCreateChecker(): HostToolChecker {
   );
   return {
     check(input: Record<string, unknown>, ctx) {
+      const byRule = ctx ? nonDurableChecker.check(input, ctx) : undefined;
+      if (byRule && 'kind' in byRule && byRule.kind !== 'allow') {
+        return byRule;
+      }
       const durable = input['durable'] === true;
       if (!durable) {
-        if (ctx) {
-          return nonDurableChecker.check(input, ctx);
-        }
+        return (
+          byRule ?? {
+            kind: 'allow' as const,
+            extra: {
+              decisionPoint: 'cron_create_default.allow',
+            },
+          }
+        );
+      }
+      const toolAllowRules = ctx?.rulesForTool?.toolLevel?.allow;
+      const hasToolAllowRule =
+        toolAllowRules !== undefined &&
+        Object.values(toolAllowRules).some(
+          (rules) => Array.isArray(rules) && rules.length > 0,
+        );
+      if (hasToolAllowRule) {
         return {
           kind: 'allow' as const,
           extra: {
-            decisionPoint: 'cron_create_default.allow',
+            decisionPoint: 'rule.tool_allow.allow',
+            explicitAllow: true,
           },
         };
       }

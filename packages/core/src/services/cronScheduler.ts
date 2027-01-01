@@ -920,15 +920,27 @@ export class CronScheduler {
         sessionId,
         this.lockId,
       );
-      const acquiredBound =
-        this.durableOwnerMode === 'workspace'
-          ? await tryAcquireLock(
-              projectRoot,
-              sessionId,
-              this.lockId,
-              DAEMON_BOUND_LOCK_FILENAME,
-            )
-          : false;
+      let acquiredBound = false;
+      try {
+        acquiredBound =
+          this.durableOwnerMode === 'workspace'
+            ? await tryAcquireLock(
+                projectRoot,
+                sessionId,
+                this.lockId,
+                DAEMON_BOUND_LOCK_FILENAME,
+              )
+            : false;
+      } catch (error) {
+        if (acquired) {
+          this.pendingRelease = releaseLock(
+            projectRoot,
+            sessionId,
+            this.lockId,
+          );
+        }
+        throw error;
+      }
       if (generation !== this.durableGeneration) {
         // stop() ran during the acquire — it saw isOwner=false and couldn't
         // release these locks, so hand them back here.
@@ -981,8 +993,25 @@ export class CronScheduler {
                   DAEMON_BOUND_LOCK_FILENAME,
                 )
               : Promise.resolve(false);
-          void Promise.all([probeUnbound, probeBound])
-            .then(([gotUnbound, gotBound]) => {
+          void Promise.allSettled([probeUnbound, probeBound]).then(
+            ([unboundResult, boundResult]) => {
+              if (unboundResult.status === 'rejected') {
+                // tryAcquireLock rethrows non-EEXIST errors (EACCES/EIO/EISDIR
+                // on the lock path); log and continue so a sibling lock
+                // acquisition is never dropped and leaked.
+                debugLogger.warn(
+                  `Cron lock probe failed: ${unboundResult.reason}`,
+                );
+              }
+              if (boundResult.status === 'rejected') {
+                debugLogger.warn(
+                  `Cron bound lock probe failed: ${boundResult.reason}`,
+                );
+              }
+              const gotUnbound =
+                unboundResult.status === 'fulfilled' && unboundResult.value;
+              const gotBound =
+                boundResult.status === 'fulfilled' && boundResult.value;
               if (generation !== this.durableGeneration) {
                 // stop() ran while this probe was in flight.
                 this.releaseLateAcquisition(
@@ -1014,14 +1043,8 @@ export class CronScheduler {
                   },
                 );
               }
-            })
-            .catch((err) => {
-              // tryAcquireLock rethrows non-EEXIST errors (EACCES/EIO on
-              // the lock path); without this handler a transient blip
-              // becomes an unhandled rejection and crashes the process.
-              // The next probe interval retries.
-              debugLogger.warn(`Cron lock probe failed: ${err}`);
-            });
+            },
+          );
         }, LOCK_PROBE_INTERVAL_MS);
         this.lockProbeTimer.unref();
       }
@@ -2602,7 +2625,12 @@ export class CronScheduler {
     const firedRunIds = new Map<string, string>();
     const removedIds: string[] = []; // durable one-shot fires / expiries
     const removedOneShotSessionIds = new Map<string, string | null>();
-    const deferredDurableFires: Array<{ key: string; job: CronJob }> = [];
+    const deferredDurableFires: Array<{
+      key: string;
+      job: CronJob;
+      prevLastFiredAt: number | undefined;
+      removedFromJobs: boolean;
+    }> = [];
     // Gated recurring fires book their run when the gate settles, not here;
     // the tick persist only moves their stamp and the status summary, kept
     // with the command it describes.
@@ -2628,15 +2656,22 @@ export class CronScheduler {
         continue;
       }
 
+      const prevLastFiredAt = job.lastFiredAt;
       const result = this.processJob(job, currentDate, currentMs);
       if (!job.durable || result === 'none') continue;
 
       const key = runtimeJobKey(job);
+      const removedFromJobs = result === 'fired-final' || !job.recurring;
       if (this.confirmBeforeFire && this.projectRoot) {
-        deferredDurableFires.push({ key, job });
+        deferredDurableFires.push({
+          key,
+          job,
+          prevLastFiredAt,
+          removedFromJobs,
+        });
       }
       if (job.runId) firedRunIds.set(key, job.runId);
-      if (result === 'fired-final' || !job.recurring) {
+      if (removedFromJobs) {
         removedIds.push(key);
         if (
           !job.recurring &&
@@ -2845,6 +2880,7 @@ export class CronScheduler {
                     this.pendingRemoval.delete(key);
                     this.consumedPerRunOneShots.delete(key);
                     this.restorablePerRunOneShots.delete(key);
+                    this.consumedPerRunRemovalGenerations.delete(key);
                     continue;
                   }
                   if (generation === this.durableGeneration && this.onFire) {
@@ -2874,10 +2910,25 @@ export class CronScheduler {
             (error) => {
               recordRemovalGenerations();
               if (this.confirmBeforeFire) {
-                for (const { key } of deferredDurableFires) {
+                const stillActive = generation === this.durableGeneration;
+                for (const {
+                  key,
+                  job,
+                  prevLastFiredAt,
+                  removedFromJobs,
+                } of deferredDurableFires) {
                   this.pendingRemoval.delete(key);
                   this.consumedPerRunOneShots.delete(key);
                   this.restorablePerRunOneShots.delete(key);
+                  this.consumedPerRunRemovalGenerations.delete(key);
+                  if (!stillActive) continue;
+                  job.lastFiredAt = prevLastFiredAt;
+                  if (removedFromJobs && !this.jobs.has(key)) {
+                    this.jobs.set(key, job);
+                    if (!job.recurring && this.#shouldFireDurable(job)) {
+                      this.armedDurableOneShots.add(key);
+                    }
+                  }
                 }
               }
               throw error;

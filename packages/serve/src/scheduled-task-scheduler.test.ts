@@ -103,6 +103,8 @@ describe('startDaemonScheduledTaskScheduler', () => {
   let runtimeBaseDir: string;
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(Date.UTC(2027, 0, 1, 10, 0, 30)));
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'serve-cron-sched-'));
     workspaceCwd = path.join(tmpRoot, 'project');
     runtimeBaseDir = path.join(tmpRoot, 'runtime');
@@ -111,6 +113,7 @@ describe('startDaemonScheduledTaskScheduler', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
@@ -119,8 +122,8 @@ describe('startDaemonScheduledTaskScheduler', () => {
     Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, fn);
 
   const waitFor = async (predicate: () => boolean, timeoutMs = 4000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline) {
       if (predicate()) return;
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -696,6 +699,132 @@ describe('startDaemonScheduledTaskScheduler', () => {
 
     const after = await inRuntime(() => readCronTasks(workspaceCwd));
     const restored = after.find((t) => t.id === 'prunfail');
+    expect(restored).toBeDefined();
+    expect(restored?.enabled).toBe(false);
+    expect(restored?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
+  });
+
+  it('honors recurringMaxAgeMs setting and lets QWEN_CODE_CRON_MAX_AGE_DAYS override it', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const eightDaysAgo = Date.UTC(2027, 0, 1, 10, 0, 0) - 8 * dayMs;
+    const recentFire = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'aged0001',
+          cron: '* * * * *',
+          prompt: 'Long-lived recurring task',
+          recurring: true,
+          createdAt: eightDaysAgo,
+          lastFiredAt: recentFire,
+          enabled: true,
+          sessionId: 'sess-aged',
+        },
+      ]),
+    );
+
+    const fake = createFakeBridge(workspaceCwd);
+    fake.resident.add('sess-aged');
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+      recurringMaxAgeMs: 30 * dayMs,
+      runtimeEnv: {},
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await waitFor(() => fake.sentPrompts.length === 1);
+    await controller.stopAndRelease();
+
+    // Still present on disk (not deleted as final at 7-day default).
+    const afterSetting = await inRuntime(() => readCronTasks(workspaceCwd));
+    expect(afterSetting.find((t) => t.id === 'aged0001')).toBeDefined();
+
+    // Now env var QWEN_CODE_CRON_MAX_AGE_DAYS=5 overrides recurringMaxAgeMs=30d
+    // so the 8-day-old task fires one final time and is removed.
+    const fakeEnv = createFakeBridge(workspaceCwd);
+    fakeEnv.resident.add('sess-aged');
+    const envController = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fakeEnv.bridge,
+      restoreSession: (req) => fakeEnv.bridge.resumeSession(req),
+      recurringMaxAgeMs: 30 * dayMs,
+      runtimeEnv: { QWEN_CODE_CRON_MAX_AGE_DAYS: '5' },
+    });
+    await envController.ready;
+
+    await inRuntime(async () => {
+      envController.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 2, 20)));
+    });
+    await waitFor(() => fakeEnv.sentPrompts.length === 1);
+    await envController.stopAndRelease();
+
+    const afterEnv = await inRuntime(() => readCronTasks(workspaceCwd));
+    expect(afterEnv.find((t) => t.id === 'aged0001')).toBeUndefined();
+  });
+
+  it('stopAndRelease awaits in-flight aborted one-shot restore before resolving', async () => {
+    const createdAt = Date.UTC(2027, 0, 1, 10, 0, 0);
+    await inRuntime(() =>
+      writeCronTasks(workspaceCwd, [
+        {
+          id: 'stopone1',
+          cron: '* * * * *',
+          prompt: 'Aborted during shutdown',
+          recurring: false,
+          createdAt,
+          lastFiredAt: createdAt,
+          enabled: true,
+          sessionId: 'sess-stop',
+        },
+      ]),
+    );
+
+    let sendStarted!: () => void;
+    const sendStartedPromise = new Promise<void>((r) => {
+      sendStarted = r;
+    });
+    const fake = createFakeBridge(workspaceCwd);
+    fake.resident.add('sess-stop');
+    fake.bridge.sendPrompt = vi.fn(async (_sessionId, _req, signal) => {
+      sendStarted();
+      await new Promise<void>((_, reject) => {
+        if (signal?.aborted) {
+          reject(new Error('aborted'));
+          return;
+        }
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+          once: true,
+        });
+      });
+      return { stopReason: 'end_turn' };
+    });
+
+    const controller = startDaemonScheduledTaskScheduler({
+      workspaceCwd,
+      runtimeBaseDir,
+      bridge: fake.bridge,
+      restoreSession: (req) => fake.bridge.resumeSession(req),
+    });
+    await controller.ready;
+
+    await inRuntime(async () => {
+      controller.scheduler.tick(new Date(Date.UTC(2027, 0, 1, 10, 1, 20)));
+    });
+    await sendStartedPromise;
+    expect(controller.activeWork).toBe(true);
+
+    await controller.stopAndRelease();
+    expect(controller.activeWork).toBe(false);
+
+    const after = await inRuntime(() => readCronTasks(workspaceCwd));
+    const restored = after.find((t) => t.id === 'stopone1');
     expect(restored).toBeDefined();
     expect(restored?.enabled).toBe(false);
     expect(restored?.runs?.at(-1)?.sessionDispatchFailed).toBe(true);
