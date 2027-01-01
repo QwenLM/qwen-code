@@ -164,6 +164,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     'Showing the first 50 summarized workers',
   'managedLocalOps.workers.aliveTag': 'alive',
   'managedLocalOps.workers.staleTag': 'stale',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `record format v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 format',
   'managedLocalOps.takeover.phase': 'SQL writer lease',
   'managedLocalOps.takeover.steady': (v) =>
     `Steady (${v?.['seconds'] ?? 60}s lease window)`,
@@ -273,6 +276,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'Auto-start off',
   'managedLocalOps.worker.exitedHint':
     'Process exited. Select Start to resume manually.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `Restart worker to apply ${v?.['version'] ?? ''}.`,
   'managedLocalOps.worker.allowedRoots': 'Read/write directories',
   'managedLocalOps.worker.shell': 'Shell',
   'managedLocalOps.worker.shellAllowed': 'allowed',
@@ -455,6 +460,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
     '要約されたワーカーの先頭 50 件を表示中',
   'managedLocalOps.workers.aliveTag': '稼働中',
   'managedLocalOps.workers.staleTag': '古い',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `記録形式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 形式',
   'managedLocalOps.takeover.phase': 'SQL ライターリース',
   'managedLocalOps.takeover.steady': (v) =>
     `安定 (${v?.['seconds'] ?? 60}秒のリース期間)`,
@@ -566,6 +574,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_JA: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': '自動起動オフ',
   'managedLocalOps.worker.exitedHint':
     'プロセスが終了しました。「開始」を選択して手動で再開してください。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `${v?.['version'] ?? ''} を適用するにはワーカーを再起動してください。`,
   'managedLocalOps.worker.allowedRoots': '読み書き可能なディレクトリ',
   'managedLocalOps.worker.shell': 'シェル',
   'managedLocalOps.worker.shellAllowed': '許可',
@@ -734,6 +744,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': '仅展示前 50 条 Worker 摘要',
   'managedLocalOps.workers.aliveTag': '存活',
   'managedLocalOps.workers.staleTag': '陈旧',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `记录格式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 格式',
   'managedLocalOps.takeover.phase': 'SQL Writer 租约',
   'managedLocalOps.takeover.steady': (v) =>
     `稳态（租约窗口 ${v?.['seconds'] ?? 60} 秒）`,
@@ -842,6 +855,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOn': '自动启动已开启',
   'managedLocalOps.worker.autoStartOff': '自动启动已关闭',
   'managedLocalOps.worker.exitedHint': '进程已退出，请点击“启动”手动恢复。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `重启 Worker 以应用 ${v?.['version'] ?? ''}。`,
   'managedLocalOps.worker.allowedRoots': '可读写目录',
   'managedLocalOps.worker.shell': 'Shell 命令',
   'managedLocalOps.worker.shellAllowed': '允许',
@@ -1011,6 +1026,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': '僅顯示前 50 筆 Worker 摘要',
   'managedLocalOps.workers.aliveTag': '存活',
   'managedLocalOps.workers.staleTag': '陳舊',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `紀錄格式 v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'cgroup v2 格式',
   'managedLocalOps.takeover.phase': 'SQL Writer 租約',
   'managedLocalOps.takeover.steady': (v) =>
     `穩態（租約視窗 ${v?.['seconds'] ?? 60} 秒）`,
@@ -1119,6 +1137,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOn': '自動啟動已開啟',
   'managedLocalOps.worker.autoStartOff': '自動啟動已關閉',
   'managedLocalOps.worker.exitedHint': '程序已結束，請點擊「啟動」手動恢復。',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `重啟 Worker 以套用 ${v?.['version'] ?? ''}。`,
   'managedLocalOps.worker.allowedRoots': '可讀寫目錄',
   'managedLocalOps.worker.shell': 'Shell 指令',
   'managedLocalOps.worker.shellAllowed': '允許',
@@ -1298,6 +1318,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Показаны первые 50 сводок по воркерам',
   'managedLocalOps.workers.aliveTag': 'активен',
   'managedLocalOps.workers.staleTag': 'устарел',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `формат записи v${v?.['version'] ?? 1}`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'формат cgroup v2',
   'managedLocalOps.takeover.phase': 'Аренда SQL-записи',
   'managedLocalOps.takeover.steady': (v) =>
     `Стабильно (окно аренды ${v?.['seconds'] ?? 60} с)`,
@@ -1411,6 +1434,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'Автозапуск отключён',
   'managedLocalOps.worker.exitedHint':
     'Процесс завершён. Нажмите «Запустить», чтобы возобновить вручную.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `Перезапустите воркер, чтобы применить ${v?.['version'] ?? ''}.`,
   'managedLocalOps.worker.allowedRoots': 'Каталоги для чтения и записи',
   'managedLocalOps.worker.shell': 'Оболочка',
   'managedLocalOps.worker.shellAllowed': 'Разрешено',
@@ -1587,6 +1612,9 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.workers.itemsTruncated': 'تعرض أول 50 ملخصاً للعمّال',
   'managedLocalOps.workers.aliveTag': 'نشط',
   'managedLocalOps.workers.staleTag': 'قديم',
+  'managedLocalOps.workers.recordFormatV1': (v) =>
+    `تنسيق السجل \u2066v${v?.['version'] ?? 1}\u2069`,
+  'managedLocalOps.workers.recordFormatCgroupV2': 'تنسيق cgroup v2',
   'managedLocalOps.takeover.phase': 'عقد إيجار كاتب SQL',
   'managedLocalOps.takeover.steady': (v) =>
     `مستقر (نافذة الإيجار ${v?.['seconds'] ?? 60} ثانية)`,
@@ -1697,6 +1725,8 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.worker.autoStartOff': 'التشغيل التلقائي متوقف',
   'managedLocalOps.worker.exitedHint':
     'توقفت العملية. اختر «تشغيل» للاستئناف يدوياً.',
+  'managedLocalOps.worker.restartToApplyVersion': (v) =>
+    `أعد تشغيل العامل لتطبيق \u2066${v?.['version'] ?? ''}\u2069.`,
   'managedLocalOps.worker.allowedRoots': 'الدلائل القابلة للقراءة والكتابة',
   'managedLocalOps.worker.shell': 'أوامر Shell',
   'managedLocalOps.worker.shellAllowed': 'مسموح',

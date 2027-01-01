@@ -77,6 +77,100 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
     };
   }
 
+  it('prefers dynamic resolveHostCliVersion, falls back to static hostCliVersion, and ignores throwing resolvers', async () => {
+    const withDynamic = await collectManagedLocalOpsStatus({
+      ...makeOptions(),
+      localOps: {
+        ...makeOptions().localOps!,
+        runtimeInfo: {
+          ...makeOptions().localOps!.runtimeInfo!,
+          hostCliVersion: '0.30.6',
+          resolveHostCliVersion: () => '0.31.2',
+        },
+      },
+    });
+    expect(withDynamic.runtime?.hostCliVersion).toBe('0.31.2');
+
+    const staticOnly = await collectManagedLocalOpsStatus({
+      ...makeOptions(),
+      localOps: {
+        ...makeOptions().localOps!,
+        runtimeInfo: {
+          ...makeOptions().localOps!.runtimeInfo!,
+          hostCliVersion: '0.30.9',
+        },
+      },
+    });
+    expect(staticOnly.runtime?.hostCliVersion).toBe('0.30.9');
+
+    const throwing = await collectManagedLocalOpsStatus({
+      ...makeOptions(),
+      localOps: {
+        ...makeOptions().localOps!,
+        runtimeInfo: {
+          ...makeOptions().localOps!.runtimeInfo!,
+          hostCliVersion: '0.30.8',
+          resolveHostCliVersion: () => {
+            throw new Error('boom');
+          },
+        },
+      },
+    });
+    expect(throwing.runtime?.hostCliVersion).toBe('0.30.8');
+
+    // Resolver returning undefined must fall back to the static value.
+    const resolverUndefined = await collectManagedLocalOpsStatus({
+      ...makeOptions(),
+      localOps: {
+        ...makeOptions().localOps!,
+        runtimeInfo: {
+          ...makeOptions().localOps!.runtimeInfo!,
+          hostCliVersion: '0.30.7',
+          resolveHostCliVersion: () => undefined,
+        },
+      },
+    });
+    expect(resolverUndefined.runtime?.hostCliVersion).toBe('0.30.7');
+
+    const absent = await collectManagedLocalOpsStatus({
+      ...makeOptions(),
+      localOps: {
+        ...makeOptions().localOps!,
+        runtimeInfo: makeOptions().localOps!.runtimeInfo!,
+      },
+    });
+    expect(absent.runtime?.hostCliVersion).toBeUndefined();
+  });
+
+  it('coerces a zero or negative durable worker record version to 1', async () => {
+    const runtimeDir = path.join(dataDir, 'runtime');
+    await mkdir(runtimeDir, { recursive: true });
+    await writeFile(
+      path.join(runtimeDir, 'worker-zero.json'),
+      JSON.stringify({
+        version: 0,
+        handle: JSON.stringify({ resourceId: 'w-zero' }),
+        state: 'READY',
+        pid: 4242,
+        started: '',
+      }),
+    );
+    await writeFile(
+      path.join(runtimeDir, 'worker-negative.json'),
+      JSON.stringify({
+        version: -3,
+        handle: JSON.stringify({ resourceId: 'w-negative' }),
+        state: 'READY',
+        pid: 4243,
+        started: '',
+      }),
+    );
+    const status = await collectManagedLocalOpsStatus(makeOptions());
+    const versions = status.workers.items.map((item) => item.version);
+    expect(versions).toHaveLength(2);
+    expect(versions.every((v) => v === 1)).toBe(true);
+  });
+
   it('collects Actuator component details (redacted), Harness suspension/bootId, storage breakdown/backups, worker RSS/startedAt, and runtime config', async () => {
     await writeFile(
       path.join(dataDir, 'database', 'managed.mv.db'),

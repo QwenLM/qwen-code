@@ -8,6 +8,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PERSONAL_WORKER_PROTOCOL_VERSION } from './personal-worker-agent.js';
 import {
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
@@ -818,15 +819,25 @@ describe('personal-worker-service Linux systemd --user lifecycle', () => {
     expect(unitContent).not.toContain('--engine');
     expect(unitContent).not.toContain('qpw_super_secret_token_never_in_unit');
 
-    const status = await getPersonalWorkerServiceStatus({ configPath, env });
-    expect(status).toMatchObject({
-      installed: true,
-      loaded: true,
-      running: true,
-      state: 'active (running)',
-      pid: 7777,
-      unitFileState: 'enabled',
-    });
+    for (const clientVersion of ['0.35.0', '0.36.0']) {
+      vi.stubEnv('CLI_VERSION', clientVersion);
+      const status = await getPersonalWorkerServiceStatus({ configPath, env });
+      expect(status).toMatchObject({
+        installed: true,
+        loaded: true,
+        running: true,
+        state: 'active (running)',
+        pid: 7777,
+        unitFileState: 'enabled',
+        queryingCli: {
+          clientVersion,
+          protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+        },
+        worker: { nodeId: 'pw_node_svc' },
+      });
+      expect(status.worker).not.toHaveProperty('clientVersion');
+      expect(status.worker).not.toHaveProperty('protocolVersion');
+    }
 
     const logs = await readPersonalWorkerServiceLogs({ lines: 15, env });
     expect(logs.output).toBe('Dec 26 worker started\n');
