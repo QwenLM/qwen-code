@@ -52,11 +52,13 @@ it.skipIf(process.platform === 'win32')(
           { cwd: root, encoding: 'utf8' },
         ).trim();
       git('init', '--template=', '-q');
+      await writeFile(join(root, 'café.txt'), 'old\n');
       await writeFile(join(root, 'quote"file.txt'), 'old\n');
       await writeFile(join(root, 'z.txt'), 'old1\n\n\n\n\nold6\n');
       git('add', '-A');
       git('commit', '--no-gpg-sign', '-qm', 'base');
       const base = git('rev-parse', 'HEAD');
+      await writeFile(join(root, 'café.txt'), 'new\n');
       await writeFile(join(root, 'quote"file.txt'), 'new\n');
       await writeFile(join(root, 'z.txt'), 'new1\n\n\n\n\nnew6\n');
       git('add', '-A');
@@ -74,6 +76,8 @@ it.skipIf(process.platform === 'win32')(
       ).toString('utf8');
       expect(patch).toContain('+++ "b/quote\\"file.txt"');
       expect(patch).not.toContain('+++ "quote');
+      expect(patch).toContain('+++ b/café.txt');
+      expect(patch).not.toContain('\\303');
       const z = patch.slice(patch.indexOf('diff --git a/z.txt'));
       expect(z).not.toContain('\n\n');
       expect(z.match(/^@@ /gm)).toHaveLength(2);
@@ -94,7 +98,10 @@ it.skipIf(process.platform === 'win32')(
         baseSha: base,
         verdict: 'findings' as const,
         summary: 'ok',
-        findings: [{ path: 'z.txt', line: 6, message: 'changed' }],
+        findings: [
+          { path: 'z.txt', line: 6, message: 'changed' },
+          { path: 'café.txt', line: 1, message: 'changed' },
+        ],
       };
       expect(checkReview(run, JSON.stringify(review), patch).checked).toBe(
         true,
@@ -104,7 +111,10 @@ it.skipIf(process.platform === 'win32')(
           run,
           JSON.stringify({
             ...review,
-            findings: [{ path: 'z.txt', line: 3, message: 'unchanged' }],
+            findings: [
+              { path: 'z.txt', line: 3, message: 'unchanged' },
+              { path: 'café.txt', line: 1, message: 'changed' },
+            ],
           }),
           patch,
         ),
@@ -690,22 +700,11 @@ it.skipIf(process.platform === 'win32')(
     git('commit', '-q', '-m', 'latin1');
     const headSha = git('rev-parse', 'HEAD');
     git('update-ref', 'refs/pull/42/head', headSha);
-    const expected = execFileSync(
-      'git',
-      [
-        '-c',
-        'core.quotePath=false',
-        'diff',
-        '--no-ext-diff',
-        '--no-textconv',
-        '--no-renames',
-        '--no-color',
-        '--unified=0',
-        baseRefOid,
-        headSha,
-        '--',
-      ],
-      { cwd: root },
+    const expected = await diffPatch(
+      root,
+      baseRefOid,
+      headSha,
+      new AbortController().signal,
     );
     const verifyAction = vi.fn(
       async (_request: {

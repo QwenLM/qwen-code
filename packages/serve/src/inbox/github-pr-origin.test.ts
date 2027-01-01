@@ -103,11 +103,44 @@ it.skipIf(process.platform === 'win32')(
       ).rejects.toThrow('PR workspace origin mismatch');
       expect(reached).toBe(false);
 
+      for (const origin of [
+        'git@github.com:team/repo.git',
+        'ssh://git@github.com:22/team/repo.git',
+        'git@github.com:/team/repo.git',
+      ]) {
+        git('config', 'remote.origin.url', origin);
+        reached = false;
+        await expect(
+          executor.run(task, new AbortController().signal, async () => {}),
+        ).rejects.toThrow('REACHED_ISOLATION');
+        expect(reached).toBe(true);
+      }
+
       git('config', 'remote.origin.url', 'git@github.com:team/repo.git');
+      git(
+        'config',
+        '--global',
+        'remote.origin.url',
+        'https://github.com/other/repo.git',
+      );
+      reached = false;
       await expect(
         executor.run(task, new AbortController().signal, async () => {}),
       ).rejects.toThrow('REACHED_ISOLATION');
       expect(reached).toBe(true);
+
+      git('config', '--local', '--unset-all', 'remote.origin.url');
+      git(
+        'config',
+        '--global',
+        'remote.origin.url',
+        'git@github.com:team/repo.git',
+      );
+      reached = false;
+      await expect(
+        executor.run(task, new AbortController().signal, async () => {}),
+      ).rejects.toThrow('Cannot confirm PR workspace origin');
+      expect(reached).toBe(false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -28,7 +28,13 @@ vi.mock('node:child_process', async (importOriginal) => ({
     done: (error: null, result: { stdout: string }) => void,
   ) => {
     expect(file).toBe('git');
-    expect(args).toEqual(['config', '-z', '--get-all', 'remote.origin.url']);
+    expect(args).toEqual([
+      'config',
+      '--local',
+      '-z',
+      '--get-all',
+      'remote.origin.url',
+    ]);
     expect(options.cwd).toBe('/secondary');
     expect(options.env).toMatchObject({ TEST_WORKSPACE: 'secondary' });
     expect(options.env['GIT_DIR']).toBeUndefined();
@@ -460,11 +466,34 @@ describe('GitHub PR fresh session executor', () => {
   });
 
   it.each([
+    'https://github.com/team/repo',
+    'https://github.com/team/repo/',
+    'https://github.com/team/repo.git',
+    'HTTPS://GitHub.com/Team/Repo/',
+    'https://github.com:443/team/repo',
+    'ssh://git@github.com/team/repo',
+    'ssh://git@github.com:22/team/repo.git',
+    'SSH://GIT@GITHUB.COM:22/Team/Repo.git',
+    'git@github.com:team/repo',
+    'git@github.com:/team/repo.git',
+  ])('accepts configured origin %s', async (url) => {
+    git.mockReturnValue(`${url}\0`);
+    const { run, prepareIsolation } = fixture();
+    await run();
+    expect(prepareIsolation).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     'https://other.com/team/repo',
     'https://github.com/team/repo/sub',
     'https://github.com/team/repo\nhttps://github.com/team/other',
+    'http://github.com/team/repo',
+    'https://github.com/team/repo?x=1',
     'github.com/team/repo.git',
     'https://secret@github.com/team/repo.git',
+    'ssh://secret@github.com/team/repo.git',
+    'ssh://git:secret@github.com/team/repo.git',
+    'git@secret@github.com:team/repo',
   ])('rejects mismatched or ambiguous origin %s', async (url) => {
     git.mockReturnValue(`${url}\0`);
     const { run, prepareIsolation } = fixture();
@@ -703,6 +732,22 @@ describe('GitHub PR fresh session executor', () => {
     bridge.hasSessionOrPendingRegistration.mockReturnValue(true);
     bridge.spawnOrAttach.mockImplementation(async (req) => {
       req.onFailedSpawnTeardown?.(Promise.resolve(false));
+      throw new Error('startup failed');
+    });
+    await expect(run()).rejects.toThrow('PR spawn teardown unconfirmed');
+    const id = bridge.spawnOrAttach.mock.calls[0]![0].sessionId;
+    expect(bridge.closeSession).toHaveBeenCalledWith(id, undefined, {
+      requireAgentClose: true,
+      agentCloseTimeoutMs: expect.any(Number),
+    });
+    expect(lease.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('treats rejected failed-spawn teardown as unconfirmed and cleans up', async () => {
+    const { run, bridge, lease } = fixture();
+    bridge.hasSessionOrPendingRegistration.mockReturnValue(true);
+    bridge.spawnOrAttach.mockImplementation(async (req) => {
+      req.onFailedSpawnTeardown?.(Promise.reject(new Error('teardown failed')));
       throw new Error('startup failed');
     });
     await expect(run()).rejects.toThrow('PR spawn teardown unconfirmed');

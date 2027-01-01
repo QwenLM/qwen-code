@@ -24,6 +24,7 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { parseRemoteUrl } from '../support/commands/review/lib/remote-match.js';
 import { normalizeGitHubPrTask, normalizeRepositoryName } from './events.js';
 import { headSha as revision, repositoryKey } from './github-pr-ingress.js';
 import type { dockerPrIsolation } from './github-pr-isolation.js';
@@ -61,6 +62,38 @@ export interface GitHubPrExecutorDeps {
   prepareIsolation?: ReturnType<typeof dockerPrIsolation>['prepareIsolation'];
 }
 
+function matchesConfiguredOrigin(raw: string, repository: string) {
+  const target = parseRemoteUrl(`https://${repository}`);
+  if (!target) return false;
+  let identity: ReturnType<typeof parseRemoteUrl>;
+  if (raw.includes('://')) {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return false;
+    }
+    if (parsed.search || parsed.hash) return false;
+    if (parsed.protocol === 'https:') {
+      if (parsed.username || parsed.password) return false;
+    } else if (parsed.protocol === 'ssh:') {
+      if (parsed.username.toLowerCase() !== 'git' || parsed.password)
+        return false;
+    } else {
+      return false;
+    }
+    identity = parseRemoteUrl(raw);
+  } else {
+    if (!/^git@[^:@/\s]+:/i.test(raw)) return false;
+    identity = parseRemoteUrl(raw);
+  }
+  return (
+    identity !== null &&
+    identity.host === target.host &&
+    identity.groupPath === target.groupPath
+  );
+}
+
 async function checkOrigin(
   runtime: WorkspaceRuntime,
   repository: string,
@@ -72,7 +105,7 @@ async function checkOrigin(
   }
   const { stdout } = await promisify(execFile)(
     'git',
-    ['config', '-z', '--get-all', 'remote.origin.url'],
+    ['config', '--local', '-z', '--get-all', 'remote.origin.url'],
     {
       cwd: runtime.workspaceCwd,
       env: gitEnv(effectiveEnv),
@@ -88,14 +121,7 @@ async function checkOrigin(
   if (configured.length !== 1) {
     throw new Error('PR workspace origin mismatch');
   }
-  const remote = configured[0]!.toLowerCase().replace(/(?:\.git)?\/?$/, '');
-  if (
-    ![
-      `https://${repository}`,
-      `ssh://git@${repository}`,
-      `git@${repository.replace('/', ':')}`,
-    ].includes(remote)
-  ) {
+  if (!matchesConfiguredOrigin(configured[0]!, repository)) {
     throw new Error('PR workspace origin mismatch');
   }
 }
