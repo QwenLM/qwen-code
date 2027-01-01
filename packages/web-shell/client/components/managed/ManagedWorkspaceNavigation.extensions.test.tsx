@@ -17,13 +17,14 @@ const empty = { supported: true, extensions: [] };
 const denied = { supported: false, extensions: [] };
 const list = vi.fn();
 const manage = vi.fn();
+let listed = ['a', 'b'].map((workspaceId) => ({
+  workspaceId,
+  state: 'active',
+}));
 const provider = {
   storageKey: 'fixture',
   workspaceBinding: {
-    list: async () => ({
-      supported: true,
-      data: ['a', 'b'].map((workspaceId) => ({ workspaceId, state: 'active' })),
-    }),
+    list: async () => ({ supported: true, data: listed }),
   },
   extensions: { list },
 } as unknown as ManagedAgentProvider;
@@ -33,6 +34,7 @@ let root: Root;
 beforeEach(() => {
   list.mockReset();
   manage.mockClear();
+  listed = ['a', 'b'].map((workspaceId) => ({ workspaceId, state: 'active' }));
   host = document.body.appendChild(document.createElement('div'));
   root = createRoot(host);
 });
@@ -160,4 +162,22 @@ it('only probes the selected workspace and ignores responses after close', async
   await act(async () => pending.resolve(empty));
   expect(action()).toBeUndefined();
   expect(list.mock.calls.map(([id]) => id)).toEqual(['a', 'b']);
+});
+
+it('keeps extensions reachable on a workspace that cannot be removed', async () => {
+  listed = [
+    {
+      workspaceId: 'a',
+      state: 'active',
+      capabilities: { remove: false, blocked: true },
+    },
+  ];
+  list.mockResolvedValue(empty);
+  await render();
+  await toggle();
+  await vi.waitFor(() => expect(action()).toBeDefined());
+  const menu = document.querySelector('[role="menu"]')!;
+  expect(menu.textContent).not.toContain('Remove');
+  await act(async () => action()!.click());
+  expect(manage).toHaveBeenCalledOnce();
 });

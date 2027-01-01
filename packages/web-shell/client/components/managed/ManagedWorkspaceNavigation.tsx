@@ -1080,18 +1080,7 @@ function ManagedWorkspaceGroup({
   const gitTrigger = useRef<HTMLButtonElement>(null);
   const gitMenu = useManagedGitMenu();
   const trigger = useRef<HTMLButtonElement>(null);
-  // Returning focus to the trigger after a menu or dialog closes would reopen
-  // the details tooltip 300ms later; mark it as programmatic for one focus.
-  const focusMenuTrigger = () => {
-    const element = trigger.current;
-    if (!element) return;
-    element.dataset.webShellSuppressTooltipFocus = '1';
-    element.focus();
-    setTimeout(() => {
-      delete element.dataset.webShellSuppressTooltipFocus;
-    }, 0);
-  };
-  const menu = useManagedGitMenu(focusMenuTrigger);
+  const menu = useManagedGitMenu();
   const [openMenu, setOpenMenu] = useState(false);
   const extensions = useManagedExtensionCount(
     openMenu ? extensionProvider : undefined,
@@ -1458,7 +1447,7 @@ function ManagedWorkspaceGroup({
                 rename={rename}
                 remove={remove}
                 onClose={() => setAction(undefined)}
-                restoreFocus={focusMenuTrigger}
+                restoreFocus={() => trigger.current?.focus()}
               />
             )}
             {onSelectWorkspace && (

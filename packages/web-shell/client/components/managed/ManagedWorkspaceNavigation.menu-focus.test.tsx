@@ -78,10 +78,11 @@ const menu = () => document.querySelector('[role="menu"]');
 const details = () =>
   document.querySelector('[data-web-shell-workspace-sessions]');
 
-it('returns focus to the trigger after Escape without reopening details', async () => {
+it('keeps focus on the actions trigger without reopening details', async () => {
   await render();
-  const trigger = host.querySelector<HTMLButtonElement>(
-    '[data-managed-workspace="a"] [data-managed-workspace-menu]',
+  const row = host.querySelector('[data-managed-workspace="a"]')!;
+  const trigger = row.querySelector<HTMLButtonElement>(
+    '[data-managed-workspace-menu]',
   )!;
   await act(async () => trigger.focus());
   await act(async () =>
@@ -100,9 +101,8 @@ it('returns focus to the trigger after Escape without reopening details', async 
   await wait(400);
   expect(details()).toBeNull();
 
-  // Positive control: a normal keyboard focus still opens the details card.
-  await act(async () => trigger.blur());
-  await act(async () => trigger.focus());
+  // Positive control: the workspace title still opens the details on focus.
+  await act(async () => row.querySelector('button')!.focus());
   await wait(400);
   expect(details()).not.toBeNull();
 });
