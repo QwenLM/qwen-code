@@ -6,14 +6,18 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 final class WorkspaceSessionReclaim {
     private WorkspaceSessionReclaim() {}
@@ -51,13 +55,41 @@ final class WorkspaceSessionReclaim {
 
     private record Candidate(String sessionId, String actorId) {}
 
+    static Set<String> blockedByJournal(JdbcTemplate jdbc, JdbcWorkspaceLifecycleStore lifecycle,
+            String tenant, List<String> workspaces, LockMode lock) {
+        if (workspaces.isEmpty()) {
+            return Set.of();
+        }
+        // A failed public Turn can still have accepted input in the journal after its writer expires.
+        record Journal(String workspace, String session, String profile) {}
+        var args = new ArrayList<String>();
+        args.add(tenant);
+        args.addAll(workspaces);
+        var journals = jdbc.query("SELECT s.workspace_id, s.session_id, s.tool_profile FROM ma_session s"
+                        + " JOIN ma_session_head h ON h.tenant_id = s.tenant_id AND h.harness_session_id = s.session_id"
+                        + " AND h.head_kind = 'MANAGED_SESSION' WHERE s.tenant_id = ? AND s.status = 'ACTIVE'"
+                        + " AND s.owner_only = 1 AND s.workspace_id IN (" + AgentStoreRows.placeholders(workspaces.size()) + ")",
+                (row, index) -> new Journal(row.getString(1), row.getString(2), row.getString(3)), args.toArray());
+        var blocked = new HashSet<String>();
+        for (var journal : journals) {
+            if (!blocked.contains(journal.workspace())
+                    && !lifecycle.idleForWorkspaceRemoval(tenant, journal.session(), journal.profile(), lock)) {
+                blocked.add(journal.workspace());
+            }
+        }
+        return blocked;
+    }
+
     static void closeRevoked(JdbcTemplate jdbc, ObjectMapper json, Clock clock,
-            ManagedAgentStore sessions, String tenant, String workspace, String storage) {
+            ManagedAgentStore sessions, JdbcWorkspaceLifecycleStore lifecycle, String tenant, String workspace, String storage) {
         if (sessions == null) {
             throw new IllegalStateException("ManagedAgentStore is required for workspace session reclamation");
         }
         jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ?"
                 + " AND status = 'ACTIVE' AND owner_only = 1 FOR UPDATE", String.class, tenant, workspace);
+        if (!blockedByJournal(jdbc, lifecycle, tenant, List.of(workspace), LockMode.UPDATE).isEmpty()) {
+            throw WorkspaceCreationStore.conflict();
+        }
         List<Candidate> candidates = jdbc.query(
                 "SELECT x.session_id, x.owner_actor_key FROM ma_session x JOIN ma_workspace w"
                         + " ON w.tenant_id = x.tenant_id AND w.workspace_id = x.workspace_id"

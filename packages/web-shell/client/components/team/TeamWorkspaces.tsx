@@ -55,8 +55,8 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
   const [users, setUsers] = useState<User[]>([]);
   const [members, setMembers] = useState<Member[]>();
   const [draftRoles, setDraftRoles] = useState<Record<string, Role>>({});
-  const [focusMember, setFocusMember] = useState<string>();
-  const saveButtons = useRef(new Map<string, HTMLButtonElement>());
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
   const pendingCreates = useRef(new Map<string, string>());
   const [busy, setBusy] = useState<'list' | 'query' | 'save'>();
   const [failed, setFailed] = useState(false);
@@ -125,11 +125,13 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
   );
 
   useEffect(() => {
-    if (focusMember && !busy) {
-      saveButtons.current.get(focusMember)?.focus();
-      setFocusMember(undefined);
+    if (busy) return;
+    const control = restoreFocus.current;
+    restoreFocus.current = null;
+    if (control && document.activeElement === document.body) {
+      (control.isConnected ? control : trigger.current)?.focus();
     }
-  }, [focusMember, busy, members]);
+  }, [busy]);
 
   const load = useCallback(
     (next?: string) => {
@@ -168,7 +170,6 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
     setFailed(true);
   }
 
-  const trigger = useRef<HTMLButtonElement | null>(null);
   const focusHeading = useCallback((heading: HTMLHeadingElement | null) => {
     if (document.activeElement === trigger.current) heading?.focus();
   }, []);
@@ -355,6 +356,13 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                             value !== 'NONE')
                         )
                           return;
+                        const active = document.activeElement;
+                        if (
+                          active instanceof HTMLElement &&
+                          event.currentTarget.contains(active)
+                        ) {
+                          restoreFocus.current = active;
+                        }
                         void run('save', async (send) => {
                           const { members } = await send<{ members: Member[] }>(
                             '/team/workspaces/members/set',
@@ -372,7 +380,6 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                             delete next[user.actorId];
                             return next;
                           });
-                          setFocusMember(user.actorId);
                         });
                       }}
                     >
@@ -399,11 +406,6 @@ function WorkspacePanel({ token, admin, onUnauthorized }: Props) {
                         </select>
                       )}
                       <Button
-                        ref={(button) => {
-                          if (button)
-                            saveButtons.current.set(user.actorId, button);
-                          else saveButtons.current.delete(user.actorId);
-                        }}
                         type="submit"
                         variant="outline"
                         disabled={!!busy}

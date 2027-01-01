@@ -296,6 +296,28 @@ it('keeps focus on save after a role update', async () => {
   );
 });
 
+it('leaves focus in another field when a delayed save completes', async () => {
+  await manage();
+  render(<input aria-label="New member" />);
+  const input = screen.getByRole('textbox', { name: 'New member' });
+  fireEvent.change(screen.getByLabelText('Access: bob'), {
+    target: { value: 'OPERATOR' },
+  });
+  const pending = deferred<Response>();
+  request.mockReturnValueOnce(pending.promise);
+  const save = screen.getByRole('button', { name: 'Save: bob' });
+  save.focus();
+  fireEvent.click(save);
+  input.focus();
+  await act(async () =>
+    pending.resolve(
+      Response.json({ members: [{ ...reader, role: 'OPERATOR' }] }),
+    ),
+  );
+  await screen.findByText('Access saved.');
+  expect(document.activeElement).toBe(input);
+});
+
 it('scopes member details to the selected workspace', async () => {
   reply({ data: [first, second], hasMore: false });
   render(panel());
@@ -417,10 +439,14 @@ it('only offers revocation for a disabled member with access', async () => {
   reply({ users: [{ ...users[2], enabled: false }] });
   reply({ members: [reader] });
   render(panel());
-  fireEvent.click(await screen.findByRole('button', { name: /Manage access/ }));
+  const manageAccess = await screen.findByRole('button', {
+    name: /Manage access/,
+  });
+  fireEvent.click(manageAccess);
   const revoke = await screen.findByRole('button', { name: 'Revoke: bob' });
   expect(screen.queryByRole('combobox')).toBeNull();
   reply({ members: [] });
+  revoke.focus();
   fireEvent.click(revoke);
   await screen.findByText('Access saved.');
   expect(request).toHaveBeenLastCalledWith(
@@ -434,6 +460,7 @@ it('only offers revocation for a disabled member with access', async () => {
     }),
   );
   expect(screen.queryByRole('button', { name: 'Revoke: bob' })).toBeNull();
+  expect(document.activeElement).toBe(manageAccess);
   expect(screen.queryByRole('combobox')).toBeNull();
 });
 

@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
+import com.alibaba.qwen.code.managedagent.PublicationJournalFixture;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -15,6 +18,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -23,9 +28,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -219,6 +226,55 @@ class ManagedLocalWorkspaceMembersTest {
         assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("ACTIVE");
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void expiredWriterDoesNotProveJournalSettlement(boolean settled, @TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        String session = create(sessions, "member", new WorkspaceSelection(workspace, "."));
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                + " gmt_create, gmt_modified) VALUES ('tenant', ?, 'turn', 'prompt', '[]', ?, 'FAILED', 1, 1)",
+                session, "d".repeat(71));
+        var journal = new ExtensionRecordJournal(VerificationFixtures.managedSessionStore(jdbc), "tenant", workspace, session);
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        tx.executeWithoutResult(status -> journal.open());
+        var json = new ObjectMapper();
+        var key = json.createObjectNode().put("tenantId", "tenant").put("workspaceId", workspace).put("sessionId", session);
+        var input = json.createObjectNode();
+        var ref = PublicationJournalFixture.ref("input", "managed-session-input", input);
+        var payload = json.createObjectNode().put("turnId", "prompt").put("inputId", "input").put("source", "user").putNull("deadline");
+        payload.set("contentRef", ref);
+        payload.set("admissionRef", ref);
+        String records = PublicationJournalFixture.event(1, "input.accepted", payload, key, 1);
+        if (settled) {
+            records += PublicationJournalFixture.event(2, "turn.settled",
+                    json.createObjectNode().put("turnId", "prompt").put("outcome", "failed"), key, 1);
+        }
+        records += PublicationJournalFixture.COMMIT_MARKER;
+        int events = settled ? 2 : 1;
+        String digest = PublicationJournalFixture.digest(records);
+        var commit = new CommitTransactionRequest(workspace, "writer-extension", 1, 1, 0, "tx", "completeTurn", "command",
+                digest, 1, events, events, digest, null, digest, 0, null, events + 1,
+                Base64.getEncoder().encodeToString(records.getBytes(StandardCharsets.UTF_8)), digest,
+                List.of(PublicationJournalFixture.resource(ref, input)));
+        tx.executeWithoutResult(status -> journal.commit(commit));
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = 0 WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        members.set(OWNER, workspace, "member", "NONE");
+        if (settled) {
+            assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).remove()).isTrue();
+            creation.remove("tenant", "admin", workspace);
+            assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
+        } else {
+            assertBlocked(creation, workspace);
+            assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("ACTIVE");
+            assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace WHERE workspace_id = ?", String.class, workspace)).isEqualTo("ACTIVE");
+            assertThat(jdbc.queryForList("SELECT 1 FROM ma_operation WHERE session_id = ? AND operation_kind = 'CLOSE'", session)).isEmpty();
+            assertThat(jdbc.queryForList("SELECT 1 FROM ma_request_receipt WHERE session_id = ? AND operation = 'CLOSE'", session)).isEmpty();
+        }
+    }
+
     @Test
     void memberSessionPersistsTheSelectedWorkspaceDefault(@TempDir Path temp) throws Exception {
         var creation = creation(temp);
@@ -256,23 +312,30 @@ class ManagedLocalWorkspaceMembersTest {
         });
         var creation = new WorkspaceCreationStore(jdbc, manager, guard, new JdbcManagedWorkspaceRegistry(jdbc),
                 properties, new ObjectMapper(), Clock.systemUTC());
-        creation.setSessions(store(teamEnvironment()));
+        creation.setSessions(store(teamEnvironment()), new JdbcWorkspaceLifecycleStore(jdbc, new ObjectMapper(), null));
         return creation;
     }
 
     @Test
     void changesTheRegistryGrantAndReturnsOnlyThisWorkspacesMembers() {
         var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
+                + " display_name, config_ref, policy_ref, state)"
+                + " VALUES ('tenant', 'w2', 1, 's', 'second', 'config', 'policy', 'ACTIVE')");
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', 'w2', 'member', 'READER'), ('tenant', 'w2', 'only-second', 'OWNER')");
         var owners = List.of(Map.of("actorId", "admin", "role", "OWNER"), Map.of("actorId", "other", "role", "OWNER"));
         assertThat(members.query(OWNER, "w")).isEqualTo(owners);
         for (String role : List.of("READER", "OPERATOR", "OPERATOR", "READER")) {
             assertThat(members.set(OWNER, "w", "member", role)).containsExactly(
                     owners.getFirst(), Map.of("actorId", "member", "role", role), owners.getLast());
             assertThat(registry.accessOf("tenant", "member", "w")).isEqualTo(WorkspaceAccess.valueOf(role));
+            assertThat(registry.accessOf("tenant", "member", "w2")).isEqualTo(WorkspaceAccess.READER);
         }
         assertThat(members.set(OWNER, "w", "member", "NONE")).isEqualTo(owners);
         assertThat(members.set(OWNER, "w", "member", "NONE")).isEqualTo(owners);
         assertThat(registry.accessOf("tenant", "member", "w")).isEqualTo(WorkspaceAccess.NONE);
+        assertThat(registry.accessOf("tenant", "member", "w2")).isEqualTo(WorkspaceAccess.READER);
         assertThat(jdbc.queryForObject("SELECT role FROM ma_workspace_access WHERE tenant_id = 'foreign'",
                 String.class)).isEqualTo("OWNER");
     }

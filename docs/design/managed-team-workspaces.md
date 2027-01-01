@@ -18,7 +18,7 @@ Disabled members can only have existing grants revoked. New team workspace sessi
 
 Workspace requests use the same default fetch mode as sign-in so WebKit retains the request origin under `no-referrer`. For empty sessions the gateway reads the selected workspace's default directory as the caller. Clients cannot choose a directory.
 
-Revocation alone keeps private sessions intact. When the owner removes a workspace, the same transaction closes only untouched private sessions of revoked members. If any session still has an access grant, conversation history or ongoing work that blocks removal, the transaction rolls back.
+Revocation alone keeps private sessions intact. When the owner removes a workspace, the same transaction may close revoked members' idle private sessions, preserving their history. The preview and removal both check the session journal for unfinished work. A terminal Turn and an expired writer lease alone cannot prove that the input has settled. Removal rechecks under lock and rolls back if any active session is shared, its creator still has access, or work remains unsettled.
 
 Resource inventory and idle runtime release use the team administrator ID supplied by the launcher. Member sessions remain private. Personal mode continues to use `local-user`.
 
@@ -26,4 +26,4 @@ Resource inventory and idle runtime release use the team administrator ID suppli
 
 Check startup and existing account regression, authenticated browser connections and revocation, independent accounts, reader/operator changes and removal, persistence, denied cross-workspace selection and personal-mode compatibility. Validate Java changes against H2 and MySQL 8.4 and inspect desktop and narrow views.
 
-Check WebKit discovery after login, creation and retries in a subdirectory, removal and restoration after revocation, nonempty sessions blocking removal, and inventory and idle release for the administrator’s own private sessions only.
+Check WebKit discovery after login, creation and retries in a subdirectory, and removal and restoration after revocation. Verify that settled history survives removal, that unsettled input blocks removal without recording a close, and that only the administrator’s own private sessions appear in inventory and qualify for idle release. Saving a role must preserve focus if the administrator has moved to another field.

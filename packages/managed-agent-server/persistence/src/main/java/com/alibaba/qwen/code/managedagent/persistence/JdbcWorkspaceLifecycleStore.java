@@ -108,6 +108,19 @@ public class JdbcWorkspaceLifecycleStore
         return requireIdleJournal(jdbc, json, tenant, session, allowCleanup, v2, packs);
     }
 
+    boolean idleForWorkspaceRemoval(String tenant, String session, String profile, LockMode lock) {
+        try {
+            requireIdleJournal(jdbc, json, tenant, session, false,
+                    WorkspaceToolProfiles.lifecycleProtocol(profile) == 2, packs, lock);
+            return true;
+        } catch (ManagedAgentException blocked) {
+            if (blocked.getStatus() != 409) {
+                throw blocked;
+            }
+            return false;
+        }
+    }
+
     @Autowired
     void setProfiles(WorkspaceProfileLifecycleVerifier profiles) { this.profiles = profiles; }
 
