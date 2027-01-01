@@ -470,6 +470,17 @@ export function ManagedSessionActions({
                   {recapLabel}
                 </DropdownMenuItem>
               )}
+              {onHooks && (
+                <DropdownMenuItem
+                  onSelect={() => {
+                    menuHandoff.beginHandoff();
+                    onHooks();
+                  }}
+                >
+                  <WebhookIcon className="size-4 shrink-0" aria-hidden="true" />
+                  {t('workspaceHooks.title')}
+                </DropdownMenuItem>
+              )}
               {onGit && (
                 <DropdownMenuItem
                   onSelect={() => {
@@ -509,17 +520,6 @@ export function ManagedSessionActions({
                     aria-hidden="true"
                   />
                   {t('githubPrs.refresh')}
-                </DropdownMenuItem>
-              )}
-              {onHooks && (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    menuHandoff.beginHandoff();
-                    onHooks();
-                  }}
-                >
-                  <WebhookIcon className="size-4 shrink-0" aria-hidden="true" />
-                  {t('workspaceHooks.title')}
                 </DropdownMenuItem>
               )}
             </DropdownMenuGroup>
