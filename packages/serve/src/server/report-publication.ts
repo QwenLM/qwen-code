@@ -657,6 +657,10 @@ function inspectText(input: string): boolean {
 }
 
 const HEADER_URL_ATTRIBUTE = /^(?:href|src|action|formaction|poster|cite)$/i;
+const credentialInstruction = new RegExp(
+  `^(?:change|reset|rotate|update) (?:your|the) (?:${REPORT_CREDENTIAL_NAME_SOURCE})[.!?]?$`,
+  'iu',
+);
 
 function headerCandidates(prepared: TextVariants): string[] {
   const visible = headerLabel(prepared.value);
@@ -705,7 +709,9 @@ function headerCandidates(prepared: TextVariants): string[] {
       }
       const label = headerLabel(value);
       const hint =
-        (visible && /^title$/i.test(name) && label.includes(' ')) ||
+        (visible &&
+          /^title$/i.test(name) &&
+          credentialInstruction.test(label)) ||
         (/^alt$/i.test(name) && isTokenColumn(label));
       if (!hint || explicitCredential.test(label) || isMetadataLabel(label)) {
         values.push(label);

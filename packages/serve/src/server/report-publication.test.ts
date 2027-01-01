@@ -932,6 +932,12 @@ describe('report publication preflight', () => {
     ['B', 'token: rotate monthly'],
     ['B', '<a title="password: rotate monthly">'],
     ['B', '<a title="api key: see the settings page">'],
+    ['B', '<a title="db password">Help</a>'],
+    ['B', '<a title="password field">Help</a>'],
+    ['B', '<a title="api key value">Help</a>'],
+    ['B', '<a title="session token value">Help Page</a>'],
+    ['B', '<a title="connection string value">Help</a>'],
+    ['B', '<a title="dsn value">Help</a>'],
     ['passcode1', 'Value'],
     ['B', '<a title="passcode1">'],
   ])('blocks nonempty credential columns %s / %s', (key, label) => {
