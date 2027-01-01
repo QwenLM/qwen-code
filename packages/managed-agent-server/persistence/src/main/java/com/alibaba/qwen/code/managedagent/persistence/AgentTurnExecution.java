@@ -398,7 +398,7 @@ final class AgentTurnExecution {
         String reconciliationKey = "reconcile:" + sourcePrefix + turnId;
         TurnDeltaReconciliation.retractDeltas(jdbc, storeRows, eventJournal, messageProjection,
                 tenantId, sessionId, turnId, sourcePrefix, reconciliationKey,
-                false, fromSourceId, null, null, now, prepared);
+                false, fromSourceId, null, null, now, prepared, false);
     }
 
     /**
@@ -456,7 +456,7 @@ final class AgentTurnExecution {
                 + (messageId != null ? ":" + messageId : "");
         TurnDeltaReconciliation.retractDeltas(jdbc, storeRows, eventJournal, messageProjection,
                 tenantId, sessionId, turnId, sourcePrefix, reconciliationKey, bounded,
-                fromSourceId, throughSourceId, messageId, now, prepared);
+                fromSourceId, throughSourceId, messageId, now, prepared, true);
         int updated = updateHarnessCursor(tenantId, sessionId, turnId, owner,
                 eventEpoch, retractionSourceId, turn.harnessLastDeltaId(), now);
         if (updated != 1) {
