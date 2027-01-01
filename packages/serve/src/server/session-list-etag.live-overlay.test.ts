@@ -340,7 +340,15 @@ describe('session-list stable persisted page & O(live) overlay', () => {
 
     try {
       // Mutate only volatile live session state (updatedAt + clientCount + active prompt).
-      const advancedUpdatedAt = '2027-01-01T00:00:25.000Z';
+      // Advance past the persisted transcript's mtime so laterActivityTimestamp picks it.
+      const initialLiveUpdatedAt = first.body.sessions.find(
+        (s: { sessionId: string }) => s.sessionId === sidLive,
+      )?.updatedAt as string | undefined;
+      const baseUpdatedAtMs = Date.parse(initialLiveUpdatedAt ?? '');
+      expect(Number.isFinite(baseUpdatedAtMs)).toBe(true);
+      const advancedUpdatedAt = new Date(
+        Math.max(baseUpdatedAtMs, Date.now()) + 60_000,
+      ).toISOString();
       liveSessions = [
         {
           sessionId: sidLive,
