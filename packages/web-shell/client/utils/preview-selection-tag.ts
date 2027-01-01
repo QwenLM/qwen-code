@@ -63,8 +63,52 @@ export function samePreviewSelection(
   );
 }
 
+function isPreviewMetadataLine(line: string): boolean {
+  const trimmed = line.trimStart();
+  return (
+    trimmed.startsWith('- URL: ') ||
+    trimmed.startsWith('- Selector: ') ||
+    trimmed.startsWith('- Element: ') ||
+    trimmed.startsWith('- Text: ')
+  );
+}
+
+function parsePreviewMetadata(lines: string[], start: number): number | null {
+  let cursor = start;
+  let hasSelector = false;
+  let hasElement = false;
+  while (cursor < lines.length) {
+    const trimmed = lines[cursor]!.trim();
+    if (!isPreviewMetadataLine(trimmed)) break;
+    if (trimmed.startsWith('- Selector: ')) hasSelector = true;
+    if (trimmed.startsWith('- Element: ')) hasElement = true;
+    cursor += 1;
+  }
+  return hasSelector && hasElement ? cursor : null;
+}
+
 export function hasPreviewSelectionText(text: string): boolean {
-  return text.includes(PREVIEW_SELECTION_MARKER);
+  if (text.includes(PREVIEW_SELECTION_MARKER)) return true;
+  const lines = text.split('\n');
+  for (let index = 0; index < lines.length; index += 1) {
+    if (
+      isPreviewMetadataLine(lines[index]!) &&
+      parsePreviewMetadata(lines, index) !== null
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function hasPreviewEvidence(
+  tags: readonly WebShellComposerTag[],
+  annotations: readonly { reference?: { kind?: string } }[] = [],
+): boolean {
+  return (
+    tags.some(isPreviewSelectionTag) ||
+    annotations.some(({ reference }) => reference?.kind === 'preview-selection')
+  );
 }
 
 export function hasPreviewSource(
@@ -72,13 +116,7 @@ export function hasPreviewSource(
   annotations: readonly { reference?: { kind?: string } }[] = [],
   text = '',
 ): boolean {
-  return (
-    tags.some(isPreviewSelectionTag) ||
-    annotations.some(
-      ({ reference }) => reference?.kind === 'preview-selection',
-    ) ||
-    hasPreviewSelectionText(text)
-  );
+  return hasPreviewEvidence(tags, annotations) || hasPreviewSelectionText(text);
 }
 
 export function stripPreviewSelectionBlocks(text: string): string {
@@ -89,38 +127,46 @@ export function stripPreviewSelectionBlocks(text: string): string {
   let index = 0;
   while (index < lines.length) {
     const line = lines[index]!;
-    if (line.trim() !== PREVIEW_SELECTION_MARKER) {
+    const trimmed = line.trim();
+    let blockStart = -1;
+    let metadataEnd: number | null = null;
+    if (trimmed === PREVIEW_SELECTION_MARKER) {
+      metadataEnd = parsePreviewMetadata(lines, index + 1);
+      if (metadataEnd !== null) blockStart = index;
+    } else if (isPreviewMetadataLine(line)) {
+      metadataEnd = parsePreviewMetadata(lines, index);
+      if (metadataEnd !== null) {
+        const previousTrim = index > 0 ? lines[index - 1]!.trim() : '';
+        if (
+          index > 0 &&
+          (/^\[.*\]$/.test(previousTrim) ||
+            previousTrim.includes('Web Preview'))
+        ) {
+          blockStart = index - 1;
+          if (out.length > 0 && out[out.length - 1] === lines[index - 1]) {
+            out.pop();
+          }
+        } else {
+          blockStart = index;
+        }
+      }
+    }
+    if (blockStart === -1 || metadataEnd === null) {
       out.push(line);
       index += 1;
       continue;
     }
-    let end = index + 1;
-    let inFence = false;
-    let metadataLines = 0;
-    while (end < lines.length) {
-      const trimmed = lines[end]!.trim();
-      if (inFence) {
-        end += 1;
-        if (trimmed.startsWith('```')) inFence = false;
-        continue;
+    let end = metadataEnd;
+    if (end < lines.length) {
+      const fenceMatch = /^(`{3,})html$/.exec(lines[end]!.trim());
+      if (fenceMatch) {
+        const fence = fenceMatch[1]!;
+        let close = end + 1;
+        while (close < lines.length && lines[close]!.trim() !== fence) {
+          close += 1;
+        }
+        if (close < lines.length) end = close + 1;
       }
-      if (trimmed === '') break;
-      if (trimmed.startsWith('```')) {
-        inFence = true;
-        end += 1;
-        continue;
-      }
-      if (trimmed.startsWith('- ')) {
-        metadataLines += 1;
-        end += 1;
-        continue;
-      }
-      break;
-    }
-    if (metadataLines === 0) {
-      out.push(line);
-      index += 1;
-      continue;
     }
     removedAny = true;
     index = end;

@@ -8,8 +8,12 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
-import { startsWithShellBang } from '../components/composer/shell-mode-input';
 import {
+  isCommandPrefix,
+  startsWithShellBang,
+} from '../components/composer/shell-mode-input';
+import {
+  hasPreviewEvidence as hasPreviewEvidenceSource,
   hasPreviewSource,
   stripPreviewSelectionBlocks,
 } from '../utils/preview-selection-tag';
@@ -880,8 +884,9 @@ export function isPreviewBlockingCommand(
   knownNames: Iterable<string>,
 ): boolean {
   if (shellMode) return true;
-  if (shellCommandEnabled && startsWithShellBang(rawText)) return true;
-  const name = SLASH_COMMAND_PATTERN.exec(rawText)?.[1]?.toLowerCase();
+  const text = rawText.trimStart();
+  if (shellCommandEnabled && startsWithShellBang(text)) return true;
+  const name = SLASH_COMMAND_PATTERN.exec(text)?.[1]?.toLowerCase();
   if (name === undefined) return false;
   for (const knownName of knownNames) {
     if (knownName.toLowerCase() === name) return true;
@@ -902,7 +907,7 @@ export function previewSubmitGuard(input: {
   notice: string | null;
   command: boolean;
   hasSnapshot: boolean;
-  hasPreviewSelection: boolean;
+  hasPreviewEvidence: boolean;
 } {
   const hasSnapshot = hasTableSnapshot(
     input.tags,
@@ -914,23 +919,27 @@ export function previewSubmitGuard(input: {
     input.restored,
     input.rawText,
   );
-  const command = isPreviewBlockingCommand(
+  const hasPreviewEvidence = hasPreviewEvidenceSource(
+    input.tags,
+    input.restored,
+  );
+  const command = input.shellMode || isCommandPrefix(input.rawText);
+  const previewCommand = isPreviewBlockingCommand(
     input.rawText,
     input.shellMode,
     input.shellCommandEnabled,
     input.knownNames,
   );
   return {
-    notice: !command
-      ? null
-      : hasSnapshot
+    notice:
+      command && hasSnapshot
         ? input.tableMessage
-        : hasPreviewSelection
+        : previewCommand && hasPreviewSelection
           ? input.previewMessage
           : null,
     command,
     hasSnapshot,
-    hasPreviewSelection,
+    hasPreviewEvidence,
   };
 }
 

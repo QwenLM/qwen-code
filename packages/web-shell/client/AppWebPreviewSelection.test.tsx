@@ -13,6 +13,7 @@ import {
   editorGetTags,
   editorInsertText,
   flush,
+  mockConnection,
   mockWorkspace,
   rawEnqueuePrompt,
   renderApp,
@@ -226,5 +227,67 @@ describe('App web preview selection handoff', () => {
       { placement: 'top' },
     );
     editorGetTags.mockReturnValue([]);
+  });
+
+  it('disables preview picks while shell mode is active before opening the panel', async () => {
+    seedWorkspace();
+    const { container } = renderApp({
+      rightPanel: { items: ['webPreview'] },
+    });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onShellModeChange?.(true));
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.onAddPreviewSelection,
+    ).toBeUndefined();
+    act(() => testState.latestChatEditorProps?.onShellModeChange?.(false));
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.onAddPreviewSelection,
+    ).toBeTypeOf('function');
+  });
+
+  it('withdraws preview pick and sibling handlers while a session restore is pending', async () => {
+    seedWorkspace();
+    const { container, rerender } = renderApp({
+      rightPanel: { items: ['webPreview'] },
+    });
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle right panel"]',
+        )
+        ?.click();
+    });
+    await flush();
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.onAddPreviewSelection,
+    ).toBeTypeOf('function');
+    expect(testState.latestArtifactPanelProps?.previewSources).toBeDefined();
+    expect(testState.latestArtifactPanelProps?.tableComposer).toBeDefined();
+
+    act(() => {
+      mockConnection.sessionId = 'session-2';
+      mockConnection.loadingTranscript = true;
+    });
+    rerender();
+    await flush();
+    await flush();
+    expect(
+      testState.latestArtifactPanelProps?.onAddPreviewSelection,
+    ).toBeUndefined();
+    expect(testState.latestArtifactPanelProps?.previewSources).toBeUndefined();
+    expect(testState.latestArtifactPanelProps?.tableComposer).toBeUndefined();
   });
 });

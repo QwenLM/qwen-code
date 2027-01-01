@@ -243,3 +243,56 @@ it('normalizes the separator when a preview block follows another tag', () => {
     }),
   ]);
 });
+
+it('accepts the queued prompt that fits while keeping an overflowing prompt as markup', () => {
+  const existingTags = Array.from({ length: 9 }, (_, index) => ({
+    ...previewTag,
+    id: `existing:${index}`,
+    value: `#existing-${index}`,
+    serialized: `[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: \`#existing-${index}\`\n- Element: <div> · bounds=1,2 80x32\n`,
+  }));
+  const secondTag: WebShellComposerTag = {
+    ...previewTag,
+    id: 'preview:second',
+    value: '#save-two',
+    serialized:
+      '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save-two`\n- Element: <button> · bounds=1,2 80x32\n',
+  };
+  const firstPromptText = buildComposerPrompt('First prompt', [previewTag]);
+  const secondPromptText = buildComposerPrompt('Second prompt', [secondTag]);
+  const { editor, getText } = createEditor('', existingTags);
+  restoreQueuedPromptsIntoEditor({
+    editor,
+    prompts: [
+      {
+        id: 1,
+        text: firstPromptText,
+        inputAnnotations: createInputAnnotationsFromComposerTags(
+          firstPromptText,
+          [previewTag],
+        ),
+        payloadCompleteness: 'complete',
+      },
+      {
+        id: 2,
+        text: secondPromptText,
+        inputAnnotations: createInputAnnotationsFromComposerTags(
+          secondPromptText,
+          [secondTag],
+        ),
+        payloadCompleteness: 'complete',
+      },
+    ],
+    restoredPromptIds: new Set(),
+  });
+
+  const restoredText = getText();
+  expect(restoredText).toContain('First prompt');
+  expect(restoredText).not.toContain('#save`'); // first block was stripped
+  expect(restoredText.match(/\[Web Preview Element\]/g)).toHaveLength(1);
+  expect(restoredText).toContain('Second prompt');
+  expect(editor.addTags).toHaveBeenCalledWith(
+    [expect.objectContaining({ id: 'preview:cta', value: '#save' })],
+    { placement: 'top' },
+  );
+});

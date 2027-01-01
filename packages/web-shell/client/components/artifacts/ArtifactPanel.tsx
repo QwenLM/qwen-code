@@ -83,7 +83,6 @@ import {
 } from 'react';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
-import { previewScope } from '../../utils/preview-selection-tag';
 import { DiffView } from '../messages/tools/DiffView';
 import { TurnCallsPanel } from './TurnCallsPanel';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
@@ -206,6 +205,7 @@ import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import type { AddPreviewSelection } from '../preview/WebPreviewSelection';
+import { useStablePreviewScope } from './use-stable-preview-scope';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
 import type { PreviewSources } from '../preview/web-preview-services';
@@ -950,6 +950,7 @@ export function ArtifactPanel({
   fullscreen = false,
   onToggleFullscreen,
 }: ArtifactPanelProps) {
+  const selectionScope = useStablePreviewScope(workspaceCwd, currentSessionId);
   const { t } = useI18n();
   const workspace = useWorkspace();
   const filesOwner = resolveArtifactWorkspaceOwner(
@@ -1583,7 +1584,7 @@ export function ArtifactPanel({
               hidden={tab.id !== activeTab?.id}
             >
               <WebPreviewPanel
-                selectionScope={previewScope(workspaceCwd, currentSessionId)}
+                selectionScope={selectionScope}
                 onAddSelection={onAddPreviewSelection}
                 state={tab}
                 previewSources={

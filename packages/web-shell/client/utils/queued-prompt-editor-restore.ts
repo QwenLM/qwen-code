@@ -2,6 +2,7 @@ import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { EditorHandle } from '../hooks/useComposerCore';
 import type { QueuedPrompt } from '../components/QueuedPromptDisplay';
+import type { WebShellComposerTag } from '../customization';
 import { createPromptLinkFillToken } from './prompt-link-fill';
 import { planPreviewSelectionAdd } from './preview-selection-tag';
 import {
@@ -78,16 +79,24 @@ export function restoreQueuedPromptsIntoEditor({
       ),
     };
   });
-  const previewTags = parsedPrompts.flatMap(
-    ({ preview }) => preview?.tags ?? [],
-  );
-  const previewAdditions =
-    previewTags.length > 0
-      ? planPreviewSelectionAdd(editor.getTags?.() ?? [], previewTags)
-      : [];
-  const previewAllowed = previewAdditions !== null;
-  const prepared = parsedPrompts.map(({ prompt, body, preview }) => {
-    const accepted = previewAllowed ? preview : null;
+  const acceptedTags = [...(editor.getTags?.() ?? [])];
+  const acceptedAdditions = new Map<string, WebShellComposerTag>();
+  const acceptedPreviews = parsedPrompts.map(({ preview }) => {
+    if (!preview) return null;
+    const additions = planPreviewSelectionAdd(acceptedTags, preview.tags);
+    if (additions === null) return null;
+    for (const addition of additions) {
+      const existingIndex = acceptedTags.findIndex(
+        (tag) => tag.id === addition.id,
+      );
+      if (existingIndex >= 0) acceptedTags[existingIndex] = addition;
+      else acceptedTags.push(addition);
+      acceptedAdditions.set(addition.id, addition);
+    }
+    return preview;
+  });
+  const prepared = parsedPrompts.map(({ prompt, body }, index) => {
+    const accepted = acceptedPreviews[index] ?? null;
     return {
       prompt,
       text: accepted?.text ?? body.text,
@@ -133,8 +142,8 @@ export function restoreQueuedPromptsIntoEditor({
   }
   if (!textAdded) editor.restoreInputAnnotations?.([]);
   applyRestoredPromptQuotes(editor, planned);
-  if (previewAdditions && previewAdditions.length > 0) {
-    editor.addTags(previewAdditions, { placement: 'top' });
+  if (acceptedAdditions.size > 0) {
+    editor.addTags([...acceptedAdditions.values()], { placement: 'top' });
   }
   const attachmentPrompts = planned.map(({ prompt }) => prompt);
   const currentAttachments =

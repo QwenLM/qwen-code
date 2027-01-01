@@ -28462,9 +28462,19 @@ export function App({
             const draftText = editor.getText();
             const reservedNames = slashPolicy.reservedSlashCommandNames;
             if (
-              isPreviewBlockingCommand(draftText, false, true, reservedNames) ||
+              isPreviewBlockingCommand(
+                draftText,
+                false,
+                shellCommandEnabled,
+                reservedNames,
+              ) ||
               (!draftText.trimStart() &&
-                isPreviewBlockingCommand(request, false, true, reservedNames))
+                isPreviewBlockingCommand(
+                  request,
+                  false,
+                  shellCommandEnabled,
+                  reservedNames,
+                ))
             )
               return 'command';
             const added = addPreviewSelectionTags(editor, tags);

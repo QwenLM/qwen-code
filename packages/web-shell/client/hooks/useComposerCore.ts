@@ -4155,7 +4155,7 @@ export function useComposerCore(
         name.toLowerCase(),
       ),
     ]);
-    const { notice, command, hasSnapshot, hasPreviewSelection } =
+    const { notice, command, hasSnapshot, hasPreviewEvidence } =
       previewSubmitGuard({
         tags,
         restored,
@@ -4242,7 +4242,7 @@ export function useComposerCore(
       draftReplyQuotes,
       quotesExpanded,
     } = submitted;
-    const historyOnly = Boolean(asset) || hasSnapshot || hasPreviewSelection;
+    const historyOnly = Boolean(asset) || hasSnapshot || hasPreviewEvidence;
     const historyText = historyOnly
       ? quoteState.encodeHistory(
           withoutRestoredSnapshots(

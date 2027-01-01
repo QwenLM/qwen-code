@@ -205,17 +205,17 @@ it('keeps serialized preview blocks out of prompt history', async () => {
   expect(stored.join('\n')).not.toContain('[Web Preview Element]');
 });
 
-it('blocks shell commands when a preview selection is restored as an annotation', async () => {
+it('blocks shell commands when a preview selection is restored as an annotation only', async () => {
   const { onSubmit, notices } = await mount({ shellModeEnabled: true });
-  const block = '[Web Preview Element]\n#save\n';
+  const text = 'selected preview element';
   act(() => {
-    latest.setText(block);
-    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
+    latest.setText(text);
+    latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(text)]);
     latest.setShellMode(true);
   });
   act(() => latest.submitText());
   expect(onSubmit).not.toHaveBeenCalled();
-  expect(latest.getText()).toContain('[Web Preview Element]');
+  expect(latest.getText()).toBe(text);
   expect(
     notices.some(({ message }) =>
       message.includes('Preview elements require a regular message draft'),
@@ -243,8 +243,8 @@ it('blocks a plain-text preview block in shell mode after its annotation is edit
   ).toBe(true);
 });
 
-it('strips an edited plain-text preview block from prompt history', async () => {
-  const { onSubmit } = await mount();
+it('blocks a preview snapshot in shell mode when the marker line itself is edited', async () => {
+  const { onSubmit, notices } = await mount({ shellModeEnabled: true });
   const block =
     '[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32';
   const text = `${block}\n\nMake it green`;
@@ -252,14 +252,33 @@ it('strips an edited plain-text preview block from prompt history', async () => 
     latest.setText(text);
     latest.handle.restoreInputAnnotations?.([restoredPreviewBlock(block)]);
   });
-  act(() => latest.setText(text.replace('#save', '#savf')));
+  act(() =>
+    latest.setText(
+      text.replace('[Web Preview Element]', '[Web Preview Elemen]'),
+    ),
+  );
+  act(() => latest.setShellMode(true));
+  act(() => latest.submitText());
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(
+    notices.some(({ message }) =>
+      message.includes('Preview elements require a regular message draft'),
+    ),
+  ).toBe(true);
+});
+
+it('preserves quoted preview-format prose in prompt history without selection evidence', async () => {
+  const { onSubmit } = await mount();
+  const text =
+    'Bug report: the composer keeps this block as plain text.\n\n[Web Preview Element]\n- URL: http://localhost:4000/\n- Selector: `#save`\n- Element: <button> · bounds=1,2 80x32\n\nWhy is it stripped?';
+  act(() => latest.setText(text));
   act(() => latest.submitText());
   expect(onSubmit).toHaveBeenCalledTimes(1);
   const stored = JSON.parse(
     localStorage.getItem(getPromptHistoryStorageKey(workspace)) ?? '[]',
   );
-  expect(stored).toContain('Make it green');
-  expect(stored.join('\n')).not.toContain('[Web Preview Element]');
+  expect(stored).toContain(text);
+  expect(stored.join('\n')).toContain('[Web Preview Element]');
 });
 
 it('allows ordinary slash-prefixed messages but blocks real slash commands with preview tags', async () => {

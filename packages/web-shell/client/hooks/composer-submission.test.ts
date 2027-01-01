@@ -8,7 +8,10 @@ import { expect, it, vi } from 'vitest';
 import { selectionTag } from '../components/table-selection/selection';
 import { createInputAnnotationsFromComposerTags } from '../utils/composerTag';
 import { TABLE_PREVIEW_PREFIX } from '../utils/table-preview';
-import { withoutRestoredSnapshots } from './composer-submission';
+import {
+  isPreviewBlockingCommand,
+  withoutRestoredSnapshots,
+} from './composer-submission';
 
 function previewTag(value = 'sample') {
   return selectionTag(
@@ -23,6 +26,16 @@ function previewTag(value = 'sample') {
     'en',
   );
 }
+
+it('normalizes leading whitespace and shell capability in the preview command guard', () => {
+  expect(
+    isPreviewBlockingCommand('\n/model', false, true, new Set(['model'])),
+  ).toBe(true);
+  expect(isPreviewBlockingCommand(' !ls', false, true, new Set())).toBe(true);
+  expect(
+    isPreviewBlockingCommand(' !important: hero', false, false, new Set()),
+  ).toBe(false);
+});
 
 it('keeps the question after a restored preview', () => {
   const tag = previewTag();
