@@ -525,7 +525,7 @@ it('queues a matching Skill when the queue pauses during catalog lookup', async 
   });
   paused = true;
   await act(async () => vi.advanceTimersByTimeAsync(5000));
-  expect(box.textContent).toContain('Continue sending');
+  expect(box.querySelector('[data-queue-paused="true"]')).not.toBeNull();
   await act(async () => {
     catalog.resolve({ skills: [{ name: 'compress' }] });
     await vi.advanceTimersByTimeAsync(0);
