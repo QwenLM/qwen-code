@@ -36,6 +36,7 @@ import {
   type SessionActionItem,
   type SessionActionReason,
 } from './session-action-queue';
+import { actionSession, loadedActionEntries } from './SidebarNeedsAction';
 import {
   type SessionActionCatalogOptions,
   useSessionActionCatalog,
@@ -45,6 +46,7 @@ type Reason = SessionActionQueueRow['reasons'][number];
 const categories: Partial<Record<SessionActionReason, Reason>> = {
   permission: 'manual',
   question: 'manual',
+  continuation: 'manual',
   needsHuman: 'manual',
   conflict: 'conflict',
   ci: 'ci',
@@ -58,6 +60,12 @@ const categories: Partial<Record<SessionActionReason, Reason>> = {
   pendingReview: 'pendingReview',
   pendingVerify: 'pendingVerify',
 };
+const manualReasons = [
+  'permission',
+  'question',
+  'continuation',
+  'needsHuman',
+] as const;
 const priority: Reason[] = [
   'manual',
   'conflict',
@@ -79,6 +87,8 @@ const states = {
 
 export function useSidebarActionQueue({
   visible,
+  attentionReady,
+  liveStateCwds,
   daemonScope,
   workspaces,
   autofix,
@@ -86,8 +96,13 @@ export function useSidebarActionQueue({
   onSelect,
   onStandaloneSessions,
   ...catalog
-}: Omit<SessionActionCatalogOptions, 'enabled' | 'scopeKey' | 'workspaces'> & {
+}: Omit<
+  SessionActionCatalogOptions,
+  'enabled' | 'scopeKey' | 'workspaces' | 'loaded'
+> & {
   visible: boolean;
+  attentionReady: boolean;
+  liveStateCwds: readonly string[];
   daemonScope: string;
   workspaces: DaemonWorkspaceCapability[];
   autofix: AutofixPrContextValue | null;
@@ -120,13 +135,47 @@ export function useSidebarActionQueue({
     daemonScope,
     authorized.map((ws) => ws.id).sort(),
   ]);
-  const { entries, loading, partial } = useSessionActionCatalog({
+  const store = getSessionCatalogStore(catalog.client);
+  const [version, setVersion] = useState(0);
+  const active = available && (attentionReady || view.enabled);
+  const loaded = useMemo(() => {
+    void version;
+    return available && attentionReady
+      ? loadedActionEntries(
+          store,
+          authorized,
+          liveStateCwds,
+          catalog.sessions,
+          catalog.includeStandalone && !catalog.lockedWorkspaceCwd
+            ? catalog.standaloneSessions
+            : undefined,
+        )
+      : [];
+  }, [
+    available,
+    attentionReady,
+    store,
+    authorized,
+    liveStateCwds,
+    catalog.sessions,
+    catalog.includeStandalone,
+    catalog.lockedWorkspaceCwd,
+    catalog.standaloneSessions,
+    version,
+  ]);
+  const {
+    entries: scanned,
+    loading,
+    partial,
+  } = useSessionActionCatalog({
     ...catalog,
+    loaded: enabled ? loaded : undefined,
     enabled,
     scopeKey,
     workspaces: authorized,
     refreshKey: (catalog.refreshKey ?? 0) + retry,
   });
+  const entries = enabled ? scanned : loaded;
   const standaloneReport = useMemo(() => {
     if (!enabled || !catalog.includeStandalone || catalog.lockedWorkspaceCwd)
       return null;
@@ -147,14 +196,15 @@ export function useSidebarActionQueue({
     onStandaloneSessions(standaloneReport);
   }, [onStandaloneSessions, standaloneReport]);
   useEffect(() => () => onStandaloneSessions?.(null), [onStandaloneSessions]);
-  const store = getSessionCatalogStore(catalog.client);
-  const [version, setVersion] = useState(0);
   useEffect(() => {
-    if (!enabled) return;
+    if (!active) return;
     const update = () => setVersion((value) => value + 1);
-    const liveSubscriptions = authorized.map(({ cwd }) =>
-      store.subscribeLiveSessions(cwd, update),
-    );
+    const liveSubscriptions = [
+      store.subscribeCatalog(update),
+      store.subscribeLiveStateErrors(update),
+      store.subscribeWorkspaceLiveState(update),
+      ...authorized.map(({ cwd }) => store.subscribeLiveSessions(cwd, update)),
+    ];
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key === ACK_STORAGE_KEY) update();
     };
@@ -167,7 +217,7 @@ export function useSidebarActionQueue({
       window.removeEventListener(INBOX_ACKS_CHANGED_EVENT, update);
       window.removeEventListener('storage', onStorage);
     };
-  }, [enabled, authorized, store]);
+  }, [active, authorized, store]);
   // A missing live row clears waits, not errors. Keep that distinction when
   // the live feed later drops its snapshot, without retaining old summaries.
   const turnStates = useMemo(
@@ -180,7 +230,7 @@ export function useSidebarActionQueue({
     [store, scopeKey, enabled, catalog.lockedWorkspaceCwd],
   );
   useEffect(() => {
-    if (!enabled) return;
+    if (!active) return;
     for (const { session, workspaceCwd } of entries) {
       if (!workspaceCwd) continue;
       const snapshot = store.getWorkspaceLiveSessions(workspaceCwd);
@@ -189,9 +239,9 @@ export function useSidebarActionQueue({
       if (live?.hasTurnError !== undefined || !turnStates.has(session))
         turnStates.set(session, live);
     }
-  }, [enabled, entries, store, turnStates, version]);
+  }, [active, entries, store, turnStates, version]);
   const watchIndex = useMemo(() => {
-    if (!enabled || !autofix?.loaded) return undefined;
+    if (!active || !autofix?.loaded) return undefined;
     // A stale clone can win the shared PR index or mark its head mismatched.
     const cwdByKey = new Map<string, string>();
     for (const { id, primary, cwd } of authorized) {
@@ -202,13 +252,13 @@ export function useSidebarActionQueue({
       new Map([...autofix.lists].filter(([key]) => cwdByKey.has(key))),
       cwdByKey,
     );
-  }, [enabled, autofix, authorized]);
+  }, [active, autofix, authorized]);
   const rows = useMemo(() => {
     const result = new Map<
       SessionActionQueueRow,
       SessionActionItem['session']
     >();
-    if (!enabled) return result;
+    if (!active) return result;
     // Live waits and acknowledgements change independently of the paged scan.
     void version;
     const labels = new Map(
@@ -217,47 +267,9 @@ export function useSidebarActionQueue({
       ).map(({ cwd, label }) => [cwd, label]),
     );
     const items = buildSessionActionQueue(
-      entries.map(({ session, workspaceCwd }) => {
-        if (!workspaceCwd) return { ...session, workspaceCwd: '' };
-        const snapshot = store.getWorkspaceLiveSessions(workspaceCwd);
-        const live = snapshot?.get(session.sessionId);
-        if (!snapshot && !turnStates.has(session)) return session;
-        const isWaitingForPermission = live?.isWaitingForPermission ?? false;
-        const isWaitingForUserQuestion =
-          live?.isWaitingForUserQuestion ?? false;
-        const hasActivePrompt = live?.hasActivePrompt ?? false;
-        const activeWorkState = live?.activeWorkState;
-        const turn =
-          live?.hasTurnError !== undefined ? live : turnStates.get(session);
-        const hasTurnError = turn?.hasTurnError ?? session.hasTurnError;
-        // Advance the Inbox error fingerprint only for newer live activity.
-        const activity = live?.updatedAt ?? turn?.updatedAt;
-        const updatedAt =
-          activity &&
-          Date.parse(activity) >
-            (Date.parse(session.updatedAt ?? session.createdAt ?? '') || 0)
-            ? activity
-            : session.updatedAt;
-        if (
-          Boolean(session.isWaitingForPermission) === isWaitingForPermission &&
-          Boolean(session.isWaitingForUserQuestion) ===
-            isWaitingForUserQuestion &&
-          session.hasActivePrompt === hasActivePrompt &&
-          session.activeWorkState === activeWorkState &&
-          session.hasTurnError === hasTurnError &&
-          session.updatedAt === updatedAt
-        )
-          return session;
-        return {
-          ...session,
-          isWaitingForPermission,
-          isWaitingForUserQuestion,
-          hasActivePrompt,
-          activeWorkState,
-          hasTurnError,
-          updatedAt,
-        };
-      }),
+      entries.map((entry) =>
+        actionSession(entry, store, turnStates, attentionReady),
+      ),
       {
         watchIndex,
         inboxAcks: readInboxAckMap(),
@@ -294,8 +306,8 @@ export function useSidebarActionQueue({
           state: states[state],
           reasons,
           manualReasons: reasons.includes('manual')
-            ? (['permission', 'question', 'needsHuman'] as const).filter(
-                (key) => matching.some((item) => item.reasons.includes(key)),
+            ? manualReasons.filter((key) =>
+                matching.some((item) => item.reasons.includes(key)),
               )
             : undefined,
           primaryPriority: reasons[0]
@@ -315,7 +327,8 @@ export function useSidebarActionQueue({
     }
     return result;
   }, [
-    enabled,
+    active,
+    attentionReady,
     authorized,
     entries,
     watchIndex,
@@ -329,13 +342,17 @@ export function useSidebarActionQueue({
   return {
     view,
     rows: [...rows.keys()],
-    coverage: loading
-      ? 'loading'
-      : partial
-        ? entries.length
-          ? 'partial'
-          : 'error'
-        : 'complete',
+    coverage: !enabled
+      ? 'partial'
+      : loading
+        ? 'loading'
+        : partial
+          ? entries.length
+            ? 'partial'
+            : 'error'
+          : attentionReady
+            ? 'complete'
+            : 'partial',
     onRetry: () => setRetry((value) => value + 1),
     onSelect: (row) => {
       const session = rows.get(row);

@@ -10,6 +10,12 @@ import {
   type DaemonStandaloneSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { createSidebarMocks } from '../../test/sidebarHarness';
+import {
+  isSessionCatalogDeleted,
+  markSessionCatalogArchived,
+  markStandaloneSessionCatalogDeleted,
+  unmarkSessionCatalogArchived,
+} from '../../session-catalog/session-catalog-store';
 
 const mocks = createSidebarMocks({
   workspaceCapabilities: {
@@ -75,6 +81,7 @@ describe('StandaloneRecents', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    workspace.client = { ...workspace.client };
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     t.mockImplementation((key: string) => key);
     list.mockReset();
@@ -137,6 +144,9 @@ describe('StandaloneRecents', () => {
       onLoadSession?: (sessionId: string) => Promise<void> | void;
       onNewSession?: () => void;
       onMutated?: () => void;
+      onSessionsChange?: (
+        sessions: DaemonStandaloneSessionSummary[] | null,
+      ) => void;
       onSessionIdsChange?: (sessionIds: ReadonlySet<string>) => void;
       renderRecent?: Parameters<typeof StandaloneRecents>[0]['renderRecent'];
     } = {},
@@ -186,6 +196,7 @@ describe('StandaloneRecents', () => {
           onError={onError}
           onRenameSession={onRenameSession}
           onMutated={onMutated}
+          onSessionsChange={options.onSessionsChange}
           onSessionIdsChange={options.onSessionIdsChange}
           onNotice={vi.fn()}
         />,
@@ -905,6 +916,40 @@ describe('StandaloneRecents', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it.each(['active', 'archived'] as const)(
+    'removes a missing %s row without claiming the mutation succeeded',
+    async (archiveState) => {
+      const restore = archiveState === 'archived';
+      const mutate = restore ? unarchive : archive;
+      mutate.mockResolvedValue({
+        archived: [],
+        alreadyArchived: [],
+        unarchived: [],
+        alreadyActive: [],
+        notFound: [archiveState],
+        errors: [],
+      });
+      const { onError, onMutated } = await render({ archiveState });
+      const action = restore ? 'sidebar.unarchive' : 'sidebar.archive';
+      const button = [...container.querySelectorAll('button')].find(
+        (item) => item.textContent === action,
+      )!;
+      await act(async () => button.click());
+      expect(onError).toHaveBeenCalledWith(
+        expect.any(Error),
+        `${action}Failed`,
+      );
+      expect(isSessionCatalogDeleted(workspace.client, archiveState)).toBe(
+        true,
+      );
+      expect(
+        isSessionCatalogDeleted(workspace.client, archiveState, '/tmp/project'),
+      ).toBe(false);
+      expect(onMutated).toHaveBeenCalledOnce();
+      expect(container.querySelector('section')).toBeNull();
+    },
+  );
+
   it('treats an already active row as a completed restore', async () => {
     unarchive.mockResolvedValue({
       unarchived: [],
@@ -1322,6 +1367,38 @@ describe('StandaloneRecents', () => {
     },
   );
 
+  it.each(['open', 'archive'])(
+    'reports a late %s failure after another view hides the row',
+    async (action) => {
+      const failure = Object.assign(new Error('failed'), {
+        body: action === 'archive' ? { code: 'session_writer_conflict' } : {},
+      });
+      const onLoadSession = vi.fn();
+      const request = action === 'archive' ? archive : onLoadSession;
+      let reject!: (error: Error) => void;
+      request.mockReturnValueOnce(
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+      );
+      const { onError } = await render({ onLoadSession });
+      const label = action === 'archive' ? 'sidebar.archive' : 'Active chat';
+      await act(async () =>
+        [...container.querySelectorAll('button')]
+          .find((item) => item.textContent === label)!
+          .click(),
+      );
+      expect(request).toHaveBeenCalledOnce();
+      act(() => markSessionCatalogArchived(workspace.client, ['active']));
+      await act(async () => reject(failure));
+      expect(container.querySelector('section')).toBeNull();
+      expect(onError).toHaveBeenCalledWith(
+        failure,
+        action === 'archive' ? 'session.writerBlocked' : 'session.loadFailed',
+      );
+    },
+  );
+
   it('keeps a mutation failure visible after navigating to another session', async () => {
     let rejectArchive!: (error: Error) => void;
     archive.mockReturnValueOnce(
@@ -1620,5 +1697,135 @@ describe('StandaloneRecents', () => {
     expect(
       container.querySelectorAll('[data-testid="standalone-row"]'),
     ).toHaveLength(1);
+  });
+
+  it('reconciles stale archive marks on pages appended by loadMore', async () => {
+    markSessionCatalogArchived(workspace.client, ['page2']);
+    list
+      .mockResolvedValueOnce({
+        sessions: [summary('active', 'Active chat')],
+        nextCursor: 'next',
+      })
+      .mockResolvedValueOnce({
+        sessions: [summary('page2', 'Page two chat')],
+      });
+    await render();
+    expect(container.textContent).not.toContain('Page two chat');
+    const loadMore = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'sidebar.showAllSessions',
+    );
+    expect(loadMore).toBeDefined();
+    await act(async () => loadMore!.click());
+    expect(container.textContent).toContain('Page two chat');
+  });
+
+  it('drops a loadMore row archived while its request is in flight', async () => {
+    const onSessionsChange = vi.fn();
+    let resolvePage!: (page: {
+      sessions: DaemonStandaloneSessionSummary[];
+    }) => void;
+    list
+      .mockResolvedValueOnce({
+        sessions: [summary('active', 'Active chat')],
+        nextCursor: 'next',
+      })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolvePage = resolve;
+        }),
+      );
+    await render({ onSessionsChange });
+    const loadMore = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'sidebar.showAllSessions',
+    );
+    expect(loadMore).toBeDefined();
+    await act(async () => {
+      loadMore!.click();
+      await Promise.resolve();
+    });
+    act(() => markSessionCatalogArchived(workspace.client, ['page2']));
+    await act(async () => {
+      resolvePage({ sessions: [summary('page2', 'Page two chat')] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('Page two chat');
+    expect(
+      onSessionsChange.mock.calls
+        .at(-1)?.[0]
+        ?.some(
+          (session: DaemonStandaloneSessionSummary) =>
+            session.sessionId === 'page2',
+        ),
+    ).toBe(false);
+  });
+
+  it('removes a standalone row deleted from another view', async () => {
+    const onSessionsChange = vi.fn();
+    await render({ onSessionsChange });
+    expect(container.textContent).toContain('Active chat');
+    act(() =>
+      markStandaloneSessionCatalogDeleted(workspace.client, ['active']),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('Active chat');
+    expect(
+      onSessionsChange.mock.calls
+        .at(-1)?.[0]
+        ?.some(
+          (session: DaemonStandaloneSessionSummary) =>
+            session.sessionId === 'active',
+        ),
+    ).toBe(false);
+  });
+
+  it('reports changes to standalone visibility but ignores unrelated workspace ticks', async () => {
+    const onSessionsChange = vi.fn();
+    const onSessionIdsChange = vi.fn();
+    await render({ onSessionsChange, onSessionIdsChange });
+    expect(container.textContent).toContain('Active chat');
+    onSessionsChange.mockClear();
+    act(() =>
+      markSessionCatalogArchived(workspace.client, ['active'], '/other'),
+    );
+    expect(onSessionsChange).not.toHaveBeenCalled();
+    act(() => markSessionCatalogArchived(workspace.client, ['active']));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.textContent).not.toContain('Active chat');
+    expect(
+      Array.from(
+        onSessionIdsChange.mock.calls.at(-1)![0] as ReadonlySet<string>,
+      ),
+    ).not.toContain('active');
+    expect(
+      onSessionsChange.mock.calls
+        .at(-1)?.[0]
+        ?.some(
+          (session: DaemonStandaloneSessionSummary) =>
+            session.sessionId === 'active',
+        ),
+    ).toBe(false);
+    act(() => unmarkSessionCatalogArchived(workspace.client, ['active']));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('Active chat');
+    expect(
+      Array.from(
+        onSessionIdsChange.mock.calls.at(-1)![0] as ReadonlySet<string>,
+      ),
+    ).toContain('active');
+    expect(
+      onSessionsChange.mock.calls
+        .at(-1)?.[0]
+        ?.some(
+          (session: DaemonStandaloneSessionSummary) =>
+            session.sessionId === 'active',
+        ),
+    ).toBe(true);
   });
 });

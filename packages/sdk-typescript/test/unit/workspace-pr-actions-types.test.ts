@@ -9,6 +9,7 @@ import type {
   DaemonSessionPrMergeResult,
   DaemonSessionPrUpdateBranchResult,
 } from '../../src/daemon/workspace-pr-actions-types.js';
+import * as workspacePrActionsTypes from '../../src/daemon/workspace-pr-actions-types.js';
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_LABELS_MAX,
@@ -25,6 +26,9 @@ describe('workspace-pr-actions-types', () => {
     expect(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY).toBe(
       'workspace_github_pr_actions',
     );
+    expect(
+      'WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY' in workspacePrActionsTypes,
+    ).toBe(false);
   });
 
   it('re-exports session merge and update result types compatibly', () => {

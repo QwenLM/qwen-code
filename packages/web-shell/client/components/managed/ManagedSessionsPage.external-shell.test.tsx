@@ -569,6 +569,61 @@ describe('ManagedSessionsPage external workspace execution mode indicator', () =
     errorSpy.mockRestore();
   });
 
+  it.each([undefined, true, false])(
+    'keeps preview independent of Agent Shell (%s) and user controls',
+    async (foregroundShell) => {
+      const mode =
+        foregroundShell === undefined
+          ? 'external-files'
+          : foregroundShell
+            ? 'external-shell'
+            : 'external-shell-disabled';
+      for (const terminal of [false, true]) {
+        for (const userShell of [false, true]) {
+          const summary = makeManagedSessionSummary('s-preview', {
+            workspace: {
+              workspaceId: 'pw_ws',
+              cwdRelative: '.',
+              contextRevision: 1,
+              filesSupported: false,
+              filePreviewSupported: true,
+            },
+            capabilities: {
+              canSend: true,
+              canCancel: false,
+              workspaceTurns: true,
+              foregroundShell,
+              terminal,
+              userShell,
+            },
+          });
+          const titles = [];
+          for (const filePreview of [false, true]) {
+            await act(async () =>
+              root.render(
+                <ExternalWorkspaceExecutionBadge
+                  summary={summary}
+                  language="en"
+                  filePreview={filePreview}
+                />,
+              ),
+            );
+            titles.push(
+              container.querySelector<HTMLElement>(
+                `[data-managed-session-execution-mode="${mode}"]`,
+              )!.title,
+            );
+          }
+          const [off, on] = titles;
+          expect(off).toContain('file browser');
+          expect(on).toBe(
+            `${off.split('Your controls:')[0]}Your controls: read-only file preview. Interactive terminal: ${terminal ? 'available' : 'unavailable'}. Direct shell commands: ${userShell ? 'available' : 'unavailable'}.`,
+          );
+        }
+      }
+    },
+  );
+
   it.each([
     {
       language: 'en' as const,

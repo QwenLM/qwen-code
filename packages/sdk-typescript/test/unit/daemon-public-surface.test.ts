@@ -1528,6 +1528,19 @@ it('exports model route health types from the published root entry', () => {
   expectTypeOf<DaemonProviderModelHealthPushResponse>().not.toBeNever();
 });
 
+it('exports unique PR retarget capability constants from the root and daemon entries', () => {
+  expect(Public.SESSION_PR_RETARGET_CAPABILITY).toBe('session_pr_retarget');
+  expect(DaemonPublic.SESSION_PR_RETARGET_CAPABILITY).toBe(
+    'session_pr_retarget',
+  );
+  expect(Public.WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY).toBe(
+    'workspace_github_pr_retarget',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_RETARGET_CAPABILITY).toBe(
+    'workspace_github_pr_retarget',
+  );
+});
+
 it('exports workspace PR discussion contracts from the root and daemon entries', () => {
   expect(Public.WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY).toBe(
     'workspace_github_pr_discussion',

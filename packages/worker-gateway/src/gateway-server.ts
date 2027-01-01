@@ -1174,6 +1174,11 @@ export async function createWorkerGateway(
       writeJson(res, 200, response);
       return;
     }
+    if (pathname === '/workspace-files') {
+      const response = await providerService.workspaceFiles(body);
+      writeJson(res, 200, response);
+      return;
+    }
     if (pathname === '/workspace-git') {
       const response = await providerService.workspaceGit(body);
       writeJson(res, 200, response);
