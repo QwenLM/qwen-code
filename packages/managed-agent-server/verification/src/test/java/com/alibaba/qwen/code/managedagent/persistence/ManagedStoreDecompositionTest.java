@@ -168,7 +168,7 @@ class ManagedStoreDecompositionTest {
                 findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
                 actionParkingMetrics/0:- projectRelative/2:-
-                insertTurnCommand/9::REQUIRED:DEFAULT:false findTurnSelection/3:- turnSettings/0:-
+                insertTurnCommand/10::REQUIRED:DEFAULT:false findTurnSelection/3:- turnSettings/0:-
                 """);
         assertEntries(JdbcManagedSessionStore.class, """
                 authorizeLifecycle/5::REQUIRED:DEFAULT:false skipContended/2:- lockBounded/1:-
