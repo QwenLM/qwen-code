@@ -456,15 +456,6 @@ describe('QwenSettingsService auxiliary model routing hot-sync', () => {
         summary: 'gpt-4o',
         session_title: 'gpt-4o-mini',
       });
-      // Project's own providers map was not mutated to add derived routing onto anthropic.
-      expect(
-        (
-          loaded.project.settings.providers as Record<
-            string,
-            { routing?: Record<string, string> }
-          >
-        )?.['anthropic']?.routing,
-      ).toBeUndefined();
 
       // 2. Removal-path explicit guard: local sets fastModel to another provider (anthropic),
       // while project explicitly pinned openai.routing.utility/summary = gpt-4o.
@@ -484,8 +475,17 @@ describe('QwenSettingsService auxiliary model routing hot-sync', () => {
         session_title: 'claude-haiku',
         summary: 'claude-haiku',
       });
+      // Cross-layer projection onto anthropic must not mutate project.settings.providers.
+      expect(
+        (
+          loaded.project.settings.providers as Record<
+            string,
+            { routing?: Record<string, string> }
+          >
+        )?.['anthropic']?.routing,
+      ).toBeUndefined();
 
-      // 3. Flag layer overrides local fastModel.
+      // 3. Flag layer overrides local fastModel and project openai routing without mutating project layer.
       const flagData = { fastModel: 'openai:gpt-4o-mini' };
       loaded.setFlagSettings({
         path: '<flag>',
@@ -498,6 +498,65 @@ describe('QwenSettingsService auxiliary model routing hot-sync', () => {
         utility: 'gpt-4o-mini',
         session_title: 'gpt-4o-mini',
         summary: 'gpt-4o-mini',
+      });
+      expect(
+        (
+          loaded.project.settings.providers as Record<
+            string,
+            { routing?: Record<string, string> }
+          >
+        )?.['openai']?.routing,
+      ).toEqual({
+        utility: 'gpt-4o',
+        summary: 'gpt-4o',
+        session_title: 'gpt-4o-mini',
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('removes lower-layer derived compact routing when a higher layer moves compactionModel to another provider', () => {
+    const fixture = createFixture(true);
+    try {
+      writeFileSync(
+        fixture.userFile,
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'gpt-4o', baseUrl: 'https://api.example/v1', envKey: 'K' },
+              {
+                id: 'gpt-4o-mini',
+                baseUrl: 'https://api.example/v1',
+                envKey: 'K',
+              },
+            ],
+            anthropic: [
+              {
+                id: 'claude-haiku',
+                baseUrl: 'https://anthropic.example/v1',
+                envKey: 'A',
+              },
+            ],
+          },
+          compactionModel: 'openai:gpt-4o-mini',
+        }),
+      );
+      writeFileSync(
+        fixture.projectFile,
+        JSON.stringify({
+          compactionModel: 'anthropic:claude-haiku',
+        }),
+      );
+
+      const loaded = fixture.resolve();
+      const providers = loaded.merged.providers as Record<
+        string,
+        { routing?: Record<string, string> }
+      >;
+      expect(providers['openai']?.routing).toBeUndefined();
+      expect(providers['anthropic']?.routing).toEqual({
+        compact: 'claude-haiku',
       });
     } finally {
       fixture.cleanup();
