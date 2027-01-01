@@ -162,6 +162,7 @@ describe('report publication preflight', () => {
     'pypi-package-index-mirror',
     'Rotate key <!-- benign note --> quarterly',
     '<a href="https://example.com">link</a>',
+    '<b>risk-classification</b>',
     'Use <a title="sk-learn" href="decision-trees">x</a> now',
   ])(
     'allows ordinary report text %s without warnings or altering the snapshot',
@@ -191,6 +192,8 @@ describe('report publication preflight', () => {
     '发送 Token：128',
     '傳送 Token：128',
     '生成 Token：64',
+    '**Total input tokens: 12345**',
+    'The <!-- password: --> field is empty',
     'Cost per 1K tokens: $0.10',
     'input_tokens: 1920',
     '输出 Token：128，输入 Token：256。',
@@ -287,6 +290,8 @@ describe('report publication preflight', () => {
     ['B', 'B · Cost per token', '1.2e-4'],
     ['B', 'Cost per token (USD)', '0.002'],
     ['B', 'B · Cost per token (USD)', '0.002'],
+    ['B', '<a title="Cost per token (USD): 0.002">', '0.002'],
+    ['B', '<a title="Cached tokens">', 128],
     ['B', 'Total input tokens', '12345'],
     ['B', 'B · Total input tokens', '12345'],
     ['B', 'Total output tokens', '678'],
@@ -330,6 +335,7 @@ describe('report publication preflight', () => {
     '1. Total input tokens: 12345\n2. Total output tokens: 678',
     '- 输出 Token：128\n- Cost per token: $0.0001',
     '- 缓存 token：128\n- 推理 token：64',
+    '- Total input tokens: 12345\n- see the settings page',
   ])('warns on consecutive list-item metrics in text blocks: %s', (value) => {
     const doc = {
       ...report,
@@ -425,6 +431,10 @@ describe('report publication preflight', () => {
     { description: 'DB_PASSWORD_NEW: hunter two' },
     { description: 'input_token: 1920abc' },
     { description: '- 输出 Token：128 extra' },
+    { description: '**Total input tokens: 12345 extra**' },
+    {
+      description: '- Total input tokens: 12345\n- see the settings page extra',
+    },
     { description: '生成 Token：fixture' },
     { description: 'output token: 128.5.6' },
     { description: 'Password: never reuse Token: rotate monthly' },
@@ -551,6 +561,8 @@ describe('report publication preflight', () => {
     { description: 'Contact <admin password="Pr0d!Secret9"> for help' },
     { description: '<a title="password: hunter two">link</a>' },
     { description: 'Contact <!-- password: hunter two --> for help' },
+    { description: 'Contact <notsk->abcdefghijklmnopqrstuvwxyz now' },
+    { description: 'Contact <xghp_>abcdefghijklmnopqrstuvwxyz01 now' },
     { description: 'Rotate <!-- password: --> hunter two quarterly' },
     { description: '<!-- password -->: hunter two' },
     { description: 'Contact <x<!-- --> password="Pr0d!Secret9"> for help' },
@@ -867,6 +879,11 @@ describe('report publication preflight', () => {
     ['private_keys', 'Private Keys'],
     ['pass\tword', 'Value'],
     ['x', '<x<!-- --> password>'],
+    ['B', '<a title="password">'],
+    ['B', '<img alt="password">'],
+    ['B', '<x data-password>'],
+    ['B', '<a href="/password">'],
+    ['B', '<a title="api key">'],
   ])('blocks nonempty credential columns %s / %s', (key, label) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, {
@@ -884,6 +901,7 @@ describe('report publication preflight', () => {
 
   it.each([
     ['Password Policy', '90 days'],
+    ['B · Password Policy: rotate quarterly', '90 days'],
     ['Password Policy', '90 days.'],
     ['Password Policy', '90 days, rotate monthly'],
     ['Password Requirements', '12 to 16 characters'],

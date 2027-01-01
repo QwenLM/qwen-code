@@ -106,8 +106,12 @@ const policyInstructions = [
   /^required for (?:(?:each|every) request|all (?:endpoints|requests))$/,
   /^required at (?:each |every )?(?:launch|login|startup)$/,
 ];
-const credentialValue =
-  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer[\s:]+["']?(?!tokens?\b)[\w+/.-]+|:\/\/[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]+)*|\b(?:sk-[A-Za-z0-9]{12,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{8,}|LTAI\w{12,}|pypi-[A-Za-z0-9]{12,}|xox[baprs]-[\w-]{10,})/i;
+const issuedToken =
+  /(?:sk-[A-Za-z0-9]{12,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[A-Z0-9]{8,}|LTAI\w{12,}|pypi-[A-Za-z0-9]{12,}|xox[baprs]-[\w-]{10,})/i;
+const credentialValue = new RegExp(
+  String.raw`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\bbearer[\s:]+["']?(?!tokens?\b)[\w+/.-]+|://[^\s/:@]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]+)*|\b${issuedToken.source}`,
+  'i',
+);
 const sensitive =
   /e[ _-]?mail|phone|mobile|address|ssn|passport|credit[ _-]?card|identity|\b(?:full|first|last)[ _-]?name\b|邮箱|电话|手机|地址|身份证|银行卡|姓名|\S@\S|\b(?:1[3-9]\d{9}|\d{3}-\d{2}-\d{4}|(?:\d{4}[ -]?){3}\d{4}|\d{17}[\dX])\b/i;
 
@@ -188,6 +192,13 @@ function isPolicyLine(line: string, name: string) {
 }
 
 function isMetadataLabel(name: string): boolean {
+  const colon = name.indexOf(':');
+  if (colon >= 0) {
+    const label = name.slice(0, colon);
+    const note = name.slice(colon + 1).trim();
+    if (isTokenColumn(label) && metricValue.test(note)) return true;
+    if (isPolicyLine(note, label)) name = label;
+  }
   const normalized = name.trim().replace(/\s+/g, ' ');
   const withoutParens = normalized
     .replace(/\s*\([^()]*\)/g, ' ')
@@ -358,11 +369,23 @@ function inspectAssignments(
       enclosingSpan?.[1] ?? Infinity,
     );
     const rest = value.slice(end, restEnd);
-    let metricRest = withoutCommentSpans(value, end, restEnd, commentSpans);
-    if (next) {
-      metricRest = metricRest.replace(/\n[ \t]*(?:[-*+•]|\d+[.)])[ \t]+$/, '');
+    if (metric) {
+      let body = withoutCommentSpans(value, end, restEnd, commentSpans);
+      if (next) body = body.replace(/\n[ \t]*(?:[-*+•]|\d+[.)])[ \t]+$/, '');
+      const [first, ...lines] = body.trim().split(/\r?\n/);
+      const count =
+        start >= 2 && value.slice(start - 2, start) === '**'
+          ? first.replace(/\*\*$/, '')
+          : first;
+      if (
+        metricValue.test(count) &&
+        lines.every(
+          (line) =>
+            listMarker.test(line.trimStart()) && isPolicyLine(line, name),
+        )
+      )
+        continue;
     }
-    if (metric && metricValue.test(metricRest.trim())) continue;
     if (metadata) {
       if (
         rest
@@ -375,6 +398,13 @@ function inspectAssignments(
       throw new Error('report-credential');
     }
     if (separator.trim() === ':') {
+      if (
+        /^field is empty[.!]?$/i.test(rest.trim()) &&
+        commentSpans.some(
+          ([left, right]) => left <= start && start < right && right <= end,
+        )
+      )
+        continue;
       const trailing = /\n[ \t]*(?:(?:[-*+•]|\d+[.)])[ \t]+)?$/;
       if (!next || trailing.test(rest)) {
         const body = rest.replace(trailing, '');
@@ -395,7 +425,7 @@ function tagAttributes(tag: string): Array<{ name: string; value: string }> {
   const inner = tag.slice(1, -1).replace(/^\/?[a-z][\w:-]*/i, '');
   const attributes: Array<{ name: string; value: string }> = [];
   for (const match of inner.matchAll(
-    /(?:^|\s)([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g,
+    /(?:^|\s)([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g,
   )) {
     attributes.push({
       name: match[1]!,
@@ -453,31 +483,33 @@ function neutralizeMarkup(value: string): {
     if (value[offset] === '<') {
       const tag = value
         .slice(offset)
-        .match(/^<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/i);
+        .match(/^<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/i);
       if (tag) {
         const attributes = tagAttributes(tag[0]);
         text += ' ';
         for (const { name, value: attrValue } of attributes) {
-          if (attrValue) fragments.push(`${name}=${attrValue}`);
+          fragments.push(attrValue ? `${name}=${attrValue}` : name);
+        }
+        const after = offset + tag[0].length;
+        const suffix = value.slice(after, after + 64).split(/[\s<]/, 1)[0];
+        // A visible token can start inside the tag name and end in adjacent text.
+        const token = suffix && issuedToken.exec(tag[1] + suffix);
+        if (
+          token &&
+          token.index < tag[1].length &&
+          token.index + token[0].length > tag[1].length
+        ) {
+          throw new Error('report-credential');
         }
         if (tokenPrefix) {
           const prefix = tokenPrefix.slice(-64);
-          const after = offset + tag[0].length;
-          let suffixEnd = after;
-          while (
-            suffixEnd < value.length &&
-            !/[\s<]/.test(value[suffixEnd] ?? '')
-          ) {
-            suffixEnd++;
-          }
-          const suffix = value.slice(after, suffixEnd).slice(0, 64);
           for (const { value: attrValue } of attributes) {
             if (attrValue) {
               splitCandidates.push(prefix + attrValue + suffix);
             }
           }
         }
-        offset += tag[0].length;
+        offset = after;
         continue;
       }
     }
@@ -658,9 +690,10 @@ function inspectBlock(block: ReportBlock) {
         const preparedHeaders = [key, label].map(textVariants);
         const candidates = [
           ...new Set(
-            preparedHeaders.flatMap(({ value, neutralized }) => [
+            preparedHeaders.flatMap(({ value, neutralized, fragments }) => [
               value,
               neutralized,
+              ...fragments.flatMap((fragment) => fragment.split(/[=/]/)),
             ]),
           ),
         ]
