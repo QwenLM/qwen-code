@@ -390,6 +390,102 @@ describe('TerminalPanel', () => {
     expect(terminalInstances[1]!.focus).not.toHaveBeenCalled();
   });
 
+  it('focuses the terminal on desktop after mount and snapshot restore', async () => {
+    const ws = await render();
+    expect(terminal.focus).toHaveBeenCalledOnce();
+    act(() => ws.open());
+    terminal.focus.mockClear();
+    act(() => {
+      ws.message(
+        '\x00{"type":"snapshot","replay":true,"handlesPrimaryDa":false}',
+      );
+      ws.message(new ArrayBuffer(0));
+      terminalInstances[1]!.write.mock.calls[0]![1]!();
+    });
+    expect(terminalInstances[1]!.focus).toHaveBeenCalledOnce();
+  });
+
+  it('reserves the visual viewport inset only on active touch terminals', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: none) and (pointer: coarse)',
+    }));
+    const originalVisualViewport = Object.getOwnPropertyDescriptor(
+      window,
+      'visualViewport',
+    );
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        height: 400,
+        width: 390,
+        offsetTop: 0,
+        offsetLeft: 0,
+        scale: 1,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const rect = this.hasAttribute('data-web-terminal')
+          ? { bottom: 844, height: 844, right: 390, width: 390 }
+          : {};
+        return {
+          top: 0,
+          left: 0,
+          x: 0,
+          y: 0,
+          bottom: 0,
+          height: 0,
+          right: 0,
+          width: 0,
+          ...rect,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+    try {
+      await render();
+      const panel = container.querySelector<HTMLElement>(
+        '[data-web-terminal]',
+      )!;
+      expect(panel.style.paddingBottom).toBe(
+        'var(--web-shell-visual-viewport-inset-bottom, 0px)',
+      );
+      expect(
+        panel.style.getPropertyValue(
+          '--web-shell-visual-viewport-inset-bottom',
+        ),
+      ).toBe('444px');
+      expect(panel.hasAttribute('data-visual-viewport-occluded')).toBe(true);
+
+      await render(false);
+      expect(
+        panel.style.getPropertyValue(
+          '--web-shell-visual-viewport-inset-bottom',
+        ),
+      ).toBe('');
+      expect(panel.hasAttribute('data-visual-viewport-occluded')).toBe(false);
+    } finally {
+      rectSpy.mockRestore();
+      if (originalVisualViewport) {
+        Object.defineProperty(window, 'visualViewport', originalVisualViewport);
+      } else {
+        delete (window as { visualViewport?: unknown }).visualViewport;
+      }
+    }
+  });
+
+  it('does not reserve the touch inset on desktop', async () => {
+    await render();
+    const panel = container.querySelector<HTMLElement>('[data-web-terminal]')!;
+    expect(panel.style.paddingBottom).toBe('');
+    expect(
+      panel.style.getPropertyValue('--web-shell-visual-viewport-inset-bottom'),
+    ).toBe('');
+    expect(panel.hasAttribute('data-visual-viewport-occluded')).toBe(false);
+  });
+
   it('keeps binary PTY output distinct from text control frames', async () => {
     const ws = await render();
     act(() => ws.open());

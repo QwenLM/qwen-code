@@ -8,9 +8,9 @@ Software keyboards lack shell controls. The artifact drawer can extend below the
 
 ## Design
 
-- Mount `TerminalMobileKeys` from `TerminalToolbar`. Use a horizontal row of buttons with explicit Ctrl+C and a one-shot Ctrl letter picker rather than rewriting keyboard or IME input. Respect application cursor mode. Send through xterm `input` without clearing selection, not through a new socket path. Do not intercept touch gestures on the terminal.
-- Keep one Paste action using the existing clipboard generation, multiline preview and confirmation. Block auxiliary input during composition, search, preview and non-writable states. Discard pending Ctrl on deactivation, disconnect or terminal replacement. Never queue input.
-- Measure the visible inset on `TerminalPanel` via `useVisualViewportInset` so an already resized drawer is not charged twice. Let the existing container observer fit xterm. Preserve focus on key taps without focusing on viewport changes.
+- Mount `TerminalMobileKeys` from `TerminalToolbar`. Use a horizontal row of buttons with explicit Ctrl+C and a one-shot Ctrl letter picker that wraps all 26 letters in a 44px grid rather than rewriting keyboard or IME input. Respect application cursor mode. Send through xterm `input` without clearing selection, not through a new socket path. Do not intercept touch gestures on the terminal.
+- Keep one Paste action using the existing clipboard generation, multiline preview and confirmation. Keep all eight touch controls visible in one row at 44px height, and size icon, search and confirmation controls to a 44px target; block auxiliary input during composition, search, preview and non-writable states without discarding an already captured confirmation. Discard pending Ctrl on deactivation, disconnect or terminal replacement. Never queue input.
+- Measure the visible inset on `TerminalPanel` via `useVisualViewportInset`, re-syncing when the panel box resizes so an already resized drawer is not charged twice. Let the existing container observer fit xterm. Preserve focus on key taps without focusing on viewport changes, and let a visible paste confirmation win over opening search.
 
 ## Acceptance and risks
 

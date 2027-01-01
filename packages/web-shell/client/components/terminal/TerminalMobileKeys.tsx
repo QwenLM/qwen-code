@@ -62,7 +62,10 @@ export function TerminalMobileKeys({
         Ctrl
       </Button>
       {ctrl ? (
-        <div key="letters" className="flex gap-1 overflow-x-auto">
+        <div
+          key="letters"
+          className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] min-w-0 flex-1 gap-1"
+        >
           {Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (letter, index) =>
             key(letter, String.fromCharCode(index + 1)),
           )}

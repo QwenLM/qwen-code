@@ -237,7 +237,7 @@ export function TerminalPanel({
         }
       },
       isActive: () => activeRef.current,
-      autoFocus: !touch,
+      focusOnRestore: !touch,
       onReady: (next) => {
         reconnectDelay = RECONNECT_INITIAL_MS;
         setTerm(next);
@@ -487,7 +487,11 @@ export function TerminalPanel({
               : t(`terminal.surface.${status}`)}
           </span>
           {unavailableSeenRef.current && onRestart && (
-            <Button size="xs" onClick={() => onRestart(terminalId)}>
+            <Button
+              size="xs"
+              className={touch ? 'h-11' : undefined}
+              onClick={() => onRestart(terminalId)}
+            >
               {t('terminal.surface.restart')}
             </Button>
           )}
@@ -496,6 +500,7 @@ export function TerminalPanel({
               <Button
                 size="xs"
                 variant="outline"
+                className={touch ? 'h-11' : undefined}
                 onClick={() => {
                   if (
                     availability &&
@@ -513,7 +518,11 @@ export function TerminalPanel({
         </TerminalToolbar>
       )}
       {runtime === 'failed' && (
-        <Button size="xs" onClick={() => setRuntimeAttempt((n) => n + 1)}>
+        <Button
+          size="xs"
+          className={touch ? 'h-11' : undefined}
+          onClick={() => setRuntimeAttempt((n) => n + 1)}
+        >
           {t('common.retry')}
         </Button>
       )}
