@@ -1038,9 +1038,11 @@ function sanitizeModelPart(model: string): string {
       colonIndex > 0 && KNOWN_AUTH_TYPES.has(firstSegment.slice(0, colonIndex));
     const alphaTld = /\.[A-Za-z]{2,}/.test(hostPart);
     const ipv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostPart);
+    const numericHost = /^\d+(?:\.\d+)+$/.test(hostPart);
     const hostnameShaped =
       alphaTld ||
       ipv4 ||
+      numericHost ||
       firstSegment === 'localhost' ||
       (colonIndex > 0 && !hasKnownAuthPrefix);
     if (hostnameShaped) {

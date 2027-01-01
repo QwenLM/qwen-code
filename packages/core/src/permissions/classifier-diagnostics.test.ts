@@ -313,6 +313,11 @@ describe('diagnoseAutoModeConfig', () => {
       ['host:SEKRET/v1', 'SEKRET'],
       ['localhost:8080/SEKRET', 'SEKRET'],
       ['localhost/SEKRET', 'SEKRET'],
+      ['1234.5.6.7/SEKRET', 'SEKRET'],
+      ['1.2.3/SEKRET', 'SEKRET'],
+      ['10.0.0.1.5/SEKRET', 'SEKRET'],
+      ['1.2/SEKRET', 'SEKRET'],
+      ['127.0.0.1/SEKRET', 'SEKRET'],
     ] as const) {
       const modelReport = diagnoseAutoModeConfig(
         makeMockConfig({
@@ -341,6 +346,7 @@ describe('diagnoseAutoModeConfig', () => {
       'gpt-4.1/2025-04-14',
       'qwen2.5-vl/7b-instruct',
       'Llama-3.1-70B/8bit',
+      'openai:vendor.ai/model',
     ]) {
       const modelReport = diagnoseAutoModeConfig(
         makeMockConfig({
@@ -419,7 +425,7 @@ describe('diagnoseAutoModeConfig', () => {
     expect(JSON.stringify(atPathBaseUrl)).not.toContain('evil.example');
   });
 
-  it('treats an undefined candidate baseUrl as unknown rather than matching main', () => {
+  it('treats an undefined candidate endpoint identity as distinct from a defined main identity', () => {
     const report = diagnoseAutoModeConfig(
       makeMockConfig({
         model: 'qwen-max',
@@ -445,6 +451,32 @@ describe('diagnoseAutoModeConfig', () => {
     );
 
     expect(report.stages.stage1.baseUrl).toBeUndefined();
+    expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
+    expect(report.findings.map((f) => f.code)).toContain(
+      'cross_provider_data_flow',
+    );
+  });
+
+  it('treats two undefined endpoint identities as unknown rather than equal', () => {
+    const report = diagnoseAutoModeConfig(
+      makeMockConfig({
+        model: 'qwen-max',
+        fastModel: 'qwen-turbo',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: '',
+        configuredModels: [
+          {
+            id: 'qwen-turbo',
+            label: 'Qwen Turbo',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: '',
+          },
+        ],
+      }),
+    );
+
+    expect(report.stages.stage1.baseUrl).toBeUndefined();
+    expect(report.stages.mainFallback.route.baseUrl).toBeUndefined();
     expect(report.dataFlow.usesDistinctClassifierEndpoint).toBe(true);
     expect(report.findings.map((f) => f.code)).toContain(
       'cross_provider_data_flow',
