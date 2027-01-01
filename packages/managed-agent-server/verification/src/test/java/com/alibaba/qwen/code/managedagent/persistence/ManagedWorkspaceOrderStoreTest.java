@@ -393,6 +393,32 @@ class ManagedWorkspaceOrderStoreTest {
         assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-2");
     }
 
+    @Test
+    void acceptsTheRetryWhenTheRacedRowAlreadyHoldsThisPayload() {
+        seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        var race = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public int update(String sql, Object... arguments) {
+                if (sql.startsWith("UPDATE ma_actor_workspace_order")) {
+                    // useAffectedRows=true: an identical rewrite reports zero.
+                    return 0;
+                }
+                if (sql.startsWith("INSERT INTO ma_actor_workspace_order")) {
+                    // Another writer landed the same payload first; the unique key still rejects this insert.
+                    super.update(sql, arguments);
+                    throw new DuplicateKeyException("identical payload already stored");
+                }
+                return super.update(sql, arguments);
+            }
+        };
+        var racing = new ManagedWorkspaceOrderStore(race,
+                new JdbcManagedWorkspaceRegistry(race));
+
+        // The retry compares the payload, so an identical raced row is success, not 409.
+        assertThat(racing.set("tenant-a", "actor-a", List.of("ws-1"))).containsExactly("ws-1");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-1");
+    }
+
     private void seedWorkspace(String tenantId, String workspaceId, String actorId, String role) {
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, display_name, workspace_generation,"

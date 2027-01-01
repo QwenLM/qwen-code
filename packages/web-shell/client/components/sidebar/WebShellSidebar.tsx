@@ -2945,6 +2945,15 @@ export function WebShellSidebar({
     reorderKeys.length > 1;
   const allowLocal =
     reorderEnabled && workspaceFeatures !== undefined && localCanReorder;
+  // Menu moves stay available in pure-local mode while selecting or searching;
+  // only dual-source moves need the full drag gate for a stable slot mapping.
+  const localMoveEnabled =
+    workspaceFeatures !== undefined &&
+    localCanReorder &&
+    !lockedWorkspaceCwd &&
+    !savingLayout &&
+    (!dualSource || reorderEnabled) &&
+    reorderKeys.length > 1;
   const allowManaged = reorderEnabled && managedOrder?.canReorder === true;
   const canDragRowKey = useCallback(
     (key: string) =>
@@ -11353,7 +11362,7 @@ export function WebShellSidebar({
                                     const workspaceIndex =
                                       reorderRanks.get(rowKey) ?? -1;
                                     const canMoveWorkspace =
-                                      allowLocal &&
+                                      localMoveEnabled &&
                                       ws.trusted &&
                                       workspaceIndex >= 0;
                                     const menuActions: WorkspaceMenuActions = {

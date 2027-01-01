@@ -10588,6 +10588,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     webShellSetWorkspaceOrder: {
@@ -10616,8 +10617,9 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            /** @description workspace_order_conflict when a concurrent removal by the same actor made this write non-durable; it persists nothing and can be retried. Otherwise the last completed save wins and returns 200. */
+            /** @description workspace_order_conflict when a concurrent save or removal by the same actor raced this write so it could not be persisted; it persists nothing and can be retried. Otherwise the last completed save wins and returns 200. */
             409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     webShellQueryWorkspaces: {
