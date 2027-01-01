@@ -50,6 +50,7 @@ async function openBackgroundSession(
 }
 
 for (const [width, lang, dir, theme] of [
+  [260, 'en', 'ltr', 'dark'],
   [300, 'zh-CN', 'rtl', 'light'],
   [360, 'en', 'ltr', 'light'],
   [420, 'en', 'ltr', 'dark'],
@@ -96,6 +97,24 @@ for (const [width, lang, dir, theme] of [
       await expect(icon).toBeVisible();
       await expect(icon).toBeInViewport({ ratio: 1 });
     }
+    const initialX = (await row.boundingBox())!.x;
+    const title = row.locator('[data-desktop-title]');
+    const expectStableTitle = async () => {
+      await expect(title).toBeVisible();
+      await expect(title).toBeInViewport({ ratio: 1 });
+      const exposed = await title.evaluate((el) => {
+        const { left, right, y, height } = el.getBoundingClientRect();
+        return (
+          el.checkVisibility({ opacityProperty: true }) &&
+          [left + 2, (left + right) / 2, right - 2].every((x) =>
+            el.contains(document.elementFromPoint(x, y + height / 2)),
+          )
+        );
+      });
+      expect(exposed).toBe(true);
+      expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(48);
+      expect((await row.boundingBox())!.x).toBeCloseTo(initialX, 0);
+    };
     await row.press('Tab');
     await expect(badge).toBeFocused();
     await page.keyboard.press('Escape');
@@ -104,6 +123,7 @@ for (const [width, lang, dir, theme] of [
       name: zh ? '更多操作' : 'More actions',
     });
     await expect(more).toBeFocused();
+    await expectStableTitle();
     await expect(more).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Enter');
     await expect(
@@ -112,6 +132,7 @@ for (const [width, lang, dir, theme] of [
     await page.keyboard.press('Escape');
     await expect(page.getByRole('menu')).toBeHidden();
     await expect(more).toBeFocused();
+    await expectStableTitle();
   });
 }
 
