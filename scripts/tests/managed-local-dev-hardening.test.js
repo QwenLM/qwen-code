@@ -991,6 +991,19 @@ describe.skipIf(process.platform === 'win32')(
         setMtime(cliEntry, rebuildOffset);
         expect(needsJsBuild({ repoRoot, cliEntry }).rebuild, rel).toBe(false);
       }
+      const output = path.join(repoRoot, 'dist', 'ephemeral-runner');
+      fs.mkdirSync(output, { recursive: true });
+      for (const file of ['fleet.mjs', 'manager.mjs']) {
+        const rel = 'scripts/ci/ephemeral-runner/' + file;
+        const source = path.join(repoRoot, rel);
+        fs.copyFileSync(source, path.join(output, file));
+        fs.renameSync(source, source + '.old');
+        expect(needsJsBuild({ repoRoot, cliEntry })).toEqual({
+          rebuild: true,
+          reason: 'removed ' + rel,
+        });
+        fs.renameSync(source + '.old', source);
+      }
     });
   },
 );

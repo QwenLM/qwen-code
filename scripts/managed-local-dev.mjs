@@ -959,6 +959,20 @@ export function needsJsBuild({
   if (!hasWebShell) {
     return { rebuild: true, reason: 'missing Web Shell assets' };
   }
+  // A renamed module disappears from the mtime scan. As in copyRunnerAssets,
+  // keep prebuilt assets when the entire source directory is absent.
+  for (const rel of CLI_RUNNER_INPUT_PATHS) {
+    const source = path.join(repoRoot, rel);
+    if (
+      !fs.existsSync(source) &&
+      fs.existsSync(path.dirname(source)) &&
+      fs.existsSync(
+        path.join(repoRoot, 'dist', 'ephemeral-runner', path.basename(source)),
+      )
+    ) {
+      return { rebuild: true, reason: `removed ${rel}` };
+    }
+  }
   if (
     !fs.existsSync(path.join(repoRoot, 'docs', 'users')) &&
     newestMtimeMs([

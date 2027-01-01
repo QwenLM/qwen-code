@@ -271,6 +271,41 @@ test('a failed diagnostics handoff preserves both records for retry', async (t) 
   ]);
 });
 
+for (const fleet of [false, true]) {
+  test(`a displaced ${fleet ? 'fleet' : 'standalone'} manager preserves its successor's pool records`, async (t) => {
+    const f = await fixture(t);
+    const marker = join(f.config.stateDir, 'fleet-pool.json');
+    const archive = join(f.config.stateDir, 'retired-fleet-pools.json');
+    const lock = join(f.config.stateDir, 'manager.lock');
+    const poolId = 'fleet-' + 'd'.repeat(32);
+    const older = 'fleet-' + 'e'.repeat(32);
+    await writeFile(marker, JSON.stringify({ repo: f.config.repo, poolId }));
+    await writeFile(archive, JSON.stringify([older]));
+    await writeFile(
+      join(f.config.logDir, 'qwen-' + older + '-1-orphan-container.log'),
+      'diagnostic',
+    );
+    const source = fleet ? archive : marker;
+    const before = await readFile(source, 'utf8');
+    const manager = createManager(f.config, {
+      ...f,
+      ...(fleet && { fleetNodeId: 'worker' }),
+      async rename(from, to) {
+        await rename(from, to);
+        if (to === (fleet ? marker : archive)) {
+          await writeFile(lock, '99999999:foreign\n');
+        }
+      },
+    });
+    await assert.rejects(
+      manager.start({ cleanupOnly: true }),
+      /Manager lock ownership lost/,
+    );
+    assert.equal(await readFile(lock, 'utf8'), '99999999:foreign\n');
+    assert.equal(await readFile(source, 'utf8'), before);
+  });
+}
+
 test('validates retired pool IDs and carries their logs back into fleet mode', async (t) => {
   const f = await fixture(t);
   const archive = join(f.config.stateDir, 'retired-fleet-pools.json');
