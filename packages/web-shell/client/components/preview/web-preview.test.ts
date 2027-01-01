@@ -79,6 +79,19 @@ describe('web preview URLs', () => {
     expect(parse(`http://${host}:3000`)?.port).toBe('3000');
   });
 
+  it('does not classify 127-prefixed domain names as loopback', () => {
+    expect(parse('http://127.example.com:4171')?.hostname).toBe(
+      '127.example.com',
+    );
+    expect(
+      parseWebPreviewUrl(
+        'http://127.example.com:4171/path',
+        'http://127.example.com:4171',
+        'http://localhost:4170',
+      ),
+    ).toBeUndefined();
+  });
+
   it('preserves other ports and unrelated LAN origins for loopback aliases', () => {
     for (const host of ['host.docker.internal', 'x.localhost']) {
       expect(parse(`http://${host}:3000`)?.port).toBe('3000');

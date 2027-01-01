@@ -456,10 +456,9 @@ export function normalizePath(value: string | undefined): string {
 }
 
 export function normalizePosixPath(value: string): string {
-  const normalized = value.replace(/^\.\//, '').replace(/\/+$/, '');
-  const isAbsolute = normalized.startsWith('/');
+  const isAbsolute = value.startsWith('/');
   const parts: string[] = [];
-  for (const part of normalized.split('/')) {
+  for (const part of value.split('/')) {
     if (!part || part === '.') continue;
     if (part === '..') {
       if (parts.length > 0 && parts.at(-1) !== '..') {

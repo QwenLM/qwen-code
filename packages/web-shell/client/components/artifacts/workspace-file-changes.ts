@@ -47,6 +47,10 @@ export function workspaceRelativeChangePath(
   )
     return undefined;
   if (file.startsWith('/') || /^[a-zA-Z]:\//.test(file)) {
+    const rootIsUnc =
+      workspaceCwd.startsWith('\\\\') || workspaceCwd.startsWith('//');
+    const fileIsUnc = filePath.startsWith('\\\\') || filePath.startsWith('//');
+    if (rootIsUnc && !fileIsUnc) return undefined;
     const prefix = root.endsWith('/') ? root : `${root}/`;
     const windowsRoot = !/^\/(?!\/)/.test(workspaceCwd);
     const windowsFile =

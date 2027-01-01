@@ -88,6 +88,7 @@ it.each([
   ['C:\\work\\a.ts', 'C:\\work', 'a.ts', undefined],
   ['src\\a.ts', 'C:\\work', 'src/a.ts', undefined],
   ['src\\a.ts:12', '\\\\server\\share\\repo', 'src/a.ts', { line: 12 }],
+  ['127.ts:12', '/work', '127.ts', { line: 12 }],
   ['c:\\repo\\src\\a.ts', 'C:\\Repo', 'src/a.ts', undefined],
   ['README.md', '/work', 'README.md', undefined],
   ['src/Makefile', '/work', 'src/Makefile', undefined],
@@ -261,9 +262,6 @@ it.each([
   '0x7f000001:3000',
   '127.0.0.1',
   '0.0.0.0',
-  'C:123',
-  'C:12:34',
-  'C:foo\\a.ts',
   'app.localhost:5173',
   '[1/4]',
   '[1/4]:12',
@@ -275,10 +273,24 @@ it('keeps POSIX containment case-sensitive', () => {
   expect(render('/work/Repo/a.ts', { cwd: '/work/repo' })).toBeNull();
 });
 
-it('rejects drive-relative targets under Windows roots', () => {
+it('rejects drive-relative targets under Windows and UNC roots', () => {
   expect(render('C:123', { cwd: 'C:\\work' })).toBeNull();
   expect(render('C:12:34', { cwd: 'C:\\work' })).toBeNull();
   expect(render('C:foo\\a.ts', { cwd: 'C:\\work' })).toBeNull();
+  expect(render('C:123', { cwd: '\\\\server\\share\\repo' })).toBeNull();
+});
+
+it('keeps POSIX single-letter filenames with line suffixes', () => {
+  const button = render('x:12')!;
+  expect(button.textContent).toContain('/work/x:12');
+  button.click();
+  expect(openFile).toHaveBeenCalledExactlyOnceWith('x', { line: 12 });
+});
+
+it('keeps public 127-prefixed hostnames allowed for remote workspaces', () => {
+  const url = 'http://127.example.com:3000';
+  render(url, { remote: true })!.click();
+  expect(openWeb).toHaveBeenCalledExactlyOnceWith(`${url}/`);
 });
 
 it('formats Windows and UNC file labels with matching separators', () => {

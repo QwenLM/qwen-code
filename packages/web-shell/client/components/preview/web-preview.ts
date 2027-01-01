@@ -17,12 +17,21 @@ const LOOPBACK_PREVIEW_HOSTS = new Set([
   'localhost6.localdomain6',
 ]);
 
+function isIpv4Loopback(host: string): boolean {
+  const parts = host.split('.');
+  return (
+    parts.length === 4 &&
+    parts[0] === '127' &&
+    parts.slice(1).every((part) => /^\d{1,3}$/.test(part) && +part <= 255)
+  );
+}
+
 export function isLoopbackPreviewHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.+$/, '');
   return (
     LOOPBACK_PREVIEW_HOSTS.has(host) ||
     host.endsWith('.localhost') ||
-    /^127\./.test(host)
+    isIpv4Loopback(host)
   );
 }
 

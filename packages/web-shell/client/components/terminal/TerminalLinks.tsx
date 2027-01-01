@@ -118,13 +118,9 @@ function target(
     return { label: url.href, web: true, open: () => openWeb(url.href) };
   }
   const root = fileRoot ?? cwd;
-  if (
-    /^[a-zA-Z]:(?![\\/])/.test(text) ||
-    !openFile ||
-    !/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(root)
-  )
-    return;
+  if (!openFile || !/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(root)) return;
   const windowsSeparators = !/^\/(?!\/)/.test(root);
+  if (windowsSeparators && /^[a-zA-Z]:(?![\\/])/.test(text)) return;
   const match =
     /^((?:[a-z]:[\\/])?[\p{L}\p{N}_.@+$\\/[\]-]+?)(?::([1-9]\d{0,8})(?::([1-9]\d{0,8}))?)?$/iu.exec(
       text,
