@@ -53,6 +53,7 @@ export {
   type WebShellSlotProviderProps,
 } from './plugins/WebShellSlotProvider';
 export type {
+  WebShellMarkdownFenceSlotProps,
   WebShellSlotMap,
   WebShellToolAnnotationSlotProps,
   WebShellToolViewSlotProps,

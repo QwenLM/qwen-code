@@ -2,10 +2,10 @@
 
 [English](2027-01-01-web-shell-plugin-slots.md) | [简体中文](2027-01-01-web-shell-plugin-slots.zh-CN.md)
 
-- **状态：** Slices 1–2 已实现；Slices 3–4 规划中
+- **状态：** Slices 1–3 已实现；Slice 4 规划中
 - **日期：** 2027-01-01
 - **代码基线：** `origin/main` @ `9c5a55a88b47d`
-- **范围：** `packages/web-shell`（`client/plugins/` 强类型槽位注册表、`WebShellPlugin` 生命周期、槽位级 `ErrorBoundary` 隔离、`components/right-panel/right-panel-registry.ts` S4 右栏页签元数据单源，以及 Slice 1–2 槽位在 `App`、`ManagedAgentWebShell`、`WebShellTranscript`、`ToolGroup`、`AssistantMessage`、`ChatEditor`、`ArtifactPanel`、`ManagedRightPanel`、`WorkspaceFileBrowser` 与 `ArtifactsListPanel` 的接入）。本设计与 [Web Shell 主区面板注册表设计](2026-12-18-web-shell-panel-registry.zh-CN.md)（S1–S2 已实现，S3–S5 规划中）及 [自定义左侧边栏入口](web-shell-custom-sidebar.zh-CN.md) 协同演进。
+- **范围：** `packages/web-shell`（`client/plugins/` 强类型槽位注册表、`WebShellPlugin` 生命周期、槽位级 `ErrorBoundary` 隔离、`components/right-panel/right-panel-registry.ts` S4 右栏页签元数据单源，以及 Slice 1–3 槽位在 `App`、`ManagedAgentWebShell`、`WebShellTranscript`、`ToolGroup`、`AssistantMessage`、`ChatEditor`、`ArtifactPanel`、`ManagedRightPanel`、`WorkspaceFileBrowser`、`ArtifactsListPanel`、`WebShellSidebar`、`SessionRowMeta`、`SettingsMessage`、`UnifiedChangesPanel`、`GitDiffHunks` 与 `Markdown` 的接入）。本设计与 [Web Shell 主区面板注册表设计](2026-12-18-web-shell-panel-registry.zh-CN.md)（S1–S2 已实现，S3–S5 规划中）及 [自定义左侧边栏入口](web-shell-custom-sidebar.zh-CN.md) 协同演进。
 
 ## 问题陈述
 
@@ -61,29 +61,37 @@
 每个槽位渲染器均复用 `packages/web-shell/client/components/ErrorBoundary.tsx`：
 
 - `tool.view`（`keyed`）：渲染出错时回退调用 `renderDefault()`，保障用户仍可看到默认工具卡片。
+- `markdown.fence`（`keyed`）：渲染出错时回退调用 `renderDefault()`，继续展示既有 `markdown.renderCodeBlock` 或默认 `<CodeBlock>`。
 - `right-panel.tab`（`keyed`）：渲染出错时呈现带“关闭页签”按钮的可访问降级提示，不拖垮同栏其他内置页签。
 - `tool.header.extra`（`chain`）：出错时依次回退到既有 `renderToolHeaderExtra` 与 `DefaultToolHeaderExtra`。
 - `welcome.header` / `welcome.footer`（`single`）：出错时回退到既有 `renderWelcomeHeader`/`renderWelcomeFooter`，再回退到 `<WelcomeHeader />` / `null`。
-- 追加式 `list` 槽位（`tool.annotation`、`assistant.turn.footer`、`composer.toolbar.*`、`right-panel.empty.action`、`right-panel.menu.item`、`file.actions`、`artifact.actions`）：每个条目独立包裹 `ErrorBoundary` 并降级为 `null`，单个条目异常不影响同槽位其他健康条目及外围界面。
+- 追加式 `list` 槽位（`tool.annotation`、`assistant.turn.footer`、`composer.toolbar.*`、`right-panel.empty.action`、`right-panel.menu.item`、`file.actions`、`artifact.actions`、`sidebar.session.row.*`、`sidebar.session.menu.item`、`settings.section`、`changes.lens`、`changes.diff.line.annotation`）：每个条目独立包裹 `ErrorBoundary` 并降级为 `null`，单个条目异常不影响同槽位其他健康条目及外围界面。
 
-### 4. 内置槽位清单（Slices 1–2，全部接入真实生产渲染点）
+### 4. 内置槽位清单（Slices 1–3，全部接入真实生产渲染点）
 
-| 槽位名                     | 类型     | 生产渲染位点                                                                                   | 兼容性与多表面复用语义                                                                 |
-| -------------------------- | -------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| `welcome.header`           | `single` | `App.tsx`、`ManagedSessionsPage.tsx`、`WorkspaceBindingCreator.tsx`（经由 `WelcomeSlots.tsx`） | 槽位优先于 `renderWelcomeHeader`；缺失或报错时回退既有回调 → 内置标题。                |
-| `welcome.footer`           | `single` | `App.tsx`、`ManagedSessionsPage.tsx`、`WorkspaceBindingCreator.tsx`（经由 `WelcomeSlots.tsx`） | 槽位优先于 `renderWelcomeFooter`；缺失或报错时回退既有回调 → `null`。                  |
-| `tool.view`                | `keyed`  | `ToolGroup.tsx`（`ToolLine`，经由 `ToolSlots.tsx`）                                            | 按 `tool.toolName` 分派；传入 `renderDefault` 支持替换或包裹默认行。                   |
-| `tool.header.extra`        | `chain`  | `ToolGroup.tsx`（`ToolHeaderExtra`，经由 `ToolSlots.tsx`）                                     | 首个匹配项胜出；未匹配或报错回退 `renderToolHeaderExtra` → 默认摘要。                  |
-| `tool.annotation`          | `list`   | `ToolGroup.tsx`（`ToolLine` 摘要行，经由 `ToolSlots.tsx`）                                     | 追加在工具头部摘要后的行内批注；空槽位不渲染任何节点。                                 |
-| `assistant.turn.footer`    | `list`   | `AssistantMessage.tsx`（经由 `MessageSlots.tsx`）                                              | 与 `renderAssistantTurnFooter` 在 `.customFooter` 内自然组合。                         |
-| `composer.toolbar.start`   | `list`   | `ChatEditor.tsx`（经由 `ComposerSlots.tsx`）                                                   | 与 `renderComposerToolbarStart` 组合，并触发工具栏宽度重新测量。                       |
-| `composer.toolbar.end`     | `list`   | `ChatEditor.tsx`（经由 `ComposerSlots.tsx`）                                                   | 与 `renderComposerToolbarEnd` 组合，并触发工具栏宽度重新测量。                         |
-| `composer.toolbar.right`   | `list`   | `ChatEditor.tsx`（经由 `ComposerSlots.tsx`）                                                   | 与 `renderComposerToolbarRight` 组合，并触发工具栏宽度重新测量。                       |
-| `right-panel.tab`          | `keyed`  | `ArtifactPanel.tsx` 与 `ManagedRightPanel.tsx`（经由 `RightPanelSlots.tsx`）                   | `plugin:<key>` 命名空间临时页签，与内置页签共存且不污染既有本地持久化结构。            |
-| `right-panel.menu.item`    | `list`   | `ArtifactPanel.tsx` 与 `ManagedRightPanel.tsx`（经由 `RightPanelShell` `+` 菜单）              | 提供 `renderItem`（封装 Radix `DropdownMenuItem`）与 `openPluginTab`，保障键盘可访问。 |
-| `right-panel.empty.action` | `list`   | `ArtifactPanel.tsx` 与 `ManagedRightPanel.tsx`（经由 `RightPanelSlots.tsx`）                   | 以隔离的 `RightPanelEmptyAction` 节点追加进空态，支持直接调用 `openPluginTab`。        |
-| `file.actions`             | `list`   | `WorkspaceFileBrowser.tsx`（`file-browser`）与 `ArtifactPanel.tsx`（`file-preview`）           | 一份注册同时生效于文件树预览工具栏与文件预览页签操作栏，无插件时零额外 DOM。           |
-| `artifact.actions`         | `list`   | `ArtifactsListPanel.tsx`（`artifacts-list`）与 `ArtifactPanel.tsx`（`artifact-detail`）        | 一份注册同时生效于产物列表行尾（与行按钮平级不嵌套）及产物详情操作栏。                 |
+| 槽位名                         | 类型     | 生产渲染位点                                                                                   | 兼容性与多表面复用语义                                                                      |
+| ------------------------------ | -------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `welcome.header`               | `single` | `App.tsx`、`ManagedSessionsPage.tsx`、`WorkspaceBindingCreator.tsx`（经由 `WelcomeSlots.tsx`） | 槽位优先于 `renderWelcomeHeader`；缺失或报错时回退既有回调 → 内置标题。                     |
+| `welcome.footer`               | `single` | `App.tsx`、`ManagedSessionsPage.tsx`、`WorkspaceBindingCreator.tsx`（经由 `WelcomeSlots.tsx`） | 槽位优先于 `renderWelcomeFooter`；缺失或报错时回退既有回调 → `null`。                       |
+| `tool.view`                    | `keyed`  | `ToolGroup.tsx`（`ToolLine`，经由 `ToolSlots.tsx`）                                            | 按 `tool.toolName` 分派；传入 `renderDefault` 支持替换或包裹默认行。                        |
+| `tool.header.extra`            | `chain`  | `ToolGroup.tsx`（`ToolHeaderExtra`，经由 `ToolSlots.tsx`）                                     | 首个匹配项胜出；未匹配或报错回退 `renderToolHeaderExtra` → 默认摘要。                       |
+| `tool.annotation`              | `list`   | `ToolGroup.tsx`（`ToolLine` 摘要行，经由 `ToolSlots.tsx`）                                     | 追加在工具头部摘要后的行内批注；空槽位不渲染任何节点。                                      |
+| `assistant.turn.footer`        | `list`   | `AssistantMessage.tsx`（经由 `MessageSlots.tsx`）                                              | 与 `renderAssistantTurnFooter` 在 `.customFooter` 内自然组合。                              |
+| `composer.toolbar.start`       | `list`   | `ChatEditor.tsx`（经由 `ComposerSlots.tsx`）                                                   | 与 `renderComposerToolbarStart` 组合，并触发工具栏宽度重新测量。                            |
+| `composer.toolbar.end`         | `list`   | `ChatEditor.tsx`（经由 `ComposerSlots.tsx`）                                                   | 与 `renderComposerToolbarEnd` 组合，并触发工具栏宽度重新测量。                              |
+| `composer.toolbar.right`       | `list`   | `ChatEditor.tsx`（经由 `ComposerSlots.tsx`）                                                   | 与 `renderComposerToolbarRight` 组合，并触发工具栏宽度重新测量。                            |
+| `right-panel.tab`              | `keyed`  | `ArtifactPanel.tsx` 与 `ManagedRightPanel.tsx`（经由 `RightPanelSlots.tsx`）                   | `plugin:<key>` 命名空间临时页签，与内置页签共存且不污染既有本地持久化结构。                 |
+| `right-panel.menu.item`        | `list`   | `ArtifactPanel.tsx` 与 `ManagedRightPanel.tsx`（经由 `RightPanelShell` `+` 菜单）              | 提供 `renderItem`（封装 Radix `DropdownMenuItem`）与 `openPluginTab`，保障键盘可访问。      |
+| `right-panel.empty.action`     | `list`   | `ArtifactPanel.tsx` 与 `ManagedRightPanel.tsx`（经由 `RightPanelSlots.tsx`）                   | 以隔离的 `RightPanelEmptyAction` 节点追加进空态，支持直接调用 `openPluginTab`。             |
+| `file.actions`                 | `list`   | `WorkspaceFileBrowser.tsx`（`file-browser`）与 `ArtifactPanel.tsx`（`file-preview`）           | 一份注册同时生效于文件树预览工具栏与文件预览页签操作栏，无插件时零额外 DOM。                |
+| `artifact.actions`             | `list`   | `ArtifactsListPanel.tsx`（`artifacts-list`）与 `ArtifactPanel.tsx`（`artifact-detail`）        | 一份注册同时生效于产物列表行尾（与行按钮平级不嵌套）及产物详情操作栏。                      |
+| `sidebar.session.row.leading`  | `list`   | `WebShellSidebar.tsx`（经由 `SidebarSlots.tsx`）                                               | 插入会话标题前的行首装饰位；空槽位零 DOM。                                                  |
+| `sidebar.session.row.trailing` | `list`   | `SessionRowMeta.tsx`（由 `WebShellSidebar.tsx` 透传，经由 `SidebarSlots.tsx`）                 | 插入会话行尾操作按钮前的装饰位；空槽位零 DOM。                                              |
+| `sidebar.session.menu.item`    | `list`   | `WebShellSidebar.tsx`（`<SessionMenuContent>`，经由 `SidebarSlots.tsx`）                       | 提供 `renderItem`（Radix `DropdownMenuItem`），无内置菜单项时也会自动显示 `...` 入口。      |
+| `settings.section`             | `list`   | `SettingsMessage.tsx`（经由 `SettingsSlots.tsx`）                                              | 按当前 `categoryId` 与 `scope` 追加插件配置卡片，置于 `empty:hidden` 容器中不产生空隙。     |
+| `changes.lens`                 | `list`   | `UnifiedChangesPanel.tsx`（经由 `ChangesSlots.tsx`）                                           | 贡献文件筛选/高亮透镜并控制 `activeFilterPaths`，切换变更范围时自动重置。                   |
+| `changes.diff.line.annotation` | `list`   | `GitDiffHunks.tsx`（经由 `ChangesSlots.tsx`）                                                  | 按 `(path, oldLine, newLine, lineType)` 在 Diff 行下挂载批注；无插件时每行零额外节点。      |
+| `markdown.fence`               | `keyed`  | `Markdown.tsx`（`MarkdownFencedCode`，经由 `MarkdownSlots.tsx`）                               | 按小写原始或解析语言分派，`renderDefault` 支持 HOC 包裹或全量替换，兼容 `transcript` 子包。 |
 
 ### 4.1 右侧栏页签元数据单源注册表（`right-panel-registry.ts`，对齐 S4）
 
@@ -91,7 +99,7 @@
 
 ### 5. 打包体积与 Transcript 子包隔离
 
-`slot-types.ts` 仅含 `import type`；`slot-registry.ts`、`WebShellSlotProvider.tsx`、`ToolSlots.tsx` 与 `MessageSlots.tsx` 不引用 `App.tsx`、`ChatEditor.tsx`、`ArtifactPanel.tsx` 或任何 daemon 运行时代码。因此 `@qwen-code/web-shell/transcript` 可以直接支持 `tool.view`、`tool.header.extra`、`tool.annotation` 与 `assistant.turn.footer`，且不会把交互式 Shell 运行时拖入静态导出包。
+`slot-types.ts` 仅含 `import type`；`slot-registry.ts`、`WebShellSlotProvider.tsx`、`ToolSlots.tsx`、`MessageSlots.tsx` 与 `MarkdownSlots.tsx` 不引用 `App.tsx`、`ChatEditor.tsx`、`ArtifactPanel.tsx` 或任何 daemon 运行时代码。因此 `@qwen-code/web-shell/transcript` 可以直接支持 `tool.view`、`tool.header.extra`、`tool.annotation`、`assistant.turn.footer` 与 `markdown.fence`，且不会把交互式 Shell 运行时拖入静态导出包。
 
 ### 6. 分阶段演进计划（Slices 1–4）
 
@@ -99,7 +107,7 @@
 | ----------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | **Slice 1** | P0     | `WebShellSlotRegistry`（`single`/`list`/`keyed`/`chain`）、`WebShellPlugin`、`WebShellSlotProvider`、ErrorBoundary 隔离，以及 10 个生产槽位接入。       | **已实现** |
 | **Slice 2** | P0     | `right-panel-registry.ts`（S4 元数据单源）、`right-panel.tab`（`keyed`）、`right-panel.menu.item`（`list`）及共享 `file.actions` / `artifact.actions`。 | **已实现** |
-| **Slice 3** | P1     | 侧栏会话行装饰（`leading`/`trailing`）、统一上下文菜单注册表、设置分区、UnifiedChanges Diff 透镜与行批注、Markdown 围栏块包裹。                         | 规划中     |
+| **Slice 3** | P1     | 侧栏会话行装饰（`leading`/`trailing`）、会话菜单项、设置分区、UnifiedChanges Diff 透镜与行批注、`markdown.fence` 围栏块包裹与替换。                     | **已实现** |
 | **Slice 4** | P2     | 外部 `qwen-extension.json` 声明式 `webUi` 清单（与面板注册表 S5 对齐），严格运行在 `McpApp` iframe 沙箱内，并开放 `PluginManagerPage` 页签槽位。        | 规划中     |
 
 ## 约束与风险
@@ -108,7 +116,7 @@
 - **既有宿主零回归**：未注册插件时，DOM 结构与既有回调参数保持完全一致。
 - **无动态代码执行**：可信宿主插件为常规编译期 TS/React 模块，通过 Props 或 `createWebShellSlotRegistry()` 传入；非信任外部扩展 UI 明确留待 Slice 4 的 iframe 沙箱桥实现。
 
-## 验证计划与验收标准（Slices 1–2）
+## 验证计划与验收标准（Slices 1–3）
 
 1. **注册表契约测试（`slot-registry.test.ts` 与 `right-panel-registry.test.ts`）**：
    - `single`：高优先级覆写、同优先级抛 `WebShellSlotConflictError`、卸载恢复次高优先级、幂等卸载。
@@ -120,8 +128,8 @@
    - `right-panel-registry.ts`：穷举校验 `RIGHT_PANEL_TAB_SPECS` 各项属性（`workspaceScoped`、`keepAlive`、`persistable`、`hidesTabIcon`、`usesArtifactIconChrome`）及 `plugin:` 页签 ID 编解码。
 2. **Provider 与错误隔离测试（`WebShellSlotProvider.test.tsx`）**：
    - 声明式 `plugins` 的绘制前挂载与内联数组稳定性、React StrictMode 双执行存活、卸载清理、外层注册表透传、命令式 `registry` 动态响应、`registry + plugins` 组合模式、故障 `setup()` 隔离，以及条目级 `ErrorBoundary` 降级行为。
-3. **生产组件集成测试（`SlotIntegration.test.tsx` 与 `Slice2Integration.test.tsx`）**：
-   - 端到端验证 `ToolGroup`（`tool.view` / `tool.header.extra` / `tool.annotation`）、`WebShellTranscript` / `AssistantMessage`（`assistant.turn.footer`）、`ComposerSlots`（`composer.toolbar.*`）、`WelcomeSlots`（`welcome.header` / `welcome.footer`）、`RightPanelShell` + `useRightPanelPluginExtensions`（`right-panel.tab` / `right-panel.menu.item` / `right-panel.empty.action`）以及跨表面复用的 `file.actions` / `artifact.actions`（`FileActionsSlot`、`ActiveTabPluginActionBar`、`ArtifactsListPanel`）。
+3. **生产组件集成测试（`SlotIntegration.test.tsx`、`Slice2Integration.test.tsx` 与 `Slice3Integration.test.tsx`）**：
+   - 端到端覆盖 Slices 1–3 全部生产位点：`ToolGroup`、`WebShellTranscript`/`AssistantMessage`、`ComposerSlots`、`WelcomeSlots`、`RightPanelShell` + `useRightPanelPluginExtensions`、跨表面 `file.actions` / `artifact.actions`、`SidebarSlots` + `SessionRowMeta` + Radix 会话菜单、`SettingsSectionSlots`、`ChangesLensSlot` + `GitDiffHunks` 行级批注，以及 `Markdown` 围栏块替换、HOC 包裹与错误降级。
 4. **构建与静态门禁**：
    - `npm run build`（含 app、lib、transcript 与 `.d.ts`）、`npm run typecheck`、`npm run lint`、`npm run format:check` 与 `node scripts/ts-file-size-ratchet.mjs` 全部通过。
 

@@ -38,6 +38,7 @@ import {
 } from './ModelManagementSection';
 import { AutofixPrSettingsCard } from './AutofixPrSettingsCard';
 import { hasAutofixPrSettingsDescriptors } from './autofix-pr-settings-model';
+import { SettingsSectionSlots } from '../../plugins/SettingsSlots';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
@@ -1329,6 +1330,14 @@ export function SettingsMessage({
                 )}
                 {showWorkspaceDirectories && workspaceDirectoriesSection}
                 {showDesktopConversations && desktopConversationsSection}
+                <SettingsSectionSlots
+                  categoryId={activeGroup.id}
+                  scope={scope}
+                  workspaceSettingsWritable={workspaceSettingsWritable}
+                  settings={settings}
+                  setValue={setValue}
+                  reload={reload}
+                />
                 {!hasVisibleCategoryContent && (
                   <Empty className="border border-border bg-card py-12">
                     <EmptyHeader>

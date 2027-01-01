@@ -357,6 +357,7 @@ export interface SessionRowMetaProps {
    * not turn a single-line phone row into two.
    */
   stackMarker?: ReactNode;
+  pluginTrailing?: ReactNode;
   actionsContent: ReactNode;
 }
 
@@ -401,6 +402,7 @@ export function SessionRowMeta({
   gitTitle,
   worktreeLabel,
   stackMarker,
+  pluginTrailing,
   actionsContent,
 }: SessionRowMetaProps) {
   const loadingSpinner =
@@ -512,6 +514,7 @@ export function SessionRowMeta({
           {secondaryStatusBadge?.kind === 'error' ? secondaryStatusNode : null}
           {continuationNode}
           {loadingSpinner ?? branchIconNode}
+          {pluginTrailing}
           {actionsContent}
         </div>
       </>
@@ -568,6 +571,7 @@ export function SessionRowMeta({
       >
         {!showSecondary && (compactStatus ?? (showBranch && branchIconNode))}
         {details && loadingSpinner}
+        {pluginTrailing}
         {actionsContent}
       </div>
       {showSecondary && (

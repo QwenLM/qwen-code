@@ -4,11 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  DaemonSessionSummary,
+  DaemonSettingDescriptor,
+  DaemonSettingUpdateResult,
+} from '@qwen-code/sdk/daemon';
 import type { ReactNode } from 'react';
 import type { ACPToolCall } from '../adapters/types';
+import type {
+  ChangeOverviewFile,
+  ChangeOverviewUnit,
+} from '../components/artifacts/change-overview';
 import type { WebShellSessionArtifact } from '../components/artifacts/session-artifact-contract';
 import type { WelcomeHeaderProps } from '../components/WelcomeHeader';
 import type {
+  MarkdownContentSource,
   ToolHeaderExtraRenderInfo,
   ToolHeaderKind,
   WebShellAssistantTurnFooterRenderInfo,
@@ -16,6 +26,7 @@ import type {
   WebShellComposerToolbarRightRenderInfo,
   WebShellComposerToolbarStartRenderInfo,
 } from '../customization';
+import type { WebShellTheme } from '../themeContext';
 
 export type WebShellSlotKind = 'single' | 'list' | 'keyed' | 'chain';
 
@@ -124,6 +135,85 @@ export interface WebShellArtifactActionSlotProps {
   readonly surface: WebShellArtifactActionSurface;
 }
 
+/** Props passed to `sidebar.session.row.leading` / `sidebar.session.row.trailing`. */
+export interface WebShellSidebarSessionRowSlotProps {
+  readonly session: DaemonSessionSummary;
+  readonly isActive: boolean;
+  readonly isRunning: boolean;
+  readonly workspaceCwd?: string;
+}
+
+/** Descriptor accepted by `renderItem` inside `sidebar.session.menu.item`. */
+export interface WebShellSidebarSessionMenuItemDescriptor {
+  readonly label: string;
+  readonly icon?: ReactNode;
+  readonly destructive?: boolean;
+  readonly disabled?: boolean;
+  readonly onSelect: () => void;
+}
+
+/** Props passed to a `sidebar.session.menu.item` list slot renderer. */
+export interface WebShellSidebarSessionMenuItemSlotProps {
+  readonly session: DaemonSessionSummary;
+  readonly workspaceCwd?: string;
+  readonly isActive: boolean;
+  /** Renders a keyboard-accessible dropdown menu item matching built-in styling. */
+  readonly renderItem: (
+    item: WebShellSidebarSessionMenuItemDescriptor,
+  ) => ReactNode;
+}
+
+/** Props passed to a `settings.section` list slot renderer. */
+export interface WebShellSettingsSectionSlotProps {
+  readonly categoryId: string;
+  readonly scope: 'workspace' | 'user';
+  readonly workspaceSettingsWritable: boolean;
+  readonly settings: readonly DaemonSettingDescriptor[];
+  readonly setValue: (
+    scope: 'workspace' | 'user',
+    key: string,
+    value: unknown,
+  ) => Promise<DaemonSettingUpdateResult>;
+  readonly reload: () => Promise<unknown>;
+}
+
+/** Props passed to a `changes.lens` list slot renderer. */
+export interface WebShellChangesLensSlotProps {
+  readonly unit: ChangeOverviewUnit;
+  readonly files: readonly ChangeOverviewFile[];
+  readonly workspaceCwd?: string;
+  readonly sessionId?: string;
+  /** Active file-path filter set, or `null` when showing all files. */
+  readonly activeFilterPaths: ReadonlySet<string> | null;
+  readonly setFilterPaths: (paths: ReadonlySet<string> | null) => void;
+}
+
+export type WebShellDiffLineType = 'add' | 'del' | 'context' | 'meta';
+
+/** Props passed to a `changes.diff.line.annotation` list slot renderer. */
+export interface WebShellDiffLineAnnotationSlotProps {
+  readonly path: string;
+  readonly workspaceCwd?: string;
+  readonly lineType: WebShellDiffLineType;
+  readonly oldLine: number | null;
+  readonly newLine: number | null;
+  readonly text: string;
+}
+
+/** Props passed to a `markdown.fence` keyed slot renderer (keyed by lowercase language). */
+export interface WebShellMarkdownFenceSlotProps {
+  readonly language: string;
+  readonly resolvedLanguage: string;
+  readonly className?: string;
+  readonly code: string;
+  readonly isStreaming: boolean;
+  readonly isIncomplete: boolean;
+  readonly source?: MarkdownContentSource;
+  readonly theme: WebShellTheme;
+  /** Renders the legacy `markdown.renderCodeBlock` or default `<CodeBlock>` so a plugin can wrap or replace it. */
+  readonly renderDefault: () => ReactNode;
+}
+
 /**
  * Built-in Web Shell UI slot catalog.
  *
@@ -172,6 +262,32 @@ export interface WebShellSlotMap {
   'artifact.actions': WebShellSlotContract<
     'list',
     WebShellArtifactActionSlotProps
+  >;
+  'sidebar.session.row.leading': WebShellSlotContract<
+    'list',
+    WebShellSidebarSessionRowSlotProps
+  >;
+  'sidebar.session.row.trailing': WebShellSlotContract<
+    'list',
+    WebShellSidebarSessionRowSlotProps
+  >;
+  'sidebar.session.menu.item': WebShellSlotContract<
+    'list',
+    WebShellSidebarSessionMenuItemSlotProps
+  >;
+  'settings.section': WebShellSlotContract<
+    'list',
+    WebShellSettingsSectionSlotProps
+  >;
+  'changes.lens': WebShellSlotContract<'list', WebShellChangesLensSlotProps>;
+  'changes.diff.line.annotation': WebShellSlotContract<
+    'list',
+    WebShellDiffLineAnnotationSlotProps
+  >;
+  'markdown.fence': WebShellSlotContract<
+    'keyed',
+    WebShellMarkdownFenceSlotProps,
+    string
   >;
 }
 
