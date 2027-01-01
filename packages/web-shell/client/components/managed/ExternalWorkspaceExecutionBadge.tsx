@@ -8,13 +8,14 @@ export interface ExternalWorkspaceExecutionBadgeProps {
   readonly summary: ManagedAgentSessionSummary | undefined;
   readonly language: Parameters<typeof getComputeNodesMessages>[0];
   readonly compact?: boolean;
+  readonly filePreview?: boolean;
 }
 
 export const ExternalWorkspaceExecutionBadge = React.forwardRef<
   HTMLSpanElement,
   ExternalWorkspaceExecutionBadgeProps
 >(function ExternalWorkspaceExecutionBadge(
-  { summary, language, compact = false },
+  { summary, language, compact = false, filePreview = false },
   ref,
 ) {
   if (summary?.workspace?.filesSupported !== false) {
@@ -33,12 +34,19 @@ export const ExternalWorkspaceExecutionBadge = React.forwardRef<
       : mode === 'external-shell-disabled'
         ? copy.sessionModeExternalShellDisabled
         : copy.sessionModeExternalFiles;
-  const tooltip =
+  const agentTooltip =
     mode === 'external-shell'
       ? copy.sessionModeExternalShellTooltip
       : mode === 'external-shell-disabled'
         ? copy.sessionModeExternalShellDisabledReason
         : copy.sessionModeExternalFilesTooltip;
+  const userControlsTooltip = copy.sessionModeExternalUserControls({
+    filePreview,
+    terminal: summary.capabilities.terminal === true,
+    userShell: summary.capabilities.userShell === true,
+  });
+  const separator = language === 'zh-CN' || language === 'zh-TW' ? '' : ' ';
+  const tooltip = `${agentTooltip}${separator}${userControlsTooltip}`;
   const variant =
     mode === 'external-shell'
       ? 'secondary'
@@ -64,6 +72,7 @@ export function buildManagedSessionHeaderLocation(params: {
   readonly summary: ManagedAgentSessionSummary;
   readonly language: Parameters<typeof getComputeNodesMessages>[0];
   readonly baseLocation: ReactNode;
+  readonly filePreview: boolean;
 }): ReactNode {
   const { summary, language, baseLocation } = params;
   const hasExternalBadge = summary.workspace?.filesSupported === false;
@@ -71,6 +80,7 @@ export function buildManagedSessionHeaderLocation(params: {
     <ExternalWorkspaceExecutionBadge
       summary={summary}
       language={language}
+      filePreview={params.filePreview}
       compact
     />
   ) : null;

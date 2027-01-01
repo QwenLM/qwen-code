@@ -25,6 +25,7 @@ export interface SessionActionCatalogOptions {
   sortBy?: SessionSort;
   sessions?: readonly DaemonSessionSummary[];
   standaloneSessions?: readonly DaemonSessionSummary[];
+  loaded?: readonly SessionActionCatalogEntry[];
   refreshKey?: number;
   standaloneRefreshKey?: number;
 }
@@ -32,6 +33,7 @@ export interface SessionActionCatalogOptions {
 export interface SessionActionCatalogEntry {
   session: DaemonSessionSummary;
   workspaceCwd?: string;
+  stale?: boolean;
 }
 
 const PAGE_OPTIONS = { archiveState: 'active', pageSize: 100 } as const;
@@ -58,12 +60,18 @@ interface Update {
 }
 
 interface Source {
+  complete: boolean;
+  lastCompleteCache?: SourceRows;
   rows: SourceRows;
   sidebar: SourceRows;
   reused: Set<string>;
 }
 
-function applyUpdate(previous: Source | undefined, update: Update): Source {
+function applyUpdate(
+  previous: Source | undefined,
+  update: Update,
+  cached?: SourceRows,
+): Source {
   const rows = new Map(update.complete ? undefined : previous?.rows);
   const reused = new Set(update.complete ? undefined : previous?.reused);
   // A fresh complete walk supersedes the sidebar rows it began with, while a
@@ -92,7 +100,13 @@ function applyUpdate(previous: Source | undefined, update: Update): Source {
     if (visible) sidebar.set(id, visible);
     else sidebar.delete(id);
   }
-  return { rows, sidebar, reused };
+  return {
+    rows,
+    sidebar,
+    reused,
+    complete: update.complete,
+    lastCompleteCache: update.complete ? cached : previous?.lastCompleteCache,
+  };
 }
 
 export function useSessionActionCatalog({
@@ -106,6 +120,7 @@ export function useSessionActionCatalog({
   sortBy,
   sessions,
   standaloneSessions,
+  loaded,
   refreshKey,
   standaloneRefreshKey,
 }: SessionActionCatalogOptions) {
@@ -152,6 +167,17 @@ export function useSessionActionCatalog({
   // Live patches retain the PR array. Compare against the bindings visible
   // when a read began, not the sidebar visible when its last page resolves.
   const sidebar = useRef<SidebarSnapshot>(new Map());
+  const cached = useRef<SidebarSnapshot>(new Map());
+  useEffect(() => {
+    const snapshot: SidebarSnapshot = new Map();
+    for (const { workspaceCwd, session } of loaded ?? []) {
+      const source =
+        snapshot.get(workspaceCwd) ?? new Map<string, DaemonSessionSummary>();
+      source.set(session.sessionId, session);
+      snapshot.set(workspaceCwd, source);
+    }
+    cached.current = snapshot;
+  }, [loaded]);
   const sidebarHistory = useRef<{
     client: DaemonClient | undefined;
     entries: Array<{ seq: number; snapshot: SidebarSnapshot }>;
@@ -258,7 +284,10 @@ export function useSessionActionCatalog({
       return undefined;
     }
 
-    function publish(updates: Map<string | undefined, Update>) {
+    function publish(
+      updates: Map<string | undefined, Update>,
+      baseline = cached.current,
+    ) {
       for (const [cwd, update] of updates) {
         if (!cwd) continue;
         const known = update.complete
@@ -274,7 +303,7 @@ export function useSessionActionCatalog({
           previous?.scope === scope ? previous.rows : undefined,
         );
         for (const [cwd, update] of updates)
-          rows.set(cwd, applyUpdate(rows.get(cwd), update));
+          rows.set(cwd, applyUpdate(rows.get(cwd), update, baseline.get(cwd)));
         return { scope, refreshKey, rows, partial, refreshing };
       });
     }
@@ -308,6 +337,8 @@ export function useSessionActionCatalog({
       // Capture member baseline once at walk start so queued sources beyond
       // CONCURRENCY do not absorb rows added while earlier sources are paging.
       const walkStartSidebar = sidebar.current;
+      const walkStartCache = cached.current;
+      const archiveRevision = store.getArchiveMarkRevision();
       const queue = sources.values();
       const pages = new Map<string | undefined, Update>();
       async function worker() {
@@ -428,7 +459,16 @@ export function useSessionActionCatalog({
       }
       walking.clear();
       running = false;
-      publish(pages);
+      for (const [cwd, update] of pages) {
+        if (!update.complete) continue;
+        const fresh = update.reusedIds
+          ? update.sessions.filter(
+              (row) => !update.reusedIds?.has(row.sessionId),
+            )
+          : update.sessions;
+        store.reconcileActiveSessions(fresh, archiveRevision, cwd);
+      }
+      publish(pages, walkStartCache);
       if (pending.size) void scan();
     }
     function refresh(cwd?: string, candidates?: string[]) {
@@ -594,7 +634,7 @@ export function useSessionActionCatalog({
         const latest = rows.get(workspaceCwd)?.get(session.sessionId);
         return !latest?.isArchived || latest.updatedAt !== session.updatedAt;
       });
-    return { entries, archived, changed };
+    return { entries, archived, changed, rows };
   }, [archives, current, scope, sessions, standaloneSessions]);
   useEffect(() => {
     if (merged.changed) setArchives({ scope, entries: merged.archived });
@@ -611,11 +651,29 @@ export function useSessionActionCatalog({
   );
   const entries = useMemo(() => {
     void revision;
-    return merged.entries.filter(
-      ({ session, workspaceCwd }) =>
-        !store.isSessionDeleted(session.sessionId, workspaceCwd),
+    // Cached-only rows can fill a failed or pending workspace walk, but never
+    // replace a returned row or revive one a complete walk excluded.
+    const fallback = loaded?.filter(
+      ({ workspaceCwd, session }) =>
+        workspaceCwd &&
+        scope.cwds.has(workspaceCwd) &&
+        belongsTo(session, workspaceCwd) &&
+        !session.isArchived &&
+        !current?.rows.get(workspaceCwd)?.complete &&
+        !current?.rows
+          .get(workspaceCwd)
+          ?.lastCompleteCache?.has(session.sessionId) &&
+        !merged.rows.get(workspaceCwd)?.has(session.sessionId),
     );
-  }, [merged.entries, store, revision]);
+    const known = fallback?.length
+      ? merged.entries.concat(fallback)
+      : merged.entries;
+    return known.filter(
+      ({ session, workspaceCwd }) =>
+        !store.isSessionDeleted(session.sessionId, workspaceCwd) &&
+        !store.isSessionArchived(session.sessionId, workspaceCwd),
+    );
+  }, [merged, store, revision, loaded, scope, current]);
   return {
     entries,
     loading:

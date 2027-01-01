@@ -385,7 +385,12 @@ describe('WorkflowRunsPage', () => {
     expect(runButton).not.toBeNull();
     await act(async () => runButton!.click());
 
-    expect(runSavedWorkflowMock).toHaveBeenCalledWith('deep-review');
+    expect(runSavedWorkflowMock).toHaveBeenCalledWith(
+      'deep-review',
+      undefined,
+      undefined,
+      'session-1',
+    );
     expect(workflowRunStartedMock).toHaveBeenCalledOnce();
     const runningTab = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button'),
@@ -754,6 +759,20 @@ describe('WorkflowRunsPage', () => {
         });
         expect(get).toHaveBeenCalledTimes(2);
         await act(async () => button(label).click());
+        if (action === 'retry' || action === 'rerun' || action === 'resume') {
+          expect(session.controlWorkflowTask).not.toHaveBeenCalled();
+          await act(async () =>
+            document
+              .querySelector<HTMLButtonElement>(
+                '[data-slot="alert-dialog-action"]',
+              )!
+              .click(),
+          );
+          expect(session.controlWorkflowTask).toHaveBeenCalledExactlyOnceWith(
+            'original',
+            action,
+          );
+        }
         if (action === 'delete-history')
           await act(async () => button('Confirm delete').click());
         expect(getWorkflowTasksMock).toHaveBeenCalledTimes(4);
@@ -812,6 +831,72 @@ describe('WorkflowRunsPage', () => {
     },
   );
 
+  it('drops an open recovery preview when the same run appears in another session', async () => {
+    const snapshot: DaemonSessionWorkflowTasksStatus = {
+      v: 1,
+      sessionId: 'session-1',
+      now: 1000,
+      tasks: [workflowTask('same', 'original', { status: 'failed' })],
+    };
+    const container = await renderPage(snapshot);
+    await selectTab(container, 'History');
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+        .click(),
+    );
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Retry failed path')!
+        .click(),
+    );
+    const confirm = document.querySelector<HTMLButtonElement>(
+      '[data-slot="alert-dialog-action"]',
+    )!;
+    expect(confirm).not.toBeNull();
+    connectionMock.sessionId = 'session-b';
+    getWorkflowTasksMock.mockResolvedValue({
+      ...snapshot,
+      sessionId: 'session-b',
+    });
+    await act(async () =>
+      mounted.at(-1)!.root.render(
+        <I18nProvider language="en">
+          <WorkflowRunsPage
+            onCreateViaChat={createViaChatMock}
+            onWorkflowRunStarted={workflowRunStartedMock}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(actionsMock.controlWorkflowTask).not.toHaveBeenCalled();
+
+    // Confirming after the session switch requires reopening on the new
+    // session and dispatches only for session-b.
+    actionsMock.controlWorkflowTask.mockResolvedValueOnce({ changed: true });
+    await act(async () =>
+      container
+        .querySelector<HTMLElement>('[role="button"][aria-expanded]')!
+        .click(),
+    );
+    await act(async () =>
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent === 'Retry failed path')!
+        .click(),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!
+        .click(),
+    );
+    expect(actionsMock.controlWorkflowTask).toHaveBeenCalledExactlyOnceWith(
+      'same',
+      'retry',
+      'session-b',
+    );
+  });
+
   it('uses the generation at read time when Retry itself finishes after refresh', async () => {
     const retry = Promise.withResolvers<{ changed: boolean }>();
     actionsMock.controlWorkflowTask.mockReturnValueOnce(retry.promise);
@@ -832,7 +917,15 @@ describe('WorkflowRunsPage', () => {
       (b) => b.textContent === 'Retry failed path',
     )!;
     await act(async () => button.click());
-    expect(button.disabled).toBe(true);
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-slot="alert-dialog-action"]')!
+        .click(),
+    );
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    await act(async () => button.click());
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(actionsMock.controlWorkflowTask).toHaveBeenCalledOnce();
     await act(async () =>
       container
         .querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!

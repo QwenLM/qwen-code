@@ -96,6 +96,14 @@ vi.mock('./TeamLogin', () => ({
   ),
 }));
 
+vi.mock('./TeamWorkspaces', () => ({
+  TeamWorkspaces: ({ admin, token }: { admin: boolean; token: string }) => (
+    <div>
+      {admin ? 'Manage' : 'Discover'}:{token}
+    </div>
+  ),
+}));
+
 vi.mock('./TeamMembers', () => ({
   TeamMembers: () => (
     <div>
@@ -126,9 +134,10 @@ function renderGate(language: WebShellLanguage = 'en') {
   return children;
 }
 
-it('never mounts workspaces or the member directory for a member session', () => {
+it('shows assigned workspaces but not the administrator shell or directory to members', () => {
   const children = renderGate();
   fireEvent.click(screen.getByRole('button', { name: 'Member' }));
+  expect(screen.getByText('Discover:member-token')).toBeTruthy();
   expect(screen.queryByRole('navigation')).toBeNull();
   expect(screen.queryByText('members')).toBeNull();
   expect(children).not.toHaveBeenCalled();
@@ -147,6 +156,7 @@ it('lets an administrator switch between workspaces and account management witho
   fireEvent.click(screen.getByRole('button', { name: 'Admin' }));
   expect(children).not.toHaveBeenCalled();
   expect(screen.queryByText('workspace:admin-token')).toBeNull();
+  expect(screen.getByText('Manage:admin-token')).toBeTruthy();
   const draft = screen.getByLabelText<HTMLInputElement>('member draft');
   fireEvent.change(draft, { target: { value: 'draft_user' } });
   fireEvent.click(screen.getByRole('button', { name: 'Workspaces' }));

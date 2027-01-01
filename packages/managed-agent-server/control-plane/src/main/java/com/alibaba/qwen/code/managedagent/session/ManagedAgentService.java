@@ -172,6 +172,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     private WorkspaceGitCapabilities gitCapabilities;
     private ManagedSessionPrStore sessionPrStore;
+    private SessionImportService sessionImports;
     private ExtensionPackages extensionPackages;
 
     @Autowired(required = false)
@@ -294,6 +295,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     @Autowired(required = false)
     public void setSessionPrStore(ManagedSessionPrStore value) {
         this.sessionPrStore = value;
+    }
+
+    @Autowired(required = false)
+    public void setSessionImports(SessionImportService value) {
+        this.sessionImports = value;
     }
 
     @Autowired
@@ -539,6 +545,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         var options = store.workspaceSessionOptions(tenantId, agentId);
         List<WebShellModelOption> catalog = store.modelOptions(
                 tenantId, actorId, harness.supportsHostModelCatalog(), harness.supportsModelReasoning());
+        boolean sessionImportSupported = sessionImports != null && sessionImports.isAvailable();
         boolean builtIn = "qwen-code".equals(agentId);
         boolean external = externalFilesConfiguration || externalWorkspaceEnabled;
         String profile = builtIn && workspaceId != null && external
@@ -566,7 +573,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return new WebShellSessionOptions(options.approvalMode(), available, plan,
                 !externalOnly && harness.supportsInputAttachments(), harness.supportsSessionSkills(),
                 modelSelection, modelSelection && harness.supportsReasoningEffort(),
-                modelSelection ? catalog : List.of());
+                modelSelection ? catalog : List.of(), sessionImportSupported);
     }
 
     public WebShellSessionModels queryWebShellSessionModels(String tenantId, String actorId,
@@ -2402,7 +2409,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         List<String> boundIds = sessions.stream().filter(session -> session.workspace() != null)
                 .map(SessionRecord::sessionId).toList();
         Set<String> lifecycleOwners = store.findApprovalOwners(tenantId, actorId, boundIds);
-        Set<String> unsupportedStorages = workspaces.unsupportedFileStorageIds(tenantId,
+        var nonLocalFilePreviews = workspaces.nonLocalFilePreviews(tenantId, actorId,
                 sessions.stream().map(SessionRecord::workspace)
                         .filter(Objects::nonNull)
                         .map(ContextBinding::getStorageId)
@@ -2543,7 +2550,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         childLineages.containsKey(session.sessionId()),
                         externalPackageAdmissions.contains(session.sessionId()),
                         planModeSupported.contains(session.sessionId()),
-                        externalPackageAllowed, unsupportedStorages)
+                        externalPackageAllowed, nonLocalFilePreviews)
                         .withPrs(sessionPrs.get(session.sessionId())))
                 .toList();
     }
@@ -2575,7 +2582,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             WebShellApprovalSelection approvalSelection, boolean approvalSupported, SessionWorktreeStore.Descriptor worktree,
             boolean publicChildAgentsSupported, boolean childSession, boolean externalPackageChildAdmission,
             boolean planModeSupported, Map<ContextBinding, Boolean> externalPackageAllowed,
-            Set<String> unsupportedStorages) {
+            Map<String, Boolean> nonLocalFilePreviews) {
         boolean visible = session.deletedAt() == null;
         boolean publicChild = session.publicChildAgentsVersion() == 1 && childSession;
         maySubmit = maySubmit && !publicChild;
@@ -2642,7 +2649,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 latestTurn == null ? null : webShellTurn(latestTurn),
                 environment,
                 session.lastSequence(),
-                webShellWorkspace(session, worktree, unsupportedStorages),
+                webShellWorkspace(session, worktree, nonLocalFilePreviews, maySubmit),
                 // Every Session serves its task list and detail; the tasks come from the
                 // Stage H records its Session store holds (H0c). The
                 // tombstone gate matches publicSession: every route these
@@ -2764,14 +2771,16 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private WebShellWorkspace webShellWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
-            Set<String> unsupportedStorages) {
-        return session.workspace() == null ? null
-                : new WebShellWorkspace(session.workspace().getWorkspaceId(),
-                        session.workspace().getCwdRelative(),
-                        session.workspace().getContextRevision(),
-                        workspaceState(worktree),
-                        !WorkspaceToolProfiles.isExternal(session.toolProfile())
-                                && !unsupportedStorages.contains(session.workspace().getStorageId()));
+            Map<String, Boolean> nonLocalFilePreviews, boolean maySubmit) {
+        if (session.workspace() == null) {
+            return null;
+        }
+        String storage = session.workspace().getStorageId();
+        boolean preview = maySubmit && worktree == null && Boolean.TRUE.equals(nonLocalFilePreviews.get(storage));
+        return new WebShellWorkspace(session.workspace().getWorkspaceId(), session.workspace().getCwdRelative(),
+                session.workspace().getContextRevision(), workspaceState(worktree),
+                !WorkspaceToolProfiles.isExternal(session.toolProfile()) && !nonLocalFilePreviews.containsKey(storage),
+                preview ? Boolean.TRUE : null);
     }
 
     private static PublicWorkspace publicWorkspace(SessionRecord session, SessionWorktreeStore.Descriptor worktree) {

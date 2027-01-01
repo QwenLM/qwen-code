@@ -15,7 +15,9 @@ const { actions, connection, useActions } = vi.hoisted(() => ({
   useActions: vi.fn(),
   connection: {
     sessionId: 's',
-    supportedCommands: { workflowToolFeatures: { runSavedArgs: true } },
+    supportedCommands: {
+      workflowToolFeatures: { runSavedArgs: true, runSavedBudget: true },
+    },
   },
 }));
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -62,6 +64,27 @@ async function open(result: unknown) {
   expect(run).not.toHaveBeenCalled();
   return document.querySelector('[role=dialog]')!;
 }
+async function refreshDetail(result: unknown) {
+  useActions.mockReturnValue({
+    readSavedWorkflow: vi.fn().mockResolvedValue(result),
+  });
+  await act(async () =>
+    root.render(
+      <WorkflowRunPreview
+        workflow={workflow}
+        startingName={null}
+        onRun={run}
+      />,
+    ),
+  );
+}
+async function selectModel(dialog: Element, value: string) {
+  const select = dialog.querySelector<HTMLSelectElement>('fieldset select')!;
+  await act(async () => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
 function confirm() {
   return Array.from(document.querySelectorAll('button')).find(
     (b) => b.textContent === 'Confirm run',
@@ -102,7 +125,7 @@ describe('saved workflow preview', () => {
     });
     expect(run).not.toHaveBeenCalled();
     await act(async () => confirm().click());
-    expect(run).toHaveBeenCalledExactlyOnceWith({
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', {
       topic: 'hello\nworld',
       limit: 0,
       dry: false,
@@ -116,25 +139,129 @@ describe('saved workflow preview', () => {
     expect(confirm().disabled).toBe(true);
     await fill(input, 'null');
     await act(async () => confirm().click());
-    expect(run).toHaveBeenCalledExactlyOnceWith(null);
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', null);
+  });
+  it('keeps budget out of args and blocks unsafe limits', async () => {
+    const dialog = await open({
+      ...detail,
+      preview: { ...detail.preview, defaultModels: ['test:small'] },
+    });
+    const [input, concurrency, tokens] =
+      dialog.querySelectorAll<HTMLInputElement>('fieldset input');
+    for (const invalid of ['0', '1.5', '9007199254740992']) {
+      await fill(input, invalid);
+      expect(confirm().disabled).toBe(true);
+    }
+    await fill(input, '2');
+    await fill(concurrency, '1');
+    await fill(tokens, '42');
+    await selectModel(dialog, 'test:small');
+    await act(async () => confirm().click());
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', undefined, {
+      maxAgents: 2,
+      concurrency: 1,
+      maxOutputTokens: 42,
+      defaultModel: 'test:small',
+    });
+  });
+  it.each([true, false])(
+    'blocks a removed default model until replaced or cleared (alternative available: %s)',
+    async (alternative) => {
+      const withModels = (...defaultModels: string[]) => ({
+        ...detail,
+        preview: { ...detail.preview, defaultModels },
+      });
+      const dialog = await open(withModels('test:old'));
+      const limit = dialog.querySelector<HTMLInputElement>('fieldset input')!;
+      await fill(dialog.querySelector('textarea')!, 'false');
+      await fill(limit, '2');
+      await selectModel(dialog, 'test:old');
+      await refreshDetail(withModels('test:new', 'test:old'));
+      expect(dialog.querySelector('select')?.value).toBe('test:old');
+      expect(confirm().disabled).toBe(false);
+
+      await refreshDetail(alternative ? withModels('test:new') : withModels());
+      expect(dialog.querySelector('select')?.value).toBe('test:old');
+      expect(dialog.querySelector('[role=alert]')?.textContent).toContain(
+        'no longer available',
+      );
+      expect(confirm().disabled).toBe(true);
+      await act(async () => confirm().click());
+      expect(run).not.toHaveBeenCalled();
+      if (alternative) {
+        await selectModel(dialog, 'test:new');
+        await act(async () => confirm().click());
+        expect(run).toHaveBeenCalledExactlyOnceWith('s', false, {
+          maxAgents: 2,
+          defaultModel: 'test:new',
+        });
+      } else {
+        connection.supportedCommands.workflowToolFeatures.runSavedBudget = false;
+        try {
+          await refreshDetail({ ...detail, preview: undefined });
+          await fill(limit, '');
+          expect(confirm().disabled).toBe(true);
+          await selectModel(dialog, '');
+          expect(dialog.querySelector('fieldset')).toBeNull();
+          await act(async () => confirm().click());
+          expect(run).toHaveBeenCalledExactlyOnceWith('s', false);
+        } finally {
+          connection.supportedCommands.workflowToolFeatures.runSavedBudget = true;
+        }
+      }
+    },
+  );
+  it.each([
+    [{ metaError: 'PRIVATE' }, 'metadata'],
+    [{ preview: { ...detail.preview, error: 'syntax' } }, 'syntax'],
+    [{ preview: { ...detail.preview, error: 'determinism' } }, 'Date'],
+    [{ preview: { ...detail.preview, error: 'agent' } }, 'agent()'],
+    [{ preview: { ...detail.preview, error: 'parallel' } }, 'parallel()'],
+    [{ preview: { ...detail.preview, error: 'pipeline' } }, 'pipeline()'],
+  ] as const)(
+    'blocks known errors without quoting source %#',
+    async (problem, label) => {
+      const dialog = await open({ ...detail, script: 'PRIVATE', ...problem });
+      expect(dialog.querySelector('[role=alert]')?.textContent).toContain(
+        label,
+      );
+      expect(dialog.textContent).not.toContain('PRIVATE');
+      expect(confirm()).toBeUndefined();
+    },
+  );
+  it.each(['PRIVATE', 'metadata'])(
+    'keeps scale hints and unknown codes non-blocking: %s',
+    async (error) => {
+      const dialog = await open({
+        ...detail,
+        preview: { ...detail.preview, error, fanOut: true },
+      });
+      expect(dialog.querySelector('[role=status]')?.textContent).toContain(
+        'loops',
+      );
+      expect(dialog.textContent).not.toContain('PRIVATE');
+      await act(async () => confirm().click());
+      expect(run).toHaveBeenCalledTimes(1);
+    },
+  );
+  it('preserves args and limits when confirming a fan-out warning', async () => {
+    const dialog = await open({
+      ...detail,
+      preview: { ...detail.preview, fanOut: true },
+    });
+    expect(dialog.querySelector('[role=status]')?.textContent).toContain(
+      'loops',
+    );
+    await fill(dialog.querySelector('textarea')!, 'false');
+    await fill(dialog.querySelector('input')!, '2');
+    expect(run).not.toHaveBeenCalled();
+    await act(async () => confirm().click());
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', false, { maxAgents: 2 });
   });
   it('keeps drafts only while the input declaration stays the same', async () => {
     const topic = { name: 'topic', type: 'string', default: 'initial' };
     const dialog = await open({ ...detail, inputs: [topic] });
-    const refresh = async (inputs: unknown[]) => {
-      useActions.mockReturnValue({
-        readSavedWorkflow: vi.fn().mockResolvedValue({ ...detail, inputs }),
-      });
-      await act(async () =>
-        root.render(
-          <WorkflowRunPreview
-            workflow={workflow}
-            startingName={null}
-            onRun={run}
-          />,
-        ),
-      );
-    };
+    const refresh = (inputs: unknown[]) => refreshDetail({ ...detail, inputs });
     const draft = () => dialog.querySelector('textarea')!;
     await fill(draft(), 'edited');
     await refresh([{ default: 'initial', name: 'topic', type: 'string' }]);
@@ -149,7 +276,7 @@ describe('saved workflow preview', () => {
     ]);
     expect(run).not.toHaveBeenCalled();
     await act(async () => confirm().click());
-    expect(run).toHaveBeenCalledExactlyOnceWith({
+    expect(run).toHaveBeenCalledExactlyOnceWith('s', {
       title: 'initial',
       dry: false,
     });
@@ -168,6 +295,39 @@ describe('saved workflow preview', () => {
     );
     expect(run).not.toHaveBeenCalled();
   });
+  it('preserves limits if budget support disappears and omits a cleared budget', async () => {
+    const dialog = await open(detail);
+    const field = () =>
+      dialog.querySelector<HTMLInputElement>('fieldset input')!;
+    await fill(field(), '3');
+    connection.supportedCommands.workflowToolFeatures.runSavedBudget = false;
+    try {
+      await act(async () =>
+        root.render(
+          <WorkflowRunPreview
+            workflow={workflow}
+            startingName={null}
+            onRun={run}
+          />,
+        ),
+      );
+      expect(field().value).toBe('3');
+      expect(confirm().disabled).toBe(true);
+      expect(dialog.textContent).toContain(
+        'Saved workflow budgets are not available in this session',
+      );
+      await fill(field(), '');
+      expect(dialog.querySelector('fieldset')).toBeNull();
+      expect(dialog.textContent).not.toContain(
+        'Saved workflow budgets are not available in this session',
+      );
+      await act(async () => confirm().click());
+      expect(run).toHaveBeenCalledExactlyOnceWith('s', undefined);
+    } finally {
+      connection.supportedCommands.workflowToolFeatures.runSavedBudget = true;
+    }
+  });
+
   it('keeps an open draft and blocks confirming when argument support is lost', async () => {
     const dialog = await open(detail);
     await fill(dialog.querySelector('textarea')!, '"keep me"');
@@ -180,9 +340,7 @@ describe('saved workflow preview', () => {
           onRun={run}
         />,
       );
-    connection.supportedCommands = {
-      workflowToolFeatures: { runSavedArgs: false },
-    };
+    connection.supportedCommands.workflowToolFeatures.runSavedArgs = false;
     try {
       await act(async () => render());
       expect(document.querySelector('[role=dialog]')).not.toBeNull();
@@ -194,24 +352,18 @@ describe('saved workflow preview', () => {
         confirm().click();
       });
       expect(run).not.toHaveBeenCalled();
-      connection.supportedCommands = {
-        workflowToolFeatures: { runSavedArgs: true },
-      };
+      connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
       await act(async () => render());
       expect(confirm().disabled).toBe(false);
       expect(dialog.querySelector('textarea')!.value).toBe('"keep me"');
-      connection.supportedCommands = {
-        workflowToolFeatures: { runSavedArgs: false },
-      };
+      connection.supportedCommands.workflowToolFeatures.runSavedArgs = false;
       await act(async () => render());
       await act(async () => {
         host.querySelector('button')!.click();
       });
       expect(run).not.toHaveBeenCalled();
     } finally {
-      connection.supportedCommands = {
-        workflowToolFeatures: { runSavedArgs: true },
-      };
+      connection.supportedCommands.workflowToolFeatures.runSavedArgs = true;
     }
   });
   it.each([

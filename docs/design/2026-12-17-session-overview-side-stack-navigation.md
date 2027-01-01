@@ -45,8 +45,7 @@ finding it in the list.
 
 ## Non-goals
 
-- No change to the overview table pill/popover, sidebar stack pill, or chat
-  header stack entry.
+- Keep the existing navigation actions in the overview, sidebar and chat header.
 - No reordering of the queue navigation or new keyboard shortcut; the bar does
   not replace previous/next queue controls.
 - No new interactive popover in the side pane; the full chain is rendered
@@ -56,9 +55,19 @@ finding it in the list.
 
 ## Proposed changes
 
-- `overview-model.ts`: export `getStackMemberLabel(card, sessionId)` (latest
-  non-review PR number, else display label, else short id) and reuse it from
-  both the overview stack popover and the new side-pane bar.
+- `overview-model.ts`: share `getStackMemberLabel` across the overview popover
+  and side bar. Keep the latest snapshot per PR number and canonical URL
+  before ranking deliveries. Prefer the latest active delivery PR, then the latest terminal
+  delivery, display label and short id. Derive the number and status from the
+  same binding so a merged PR cannot hide an active blocker.
+- A single blocked upstream replaces the header's layers icon with a warning
+  that stays visible on narrow screens. A tap still opens the upstream directly.
+  Put the summary in the button's accessible name only. Where hover text is
+  useful, attach it to the visible label hidden from assistive technology.
+- Check that the header menu uses the same priority, that refreshing a PR
+  updates its details and stack entry together, and that acknowledging a
+  comment clears its signal without reopening the view. Read-only chips
+  include the summary for screen readers; buttons announce it only once.
 - `OverviewStackBadge.tsx`: drop its local label helper in favor of the shared
   `getStackMemberLabel`.
 - `OverviewSideStackBar.tsx`: new slim bar rendered only when `card.stack`

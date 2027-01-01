@@ -58,8 +58,7 @@ final class RuntimeHarnessLifecycle {
     RuntimeBindingRecord idleBinding(String tenantId, String bindingId, long generation) {
         requireOpen(closed);
         var binding = bindingRepository.findById(bindingId);
-        boolean external = binding != null && WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest());
+        boolean external = binding != null && WorkspaceExecutionProfile.supportsIndividualExternalRelease(binding.getRequest());
         boolean resume = external && binding.getState() == RuntimeBindingRecord.State.DRAINING
                 && binding.isDrainRequested();
         if (binding == null || binding.getGeneration() != generation || !binding.getBindingId().equals(bindingId)

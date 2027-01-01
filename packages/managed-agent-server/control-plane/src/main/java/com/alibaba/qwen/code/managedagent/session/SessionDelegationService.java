@@ -68,6 +68,8 @@ public class SessionDelegationService {
     /** The Session to continue takes no Turn now, but will once its work is done. */
     private static final Set<String> BUSY = Set.of("turn_active", "user_message_queue_pending",
             "session_context_busy");
+    /** Wake-turn suffixes minted by hosted-child-agent-session for child outcomes. */
+    private static final List<String> NOTIFICATION_SUFFIXES = List.of(":accept:notify", ":blocked:notify");
 
     private final ManagedSessionStore writers;
     private final SessionDelegationStore delegations;
@@ -451,9 +453,12 @@ public class SessionDelegationService {
         }
         String prompt = launch.path("sourcePromptId").textValue();
         // A result notification has no Turn of its own. Follow only committed causes in this Session.
-        String suffix = ":accept:notify";
         Set<String> seen = new HashSet<>();
-        while (prompt != null && prompt.endsWith(suffix)) {
+        while (prompt != null) {
+            String suffix = notificationSuffix(prompt);
+            if (suffix == null) {
+                break;
+            }
             String run = StringUtils.removeEnd(prompt, suffix);
             Row cause = delegations.find(tenantId, sessionId, run);
             if (cause == null || !cause.hasTarget() || !seen.add(run)) {
@@ -469,6 +474,15 @@ public class SessionDelegationService {
             throw refused("delegation_actor_unknown", "The originating Turn is unknown.");
         }
         return prompt;
+    }
+
+    private static String notificationSuffix(String prompt) {
+        for (String suffix : NOTIFICATION_SUFFIXES) {
+            if (prompt.endsWith(suffix)) {
+                return suffix;
+            }
+        }
+        return null;
     }
 
     private JsonNode launch(String tenantId, String sessionId, JsonNode record) {

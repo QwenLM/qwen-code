@@ -8,6 +8,7 @@ import {
   workerLabels,
 } from './components/managed/LocalWorkersPage';
 import { isDesktopShell } from './utils/externalOpen';
+import { restoreDesktopUiPreferences } from './config/desktop-ui-preferences';
 import { scheduleServiceWorkerRegistration } from './pwa-registration.js';
 import { PromptLinkContext, StandaloneContext } from './config/standalone';
 import {
@@ -584,6 +585,7 @@ async function main() {
   )
     return;
   if (team && setupToken) persistTeamSetupToken(setupToken);
+  if (!MANAGED_APP && isDesktopShell()) await restoreDesktopUiPreferences();
   let explicitLanguage = getInitialLanguage();
   const bootLanguage = explicitLanguage ?? browserLanguage();
   const localeReady = loadLanguage(bootLanguage);

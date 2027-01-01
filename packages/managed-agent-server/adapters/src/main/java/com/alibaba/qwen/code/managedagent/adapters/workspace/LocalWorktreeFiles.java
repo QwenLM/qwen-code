@@ -40,8 +40,10 @@ public final class LocalWorktreeFiles implements WorktreeFiles {
         if (plan.isSsh() || isBlank(savedIdentity)) {
             return null;
         }
+        long deadlineNanos = System.nanoTime() + timeout.toNanos();
         var git = new ChildWorktreeGit(executable, timeout);
         try {
+            git.shareDeadline(deadlineNanos);
             git.requireSupportedVersion();
             String verified = SessionWorktreeGit.verify(plan, savedIdentity);
             Path root = Path.of(plan.root());
