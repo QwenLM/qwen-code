@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 // @vitest-environment jsdom
-import { act, createElement, useState } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { DaemonClient } from '@qwen-code/sdk/daemon';
@@ -14,7 +14,7 @@ import { loadSessionCatalogOnce } from '../../session-catalog/session-catalog-st
 import {
   createTerminalJump,
   TerminalResources,
-  useFocus,
+  type TerminalScope,
 } from './TerminalResources';
 
 vi.mock('../../session-catalog/session-catalog-store', () => ({
@@ -172,29 +172,47 @@ it('returns fallback focus when a remote terminal open closes the manager', asyn
   });
   expect(focusSelected).not.toHaveBeenCalled();
 });
-it('reloads the catalog when the available route changes for the same client', async () => {
-  vi.mocked(loadSessionCatalogOnce)
-    .mockResolvedValueOnce({ sessions: [] })
-    .mockResolvedValueOnce({ sessions: [] });
-  const tree = (routeKind: 'legacy' | 'qualified') => (
-    <I18nProvider language="en">
-      <TerminalResources
-        scope={{ cwd, sessionId: 'current', routeKind, catalog }}
-        tabs={[tab]}
-        onClose={onClose}
-        onSelect={onSelect}
-        dismiss={vi.fn()}
-      />
-    </I18nProvider>
-  );
-  await act(async () => root.render(tree('legacy')));
-  await act(async () => root.render(tree('qualified')));
-  expect(loadSessionCatalogOnce).toHaveBeenLastCalledWith(
-    catalog.client,
-    expect.objectContaining({ routeKind: 'qualified' }),
-    { fresh: true },
-  );
-});
+it.each([
+  { routeKind: 'qualified' },
+  { cwd: '/other' },
+  { catalog: { ...catalog, client: {} as DaemonClient } },
+] satisfies Partial<TerminalScope>[])(
+  'reloads the catalog when its scope changes to %j',
+  async (update) => {
+    vi.mocked(loadSessionCatalogOnce)
+      .mockResolvedValueOnce({ sessions: [] })
+      .mockResolvedValueOnce({ sessions: [] });
+    const initialScope: TerminalScope = {
+      cwd,
+      sessionId: 'current',
+      routeKind: 'legacy',
+      catalog,
+    };
+    const tree = (scope: TerminalScope) => (
+      <I18nProvider language="en">
+        <TerminalResources
+          scope={scope}
+          tabs={[tab]}
+          onClose={onClose}
+          onSelect={onSelect}
+          dismiss={vi.fn()}
+        />
+      </I18nProvider>
+    );
+    const nextScope = { ...initialScope, ...update };
+    await act(async () => root.render(tree(initialScope)));
+    await act(async () => root.render(tree(nextScope)));
+    expect(loadSessionCatalogOnce).toHaveBeenCalledTimes(2);
+    expect(loadSessionCatalogOnce).toHaveBeenLastCalledWith(
+      nextScope.catalog!.client,
+      expect.objectContaining({
+        routeKind: nextScope.routeKind,
+        workspaceCwd: nextScope.cwd,
+      }),
+      { fresh: true },
+    );
+  },
+);
 it('clears displayed remote rows while a changed route is loading', async () => {
   let resolveQualified!: (
     value: Awaited<ReturnType<typeof loadSessionCatalogOnce>>,
@@ -455,92 +473,13 @@ it('reloads the catalog when the client or workspace changes', async () => {
     { fresh: true },
   );
 });
-it('moves focus on breakpoint handover only when the panel is open and focus is loose', async () => {
-  function FocusHarness({
-    floating,
-    open,
-    showAdd = true,
-  }: {
-    floating: boolean;
-    open: boolean;
-    showAdd?: boolean;
-  }) {
-    const { addButtonRef, fallbackRef } = useFocus(floating, open);
-    return (
-      <div>
-        {showAdd && (
-          <button ref={addButtonRef} type="button">
-            Add panel
-          </button>
-        )}
-        <div ref={fallbackRef} tabIndex={-1}>
-          <button type="button">Manage terminals</button>
-        </div>
-      </div>
-    );
-  }
-  const host = document.createElement('div');
-  const outside = document.createElement('button');
-  document.body.append(host, outside);
-  const focusRoot = createRoot(host);
-  await act(async () =>
-    focusRoot.render(
-      createElement(FocusHarness, { floating: false, open: true }),
-    ),
-  );
-  outside.focus();
-  await act(async () =>
-    focusRoot.render(
-      createElement(FocusHarness, { floating: true, open: true }),
-    ),
-  );
-  expect(document.activeElement).toBe(outside);
-  outside.blur();
-  await act(async () =>
-    focusRoot.render(
-      createElement(FocusHarness, { floating: false, open: false }),
-    ),
-  );
-  await act(async () =>
-    focusRoot.render(
-      createElement(FocusHarness, { floating: true, open: false }),
-    ),
-  );
-  expect(document.activeElement).toBe(document.body);
-  await act(async () =>
-    focusRoot.render(
-      createElement(FocusHarness, {
-        floating: false,
-        open: true,
-        showAdd: false,
-      }),
-    ),
-  );
-  expect(document.activeElement?.textContent).toBe('Manage terminals');
-  await act(async () =>
-    focusRoot.render(
-      createElement(FocusHarness, {
-        floating: false,
-        open: true,
-        showAdd: true,
-      }),
-    ),
-  );
-  act(() => focusRoot.unmount());
-  host.remove();
-  outside.remove();
-});
-
 it('uses 44px touch targets for manager row actions', async () => {
-  vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: query === '(hover: none) and (pointer: coarse)',
-  }));
   const dialog = await render(false, [tab]);
   for (const button of dialog.querySelectorAll<HTMLButtonElement>(
     'li button',
   )) {
-    expect(button.classList.contains('h-[44px]')).toBe(true);
-    expect(button.classList.contains('min-w-[44px]')).toBe(true);
+    expect(button.classList.contains('pointer-coarse:min-h-11')).toBe(true);
+    expect(button.classList.contains('pointer-coarse:min-w-11')).toBe(true);
   }
 });
 it('distinguishes local close actions without renaming the saved tabs', async () => {
@@ -696,8 +635,11 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
   expect(remote.saved('missing-session')).toEqual([]);
   remote.locate('other', tab.id);
   expect(load).toHaveBeenCalledWith('other', cwd);
+  expect(jump.isPending(key)).toBe(true);
+  expect(jump.isPending('wrong')).toBe(false);
   expect(jump.take('wrong', [tab])).toBeUndefined();
   expect(jump.take(key, [tab])).toBe(tab.id);
+  expect(jump.isPending(key)).toBe(false);
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
   expect(jump.take(key, [tab], true)).toBeUndefined();
@@ -710,6 +652,7 @@ it('restores only the requested owner and tab once, ignoring superseded navigati
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
   invocation.current++;
+  expect(jump.isPending(key)).toBe(false);
   expect(jump.take(key, [tab])).toBeUndefined();
   remote.locate('other', tab.id);
   expect(jump.take(key, [{ ...tab, workspaceCwd: '/other' }])).toBeUndefined();

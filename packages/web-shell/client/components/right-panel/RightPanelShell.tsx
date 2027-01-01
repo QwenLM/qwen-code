@@ -15,6 +15,7 @@ import {
   Fragment,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   type MouseEvent,
   type ReactNode,
@@ -96,11 +97,11 @@ export interface RightPanelShellProps {
   onSelectTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   addButtonRef?: RefObject<HTMLButtonElement | null>;
+  handoffFocusRef?: RefObject<HTMLButtonElement | null>;
   onAddMenuCloseAutoFocus?: (event: Event) => void;
   menuEntries?: readonly RightPanelMenuEntry[];
   menuTriggerRef?: RefObject<HTMLButtonElement | null>;
   emptyActions?: readonly RightPanelEmptyAction[];
-  emptyActionsRef?: RefObject<HTMLDivElement | null>;
   headerLeading?: ReactNode;
   /** Rendered only in fullscreen or drawer variant, matching the daemon panel. */
   banner?: ReactNode;
@@ -123,6 +124,19 @@ export interface RightPanelShellProps {
   /** Optional resize separator rendered at the panel's inline start edge. */
   resizeHandle?: ReactNode;
   children?: ReactNode;
+}
+
+export function useRightPanelHandoffFocus(floating: boolean, open: boolean) {
+  const focusRef = useRef<HTMLButtonElement>(null);
+  const previousFloatingRef = useRef(floating);
+  useLayoutEffect(() => {
+    if (previousFloatingRef.current === floating) return;
+    previousFloatingRef.current = floating;
+    if (open && document.activeElement === document.body) {
+      focusRef.current?.focus();
+    }
+  }, [floating, open]);
+  return focusRef;
 }
 
 function CloseIcon() {
@@ -150,11 +164,11 @@ export function RightPanelShell({
   onSelectTab,
   onCloseTab,
   addButtonRef,
+  handoffFocusRef,
   onAddMenuCloseAutoFocus,
   menuEntries = [],
   menuTriggerRef,
   emptyActions = [],
-  emptyActionsRef,
   headerLeading,
   banner,
   explain,
@@ -206,6 +220,7 @@ export function RightPanelShell({
   const setAddButtonNode = (node: HTMLButtonElement | null) => {
     if (addButtonRef) addButtonRef.current = node;
     if (menuTriggerRef) menuTriggerRef.current = node;
+    if (handoffFocusRef) handoffFocusRef.current = node;
   };
 
   const handleTabKeyDown = (
@@ -386,6 +401,7 @@ export function RightPanelShell({
             </button>
           )}
           <button
+            ref={showAddMenu ? undefined : handoffFocusRef}
             type="button"
             className={`${styles.iconButton} ${styles.panelToggleButton}`}
             onClick={onClose}
@@ -429,8 +445,6 @@ export function RightPanelShell({
             </div>
           ) : (
             <div
-              ref={emptyActionsRef}
-              tabIndex={-1}
               className={styles.emptyActions}
               data-testid="right-panel-empty-actions"
             >

@@ -9,7 +9,6 @@ import {
   useRef,
   useState,
   type MouseEvent,
-  type RefObject,
 } from 'react';
 import { SquareTerminalIcon } from 'lucide-react';
 import type {
@@ -33,7 +32,6 @@ import {
   resolveSessionCatalogRouteKind,
   type SessionCatalogRouteCapabilities,
 } from '../../session-catalog/session-catalog-store';
-import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { isAbortError } from '../../utils/errorDetail';
 import { handleShadowDialogTab } from '../table-analysis/shadow-dialog-tab';
@@ -51,7 +49,6 @@ export interface TerminalScope {
   cwd: string;
   sessionId?: string;
   routeKind?: 'legacy' | 'qualified';
-  addButtonRef?: RefObject<HTMLButtonElement | null>;
   catalog?: {
     client: DaemonClient;
     saved: (sessionId: string) => readonly Tab[];
@@ -64,8 +61,7 @@ export function useTerminalManager(scope?: TerminalScope) {
   const [open, setOpen] = useState(false);
   const focus = useRef<(() => void) | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const internalAddButtonRef = useRef<HTMLButtonElement>(null);
-  const addButtonRef = scope?.addButtonRef ?? internalAddButtonRef;
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const emptyActionFocus = useRef<HTMLButtonElement>(null);
   const pendingMenuOpen = useRef(false);
   const scopeAvailable = Boolean(scope);
@@ -237,8 +233,8 @@ export function createTerminalJump() {
     cancel(key?: string) {
       if (key === undefined || pending?.key === key) pending = undefined;
     },
-    isPending() {
-      return pending !== undefined;
+    isPending(key: string) {
+      return pending?.key === key && pending.current();
     },
     take(key: string, tabs: ArtifactPanelTab[], superseded = false) {
       const jump = pending;
@@ -276,7 +272,6 @@ export function TerminalResources({
   const afterClose = useRef<(() => void) | undefined>(undefined);
   const contentRef = useRef<HTMLDivElement>(null);
   const m = terminalResources[language];
-  const [touch] = useState(isCoarsePointerDevice);
   const { cwd, sessionId, catalog } = scope;
   const routeKind = scope.routeKind ?? 'qualified';
   const client = catalog?.client;
@@ -427,7 +422,7 @@ export function TerminalResources({
                 <Button
                   size="sm"
                   variant="outline"
-                  className={touch ? 'h-[44px] min-w-[44px]' : undefined}
+                  className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   aria-label={`${t('common.open')}: ${owner} · ${tab.title}`}
                   onClick={() => {
                     afterClose.current = target
@@ -447,7 +442,7 @@ export function TerminalResources({
                   <Button
                     size="sm"
                     variant="ghost"
-                    className={touch ? 'h-[44px] min-w-[44px]' : undefined}
+                    className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                     data-terminal-manager-close=""
                     aria-label={`${t('terminal.tabs.close')}: ${tab.title}`}
                     onClick={(event) => {
@@ -487,7 +482,6 @@ export function createTerminalJumpScope(
     enabled,
     cwd,
     runtime: { workspace, connection, sidebarOptions },
-    addButtonRef,
     panels,
     keyFor,
     load,
@@ -506,7 +500,6 @@ export function createTerminalJumpScope(
       connection: { sessionId?: string };
       sidebarOptions: { enabled: boolean };
     };
-    addButtonRef?: RefObject<HTMLButtonElement | null>;
     panels: { current: Record<string, { tabs: readonly Tab[] }> };
     keyFor: (id: string, cwd: string) => string | undefined;
     load: (id: string, cwd: string) => Promise<void>;
@@ -516,7 +509,7 @@ export function createTerminalJumpScope(
     fallback: string;
   },
 ) {
-  const scope = jump.scope({
+  return jump.scope({
     enabled,
     cwd,
     sessionId: connection.sessionId,
@@ -545,7 +538,6 @@ export function createTerminalJumpScope(
       pushToast('error', fallback);
     },
   });
-  return scope && { ...scope, addButtonRef };
 }
 
 export function isTerminalWorkspaceAvailable(
@@ -561,25 +553,4 @@ export function isTerminalWorkspaceAvailable(
       (workspace) => workspace.trusted && workspace.cwd === panelWorkspaceCwd,
     )
   );
-}
-
-export function useFocus(floating: boolean, open: boolean) {
-  const addButtonRef = useRef<HTMLButtonElement>(null);
-  const fallbackRef = useRef<HTMLDivElement>(null);
-  const previousFloatingRef = useRef(floating);
-  useLayoutEffect(() => {
-    if (previousFloatingRef.current === floating) return;
-    previousFloatingRef.current = floating;
-    if (!open || document.activeElement !== document.body) return;
-    if (addButtonRef.current) {
-      addButtonRef.current.focus();
-      return;
-    }
-    const fallback = fallbackRef.current;
-    const first = fallback?.querySelector<HTMLElement>(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    );
-    (first ?? fallback)?.focus();
-  }, [floating, open]);
-  return { addButtonRef, fallbackRef };
 }
