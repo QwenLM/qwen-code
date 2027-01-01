@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS } from './managed-local-worker-gateway.js';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -191,6 +192,13 @@ function writeMinimalAotJar(filePath: string): void {
   eocd.writeUInt32LE(offset, 16);
   writeFileSync(filePath, Buffer.concat([...local, centralDir, eocd]));
 }
+
+beforeEach(() => {
+  for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
+    vi.stubEnv(key, '');
+  }
+  vi.stubEnv(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled, 'false');
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();

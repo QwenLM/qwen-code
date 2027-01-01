@@ -15,13 +15,15 @@
 
 **目标**：
 
+- 默认启动的内置网关在数据目录锁内为未指定的 public、provider 和 proxy 端口分配回环空闲端口，避开前门、内部服务和显式端口。每个目录在 `state.json` 中保存分配结果，重启时优先复用，被占用时重新分配。探测和子进程实际绑定之间仍存在竞争窗口；需要固定地址时显式指定端口。显式 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` 保持原有 8780–8782 默认值。
+
 - 在 npm 包与 standalone 压缩包中随包交付自包含的 `dist/worker-gateway/cli.js`，不增加外部运行时 npm 依赖。
 - 允许 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` 默认解析并信任当前安装包内的 `worker-gateway/cli.js`，无需手动指定 `ENTRY`。
 - 当在回环 `publicHost` 上启动受信任的官方入口且未显式配置管理令牌时，自动生成临时随机 `wg_mgmt_<hex>` 管理令牌，使同源 Worker 管理与 Java 外部工作区注册开箱即用，同时保护回环管理端点。
 
 **非目标 / 范围边界**：
 
-- 不改变默认关闭策略；`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` 仍是显式 opt-in。
+- 保留显式关闭能力：`QWEN_MANAGED_LOCAL_WORKER_GATEWAY=false` 可关闭内置网关。普通 `qwen serve --managed` 启动时默认开启；`trusted-local` 和 `--team` 仍不支持 Worker Gateway，指定自定义入口路径或网关绑定主机（`PUBLIC_HOST` / `PROVIDER_HOST` / `PROXY_HOST`）时仍须显式设置 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true`。
 - 不修改 Java 控制面契约、Worker Gateway 协议或独立 `qwen worker` CLI 行为。
 - 不放宽非回环安全校验：非回环 `publicHost` 仍必须显式提供 `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN`。
 - 不为自定义启动入口、`command`/`args` 覆盖或 external 外部网关自动生成管理令牌或注入 Java 运维凭据。

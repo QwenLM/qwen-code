@@ -70,6 +70,7 @@ import { buildManagedLocalExternalShellSpringProperties } from './managed-local-
 import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
+  hasBundledWorkerGatewayDefaultSuppressor,
   isManagedWorkerGatewayEntry,
   resolveManagedLocalWorkerGatewayConfig,
   startManagedLocalWorkerGateway,
@@ -215,11 +216,18 @@ function withGitCeilingDirectories(
 const WORKER_GATEWAY_CONFIG_ENV_PREFIX = 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY';
 const WORKER_GATEWAY_RUNTIME_ENV_PREFIX = 'QWEN_MANAGED_WORKER_GATEWAY';
 
-function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
+function isManagedLocalWorkerGatewayConfigEnvKey(name: string): boolean {
   const normalized = name.replace(/\./g, '_').toUpperCase();
   return (
     normalized === WORKER_GATEWAY_CONFIG_ENV_PREFIX ||
-    normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`) ||
+    normalized.startsWith(`${WORKER_GATEWAY_CONFIG_ENV_PREFIX}_`)
+  );
+}
+
+function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
+  const normalized = name.replace(/\./g, '_').toUpperCase();
+  return (
+    isManagedLocalWorkerGatewayConfigEnvKey(name) ||
     normalized.startsWith(`${WORKER_GATEWAY_RUNTIME_ENV_PREFIX}_`)
   );
 }
@@ -691,14 +699,31 @@ export async function runManagedLocalServe(
     validated.dataDirectory,
     options.team,
   );
+  const preflightDirStat = lstatSync(dataDirectoryForPreflight, {
+    throwIfNoEntry: false,
+  });
+  const preflightDirInvalid = Boolean(
+    preflightDirStat &&
+      (preflightDirStat.isSymbolicLink() || !preflightDirStat.isDirectory()),
+  );
   const workerGatewayPreflight = resolveManagedLocalWorkerGatewayConfig(
-    { dataDirectory: dataDirectoryForPreflight },
+    {
+      dataDirectory: dataDirectoryForPreflight,
+      defaultEnabled: profile === undefined,
+      ...(preflightDirInvalid ? { dbPath: ':memory:' } : {}),
+    },
     process.env,
   );
   if (profile && workerGatewayPreflight.mode !== 'disabled') {
     throw new Error('trusted-local does not support Worker Gateway.');
   }
-  if (workerGatewayPreflight.mode === 'spawn') {
+  if (
+    workerGatewayPreflight.mode === 'spawn' &&
+    !preflightDirInvalid &&
+    (workerGatewayPreflight.publicPort > 0 ||
+      workerGatewayPreflight.providerPort > 0 ||
+      workerGatewayPreflight.proxyPort > 0)
+  ) {
     const persistedState = await readManagedLocalStateFile(
       dataDirectoryForPreflight,
     );
@@ -754,6 +779,16 @@ export async function runManagedLocalServe(
   const local = await openManagedLocalState(validated.dataDirectory, {
     ...(options.team ? { team: true } : {}),
     serverJarPath: runtime.serverJar,
+    ...(options.port > 0 ? { frontDoorPort: options.port } : {}),
+    ...(workerGatewayPreflight.mode === 'spawn'
+      ? {
+          gatewayPorts: {
+            publicPort: workerGatewayPreflight.publicPort,
+            providerPort: workerGatewayPreflight.providerPort,
+            proxyPort: workerGatewayPreflight.proxyPort,
+          },
+        }
+      : {}),
     ...(channelsRequested ? { requireInternalPort: true } : {}),
     ...(database.engine === 'mysql'
       ? { database, redactedSecrets: databaseSecrets }
@@ -998,15 +1033,32 @@ export async function runManagedLocalServe(
   };
 
   try {
-    const launcherBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([name]) => !isManagedLocalWorkerGatewayEnvKey(name),
-      ),
-    );
+    const launcherBaseEnv: NodeJS.ProcessEnv = {};
+    const workerGatewayRestartEnv: NodeJS.ProcessEnv = {};
+    for (const [name, value] of Object.entries(process.env)) {
+      if (isManagedLocalWorkerGatewayConfigEnvKey(name)) {
+        if (value !== undefined) workerGatewayRestartEnv[name] = value;
+      } else if (!isManagedLocalWorkerGatewayEnvKey(name)) {
+        launcherBaseEnv[name] = value;
+      }
+    }
     const workerGatewayConfig = resolveManagedLocalWorkerGatewayConfig(
-      { dataDirectory: directory },
+      {
+        dataDirectory: directory,
+        defaultEnabled: profile === undefined,
+        defaultPorts: state.workerGatewayPorts,
+      },
       process.env,
     );
+    if (
+      profile === undefined &&
+      workerGatewayConfig.mode === 'disabled' &&
+      hasBundledWorkerGatewayDefaultSuppressor(workerGatewayRestartEnv)
+    ) {
+      writeStderrLine(
+        'qwen serve --managed: built-in Worker Gateway is disabled because custom entry or bind host settings require explicit QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true.',
+      );
+    }
     if (workerGatewayConfig.mode === 'spawn') {
       const reservedPorts = new Map<number, string>([
         [options.port, 'Managed local public port'],
@@ -1656,6 +1708,24 @@ export async function runManagedLocalServe(
           }
         : undefined,
     );
+    let personalWorkerRepointFailed = false;
+    if (
+      managedSpawn &&
+      local.previousWorkerGatewayPublicPort !== undefined &&
+      local.previousWorkerGatewayPublicPort !== managedSpawn.publicPort
+    ) {
+      try {
+        await personalWorker.repointBundledGateway(
+          local.previousWorkerGatewayPublicPort,
+          managedSpawn.publicUrl,
+        );
+      } catch {
+        personalWorkerRepointFailed = true;
+        writeStderrLine(
+          'qwen serve --managed: could not update personal worker gateway port; skipping auto-resume.',
+        );
+      }
+    }
     const management =
       workerGatewayConfig.mode === 'external'
         ? workerGatewayConfig
@@ -1772,6 +1842,7 @@ export async function runManagedLocalServe(
       );
       const restartEnv: NodeJS.ProcessEnv = {
         ...launcherBaseEnv,
+        ...workerGatewayRestartEnv,
         ...Object.fromEntries(scrubbedDatabaseEnv),
       };
       let updateTeardownStarted = false;
@@ -1955,11 +2026,13 @@ export async function runManagedLocalServe(
       await frontDoor.close();
       throw failure ?? new Error('Managed startup interrupted.');
     }
-    void personalWorker.resume().catch(() => {
-      writeStderrLine(
-        'qwen serve --managed: could not resume personal worker.',
-      );
-    });
+    if (!personalWorkerRepointFailed) {
+      void personalWorker.resume().catch(() => {
+        writeStderrLine(
+          'qwen serve --managed: could not resume personal worker.',
+        );
+      });
+    }
     if (javaLaunch.needsCdsTraining) {
       cdsTraining = startManagedLocalCdsTraining({
         dataDirectory: directory,

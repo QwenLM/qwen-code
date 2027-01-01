@@ -16,6 +16,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -81,6 +82,79 @@ describe.skipIf(process.platform === 'win32')(
     afterEach(async () => {
       vi.unstubAllEnvs();
       await rm(temporary, { recursive: true, force: true });
+    });
+
+    it('reuses instance gateway ports and replaces occupied and reserved assignments', async () => {
+      const directory = path.join(temporary, 'data');
+      const gatewayPorts = { publicPort: 0, providerPort: 0, proxyPort: 0 };
+      const open = async (frontDoorPort = 0) => {
+        const local = await openManagedLocalState(directory, {
+          gatewayPorts,
+          frontDoorPort,
+          requireInternalPort: true,
+        });
+        await local.release();
+        return local.state;
+      };
+      const first = await open();
+      const ports = first.workerGatewayPorts!;
+      expect(
+        new Set([
+          ...Object.values(ports),
+          first.javaPort,
+          first.harnessPort,
+          first.internalPort,
+        ]).size,
+      ).toBe(6);
+      expect((await open()).workerGatewayPorts).toEqual(ports);
+      const busy = createServer();
+      await new Promise<void>((resolve, reject) =>
+        busy
+          .once('error', reject)
+          .listen(ports.providerPort, '127.0.0.1', resolve),
+      );
+      try {
+        const reopened = await openManagedLocalState(directory, {
+          gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+          frontDoorPort: ports.proxyPort,
+          requireInternalPort: true,
+        });
+        await reopened.release();
+        const next = reopened.state.workerGatewayPorts!;
+        expect(reopened.previousWorkerGatewayPublicPort).toBeUndefined();
+        expect(next.publicPort).toBe(ports.publicPort);
+        expect(Object.values(next)).not.toContain(ports.providerPort);
+        expect(Object.values(next)).not.toContain(ports.proxyPort);
+        expect((await open()).workerGatewayPorts).toEqual(next);
+        const repointed = await openManagedLocalState(directory, {
+          gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+          frontDoorPort: next.publicPort,
+        });
+        await repointed.release();
+        expect(repointed.previousWorkerGatewayPublicPort).toBe(next.publicPort);
+        expect(repointed.state.workerGatewayPorts!.publicPort).not.toBe(
+          next.publicPort,
+        );
+        const partial = await openManagedLocalState(directory, {
+          gatewayPorts: { publicPort: 18780, providerPort: 0, proxyPort: 0 },
+        });
+        await partial.release();
+        expect(partial.state.workerGatewayPorts).toEqual(
+          repointed.state.workerGatewayPorts,
+        );
+        for (const bad of [
+          { ...next, providerPort: next.publicPort },
+          { ...next, publicPort: first.javaPort },
+        ]) {
+          await writeFile(
+            path.join(directory, 'state.json'),
+            JSON.stringify({ ...first, workerGatewayPorts: bad }),
+          );
+          await expect(open()).rejects.toThrow(/Invalid local state/);
+        }
+      } finally {
+        await new Promise<void>((resolve) => busy.close(() => resolve()));
+      }
     });
 
     it('retains credentials, identity and ports on restart and excludes concurrent launchers', async () => {

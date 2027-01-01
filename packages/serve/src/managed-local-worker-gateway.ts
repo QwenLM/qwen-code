@@ -77,6 +77,13 @@ interface GatewaySpawnOptions {
 
 export interface ManagedLocalWorkerGatewayInput extends GatewaySpawnOptions {
   readonly enabled?: boolean;
+  readonly defaultEnabled?: boolean;
+  readonly defaultPorts?: Partial<
+    Pick<
+      ManagedLocalWorkerGatewaySpawnConfig,
+      'publicPort' | 'providerPort' | 'proxyPort'
+    >
+  >;
   readonly externalShell?: boolean;
   readonly url?: string;
   readonly providerUrl?: string;
@@ -340,7 +347,7 @@ function bindAddressesCollide(
   hostB: string,
   portB: number,
 ): boolean {
-  if (portA !== portB) {
+  if (!portA || portA !== portB) {
     return false;
   }
   const a = hostA.replace(/^\[|\]$/g, '').toLowerCase();
@@ -751,6 +758,24 @@ function resolveWorkerGatewayDbPath(rawPath: string, cwd: string): string {
  * read-only entry-file and SQLite dbPath validation for spawn mode against
  * `cwd`, matching the child process working directory.
  */
+const BUNDLED_DEFAULT_SUPPRESSOR_ENV_KEYS = [
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry,
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicHost,
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerHost,
+  MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyHost,
+] as const;
+
+export function hasBundledWorkerGatewayDefaultSuppressor(
+  env: NodeJS.ProcessEnv,
+): boolean {
+  return (
+    !readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled]) &&
+    BUNDLED_DEFAULT_SUPPRESSOR_ENV_KEYS.some((key) =>
+      Boolean(readTrimmed(env[key])),
+    )
+  );
+}
+
 export function resolveManagedLocalWorkerGatewayConfig(
   input: ManagedLocalWorkerGatewayInput = {},
   env: NodeJS.ProcessEnv = {},
@@ -850,7 +875,18 @@ export function resolveManagedLocalWorkerGatewayConfig(
     };
   }
 
-  if (enabled !== true) {
+  // Implicit default only starts the bundled loopback gateway so ambient
+  // custom entry paths or non-loopback bind hosts still require explicit opt-in.
+  const useBundledDefault =
+    input.defaultEnabled &&
+    !input.entryPath &&
+    !input.command &&
+    !input.args &&
+    !input.publicHost &&
+    !input.providerHost &&
+    !input.proxyHost &&
+    !BUNDLED_DEFAULT_SUPPRESSOR_ENV_KEYS.some((key) => readTrimmed(env[key]));
+  if (enabled !== true && !useBundledDefault) {
     if (externalShell) {
       throw new Error(
         `External workspace Shell (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.externalShell}=true) requires the worker gateway to be enabled (set ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled}=true or ${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.url}).`,
@@ -865,6 +901,8 @@ export function resolveManagedLocalWorkerGatewayConfig(
     );
   }
 
+  // Only implicit startup defers missing ports to the locked instance state.
+  const allocatePorts = enabled === undefined && useBundledDefault;
   const publicHost = normalizeHost(
     input.publicHost,
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicHost],
@@ -873,7 +911,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
   const publicPort = parsePort(
     input.publicPort,
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.publicPort],
-    DEFAULT_WORKER_GATEWAY_PUBLIC_PORT,
+    allocatePorts
+      ? (input.defaultPorts?.publicPort ?? 0)
+      : DEFAULT_WORKER_GATEWAY_PUBLIC_PORT,
     'worker gateway publicPort',
   );
   const providerHost = normalizeHost(
@@ -884,7 +924,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
   const providerPort = parsePort(
     input.providerPort,
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerPort],
-    DEFAULT_WORKER_GATEWAY_PROVIDER_PORT,
+    allocatePorts
+      ? (input.defaultPorts?.providerPort ?? 0)
+      : DEFAULT_WORKER_GATEWAY_PROVIDER_PORT,
     'worker gateway providerPort',
   );
   const proxyHost = normalizeHost(
@@ -895,7 +937,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
   const proxyPort = parsePort(
     input.proxyPort,
     env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.proxyPort],
-    DEFAULT_WORKER_GATEWAY_PROXY_PORT,
+    allocatePorts
+      ? (input.defaultPorts?.proxyPort ?? 0)
+      : DEFAULT_WORKER_GATEWAY_PROXY_PORT,
     'worker gateway proxyPort',
   );
 
@@ -1194,6 +1238,7 @@ export function assertWorkerGatewaySpawnPortsAvailable(
     ['providerPort', config.providerPort],
     ['proxyPort', config.proxyPort],
   ] as const) {
+    if (port === 0) continue;
     const conflict = reservedPorts.get(port);
     if (conflict) {
       throw new Error(
@@ -1207,6 +1252,9 @@ export function buildManagedLocalWorkerGatewaySpawnEnv(
   config: ManagedLocalWorkerGatewaySpawnConfig,
   baseEnv: NodeJS.ProcessEnv = {},
 ): NodeJS.ProcessEnv {
+  if (!config.publicPort || !config.providerPort || !config.proxyPort) {
+    throw new Error('Worker gateway ports have not been allocated.');
+  }
   const sanitizedBaseEnv = Object.fromEntries(
     Object.entries(baseEnv).filter(
       ([name]) =>
@@ -1543,6 +1591,12 @@ export async function startManagedLocalWorkerGateway(
   config: ManagedLocalWorkerGatewayConfig,
   options: StartManagedLocalWorkerGatewayOptions = {},
 ): Promise<ManagedLocalWorkerGatewayHandle> {
+  if (
+    config.mode === 'spawn' &&
+    (!config.publicPort || !config.providerPort || !config.proxyPort)
+  ) {
+    throw new Error('Worker gateway ports have not been allocated.');
+  }
   if (config.mode === 'disabled') {
     return {
       enabled: false,

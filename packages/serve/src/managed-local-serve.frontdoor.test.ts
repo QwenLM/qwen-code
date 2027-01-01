@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import {
@@ -418,6 +418,10 @@ describe('runManagedLocalServe front-door parity', () => {
     vi.clearAllMocks();
   });
 
+  beforeEach(() => {
+    stubWorkerGatewayEnv({ QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' });
+  });
+
   it.each(['', 'synthetic-secret', 'enterprise', 'untrusted-saas'])(
     'rejects unsupported profile %s before provisioning',
     async (profile) => {
@@ -473,10 +477,9 @@ describe('runManagedLocalServe front-door parity', () => {
 
   it('rejects Worker Gateway under trusted-local before resetting or opening state', async () => {
     vi.stubEnv('QWEN_MANAGED_AGENT_SECURITY_PROFILE', 'trusted-local');
-    vi.stubEnv(
-      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL',
-      'http://127.0.0.1:8780',
-    );
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'http://127.0.0.1:8780',
+    });
     mocks.resolveRuntime.mockResolvedValue({
       java: '/package/java',
       serverJar: '/package/server.jar',
@@ -569,6 +572,7 @@ describe('runManagedLocalServe front-door parity', () => {
         'QWEN_MANAGED_AGENT_SECURITY_PROFILE',
         team ? undefined : 'trusted-local',
       );
+      stubWorkerGatewayEnv({});
       const directory = await realpath(
         await mkdtemp(path.join(os.tmpdir(), 'managed-admission-address-')),
       );
@@ -713,11 +717,11 @@ describe('runManagedLocalServe front-door parity', () => {
   });
 
   it('rejects invalid opt-in worker-gateway config before resetting local storage or opening state', async () => {
-    vi.stubEnv('QWEN_MANAGED_LOCAL_WORKER_GATEWAY', 'true');
-    vi.stubEnv(
-      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY',
-      '/definitely/missing/worker-gateway-cli.js',
-    );
+    stubWorkerGatewayEnv({
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
+        '/definitely/missing/worker-gateway-cli.js',
+    });
     mocks.resolveRuntime.mockResolvedValue({
       java: '/package/jre/bin/java',
       serverJar: '/package/server.jar',
@@ -1439,6 +1443,7 @@ describe('runManagedLocalServe front-door parity', () => {
       telemetryEnabled: boolean,
     ): Promise<string[]> => {
       vi.unstubAllEnvs();
+      stubWorkerGatewayEnv({ QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'false' });
       for (const key of Object.keys(process.env)) {
         const canonical = key.replace(/[._-]/g, '').toUpperCase();
         if (
@@ -2030,16 +2035,21 @@ describe('runManagedLocalServe front-door parity', () => {
     );
     await mkdir(path.join(directory, 'logs'));
     stubWorkerGatewayEnv({
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY:
+        scenario === 'official-default' ? '' : 'true',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
         scenario === 'official-default'
           ? ''
           : isOfficial
             ? officialEntry
             : process.execPath,
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+      ...(scenario === 'official-default'
+        ? {}
+        : {
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
+            QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
+          }),
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
         'provider-token-valid-1234567890',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
@@ -2056,7 +2066,17 @@ describe('runManagedLocalServe front-door parity', () => {
     });
     mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
     mocks.openState.mockResolvedValue({
-      state: sampleState(),
+      state:
+        scenario === 'official-default'
+          ? {
+              ...sampleState(),
+              workerGatewayPorts: {
+                publicPort: 18780,
+                providerPort: 18781,
+                proxyPort: 18782,
+              },
+            }
+          : sampleState(),
       directory,
       release,
     });
@@ -2076,6 +2096,14 @@ describe('runManagedLocalServe front-door parity', () => {
         port: 0,
         dataDirectory: directory,
       });
+      if (scenario === 'official-default') {
+        expect(mocks.openState).toHaveBeenCalledWith(
+          directory,
+          expect.objectContaining({
+            gatewayPorts: { publicPort: 0, providerPort: 0, proxyPort: 0 },
+          }),
+        );
+      }
       const javaEnv = mocks.spawn.mock.calls.find(
         (call) =>
           (call[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env?.[

@@ -15,13 +15,15 @@ Two separate gaps prevent `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` from working 
 
 **Goals**:
 
+- For implicit bundled startup, allocate free loopback ports for unspecified public, provider and proxy listeners under the data directory lock, excluding the front door, internal services and explicit ports. Each directory saves the assignments in `state.json`, reusing them on restart unless occupied. Probing and child binding are not atomic; pin ports for stable addresses. Explicit `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` keeps the existing 8780–8782 defaults.
+
 - Ship a self-contained `dist/worker-gateway/cli.js` bundle inside npm packages and standalone archives without adding external runtime npm dependencies.
 - Let `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` resolve and trust the installation's bundled `worker-gateway/cli.js` by default, with no manual `ENTRY` required.
 - Automatically generate an ephemeral random `wg_mgmt_<hex>` management token when spawning the trusted official entry on a loopback `publicHost` and no management token is configured, so same-origin Worker management and Java external workspace registration work out of the box while protecting the loopback management API.
 
 **Non-goals / out of scope**:
 
-- Do not enable `worker-gateway` by default; `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` remains opt-in.
+- Keep explicit opt-out support: `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=false` disables the built-in gateway. In normal `qwen serve --managed` startup, the gateway is enabled by default; `trusted-local` and `--team` remain unsupported, and custom entry paths or explicit gateway bind hosts (`PUBLIC_HOST` / `PROVIDER_HOST` / `PROXY_HOST`) still require explicit `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true`.
 - Do not change Java control-plane contracts, Worker Gateway protocol, or standalone `qwen worker` CLI behavior.
 - Do not relax non-loopback security checks: non-loopback `publicHost` still requires an explicit `QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN`.
 - Do not auto-generate management tokens or inject Java operator credentials for custom spawn entries, `command`/`args` overrides, or external gateways.

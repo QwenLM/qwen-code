@@ -11,6 +11,7 @@ import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS } from './managed-local-worker-gateway.js';
 import {
   readDaemonToken,
   removeDaemonToken,
@@ -145,6 +146,10 @@ describe('runManagedLocalServe update restart wiring', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    for (const key of Object.values(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS)) {
+      vi.stubEnv(key, '');
+    }
+    vi.stubEnv(MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.enabled, 'false');
     mocks.execTrackedGh.mockResolvedValue({
       error: null,
       stdout: '1.0.0\n',
@@ -324,6 +329,7 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(execArgs).not.toContain('--reset-local-storage');
     expect(execArgs).not.toContain('--open');
     expect(execEnv['QWEN_SERVER_TOKEN']).toBe('persisted-public-token');
+    expect(execEnv['QWEN_MANAGED_LOCAL_WORKER_GATEWAY']).toBe('false');
     expect(execEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe(
       'mysql-secret-from-env',
     );

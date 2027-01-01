@@ -524,4 +524,24 @@ if (action === 'connect') {
     ]);
     expect(await worker.status()).toEqual(empty);
   });
+
+  it('repoints a paired loopback bundled gateway URL on port reallocation without touching external gateways', async () => {
+    await worker.pair({ ...input, serverUrl: 'http://127.0.0.1:54321' });
+    expect(
+      await worker.repointBundledGateway(54321, 'http://127.0.0.1:54999'),
+    ).toBe(true);
+    expect((await worker.status()).serverUrl).toBe('http://127.0.0.1:54999');
+    expect(
+      await worker.repointBundledGateway(54321, 'http://127.0.0.1:55000'),
+    ).toBe(false);
+    expect((await worker.status()).serverUrl).toBe('http://127.0.0.1:54999');
+    await worker.disconnect();
+    await worker.pair({ ...input, serverUrl: 'https://gateway.example.test' });
+    expect(
+      await worker.repointBundledGateway(54999, 'http://127.0.0.1:55001'),
+    ).toBe(false);
+    expect((await worker.status()).serverUrl).toBe(
+      'https://gateway.example.test',
+    );
+  });
 });

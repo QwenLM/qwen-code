@@ -5,15 +5,18 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { isLoopbackWorkerGatewayHost } from './managed-local-worker-management.js';
 
 // Allow two 20s polls or three 15s stream heartbeats before losing confidence.
 const GATEWAY_ACK_TTL_MS = 45_000;
@@ -297,6 +300,73 @@ export class ManagedLocalPersonalWorker {
       }
     }
     return this.status();
+  }
+
+  async repointBundledGateway(
+    previousPort: number,
+    nextPublicUrl: string,
+  ): Promise<boolean> {
+    return this.serialize(async () => {
+      this.checkDirectory();
+      const file = lstatSync(this.config, { throwIfNoEntry: false });
+      if (!file) return false;
+      if (
+        !file.isFile() ||
+        (process.platform !== 'win32' && file.mode & 0o077)
+      ) {
+        throw new Error('Invalid personal worker configuration.');
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(this.config, 'utf8'));
+      } catch {
+        return false;
+      }
+      if (
+        !parsed ||
+        typeof parsed !== 'object' ||
+        Array.isArray(parsed) ||
+        (parsed as Record<string, unknown>)['version'] !== 1 ||
+        typeof (parsed as Record<string, unknown>)['serverUrl'] !== 'string'
+      ) {
+        return false;
+      }
+      const record = parsed as Record<string, unknown>;
+      let currentUrl: URL;
+      try {
+        currentUrl = new URL(record['serverUrl'] as string);
+      } catch {
+        return false;
+      }
+      if (
+        currentUrl.protocol !== 'http:' ||
+        !isLoopbackWorkerGatewayHost(currentUrl.hostname) ||
+        currentUrl.port !== String(previousPort) ||
+        currentUrl.pathname !== '/' ||
+        currentUrl.search ||
+        currentUrl.hash ||
+        currentUrl.username ||
+        currentUrl.password
+      ) {
+        return false;
+      }
+      const temp = path.join(
+        this.home,
+        `.config.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+      );
+      try {
+        writeFileSync(
+          temp,
+          `${JSON.stringify({ ...record, serverUrl: nextPublicUrl }, null, 2)}\n`,
+          { flag: 'wx', mode: 0o600 },
+        );
+        renameSync(temp, this.config);
+      } catch (error) {
+        rmSync(temp, { force: true });
+        throw error;
+      }
+      return true;
+    });
   }
 
   async resume(): Promise<void> {

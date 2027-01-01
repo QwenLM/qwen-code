@@ -225,6 +225,16 @@ function initialIdentity(team: boolean): LocalIdentity {
   };
 }
 
+const gatewayPort = z.number().int().min(1024).max(65535);
+const gatewayPorts = z
+  .object({
+    publicPort: gatewayPort,
+    providerPort: gatewayPort,
+    proxyPort: gatewayPort,
+  })
+  .partial()
+  .strict();
+
 export type ManagedLocalState = LocalIdentity & {
   installationId: string;
   publicToken: string;
@@ -237,6 +247,7 @@ export type ManagedLocalState = LocalIdentity & {
   javaPort: number;
   harnessPort: number;
   internalPort?: number;
+  workerGatewayPorts?: z.infer<typeof gatewayPorts>;
 };
 
 const HEX_SECRETS = [
@@ -251,6 +262,21 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
   if (!value || typeof value !== 'object')
     throw new Error('Invalid local state');
   const state = value as Record<string, unknown>;
+  const parsedGatewayPorts =
+    state['workerGatewayPorts'] === undefined
+      ? undefined
+      : gatewayPorts.safeParse(state['workerGatewayPorts']);
+  const gatewayPortValues =
+    parsedGatewayPorts?.success === true
+      ? Object.values(parsedGatewayPorts.data).filter(
+          (port): port is number => port !== undefined,
+        )
+      : [];
+  const basePorts = [
+    state['javaPort'],
+    state['harnessPort'],
+    ...(state['internalPort'] !== undefined ? [state['internalPort']] : []),
+  ];
   if (
     !(
       (state['schemaVersion'] === 1 && state['team'] === undefined) ||
@@ -269,6 +295,7 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     !/^[A-Za-z0-9+/]{43}=$/u.test(state['runtimeCredentialKey']) ||
     typeof state['capabilityDigest'] !== 'string' ||
     !/^sha256:[0-9a-f]{64}$/u.test(state['capabilityDigest']) ||
+    (parsedGatewayPorts !== undefined && !parsedGatewayPorts.success) ||
     ['javaPort', 'harnessPort'].some(
       (key) =>
         !Number.isInteger(state[key]) ||
@@ -279,9 +306,9 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
     (state['internalPort'] !== undefined &&
       (!Number.isInteger(state['internalPort']) ||
         Number(state['internalPort']) < 1 ||
-        Number(state['internalPort']) > 65535 ||
-        state['internalPort'] === state['javaPort'] ||
-        state['internalPort'] === state['harnessPort']))
+        Number(state['internalPort']) > 65535)) ||
+    new Set([...basePorts, ...gatewayPortValues]).size !==
+      basePorts.length + gatewayPortValues.length
   )
     throw new Error(
       'Invalid local state; restore the original state.json and data together.',
@@ -291,11 +318,28 @@ export function validateManagedLocalState(value: unknown): ManagedLocalState {
   return current;
 }
 
-async function freePort(): Promise<number> {
+function positivePorts(ports: Iterable<number | undefined>): Set<number> {
+  const result = new Set<number>();
+  for (const port of ports) {
+    if (port !== undefined && port > 0) result.add(port);
+  }
+  return result;
+}
+
+async function freePort(preferred = 0): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.once('error', (error: NodeJS.ErrnoException) => {
+      if (
+        preferred &&
+        (error.code === 'EADDRINUSE' || error.code === 'EACCES')
+      ) {
+        resolve(freePort());
+      } else {
+        reject(error);
+      }
+    });
+    server.listen(preferred, '127.0.0.1', () => {
       const address = server.address();
       if (!address || typeof address === 'string') {
         server.close();
@@ -321,6 +365,8 @@ export interface OpenManagedLocalStateOptions {
   serverJarPath?: string;
   runtimeFingerprint?: string;
   requireInternalPort?: boolean;
+  gatewayPorts?: Required<NonNullable<ManagedLocalState['workerGatewayPorts']>>;
+  frontDoorPort?: number;
   database?: ManagedLocalDatabaseConfig;
   redactedSecrets?: readonly string[];
 }
@@ -328,6 +374,7 @@ export interface OpenManagedLocalStateOptions {
 export interface ManagedLocalStateHandle {
   directory: string;
   state: ManagedLocalState;
+  previousWorkerGatewayPublicPort?: number;
   storageBackup: ManagedLocalStartupStorageResult;
   ambientGitAncestors: readonly string[];
   markStartupReady(): Promise<ManagedLocalStorageMeta>;
@@ -1172,11 +1219,15 @@ export async function openManagedLocalState(
       state = await readValidatedManagedLocalStateFile(canonical);
       assertLocalMode(state, options?.team);
       if (options?.requireInternalPort && state.internalPort === undefined) {
+        const occupied = positivePorts([
+          state.javaPort,
+          state.harnessPort,
+          options?.frontDoorPort,
+          ...Object.values(state.workerGatewayPorts ?? {}),
+          ...Object.values(options?.gatewayPorts ?? {}),
+        ]);
         let internalPort = await freePort();
-        while (
-          internalPort === state.javaPort ||
-          internalPort === state.harnessPort
-        ) {
+        while (occupied.has(internalPort)) {
           internalPort = await freePort();
         }
         state = { ...state, internalPort };
@@ -1188,9 +1239,16 @@ export async function openManagedLocalState(
           'Managed data has no state.json; restore the original state and database together.',
         );
       }
+      const excluded = positivePorts([
+        options?.frontDoorPort,
+        ...Object.values(options?.gatewayPorts ?? {}),
+      ]);
       const ports = new Set<number>();
       const neededPorts = options?.requireInternalPort ? 3 : 2;
-      while (ports.size < neededPorts) ports.add(await freePort());
+      while (ports.size < neededPorts) {
+        const port = await freePort();
+        if (!excluded.has(port)) ports.add(port);
+      }
       const [javaPort, harnessPort, internalPort] = [...ports] as [
         number,
         number,
@@ -1212,6 +1270,51 @@ export async function openManagedLocalState(
         ...(internalPort !== undefined ? { internalPort } : {}),
       };
       await writeState(canonical, state);
+    }
+    let previousWorkerGatewayPublicPort: number | undefined;
+    const requestedGatewayPorts = options?.gatewayPorts;
+    if (
+      requestedGatewayPorts &&
+      Object.values(requestedGatewayPorts).includes(0)
+    ) {
+      const keys = ['publicPort', 'providerPort', 'proxyPort'] as const;
+      const ports = { ...state.workerGatewayPorts };
+      const reserved = positivePorts([
+        state.javaPort,
+        state.harnessPort,
+        state.internalPort,
+        options.frontDoorPort,
+        ...Object.values(requestedGatewayPorts),
+        ...keys
+          .filter((key) => requestedGatewayPorts[key] > 0)
+          .map((key) => ports[key]),
+      ]);
+      let changed = false;
+      for (const key of keys) {
+        if (requestedGatewayPorts[key]) continue;
+        const previous = ports[key];
+        const taken = new Set(reserved);
+        for (const other of keys) {
+          const sibling = ports[other];
+          if (other !== key && sibling !== undefined) taken.add(sibling);
+        }
+        let port = await freePort(
+          previous !== undefined && !taken.has(previous) ? previous : 0,
+        );
+        while (taken.has(port)) port = await freePort();
+        reserved.add(port);
+        if (port !== previous) {
+          if (key === 'publicPort' && previous !== undefined) {
+            previousWorkerGatewayPublicPort = previous;
+          }
+          changed = true;
+        }
+        ports[key] = port;
+      }
+      if (changed) {
+        state = { ...state, workerGatewayPorts: ports };
+        await writeState(canonical, state);
+      }
     }
     if (ambientGitAncestors.length > 0) {
       await ensureManagedLocalGitignore(canonical);
@@ -1267,6 +1370,9 @@ export async function openManagedLocalState(
     return {
       directory: canonical,
       state,
+      ...(previousWorkerGatewayPublicPort !== undefined
+        ? { previousWorkerGatewayPublicPort }
+        : {}),
       storageBackup,
       ambientGitAncestors,
       markStartupReady: () =>
