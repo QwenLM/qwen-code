@@ -253,6 +253,7 @@ import {
   createVscodeDirectHandlers,
   type VscodeDirectExtHandler,
 } from './ext/vscode-direct.js';
+import { createWorkspaceMemoryHandlers } from './ext/workspace-memory.js';
 import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceReload } from './ext/workspace-reload.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
@@ -1554,6 +1555,14 @@ export class QwenAcpServer extends AcpServer {
           emitSessionMcpChanged: (sessionId) =>
             this.emitSessionMcpChanged(sessionId),
           discovery: this.mcpDiscovery,
+        }),
+      ),
+      ...protocolHandlersFromEntries(
+        createWorkspaceMemoryHandlers({
+          getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+          getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
+          getPrimaryDirectory,
+          isWorkspaceTrusted,
         }),
       ),
       [SERVE_CONTROL_EXT_METHODS.sessionFeedback]: (request) =>

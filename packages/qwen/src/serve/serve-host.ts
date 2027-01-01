@@ -43,6 +43,22 @@ export const qwenServeHost: ServeHost = {
   // The release version, not the kernel's: Managed mode picks the runtime to
   // download by it, and an SSH runtime must report the same one.
   getVersion: async () => version,
+  resolveMemoryImportTarget: async (projectRoot) => {
+    const {
+      Storage,
+      getAutoMemoryDir,
+      getConfigHomeDir,
+      getUserAutoMemoryDir,
+    } = await import('@qwen-code/core');
+    const storage = new Storage(projectRoot);
+    await storage.initialize();
+    return {
+      layout: 'harness',
+      userDir: getUserAutoMemoryDir(),
+      projectDir: getAutoMemoryDir(storage),
+      anchorDir: getConfigHomeDir(),
+    };
+  },
 };
 
 if (typeof __QWEN_WEB_SHELL__ === 'string') {
