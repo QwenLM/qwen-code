@@ -532,13 +532,25 @@ it('keeps toolbar controls compact on desktop', () => {
   }
 });
 
+it('keeps keyboard focus on Ctrl while opening and closing the letter picker', () => {
+  touch();
+  const ctrl = host.querySelector<HTMLButtonElement>('[aria-label="Ctrl"]')!;
+  ctrl.focus();
+  tap('Ctrl');
+  expect(ctrl.getAttribute('aria-pressed')).toBe('true');
+  expect(document.activeElement).toBe(ctrl);
+  tap('Ctrl');
+  expect(ctrl.getAttribute('aria-pressed')).toBe('false');
+  expect(document.activeElement).toBe(ctrl);
+});
+
 it('wraps all 26 Ctrl letters in a grid and sends one-shot Ctrl+Z', () => {
   touch();
   tap('Ctrl');
   expect(host.querySelectorAll('[aria-label^="Ctrl+"]')).toHaveLength(26);
   const strip = host.querySelector('[aria-label="Ctrl+A"]')!.parentElement!;
   expect(strip.className).toContain('grid');
-  expect(strip.className).toContain('minmax(2.75rem,1fr)');
+  expect(strip.className).toContain('minmax(44px,1fr)');
   expect(strip.className).not.toContain('overflow-x-auto');
   tap('Ctrl+Z');
   expect(term.input).toHaveBeenLastCalledWith('\x1a', true);

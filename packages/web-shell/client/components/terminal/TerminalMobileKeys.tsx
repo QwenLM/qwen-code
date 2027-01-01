@@ -44,40 +44,30 @@ export function TerminalMobileKeys({
     );
   }
 
-  const ctrlToggle = (
-    <Button
-      variant={ctrl ? 'default' : 'outline'}
-      className={`h-[44px] min-w-[44px] px-1 ${ctrl ? 'shrink-0' : ''}`}
-      aria-label="Ctrl"
-      aria-pressed={ctrl}
-      disabled={disabled}
-      onClick={() => setCtrl(!ctrl)}
-    >
-      Ctrl
-    </Button>
-  );
-
   return (
     <div
       dir="ltr"
-      className="-mx-1 mt-1 flex gap-px"
+      className={`-mx-1 mt-1 ${ctrl ? 'flex gap-px' : 'grid grid-cols-4 gap-1'}`}
       onMouseDown={(event) => event.preventDefault()}
     >
+      <Button
+        variant={ctrl ? 'default' : 'outline'}
+        className="h-[44px] min-w-[44px] px-1"
+        aria-label="Ctrl"
+        aria-pressed={ctrl}
+        disabled={disabled}
+        onClick={() => setCtrl(!ctrl)}
+      >
+        Ctrl
+      </Button>
       {ctrl ? (
-        <>
-          {ctrlToggle}
-          <div
-            key="letters"
-            className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] min-w-0 flex-1 gap-px"
-          >
-            {Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (letter, index) =>
-              key(letter, String.fromCharCode(index + 1)),
-            )}
-          </div>
-        </>
+        <div className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-px">
+          {Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (letter, index) =>
+            key(letter, String.fromCharCode(index + 1)),
+          )}
+        </div>
       ) : (
-        <div className="grid min-w-0 flex-1 grid-cols-4 gap-1">
-          {ctrlToggle}
+        <>
           {key('Ctrl+C', '\x03')}
           {key('Esc', '\x1b')}
           {key('Tab', '\t')}
@@ -88,7 +78,7 @@ export function TerminalMobileKeys({
                 `\x1b${term.modes.applicationCursorKeysMode ? 'O' : '['}${code}`,
             ),
           )}
-        </div>
+        </>
       )}
     </div>
   );
