@@ -280,6 +280,30 @@ class ManagedWorkspaceOrderStoreTest {
                 .containsExactly(409, "workspace_order_conflict");
     }
 
+    @Test
+    void winsTheFirstWriteRaceOnTheRetryUpdate() {
+        seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        var updates = new int[] {0};
+        var recoveringRace = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public int update(String sql, Object... arguments) {
+                if (sql.startsWith("INSERT INTO ma_actor_workspace_order")) {
+                    // Let the other writer land first, then report the lost race.
+                    super.update(sql, arguments);
+                    throw new DuplicateKeyException("another writer inserted first");
+                }
+                if (sql.startsWith("UPDATE ma_actor_workspace_order") && updates[0]++ == 0) {
+                    return 0;
+                }
+                return super.update(sql, arguments);
+            }
+        };
+        var racing = new ManagedWorkspaceOrderStore(recoveringRace, new JdbcManagedWorkspaceRegistry(recoveringRace));
+
+        assertThat(racing.set("tenant-a", "actor-a", List.of("ws-1"))).containsExactly("ws-1");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-1");
+    }
+
     private void seedWorkspace(String tenantId, String workspaceId, String actorId, String role) {
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, display_name, workspace_generation,"

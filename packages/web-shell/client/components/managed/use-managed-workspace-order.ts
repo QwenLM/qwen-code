@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { normalizeOrderKeys } from '../../sidebar-core/workspace-order-utils';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedSidebarWorkspaceOrder } from './managed-sidebar-bridge';
@@ -89,6 +96,17 @@ export function useManagedWorkspaceOrder({
   const saveSeqRef = useRef(0);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const saveSignalsRef = useRef(new Set<AbortController>());
+
+  // A revision retry only supersedes the read; a provider switch also cancels
+  // any save still in flight so the old scope cannot land in the new one.
+  useEffect(() => {
+    const signals = saveSignalsRef.current;
+    return () => {
+      for (const controller of signals) controller.abort();
+      signals.clear();
+    };
+  }, [source]);
 
   useLayoutEffect(() => {
     if (source.serverSupported === undefined) {
@@ -135,24 +153,28 @@ export function useManagedWorkspaceOrder({
   const order = current?.order ?? EMPTY_ORDER;
   const saveOrder = useCallback(
     async (nextRaw: readonly string[]) => {
-      if (!signal || signal.aborted) return false;
+      const currentState = stateRef.current;
+      if (!currentState?.loaded || currentState.source !== source) return false;
+      const controller = new AbortController();
+      const saveSignal = controller.signal;
+      saveSignalsRef.current.add(controller);
       const next = normalizeOrderKeys(nextRaw);
       const saveSeq = ++saveSeqRef.current;
       const publish = (order: string[]) => {
-        if (!signal.aborted && saveSeqRef.current === saveSeq) {
-          setState({ source, signal, order, loaded: true });
+        if (!saveSignal.aborted && saveSeqRef.current === saveSeq) {
+          setState({ source, signal: saveSignal, order, loaded: true });
         }
       };
       publish(next);
       const persist = saveChainRef.current.then(async () => {
-        if (signal.aborted) return false;
+        if (saveSignal.aborted) return false;
         try {
           if (serverEnabled && source.workspaceBinding?.setOrder) {
             const saved = await source.workspaceBinding.setOrder(next, {
               clientId: source.clientId,
-              signal,
+              signal: saveSignal,
             });
-            if (signal.aborted) return false;
+            if (saveSignal.aborted) return false;
             committedRef.current = normalizeOrderKeys(saved);
             publish(committedRef.current);
           } else {
@@ -161,17 +183,19 @@ export function useManagedWorkspaceOrder({
           }
           return true;
         } catch (error) {
-          if (signal.aborted) return false;
+          if (saveSignal.aborted) return false;
           publish(committedRef.current);
           // Only the newest save reports; a superseded failure is stale.
           if (saveSeqRef.current === saveSeq) onErrorRef.current?.(error);
           throw error;
+        } finally {
+          saveSignalsRef.current.delete(controller);
         }
       });
       saveChainRef.current = persist.catch(() => false);
       return persist;
     },
-    [signal, source, serverEnabled],
+    [source, serverEnabled],
   );
 
   return useMemo(

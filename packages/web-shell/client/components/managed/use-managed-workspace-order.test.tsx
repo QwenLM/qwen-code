@@ -173,6 +173,31 @@ describe('useManagedWorkspaceOrder', () => {
     expect(current.canReorder).toBe(true);
   });
 
+  it('does not abort an in-flight save when the host bumps the revision', async () => {
+    const pending = deferred<string[]>();
+    setOrder.mockReturnValueOnce(pending.promise);
+    const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+
+    let saving!: Promise<boolean>;
+    act(() => {
+      saving = current.saveOrder(['ws-a', 'ws-b']);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const saveSignal = setOrder.mock.calls[0]![1]!.signal as AbortSignal;
+    rerender(1);
+    await flushReact();
+    expect(saveSignal.aborted).toBe(false);
+
+    await act(async () => {
+      pending.resolve(['ws-a', 'ws-b']);
+      await saving;
+    });
+    expect(current.order).toEqual(['ws-a', 'ws-b']);
+  });
+
   it('keeps the loaded order and drag enabled while a revision retry reads', async () => {
     const retry = deferred<string[]>();
     const { rerender } = renderHook({ serverSupported: true, revision: 0 });
