@@ -31,6 +31,7 @@ export function ManagedGitHubPrsDialogs({
     bindPrTarget,
     bindPrBusy,
     unbindingPrNumber,
+    unbindingPrUrl,
     bindPrError,
     bind,
     unbind,
@@ -84,11 +85,19 @@ export function ManagedGitHubPrsDialogs({
       )}
       {bindPrTarget && (
         <BindSessionPrDialog
+          key={JSON.stringify([
+            storageKey,
+            clientId,
+            bindPrTarget.workspace?.workspaceId,
+            bindPrTarget.sessionId,
+          ])}
+          managedSessionId={bindPrTarget.sessionId}
           workspaceCwd={bindPrTarget.workspace?.workspaceId ?? ''}
           busy={bindPrBusy}
           error={bindPrError}
           boundPrs={bindPrTarget.prs}
           unbindingPrNumber={unbindingPrNumber}
+          unbindingPrUrl={unbindingPrUrl}
           adapter={{
             bindReference: bindPrTarget.workspace?.workspaceId
               ? (ref) => bind({ ref })
