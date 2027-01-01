@@ -86,7 +86,11 @@ import {
   type WebPreviewState,
 } from './components/preview/web-preview';
 import { useVisualViewportInset } from './hooks/useVisualViewportInset';
-import { countUserTurns, getLatestUserBlock } from './utils/userBlocks';
+import {
+  countUserTurns,
+  getLatestPromptId,
+  getLatestUserBlock,
+} from './utils/userBlocks';
 import { useAutomaticRecap } from './hooks/use-automatic-recap';
 import {
   useFillFollowup,
@@ -28662,6 +28666,20 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const needsArtifactTurnId = Boolean(
+    connection.sessionId &&
+      activeArtifactPanelTabId === `artifacts:${connection.sessionId}` &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+  );
+  const artifactTurnId = useSyncExternalStore(
+    subscribeStore,
+    () =>
+      needsArtifactTurnId
+        ? getLatestPromptId(store.getSnapshot().blocks)
+        : undefined,
+    () => undefined,
+  );
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
   const artifactPanelSharedProps = {
@@ -28680,6 +28698,7 @@ export function App({
     onSelectTurnCallsPrompt: openTurnCalls,
     artifacts: artifactPanelArtifacts,
     sessionArtifacts: artifacts,
+    artifactTurnId,
     onOpenArtifact: openArtifactPanel,
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
@@ -33124,7 +33143,7 @@ export function App({
                     if (
                       target instanceof HTMLInputElement &&
                       target.hasAttribute('data-workspace-file-filter') &&
-                      target.value
+                      target.value.trim()
                     ) {
                       event.preventDefault();
                       return;
