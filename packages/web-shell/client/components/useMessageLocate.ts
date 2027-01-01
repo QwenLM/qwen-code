@@ -231,7 +231,7 @@ export function useMessageLocate({
             '[data-row-window]',
           );
         let center = rect.top + rect.height / 2;
-        if (table) {
+        if (table && !target.startContainer.parentElement?.closest('thead')) {
           const edge = table.getBoundingClientRect().top + table.clientTop;
           const bottom = edge + table.clientHeight;
           const top = Math.max(

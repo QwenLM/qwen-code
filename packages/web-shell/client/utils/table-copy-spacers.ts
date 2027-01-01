@@ -52,11 +52,19 @@ export function tableTextSnapshot(root: HTMLElement, selection?: Range) {
       'tbody[data-selection-copy-ignore]',
     )) {
       const start =
-        Number(gap.previousElementSibling?.getAttribute('data-index') ?? -1) +
-        1;
+        Number(
+          gap.previousElementSibling?.getAttribute('data-table-row-index') ??
+            -1,
+        ) + 1;
       const end = Number(
-        gap.nextElementSibling?.getAttribute('data-index') ?? rows.length,
+        gap.nextElementSibling?.getAttribute('data-table-row-index') ??
+          rows.length,
       );
+      // A spacer has a single empty cell; a selection landing in it covers the whole gap.
+      if (selection && !gap.contains(range.commonAncestorContainer)) {
+        if (gap.contains(range.startContainer)) range.setStartBefore(gap);
+        if (gap.contains(range.endContainer)) range.setEndAfter(gap);
+      }
       gap.removeAttribute('data-selection-copy-ignore');
       gap.removeAttribute('aria-hidden');
       gap.replaceChildren();

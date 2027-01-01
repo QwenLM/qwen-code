@@ -39,8 +39,9 @@ export function getReplySelectionRange(body: HTMLElement): Range | null {
 
 export function registerWindowedTableCopy(scroller: HTMLElement) {
   const body =
-    scroller.closest<HTMLElement>('[data-web-shell-root]') ??
-    scroller.closest<HTMLElement>('[data-assistant-body]');
+    scroller.closest<HTMLElement>(
+      '[data-web-shell-root], [data-web-shell-portal-root]',
+    ) ?? scroller.closest<HTMLElement>('[data-assistant-body]');
   if (!body) return;
   const onCopy = (event: ClipboardEvent) => {
     if (event.defaultPrevented || !event.clipboardData) return;
@@ -78,11 +79,7 @@ function cloneSelected(node: Node, range: Range): Node | null {
   if (!range.intersectsNode(node)) return null;
   if (node instanceof HTMLTableSectionElement) {
     const copy = tableCopySpacers.get(node);
-    if (
-      copy &&
-      range.comparePoint(node, 0) === 0 &&
-      range.comparePoint(node, node.childNodes.length) === 0
-    ) {
+    if (copy && !node.contains(range.commonAncestorContainer)) {
       return copy((body) => {
         const all = body.ownerDocument.createRange();
         all.selectNodeContents(body);

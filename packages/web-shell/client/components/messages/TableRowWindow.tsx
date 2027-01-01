@@ -130,7 +130,7 @@ const RowGroup = memo(function RowGroup({
     [measure],
   );
   return (
-    <tbody data-index={index} ref={attach}>
+    <tbody data-table-row-index={index} ref={attach}>
       {children(row, index, ariaIndex)}
     </tbody>
   );
@@ -170,6 +170,7 @@ function WindowedBody({
   );
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableSectionElement>({
     rangeExtractor,
+    indexAttribute: 'data-table-row-index',
     initialOffset: () => scroller?.scrollTop ?? 0,
     count: rows.length,
     getScrollElement: () => scroller,

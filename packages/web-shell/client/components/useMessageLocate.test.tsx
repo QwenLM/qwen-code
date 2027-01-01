@@ -144,6 +144,7 @@ describe('useMessageLocate', () => {
           }
           vi.advanceTimersByTime(opts.advance ?? 20);
         }),
+      scrollToOffset,
       getApi: () => api,
       unmount: () => {
         if (root) act(() => root!.unmount());
@@ -151,6 +152,35 @@ describe('useMessageLocate', () => {
       },
     };
   }
+
+  it('centers a sticky header without scrolling its table', () => {
+    const h = mountHarness();
+    h.renderRow();
+    const outer = host.querySelector<HTMLElement>(
+      '[data-testid="scroll-container"]',
+    )!;
+    Object.defineProperty(outer, 'clientHeight', { value: 700 });
+    const body = host.querySelector<HTMLElement>('[data-markdown-source]')!;
+    const box = document.createElement('div');
+    box.dataset.rowWindow = 'true';
+    body.replaceChildren(box);
+    const table = document.createElement('table');
+    box.append(table);
+    const header = document.createElement('th');
+    table.createTHead().insertRow().append(header);
+    header.textContent = TARGET.searchMatch!.snippet;
+    box.scrollTop = 500;
+    box.getBoundingClientRect = () => new DOMRect(0, 100, 500, 700);
+    Object.defineProperty(box, 'clientHeight', { value: 700 });
+    header.getBoundingClientRect = () => new DOMRect(0, 100, 500, 40);
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+      new DOMRect(0, 105, 80, 20),
+    ] as unknown as DOMRectList);
+    h.flash();
+    tick(60);
+    expect.soft(box.scrollTop).toBe(500);
+    expect(h.scrollToOffset).toHaveBeenCalledWith(-235);
+  });
 
   it('retries a missing search hit after revealing its virtual table row', () => {
     const h = mountHarness();
@@ -162,7 +192,7 @@ describe('useMessageLocate', () => {
     const table = document.createElement('table');
     box.append(table);
     const cell = table.insertRow().insertCell();
-    table.tBodies[0]!.dataset.index = '0';
+    table.tBodies[0]!.dataset.tableRowIndex = '0';
     const gap = table.createTBody();
     gap.dataset.selectionCopyIgnore = 'true';
     const text = ['First copy of retry backoff.', TARGET.searchMatch!.snippet];

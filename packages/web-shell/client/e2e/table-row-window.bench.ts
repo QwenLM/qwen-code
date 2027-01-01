@@ -61,7 +61,7 @@ for (const count of [10, 100, 500]) {
                 for (const node of record.addedNodes) {
                   if (
                     node instanceof HTMLTableSectionElement &&
-                    node.hasAttribute('data-index')
+                    node.hasAttribute('data-table-row-index')
                   )
                     added++;
                 }
