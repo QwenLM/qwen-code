@@ -2388,6 +2388,32 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Current-conversation scheduling is unavailable on this daemon.',
   'scheduledTasks.session.currentUnavailable':
     'Open an existing conversation before selecting the current conversation.',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'Not available for Managed conversations. Scheduled tasks only run in local daemon conversations.',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `Scheduled tasks run on the local daemon, not in Managed workspace ${v?.workspace ?? ''}. Choose a local daemon workspace before creating a task.`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'Scheduled tasks run on the local daemon, not in the active Managed conversation. Choose a local daemon workspace before creating a task.',
+  'scheduledTasks.workspace.chooseLocal': 'Select a local daemon workspace…',
+  'scheduledTasks.workspace.notSelected':
+    'Not selected (choose a local daemon workspace)',
+  'scheduledTasks.workspace.localDaemonHint':
+    'Runs on the local daemon, not in your active Managed workspace.',
+  'scheduledTasks.error.workspaceRequired':
+    'Choose a local daemon workspace before creating a scheduled task.',
+  'workspaceTools.service.localDaemon': 'Local daemon',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'Local daemon only',
+  'workspaceTools.scope.service': 'Service',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR watches inspect and run on the local daemon (${v?.targets ?? ''}), not in Managed workspace ${v?.workspace ?? ''}.`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR watches inspect and run on the local daemon (${v?.targets ?? ''}), not in the active Managed conversation.`,
+  'autofixPr.dialog.chooseLocalWorkspace': 'Select a local daemon workspace…',
+  'autofixPr.dialog.workspaceRequired':
+    'Choose a local daemon workspace before starting a PR watch.',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR watches run on the local daemon, not in your active Managed workspace. Choose which local workspace to target.',
   'scheduledTasks.session.currentBusy':
     'Wait for the current turn or pending interaction to finish.',
   'scheduledTasks.session.currentIneligible':

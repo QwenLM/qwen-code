@@ -2358,6 +2358,31 @@ export const ZH: Messages = {
   'scheduledTasks.session.currentUnsupported':
     '当前 daemon 不支持绑定当前会话。',
   'scheduledTasks.session.currentUnavailable': '请先打开一个已有会话。',
+  'scheduledTasks.session.currentManagedUnsupported':
+    '不适用于 Managed 会话。定时任务仅在本地 daemon 会话中运行。',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `定时任务在本地 daemon 运行，不会在 Managed 工作区 ${v?.workspace ?? ''} 中运行。创建任务前请选择本地 daemon 工作区。`,
+  'scheduledTasks.scope.managedSessionNotice':
+    '定时任务在本地 daemon 运行，不会在当前 Managed 会话中运行。创建任务前请选择本地 daemon 工作区。',
+  'scheduledTasks.workspace.chooseLocal': '请选择本地 daemon 工作区…',
+  'scheduledTasks.workspace.notSelected': '未选择（请选择本地 daemon 工作区）',
+  'scheduledTasks.workspace.localDaemonHint':
+    '将在本地 daemon 中运行，而非当前 Managed 工作区。',
+  'scheduledTasks.error.workspaceRequired':
+    '创建定时任务前请先选择一个本地 daemon 工作区。',
+  'workspaceTools.service.localDaemon': '本地 daemon',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': '仅本地 daemon',
+  'workspaceTools.scope.service': '服务',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR 监视在本地 daemon（${v?.targets ?? ''}）中检查和运行，不针对 Managed 工作区 ${v?.workspace ?? ''}。`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR 监视在本地 daemon（${v?.targets ?? ''}）中检查和运行，不针对当前 Managed 会话。`,
+  'autofixPr.dialog.chooseLocalWorkspace': '请选择本地 daemon 工作区…',
+  'autofixPr.dialog.workspaceRequired':
+    '启动 PR 监视前请先选择一个本地 daemon 工作区。',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR 监视将在本地 daemon 运行，而非当前 Managed 工作区。请选择目标本地工作区。',
   'scheduledTasks.session.currentBusy': '请等待当前执行或待处理交互结束。',
   'scheduledTasks.session.currentIneligible': '此类会话不能绑定定时任务。',
   'scheduledTasks.session.currentWorkspaceMismatch':
