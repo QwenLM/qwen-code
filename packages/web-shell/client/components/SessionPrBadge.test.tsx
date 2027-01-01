@@ -292,13 +292,15 @@ describe('SessionPrBadge', () => {
       ],
       ['merged with activity', [{ ...pr(9603, 'merged'), activity }], false],
       ['closed with activity', [{ ...pr(9604, 'closed'), activity }], false],
+      ['unknown state with signals', [{ ...pr(9606), activity }], false],
     ];
     for (const [label, prs, expected] of cases) {
       const anchor = renderBadge(prs, true).querySelector('a');
       expect([
         label,
+        Boolean(anchor),
         anchor?.classList.contains(badgeStyles.openWithSignals),
-      ]).toEqual([label, expected]);
+      ]).toEqual([label, true, expected]);
     }
     const nonCompact = renderBadge(
       [{ ...pr(9605, 'open'), activity }],

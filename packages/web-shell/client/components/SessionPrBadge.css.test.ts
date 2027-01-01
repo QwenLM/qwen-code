@@ -58,3 +58,22 @@ describe('SessionPrBadge.module.css watchIconOnly scoping', () => {
     }
   });
 });
+
+describe('SessionPrBadge.module.css compact row boundary', () => {
+  it('hides the ordinary open glyph only at the 244px compact-row boundary', () => {
+    let foundThreshold = false;
+    const hiddenSelectors: string[] = [];
+
+    cssRoot.walkAtRules('container', (atRule) => {
+      if (tidy(atRule.params) !== 'compact-pr-row (max-width: 244px)') return;
+      foundThreshold = true;
+      atRule.walkRules((rule) => {
+        if (declMap(rule).get('display') !== 'none') return;
+        hiddenSelectors.push(...rule.selectors.map(tidy));
+      });
+    });
+
+    expect(foundThreshold).toBe(true);
+    expect(hiddenSelectors).toEqual(['.openWithSignals > svg']);
+  });
+});
