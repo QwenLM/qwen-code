@@ -17,7 +17,7 @@ class ManagedWorkspaceOrderStoreMySqlIT extends ManagedWorkspaceOrderStoreTest {
         DataSource source = database.source();
         Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
         ManagedSchema.validate(source);
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(30);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(31);
         return source;
     }
 
