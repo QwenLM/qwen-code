@@ -20,7 +20,7 @@ const operations = new Map([
   ['POST /workspaces/members/query', 'members.query'],
   ['POST /workspaces/members/set', 'members.set'],
   ['POST /workspaces/sessions/create', 'sessions.create'],
-  ['POST /workspaces/sessions/share', 'sessions.share'],
+  ['POST /workspaces/sessions/share', 'sessions.setSharing'],
   ['POST /workspaces/sessions/chat', 'sessions.chat'],
   ['POST /workspaces/sessions/cancel', 'sessions.cancel'],
 ]);
@@ -53,7 +53,14 @@ export function createTeamAudit() {
         if (role === 'OPERATOR') operation = 'members.grantOperator';
         if (role === 'NONE') operation = 'members.revoke';
       }
+      if (operation === 'sessions.setSharing') {
+        const shared = res.locals['teamShared'];
+        if (shared === true) operation = 'sessions.share';
+        if (shared === false) operation = 'sessions.unshare';
+      }
       const status = res.headersSent ? res.statusCode : undefined;
+      if (operation === 'auth.me' && status && status >= 200 && status < 300)
+        return;
       const { teamActorId, teamTargetActorId, teamWorkspaceId } = res.locals;
       records.unshift({
         timestamp: new Date().toISOString(),

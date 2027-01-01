@@ -133,6 +133,21 @@ it.each(['success', 'workspace', 'session', 'client', 'navigation'])(
   },
 );
 
+it('reports a submit error after the restored session has opened as a send failure', async () => {
+  const s = fixture();
+  const error = new Error('send failed');
+  s.actions.loadSession.mockImplementationOnce(async () => s.rerender(s.bound));
+  s.submit.mockImplementationOnce(() => {
+    throw error;
+  });
+  await act(async () => {
+    s.send();
+  });
+  expect(s.submit).toHaveBeenCalledOnce();
+  expect(s.failed).toHaveBeenCalledExactlyOnceWith(error, 'send');
+  expect(s.commit).not.toHaveBeenCalled();
+});
+
 it.each(['resolve', 'reject'])(
   'allows a fresh send after editing during a page lookup: %s',
   async (outcome) => {
@@ -184,7 +199,7 @@ it('requires manual recovery after a catalog page fails', async () => {
   await act(async () => {
     s.send();
   });
-  expect(s.failed).toHaveBeenCalledWith(error);
+  expect(s.failed).toHaveBeenCalledWith(error, 'restore');
   await act(async () => {
     s.send();
   });
@@ -225,6 +240,23 @@ it.each(['unknown', 'checkout', 'missing'])(
     expect(s.commit).not.toHaveBeenCalled();
   },
 );
+
+it('consumes the automatic attempt when the snapshot lookup fails', async () => {
+  const s = fixture();
+  s.client.listWorkspaceSessionsPage.mockRejectedValueOnce(
+    new Error('offline'),
+  );
+  await act(async () => {
+    s.send();
+  });
+  expect(s.failed).toHaveBeenCalledOnce();
+  expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledOnce();
+  await act(async () => {
+    s.send();
+  });
+  expect(s.client.listWorkspaceSessionsPage).toHaveBeenCalledOnce();
+  expect(s.actions.restoreWorktreeSession).not.toHaveBeenCalled();
+});
 
 it('hands off exactly one scoped client on repeated activation', async () => {
   const { result, actions, restored, connection } = fixture();
@@ -307,7 +339,7 @@ it('only allows an explicit retry after manual restore fails', async () => {
   const error = new Error('restore failed');
   actions.restoreWorktreeSession.mockRejectedValueOnce(error);
   await act(async () => result.current!.restore());
-  expect(failed).toHaveBeenCalledWith(error);
+  expect(failed).toHaveBeenCalledWith(error, 'restore');
   expect(result.current?.busy).toBe(false);
   await act(async () => {
     send();
@@ -316,4 +348,14 @@ it('only allows an explicit retry after manual restore fails', async () => {
   expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
   await act(async () => result.current!.restore());
   expect(actions.loadSession).toHaveBeenCalledOnce();
+});
+
+it('reports a load failure after a returned client as an open failure', async () => {
+  const { result, actions, failed } = fixture();
+  const error = new Error('open failed');
+  actions.loadSession.mockRejectedValueOnce(error);
+  await act(async () => result.current!.restore());
+  expect(failed).toHaveBeenCalledExactlyOnceWith(error, 'open');
+  expect(actions.restoreWorktreeSession).toHaveBeenCalledOnce();
+  expect(result.current?.busy).toBe(false);
 });

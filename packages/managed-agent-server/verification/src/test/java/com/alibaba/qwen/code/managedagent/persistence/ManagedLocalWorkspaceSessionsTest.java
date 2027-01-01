@@ -1,11 +1,15 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.api.ManagedLocalWorkspaceSessionsController;
+import com.alibaba.qwen.code.managedagent.api.TenantContextArgumentResolver;
+import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.BrokerSecurity;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellContentPart;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellExportPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellItem;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -19,6 +23,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import javax.sql.DataSource;
 
@@ -32,6 +37,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ManagedLocalWorkspaceSessionsTest {
     private static final TenantContext ADMIN = new TenantContext("tenant", "admin");
@@ -46,7 +53,7 @@ class ManagedLocalWorkspaceSessionsTest {
     private JdbcTemplate jdbc;
     private ManagedLocalWorkspaceSessions sessions;
     private ManagedLocalWorkspaceSessionsController controller;
-    private ManagedAgentStore store;
+    private ManagedAgentService agent;
     private ManagedLocalWorkspaceMembers members;
 
     protected DataSource dataSource() {
@@ -62,8 +69,12 @@ class ManagedLocalWorkspaceSessionsTest {
         jdbc = new ManagedSchemaJdbcTemplate(source);
         var manager = new DataSourceTransactionManager(source);
         var mapper = new ObjectMapper();
-        store = new ManagedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {},
-                new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules());
+        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
+        var rules = new SdkHarnessRules();
+        var store = new ManagedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {},
+                registry, new ManagedAgentProperties(), rules);
+        agent = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class),
+                mock(HarnessConnector.class), registry, rules);
         sessions = new ManagedLocalWorkspaceSessions(jdbc, manager, store, mapper);
         members = new ManagedLocalWorkspaceMembers(jdbc, manager);
         when(security.getMode()).thenReturn(BrokerSecurity.Mode.SIGNED);
@@ -132,16 +143,14 @@ class ManagedLocalWorkspaceSessionsTest {
         verifyNoInteractions(service);
         hidden(() -> controller.read(READER, READ));
         controller.share(CREATOR, SHARE);
-        var page = transcriptApi().read(READER, READ);
-        var items = (List<?>) page.get("items");
-        assertThat(items.size()).isEqualTo(2);
-        WebShellItem user = (WebShellItem) items.getFirst();
-        WebShellItem assistant = (WebShellItem) items.getLast();
-        assertThat(user.role()).isEqualTo("user");
-        assertThat(assistant.role()).isEqualTo("assistant");
-        assertThat(assistant.status()).isEqualTo("completed");
-        assertThat(assistant.content().getFirst().text()).isEqualTo("answer\n🙂");
-        assertThat(user.content().getFirst().text()).isEqualTo("你好");
+        var items = agent.recentTranscriptItems("tenant", "reader", "a", null, 10).items();
+        assertThat(items).hasSize(2);
+        assertThat(items.getLast().status()).isEqualTo("completed");
+        assertThat(transcriptApi().read(READER, READ)).containsEntry("items", List.of(
+                Map.of("itemId", items.getFirst().itemId(), "role", "user",
+                        "content", List.of(Map.of("type", "input_text", "text", "你好"))),
+                Map.of("itemId", items.getLast().itemId(), "role", "assistant",
+                        "content", List.of(Map.of("type", "output_text", "text", "answer\n🙂")))));
     }
 
     @Test
@@ -236,11 +245,39 @@ class ManagedLocalWorkspaceSessionsTest {
         verifyNoInteractions(service);
     }
 
+    @Test
+    void returnsOnlyRoleMatchedTextInTeamHttpResponse() throws Exception {
+        controller.share(CREATOR, SHARE);
+        var input = new WebShellContentPart("p1", "input_text", "question", 1, 1);
+        var output = new WebShellContentPart("p2", "output_text", "answer", 2, 2);
+        var mixed = List.of(input, output, new WebShellContentPart("p3", "reasoning", "private", 3, 3),
+                new WebShellContentPart("p4", "attachment", "file", 4, 4));
+        var items = List.of(item("u", "message", "user", mixed), item("a", "message", "assistant", mixed),
+                item("t", "tool_call", "assistant", mixed), item("r", "tool_result", "user", mixed),
+                item("s", "message", "system", mixed), item("n", "message", "assistant", List.of(input)));
+        when(service.recentTranscriptItems("tenant", "reader", "a", null, 10))
+                .thenReturn(new WebShellExportPage(items, "older", true, 10));
+        var mapper = new ObjectMapper();
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setCustomArgumentResolvers(new TenantContextArgumentResolver()).build();
+        var response = mvc.perform(post("/internal/managed-workspaces/v1/sessions/read")
+                        .requestAttr(TenantContextFilter.ATTRIBUTE, READER)
+                        .contentType("application/json").content(mapper.writeValueAsBytes(READ)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(mapper.readTree(response.getContentAsByteArray())).isEqualTo(mapper.readTree("""
+                {"items":[
+                  {"itemId":"u","role":"user","content":[{"type":"input_text","text":"question"}]},
+                  {"itemId":"a","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+                ],"hasMore":true,"nextCursor":"older"}
+                """));
+    }
+
+    private static WebShellItem item(String id, String type, String role, List<WebShellContentPart> content) {
+        return new WebShellItem(id, "a", "turn", type, role, "completed", content,
+                Map.of("arguments", "private"), 1, 2, 0, 0);
+    }
+
     private ManagedLocalWorkspaceSessionsController transcriptApi() {
-        var registry = new JdbcManagedWorkspaceRegistry(jdbc);
-        var rules = new SdkHarnessRules();
-        var agent = new ManagedAgentService(store, new RequestDigests(), mock(HarnessCoordinator.class),
-                mock(HarnessConnector.class), registry, rules);
         return new ManagedLocalWorkspaceSessionsController(sessions, agent, security, "tenant", "true");
     }
 
@@ -253,17 +290,19 @@ class ManagedLocalWorkspaceSessionsTest {
         for (int i = 1; i <= 2; i++) {
             jdbc.update("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id, item_type, item_role,"
                     + " item_status, attributes_json, first_sequence, last_sequence, gmt_create, gmt_modified, parts_json)"
-                    + " VALUES ('tenant', 'a', ?, 'turn', 'message', 'assistant', 'completed', '{}', ?, ?, 0, 0, '[]')",
-                    "item" + i, i, i);
+                    + " VALUES ('tenant', 'a', ?, 'turn', 'message', 'assistant', 'completed', '{}', ?, ?, 0, 0, ?)",
+                    "item" + i, i, i, i == 2 ? "[]" : "[{\"partId\":\"p\",\"type\":\"output_text\",\"text\":\"older\"}]");
         }
         var page = api.read(READER, Map.of("workspaceId", "w", "sessionId", "a", "limit", 1));
         assertThat(page).containsOnlyKeys("items", "hasMore", "nextCursor").containsEntry("hasMore", true);
-        assertThat(page.get("items")).isEqualTo(List.of(new WebShellItem("item2", "a", "turn", "message",
-                "assistant", "completed", List.of(), Map.of(), 2, 2, 0, 0)));
+        assertThat(page.get("items")).isEqualTo(List.of());
+        assertThat(agent.recentTranscriptItems("tenant", "reader", "a", null, 1).items())
+                .containsExactly(new WebShellItem("item2", "a", "turn", "message", "assistant", "completed",
+                        List.of(), Map.of(), 2, 2, 0, 0));
         var next = Map.of("workspaceId", "w", "sessionId", "a", "limit", 1, "cursor", page.get("nextCursor"));
         assertThat(api.read(READER, next)).containsEntry("hasMore", false).containsEntry("nextCursor", null)
-                .containsEntry("items", List.of(new WebShellItem("item1", "a", "turn", "message",
-                        "assistant", "completed", List.of(), Map.of(), 1, 1, 0, 0)));
+                .containsEntry("items", List.of(Map.of("itemId", "item1", "role", "assistant",
+                        "content", List.of(Map.of("type", "output_text", "text", "older")))));
         members.set(ADMIN, "w", "reader", "NONE");
         hidden(() -> api.read(READER, next));
     }

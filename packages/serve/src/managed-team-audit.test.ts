@@ -4,10 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { once } from 'node:events';
 import express from 'express';
 import request from 'supertest';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { createTeamAudit } from './managed-team-audit.js';
+
+async function listen(app: express.Express) {
+  // Passing the app directly to Supertest opens a new port for every poll.
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  onTestFinished(
+    () => new Promise<void>((resolve) => server.close(() => resolve())),
+  );
+  return request(server);
+}
 
 it('records share changes but not session browsing or private fields', async () => {
   const audit = createTeamAudit();
@@ -17,6 +28,7 @@ it('records share changes but not session browsing or private fields', async () 
     app.post(path, (_req, res) => {
       res.locals['teamActorId'] = 'member';
       res.locals['teamWorkspaceId'] = 'ws';
+      res.locals['teamShared'] = true;
       res.json({ content: 'private' });
     });
     await request(app)
@@ -37,6 +49,27 @@ it('records share changes but not session browsing or private fields', async () 
   ]);
 });
 
+it('retains login and failed authentication across successful status polls', async () => {
+  const audit = createTeamAudit();
+  const app = express().use(audit.observe);
+  app.post('/auth/login', (_req, res) => res.sendStatus(200));
+  app.get('/auth/me', (req, res) =>
+    res.sendStatus(req.headers.authorization ? 200 : 401),
+  );
+  const api = await listen(app);
+  await api.post('/auth/login').expect(200);
+  await api.get('/auth/me').expect(401);
+  for (let i = 0; i < 201; i++) {
+    await api.get('/auth/me').auth('test', { type: 'bearer' }).expect(200);
+  }
+  expect(
+    audit.recent().map(({ operation, status }) => [operation, status]),
+  ).toEqual([
+    ['auth.me', 401],
+    ['auth.login', 200],
+  ]);
+});
+
 it('keeps only the newest 200 records per instance', async () => {
   const audit = createTeamAudit();
   const app = express().use(audit.observe);
@@ -45,7 +78,7 @@ it('keeps only the newest 200 records per instance', async () => {
     res.locals['teamActorId'] = String(++id);
     res.sendStatus(200);
   });
-  const api = request(app);
+  const api = await listen(app);
   for (let i = 0; i < 201; i++) await api.post('/auth/login').expect(200);
   const records = audit.recent();
   expect(records).toHaveLength(200);

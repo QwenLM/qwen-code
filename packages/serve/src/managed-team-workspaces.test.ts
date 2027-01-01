@@ -95,21 +95,34 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
     await post('sessions/share', m, { ...session, shared: 'false' }).expect(
       400,
     );
-    expect(fetch).not.toHaveBeenCalled();
-    await post('members/set', a, grant).expect(200);
-    await post('query', m, { limit: 50 }).expect(200);
     await post('sessions/create', m, {
       idempotencyKey,
       workspaceId: 'w',
-    }).expect(200);
+      cwdRelative: '.',
+    }).expect(400);
+    expect(fetch).not.toHaveBeenCalled();
+    await post('members/set', a, grant).expect(200);
+    await post('query', m, { limit: 50 }).expect(200);
+    const selection = { workspaceId: 'w', idempotencyKey };
+    fetch.mockResolvedValueOnce(
+      Response.json({ workspaceId: 'w', defaultCwdRelative: 'example' }),
+    );
+    await post('sessions/create', m, selection).expect(200);
+    expect(String(fetch.mock.calls[2][0])).toBe(
+      'http://127.0.0.1:12345/api/agent/web-shell/v1/workspaces/get',
+    );
+    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
+      workspaceId: 'w',
+    });
     expect(
       fetch.mock.calls.map(([, init]) =>
         new Headers(init?.headers).get('X-Qwen-Actor-Id'),
       ),
-    ).toEqual([admin.actorId, member.actorId, member.actorId]);
-    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
+    ).toEqual([admin.actorId, member.actorId, member.actorId, member.actorId]);
+    expect(String(fetch.mock.calls[3][0])).toContain('/sessions/create');
+    expect(JSON.parse(String(fetch.mock.calls[3][1]?.body))).toEqual({
       agentId: 'qwen-code',
-      workspace: { workspaceId: 'w' },
+      workspace: { workspaceId: 'w', cwdRelative: 'example' },
       idempotencyKey,
     });
     fetch.mockResolvedValueOnce(
@@ -166,16 +179,69 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
       );
       expect(JSON.parse(String(init?.body))).toEqual(body);
     }
+    await post('sessions/share', m, { ...session, shared: false }).expect(200);
+    const page = {
+      items: [
+        {
+          itemId: 'u',
+          role: 'user',
+          content: [{ type: 'input_text', text: 'Question' }],
+        },
+        {
+          itemId: 'a',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Answer' }],
+        },
+      ],
+      hasMore: true,
+      nextCursor: 'older',
+    };
+    fetch.mockResolvedValueOnce(Response.json(page));
+    await post('sessions/read', m, { ...session, limit: 20 }).expect(200, page);
     const recent = await api
       .get('/team/audit')
       .auth(a, { type: 'bearer' })
       .expect(200);
-    expect(recent.body.records[0]).toMatchObject({
-      operation: 'sessions.share',
+    const sharing = {
+      timestamp,
       actorId: member.actorId,
       workspaceId: 'w',
-    });
+      status: 200,
+      outcome: 'allowed',
+    };
+    expect(recent.body.records.slice(0, 2)).toEqual([
+      { ...sharing, operation: 'sessions.unshare' },
+      { ...sharing, operation: 'sessions.share' },
+    ]);
+    expect(recent.body.records).toContainEqual(
+      expect.objectContaining({
+        operation: 'sessions.setSharing',
+        status: 400,
+      }),
+    );
     expect(recent.text).not.toContain(session.sessionId);
+
+    fetch.mockClear();
+    fetch.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await post('sessions/create', m, selection).expect(404);
+    for (const result of [
+      { workspaceId: 'other', defaultCwdRelative: '.' },
+      { workspaceId: 'w' },
+    ]) {
+      fetch.mockResolvedValueOnce(Response.json(result));
+      await post('sessions/create', m, selection).expect(502);
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+    fetch.mockImplementationOnce(async () => {
+      await api
+        .post('/team/auth/logout')
+        .auth(m, { type: 'bearer' })
+        .send({})
+        .expect(204);
+      return Response.json({ workspaceId: 'w', defaultCwdRelative: 'example' });
+    });
+    await post('sessions/create', m, selection).expect(401);
+    expect(fetch).toHaveBeenCalledTimes(4);
   } finally {
     fetch.mockRestore();
   }

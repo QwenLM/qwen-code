@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
@@ -12,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -20,6 +22,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +39,7 @@ class ManagedLocalWorkspaceMembersTest {
     private static final TenantContext OWNER = new TenantContext("tenant", "admin");
     private JdbcTemplate jdbc;
     private ManagedLocalWorkspaceMembers members;
+    private WorkspaceStorageGuard guard;
 
     protected DataSource dataSource() {
         var source = new DriverManagerDataSource("jdbc:h2:mem:members-" + UUID.randomUUID()
@@ -57,12 +62,16 @@ class ManagedLocalWorkspaceMembersTest {
                 + " ('foreign', 'w', 'member', 'OWNER')");
     }
 
+    private static MockEnvironment teamEnvironment() {
+        var env = new MockEnvironment().withProperty("QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED", "true");
+        env.setActiveProfiles("managed-local");
+        return env;
+    }
+
     @Test
     void teamSessionsArePrivateForBothRolesUntilShared() {
         members.set(OWNER, "w", "member", "OPERATOR");
-        var env = new MockEnvironment().withProperty("QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED", "true");
-        env.setActiveProfiles("managed-local");
-        var store = store(env);
+        var store = store(teamEnvironment());
         String admin = create(store, "admin");
         String member = create(store, "member");
         assertThat(store.listSessions("tenant", "admin", null, null, 10).sessions())
@@ -100,11 +109,102 @@ class ManagedLocalWorkspaceMembersTest {
     }
 
     private String create(ManagedAgentStore store, String actor) {
+        return create(store, actor, new WorkspaceSelection("w", "."));
+    }
+
+    private String create(ManagedAgentStore store, String actor, WorkspaceSelection selection) {
         var command = SessionCreationCommand.builder().tenantId("tenant").actorId(actor)
                 .idempotencyKey(actor).requestDigest("digest-" + actor).agentId("qwen-code")
-                .selection(new WorkspaceSelection("w", ".")).build();
+                .selection(selection).build();
         var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
         return tx.execute(status -> store.insertWorkspaceSessionCommand(command).sessionId());
+    }
+
+    @Test
+    void removalClosesOnlyRevokedEmptyPrivateSessions(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        String session = create(sessions, "member", new WorkspaceSelection(workspace, "."));
+        assertBlocked(creation, workspace);
+        members.set(OWNER, workspace, "member", "NONE");
+        assertThat(sessions.listSessions("tenant", "admin", null, null, 10).sessions()).isEmpty();
+        assertThat(sessions.listSessions("tenant", "member", null, null, 10).sessions()).isEmpty();
+        assertThatThrownBy(() -> creation.remove("foreign", "admin", workspace)).isInstanceOf(ManagedAgentException.class);
+        assertThatThrownBy(() -> creation.remove("tenant", "member", workspace)).isInstanceOf(ManagedAgentException.class);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("ACTIVE");
+        var actions = creation.actions("tenant", "admin", List.of(workspace)).get(workspace);
+        assertThat(actions.blocked()).isFalse();
+        assertThat(actions.remove()).isTrue();
+        creation.remove("tenant", "admin", workspace);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("CLOSED");
+        assertThat(sessions.requireSession("tenant", session).ownerOnly()).isTrue();
+    }
+
+    @Test
+    void tasksAndCompletedTurnsStillBlockRemovalAfterRevocation(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        var sessions = store(teamEnvironment());
+        String workspace = creation.create("tenant", "admin", "Project", "project").workspaceId();
+        var selection = new WorkspaceSelection(workspace, ".");
+        members.set(OWNER, workspace, "member", "OPERATOR");
+        String session = create(sessions, "member", selection);
+        members.set(OWNER, workspace, "member", "NONE");
+        members.set(OWNER, workspace, "second", "OPERATOR");
+        String empty = create(sessions, "second", selection);
+        members.set(OWNER, workspace, "second", "NONE");
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain, record_id, revision,"
+                + " record_resource_id, task_kind, task_state, gmt_create) VALUES ('tenant', ?, ?, 'child_run', 'run',"
+                + " 1, 'resource', 'child_agent', 'running', 1)", workspace, session);
+        assertBlocked(creation, workspace);
+        assertThat(sessions.requireSession("tenant", empty).status()).isEqualTo("ACTIVE");
+        jdbc.update("DELETE FROM ma_session_record WHERE tenant_id = 'tenant' AND session_id = ?", session);
+        jdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                + " gmt_create, gmt_modified) VALUES ('tenant', ?, 'turn', 'prompt', '[]', ?, 'COMPLETED', 1, 1)",
+                session, "d".repeat(71));
+        assertBlocked(creation, workspace);
+        assertThat(sessions.requireSession("tenant", session).status()).isEqualTo("ACTIVE");
+        assertThat(sessions.requireSession("tenant", empty).status()).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void memberSessionPersistsTheSelectedWorkspaceDefault(@TempDir Path temp) throws Exception {
+        var creation = creation(temp);
+        String parent = creation.create("tenant", "admin", "Parent", "parent").workspaceId();
+        String storage = jdbc.queryForObject("SELECT storage_id FROM ma_workspace WHERE tenant_id = 'tenant'"
+                + " AND workspace_id = ?", String.class, parent);
+        Files.createDirectory(guard.createdStorageRoot("tenant", storage).resolve("example"));
+        String child = creation.create("tenant", "admin", "Child", "child", parent, "example").workspaceId();
+        members.set(OWNER, child, "member", "OPERATOR");
+        var selected = new JdbcManagedWorkspaceRegistry(jdbc).findReadable("tenant", "member", child);
+        var sessions = store(teamEnvironment());
+        String session = create(sessions, "member", new WorkspaceSelection(child, selected.defaultCwdRelative()));
+        assertThat(sessions.requireSession("tenant", session).workspace().getCwdRelative()).isEqualTo("example");
+    }
+
+    private void assertBlocked(WorkspaceCreationStore creation, String workspace) {
+        assertThat(creation.actions("tenant", "admin", List.of(workspace)).get(workspace).blocked()).isTrue();
+        assertThatThrownBy(() -> creation.remove("tenant", "admin", workspace))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(409));
+    }
+
+    private WorkspaceCreationStore creation(Path temp) throws Exception {
+        var properties = new ManagedAgentProperties();
+        properties.setEnvironment(teamEnvironment());
+        var runtime = properties.getRuntimeBroker();
+        runtime.setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
+        runtime.setStateDirectory(Files.createDirectory(temp.resolve("runtime")).toRealPath().toString());
+        runtime.setVerifiedWorkspaceRecoveryEnabled(true);
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        guard = new WorkspaceStorageGuard(jdbc, manager, properties, path -> {
+            var attributes = Files.readAttributes(path, "unix:dev,ino");
+            return new StorageIdentityReader.Identity(path.toString(), "a".repeat(64),
+                    Long.toUnsignedString(((Number) attributes.get("dev")).longValue()),
+                    Long.toUnsignedString(((Number) attributes.get("ino")).longValue()), "2026-10-15T00:00:00.123456789Z");
+        });
+        return new WorkspaceCreationStore(jdbc, manager, guard, new JdbcManagedWorkspaceRegistry(jdbc),
+                properties, new ObjectMapper(), Clock.systemUTC());
     }
 
     @Test
