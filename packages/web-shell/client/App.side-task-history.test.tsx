@@ -139,6 +139,38 @@ it('requests 50-row pages so continuation remains reachable', async () => {
   expect(call?.[1]?.pageSize).toBe(50);
 });
 
+it('keeps a restored task beyond the first active page visible', async () => {
+  await setup();
+  const archivedTask = {
+    sessionId: second.sessionId,
+    title: second.displayName,
+    workspaceCwd: '/tmp/project',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const unarchiveSessionsData = vi.fn(async () => ({
+    unarchived: [archivedTask.sessionId],
+    alreadyActive: [],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [],
+  }));
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    unarchiveSessionsData,
+  });
+  const props = testState.latestArtifactPanelProps!;
+  await act(async () => {
+    await props.onUnarchiveSideTasks!([archivedTask]);
+    await flush();
+  });
+  expect(unarchiveSessionsData).toHaveBeenCalledExactlyOnceWith([
+    archivedTask.sessionId,
+  ]);
+  expect(
+    testState.latestArtifactPanelProps?.sideTasks?.map((row) => row.title),
+  ).toEqual(['Alpha', 'Beta']);
+});
+
 it('retains results on failure, retries the same page once and stops a repeated cursor', async () => {
   const { more } = await setup();
   more.mockRejectedValueOnce(new Error('offline'));

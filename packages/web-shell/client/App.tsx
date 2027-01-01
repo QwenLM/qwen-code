@@ -14645,6 +14645,7 @@ export function App({
     async (sideTasks: readonly SideTaskListItem[]) => {
       if (!sideTaskRestoreAvailable) return;
       if (sideTasks.length === 0) return;
+      const originParentSessionId = connection.sessionId;
       const idsByWorkspace = new Map<string | undefined, string[]>();
       for (const sideTask of sideTasks) {
         const key = sideTask.workspaceCwd?.trim()
@@ -14671,7 +14672,42 @@ export function App({
           ...results.flatMap((result) => result.alreadyActive),
         ]);
         if (restored.size > 0) {
-          refreshSideTaskCatalog();
+          const restoredItems = sideTasks.filter((sideTask) =>
+            restored.has(sideTask.sessionId),
+          );
+          if (refreshSideTaskCatalog() && restoredItems.length > 0) {
+            for (const sideTask of restoredItems) {
+              optimisticSideTaskIdsRef.current.add(sideTask.sessionId);
+            }
+            setSideTaskCatalog((catalog) => {
+              if (
+                catalog.parentSessionId !== undefined &&
+                catalog.parentSessionId !== originParentSessionId
+              ) {
+                return catalog;
+              }
+              const items = [...catalog.items];
+              for (const sideTask of restoredItems) {
+                if (
+                  items.some((item) => item.sessionId === sideTask.sessionId)
+                ) {
+                  continue;
+                }
+                const restoredItem = { ...sideTask, archivable: false };
+                const updatedAt = Date.parse(sideTask.updatedAt ?? '') || 0;
+                const index = items.findIndex(
+                  (item) => (Date.parse(item.updatedAt ?? '') || 0) < updatedAt,
+                );
+                if (index === -1) items.push(restoredItem);
+                else items.splice(index, 0, restoredItem);
+              }
+              return {
+                ...catalog,
+                parentSessionId: originParentSessionId,
+                items,
+              };
+            });
+          }
           refreshSideTaskArchive(restored);
         }
         const errorMessages = [
@@ -14700,9 +14736,12 @@ export function App({
       }
     },
     [
+      connection.sessionId,
+      optimisticSideTaskIdsRef,
       refreshSideTaskArchive,
       refreshSideTaskCatalog,
       reportError,
+      setSideTaskCatalog,
       sideTaskRestoreAvailable,
       t,
       workspace.client,
