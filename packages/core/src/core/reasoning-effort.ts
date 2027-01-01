@@ -149,12 +149,20 @@ export function getGptReasoningCapabilities(model: string | undefined):
     case 'gpt-6-sol':
     case 'gpt-6.1-terra':
       return {
-        efforts: ['low', 'medium', 'high', 'xhigh'],
+        efforts: REASONING_EFFORT_TIERS,
         defaultEffort: 'medium',
         defaultEnabled: true,
         thinkingMandatory: false,
       };
     case 'gpt-6.1-sol':
+      return {
+        efforts: REASONING_EFFORT_TIERS,
+        defaultEffort: 'medium',
+        defaultEnabled: true,
+        thinkingMandatory: true,
+      };
+    // The published GPT-6.2 model pages do not list an effort ladder; keep
+    // their documented xhigh ceiling until the top tier is confirmed.
     case 'gpt-6.2-astra':
     case 'gpt-6.2-sol':
       return {

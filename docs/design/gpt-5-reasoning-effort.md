@@ -42,12 +42,14 @@ named variant, and provider prefixes, while leaving bare `gpt-6`, `gpt-6.1`,
 and `gpt-6.2` (including bare patch versions such as `gpt-6.2.1`) as well as
 unknown suffixes unrecognized.
 GPT-6 Astra (`gpt-6-astra`) supports all five tiers (`low` through `max`),
-requires thinking, and starts enabled at `medium`. The other recognized
-GPT-6 / 6.1 / 6.2 variants cap at
-`xhigh` (`low`, `medium`, `high`, `xhigh`) and start enabled at `medium`:
-`gpt-6-luna`, `gpt-6-sol`, and `gpt-6.1-terra` allow disabling (`none`), while
-`gpt-6.1-sol`, `gpt-6.2-astra`, and `gpt-6.2-sol` require thinking and reject
-off. The shared helper covers both GPT generations.
+requires thinking, and starts enabled at `medium`. The published GPT-6 Luna,
+GPT-6 Sol, GPT-6.1 Terra, and GPT-6.1 Sol model pages list the same five
+tiers, and all of them start enabled at `medium`: `gpt-6-luna`, `gpt-6-sol`,
+and `gpt-6.1-terra` allow disabling (`none`), while `gpt-6.1-sol` requires
+thinking and rejects off. The GPT-6.2 variants (`gpt-6.2-astra`,
+`gpt-6.2-sol`) also require thinking, but their published model pages do not
+list an effort ladder, so they keep the `xhigh` ceiling
+(`low`, `medium`, `high`, `xhigh`) until the top tier is confirmed. The shared helper covers both GPT generations.
 The pipeline's mandatory-thinking check must consume the same capabilities
 for the wire model, including flat disable values and automatic OpenRouter
 off requests.
