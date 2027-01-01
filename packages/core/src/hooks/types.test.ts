@@ -10,6 +10,7 @@ import {
   createHookOutput,
   isBlockingHookOutput,
   DefaultHookOutput,
+  PreToolUseHookOutput,
   UserPromptExpansionHookOutput,
   HookEventName,
   isToolArtifactLike,
@@ -233,13 +234,55 @@ describe('isBlockingHookOutput', () => {
     ).toBe(false);
   });
 
-  it('ignores malformed PermissionRequest hookSpecificOutput', () => {
-    expect(
-      isBlockingHookOutput('PermissionRequest', {
-        hookSpecificOutput: 'invalid' as unknown as Record<string, unknown>,
-      }),
-    ).toBe(false);
-  });
+  it.each([
+    ['missing behavior', { hookSpecificOutput: { decision: {} } }],
+    [
+      'non-allow behavior',
+      { hookSpecificOutput: { decision: { behavior: 'ask' } } },
+    ],
+    [
+      'top-level deny with empty decision',
+      { decision: 'deny', hookSpecificOutput: { decision: {} } },
+    ],
+  ] as const)(
+    'treats a PermissionRequest decision with %s as blocking',
+    (_, data) => {
+      expect(isBlockingHookOutput('PermissionRequest', data)).toBe(true);
+    },
+  );
+
+  it.each(['invalid', null])(
+    'ignores malformed PermissionRequest hookSpecificOutput (%s)',
+    (value) => {
+      expect(
+        isBlockingHookOutput('PermissionRequest', {
+          hookSpecificOutput: value as unknown as Record<string, unknown>,
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it.each(['invalid', null])(
+    'ignores malformed PreToolUse hookSpecificOutput (%s)',
+    (value) => {
+      const hookSpecificOutput = value as unknown as Record<string, unknown>;
+      expect(isBlockingHookOutput('PreToolUse', { hookSpecificOutput })).toBe(
+        false,
+      );
+      expect(
+        isBlockingHookOutput('PreToolUse', {
+          decision: 'deny',
+          hookSpecificOutput,
+        }),
+      ).toBe(true);
+      expect(
+        new PreToolUseHookOutput({
+          hookSpecificOutput,
+          reason: 'fallback',
+        }).getPermissionDecisionReason(),
+      ).toBe('fallback');
+    },
+  );
 
   it('blocks on decision: block for other events', () => {
     expect(isBlockingHookOutput('Stop', { decision: 'block' })).toBe(true);

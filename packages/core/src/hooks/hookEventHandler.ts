@@ -175,7 +175,9 @@ function blockedReasonOf(
   const reason =
     output instanceof PreToolUseHookOutput
       ? output.getPermissionDecisionReason()
-      : output.stopReason || output.reason;
+      : output instanceof PermissionRequestHookOutput
+        ? output.getDenyMessage() || output.stopReason || output.reason
+        : output.stopReason || output.reason;
   return reason || undefined;
 }
 

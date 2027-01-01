@@ -2725,6 +2725,27 @@ describe('HookEventHandler', () => {
       });
     });
 
+    it('reports PermissionRequest deny message as blockedReason', async () => {
+      runWith([commandHook('policy')], {
+        success: true,
+        outcome: 'success',
+        output: {
+          hookSpecificOutput: {
+            decision: { behavior: 'deny', message: 'denied by policy' },
+          },
+        },
+      });
+      await hookEventHandler.firePermissionRequestEvent(
+        'write_file',
+        {},
+        PermissionMode.Default,
+      );
+      expect(firstEnd()).toMatchObject({
+        outcome: 'blocked',
+        blockedReason: 'denied by policy',
+      });
+    });
+
     it("carries the hook's own systemMessage and exit code on end", async () => {
       await fireWith([commandHook('warn')], {
         success: false,

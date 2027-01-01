@@ -559,8 +559,9 @@ export function isBlockingHookOutput(
     return output.isDenied();
   }
   if (output instanceof PermissionRequestHookOutput) {
-    return output.getPermissionDecision()
-      ? output.isPermissionDenied()
+    const decision = output.getPermissionDecision();
+    return decision
+      ? decision.behavior !== 'allow'
       : output.isBlockingDecision();
   }
   return output.isBlockingDecision();
@@ -670,7 +671,8 @@ export class PreToolUseHookOutput extends DefaultHookOutput {
    */
   getPermissionDecision(): 'allow' | 'deny' | 'ask' | undefined {
     if (
-      this.hookSpecificOutput &&
+      typeof this.hookSpecificOutput === 'object' &&
+      this.hookSpecificOutput !== null &&
       'permissionDecision' in this.hookSpecificOutput
     ) {
       const decision = this.hookSpecificOutput['permissionDecision'];
@@ -696,7 +698,8 @@ export class PreToolUseHookOutput extends DefaultHookOutput {
    */
   getPermissionDecisionReason(): string | undefined {
     if (
-      this.hookSpecificOutput &&
+      typeof this.hookSpecificOutput === 'object' &&
+      this.hookSpecificOutput !== null &&
       'permissionDecisionReason' in this.hookSpecificOutput
     ) {
       const reason = this.hookSpecificOutput['permissionDecisionReason'];
