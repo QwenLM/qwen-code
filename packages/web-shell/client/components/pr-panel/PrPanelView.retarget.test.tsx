@@ -12,10 +12,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
-import {
-  StackCatalogSessionsContext,
-  resetSessionPrStackContextMemoryForTests,
-} from '../sidebar/session-pr-stack-context';
+import { StackCatalogSessionsContext } from '../sidebar/session-pr-stack-context';
 import { PrPanelView } from './PrPanelView';
 import {
   SAMPLE_HEAD_SHA,
@@ -190,7 +187,6 @@ afterEach(async () => {
   document.body.innerHTML = '';
   workspaceGitHubPullRequestFiles.mockReset();
   workspaceJsonRequest.mockReset();
-  resetSessionPrStackContextMemoryForTests();
   workspaceMockState.features = [
     'workspace_github_pr_decision',
     'workspace_github_pr_actions',
