@@ -79,6 +79,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsSameWorkspaceWorktreeDelegation() {
+        return call(delegate::supportsSameWorkspaceWorktreeDelegation);
+    }
+
+    @Override
     public boolean supportsAutoApproval() {
         return call(delegate::supportsAutoApproval);
     }

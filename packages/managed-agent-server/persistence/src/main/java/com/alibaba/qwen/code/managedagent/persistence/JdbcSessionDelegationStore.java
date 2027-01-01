@@ -6,10 +6,12 @@ import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -127,7 +129,7 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
     @Transactional
     public Admission admitTurn(String tenantId, DelegationOrigin origin, String actorId,
             Supplier<Admission> admission) {
-        requireSource(jdbc, tenantId, origin, actorId, null);
+        requireSource(jdbc, tenantId, origin, actorId, null, null);
         Admission admitted = admission.get();
         requireTarget(jdbc, tenantId, origin, admitted);
         recordTarget(jdbc, tenantId, origin, actorId, TARGETED_TURN, admitted.turnId(), "targetSessionId",
@@ -143,8 +145,30 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
         }
     }
 
+    @Override
+    public ContextBinding localProject(String tenant, String session) {
+        return localProject(jdbc, tenant, session, false);
+    }
+
+    private static ContextBinding localProject(JdbcTemplate jdbc, String tenant, String session, boolean lock) {
+        var rows = jdbc.query("SELECT s.workspace_id, s.workspace_generation, s.workspace_storage_id,"
+                + " s.cwd_relative, s.context_config_ref, s.context_revision FROM ma_session s"
+                + " JOIN ma_workspace w ON w.tenant_id = s.tenant_id AND w.workspace_id = s.workspace_id"
+                + " AND w.workspace_generation = s.workspace_generation AND w.storage_id = s.workspace_storage_id"
+                + " JOIN ma_storage st ON st.tenant_id = s.tenant_id AND st.storage_id = w.storage_id"
+                + " WHERE s.tenant_id = ? AND s.session_id = ? AND w.state = 'ACTIVE' AND st.storage_kind = 'LOCAL'"
+                + " AND w.workspace_kind = 'ROOT' AND st.registration_state = 'REGISTERED'"
+                + " AND st.fence_operation_id IS NULL AND s.cwd_relative IS NOT NULL AND s.context_revision = 1"
+                + " AND s.context_config_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ma_session_worktree t"
+                + " WHERE t.tenant_id = s.tenant_id AND t.session_id = s.session_id)"
+                + (lock ? JdbcLockClauses.share(jdbc) : ""),
+                (row, index) -> new ContextBinding(tenant, row.getString(1), row.getLong(2), row.getString(3),
+                        row.getString(4), row.getString(5), row.getLong(6)), tenant, session);
+        return rows.size() == 1 ? rows.getFirst() : null;
+    }
+
     static void requireSource(JdbcTemplate jdbc, String tenant, DelegationOrigin origin, String actor,
-            String creationMode) {
+            String creationMode, Plan worktree) {
         var binding = origin.binding();
         boolean followUp = creationMode == null;
         if (binding == null || followUp != (binding.targetSessionId() != null)
@@ -164,7 +188,12 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
         if (source == null || !source.mayDelegate() || isDelegatedTurn(jdbc, tenant, session, prompt)) {
             throw new ManagedAgentException(409, "delegation_unavailable", "The source cannot delegate work.");
         }
-        if (source.workspaceId().equals(binding.targetWorkspaceId())) {
+        boolean local = source.workspaceId().equals(binding.targetWorkspaceId());
+        var project = origin.localProject();
+        if (local != (project != null) || local != (worktree != null)
+                || local && (followUp || worktree.isSsh() || worktree.baseRef() != null
+                || StringUtils.isAnyBlank(worktree.storageIdentity(), worktree.commonIdentity(), worktree.baseCommit())
+                || !project.equals(worktree.source()) || !project.equals(localProject(jdbc, tenant, session, true)))) {
             throw new ManagedAgentException(409, "delegation_same_workspace", "The destination is this Workspace.");
         }
         List<String> actors = actors(jdbc, tenant, session, prompt);
@@ -191,6 +220,14 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
             String actor, Admission admitted) {
         if (origin != null) {
             requireTarget(jdbc, tenant, origin, admitted);
+            if (origin.localProject() != null) {
+                var tree = JdbcSessionWorktreeStore.find(jdbc, tenant, admitted.sessionId());
+                if (tree == null || !origin.localProject().equals(tree.plan().source())
+                        || !jdbc.queryForList("SELECT cwd_relative FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                                String.class, tenant, admitted.sessionId()).equals(List.of(tree.plan().cwdRelative()))) {
+                    throw new ManagedAgentException(409, "worktree_source_changed", "The checkout binding changed.");
+                }
+            }
             recordTarget(jdbc, tenant, origin, actor, admitted.sessionId(), admitted.turnId());
         }
     }

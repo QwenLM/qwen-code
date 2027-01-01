@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
+import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegatedApprovalMode;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
@@ -9,16 +11,25 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationMod
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
+import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -42,6 +53,10 @@ import static org.mockito.Mockito.when;
         "qwen.managed-agent.harness.enabled=false"
 })
 class SessionDelegationDispatchTest extends SessionDelegationFixture {
+    // The fixture drives real worktrees explicitly, including the pre-READY rejection window.
+    @MockitoBean(name = "sessionWorktreeScheduler")
+    private ThreadPoolTaskScheduler worktreeScheduler;
+
     @Test
     void createsAnOrdinaryTargetSessionOnceAndKeepsAnsweringWithIt() {
         String session = delegating();
@@ -115,6 +130,99 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertThat(turnsOf(original.sessionId())).containsExactly(original.turnId(), next.targetTurnId());
         assertThat(sessionsOf(workspace)).containsExactly(original.sessionId());
         assertThat(store.requireSession(tenant, original.sessionId()).workspace().getCwdRelative()).isEqualTo(".");
+    }
+
+    @Test
+    void isolatedLocalDispatchPinsHeadAndReplaysWithoutAnotherCheckout(@TempDir Path temp) throws Exception {
+        var broker = properties.getRuntimeBroker();
+        broker.setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
+        broker.setVerifiedWorkspaceRecoveryEnabled(true);
+        broker.setEnabled(true);
+        broker.setSessionWorktreesEnabled(true);
+        broker.setDurableLocalProcess(true);
+        broker.setProvisioner("local-process");
+        broker.setBoundSessionIsolationClass("session");
+        properties.getHarness().setCrossWorkspaceDelegationEnabled(false);
+        properties.getHarness().setSameWorkspaceWorktreeDelegationEnabled(true);
+        broker.setWorkspaceMounts(List.of());
+        when(harness.supportsSameWorkspaceWorktreeDelegation()).thenReturn(true);
+        var guard = new WorkspaceStorageGuard(jdbc, transactions, properties,
+                path -> new StorageIdentityReader.Identity(path.toString(), tenant, "1", "2", "birth"));
+        String workspace = new WorkspaceCreationStore(jdbc, transactions, guard, registry, properties, json, Clock.systemUTC())
+                .create(tenant, OWNER, "Local", "create").workspaceId();
+        var trees = VerificationFixtures.configure(new JdbcSessionWorktreeStore(jdbc, transactions, registry, guard));
+        var digests = new RequestDigests();
+        store = transactional(new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, registry, properties,
+                new SdkHarnessRules(), new LocalWorktreeFiles(), new JdbcManagedSessionSkills(jdbc, json, digests, null),
+                null, null, definitions, trees, null));
+        sessions = new ManagedAgentService(store, digests, org.mockito.Mockito.mock(HarnessCoordinator.class), harness,
+                registry, new SdkHarnessRules());
+        dispatches = new SessionDelegationService(writers, delegations, records, sessions, store, registry, harness,
+                properties, json);
+        Path root = trees.source(tenant, OWNER, new WorkspaceSelection(workspace, ".")).root();
+        Path project = Files.createDirectory(root.resolve("project"));
+        git(project, "init", "-b", "main");
+        Files.writeString(project.resolve("file"), "committed");
+        git(project, "add", "file");
+        git(project, "commit", "-m", "base");
+        String base = git(project, "rev-parse", "HEAD");
+        Files.writeString(project.resolve("file"), "dirty");
+        String parent = sessions.createWorkspaceSession(tenant, OWNER, "parent", "qwen-code", null, null, null,
+                List.of(new InputBlock("input_text", "Start")), new WorkspaceSelection(workspace, "project"), "default")
+                .sessionId();
+        journals.put(parent, new ExtensionRecordJournal(writers, tenant, workspace, parent).open());
+        var launch = json.createObjectNode().put("schemaVersion", 1).put("sourcePromptId", promptOf(parent))
+                .put("targetWorkspaceId", workspace);
+        launch.putObject("worktree").put("isolation", "worktree").put("prompt", "Look.");
+        delegate(parent, "mixed", workspace, "sent", launch.deepCopy().put("prompt", "shared"));
+        assertThat(dispatches.settle(tenant, parent, "mixed").hasTarget()).isFalse();
+        when(harness.supportsSameWorkspaceWorktreeDelegation()).thenReturn(false);
+        delegate(parent, "old", workspace, "sent", launch);
+        assertThat(dispatches.settle(tenant, parent, "old").failureCode()).isEqualTo("delegation_unavailable");
+        when(harness.supportsSameWorkspaceWorktreeDelegation()).thenReturn(true);
+        delegate(parent, RUN, workspace, "sent", launch);
+        var execution = VerificationFixtures.configure(new JdbcWorkspaceExecutionStore(jdbc, transactions));
+        var service = VerificationFixtures.configure(new SessionWorktreeService(trees, execution, properties, store));
+        sessions.setSessionWorktrees(service);
+        try {
+            Row answer = dispatches.settle(tenant, parent, RUN);
+            assertThat(answer.hasTarget()).as("dispatch failure: %s", answer.failureCode()).isTrue();
+            git(project, "commit", "--allow-empty", "-m", "advance");
+            assertThat(git(project, "rev-parse", "HEAD")).isNotEqualTo(base);
+            assertThat(dispatches.settle(tenant, parent, RUN)).isEqualTo(answer);
+            assertThat(sessionsOf(workspace)).containsExactlyInAnyOrder(parent, answer.targetSessionId());
+            assertThat(turnsOf(answer.targetSessionId())).containsExactly(answer.targetTurnId());
+            assertThat(delegations.source(tenant, answer.targetSessionId()).mayDelegate()).isFalse();
+            var pending = JdbcSessionWorktreeStore.find(jdbc, tenant, answer.targetSessionId());
+            assertThat(pending.plan().sourceCwdRelative()).isEqualTo("project");
+            assertThat(pending.plan().baseCommit()).isEqualTo(base);
+            service.drive(pending);
+            var ready = trees.describe(tenant, answer.targetSessionId());
+            assertThat(ready.state()).isEqualTo("ready");
+            assertThat(ready.baseCommit()).isEqualTo(base);
+            assertThat(store.requireSession(tenant, answer.targetSessionId()).workspace().getCwdRelative())
+                    .isEqualTo(ready.cwdRelative());
+            assertThat(Files.readString(root.resolve(ready.cwdRelative()).resolve("file"))).isEqualTo("committed");
+            assertThat(Files.readString(project.resolve("file"))).isEqualTo("dirty");
+            injectedBy(parent, "reader");
+            grant(workspace, "reader", "READER");
+            delegate(parent, "denied", workspace, "sent", launch);
+            assertThat(dispatches.settle(tenant, parent, "denied").failureCode()).isEqualTo("delegation_target_unavailable");
+            assertThat(trees.list(tenant, OWNER, workspace)).hasSize(1);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "stop");
+        }
+    }
+
+    private static String git(Path project, String... args) throws Exception {
+        var command = new java.util.ArrayList<>(List.of("git", "-C", project.toString(), "-c", "user.name=Test",
+                "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"));
+        command.addAll(List.of(args));
+        var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        assertThat(process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(process.exitValue()).as(output).isZero();
+        return output.strip();
     }
 
     private String importProject(Path temp) throws IOException {

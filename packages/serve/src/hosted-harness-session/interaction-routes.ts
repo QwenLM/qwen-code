@@ -297,8 +297,13 @@ export function childAgentsOf(session: HostedSession) {
       },
       queueConsumption: (childRunId: string) =>
         session.childConsumption.add(childRunId),
-      ...(session.crossWorkspaceDelegation && session.stores
+      ...((session.crossWorkspaceDelegation ||
+        session.sameWorkspaceWorktreeDelegation) &&
+      session.stores
         ? {
+            delegationEnabled: () => session.crossWorkspaceDelegation === true,
+            worktreeDelegationEnabled: () =>
+              session.sameWorkspaceWorktreeDelegation === true,
             delegate: (childRunId: string) =>
               session.stores!.delegationsDispatch(childRunId),
           }

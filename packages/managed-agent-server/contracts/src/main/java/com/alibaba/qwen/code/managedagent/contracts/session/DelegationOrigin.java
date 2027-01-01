@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+
 import java.util.Set;
 
 /**
@@ -8,7 +10,11 @@ import java.util.Set;
  * whose access to the destination a creation must confirm.
  */
 public record DelegationOrigin(String sessionId, String childRunId,
-        Set<String> otherPeople, Binding binding) {
+        Set<String> otherPeople, Binding binding, ContextBinding localProject) {
+    public DelegationOrigin(String sessionId, String childRunId, Set<String> otherPeople, Binding binding) {
+        this(sessionId, childRunId, otherPeople, binding, null);
+    }
+
     public record Binding(String sourcePromptId, String sourceMode, long sourceRevision,
             String targetWorkspaceId, String targetSessionId, String targetMode,
             long targetRevision, boolean targetPlan) {}

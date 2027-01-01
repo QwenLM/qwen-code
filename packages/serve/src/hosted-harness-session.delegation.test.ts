@@ -158,18 +158,21 @@ describe('cross-Workspace delegation on a Hosted Session (#22906)', () => {
     await detach(server, clientId);
   }, 60_000);
 
-  it('keeps settling a delegation after the Session may no longer start one', async () => {
+  it.each([false, true])('settles after revoke (local: %s)', async (local) => {
     mockBrokerBroker();
     const server = await app(true);
     let clientId = await create(server, {
-      crossWorkspaceDelegation: true,
+      crossWorkspaceDelegation: !local,
+      sameWorkspaceWorktreeDelegation: local,
       suppressChildAgents: true,
     });
     state.delegationsDispatch.mockResolvedValue({
       state: 'dispatched',
       ...TARGET,
     });
-    const args = { workspace: 'other', prompt: 'Look.', completion: 'sent' };
+    const args = local
+      ? { isolation: 'worktree', prompt: 'Look.' }
+      : { workspace: 'other', prompt: 'Look.', completion: 'sent' };
     await turn(
       server,
       clientId,

@@ -261,6 +261,18 @@ The same prefix works with `qwen serve --managed`, `qwen daemon start --managed`
 
 An eligible public Shell root Session in a LOCAL Workspace can use `create_sub_session` with a different `workspace` ID and `prompt`; add `sessionId` to send a new turn to an existing Session. An EXTERNAL foreground Shell cannot initiate it. Access and approval checks still apply. Everyone who can read the source Session can read the result.
 
+### Delegate to a new worktree in the same LOCAL Workspace
+
+This is off by default. With a matching server and Hosted Harness supporting `same-workspace-worktree-delegation/1`, opt in from the operator's shell:
+
+```sh
+QWEN_MANAGED_LOCAL_SAME_WORKSPACE_WORKTREE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
+```
+
+The same prefix works for `qwen serve --managed`, `qwen daemon start --managed` and `qwen daemon restart --port <port>`. Only exact `true` counts; workspace settings, `.env` and `settings.env` cannot opt in. Unset it before restarting to disable it. In-place updates and rollbacks keep the original decision. This does not change cross-Workspace delegation, external Shell or terminal access.
+
+Use an eligible public Shell root Session in a registered LOCAL Workspace on a non-Windows host. The Git repository must be below the storage root, not the root itself. Call `create_sub_session` with `{"isolation":"worktree","prompt":"Run the tests"}`. It returns without waiting and starts from committed HEAD, not uncommitted edits. Existing private checkouts, recursive delegation, continuation, stacking and shared-directory fallback are not supported.
+
 ### Updating from Web Shell
 
 Both dual-track (`qwen serve --managed`) and pure (`qwen serve --managed --managed-only`)

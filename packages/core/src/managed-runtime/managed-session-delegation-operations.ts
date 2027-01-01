@@ -32,6 +32,7 @@ export interface DelegationLaunchEnvelope {
   /** The new Session's title, if the call gave one. */
   readonly name: string | null;
   readonly prompt: string;
+  readonly isolation?: 'worktree';
 }
 
 const ENVELOPE_KEYS =
@@ -46,7 +47,16 @@ const keysOf = (value: object): string => Object.keys(value).sort().join(',');
 export function encodeDelegationLaunchEnvelope(
   envelope: DelegationLaunchEnvelope,
 ): Buffer {
-  const { targetSessionId, name, prompt } = envelope;
+  const { targetSessionId, name, prompt, isolation } = envelope;
+  if (
+    isolation !== undefined &&
+    (isolation !== 'worktree' ||
+      targetSessionId !== null ||
+      name !== null ||
+      !prompt.trim())
+  ) {
+    throw new ManagedSessionRecordError('Invalid worktree delegation.');
+  }
   const bytes = Buffer.from(
     JSON.stringify({
       schemaVersion: 1,
@@ -54,9 +64,11 @@ export function encodeDelegationLaunchEnvelope(
       targetWorkspaceId: envelope.targetWorkspaceId,
       // A server that knows no follow-ups must fail on one for want of a
       // prompt; beside a prompt it would miss the Session and create a new one.
-      ...(targetSessionId === null
-        ? { name, prompt }
-        : { followUp: { targetSessionId, prompt } }),
+      ...(isolation === 'worktree'
+        ? { worktree: { isolation, prompt } }
+        : targetSessionId === null
+          ? { name, prompt }
+          : { followUp: { targetSessionId, prompt } }),
     }),
     'utf8',
   );
@@ -78,6 +90,27 @@ export function decodeDelegationLaunchEnvelope(
     value = {};
   }
   const { sourcePromptId, targetWorkspaceId, followUp } = value;
+  const tree = value['worktree'] as Record<string, unknown> | undefined;
+  if (
+    keysOf(value) ===
+      'schemaVersion,sourcePromptId,targetWorkspaceId,worktree' &&
+    value['schemaVersion'] === 1 &&
+    typeof sourcePromptId === 'string' &&
+    typeof targetWorkspaceId === 'string' &&
+    tree?.['isolation'] === 'worktree' &&
+    keysOf(tree) === 'isolation,prompt' &&
+    typeof tree['prompt'] === 'string' &&
+    tree['prompt'].trim()
+  ) {
+    return Object.freeze({
+      sourcePromptId,
+      targetWorkspaceId,
+      targetSessionId: null,
+      name: null,
+      isolation: 'worktree' as const,
+      prompt: tree['prompt'],
+    });
+  }
   const continues =
     keysOf(value) === FOLLOW_UP_ENVELOPE_KEYS &&
     keysOf(followUp ?? {}) === FOLLOW_UP_KEYS;

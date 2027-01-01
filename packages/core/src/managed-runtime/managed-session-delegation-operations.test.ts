@@ -70,6 +70,26 @@ const step = (before: SessionDelegationRun, after: SessionDelegationRun) => {
 };
 
 describe('delegation launch envelope', () => {
+  it('keeps isolated launches closed and unreadable as shared launches', () => {
+    const local = { ...envelope, isolation: 'worktree' as const };
+    const bytes = encodeDelegationLaunchEnvelope(local);
+    expect(JSON.parse(bytes.toString())).toEqual({
+      schemaVersion,
+      sourcePromptId: 'turn-1',
+      targetWorkspaceId: 'workspace-2',
+      worktree: { isolation: 'worktree', prompt: 'audit the module' },
+    });
+    expect(decodeDelegationLaunchEnvelope(bytes)).toEqual(local);
+    expect(() =>
+      decodeDelegationLaunchEnvelope(
+        Buffer.from(JSON.stringify({ ...wire, worktree: {} })),
+      ),
+    ).toThrow(ManagedSessionRecordError);
+    expect(() =>
+      encodeDelegationLaunchEnvelope({ ...local, targetSessionId: 'other' }),
+    ).toThrow(ManagedSessionRecordError);
+  });
+
   it('round-trips with and without a name', () => {
     for (const name of [null, 'Audit']) {
       expect(
