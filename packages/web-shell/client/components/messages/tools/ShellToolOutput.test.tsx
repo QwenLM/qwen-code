@@ -835,7 +835,7 @@ describe('shell result presentation', () => {
     expect(container.querySelector('[class*="shellFailure"]')).toBeNull();
   });
 
-  it('falls back to the standard shell card when a timed wait produces output or times out', () => {
+  it('falls back to the standard shell card when a timed wait produces output', () => {
     render(
       tool('', {
         status: 'completed',
@@ -850,35 +850,54 @@ describe('shell result presentation', () => {
 
   it.each([
     {
+      name: 'failed status',
+      status: 'failed',
+      rawOutput: undefined,
+      expected: 'Failed',
+    },
+    {
       name: 'failed outcome',
-      status: 'failed' as const,
+      status: 'completed',
       rawOutput: result({ outcome: 'failed', output: '', exitCode: 1 }),
+      expected: 'Exited with code 1',
     },
     {
       name: 'timed out outcome',
-      status: 'completed' as const,
+      status: 'completed',
       rawOutput: result({ outcome: 'timed_out', output: '', exitCode: null }),
+      expected: 'Timed out',
+    },
+    {
+      name: 'error message',
+      status: 'completed',
+      rawOutput: result({
+        error: 'Unable to start',
+        output: '',
+        exitCode: null,
+      }),
+      expected: 'Failed',
+      detail: 'Unable to start',
     },
     {
       name: 'signal termination',
-      status: 'completed' as const,
+      status: 'completed',
       rawOutput: result({ signal: 15, output: '', exitCode: null }),
+      expected: 'Failed',
+      detail: 'Signal: 15',
     },
-  ])(
+  ] as const)(
     'uses the standard shell card for an empty timed wait with $name',
-    ({ status, rawOutput }) => {
-      render(
-        tool('', {
-          status,
-          args: { command: 'sleep 5', description: 'Wait briefly' },
-          rawOutput,
-        }),
-      );
+    (scenario) => {
+      const { status, rawOutput, expected } = scenario;
+      render(tool('', { status, args: { command: 'sleep 5' }, rawOutput }));
       expect(container.querySelector('[data-timed-wait-card]')).toBeNull();
-      expect(
-        container.querySelector('[data-shell-command-card]'),
-      ).not.toBeNull();
-      expect(container.querySelector('[class*="shellFailure"]')).not.toBeNull();
+      const card = container.querySelector('[data-shell-command-card]');
+      const header = card?.querySelector('[class*="shellStatus"]');
+      expect(header?.textContent).toBe(expected);
+      expect(header?.className).toContain('shellFailure');
+      if ('detail' in scenario) {
+        expect(card?.textContent).toContain(scenario.detail);
+      }
     },
   );
 
@@ -887,21 +906,18 @@ describe('shell result presentation', () => {
       tool('', {
         status: 'in_progress',
         startTime: Date.now() - 5_000,
-        args: {
-          command: 'sleep 20 # intentional-sleep: wait for rate limit reset',
-          description: 'Wait 20s for rate limit',
-        },
-        rawOutput: undefined,
+        args: { command: 'sleep 20' },
       }),
       true,
     );
-    expect(container.querySelector('[data-timed-wait-card]')).not.toBeNull();
-    expect(container.querySelector('[data-timed-wait-progress]')).toBeNull();
-    expect(container.textContent).toContain('Running');
-    expect(container.textContent).not.toContain('Waiting');
-    expect(container.textContent).toContain('Planned');
-    expect(container.textContent).toContain('20s');
-    expect(container.textContent).not.toContain('left in wait');
+    const card = container.querySelector('[data-timed-wait-card]');
+    expect(card?.querySelector('[data-timed-wait-progress]')).toBeNull();
+    expect(card?.querySelector('[class*="shellStatus"]')?.textContent).toBe(
+      'Running',
+    );
+    expect(card?.querySelector('dt')?.textContent).toBe('Planned');
+    expect(card?.querySelector('dt + dd')?.textContent).toBe('20s');
+    expect(card?.textContent).not.toContain('left in wait');
   });
 
   it('opens raw command details in document export mode for a completed timed wait', () => {

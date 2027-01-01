@@ -101,6 +101,16 @@ describe('timed wait parsing and duration formatting', () => {
     });
   });
 
+  it.each(['sleep 5   ', 'sleep 5 \t\r\n'])(
+    'accepts padding in %j',
+    (command) => {
+      expect(parseTimedWaitCommand(command)).toEqual({
+        core: 'sleep 5',
+        seconds: 5,
+      });
+    },
+  );
+
   it.each([
     'sleep 5 && echo ok',
     'sleep 5; git status',
