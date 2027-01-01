@@ -116,6 +116,7 @@ export type LiveWarningItem = {
   kind: 'warning';
   id: string;
   text: string;
+  presentation?: 'startup-warning';
 };
 
 /** Retry countdown (ink startRetryCountdown): two rows — the retry error
@@ -566,7 +567,12 @@ function foldLiveEventData(
     case 'warning': {
       if (last?.kind === 'assistant' && last.streaming)
         items[items.length - 1] = { ...last, streaming: false };
-      items.push({ kind: 'warning', id: nid('warn'), text: ev.text });
+      items.push({
+        kind: 'warning',
+        id: nid('warn'),
+        text: ev.text,
+        ...(ev.presentation ? { presentation: ev.presentation } : {}),
+      });
       return items;
     }
     case 'retry-countdown': {

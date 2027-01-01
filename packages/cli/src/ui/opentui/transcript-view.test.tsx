@@ -853,6 +853,35 @@ describe('OpenTuiTranscriptView', () => {
     expect(container.textContent).toContain('× Model not found (try /model)');
   });
 
+  it('renders transcript warnings in full and startup notices collapsed', () => {
+    const { container } = render(
+      <OpenTuiTranscriptView
+        items={[
+          {
+            kind: 'warning',
+            id: 'w1',
+            text: '✕ UserPromptSubmit operation blocked by hook:\nnot today',
+          },
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain('not today');
+    const notice = render(
+      <OpenTuiTranscriptView
+        items={[
+          {
+            kind: 'warning',
+            id: 'w2',
+            text: 'Warning: Loaded always-on context uses about 14,299 tokens, more than 10,000 tokens.',
+            presentation: 'startup-warning',
+          },
+        ]}
+      />,
+    );
+    expect(notice.container.textContent).toContain('Always-on context');
+    expect(notice.container.textContent).toContain('▸');
+  });
+
   it.each([
     ['run_shell_command', 'zh'],
     ['read_file', 'zh'],

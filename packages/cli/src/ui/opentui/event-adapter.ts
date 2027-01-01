@@ -153,8 +153,13 @@ type OpenTuiStreamEventData =
    * error-colored text with an optional inline hint. */
   | { type: 'error'; text: string; hint?: string }
   /** Warning block (ink user_prompt_submit_blocked): no prefix, whole block
-   * in the warning color. */
-  | { type: 'warning'; text: string }
+   * in the warning color. `presentation: 'startup-warning'` marks a startup
+   * notice, which renders as the compact one-line warning row. */
+  | {
+      type: 'warning';
+      text: string;
+      presentation?: 'startup-warning';
+    }
   /** Retry countdown (ink startRetryCountdown): drives the two pending
    * rows — the retry error line and the `↻` countdown — updated every
    * second until the delay elapses. `message` mirrors RetryInfo.message;
