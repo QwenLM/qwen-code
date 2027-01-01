@@ -1490,6 +1490,9 @@ public class ManagedAgentService implements UserMessagePolicy {
      */
     public CommandAdmission submitDelegatedTurn(String tenantId, String actorId, DelegationOrigin origin,
             String sessionId, String prompt, Function<Supplier<Admission>, Admission> admit) {
+        if (origin.localProject() != null && (sessionWorktrees == null || !sessionWorktrees.enabled())) {
+            throw new ManagedAgentException(409, "worktree_unavailable", "Session worktrees are unavailable.");
+        }
         return submitTurn(tenantId, actorId,
                 ManagedExtensionProjection.recordKey(origin.sessionId(), ManagedDelegationRecords.KIND, origin.childRunId()),
                 sessionId, List.of(new InputBlock("input_text", prompt)), null, null, null, admit);

@@ -9,12 +9,24 @@ import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/m
 import { isHostedMemoryTool } from './hosted-memory-session.js';
 import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { HostedApprovalContinuation } from './hosted-approval-continuation.js';
-import { HOSTED_DELEGATION_TOOL } from './hosted-session-delegation.js';
+import {
+  HOSTED_DELEGATION_LIST_TOOL,
+  HOSTED_DELEGATION_TOOL,
+  HOSTED_DELEGATION_WAIT_TOOL,
+} from './hosted-session-delegation.js';
 import { waitForWorkerFacts } from './hosted-worker-environment.js';
 import {
   HostedWorkspaceBroker,
   type HostedWorkspaceBrokerOptions,
 } from './hosted-workspace-broker.js';
+
+export function isLocalInfoTool(name: string | undefined): boolean {
+  return (
+    name === 'get_worker_info' ||
+    name === HOSTED_DELEGATION_LIST_TOOL.name ||
+    name === HOSTED_DELEGATION_WAIT_TOOL.name
+  );
+}
 
 export async function onlyCommittedLocalCalls(
   session: ManagedSession,
@@ -36,7 +48,7 @@ export async function onlyCommittedLocalCalls(
     calls.length > 0 &&
     calls.every(
       ({ name, id }) =>
-        (name === 'get_worker_info' ||
+        (isLocalInfoTool(name) ||
           ((skills || memory) && name === 'skill') ||
           (memory && isHostedMemoryTool(name ?? ''))) &&
         typeof id === 'string' &&
@@ -46,9 +58,7 @@ export async function onlyCommittedLocalCalls(
 }
 
 export function resumeRequirements(plan: HostedApprovalContinuation) {
-  const other = plan.calls.filter(
-    ({ call }) => call.name !== 'get_worker_info',
-  );
+  const other = plan.calls.filter(({ call }) => !isLocalInfoTool(call.name));
   return {
     infoOnly: other.length === 0,
     needsRuntime: other.some(
