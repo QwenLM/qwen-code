@@ -292,7 +292,6 @@ export function SessionStackHeaderEntry({
       className={`${styles.stackEntry} ${styles.stackEntryReadOnly}`}
       data-testid="chat-header-session-stack-readonly"
       aria-label={title}
-      title={title}
     >
       {label}
     </span>

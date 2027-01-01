@@ -60,10 +60,13 @@ export function OverviewStackBadge({
           className={styles.stackBadgeTrigger}
           data-web-shell-overview-stack={`${stack.stackPosition}/${stack.stackSize}`}
           aria-label={positionLabel}
-          title={positionLabel}
           onClick={(event) => event.stopPropagation()}
         >
-          <span className={styles.stackBadge}>
+          <span
+            className={styles.stackBadge}
+            aria-hidden="true"
+            title={positionLabel}
+          >
             <ListTreeIcon className="size-3 shrink-0" aria-hidden="true" />
             <span>
               {stack.stackPosition}/{stack.stackSize}

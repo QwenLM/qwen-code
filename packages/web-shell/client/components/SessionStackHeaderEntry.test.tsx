@@ -556,7 +556,7 @@ describe('SessionStackHeaderEntry', () => {
     );
     expect(pill).not.toBeNull();
     expect(pill?.tagName).toBe('SPAN');
-    expect(pill?.getAttribute('title')).toBe('Stack 2/2');
+    expect(pill?.querySelector('[title="Stack 2/2"]')).not.toBeNull();
     expect(
       view.querySelector('[data-testid="chat-header-session-stack"]'),
     ).toBeNull();
@@ -644,8 +644,10 @@ describe('SessionStackHeaderEntry', () => {
     );
     expect(pill?.textContent).toBe('1/2');
     expect(pill?.getAttribute('role')).toBe('img');
-    expect(pill?.getAttribute('aria-label')).toBe('Stack 1/2');
-    expect(pill?.getAttribute('title')).toBe('Stack 1/2');
+    expect(getByRole(view, 'img', { name: 'Stack 1/2', description: '' })).toBe(
+      pill,
+    );
+    expect(pill?.querySelector('[title="Stack 1/2"]')).not.toBeNull();
   });
 
   it('follows a catalog refresh without remounting', async () => {

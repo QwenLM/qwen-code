@@ -911,6 +911,8 @@ describe('WebShellSidebar stacked sub-sessions', () => {
     );
     const pill = rows[0]!.querySelector('[data-web-shell-session-stack]');
     expect(pill?.getAttribute('aria-label')).toBe('Stack 1/3');
+    expect(pill?.hasAttribute('title')).toBe(false);
+    expect(pill?.querySelector('[title="Stack 1/3"]')).not.toBeNull();
     expect(pill?.tagName).toBe('SPAN');
   });
 

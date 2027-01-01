@@ -6,6 +6,7 @@
  */
 
 import { act } from 'react';
+import { getByRole } from '@testing-library/dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
@@ -153,11 +154,12 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
       );
     });
 
-    await act(async () => {
-      host
-        .querySelector<HTMLButtonElement>('[data-web-shell-overview-stack]')!
-        .click();
+    const trigger = getByRole(host, 'button', {
+      name: 'Stack 2/5',
+      description: '',
     });
+    expect(trigger.querySelector('[title="Stack 2/5"]')).not.toBeNull();
+    await act(async () => trigger.click());
 
     const chainEl = portalRoot.querySelector(
       '[data-web-shell-overview-stack-chain]',
