@@ -24,8 +24,12 @@ const { WebShellPortalRootContext } = await import('../../portalRoot');
 const { WorkspaceRuntimeContext } = await import(
   '../../utils/workspace-context'
 );
-const { SessionStackSyncCard, SessionRetargetBar, useStackSyncFollowUp } =
-  await import('./SessionStackSyncCard');
+const {
+  dispatchRetarget,
+  SessionStackSyncCard,
+  SessionRetargetBar,
+  useStackSyncFollowUp,
+} = await import('./SessionStackSyncCard');
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -172,6 +176,49 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('dispatchRetarget', () => {
+  it('rejects a stale session, a blocked queue and unaccepted requests', async () => {
+    const current = {
+      status: 'connected' as const,
+      sessionId: 's',
+      workspaceCwd: '/repo',
+    };
+    const options = {
+      current,
+      id: 's',
+      workspaceCwd: '/repo',
+      t: (key: string) => key,
+      blocked: false,
+      busy: true,
+      queueBlocked: false,
+      enqueue: vi.fn(() => false),
+      send: vi.fn(async () => undefined),
+    };
+    const refused = 'sidebar.stackSync.refused';
+    for (const changes of [
+      { id: 'other' },
+      { workspaceCwd: '/other' },
+      { current: { ...current, loadingTranscript: true } },
+      { blocked: true },
+    ]) {
+      await expect(
+        dispatchRetarget({ ...options, ...changes }),
+      ).rejects.toThrow(refused);
+    }
+    await expect(
+      dispatchRetarget({ ...options, queueBlocked: true }),
+    ).rejects.toThrow('queue.commandBlocked');
+    expect(options.enqueue).not.toHaveBeenCalled();
+    expect(options.send).not.toHaveBeenCalled();
+    await expect(dispatchRetarget(options)).rejects.toThrow(refused);
+    await expect(dispatchRetarget({ ...options, busy: false })).rejects.toThrow(
+      refused,
+    );
+    expect(options.enqueue).toHaveBeenCalledOnce();
+    expect(options.send).toHaveBeenCalledOnce();
+  });
+});
+
 describe('SessionRetargetBar', () => {
   it('confirms the direct PR, supports retry and clears on refresh', async () => {
     const { upstream, downstream } = makeStack();
@@ -201,6 +248,7 @@ describe('SessionRetargetBar', () => {
       downstream.sessionId,
       expect.stringContaining('PR #12'),
       expect.any(Function),
+      expect.any(Function),
     );
     expect(send.mock.calls[1]![1]).toContain('onto origin/release/1');
     expect(button('session-stack-sync-confirm')).toBeNull();
@@ -225,11 +273,14 @@ describe('SessionRetargetBar', () => {
     act(() => container.querySelector('button')!.click());
     await act(async () => button('session-stack-sync-confirm')!.click());
     queuedPrompts.push({ text: send.mock.calls[0]![1] });
-    rerender(downstream);
+    act(() => send.mock.calls[0]![2]());
+    const renamed = { ...downstream, displayName: 'Renamed child' };
+    rerender(renamed);
     expect(container.textContent).toContain('Queued');
     expect(button('session-stack-sync-confirm')).toBeNull();
     queuedPrompts.pop();
-    rerender(downstream);
+    act(() => send.mock.calls[0]![3]());
+    rerender(renamed);
     expect(container.textContent).toContain('Retarget to main');
     await act(async () => button('session-stack-sync-confirm')!.click());
     act(() => {

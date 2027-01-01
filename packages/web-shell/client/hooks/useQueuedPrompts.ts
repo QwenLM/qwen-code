@@ -523,6 +523,7 @@ export interface UseQueuedPromptsResult {
     submittedPrompt?: string,
     extraBlocks?: readonly PromptContentBlock[],
     promptLink?: PromptLinkSubmissionMeta,
+    onRemoved?: () => void,
   ) => boolean;
   removeQueuedPrompt: (id: number) => void;
   insertQueuedPrompt: (id: number) => Promise<void>;
@@ -2284,6 +2285,11 @@ export function useQueuedPrompts({
         }
         if (!midTurn?.started)
           midTurnAdmissionCallbacksRef.current.delete(promptId);
+        queuedPromptsRef.current
+          .find(
+            (row) => (row.serverPromptId ?? row.midTurnMessageId) === promptId,
+          )
+          ?.onRemoved?.();
         hideSettledServerPrompt(promptId);
         const callback = completionCallbacksRef.current.get(promptId);
         completionCallbacksRef.current.delete(promptId);
@@ -3222,6 +3228,7 @@ export function useQueuedPrompts({
       submittedPrompt?: string,
       extraBlocks?: readonly PromptContentBlock[],
       promptLink?: PromptLinkSubmissionMeta,
+      onRemoved?: () => void,
     ) => {
       const onAdmittedOnce = onceCallback(onAdmitted);
       const trimmed = text.trim();
@@ -3304,6 +3311,7 @@ export function useQueuedPrompts({
           payloadCompleteness:
             annotatedFileList.length > 0 ? 'summary-only' : 'complete',
           onAdmitted: midTurnAdmitted,
+          onRemoved: onceCallback(onRemoved),
         };
         pendingMidTurnAdmissionsRef.current.set(midTurnMessageId, {
           prompt: pendingAdmission,
@@ -3691,6 +3699,7 @@ export function useQueuedPrompts({
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
         onComplete,
         onAdmitted: onAdmittedOnce,
+        onRemoved: onceCallback(onRemoved),
         payloadCompleteness: 'complete',
         ...(holdQueuedPromptsLocallyRef.current
           ? {}
@@ -4046,6 +4055,7 @@ export function useQueuedPrompts({
           );
           return false;
         }
+        target.onRemoved?.();
         completionCallbacksRef.current.delete(target.serverPromptId);
         pendingEchoByPromptIdRef.current.delete(target.serverPromptId);
         startedDuringRemovalRef.current.delete(target.serverPromptId);
@@ -4124,6 +4134,7 @@ export function useQueuedPrompts({
           { sessionId: target.sessionId },
         );
         if (result.removed) {
+          target.onRemoved?.();
           await Promise.allSettled(
             (target.files ?? []).flatMap((file) =>
               file.attachmentId
@@ -4805,6 +4816,7 @@ export function useQueuedPrompts({
               sessionId: prompt.sessionId,
             });
             if (result.removed) {
+              prompt.onRemoved?.();
               completionCallbacksRef.current.delete(promptId);
               pendingEchoByPromptIdRef.current.delete(promptId);
               startedDuringRemovalRef.current.delete(promptId);

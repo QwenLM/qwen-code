@@ -16411,6 +16411,7 @@ export function App({
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
       onPromptAdmitted?: () => void,
+      onPromptRemoved?: () => void,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16441,6 +16442,8 @@ export function App({
           sessionId,
           workspaceCwd,
         });
+        const queueOptions: [PromptLinkSubmissionMeta?, (() => void)?] =
+          onPromptRemoved ? [link, onPromptRemoved] : link ? [link] : [];
         const result = rawEnqueuePrompt(
           prepared.prompt,
           images,
@@ -16450,7 +16453,7 @@ export function App({
           onPromptAdmitted,
           submittedPrompt,
           extraBlocks,
-          ...(link ? [link] : []),
+          ...queueOptions,
         );
         if (result !== false) {
           clearFollowup();
@@ -30854,24 +30857,22 @@ export function App({
                       connection.sessionContext?.kind !== 'standalone' &&
                       connection.status === 'connected' && !connection.runtimeStopped && (
                       <SessionRetargetBar
-                        client={workspace.client}
-                        session={activeHeaderPrSession}
+                        client={workspace.client} session={activeHeaderPrSession}
                         queuedPrompts={queuedPrompts}
-                        onSendSyncFollowUp={async (id, prompt, onAdmitted) => {
-                          const current = connectionRef.current;
-                          if (current.sessionId !== id || current.workspaceCwd !== connection.workspaceCwd ||
-                            current.status !== 'connected' || current.runtimeStopped ||
-                            sessionWriteBlockedRef.current || isGoalGateBlocked()) {
-                            throw new Error(t('sidebar.stackSync.refused'));
-                          }
-                          const busy = streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current;
-                          if (busy && (prepareSubmitRef.current || onSubmitBeforeRef.current)) throw new Error(t('queue.commandBlocked'));
-                          return dispatchRetarget(t('sidebar.stackSync.refused'),
-                            busy ? () => enqueuePrompt(prompt, undefined, undefined, undefined, () => {}, undefined, prompt, onAdmitted) : undefined,
-                            (admit) => sendPrompt(prompt, undefined, undefined, {
-                              ownerRef: { current: sessionOwnerGuard.capture() }, suppressInputHistory: true, onAdmitted: admit,
-                            }));
-                        }}
+                        onSendSyncFollowUp={(id, prompt, onAdmitted, onRemoved) =>
+                          dispatchRetarget({
+                            t, id, workspaceCwd: connection.workspaceCwd,
+                            current: connectionRef.current,
+                            blocked: sessionWriteBlockedRef.current || isGoalGateBlocked(),
+                            busy: streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current,
+                            queueBlocked: Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current),
+                            enqueue: () => enqueuePrompt(prompt, undefined, undefined, undefined,
+                              () => {}, undefined, prompt, onAdmitted, onRemoved),
+                            send: (admit) => sendPrompt(prompt, undefined, undefined, {
+                              ownerRef: { current: sessionOwnerGuard.capture() },
+                              suppressInputHistory: true, onAdmitted: admit,
+                            }),
+                          })}
                       />
                     )}
                     <ClientVersionBanner

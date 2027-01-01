@@ -7,6 +7,7 @@
 import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { GitCompareArrowsIcon } from 'lucide-react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { DaemonConnectionState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { useSessionCatalogQuery } from '../../session-catalog/session-catalog-hooks';
 import type { SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
@@ -121,15 +122,40 @@ function useStackSessions(client: DaemonClient, session: DaemonSessionSummary) {
   return sessions;
 }
 
-export function dispatchRetarget(
-  refused: string,
-  enqueue: (() => boolean | void) | undefined,
-  send: (admitted: () => void) => Promise<unknown>,
-): Promise<void | 'queued'> {
-  if (enqueue) {
-    return enqueue() === false
-      ? Promise.reject(new Error(refused))
-      : Promise.resolve('queued');
+export async function dispatchRetarget(options: {
+  t: (key: string) => string;
+  id: string;
+  workspaceCwd: string | undefined;
+  current: Pick<
+    DaemonConnectionState,
+    | 'sessionId'
+    | 'workspaceCwd'
+    | 'status'
+    | 'runtimeStopped'
+    | 'loadingTranscript'
+  >;
+  blocked: boolean;
+  busy: boolean;
+  queueBlocked: boolean;
+  enqueue: () => boolean | void;
+  send: (admitted: () => void) => Promise<unknown>;
+}): Promise<void | 'queued'> {
+  const { current, t, send } = options;
+  const refused = t('sidebar.stackSync.refused');
+  if (
+    current.sessionId !== options.id ||
+    current.workspaceCwd !== options.workspaceCwd ||
+    current.status !== 'connected' ||
+    current.runtimeStopped ||
+    current.loadingTranscript ||
+    options.blocked
+  ) {
+    throw new Error(refused);
+  }
+  if (options.busy) {
+    if (options.queueBlocked) throw new Error(t('queue.commandBlocked'));
+    if (options.enqueue() === false) throw new Error(refused);
+    return 'queued';
   }
   // sendPrompt settles at turn end; acknowledge admission instead.
   return new Promise<void>((resolve, reject) => {
@@ -143,6 +169,7 @@ interface RetargetDispatch {
     id: string,
     prompt: string,
     onAdmitted?: () => void,
+    onRemoved?: () => void,
   ) => Promise<void | 'queued'>;
 }
 
@@ -285,11 +312,14 @@ function StackSyncPanel({
   const instruction = retarget
     ? `First verify ${retarget.repo} PR #${retarget.targetPr.number} is open on this checkout, still targets ${retarget.from}, and #${retarget.upstreamPr.number} merged into ${retarget.to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.\n\n${prompt}`
     : prompt;
-  const queued = queuedPrompts?.some((item) => item.text === instruction);
-  const receipt = sent
-    ? t('sidebar.stackSync.sent')
-    : queued
-      ? t('queue.midTurnQueued')
+  const [queuedInstruction, setQueuedInstruction] = useState<string>();
+  const queued = queuedPrompts?.some(
+    (item) => item.text === instruction || item.text === queuedInstruction,
+  );
+  const receipt = queued
+    ? t('queue.midTurnQueued')
+    : sent
+      ? t('sidebar.stackSync.sent')
       : undefined;
   const retargetLabel =
     retarget &&
@@ -307,11 +337,17 @@ function StackSyncPanel({
     setError(undefined);
     try {
       const result = retarget
-        ? await onSendSyncFollowUp(target.sessionId, instruction, () =>
-            setSent(true),
+        ? await onSendSyncFollowUp(
+            target.sessionId,
+            instruction,
+            () => setSent(true),
+            () => setSent(false),
           )
         : await onSendSyncFollowUp(target.sessionId, instruction);
-      if (result === 'queued') return;
+      if (result === 'queued') {
+        setQueuedInstruction(instruction);
+        return;
+      }
       setSent(true);
       onSent?.();
     } catch (sendError) {
