@@ -677,7 +677,8 @@ export function scanWorkflowScriptShape(source: string): WorkflowScriptShape {
 
 /**
  * Detect only clock and random reads, without the shape rows that can revisit
- * nested calls. The approval preview uses this ahead of its byte cap.
+ * nested calls. The approval preview uses this in its bounded refusal path
+ * and when its single shape scan fails.
  */
 export function scanWorkflowDeterminismViolations(
   source: string,

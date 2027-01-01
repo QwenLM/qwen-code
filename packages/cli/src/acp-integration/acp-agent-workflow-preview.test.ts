@@ -14,6 +14,7 @@ import {
 } from './__tests__/acp-agent-fixture.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import * as preflight from '@qwen-code/qwen-code-core/agents/runtime/workflow-preflight.js';
 import * as shape from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
 
 const meta = `export const meta = {
@@ -98,6 +99,69 @@ it.each([
     expect(workflow).toMatchObject({ preview: { error } });
   },
 );
+
+it('derives determinism from the single shape scan under the preview byte cap', async () => {
+  const determinism = vi.spyOn(shape, 'scanWorkflowDeterminismViolations');
+  const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+  const workflow = await readWorkflow(meta + 'return Math.random()');
+  expect(workflow).toMatchObject({ preview: { error: 'determinism' } });
+  expect(determinism).not.toHaveBeenCalled();
+  expect(scan).toHaveBeenCalledTimes(1);
+});
+
+it('skips preflight and determinism scans above the hard byte bound', async () => {
+  const compile = vi.spyOn(preflight, 'workflowPreflightError');
+  const determinism = vi.spyOn(shape, 'scanWorkflowDeterminismViolations');
+  const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+  const workflow = await readWorkflow(
+    meta + '// ' + 'x'.repeat(70 * 1024) + '\nreturn agent(42)',
+  );
+  expect(compile).not.toHaveBeenCalled();
+  expect(determinism).not.toHaveBeenCalled();
+  expect(scan).not.toHaveBeenCalled();
+  expect(workflow).toMatchObject({
+    meta: { name: 'audit', description: 'Review' },
+    inputs: [{ name: 'topic', type: 'string' }],
+  });
+  expect(workflow).not.toHaveProperty('metaError');
+  expect(workflow).not.toHaveProperty('preview');
+});
+
+it('bounds large metadata by full source bytes without parsing the body', async () => {
+  const compile = vi.spyOn(preflight, 'workflowPreflightError');
+  const determinism = vi.spyOn(shape, 'scanWorkflowDeterminismViolations');
+  const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+  const largeMeta = `export const meta = {
+  name: 'audit',
+  description: '${'x'.repeat(70 * 1024)}',
+  inputs: [{ name: 'topic', type: 'string' }],
+}
+`;
+  const workflow = await readWorkflow(largeMeta + 'return agent(42)');
+  expect(compile).not.toHaveBeenCalled();
+  expect(determinism).not.toHaveBeenCalled();
+  expect(scan).not.toHaveBeenCalled();
+  expect(workflow).toMatchObject({
+    meta: { name: 'audit' },
+    inputs: [{ name: 'topic', type: 'string' }],
+  });
+  expect(workflow).not.toHaveProperty('metaError');
+  expect(workflow).not.toHaveProperty('preview');
+});
+
+it('measures the hard bound in UTF-8 bytes rather than characters', async () => {
+  const compile = vi.spyOn(preflight, 'workflowPreflightError');
+  const determinism = vi.spyOn(shape, 'scanWorkflowDeterminismViolations');
+  const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+  const script = meta + '// ' + '字'.repeat(22_000) + '\nreturn agent(42)';
+  expect(script.length).toBeLessThan(64 * 1024);
+  expect(Buffer.byteLength(script)).toBeGreaterThan(64 * 1024);
+  const workflow = await readWorkflow(script);
+  expect(compile).not.toHaveBeenCalled();
+  expect(determinism).not.toHaveBeenCalled();
+  expect(scan).not.toHaveBeenCalled();
+  expect(workflow).not.toHaveProperty('preview');
+});
 
 it('keeps determinism refusals for scripts above the preview byte cap', async () => {
   const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');

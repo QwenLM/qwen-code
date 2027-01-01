@@ -27,6 +27,8 @@ import {
 
 // The synchronous shape scan can revisit nested calls on a detail read.
 const MAX_WORKFLOW_PREVIEW_BYTES = 8 * 1024;
+// Bound the refusal-only checks so a large saved script cannot block a read.
+const MAX_WORKFLOW_PREFLIGHT_BYTES = 64 * 1024;
 
 export function buildSavedWorkflowDetail(
   sessionId: string,
@@ -58,28 +60,35 @@ export function buildSavedWorkflowDetail(
   };
 }
 
+function determinismRefusal(body: string): 'determinism' | undefined {
+  try {
+    return scanWorkflowDeterminismViolations(body).length > 0
+      ? 'determinism'
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function buildSavedWorkflowPreview(
   body: string,
   config: Config,
   script: string,
 ): ServeSessionSavedWorkflowDetail['preview'] {
-  // Keep the refusal even when the expensive shape scan is skipped for size.
-  let error:
-    | 'syntax'
-    | 'agent'
-    | 'parallel'
-    | 'pipeline'
-    | 'determinism'
-    | undefined;
+  const bytes = Buffer.byteLength(body);
+  if (
+    bytes > MAX_WORKFLOW_PREFLIGHT_BYTES ||
+    Buffer.byteLength(script) > MAX_WORKFLOW_PREFLIGHT_BYTES
+  )
+    return undefined;
+  let preflight: 'syntax' | 'agent' | 'parallel' | 'pipeline' | undefined;
   try {
-    error = workflowPreflightError(script);
-    if (!error && scanWorkflowDeterminismViolations(body).length > 0) {
-      error = 'determinism';
-    }
+    preflight = workflowPreflightError(script);
   } catch {
-    error = undefined;
+    preflight = undefined;
   }
-  if (Buffer.byteLength(body) > MAX_WORKFLOW_PREVIEW_BYTES) {
+  if (bytes > MAX_WORKFLOW_PREVIEW_BYTES) {
+    const error = preflight ?? determinismRefusal(body);
     return error ? { error } : undefined;
   }
   try {
@@ -88,6 +97,9 @@ export function buildSavedWorkflowPreview(
         resolveWorkflowSizeGuidelineSetting(undefined),
     );
     const shape = scanWorkflowScriptShape(body);
+    const error =
+      preflight ??
+      (shape.determinismViolations.length > 0 ? 'determinism' : undefined);
     return {
       ...(error ? { error } : {}),
       ...(shape.rows.some((row) => row.kind !== 'step')
@@ -101,6 +113,8 @@ export function buildSavedWorkflowPreview(
     };
   } catch {
     // Optional statistics must never invalidate a usable input declaration.
+    if (preflight) return { error: preflight };
+    const error = determinismRefusal(body);
     return error ? { error } : undefined;
   }
 }
