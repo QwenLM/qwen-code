@@ -15,6 +15,8 @@ final class IdleBindingCheck {
     // The committing CAS holds the Session root (Turn admission) and the binding
     // (Session and dispatch admission). Never drain even an apparently quiet
     // READY Runtime Session: it may own a terminal, parked MCP, or a control call.
+    // Output commands record success without completed_at. Result projection
+    // reads durable output and can stay pending when artifacts are disabled.
     private static final String IDLE = """
             SELECT s.workspace_generation FROM ma_runtime_binding b
             JOIN ma_session s ON s.tenant_id = b.tenant_id AND s.session_id = b.isolation_key
@@ -35,7 +37,14 @@ final class IdleBindingCheck {
               AND NOT EXISTS (SELECT 1 FROM ma_turn t WHERE t.tenant_id = s.tenant_id
                   AND t.session_id = s.session_id AND t.status NOT IN ('COMPLETED', 'CANCELLED', 'FAILED'))
               AND NOT EXISTS (SELECT 1 FROM ma_operation o WHERE o.tenant_id = s.tenant_id
-                  AND o.session_id = s.session_id AND o.completed_at IS NULL)
+                  AND o.session_id = s.session_id AND o.completed_at IS NULL
+                  AND NOT (o.claim_owner IS NULL AND o.claim_until IS NULL AND (
+                      (o.scope_kind = 'PUBLICATION' AND o.target_kind = 'OUTPUT_CAPTURE'
+                          AND o.operation_kind IN ('OUTPUT_UPLOAD', 'OUTPUT_VERIFY', 'OUTPUT_FINISH')
+                          AND o.state = 'SUCCEEDED')
+                      OR (o.scope_kind = 'SESSION' AND o.target_kind = 'TOOL_EXECUTION'
+                          AND o.operation_kind = 'TOOL_RESULT_PROJECTION'
+                          AND o.state IN ('PENDING', 'RETRYABLE', 'READY', 'SUPPRESSED', 'UNSUPPORTED', 'QUARANTINED')))))
               AND NOT EXISTS (SELECT 1 FROM ma_user_message m WHERE m.tenant_id = s.tenant_id
                   AND m.session_id = s.session_id AND m.state IN ('queued', 'claimed', 'recovery_blocked'))
               AND NOT EXISTS (SELECT 1 FROM ma_runtime_session r WHERE r.binding_id = b.binding_id
@@ -57,8 +66,8 @@ final class IdleBindingCheck {
                 : JdbcRepositorySupport.read(dataSource, connection -> allowed(connection, binding));
     }
 
-    static boolean stoppedExternalFileBinding(RuntimeBindingRecord binding) {
-        return WorkspaceExecutionProfile.isSessionFilesRequest(binding.getRequest())
+    static boolean stoppedExternalSessionBinding(RuntimeBindingRecord binding) {
+        return WorkspaceExecutionProfile.supportsIndividualExternalRelease(binding.getRequest())
                 && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested()
                 && binding.getDrainReceipt() != null && binding.getDrainReceipt().matches(binding);
     }
@@ -72,7 +81,7 @@ final class IdleBindingCheck {
                 return false;
             }
             if (!binding.getBindingId().equals(owner.bindingId())) {
-                return stoppedExternalFileBinding(binding);
+                return stoppedExternalSessionBinding(binding);
             }
             if (!JdbcExternalWorkspaceOwnership.hasHolder(connection, owner, binding)) {
                 return false;
@@ -89,17 +98,17 @@ final class IdleBindingCheck {
 
     static boolean allowed(Connection connection, RuntimeBindingRecord binding) throws SQLException {
         var request = binding.getRequest();
-        boolean resume = WorkspaceExecutionProfile.isSessionFilesRequest(request)
-                && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested();
+        boolean external = WorkspaceExecutionProfile.supportsIndividualExternalRelease(request);
+        boolean resume = external && binding.getState() == RuntimeBindingRecord.State.DRAINING && binding.isDrainRequested();
         if (connection.getTransactionIsolation() != Connection.TRANSACTION_READ_COMMITTED
                 || !"session".equals(request.getScope().getIsolationClass()) || !request.isManagedContext()
                 || binding.getLease() == null || binding.getProvisionSeed() == null
-                || binding.getResourceHandle() == null || binding.getDrainReceipt() != null && !stoppedExternalFileBinding(binding)
+                || binding.getResourceHandle() == null || binding.getDrainReceipt() != null && !stoppedExternalSessionBinding(binding)
                 || !request.getProvisionerKind().equals(binding.getResourceHandle().getKind())) {
             return false;
         }
         if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(request.getProvisionerKind())
-                && (!WorkspaceExecutionProfile.isSessionFilesRequest(request) || connection.getAutoCommit())) {
+                && (!external || connection.getAutoCommit())) {
             return false;
         }
         try (var statement = connection.prepareStatement(IDLE)) {

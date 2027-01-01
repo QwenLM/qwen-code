@@ -15,6 +15,7 @@ import {
   MANAGED_RUNTIME_TERMINAL_ROUTE,
   MAX_MANAGED_SESSION_TERMINALS,
   TERMINAL_RELEASE_EXIT_CODE,
+  UserShellNotStartedError,
 } from './managed-runtime-terminal.js';
 import {
   WebTerminalRegistry,
@@ -96,7 +97,10 @@ afterEach(async () => {
 });
 
 async function start(): Promise<number> {
-  terminals = new ManagedRuntimeTerminals(IDENTITY, WORKSPACE_CWD, process.env);
+  // Use the registry's default shell without the user's interactive profile.
+  const env = { ...process.env };
+  delete env['SHELL'];
+  terminals = new ManagedRuntimeTerminals(IDENTITY, WORKSPACE_CWD, env);
   server = createServer((_req, res) => {
     res.writeHead(404);
     res.end();
@@ -458,6 +462,7 @@ describe('ManagedRuntimeTerminals', { timeout: TEST_CEILING }, () => {
       );
     }
     expect(internals.registry.isCreating('creating-0')).toBe(true);
+    expect(terminals!.hasActiveTerminals()).toBe(true);
     // A further upgrade for the same Session is refused while they create.
     await expect(
       connect(port, 'creating-over', 'session-a'),
@@ -537,15 +542,19 @@ describe('ManagedRuntimeTerminals control', { timeout: TEST_CEILING }, () => {
     // Let the shell exit natively with a distinct code; the native-exit arm of
     // control() must report that code, not the synthetic release receipt.
     ws.send('exit 7\r');
-    await vi.waitFor(() => {
-      expect(
-        terminals!.control(op('terminal-status', 'native-exit', 'session-a')),
-      ).toEqual({
-        operationId: 'native-exit',
-        state: 'exited',
-        evidence: { exitCode: 7, exitSignal: null },
-      });
-    });
+    await vi.waitFor(
+      () => {
+        expect(
+          terminals!.control(op('terminal-status', 'native-exit', 'session-a')),
+        ).toEqual({
+          operationId: 'native-exit',
+          state: 'exited',
+          evidence: { exitCode: 7, exitSignal: null },
+        });
+      },
+      { timeout: WAIT_TIMEOUT_MS },
+    );
+    expect(terminals!.hasActiveTerminals()).toBe(false);
     ws.terminate();
   });
 
@@ -708,6 +717,24 @@ describe(
   { timeout: TEST_CEILING },
   () => {
     const commandId = (): string => `cmd-${Date.now()}-${randomUUID()}`;
+
+    it('blocks drain from command admission until exit and refuses new commands once sealed', async () => {
+      await start();
+      const run = () =>
+        terminals!.runCommand(
+          'session-a',
+          commandId(),
+          '.',
+          'echo ok',
+          new AbortController().signal,
+        );
+      const command = run();
+      expect(terminals!.hasActiveTerminals()).toBe(true);
+      await expect(command).resolves.toMatchObject({ exitCode: 0 });
+      expect(terminals!.hasActiveTerminals()).toBe(false);
+      terminals!.sealAdmission();
+      await expect(run()).rejects.toBeInstanceOf(UserShellNotStartedError);
+    });
 
     it('preserves produced output when a command is aborted mid-run', async () => {
       await start();

@@ -54,6 +54,7 @@ class ManagedSchemaTimeContractTest {
             "ma_channel_segment=gmt_create,gmt_modified",
             "ma_schedule=armed_at,next_fire_at,watermark_slot,lease_until,gate_last_at,gmt_create,gmt_modified",
             "ma_schedule_occurrence=slot,next_retry_at,gmt_create,gmt_modified",
+            "ma_automation_scheduler=lease_until,gmt_create,gmt_modified",
             "ma_client_files_binding=expires_at,gmt_create,gmt_modified",
             "ma_client_files_request=expires_at,gmt_create,gmt_modified",
             "ma_terminal_ticket=expires_at,gmt_create",
@@ -75,7 +76,8 @@ class ManagedSchemaTimeContractTest {
             "ma_workspace_git_journal=gmt_create,gmt_modified",
             "ma_model_catalog=gmt_create,gmt_modified",
             "ma_clone_gate=gmt_create,gmt_modified",
-            "ma_clone_claim=gmt_create,gmt_modified");
+            "ma_clone_claim=gmt_create,gmt_modified",
+            "ma_actor_workspace_order=gmt_create,gmt_modified");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -101,7 +103,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(145, count);
+        assertEquals(150, count);
         assertAll(checks);
     }
 

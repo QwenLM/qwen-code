@@ -2108,7 +2108,8 @@ export class PermissionManager {
     return this.evaluateSingle(ctx) === 'allow';
   }
 
-  private hasAskRuleForTool(toolName: string): boolean {
+  /** Includes parameter-scoped rules even before invocation arguments are known. */
+  hasAskRuleForTool(toolName: string): boolean {
     return [...this.sessionRules.ask, ...this.persistentRules.ask].some(
       (rule) =>
         !rule.invalid && toolMatchesRuleToolName(rule.toolName, toolName),

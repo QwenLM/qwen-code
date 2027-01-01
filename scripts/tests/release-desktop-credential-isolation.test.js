@@ -210,6 +210,47 @@ describe('desktop-release.yml credential isolation', () => {
     ]);
   });
 
+  it('enables include-hidden-files whenever an upload-artifact path traverses a dot-prefixed segment', () => {
+    const uploadSteps = Object.entries(desktopRelease.jobs).flatMap(
+      ([jobName, job]) =>
+        (job.steps ?? [])
+          .filter((step) => step.uses?.startsWith('actions/upload-artifact@'))
+          .map((step) => ({ jobName, step })),
+    );
+    expect(uploadSteps.length).toBeGreaterThan(0);
+
+    for (const { jobName, step } of uploadSteps) {
+      const paths = String(step.with?.path ?? '')
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const hasHiddenSegment = paths.some((uploadPath) =>
+        uploadPath
+          .split(/[/\\]/u)
+          .some(
+            (segment) =>
+              segment.startsWith('.') && segment !== '.' && segment !== '..',
+          ),
+      );
+      if (hasHiddenSegment) {
+        expect(
+          step.with?.['include-hidden-files'],
+          `${jobName} upload ${step.with?.name} (${paths.join(', ')}) must set include-hidden-files: true`,
+        ).toBe(true);
+      }
+    }
+
+    const packStep = desktopRelease.jobs.build_runtime.steps.find(
+      (step) => step.name === 'Pack and checksum desktop runtime',
+    );
+    const runtimeUpload = desktopRelease.jobs.build_runtime.steps.find((step) =>
+      step.uses?.startsWith('actions/upload-artifact@'),
+    );
+    expect(packStep?.run).toContain(
+      `mkdir -p ${runtimeUpload.with.path}/assets ${runtimeUpload.with.path}/manifests`,
+    );
+  });
+
   it('verifies all seven target manifests fail-closed in publish without checking out candidate code', () => {
     const publish = desktopRelease.jobs.publish;
     expect(publish.environment).toEqual({ name: 'production-release' });

@@ -221,6 +221,40 @@ describe('checkForUpdates', () => {
     });
   });
 
+  it('skips @latest lookup and instructs manual prerelease dist-tag updates on dual-engine installs', async () => {
+    const originalArgv1 = process.argv[1];
+    process.argv[1] = '/usr/lib/node_modules/@qwen-code/qwen-code/cli.js';
+    try {
+      getPackageJson.mockResolvedValue({
+        name: '@qwen-code/qwen-code',
+        version: '1.0.0-beta.1',
+      });
+      vi.spyOn(npmRuntime, 'getNpmCliPackage').mockReturnValue({
+        root: '/usr/lib/node_modules/@qwen-code/qwen-code',
+        name: '@qwen-code/qwen-code',
+        isDualEngine: true,
+      });
+      const fetchGlobalNpm = vi.fn().mockResolvedValue({
+        current: '1.0.0-beta.1',
+        latest: '0.35.1',
+        type: 'latest',
+        name: '@qwen-code/qwen-code',
+      });
+
+      const result = await checkForUpdatesDetailed(fetchGlobalNpm);
+
+      expect(fetchGlobalNpm).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        status: 'skipped',
+        currentVersion: '1.0.0-beta.1',
+        reason: expect.stringContaining('prerelease dist-tag'),
+      });
+      expect(await checkForUpdates(fetchGlobalNpm)).toBeNull();
+    } finally {
+      process.argv[1] = originalArgv1;
+    }
+  });
+
   it('uses the original Node identity for both npm executable and CLI resolution', async () => {
     vi.spyOn(npmRuntime, 'getNpmNodePath').mockReturnValue('/original/node');
     const run = vi.fn().mockResolvedValue({ stdout: '"1.1.0"\n', stderr: '' });
