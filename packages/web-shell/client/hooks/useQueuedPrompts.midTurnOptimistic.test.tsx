@@ -577,6 +577,81 @@ describe('useQueuedPrompts optimistic plain-text mid-turn submission', () => {
     }
   });
 
+  it.each(['started', 'removed', 'delete'] as const)(
+    'notifies only the matching mid-turn row before it leaves the queue (%s)',
+    async (event) => {
+      const harness = createHarness();
+      try {
+        await harness.render();
+        const onQueueEvent = vi.fn();
+        sdkMock.actions.getMidTurnMessages.mockImplementation(async () => ({
+          messages: harness.result().queuedPrompts.map((p) => ({
+            messageId: p.midTurnMessageId,
+            text: p.text,
+          })),
+          settledMessageIds: [],
+          promotedMessageIds: [],
+        }));
+        await act(async () => {
+          harness
+            .result()
+            .enqueuePrompt(
+              'retarget',
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              { onQueueEvent },
+            );
+        });
+        const row = harness.result().queuedPrompts[0]!;
+        const promptId = row.midTurnMessageId!;
+        expect(promptId).toBeTruthy();
+        expect(row.serverPromptId).toBeUndefined();
+        await act(async () => {
+          sdkMock.publishPendingEvents([
+            {
+              type: 'pending_prompt_started',
+              data: {
+                sessionId: 'session-a',
+                promptId: 'other',
+                text: row.text,
+              },
+            },
+          ]);
+        });
+        expect(onQueueEvent).not.toHaveBeenCalled();
+        await act(async () => {
+          if (event === 'delete') {
+            harness.result().removeQueuedPrompt(row.id);
+          } else {
+            sdkMock.publishPendingEvents([
+              {
+                type:
+                  event === 'started'
+                    ? 'pending_prompt_started'
+                    : 'pending_prompt_completed',
+                data: {
+                  sessionId: 'session-a',
+                  promptId,
+                  text: row.text,
+                  state: 'removed',
+                },
+              },
+            ]);
+          }
+        });
+        expect(onQueueEvent).toHaveBeenCalledWith(
+          event === 'delete' ? 'removed' : event,
+          promptId,
+        );
+        expect(harness.result().queuedPrompts).toHaveLength(0);
+      } finally {
+        await harness.dispose();
+      }
+    },
+  );
+
   it('drops the submitting row instead of upgrading when POST accepts after idle or after pending_prompt_started', async () => {
     const idlePost = deferred<{ accepted: boolean; messageId?: string }>();
     sdkMock.actions.enqueueMidTurnMessage.mockReturnValueOnce(idlePost.promise);

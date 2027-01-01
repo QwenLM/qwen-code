@@ -11,6 +11,7 @@ import { useOptionalDaemonPromptSettled } from '../../daemon/session/DaemonSessi
 import { useHostSessionPrRefreshFactory } from './session-pr-refresh';
 import { prRepoKey } from './session-stack';
 import type { QueuedPrompt } from '../QueuedPromptDisplay';
+import type { QueueCallbacks } from '../../hooks/useQueuedPrompts';
 import { GitCompareArrowsIcon } from 'lucide-react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
@@ -161,16 +162,12 @@ export function dispatchRetarget(
 }
 
 type Retarget = NonNullable<ReturnType<typeof pendingRetarget>>;
-type QueueItem = Pick<
-  QueuedPrompt,
-  'text' | 'serverPromptId' | 'serverState' | 'id' | 'sessionId'
->;
 interface RetargetDispatch {
-  queuedPrompts?: readonly QueueItem[];
+  queuedPrompts?: readonly QueuedPrompt[];
   onSendSyncFollowUp: (
     id: string,
     prompt: string,
-    onAdmitted?: () => void,
+    queueCallbacks?: QueueCallbacks,
   ) => Promise<DispatchResult>;
 }
 
@@ -185,8 +182,7 @@ type Request = {
     | 'confirmed'
     | 'uncertain';
   promptId?: string;
-  admitted?: () => void;
-  instruction?: string;
+  onQueueEvent?: QueuedPrompt['onQueueEvent'];
   queueId?: number;
   accepted?: boolean;
 };
@@ -236,18 +232,11 @@ function RetargetBar({
     features: capabilities?.features,
   });
   const refresh = getRefresh(session);
-  const matches = request?.instruction
-    ? queuedPrompts?.filter(
-        (item) =>
-          item.text === request.instruction &&
-          (!item.sessionId || item.sessionId === session.sessionId) &&
-          (request.queueId === undefined || item.id === request.queueId),
-      )
+  const queued = request?.onQueueEvent
+    ? queuedPrompts?.find((item) => item.onQueueEvent === request.onQueueEvent)
     : undefined;
-  const queued = matches?.length === 1 ? matches[0] : undefined;
   const promptId =
-    request?.promptId ??
-    (request?.accepted ? queued?.serverPromptId : undefined);
+    queued?.serverPromptId ?? queued?.midTurnMessageId ?? request?.promptId;
   useOptionalDaemonPromptSettled((event) => {
     if (
       !promptId ||
@@ -260,7 +249,8 @@ function RetargetBar({
       (current.phase === 'running' ||
         current.phase === 'queued' ||
         current.phase === 'pending') &&
-      current.decision === request?.decision
+      current.decision === request?.decision &&
+      current.onQueueEvent === request?.onQueueEvent
         ? {
             ...current,
             phase: event.outcome === 'completed' ? 'pending' : 'failed',
@@ -270,25 +260,27 @@ function RetargetBar({
   });
   useEffect(() => {
     if (request?.phase !== 'queued') return;
-    if (queued) {
-      const running = !!promptId && queued.serverState === 'running';
-      if (
-        request.queueId !== queued.id ||
-        request.promptId !== promptId ||
-        running
-      ) {
-        setRequest({
-          ...request,
+    const running = !!promptId && queued?.serverState === 'running';
+    if (
+      queued &&
+      request.queueId === queued.id &&
+      request.promptId === promptId &&
+      !running
+    )
+      return;
+    setRequest((current) => {
+      if (current !== request) return current;
+      if (queued) {
+        return {
+          ...current,
           queueId: queued.id,
           promptId,
           phase: running ? 'running' : 'queued',
-        });
+        };
       }
-    } else if (request.accepted) {
-      setRequest({ ...request, phase: 'pending' });
-    } else if (request.queueId !== undefined) {
-      setRequest(undefined);
-    }
+      if (current.accepted) return { ...current, phase: 'pending' };
+      return current.queueId === undefined ? current : undefined;
+    });
   }, [request, queued, promptId]);
 
   const decision = request?.decision ?? pending;
@@ -301,21 +293,38 @@ function RetargetBar({
     pending.from === from &&
     pending.to === to;
   const send = async (id: string, instruction: string) => {
+    const onQueueEvent: NonNullable<QueuedPrompt['onQueueEvent']> = (
+      event,
+      promptId,
+    ) =>
+      setRequest((current) =>
+        current?.onQueueEvent === onQueueEvent &&
+        (current.phase === 'sending' || current.phase === 'queued')
+          ? {
+              ...current,
+              promptId,
+              phase: event === 'started' ? 'running' : 'failed',
+            }
+          : current,
+      );
     const admitted = () =>
       setRequest((current) =>
-        current?.admitted === admitted &&
+        current?.onQueueEvent === onQueueEvent &&
         (current.phase === 'sending' || current.phase === 'queued')
           ? { ...current, accepted: true }
           : current,
       );
     setVerification(undefined);
-    setRequest({ decision, phase: 'sending', admitted });
+    setRequest({ decision, phase: 'sending', onQueueEvent });
     try {
-      const result = await onSendSyncFollowUp(id, instruction, admitted);
+      const result = await onSendSyncFollowUp(id, instruction, {
+        onAdmitted: admitted,
+        onQueueEvent,
+      });
       if (result === 'queued') {
         setRequest((current) =>
           current?.phase === 'sending'
-            ? { ...current, phase: 'queued', instruction }
+            ? { ...current, phase: 'queued' }
             : current,
         );
       } else if (result && result !== 'uncertain') {
@@ -566,11 +575,7 @@ function StackSyncPanel({
     setSending(true);
     setError(undefined);
     try {
-      const result = retarget
-        ? await onSendSyncFollowUp(target.sessionId, instruction, () =>
-            setSent(true),
-          )
-        : await onSendSyncFollowUp(target.sessionId, instruction);
+      const result = await onSendSyncFollowUp(target.sessionId, instruction);
       if (result === 'queued') return;
       setSent(true);
       onSent?.();

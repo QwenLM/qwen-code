@@ -976,6 +976,7 @@ import { collectSystemInfo } from './utils/systemInfo';
 import { encodeVisionModelForSetting } from './utils/modelEncoding';
 import { appendOrDeferLocalUserMessage } from './utils/localCommandQueue';
 import { useQueuedPrompts } from './hooks/useQueuedPrompts';
+import type { QueueCallbacks } from './hooks/useQueuedPrompts';
 import {
   useEditQueuedShellCommand,
   useQueuedShellCommands,
@@ -16410,7 +16411,7 @@ export function App({
       commitComposerAccepted?: ComposerSubmitCommit,
       inputAnnotations?: DaemonInputAnnotation[],
       submittedPrompt = text,
-      onPromptAdmitted?: () => void,
+      queueCallbacks?: (() => void) | QueueCallbacks,
     ) => {
       const normalizedInputAnnotations = inputAnnotations
         ? [...inputAnnotations]
@@ -16447,7 +16448,7 @@ export function App({
           files,
           onComplete,
           annotations,
-          onPromptAdmitted,
+          queueCallbacks,
           submittedPrompt,
           extraBlocks,
           ...(link ? [link] : []),
@@ -30857,7 +30858,7 @@ export function App({
                         client={workspace.client}
                         session={activeHeaderPrSession}
                         queuedPrompts={queuedPrompts}
-                        onSendSyncFollowUp={async (id, prompt, onAdmitted) => {
+                        onSendSyncFollowUp={async (id, prompt, queueCallbacks) => {
                           const current = connectionRef.current;
                           if (current.sessionId !== id || current.workspaceCwd !== connection.workspaceCwd ||
                             current.status !== 'connected' || current.runtimeStopped ||
@@ -30867,7 +30868,7 @@ export function App({
                           const busy = streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current;
                           if (busy && (prepareSubmitRef.current || onSubmitBeforeRef.current)) throw new Error(t('queue.commandBlocked'));
                           return dispatchRetarget(t('sidebar.stackSync.refused'),
-                            busy ? () => enqueuePrompt(prompt, undefined, undefined, undefined, () => {}, undefined, prompt, onAdmitted) : undefined,
+                            busy ? () => enqueuePrompt(prompt, undefined, undefined, undefined, () => {}, undefined, prompt, queueCallbacks) : undefined,
                             (admit) => sendPrompt(prompt, undefined, undefined, {
                               ownerRef: { current: sessionOwnerGuard.capture() }, suppressInputHistory: true, onAdmitted: admit,
                             }));

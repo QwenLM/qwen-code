@@ -217,7 +217,10 @@ describe('SessionRetargetBar', () => {
     expect(send).toHaveBeenLastCalledWith(
       downstream.sessionId,
       expect.stringContaining('PR #12'),
-      expect.any(Function),
+      expect.objectContaining({
+        onAdmitted: expect.any(Function),
+        onQueueEvent: expect.any(Function),
+      }),
     );
     expect(send.mock.calls[1]![1]).toContain('onto origin/release/1');
     expect(button('session-stack-sync-confirm')).toBeNull();
@@ -299,7 +302,11 @@ describe('SessionRetargetBar', () => {
     });
     act(() => container.querySelector('button')!.click());
     await act(async () => button('session-stack-sync-confirm')!.click());
-    queuedPrompts.push({ id: 1, text: send.mock.calls[0]![1] });
+    queuedPrompts.push({
+      id: 1,
+      text: send.mock.calls[0]![1],
+      onQueueEvent: send.mock.calls[0]![2].onQueueEvent,
+    });
     rerender(downstream);
     expect(container.textContent).toContain('Queued');
     expect(button('session-stack-sync-confirm')).toBeNull();
@@ -309,10 +316,77 @@ describe('SessionRetargetBar', () => {
     act(() => container.querySelector('button')!.click());
     await act(async () => button('session-stack-sync-confirm')!.click());
     act(() => {
-      send.mock.calls[1]![2]();
+      send.mock.calls[1]![2].onAdmitted();
     });
     expect(container.textContent).toContain('Sync request sent');
   });
+
+  it.each(['start first', 'admit first', 'removed', 'injected'] as const)(
+    'tracks a mid-turn message without a pending snapshot (%s)',
+    async (order) => {
+      const { upstream, downstream } = makeStack();
+      upstream.prs = [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/up',
+          baseRefName: 'main',
+        }),
+      ];
+      catalog.sessions = [upstream, downstream];
+      const queuedPrompts: QueuedPrompt[] = [];
+      const send = vi.fn().mockResolvedValue('queued');
+      const { container, button, rerender } = renderCard(downstream, {
+        retarget: true,
+        queuedPrompts,
+        onSendSyncFollowUp: send,
+      });
+      act(() => container.querySelector('button')!.click());
+      await act(async () => button('session-stack-sync-confirm')!.click());
+      const [, text, { onAdmitted: admit, onQueueEvent }] = send.mock.calls[0]!;
+      queuedPrompts.push({
+        id: 1,
+        text,
+        midTurnMessageId: 'own',
+        onQueueEvent,
+      });
+      rerender(downstream);
+      if (order !== 'start first') act(() => admit());
+      expect(container.textContent).toContain('Queued');
+      if (order !== 'injected') {
+        act(() =>
+          onQueueEvent(order === 'removed' ? 'removed' : 'started', 'own'),
+        );
+      }
+      queuedPrompts.pop();
+      rerender(downstream);
+      if (order === 'start first') act(() => admit());
+      expect(
+        container.querySelector('[data-testid="session-retarget-trigger"]'),
+      ).toBeNull();
+      if (order === 'injected') {
+        expect(container.textContent).toContain('Base unconfirmed');
+        return;
+      }
+      if (order !== 'removed') {
+        expect(container.textContent).toContain('Retarget in progress');
+        act(() =>
+          settlement.listener?.({
+            sessionId: downstream.sessionId,
+            promptId: 'own',
+            outcome: 'failed',
+          }),
+        );
+      }
+      expect(container.textContent).toContain('Review retry');
+      act(() => container.querySelector('button')!.click());
+      expect(send).toHaveBeenCalledTimes(1);
+      act(() => container.querySelector('button')!.click());
+      await act(async () => button('session-stack-sync-confirm')!.click());
+      act(() => onQueueEvent('removed', 'own'));
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('Queued');
+    },
+  );
 
   it('keeps the queued server id after admission and dismisses obsolete failures', async () => {
     const { upstream, downstream } = makeStack();
@@ -329,10 +403,14 @@ describe('SessionRetargetBar', () => {
     });
     act(() => container.querySelector('button')!.click());
     await act(async () => button('session-stack-sync-confirm')!.click());
-    const item = { id: 2, text: send.mock.calls[0]![1] };
+    const item = {
+      id: 2,
+      text: send.mock.calls[0]![1],
+      onQueueEvent: send.mock.calls[0]![2].onQueueEvent,
+    };
     queuedPrompts.push(item);
     rerender(downstream);
-    act(() => send.mock.calls[0]![2]());
+    act(() => send.mock.calls[0]![2].onAdmitted());
     queuedPrompts[0] = {
       ...item,
       serverPromptId: 'own',

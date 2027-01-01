@@ -510,6 +510,8 @@ function matchesUnboundSubmittingRow(
   );
 }
 
+export type QueueCallbacks = Pick<QueuedPrompt, 'onAdmitted' | 'onQueueEvent'>;
+
 export interface UseQueuedPromptsResult {
   queuedPrompts: QueuedPrompt[];
   queuedTexts: string[];
@@ -519,7 +521,7 @@ export interface UseQueuedPromptsResult {
     files?: PromptFile[],
     onComplete?: () => void,
     inputAnnotations?: DaemonInputAnnotation[],
-    onAdmitted?: () => void,
+    callbacks?: (() => void) | QueueCallbacks,
     submittedPrompt?: string,
     extraBlocks?: readonly PromptContentBlock[],
     promptLink?: PromptLinkSubmissionMeta,
@@ -2084,7 +2086,18 @@ export function useQueuedPrompts({
       pendingMidTurnAdmissionsRef.current.delete(promptId);
       const native = nativeAdmissionsRef.current;
       const midTurn = midTurnAdmissionCallbacksRef.current.get(promptId);
+      const notifyQueueEvent = (event: 'started' | 'removed') => {
+        const row =
+          pendingMidTurnPrompt ??
+          queuedPromptsRef.current.find(
+            (item) =>
+              item.midTurnMessageId === promptId ||
+              item.serverPromptId === promptId,
+          );
+        row?.onQueueEvent?.(event, promptId);
+      };
       if (event.type === 'pending_prompt_started') {
+        notifyQueueEvent('started');
         if (native.pending) native.lifecycle.set(promptId, 'started');
         if (midTurn) midTurn.started = true;
         const shouldAppendLocalUserMessage =
@@ -2279,6 +2292,7 @@ export function useQueuedPrompts({
         event.type === 'pending_prompt_completed' &&
         event.data.state === 'removed'
       ) {
+        notifyQueueEvent('removed');
         if (native.pending && !native.lifecycle.has(promptId)) {
           native.lifecycle.set(promptId, 'removed');
         }
@@ -3218,11 +3232,15 @@ export function useQueuedPrompts({
       files?: PromptFile[],
       onComplete?: () => void,
       inputAnnotations?: DaemonInputAnnotation[],
-      onAdmitted?: () => void,
+      callbacks?: (() => void) | QueueCallbacks,
       submittedPrompt?: string,
       extraBlocks?: readonly PromptContentBlock[],
       promptLink?: PromptLinkSubmissionMeta,
     ) => {
+      const { onAdmitted, onQueueEvent } =
+        typeof callbacks === 'function'
+          ? { onAdmitted: callbacks }
+          : (callbacks ?? {});
       const onAdmittedOnce = onceCallback(onAdmitted);
       const trimmed = text.trim();
       if (
@@ -3304,6 +3322,7 @@ export function useQueuedPrompts({
           payloadCompleteness:
             annotatedFileList.length > 0 ? 'summary-only' : 'complete',
           onAdmitted: midTurnAdmitted,
+          onQueueEvent,
         };
         pendingMidTurnAdmissionsRef.current.set(midTurnMessageId, {
           prompt: pendingAdmission,
@@ -3691,6 +3710,7 @@ export function useQueuedPrompts({
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
         onComplete,
         onAdmitted: onAdmittedOnce,
+        onQueueEvent,
         payloadCompleteness: 'complete',
         ...(holdQueuedPromptsLocallyRef.current
           ? {}
@@ -4046,6 +4066,7 @@ export function useQueuedPrompts({
           );
           return false;
         }
+        target.onQueueEvent?.('removed', target.serverPromptId);
         completionCallbacksRef.current.delete(target.serverPromptId);
         pendingEchoByPromptIdRef.current.delete(target.serverPromptId);
         startedDuringRemovalRef.current.delete(target.serverPromptId);
@@ -4124,6 +4145,7 @@ export function useQueuedPrompts({
           { sessionId: target.sessionId },
         );
         if (result.removed) {
+          target.onQueueEvent?.('removed', target.midTurnMessageId);
           await Promise.allSettled(
             (target.files ?? []).flatMap((file) =>
               file.attachmentId
@@ -4805,6 +4827,7 @@ export function useQueuedPrompts({
               sessionId: prompt.sessionId,
             });
             if (result.removed) {
+              prompt.onQueueEvent?.('removed', promptId);
               completionCallbacksRef.current.delete(promptId);
               pendingEchoByPromptIdRef.current.delete(promptId);
               startedDuringRemovalRef.current.delete(promptId);
