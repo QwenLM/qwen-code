@@ -56,7 +56,7 @@ function collect(
 }
 
 describe('web preview services', () => {
-  it('takes explicit startup lines and one publication per origin', () => {
+  it('deduplicates startup lines and equivalent publication URLs', () => {
     expect(
       collect(
         [
@@ -66,12 +66,28 @@ describe('web preview services', () => {
             'Server running at http://localhost:5173',
           ),
         ],
-        [publication, { ...publication, url: 'https://site.test/other' }],
+        [publication, { ...publication, url: 'https://SITE.test:443/app/' }],
       ),
     ).toEqual([
       ['monitor', 'http://localhost:5173/'],
       ['monitor', 'https://127.0.0.1:3000/'],
       ['published', 'https://site.test/app/'],
+    ]);
+  });
+  it('keeps distinct pages from a single publisher', () => {
+    const a = 'https://bucket.example.com/artifacts/a/index.html';
+    const b = 'https://bucket.example.com/artifacts/b/index.html';
+    expect(
+      collect(
+        [],
+        [
+          { ...publication, id: 'a', url: a },
+          { ...publication, id: 'b', url: b },
+        ],
+      ),
+    ).toEqual([
+      ['published', a],
+      ['published', b],
     ]);
   });
   it('recognizes Rails, webpack and Astro startup lines', () => {
@@ -80,13 +96,30 @@ describe('web preview services', () => {
         monitor(
           '* Listening on http://127.0.0.1:3000',
           'Loopback: http://localhost:8080/',
-          'Local http://localhost:4321/',
+          ' ┃ Local http://localhost:4321/',
         ),
       ]),
     ).toEqual([
       ['monitor', 'http://127.0.0.1:3000/'],
       ['monitor', 'http://localhost:8080/'],
       ['monitor', 'http://localhost:4321/'],
+    ]);
+  });
+  it('recognizes explicitly labelled development server addresses', () => {
+    expect(
+      collect([
+        monitor(
+          ' * Running on http://127.0.0.1:5000',
+          'Starting development server at http://127.0.0.1:8000/',
+          'Listening at: http://127.0.0.1:8001',
+          'Available on: http://localhost:8080/',
+        ),
+      ]),
+    ).toEqual([
+      ['monitor', 'http://127.0.0.1:5000/'],
+      ['monitor', 'http://127.0.0.1:8000/'],
+      ['monitor', 'http://127.0.0.1:8001/'],
+      ['monitor', 'http://localhost:8080/'],
     ]);
   });
   it('ignores commands, arbitrary logs, unsafe addresses and protected origins', () => {

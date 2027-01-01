@@ -71,7 +71,17 @@ describe('WebPreviewServices', () => {
       root!.render(
         <I18nProvider language="en">
           <WebPreviewServices
-            sources={{ tasks: [monitorTask], artifacts: [publication] }}
+            sources={{
+              tasks: [monitorTask],
+              artifacts: [
+                publication,
+                {
+                  ...publication,
+                  id: 'other',
+                  url: 'https://site.test/private-path',
+                },
+              ],
+            }}
             baseUrl="http://127.0.0.1:4170"
             onOpen={onOpen}
           />
@@ -84,10 +94,18 @@ describe('WebPreviewServices', () => {
     expect(monitorButton?.textContent).not.toContain('Published');
     expect(publishedButton?.textContent).toContain('Published');
     expect(publishedButton?.textContent).not.toContain('Task output');
+    expect(publishedButton?.textContent).toContain('Published #1');
+    const otherButton = findButton('Published #2');
+    expect(otherButton?.textContent).toContain('https://site.test');
+    expect(container.textContent).not.toMatch(/private/i);
     expect(container.textContent).toContain('not a remote workspace');
     await act(async () => {
       publishedButton!.click();
     });
     expect(onOpen).toHaveBeenCalledWith('https://site.test/app/');
+    await act(async () => {
+      otherButton!.click();
+    });
+    expect(onOpen).toHaveBeenLastCalledWith('https://site.test/private-path');
   });
 });

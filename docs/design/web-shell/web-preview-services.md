@@ -8,7 +8,7 @@ A blank Web Preview requires typing even when this session already reports a URL
 
 ## Design
 
-`App.tsx` passes current owner-scoped tasks through `ArtifactPanel` alongside existing session artifacts. Only the active blank `WebPreviewPanel` shows `WebPreviewServices`. No candidate cache. `web-preview-services.ts` selects explicit localhost or 127.0.0.1 root URLs with ports from running session monitor startup lines (not MCP or agent tasks), then available published HTML/link results from Artifact, excluding snapshots. Ignore titles, userinfo, queries and fragments. Reuse `parseWebPreviewUrl` for scheme and protected origins. Show at most five distinct targets, with source and origin only.
+`App.tsx` passes current owner-scoped tasks through `ArtifactPanel` alongside existing session artifacts. Only the active blank `WebPreviewPanel` shows `WebPreviewServices`. No candidate cache. `web-preview-services.ts` selects explicit localhost or 127.0.0.1 root URLs with ports from running session monitor startup lines (not MCP or agent tasks), then available published HTML/link results from Artifact, excluding snapshots. Ignore titles, userinfo, queries and fragments. Reuse `parseWebPreviewUrl` for scheme and protected origins. Deduplicate by normalized URL and show at most five targets. When several published pages share an origin, number them in list order so each page can be selected without exposing its path or title. Otherwise show only the source and origin.
 
 Buttons use the existing change callback only on activation. Explain that localhost is the browser device, not a remote workspace. Addresses may be stale. Tab opening, navigation, viewport and sandbox stay unchanged.
 
