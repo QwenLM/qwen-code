@@ -15,7 +15,11 @@ import {
   isPersonalWorkerWorkspaceId,
 } from './compute-nodes/personal-worker-workspace-meta';
 import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
-import type { ManagedAgentSessionSummary } from './managed-agent-provider';
+import {
+  managedSessionDisplayLifecycleState,
+  type ManagedAgentSessionSummary,
+  type ManagedLifecycleDisplayInput,
+} from './managed-agent-provider';
 
 export interface ManagedSessionHeaderWorkspaceDisplay {
   readonly workspaceName?: string;
@@ -26,10 +30,12 @@ export interface ManagedSessionHeaderWorkspaceDisplay {
 
 export function useManagedSessionHeaderWorkspaceDisplay({
   summary,
+  lifecycleState,
   workspaceLabelMap,
   showManagedSessionHeader,
 }: {
   readonly summary?: ManagedAgentSessionSummary;
+  readonly lifecycleState?: ManagedLifecycleDisplayInput;
   readonly workspaceLabelMap: ReadonlyMap<string, string>;
   readonly showManagedSessionHeader: boolean;
 }): ManagedSessionHeaderWorkspaceDisplay {
@@ -66,14 +72,21 @@ export function useManagedSessionHeaderWorkspaceDisplay({
 
   let location: ReactNode;
   if (showManagedSessionHeader && summary) {
+    const displayLifecycleState = managedSessionDisplayLifecycleState(
+      summary,
+      lifecycleState,
+    );
+    const lifecycleFailed =
+      displayLifecycleState === 'close_failed' ||
+      displayLifecycleState === 'delete_failed';
     const phaseLabel = `${t(`managed.phase.${summary.phase}`)}${
-      summary.lifecycleStatus && summary.lifecycleStatus !== 'active'
-        ? ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`
+      displayLifecycleState
+        ? ` · ${t(`managed.sessionState.${displayLifecycleState}`)}`
         : ''
     }`;
     const phaseBadge = (
       <Badge
-        variant="secondary"
+        variant={lifecycleFailed ? 'destructive' : 'secondary'}
         className="min-w-0 max-w-full shrink"
         title={phaseLabel}
       >

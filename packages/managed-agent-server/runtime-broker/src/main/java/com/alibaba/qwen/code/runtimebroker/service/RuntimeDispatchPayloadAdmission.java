@@ -115,7 +115,7 @@ final class RuntimeDispatchPayloadAdmission {
                 || WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest()))
                 && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
                 && (v3 || record.getReference().containsKey("runtimeProtocol")
-                        || !Set.of("read_file", "write_file", "edit", "glob").contains(toolName))) {
+                        || !Set.of("read_file", "write_file", "edit", "glob", "grep_search").contains(toolName))) {
             Map<String, Object> refusal = new LinkedHashMap<>();
             refusal.put("executionStatus", "not_started");
             refusal.put("responseParts", List.of());
