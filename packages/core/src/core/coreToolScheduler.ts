@@ -33,6 +33,7 @@ import {
 } from '../tools/tool-output-recovery.js';
 
 import { logToolResultSize } from '../telemetry/loggers.js';
+import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import {
   attachToolOutputProvenance,
@@ -6571,8 +6572,18 @@ export class CoreToolScheduler {
     );
   }
 
-  private readonly autoReviews = new AutoApprovalReviews(() =>
-    this.notifyToolCallsUpdate(),
+  private readonly autoReviews = new AutoApprovalReviews(
+    () => this.notifyToolCallsUpdate(),
+    (request, snapshot, sessionId) => {
+      if (sessionId) {
+        uiTelemetryService.recordAutoApproval(
+          sessionId,
+          request.callId,
+          snapshot,
+        );
+      }
+    },
+    () => this.activeSessionId ?? this.config.getSessionId?.(),
   );
 
   private evaluateCallInAutoMode(

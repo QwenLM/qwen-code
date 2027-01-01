@@ -592,6 +592,7 @@ import {
   recordDaemonSessionApprovalModeFromConfig,
 } from '../session-approval-mode-persistence.js';
 import { AutoApprovalReview } from '@qwen-code/qwen-code-core/permissions/auto-approval.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
   applyReasoningSelection,
   clearReasoningRequestOverrides,
@@ -15514,8 +15515,16 @@ export class Session implements SessionContext {
             (policyToolName === ToolNames.SHELL ||
               policyToolName === ToolNames.MONITOR);
 
-          const newAutoReview = () =>
-            new AutoApprovalReview((autoApproval) => {
+          const newAutoReview = () => {
+            const sessionId = this.config.getSessionId?.();
+            return new AutoApprovalReview((autoApproval) => {
+              if (sessionId) {
+                uiTelemetryService.recordAutoApproval(
+                  sessionId,
+                  callId,
+                  autoApproval,
+                );
+              }
               if (policyToolName === ToolNames.TODO_WRITE) return;
               void this.sendUpdate({
                 sessionUpdate: 'tool_call_update',
@@ -15523,6 +15532,7 @@ export class Session implements SessionContext {
                 _meta: { toolName, autoApproval },
               }).catch(() => debugLogger.debug('AUTO update delivery failed'));
             });
+          };
           if (finalPermission === 'deny') {
             if (approvalMode === ApprovalMode.AUTO)
               newAutoReview().policy('blocked');

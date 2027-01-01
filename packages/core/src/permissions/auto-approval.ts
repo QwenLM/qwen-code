@@ -44,7 +44,15 @@ export class AutoApprovalReviews {
     AutoApprovalReview
   >();
 
-  constructor(private readonly notify: () => void) {}
+  constructor(
+    private readonly notify: () => void,
+    private readonly onSnapshot?: (
+      request: ToolCallRequestInfo,
+      snapshot: AutoApprovalSnapshot,
+      sessionId: string | undefined,
+    ) => void,
+    private readonly getSessionId?: () => string | undefined,
+  ) {}
 
   isCurrent(
     request: ToolCallRequestInfo,
@@ -63,7 +71,11 @@ export class AutoApprovalReviews {
 
   start(request: ToolCallRequestInfo) {
     this.cancel(request);
-    const review = new AutoApprovalReview(this.notify);
+    const sessionId = this.getSessionId?.();
+    const review = new AutoApprovalReview((snapshot) => {
+      this.onSnapshot?.(request, snapshot, sessionId);
+      this.notify();
+    });
     this.reviews.set(request, review);
     return review;
   }

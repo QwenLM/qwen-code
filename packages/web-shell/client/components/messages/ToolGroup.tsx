@@ -1,6 +1,11 @@
 import { InlineVideoTask } from './VideoTaskRow';
 import { MachineText } from '../ui/machine-text';
 import {
+  AutoApprovalBadge,
+  AutoApprovalDetails,
+  AutoApprovalDisclosure,
+} from './AutoApprovalDetails';
+import {
   memo,
   useCallback,
   useContext,
@@ -1556,6 +1561,7 @@ function areToolLinePropsEqual(
     a.subContent === b.subContent &&
     a.rawOutput === b.rawOutput &&
     a.toolResult === b.toolResult &&
+    a.autoApproval === b.autoApproval &&
     a.toolDetailsRevision === b.toolDetailsRevision &&
     a.wasCancelled === b.wasCancelled &&
     a.args === b.args &&
@@ -1586,6 +1592,7 @@ function areSubToolsEqual(
       a.rawOutput !== b.rawOutput ||
       a.content !== b.content ||
       a.toolResult !== b.toolResult ||
+      a.autoApproval !== b.autoApproval ||
       a.toolDetailsRevision !== b.toolDetailsRevision ||
       a.wasCancelled !== b.wasCancelled ||
       a.args !== b.args ||
@@ -1648,6 +1655,25 @@ function renderWithSessionLinks(
   }
   if (lastIndex < text.length) parts.push(text.slice(lastIndex));
   return parts.length === 1 ? parts[0] : <>{parts}</>;
+}
+
+function UnavailableLaunchReview({ tool }: { tool: ACPToolCall }) {
+  const reason = getSubagentDetailsUnavailableReason(tool);
+  const snapshot = visibleToolApproval(tool);
+  if (
+    !snapshot ||
+    (reason !== 'subagent.failed' && reason !== 'subagent.cancelled')
+  )
+    return null;
+  return <AutoApprovalDisclosure snapshot={snapshot} />;
+}
+
+function visibleToolApproval(tool: ACPToolCall | undefined) {
+  const snapshot = tool?.autoApproval;
+  return snapshot &&
+    (snapshot.result !== 'reviewing' || isActiveToolStatus(tool.status))
+    ? snapshot
+    : undefined;
 }
 
 export const ToolLine = memo(function ToolLine({
@@ -1793,6 +1819,7 @@ export const ToolLine = memo(function ToolLine({
     setExpanded(true);
   }, [revealSeq]);
 
+  const badgeApproval = visibleToolApproval(tool);
   if (isAgent) {
     const info = getAgentDisplayInfo(tool, now);
     const displayName = info.explicitAgentType
@@ -1837,26 +1864,33 @@ export const ToolLine = memo(function ToolLine({
         inline
       />
     );
+    const rowContent = (
+      <>
+        <AgentIcon />
+        <StatusIcon status={isComplete ? info.status : tool.status} />
+        <span className={styles.lineName}>{displayName}</span>
+        {import.meta.env.MODE !== 'transcript' && badgeApproval && (
+          <AutoApprovalBadge snapshot={badgeApproval} />
+        )}
+        <ToolHeaderExtra
+          info={{
+            kind: 'agent',
+            tool,
+            displayName,
+            description: info.description
+              ? truncateText(info.description, 60)
+              : '',
+            elapsed: isComplete ? completeMeta : runningMeta,
+            workspaceCwd,
+          }}
+        />
+      </>
+    );
+    const launchReview = import.meta.env.MODE !== 'transcript' &&
+      !approvalPending &&
+      badgeApproval &&
+      unavailableReason && <UnavailableLaunchReview tool={tool} />;
     if (subagentDetails && !hideHeader) {
-      const rowContent = (
-        <>
-          <AgentIcon />
-          <StatusIcon status={isComplete ? info.status : tool.status} />
-          <span className={styles.lineName}>{displayName}</span>
-          <ToolHeaderExtra
-            info={{
-              kind: 'agent',
-              tool,
-              displayName,
-              description: info.description
-                ? truncateText(info.description, 60)
-                : '',
-              elapsed: isComplete ? completeMeta : runningMeta,
-              workspaceCwd,
-            }}
-          />
-        </>
-      );
       return (
         <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
           {approvalPending ? (
@@ -1880,6 +1914,7 @@ export const ToolLine = memo(function ToolLine({
               <span className={styles.lineChevronRight} aria-hidden="true" />
             </button>
           )}
+          {launchReview}
         </div>
       );
     }
@@ -1898,21 +1933,7 @@ export const ToolLine = memo(function ToolLine({
                 : () => setExpanded(!expanded)
             }
           >
-            <AgentIcon />
-            <StatusIcon status={isComplete ? info.status : tool.status} />
-            <span className={styles.lineName}>{displayName}</span>
-            <ToolHeaderExtra
-              info={{
-                kind: 'agent',
-                tool,
-                displayName,
-                description: info.description
-                  ? truncateText(info.description, 60)
-                  : '',
-                elapsed: isComplete ? completeMeta : runningMeta,
-                workspaceCwd,
-              }}
-            />
+            {rowContent}
             {!approvalPending && (
               <span
                 className={
@@ -1923,8 +1944,12 @@ export const ToolLine = memo(function ToolLine({
             )}
           </div>
         )}
+        {!showExpanded && launchReview}
         {showExpanded && (
           <div className={styles.lineDetail}>
+            {import.meta.env.MODE !== 'transcript' && badgeApproval && (
+              <AutoApprovalDetails snapshot={badgeApproval} />
+            )}
             {hideHeader ? (
               <div className={styles.expandedAgentCard}>{panel}</div>
             ) : (
@@ -2150,6 +2175,9 @@ export const ToolLine = memo(function ToolLine({
           {!mcpSummary && (
             <span className={styles.lineName}>{displayName}</span>
           )}
+          {import.meta.env.MODE !== 'transcript' && badgeApproval && (
+            <AutoApprovalBadge snapshot={badgeApproval} />
+          )}
           {isTodo && hasTodoList && (
             <span className={styles.todoProgress}>
               {todoCompleted}/{todoItems!.length}
@@ -2234,6 +2262,14 @@ export const ToolLine = memo(function ToolLine({
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
         )}
+      {import.meta.env.MODE !== 'transcript' &&
+        opensMonitorDetails &&
+        !expanded &&
+        badgeApproval && <AutoApprovalDisclosure snapshot={badgeApproval} />}
+      {import.meta.env.MODE !== 'transcript' &&
+        badgeApproval &&
+        expanded &&
+        !detailView && <AutoApprovalDetails snapshot={badgeApproval} />}
       {!mcpApp && showExpandedSummaryPanel && (
         <ToolDetails tool={tool} enabled={detailsVisible}>
           {(tool, notes) => {
@@ -2290,6 +2326,13 @@ export const ToolLine = memo(function ToolLine({
           >
             {renderWithSessionLinks(result, transcriptRenderMode)}
           </div>
+        )}
+      {import.meta.env.MODE !== 'transcript' &&
+        expanded &&
+        detailView &&
+        badgeApproval &&
+        (!isWorkflow || detailsVisible) && (
+          <AutoApprovalDetails snapshot={badgeApproval} />
         )}
       {!mcpApp &&
         !isTodo &&
@@ -2553,23 +2596,40 @@ export const ToolGroup = memo(function ToolGroup({
   const monitorDetailsRequestRef = useRef<object | null>(null);
   const hasRunningTool = hasActiveAgents(tools);
   const { renderToolHeaderExtra } = useWebShellCustomization();
+  const foregroundActiveTools = tools.filter(
+    (tool) =>
+      isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
+  );
+  const reviewingTools =
+    import.meta.env.MODE !== 'transcript' && tools.length > 1
+      ? foregroundActiveTools.filter(
+          (tool) => tool.autoApproval?.result === 'reviewing',
+        )
+      : [];
+  const reviewingTool =
+    reviewingTools.length === 1 ? reviewingTools[0] : undefined;
+  const onlyReviewing = reviewingTool && foregroundActiveTools.length === 1;
   const commands =
     import.meta.env.MODE !== 'transcript' &&
     transcriptRenderMode === 'interactive' &&
     hasRunningTool &&
     !showGroupContent &&
+    !onlyReviewing &&
     !renderToolHeaderExtra
       ? liveCommands(tools)
       : undefined;
   const activeTool =
-    tools.find(
-      (tool) =>
-        isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
-    ) ?? (tools.length > 0 ? getActiveTool(tools) : undefined);
+    foregroundActiveTools[0] ??
+    (tools.length > 0 ? getActiveTool(tools) : undefined);
   // Single-tool identity stays available for the compact summary and the
   // subagent/monitor drawer shortcut even when thoughts are folded in; only
   // the force-expanded content dump is suppressed for thought groups.
   const singleTool = tools.length === 1 ? tools[0] : undefined;
+  const summaryApproval =
+    visibleToolApproval(singleTool) ??
+    (showGroupContent || foregroundActiveTools.length !== 1
+      ? undefined
+      : foregroundActiveTools[0].autoApproval);
   const compactToolLines = !!thoughts?.length;
   const singleSubagent =
     singleTool && isSubAgentToolCall(singleTool) ? singleTool : undefined;
@@ -2577,21 +2637,16 @@ export const ToolGroup = memo(function ToolGroup({
     singleTool && singleTool.toolName.toLowerCase() === 'monitor'
       ? singleTool
       : undefined;
+  const singleMonitorApproval = visibleToolApproval(singleMonitor);
   const singleMcpApp = singleTool
     ? getMcpAppDisplay(singleTool.rawOutput)
     : undefined;
   const singleMcpAppResourceUri = singleMcpApp?.resourceUri;
   const hasMcpApp = tools.some((tool) => getMcpAppDisplay(tool.rawOutput));
   const hasWorkflow = tools.some((tool) => isWorkflowToolName(tool.toolName));
-  const hasForegroundActiveTool = tools.some(
-    (tool) =>
-      isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
-  );
   const streamingThought = thoughts?.find((thought) => thought.isStreaming);
   const animateSummary =
-    hasRunningTool && hasForegroundActiveTool
-      ? true
-      : streamingThought !== undefined;
+    foregroundActiveTools.length > 0 || streamingThought !== undefined;
   // A detached agent gets neither the running shimmer nor a ticking timer, so
   // without a marker its card is indistinguishable from a finished one. The
   // marker is CSS-only and only fills the gap where nothing else on the row
@@ -2815,6 +2870,8 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               t('thinking.running')
+            ) : onlyReviewing ? (
+              localizeToolDisplayName(reviewingTool.toolName, t)
             ) : commands ? (
               <LiveCommandSummary commands={commands} />
             ) : singleTool ? (
@@ -2837,6 +2894,14 @@ export const ToolGroup = memo(function ToolGroup({
                 <BackgroundShellSummaryBadge tool={singleTool} />
               )}
           </span>
+          {import.meta.env.MODE !== 'transcript' &&
+            summaryApproval &&
+            !(compactToolLines && showGroupContent) && (
+              <AutoApprovalBadge
+                key={summaryApproval.id}
+                snapshot={summaryApproval}
+              />
+            )}
           <span
             className={
               showGroupContent
@@ -2848,6 +2913,18 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        {import.meta.env.MODE !== 'transcript' &&
+          !showGroupContent &&
+          unavailableReason &&
+          singleSubagent?.autoApproval && (
+            <UnavailableLaunchReview tool={singleSubagent} />
+          )}
+        {import.meta.env.MODE !== 'transcript' &&
+          !showGroupContent &&
+          opensMonitorDetails &&
+          singleMonitorApproval && (
+            <AutoApprovalDisclosure snapshot={singleMonitorApproval} />
+          )}
         <TeamOpenActionRow
           tools={tools}
           workspaceCwd={workspaceCwd}

@@ -1000,6 +1000,7 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
+import { shouldShowAutoApprovalNotice } from './utils/auto-approval-notice';
 import { createFirstPromptPostCreateController } from './utils/first-prompt-fast-path';
 import {
   claimJoinedPromptPreparation,
@@ -17990,12 +17991,28 @@ export function App({
         return false;
       }
       if (!connectionRef.current.sessionId) {
+        const previousMode =
+          currentModeRef.current === 'plan'
+            ? executionModeRef.current
+            : currentModeRef.current;
         executionModeRef.current = modeId;
         setPlanExecutionMode(modeId);
+        if (shouldShowAutoApprovalNotice(previousMode, modeId, planMode)) {
+          store.dispatch([
+            {
+              type: 'status',
+              promptId: `local-command:${randomUUID()}`,
+              text: t('mode.auto.notice'),
+            },
+          ]);
+        }
         setPendingMode(planMode ? 'plan' : modeId);
         return true;
       }
       const owner = sessionOwnerGuard.capture();
+      const wasAutoMode =
+        currentModeRef.current === 'auto' ||
+        executionModeRef.current === 'auto';
       const transition = { owner };
       modeTransitionRef.current = transition;
       setModeControlsBusy(true);
@@ -18004,9 +18021,25 @@ export function App({
           planMode,
         });
         if (!owner.isCurrent()) return false;
-        setPendingMode(result.mode || (planMode ? 'plan' : modeId));
+        const effectiveMode = result.mode || (planMode ? 'plan' : modeId);
+        setPendingMode(effectiveMode);
         executionModeRef.current = result.planExecutionMode || modeId;
         setPlanExecutionMode(executionModeRef.current);
+        if (
+          shouldShowAutoApprovalNotice(
+            wasAutoMode ? 'auto' : undefined,
+            effectiveMode,
+            effectiveMode === 'plan',
+          )
+        ) {
+          store.dispatch([
+            {
+              type: 'status',
+              promptId: `local-command:${randomUUID()}`,
+              text: t('mode.auto.notice'),
+            },
+          ]);
+        }
         const approval = pendingApprovalRef.current;
         if (
           !managedModeRef.current &&

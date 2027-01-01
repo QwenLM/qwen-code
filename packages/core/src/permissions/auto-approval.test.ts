@@ -111,4 +111,53 @@ describe('AutoApprovalReviews', () => {
     expect(notify).not.toHaveBeenCalled();
     expect(reviews.project({ request })).toEqual({ request });
   });
+
+  it('keeps the session captured at review start for every later frame', () => {
+    const attributed: Array<string | undefined> = [];
+    let session = 'session-a';
+    const reviews = new AutoApprovalReviews(
+      () => {},
+      (_request, _snapshot, sessionId) => attributed.push(sessionId),
+      () => session,
+    );
+    const first = {
+      callId: 'call-a',
+      name: 'run_shell_command',
+      args: {},
+      isClientInitiated: false,
+      prompt_id: 'prompt-1',
+    };
+    const second = { ...first, callId: 'call-b' };
+
+    const signal = new AbortController().signal;
+    const decision = {
+      via: 'classifier',
+      shouldBlock: false,
+      reason: 'ok',
+      unavailable: false,
+      stage: 'fast',
+      durationMs: 1,
+    } as const;
+
+    const review = reviews.start(first);
+    session = 'session-b';
+    review.begin('fast', 'fast-model', signal);
+    review.end('completed');
+    review.finish(decision, { kind: 'approved' });
+
+    const next = reviews.start(second);
+    session = 'session-c';
+    next.begin('fast', 'fast-model', signal);
+    next.end('completed');
+    next.finish(decision, { kind: 'approved' });
+
+    expect(attributed).toEqual([
+      'session-a',
+      'session-a',
+      'session-a',
+      'session-b',
+      'session-b',
+      'session-b',
+    ]);
+  });
 });
