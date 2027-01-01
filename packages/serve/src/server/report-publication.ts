@@ -194,6 +194,12 @@ function isReportCredential(name: string): boolean {
   );
 }
 
+const reportVersion =
+  /^(?:[a-z]+[ \t]+)*[a-z]*\d+(?:\.\d+)+(?:[-+~][\w.]*)?(?:[ \t]*\([a-z -]+\))?$/i;
+const reportDate =
+  /^(?:[a-z]+[ \t]+)+(?:\d{4}(?:[-/]\d{2}(?:[-/]\d{2})?)?|q[1-4]-\d{4})$/i;
+const reportIdentifier = /^[a-z]+[ -]\d{2,4}$/i;
+
 function looksLikeUnformattedSecret(value: string): boolean {
   const raw = matchingText(value)
     .trim()
@@ -203,27 +209,12 @@ function looksLikeUnformattedSecret(value: string): boolean {
   const text = first.replace(/[.,;!?]+$/, '').trim();
   if (!text || isPolicyLine(text, 'secret')) return false;
   if (/^[0-9a-f]{30,}$/i.test(text)) return true;
-  // Version and date strings are ordinary report metadata, annotated or not.
-  if (
-    /^[A-Za-z]*v?\d+(?:[.\-/]\d+)+(?:[-+~][\w.]*)?(?:[ \t]*\([^()]*\))?$/.test(
-      text,
-    )
-  ) {
-    return false;
-  }
-  if (
-    /^(?:[A-Za-z]+[ \t]+)+[A-Za-z]*v?\d+(?:[.\-/]\d+)+(?:[-+~][\w.]*)?(?:[ \t]*\([^()]*\))?$/.test(
-      text,
-    )
-  ) {
-    return false;
-  }
-  if (/^[A-Za-z]+[- ]\d{2,4}$/.test(text)) {
+  if (reportVersion.test(text) || reportDate.test(text)) return false;
+  if (reportIdentifier.test(text)) {
     // A credential word plus a year is a password, not an identifier.
     const [stem] = text.split(/[- ]/, 1);
     if (!credentialName.test(stem)) return false;
   }
-  if (/^[A-Za-z]+\d+(?:\.\d+)+$/.test(text)) return false;
   // Strip sentence punctuation but keep `!` as password punctuation.
   const symbolText = first.replace(/[.,;?]+$/, '').trim();
   if (/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^\w\s]).{8,}$/.test(symbolText)) {
