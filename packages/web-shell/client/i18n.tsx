@@ -370,8 +370,12 @@ const EN: Messages = {
     'Showing top matches. Refine your search to see more.',
   'managed.prompt': 'Message the managed agent',
   'managed.queue.title': 'Queued messages',
+  'managed.queue.pausedTitle': 'Message queue · Paused',
+  'managed.queue.emptyPausedNotice':
+    'No messages queued. New messages will stay paused in the queue until you resume it.',
   'managed.queue.paused': 'Paused',
   'managed.queue.resume': 'Continue sending',
+  'managed.queue.resumeEmpty': 'Resume queue',
   'managed.queue.edit': 'Edit',
   'managed.queue.withdraw': 'Withdraw',
   'managed.queue.discard': 'Discard from queue',

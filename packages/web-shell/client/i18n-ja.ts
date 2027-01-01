@@ -357,8 +357,12 @@ ${v.url}`
     '上位の一致結果を表示しています。さらに表示するには検索条件を絞り込んでください。',
   'managed.prompt': '管理対象エージェントにメッセージを送信',
   'managed.queue.title': 'キュー内のメッセージ',
+  'managed.queue.pausedTitle': 'メッセージキュー · 一時停止中',
+  'managed.queue.emptyPausedNotice':
+    'キュー内のメッセージはありません。再開するまで、新しいメッセージはキューに一時停止されたままになります。',
   'managed.queue.paused': '一時停止中',
   'managed.queue.resume': '送信を続ける',
+  'managed.queue.resumeEmpty': 'キューを再開',
   'managed.queue.edit': '編集',
   'managed.queue.withdraw': '撤回',
   'managed.queue.discard': 'キューから破棄',

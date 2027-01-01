@@ -17,6 +17,7 @@ interface LifecycleIntent {
   archiveKey?: string;
   operationId?: string;
   failed?: boolean;
+  code?: string;
 }
 export interface ManagedLifecycleState {
   action: ManagedLifecycleAction;
@@ -54,6 +55,7 @@ function read(key: string): Record<string, LifecycleIntent> {
             typeof item['operationId'] === 'string') &&
           (item['failed'] === undefined ||
             typeof item['failed'] === 'boolean') &&
+          (item['code'] === undefined || typeof item['code'] === 'string') &&
           (item['workspaceId'] === undefined ||
             typeof item['workspaceId'] === 'string')
         );
@@ -177,13 +179,14 @@ export function useManagedSessionLifecycle(
         persist();
         stage = operation.status;
         if (stage === 'failed') {
-          intent = { ...intent, failed: true };
+          const failureCode = operation.failureCode ?? undefined;
+          intent = { ...intent, failed: true, code: failureCode };
           persist();
           update(id, {
             action: intent.action,
             status: stage,
             busy: false,
-            code: operation.failureCode ?? undefined,
+            code: failureCode,
           });
           changed.current(id);
           return;
@@ -232,7 +235,11 @@ export function useManagedSessionLifecycle(
       if (definitive) {
         // A failed archive after close still retains its composite intent.
         if (intent.action === 'close_archive' && intent.kind === 'archive') {
-          intent = { ...intent, failed: true };
+          intent = {
+            ...intent,
+            failed: true,
+            code: error.code,
+          };
           scope.intents[id] = intent;
           save(scope.key, scope.intents);
         } else {
@@ -266,11 +273,12 @@ export function useManagedSessionLifecycle(
   useEffect(() => {
     scope.alive = true;
     for (const intent of Object.values(scope.intents)) {
-      if (intent.failed && !intent.operationId)
+      if (intent.failed)
         update(intent.sessionId, {
           action: intent.action,
           status: 'failed',
           busy: false,
+          code: intent.code,
         });
       else void run(intent);
     }
@@ -285,8 +293,89 @@ export function useManagedSessionLifecycle(
 
   useEffect(() => {
     if (!current() || !provider.lifecycle) return;
+    const adoptObserved = (
+      session: ManagedAgentSessionSummary,
+      op: NonNullable<ManagedAgentSessionSummary['lifecycleOperation']>,
+    ) => {
+      const intent: LifecycleIntent = {
+        sessionId: session.sessionId,
+        workspaceId: session.workspace?.workspaceId,
+        action: op.type,
+        kind: op.type,
+        operationId: op.operationId,
+        ...(op.status === 'failed'
+          ? { failed: true, code: op.failureCode ?? undefined }
+          : {}),
+      };
+      scope.intents[session.sessionId] = intent;
+      save(scope.key, scope.intents);
+      if (op.status === 'failed') {
+        update(session.sessionId, {
+          action: op.type,
+          status: 'failed',
+          busy: false,
+          code: op.failureCode ?? undefined,
+        });
+      } else {
+        void run(intent);
+      }
+    };
     for (const session of summaries) {
       const op = session.lifecycleOperation;
+      const existing = scope.intents[session.sessionId];
+      if (existing?.failed && !scope.runs.has(session.sessionId)) {
+        const settled =
+          !op &&
+          ((existing.kind === 'close' &&
+            (session.lifecycleStatus === 'closed' ||
+              session.lifecycleStatus === 'archived' ||
+              session.lifecycleStatus === 'deleted')) ||
+            (existing.kind === 'archive' &&
+              session.lifecycleStatus === 'archived') ||
+            (existing.kind === 'delete' &&
+              session.lifecycleStatus === 'deleted'));
+        if (settled) {
+          delete scope.intents[session.sessionId];
+          delete scope.states[session.sessionId];
+          save(scope.key, scope.intents);
+          render();
+          continue;
+        }
+        if (
+          op &&
+          op.operationId === existing.operationId &&
+          op.status === 'failed'
+        ) {
+          const failureCode = op.failureCode ?? undefined;
+          if (
+            failureCode !== existing.code ||
+            scope.states[session.sessionId]?.code !== failureCode
+          ) {
+            scope.intents[session.sessionId] = {
+              ...existing,
+              code: failureCode,
+            };
+            save(scope.key, scope.intents);
+            update(session.sessionId, {
+              action: existing.action,
+              status: 'failed',
+              busy: false,
+              code: failureCode,
+            });
+          }
+          continue;
+        }
+        if (
+          op &&
+          op.status !== 'completed' &&
+          !scope.settled.has(op.operationId) &&
+          op.operationId !== existing.operationId &&
+          ['close', 'archive', 'delete'].includes(op.type)
+        ) {
+          adoptObserved(session, op);
+          continue;
+        }
+      }
       if (
         !op ||
         op.status === 'completed' ||
@@ -295,16 +384,7 @@ export function useManagedSessionLifecycle(
       )
         continue;
       if (!['close', 'archive', 'delete'].includes(op.type)) continue;
-      const intent: LifecycleIntent = {
-        sessionId: session.sessionId,
-        workspaceId: session.workspace?.workspaceId,
-        action: op.type,
-        kind: op.type,
-        operationId: op.operationId,
-      };
-      scope.intents[session.sessionId] = intent;
-      save(scope.key, scope.intents);
-      void run(intent);
+      adoptObserved(session, op);
     }
     // Observations recover requests whose original tab is no longer present.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -346,6 +426,7 @@ export function useManagedSessionLifecycle(
         const next = {
           ...intent,
           failed: false,
+          code: undefined,
           idempotencyKey: managedRequestId(),
           operationId: undefined,
         };
