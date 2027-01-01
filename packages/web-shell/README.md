@@ -633,7 +633,8 @@ const projection = projectChatRecordsToDaemonTranscript(records);
 
 - `upload`：直接上传到工作区，并插入 `@文件` 引用。
 - `attach`：直接添加为当前消息的附件。
-- 不传时，默认添加到当前消息。Managed 在两种方式都可用时保留选择弹窗。
+- 不传时，默认添加到当前消息；Managed 未显式指定策略时保留选择弹窗（即使只有
+  一种方式可用，见下）。
 
 非 Managed 模式的「添加文件」直接打开选择器。普通文件存入会话附件目录，
 每个文件最多 50 MiB，超过 8 MiB 需要 daemon 支持分片上传。模型收到路径后
