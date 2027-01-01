@@ -29647,7 +29647,7 @@ export function App({
           <PrConsoleOpenerContext.Provider
             value={projectFeaturesAvailable ? openPrDecisionConsole : undefined}
           >
-          <StackSyncContextProviders stackSyncFollowUp={sendStackSyncFollowUp}>
+          <StackSyncContextProviders stackSyncFollowUp={sendStackSync}>
         <div
           ref={appRootRef}
           className={appClassName}

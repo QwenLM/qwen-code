@@ -320,6 +320,65 @@ it('keeps host receipts across remounts and recognizes queued instructions after
   expect(enqueue).not.toHaveBeenCalled();
 });
 
+it('queues a busy host retarget without recording it in input history', async () => {
+  const { upstream, downstream } = makeStack();
+  upstream.prs = [
+    pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
+  ];
+  catalog.sessions = [upstream, downstream];
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  mountedRoots.push(root);
+  const enqueue = vi.fn(() => true);
+  const send = vi.fn();
+  const connection = {
+    status: 'connected',
+    sessionId: downstream.sessionId,
+    workspaceCwd: downstream.workspaceCwd,
+  } as import('@qwen-code/web-shell/daemon-react-sdk').DaemonConnectionState;
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <SessionRetargetBarHost
+          client={{} as never}
+          session={downstream}
+          connection={connection}
+          connectionRef={{ current: connection }}
+          canSync={() => true}
+          sessionWriteBlocked={false}
+          sidebarSwitchingSessionId={null}
+          showMissingSessionState={false}
+          queuedPrompts={[]}
+          streamingStateRef={{ current: 'responding' }}
+          sessionHasActivePromptRef={{ current: true }}
+          queueBlocked={false}
+          enqueuePrompt={enqueue}
+          sendPrompt={send}
+          sentKeys={new Set()}
+          setSentKeys={() => undefined}
+        />
+      </I18nProvider>,
+    ),
+  );
+  act(() => container.querySelector('button')!.click());
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="session-stack-sync-confirm"]',
+      )!
+      .click(),
+  );
+  expect(send).not.toHaveBeenCalled();
+  expect(enqueue).toHaveBeenCalledOnce();
+  const call = enqueue.mock.calls[0]!;
+  expect(call[9]).toBe(true);
+  expect(call[10]).toMatchObject({
+    restoreOnFailure: false,
+    onRemoved: expect.any(Function),
+  });
+});
+
 describe('SessionRetargetBar', () => {
   it('confirms the direct PR, supports retry and clears on refresh', async () => {
     const { upstream, downstream } = makeStack();

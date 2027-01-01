@@ -647,4 +647,75 @@ describe('retargeting a reused branch', () => {
     );
     expect(pendingRetarget(sessions, childTarget)).toBeUndefined();
   });
+
+  it.each(['a', 'z'])(
+    'checks every session holding the upstream PR before retargeting (%s)',
+    (id) => {
+      const cycleOwner = session(id, {
+        prs: [merged],
+        dependsOnSessionIds: [target.sessionId],
+      });
+      const otherOwner = session('m', { prs: [merged] });
+      const page = [cycleOwner, otherOwner, target];
+      expect(deriveStackLifecycle(page, target)?.state).toBe(
+        'upstream-merged-retarget',
+      );
+      expect(pendingRetarget(page, target)).toBeUndefined();
+    },
+  );
+
+  it('rejects a matching head when another snapshot of the same PR disagrees', () => {
+    const conflicting = {
+      ...merged,
+      state: 'open' as const,
+      headRefName: 'feat/other',
+      baseRefName: 'main',
+    };
+    for (const prs of [
+      [merged, conflicting],
+      [conflicting, merged],
+    ]) {
+      const page = [session('up', { prs }), target];
+      expect(deriveStackLifecycle(page, target)?.state).toBe('unknown');
+      expect(pendingRetarget(page, target)).toBeUndefined();
+    }
+  });
+
+  it('rejects snapshots of the same PR that disagree across sessions', () => {
+    const page = [
+      session('up-a', { prs: [merged] }),
+      session('up-b', {
+        prs: [
+          {
+            ...merged,
+            state: 'open',
+            headRefName: 'feat/other',
+            baseRefName: 'main',
+          },
+        ],
+      }),
+      target,
+    ];
+    expect(deriveStackLifecycle(page, target)?.state).toBe('unknown');
+    expect(pendingRetarget(page, target)).toBeUndefined();
+  });
+
+  it('ignores a cycle that cannot return to the target', () => {
+    const parent = session('parent', {
+      prs: [
+        pr(51, {
+          state: 'merged',
+          headRefName: 'feat/base',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const child = session('child', {
+      prs: [pr(52, { headRefName: 'feat/down', baseRefName: 'feat/base' })],
+      dependsOnSessionIds: ['a'],
+    });
+    const a = session('a', { dependsOnSessionIds: ['b'] });
+    const b = session('b', { dependsOnSessionIds: ['a'] });
+    expect(pendingRetarget([parent, child, a, b], child)?.to).toBe('main');
+  });
 });
