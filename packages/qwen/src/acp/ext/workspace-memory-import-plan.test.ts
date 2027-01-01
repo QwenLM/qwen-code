@@ -40,6 +40,7 @@ function createFakeConfig(options: {
   autoMemoryEnabled?: boolean;
   userScopeEnabled?: boolean;
   projectScopeEnabled?: boolean;
+  dispose?: () => Promise<void>;
 }): Config {
   const autoMemoryEnabled = options.autoMemoryEnabled ?? true;
   const userScopeEnabled = options.userScopeEnabled ?? true;
@@ -53,18 +54,21 @@ function createFakeConfig(options: {
     isAutoMemoryUserScopeEnabled: () => autoMemoryEnabled && userScopeEnabled,
     isAutoMemoryProjectScopeEnabled: () =>
       autoMemoryEnabled && projectScopeEnabled,
+    dispose: options.dispose ?? (async () => {}),
     storage: {
       getProjectMemoryTempDir: () => options.projectMemoryDir,
     },
   } as unknown as Config;
 }
 
+const CONFIG_HOME_DIR_OVERRIDE_KEY = Symbol.for('cli.configHomeDirOverride');
+
 describe('workspace memory import/plan', () => {
   let root: string;
   let workspaceA: string;
   let workspaceB: string;
   let projectMemA: string;
-  let prevConfigDir: string | undefined;
+  let prevConfigHomeOverride: string | undefined;
 
   beforeEach(async () => {
     root = await fs.realpath(
@@ -78,15 +82,17 @@ describe('workspace memory import/plan', () => {
       fs.mkdir(workspaceB, { recursive: true }),
       fs.mkdir(path.join(root, 'qwen-home'), { recursive: true }),
     ]);
-    prevConfigDir = process.env['QWEN_CONFIG_DIR'];
-    process.env['QWEN_CONFIG_DIR'] = path.join(root, 'qwen-home');
+    const globalObj = globalThis as Record<symbol, string | undefined>;
+    prevConfigHomeOverride = globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY];
+    globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY] = path.join(root, 'qwen-home');
   });
 
   afterEach(async () => {
-    if (prevConfigDir === undefined) {
-      delete process.env['QWEN_CONFIG_DIR'];
+    const globalObj = globalThis as Record<symbol, string | undefined>;
+    if (prevConfigHomeOverride === undefined) {
+      delete globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY];
     } else {
-      process.env['QWEN_CONFIG_DIR'] = prevConfigDir;
+      globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY] = prevConfigHomeOverride;
     }
     await fs.rm(root, { recursive: true, force: true });
   });
@@ -336,5 +342,88 @@ describe('workspace memory import/plan', () => {
         VALID_DOC.replace('  - "javascript tooling"\n', ''),
       ),
     ).toBe(false);
+  });
+
+  it('uses and disposes a detached Config when no active session matches, and blocks untrusted workspaces first', async () => {
+    const disposes: Array<() => Promise<void>> = [];
+    let disposeCalls = 0;
+    const createDetachedConfig = async (cwd: string) => {
+      const dispose = async () => {
+        disposeCalls++;
+      };
+      disposes.push(dispose);
+      return createFakeConfig({
+        cwd,
+        projectMemoryDir: projectMemA,
+        dispose,
+      });
+    };
+
+    const plan = {
+      items: [
+        {
+          id: ID_A,
+          decision: 'new' as const,
+          reason: 'Durable preference',
+          documents: [VALID_DOC],
+        },
+      ],
+    };
+
+    const okHost = makeHost({
+      getActiveSessionIds: () => [],
+      createDetachedConfig,
+      runModel: async () => JSON.stringify(plan),
+    });
+    await expect(
+      handleWorkspaceMemoryImportPlan(
+        {
+          scope: 'user',
+          sources: [{ id: ID_A, content: 'I use pnpm' }],
+          existing: [],
+        },
+        okHost,
+      ),
+    ).resolves.toEqual(plan);
+    expect(disposeCalls).toBe(1);
+
+    // Disposes even when the model fails.
+    const failingHost = makeHost({
+      getActiveSessionIds: () => [],
+      createDetachedConfig,
+      runModel: async () => {
+        throw new Error('upstream down');
+      },
+    });
+    await expect(
+      handleWorkspaceMemoryImportPlan(
+        {
+          scope: 'user',
+          sources: [{ id: ID_A, content: 'I use pnpm' }],
+          existing: [],
+        },
+        failingHost,
+      ),
+    ).rejects.toThrow('upstream down');
+    expect(disposeCalls).toBe(2);
+
+    // Untrusted workspace must reject before creating a detached Config.
+    const untrustedHost = makeHost({
+      getActiveSessionIds: () => [],
+      isWorkspaceTrusted: () => false,
+      createDetachedConfig,
+      runModel: async () => JSON.stringify(plan),
+    });
+    await expect(
+      handleWorkspaceMemoryImportPlan(
+        {
+          scope: 'user',
+          sources: [{ id: ID_A, content: 'I use pnpm' }],
+          existing: [],
+        },
+        untrustedHost,
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(disposes).toHaveLength(2);
   });
 });

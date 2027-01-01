@@ -24,6 +24,7 @@ function createFakeConfig(options: {
   autoMemoryEnabled?: boolean;
   projectScopeEnabled?: boolean;
   userScopeEnabled?: boolean;
+  dispose?: () => Promise<void>;
 }): Config {
   const autoMemoryEnabled = options.autoMemoryEnabled ?? true;
   const projectScopeEnabled = options.projectScopeEnabled ?? true;
@@ -37,11 +38,14 @@ function createFakeConfig(options: {
     isAutoMemoryProjectScopeEnabled: () =>
       autoMemoryEnabled && projectScopeEnabled,
     isAutoMemoryUserScopeEnabled: () => autoMemoryEnabled && userScopeEnabled,
+    dispose: options.dispose ?? vi.fn(async () => {}),
     storage: {
       getProjectMemoryTempDir: () => options.projectMemoryDir,
     },
   } as unknown as Config;
 }
+
+const CONFIG_HOME_DIR_OVERRIDE_KEY = Symbol.for('cli.configHomeDirOverride');
 
 describe('workspace memory handlers (availability, remember, forget)', () => {
   let root: string;
@@ -49,7 +53,7 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
   let workspaceB: string;
   let projectMemA: string;
   let projectMemB: string;
-  let prevConfigDir: string | undefined;
+  let prevConfigHomeOverride: string | undefined;
 
   beforeEach(async () => {
     root = await fs.realpath(
@@ -64,15 +68,17 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
       fs.mkdir(workspaceB, { recursive: true }),
       fs.mkdir(path.join(root, 'qwen-home'), { recursive: true }),
     ]);
-    prevConfigDir = process.env['QWEN_CONFIG_DIR'];
-    process.env['QWEN_CONFIG_DIR'] = path.join(root, 'qwen-home');
+    const globalObj = globalThis as Record<symbol, string | undefined>;
+    prevConfigHomeOverride = globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY];
+    globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY] = path.join(root, 'qwen-home');
   });
 
   afterEach(async () => {
-    if (prevConfigDir === undefined) {
-      delete process.env['QWEN_CONFIG_DIR'];
+    const globalObj = globalThis as Record<symbol, string | undefined>;
+    if (prevConfigHomeOverride === undefined) {
+      delete globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY];
     } else {
-      process.env['QWEN_CONFIG_DIR'] = prevConfigDir;
+      globalObj[CONFIG_HOME_DIR_OVERRIDE_KEY] = prevConfigHomeOverride;
     }
     await fs.rm(root, { recursive: true, force: true });
   });
@@ -80,8 +86,11 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
   function setup(options: {
     sessions?: Array<{ id: string; config: Config }>;
     primaryDirectory?: string;
+    isWorkspaceTrusted?: (dir: string) => boolean;
+    createDetachedConfig?: (cwd: string) => Promise<Config>;
     runModel?: (req: WorkspaceMemoryModelRequest) => Promise<string>;
     timeoutMs?: number;
+    signal?: AbortSignal;
   }) {
     const map = new Map(
       (options.sessions ?? []).map(({ id, config }) => [id, config]),
@@ -90,11 +99,15 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
       getActiveSessionIds: () => [...map.keys()],
       getSessionConfig: (id) => map.get(id),
       getPrimaryDirectory: () => options.primaryDirectory ?? workspaceA,
-      isWorkspaceTrusted: () => true,
+      isWorkspaceTrusted: options.isWorkspaceTrusted ?? (() => true),
+      ...(options.createDetachedConfig
+        ? { createDetachedConfig: options.createDetachedConfig }
+        : {}),
       ...(options.runModel ? { runModel: options.runModel } : {}),
       ...(options.timeoutMs !== undefined
         ? { timeoutMs: options.timeoutMs }
         : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
     };
     const entries = createWorkspaceMemoryHandlers(host);
     const table = Object.fromEntries(entries) as Record<

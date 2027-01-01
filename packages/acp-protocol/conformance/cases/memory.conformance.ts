@@ -55,7 +55,6 @@ ${text}
 conformance.daemonToChildRequest(
   workspaceMemoryRememberAvailability,
   async ({ daemon, project }) => {
-    await daemon.newSession();
     expect(
       await daemon.request(workspaceMemoryRememberAvailability, {
         cwd: project,
@@ -67,7 +66,6 @@ conformance.daemonToChildRequest(
 conformance.daemonToChildRequest(
   workspaceMemoryRemember,
   async ({ daemon, model, act, child, home, project, runtimeDir }) => {
-    await daemon.newSession();
     const remember = (params: Params) =>
       daemon.request(workspaceMemoryRemember, {
         cwd: project,
@@ -164,7 +162,6 @@ conformance.daemonToChildRequest(
 conformance.daemonToChildRequest(
   workspaceMemoryForget,
   async ({ daemon, model, child, home, project, runtimeDir }) => {
-    await daemon.newSession();
     const forget = (params: Params) =>
       daemon.request(workspaceMemoryForget, { cwd: project, ...params });
     const text = 'The user likes green chairs';
@@ -255,7 +252,6 @@ conformance.daemonToChildRequest(
 conformance.daemonToChildRequest(
   workspaceMemoryImportPlan,
   async ({ daemon, model, child }) => {
-    await daemon.newSession();
     const [tea, cups] = ['a'.repeat(64), 'b'.repeat(64)];
     const plan: MemoryImportPlanResult = {
       items: [

@@ -50,7 +50,7 @@ export const qwenServeHost: ServeHost = {
       getConfigHomeDir,
       getUserAutoMemoryDir,
     } = await import('@qwen-code/core');
-    const storage = new Storage(projectRoot);
+    const storage = new Storage(path.resolve(projectRoot));
     await storage.initialize();
     return {
       layout: 'harness',

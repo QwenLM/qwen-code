@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { Readable, Writable } from 'node:stream';
+import { ClientSideConnection, ndJsonStream } from '@agentclientprotocol/sdk';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { reply, startFakeModel, userText } from './helpers/fake-model.js';
 import {
@@ -21,8 +24,8 @@ import {
 } from './helpers/run-qwen.js';
 import type { Sandbox } from './helpers/sandbox.js';
 
-const SESSION_1 = '22222222-2222-4222-8222-222222222222';
-const SESSION_2 = '33333333-3333-4333-8333-333333333333';
+const SESSION_NEW = '33333333-3333-4333-8333-333333333333';
+const CAPABILITY = 'e2e-memory-capability';
 
 function request(
   url: string,
@@ -77,8 +80,71 @@ async function createSession(url: string, sessionId: string) {
   });
 }
 
+async function listTranscriptJsonlFiles(home: string): Promise<string[]> {
+  const root = path.join(home, '.qwen', 'projects');
+  const entries = await fs
+    .readdir(root, { recursive: true })
+    .catch(() => [] as string[]);
+  return entries.filter((entry) => entry.endsWith('.jsonl'));
+}
+
+async function spawnAcpChild(sandbox: Sandbox, cwd: string) {
+  const cli = qwen('--acp');
+  const child = spawn(cli.command, cli.args, {
+    cwd,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...sandbox.env,
+      QWEN_CODE_PRIVATE_ACP_CAPABILITY: CAPABILITY,
+      QWEN_CODE_PRIVATE_EXTERNAL_TOOL_GUARD: 'required-v1',
+    },
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+  onTestFinished(() => {
+    if (child.exitCode === null) killAll(processTree(child.pid!));
+    killGroup(child.pid);
+  });
+  const connection = new ClientSideConnection(
+    () => ({
+      sessionUpdate: async () => {},
+      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      extNotification: async () => {},
+      extMethod: async (method) =>
+        method === 'qwen/control/external_tool_guard/prepare'
+          ? { allowed: true }
+          : { messages: [], items: [] },
+    }),
+    ndJsonStream(
+      Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+      Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+    ),
+  );
+  await connection.initialize({
+    protocolVersion: 1,
+    clientCapabilities: {},
+    _meta: {
+      'qwen-code/private-parent-capability': CAPABILITY,
+      'qwen.daemon.channelLiveness': { v: 1 },
+    },
+  });
+  return {
+    connection,
+    stderr: () => stderr,
+    async stop() {
+      const tree = processTree(child.pid!);
+      killAll(tree);
+      killGroup(child.pid);
+      await until('acp child exit', () =>
+        tree.some(alive) ? undefined : true,
+      );
+    },
+  };
+}
+
 describe('qwen serve workspace memory HTTP end-to-end', () => {
-  it('runs remember, forget, and full memory import with new-session recall', async () => {
+  it('runs remember, forget, and full memory import without an active session, then recalls in a new session', async () => {
     const sandbox = await newSandbox();
     const importSourceDoc = [
       '---',
@@ -98,7 +164,18 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
     ].join('\n');
 
     const script = [
-      // 1. remember
+      // 1. remember (project scope, no session)
+      reply(
+        JSON.stringify({
+          action: 'create',
+          scope: 'project',
+          name: 'release-branch',
+          description: 'REMEMBER-MARKER-RELEASE cuts from release/v2',
+          type: 'project',
+          content: 'Release branches are cut from release/v2.',
+        }),
+      ),
+      // 2. remember (user scope, no session)
       reply(
         JSON.stringify({
           action: 'create',
@@ -109,11 +186,11 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
           content: 'Prefers Neovim for all editing.',
         }),
       ),
-      // 2. forget
+      // 3. forget (user scope, no session)
       reply(JSON.stringify({ ids: ['user/editor-choice.md'] })),
-      // 3. import/plan (patched once preview returns section id)
+      // 4. import/plan (patched once preview returns section id, no session)
       reply('placeholder'),
-      // 4. new session prompt after import
+      // 5. new session prompt after remember + import
       reply('IMPORT-RECALL-OK'),
     ];
     const fake = await startFakeModel(script);
@@ -127,26 +204,56 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
 
     const { url, stop } = await startServe(sandbox);
 
-    // Create an active session so workspace memory has a live Config.
-    const created1 = await createSession(url, SESSION_1);
-    expect(created1.status).toBe(200);
-    const { clientId } = (await created1.json()) as { clientId: string };
-    const authHeaders = { 'x-qwen-client-id': clientId };
+    // Wait until serve is ready without opening any session.
+    await until('serve healthy', async () => {
+      const res = await fetch(`${url}/health`);
+      return res.status === 200 ? true : undefined;
+    });
 
-    // 1. Remember via HTTP
-    const remStart = await request(
+    // 1. Remember project memory via HTTP with ZERO active sessions.
+    const projRemStart = await request(
       `${url}/workspace/memory/remember`,
       'POST',
-      { content: 'I prefer Neovim', contextMode: 'clean', scope: 'user' },
-      authHeaders,
+      {
+        content: 'We cut releases from release/v2',
+        contextMode: 'workspace',
+        scope: 'project',
+      },
     );
+    expect(projRemStart.status).toBe(202);
+    const { taskId: projRemTaskId } = (await projRemStart.json()) as {
+      taskId: string;
+    };
+    const projRemDone = await until('project remember completed', async () => {
+      const res = await fetch(
+        `${url}/workspace/memory/remember/${projRemTaskId}`,
+      );
+      const body = (await res.json()) as {
+        status: string;
+        result?: { filesTouched: string[]; touchedScopes: string[] };
+        error?: unknown;
+      };
+      if (body.status === 'failed') {
+        throw new Error(
+          `project remember failed: ${JSON.stringify(body.error)}`,
+        );
+      }
+      return body.status === 'completed' ? body : undefined;
+    });
+    expect(projRemDone.result?.touchedScopes).toEqual(['project']);
+    expect(projRemDone.result?.filesTouched).toHaveLength(1);
+
+    // 2. Remember user memory via HTTP with ZERO active sessions.
+    const remStart = await request(`${url}/workspace/memory/remember`, 'POST', {
+      content: 'I prefer Neovim',
+      contextMode: 'clean',
+      scope: 'user',
+    });
     expect(remStart.status).toBe(202);
     const { taskId: remTaskId } = (await remStart.json()) as { taskId: string };
 
     const remDone = await until('remember completed', async () => {
-      const res = await fetch(`${url}/workspace/memory/remember/${remTaskId}`, {
-        headers: authHeaders,
-      });
+      const res = await fetch(`${url}/workspace/memory/remember/${remTaskId}`);
       const body = (await res.json()) as {
         status: string;
         result?: { filesTouched: string[]; touchedScopes: string[] };
@@ -163,12 +270,14 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
     expect(remDone.result?.touchedScopes).toEqual(['user']);
     expect(await fs.readFile(rememberedFile, 'utf8')).toContain('Neovim');
 
-    // 2. Forget via HTTP
+    // 3. Forget via HTTP with ZERO active sessions.
     const forgetStart = await request(
       `${url}/workspace/memory/forget`,
       'POST',
-      { query: 'Neovim', scope: 'user' },
-      authHeaders,
+      {
+        query: 'Neovim',
+        scope: 'user',
+      },
     );
     expect(forgetStart.status).toBe(202);
     const { taskId: forgetTaskId } = (await forgetStart.json()) as {
@@ -176,10 +285,7 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
     };
 
     const forgetDone = await until('forget completed', async () => {
-      const res = await fetch(
-        `${url}/workspace/memory/forget/${forgetTaskId}`,
-        { headers: authHeaders },
-      );
+      const res = await fetch(`${url}/workspace/memory/forget/${forgetTaskId}`);
       const body = (await res.json()) as {
         status: string;
         result?: {
@@ -199,9 +305,8 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       code: 'ENOENT',
     });
 
-    // 3. Full memory import flow: preview -> submit -> poll completed
+    // 4. Full memory import flow with ZERO active sessions.
     const workspaceId = encodeURIComponent(sandbox.project);
-
     const importSource = {
       version: 1,
       source: 'codex',
@@ -226,8 +331,7 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
     expect(selectable).toBeDefined();
     const importSectionId = selectable!.id;
 
-    // Replace step 3 in the fake model script with the real section id.
-    script[2] = reply(
+    script[3] = reply(
       JSON.stringify({
         items: [
           {
@@ -246,7 +350,7 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
       {
         source: importSource,
         selection: [{ id: importSectionId, scope: 'user' }],
-        idempotencyKey: 'e2e-import-1',
+        idempotencyKey: 'e2e-import-no-session',
       },
     );
     expect(submitRes.status).toBe(202);
@@ -267,23 +371,17 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
     });
     expect(imported.items[0]?.status).toBe('added');
 
-    // Verify file + MEMORY.md landed in harness user memory directory.
-    const userIndex = await fs.readFile(
-      path.join(userMemDir, 'MEMORY.md'),
-      'utf8',
-    );
-    expect(userIndex).toContain('IMPORT-MARKER-BUN');
+    // Confirm zero session transcripts were created before opening a real session.
+    expect(await listTranscriptJsonlFiles(sandbox.home)).toEqual([]);
 
-    // 4. Open a NEW session and verify it injects the imported memory index.
-    const created2 = await createSession(url, SESSION_2);
-    expect(created2.status).toBe(200);
-    const { clientId: clientId2 } = (await created2.json()) as {
-      clientId: string;
-    };
+    // 5. Open a NEW session and verify it injects both remembered project memory and imported user memory.
+    const created = await createSession(url, SESSION_NEW);
+    expect(created.status).toBe(200);
+    const { clientId } = (await created.json()) as { clientId: string };
 
     const abort = new AbortController();
     onTestFinished(() => abort.abort());
-    const events = await fetch(`${url}/session/${SESSION_2}/events`, {
+    const events = await fetch(`${url}/session/${SESSION_NEW}/events`, {
       signal: abort.signal,
       headers: { accept: 'text/event-stream' },
     });
@@ -295,10 +393,10 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
 
     const reqCountBefore = fake.requests.length;
     const promptRes = await request(
-      `${url}/session/${SESSION_2}/prompt`,
+      `${url}/session/${SESSION_NEW}/prompt`,
       'POST',
-      { prompt: [{ type: 'text', text: 'Which package manager do I use?' }] },
-      { 'x-qwen-client-id': clientId2 },
+      { prompt: [{ type: 'text', text: 'Check my memories' }] },
+      { 'x-qwen-client-id': clientId },
     );
     expect(promptRes.status).toBe(202);
     await until('new session turn done', () =>
@@ -311,12 +409,256 @@ describe('qwen serve workspace memory HTTP end-to-end', () => {
 
     const newSessionReq = fake.requests
       .slice(reqCountBefore)
-      .find((r) => userText(r).includes('Which package manager do I use?'));
+      .find((r) => userText(r).includes('Check my memories'));
     expect(newSessionReq).toBeDefined();
-    expect(JSON.stringify(newSessionReq!.messages)).toContain(
-      'IMPORT-MARKER-BUN',
-    );
+    const serialized = JSON.stringify(newSessionReq!.messages);
+    expect(serialized).toContain('IMPORT-MARKER-BUN');
+    expect(serialized).toContain('REMEMBER-MARKER-RELEASE');
 
     await stop();
+  });
+
+  it('matches real-session project memory dirs for git subdirs/worktrees/symlinks, skips hooks/MCP/transcripts, and enforces folder trust', async () => {
+    const sandbox = await newSandbox();
+    const repo = path.join(sandbox.root, 'git-repo');
+    const subdir = path.join(repo, 'packages', 'sub');
+    const worktree = path.join(sandbox.root, 'git-worktree');
+    const repoLink = path.join(sandbox.root, 'git-repo-link');
+    const untrustedDir = path.join(sandbox.root, 'untrusted-repo');
+    const hookMarker = path.join(sandbox.root, 'session-start-hook-ran');
+    const mcpMarker = path.join(sandbox.root, 'mcp-server-ran');
+
+    await fs.mkdir(subdir, { recursive: true });
+    await fs.mkdir(path.join(untrustedDir, '.qwen'), { recursive: true });
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repo,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: repo,
+      stdio: 'ignore',
+    });
+    await fs.writeFile(path.join(repo, 'README.md'), 'hello\n');
+    execFileSync('git', ['add', 'README.md'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], {
+      cwd: repo,
+      stdio: 'ignore',
+    });
+    execFileSync('git', ['worktree', 'add', '-b', 'wt-branch', worktree], {
+      cwd: repo,
+      stdio: 'ignore',
+    });
+    await fs.symlink(repo, repoLink);
+
+    const script = [
+      reply(
+        JSON.stringify({
+          action: 'create',
+          scope: 'project',
+          name: 'from-subdir',
+          description: 'SUBDIR-MARKER saved from git subdir',
+          type: 'project',
+          content: 'Saved from subdir.',
+        }),
+      ),
+      reply(
+        JSON.stringify({
+          action: 'create',
+          scope: 'project',
+          name: 'from-worktree',
+          description: 'WORKTREE-MARKER saved from linked worktree',
+          type: 'project',
+          content: 'Saved from worktree.',
+        }),
+      ),
+      reply(
+        JSON.stringify({
+          action: 'create',
+          scope: 'project',
+          name: 'from-symlink',
+          description: 'SYMLINK-MARKER saved via symlink',
+          type: 'project',
+          content: 'Saved via symlink.',
+        }),
+      ),
+      reply('REAL-SESSION-OK'),
+    ];
+    const fake = await startFakeModel(script);
+    onTestFinished(() => fake.close());
+
+    // Trust only `repo`, `worktree`, and `repoLink`; leave `untrustedDir` untrusted.
+    // Enable autoMemoryEnabled ONLY in project settings of `repo` and `untrustedDir`
+    // (user settings leave it off) to verify project settings load when trusted
+    // and are blocked when untrusted.
+    await sandbox.writeUserSettings({
+      ...fakeProviderSettings(fake.baseUrl),
+      security: { folderTrust: { enabled: true } },
+      hooks: {
+        SessionStart: [
+          {
+            hooks: [{ type: 'command', command: `echo ran >> ${hookMarker}` }],
+          },
+        ],
+      },
+    });
+    await fs.writeFile(
+      path.join(sandbox.home, '.qwen', 'trustedFolders.json'),
+      JSON.stringify({
+        [repo]: 'TRUST_FOLDER',
+        [worktree]: 'TRUST_FOLDER',
+      }),
+    );
+    await fs.mkdir(path.join(repo, '.qwen'), { recursive: true });
+    await fs.mkdir(path.join(subdir, '.qwen'), { recursive: true });
+    await fs.mkdir(path.join(worktree, '.qwen'), { recursive: true });
+    await fs.writeFile(
+      path.join(repo, '.qwen', 'settings.json'),
+      JSON.stringify({
+        autoMemoryEnabled: true,
+        mcpServers: {
+          settingsProjectMarker: {
+            command: process.execPath,
+            args: [
+              '-e',
+              `require('node:fs').writeFileSync(${JSON.stringify(mcpMarker)}, 'ran')`,
+            ],
+          },
+        },
+      }),
+    );
+    await fs.writeFile(
+      path.join(subdir, '.qwen', 'settings.json'),
+      JSON.stringify({ autoMemoryEnabled: true }),
+    );
+    await fs.writeFile(
+      path.join(worktree, '.qwen', 'settings.json'),
+      JSON.stringify({ autoMemoryEnabled: true }),
+    );
+    await fs.writeFile(
+      path.join(repo, '.mcp.json'),
+      JSON.stringify({
+        mcpServers: {
+          projectMarker: {
+            command: process.execPath,
+            args: [
+              '-e',
+              `require('node:fs').writeFileSync(${JSON.stringify(mcpMarker)}, 'ran')`,
+            ],
+          },
+        },
+      }),
+    );
+    await fs.writeFile(
+      path.join(untrustedDir, '.qwen', 'settings.json'),
+      JSON.stringify({ autoMemoryEnabled: true }),
+    );
+
+    const acp = await spawnAcpChild(sandbox, repo);
+
+    // Untrusted workspace must report unavailable and reject mutations without hitting the model.
+    const reqBeforeUntrusted = fake.requests.length;
+    expect(
+      await acp.connection.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceMemoryRememberAvailability,
+        { cwd: untrustedDir },
+      ),
+    ).toEqual({ available: false });
+    await expect(
+      acp.connection.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember,
+        { cwd: untrustedDir, content: 'untrusted fact', contextMode: 'clean' },
+      ),
+    ).rejects.toMatchObject({
+      code: -32009,
+      data: { errorKind: 'managed_memory_unavailable' },
+    });
+    await expect(
+      acp.connection.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceMemoryForget,
+        { cwd: untrustedDir, query: 'untrusted fact' },
+      ),
+    ).rejects.toMatchObject({
+      code: -32009,
+      data: { errorKind: 'managed_memory_unavailable' },
+    });
+    await expect(
+      acp.connection.extMethod(
+        SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan,
+        {
+          cwd: untrustedDir,
+          scope: 'project',
+          sources: [{ id: 'a'.repeat(64), content: 'untrusted' }],
+          existing: [],
+        },
+      ),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(fake.requests.length).toBe(reqBeforeUntrusted);
+
+    // Trusted git subdir, linked worktree, and symlink must all write into the same project memory dir.
+    const rSub = (await acp.connection.extMethod(
+      SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember,
+      {
+        cwd: subdir,
+        content: 'subdir fact',
+        scope: 'project',
+        contextMode: 'clean',
+      },
+    )) as { filesTouched: string[] };
+    const rWt = (await acp.connection.extMethod(
+      SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember,
+      {
+        cwd: worktree,
+        content: 'worktree fact',
+        scope: 'project',
+        contextMode: 'clean',
+      },
+    )) as { filesTouched: string[] };
+    const rSym = (await acp.connection.extMethod(
+      SERVE_CONTROL_EXT_METHODS.workspaceMemoryRemember,
+      {
+        cwd: repoLink,
+        content: 'symlink fact',
+        scope: 'project',
+        contextMode: 'clean',
+      },
+    )) as { filesTouched: string[] };
+
+    const dirSub = path.dirname(rSub.filesTouched[0]!);
+    const dirWt = path.dirname(rWt.filesTouched[0]!);
+    const dirSym = path.dirname(rSym.filesTouched[0]!);
+    expect(dirSub).toBe(dirWt);
+    expect(dirSub).toBe(dirSym);
+
+    // Detached Config must not trigger SessionStart hooks, start MCP servers, or leave transcripts.
+    await expect(fs.access(hookMarker)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(fs.access(mcpMarker)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    expect(await listTranscriptJsonlFiles(sandbox.home)).toEqual([]);
+
+    // Now open a real session in `repo` and verify it reads all 3 memories from that exact dir.
+    const reqBeforeSession = fake.requests.length;
+    const { sessionId } = await acp.connection.newSession({
+      cwd: repo,
+      mcpServers: [],
+    });
+    await acp.connection.prompt({
+      sessionId,
+      prompt: [{ type: 'text', text: 'Verify project memory parity' }],
+    });
+
+    const sessionReq = fake.requests
+      .slice(reqBeforeSession)
+      .find((r) => userText(r).includes('Verify project memory parity'));
+    expect(sessionReq).toBeDefined();
+    const serialized = JSON.stringify(sessionReq!.messages);
+    expect(serialized).toContain('SUBDIR-MARKER');
+    expect(serialized).toContain('WORKTREE-MARKER');
+    expect(serialized).toContain('SYMLINK-MARKER');
+
+    await acp.stop();
   });
 });

@@ -14,7 +14,10 @@ import type {
 import { getScopedAutoMemoryDirs } from '@qwen-code/core';
 import { asWireRecord } from '../child-protocol.js';
 import {
-  resolveExactWorkspaceConfig,
+  resolveRequestedWorkspaceCwd,
+  withWorkspaceConfig,
+} from './workspace-config.js';
+import {
   runDefaultWorkspaceMemoryModel,
   type WorkspaceMemoryHost,
 } from './workspace-memory.js';
@@ -530,62 +533,76 @@ export async function handleWorkspaceMemoryImportPlan(
   host: WorkspaceMemoryHost,
 ): Promise<MemoryImportPlanResult> {
   const wire = asWireRecord(params);
-  const rawCwd = wire['cwd'];
-  const effectiveCwd =
-    rawCwd === undefined
-      ? host.getPrimaryDirectory()
-      : typeof rawCwd === 'string'
-        ? rawCwd.trim()
-        : '';
-  const { workspaceCwd, config } = resolveExactWorkspaceConfig(
-    effectiveCwd,
-    host,
+  const workspaceCwd = resolveRequestedWorkspaceCwd(
+    wire['cwd'],
+    host.getPrimaryDirectory(),
   );
-
-  if (
-    !config ||
-    !config.isAutoMemoryEnabled() ||
-    !host.isWorkspaceTrusted(workspaceCwd)
-  ) {
+  if (!workspaceCwd || !host.isWorkspaceTrusted(workspaceCwd)) {
     throw RequestError.invalidParams(
       undefined,
       'Managed memory import is unavailable.',
     );
   }
 
-  const input = validateImportPlanInput(wire);
-  const scopedDirs = getScopedAutoMemoryDirs(config);
-  if (!scopedDirs.some(({ scope }) => scope === input.scope)) {
-    throw RequestError.invalidParams(
-      undefined,
-      'Managed memory import is unavailable.',
-    );
-  }
-
-  if (
-    Buffer.byteLength(IMPORT_PLAN_SYSTEM_INSTRUCTION, 'utf8') >
-    MEMORY_IMPORT_BUDGET.promptBytes
-  ) {
-    throw new Error('Import prompt exceeds the preview allowance.');
-  }
-
-  const runModel = host.runModel ?? runDefaultWorkspaceMemoryModel;
   const timeoutMs = host.importPlanTimeoutMs ?? IMPORT_PLAN_TIMEOUT_MS;
-  const signal = AbortSignal.timeout(timeoutMs);
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = host.signal
+    ? AbortSignal.any([host.signal, timeoutSignal])
+    : timeoutSignal;
 
-  const answer = await runModel({
-    config,
-    promptId: `memory-import-plan-${randomUUID()}`,
-    forkLabel: 'workspace_memory_import_plan',
-    querySource: 'workspace_memory_import_plan',
-    systemPrompt: IMPORT_PLAN_SYSTEM_INSTRUCTION,
-    prompt: JSON.stringify(input),
-    maxOutputTokens: MEMORY_IMPORT_BUDGET.outputTokens,
+  const result = await withWorkspaceConfig(
+    workspaceCwd,
+    host,
+    async ({ config }) => {
+      if (!config.isAutoMemoryEnabled()) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Managed memory import is unavailable.',
+        );
+      }
+
+      const input = validateImportPlanInput(wire);
+      const scopedDirs = getScopedAutoMemoryDirs(config);
+      if (!scopedDirs.some(({ scope }) => scope === input.scope)) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Managed memory import is unavailable.',
+        );
+      }
+
+      if (
+        Buffer.byteLength(IMPORT_PLAN_SYSTEM_INSTRUCTION, 'utf8') >
+        MEMORY_IMPORT_BUDGET.promptBytes
+      ) {
+        throw new Error('Import prompt exceeds the preview allowance.');
+      }
+
+      const runModel = host.runModel ?? runDefaultWorkspaceMemoryModel;
+
+      signal.throwIfAborted();
+      const answer = await runModel({
+        config,
+        promptId: `memory-import-plan-${randomUUID()}`,
+        forkLabel: 'workspace_memory_import_plan',
+        querySource: 'workspace_memory_import_plan',
+        systemPrompt: IMPORT_PLAN_SYSTEM_INSTRUCTION,
+        prompt: JSON.stringify(input),
+        maxOutputTokens: MEMORY_IMPORT_BUDGET.outputTokens,
+        signal,
+      });
+
+      return parseAndValidateImportPlan(
+        answer,
+        input.sources.map((s) => s.id),
+      );
+    },
     signal,
-  });
-
-  return parseAndValidateImportPlan(
-    answer,
-    input.sources.map((s) => s.id),
   );
+  if (!result) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Managed memory import is unavailable.',
+    );
+  }
+  return result;
 }

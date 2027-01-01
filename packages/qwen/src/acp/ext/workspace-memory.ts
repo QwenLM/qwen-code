@@ -33,10 +33,14 @@ import {
   type ProtocolHandlerEntry,
 } from '../child-protocol.js';
 import {
-  canonicalizeCwd,
-  getSessionAdmissionRoot,
-} from './workspace-mcp-control.js';
+  resolveExactWorkspaceConfig,
+  resolveRequestedWorkspaceCwd,
+  withWorkspaceConfig,
+  type WorkspaceConfigHost,
+} from './workspace-config.js';
 import { handleWorkspaceMemoryImportPlan } from './workspace-memory-import-plan.js';
+
+export { resolveExactWorkspaceConfig };
 
 export const MAX_MEMORY_CONTENT_BYTES = 64 * 1024;
 export const WORKSPACE_MEMORY_CHILD_TIMEOUT_MS = 295_000;
@@ -65,14 +69,12 @@ export interface WorkspaceMemoryModelRequest {
   readonly maxOutputTokens?: number;
 }
 
-export interface WorkspaceMemoryHost {
-  getActiveSessionIds(): readonly string[];
-  getSessionConfig(sessionId: string): Config | undefined;
-  getPrimaryDirectory(): string;
+export interface WorkspaceMemoryHost extends WorkspaceConfigHost {
   isWorkspaceTrusted(workspaceDir: string): boolean;
   runModel?: (request: WorkspaceMemoryModelRequest) => Promise<string>;
   timeoutMs?: number;
   importPlanTimeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface MemoryProposal {
@@ -160,47 +162,6 @@ export async function runDefaultWorkspaceMemoryModel(
     }),
   );
   return result.textContent;
-}
-
-/**
- * Matches a live session strictly to `requestedCwd` without falling back to
- * any session from another workspace.
- */
-export function resolveExactWorkspaceConfig(
-  requestedCwd: string | undefined,
-  host: Pick<WorkspaceMemoryHost, 'getActiveSessionIds' | 'getSessionConfig'>,
-): { workspaceCwd: string; config?: Config } {
-  const trimmed =
-    typeof requestedCwd === 'string' ? requestedCwd.trim() : undefined;
-  if (!trimmed) {
-    return { workspaceCwd: '', config: undefined };
-  }
-  const normalizedRequested = canonicalizeCwd(trimmed);
-  for (const sessionId of host.getActiveSessionIds()) {
-    let config: Config | undefined;
-    try {
-      config = host.getSessionConfig(sessionId);
-    } catch {
-      continue;
-    }
-    if (!config) continue;
-    const candidates = [
-      getSessionAdmissionRoot(config),
-      config.getTargetDir?.(),
-      config.getWorkingDir?.(),
-    ];
-    if (
-      candidates.some(
-        (dir) =>
-          typeof dir === 'string' &&
-          dir.length > 0 &&
-          canonicalizeCwd(dir) === normalizedRequested,
-      )
-    ) {
-      return { workspaceCwd: trimmed, config };
-    }
-  }
-  return { workspaceCwd: trimmed, config: undefined };
 }
 
 function sha256(text: string): string {
@@ -882,39 +843,61 @@ export function createWorkspaceMemoryHandlers(
     }
   };
 
-  const resolveActiveRoots = (
+  const createOperationSignal = (
+    operationTimeoutMs: number,
+  ): { signal: AbortSignal; timedOut: () => boolean } => {
+    const timeoutSignal = AbortSignal.timeout(operationTimeoutMs);
+    const signal = host.signal
+      ? AbortSignal.any([host.signal, timeoutSignal])
+      : timeoutSignal;
+    return {
+      signal,
+      timedOut: () => timeoutSignal.aborted,
+    };
+  };
+
+  const withTrustedMemoryConfig = async <T>(
     rawCwd: unknown,
-    scopeFilter?: BridgeWorkspaceMemoryRememberTargetScope,
-  ): {
-    workspaceCwd: string;
-    config?: Config;
-    roots: Array<{ scope: MemoryScope; dir: string }>;
-  } => {
-    const effectiveCwd =
-      rawCwd === undefined
-        ? host.getPrimaryDirectory()
-        : typeof rawCwd === 'string'
-          ? rawCwd.trim()
-          : '';
-    const { workspaceCwd, config } = resolveExactWorkspaceConfig(
-      effectiveCwd,
-      host,
+    scopeFilter: BridgeWorkspaceMemoryRememberTargetScope | undefined,
+    work: (resolved: {
+      workspaceCwd: string;
+      config: Config;
+      roots: Array<{ scope: MemoryScope; dir: string }>;
+    }) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T | undefined> => {
+    const workspaceCwd = resolveRequestedWorkspaceCwd(
+      rawCwd,
+      host.getPrimaryDirectory(),
     );
-    if (!config || !config.isAutoMemoryEnabled()) {
-      return { workspaceCwd, config, roots: [] };
+    if (!workspaceCwd || !host.isWorkspaceTrusted(workspaceCwd)) {
+      return undefined;
     }
-    const roots = getScopedAutoMemoryDirs(config).filter(
-      ({ scope }) => scopeFilter === undefined || scope === scopeFilter,
+    return await withWorkspaceConfig(
+      workspaceCwd,
+      host,
+      async ({ config }) => {
+        const roots = config.isAutoMemoryEnabled()
+          ? getScopedAutoMemoryDirs(config).filter(
+              ({ scope }) => scopeFilter === undefined || scope === scopeFilter,
+            )
+          : [];
+        return await work({ workspaceCwd, config, roots });
+      },
+      signal,
     );
-    return { workspaceCwd, config, roots };
   };
 
   const handleAvailability = async (
     params: unknown,
   ): Promise<{ available: boolean }> => {
     const wire = asWireRecord(params);
-    const { config, roots } = resolveActiveRoots(wire['cwd']);
-    return { available: config !== undefined && roots.length > 0 };
+    const available = await withTrustedMemoryConfig(
+      wire['cwd'],
+      undefined,
+      async ({ roots }) => roots.length > 0,
+    );
+    return { available: available === true };
   };
 
   const handleRemember = async (
@@ -949,107 +932,124 @@ export function createWorkspaceMemoryHandlers(
     const requestedScope: BridgeWorkspaceMemoryRememberTargetScope | undefined =
       rawScope;
 
-    const { config, roots } = resolveActiveRoots(wire['cwd'], requestedScope);
-    if (!config || roots.length === 0) {
-      throw unavailableError();
-    }
-
-    const signal = AbortSignal.timeout(timeoutMs);
+    const { signal, timedOut } = createOperationSignal(timeoutMs);
     try {
-      const rootMap = new Map<MemoryScope, { dir: string; dirReal: string }>();
-      const existing: ScannedMemoryFile[] = [];
-      for (const { scope, dir } of roots) {
-        const scanned = await scanSafeMemoryDir(dir, scope, true);
-        rootMap.set(scope, { dir, dirReal: scanned.dirReal! });
-        existing.push(...scanned.files);
-      }
-      const promptExisting = rankForgetCandidates(existing, rawContent.trim());
-      const candidateMap = new Map(
-        promptExisting.map((item) => [item.id, item]),
-      );
-      const allowedScopes = roots.map(({ scope }) => scope);
-
-      const answer = await runModel({
-        config,
-        promptId: `remember-${randomUUID()}`,
-        forkLabel: 'workspace_memory_remember',
-        querySource: 'workspace_memory_remember',
-        systemPrompt: REMEMBER_SYSTEM_PROMPT,
-        prompt: buildRememberUserPrompt(
-          rawContent.trim(),
-          contextMode,
-          allowedScopes,
-          promptExisting,
-        ),
-        signal,
-      });
-
-      const proposal = parseMemoryProposal(
-        answer,
-        allowedScopes,
+      const result = await withTrustedMemoryConfig(
+        wire['cwd'],
         requestedScope,
-        candidateMap,
-      );
-      const targetRoot = rootMap.get(proposal.scope);
-      if (!targetRoot) {
-        throw new WorkspaceMemoryError(
-          'remember_scope_mismatch',
-          `Scope ${proposal.scope} is not enabled`,
-        );
-      }
+        async ({ config, roots }) => {
+          if (roots.length === 0) {
+            throw unavailableError();
+          }
 
-      const filePath = await withDirLock(targetRoot.dirReal, async () => {
-        if (proposal.action === 'update') {
-          const candidate = candidateMap.get(proposal.target!)!;
-          const fileReal = await verifySafeFileInDir(
-            targetRoot.dirReal,
-            path.join(targetRoot.dirReal, candidate.fileName),
-          ).catch((error: unknown) => {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-              throw new WorkspaceMemoryError(
-                'remember_failed',
-                'Target memory file was removed concurrently; retry to save.',
-              );
-            }
-            throw error;
+          const rootMap = new Map<
+            MemoryScope,
+            { dir: string; dirReal: string }
+          >();
+          const existing: ScannedMemoryFile[] = [];
+          for (const { scope, dir } of roots) {
+            const scanned = await scanSafeMemoryDir(dir, scope, true);
+            rootMap.set(scope, { dir, dirReal: scanned.dirReal! });
+            existing.push(...scanned.files);
+          }
+          const promptExisting = rankForgetCandidates(
+            existing,
+            rawContent.trim(),
+          );
+          const candidateMap = new Map(
+            promptExisting.map((item) => [item.id, item]),
+          );
+          const allowedScopes = roots.map(({ scope }) => scope);
+
+          signal.throwIfAborted();
+          const answer = await runModel({
+            config,
+            promptId: `remember-${randomUUID()}`,
+            forkLabel: 'workspace_memory_remember',
+            querySource: 'workspace_memory_remember',
+            systemPrompt: REMEMBER_SYSTEM_PROMPT,
+            prompt: buildRememberUserPrompt(
+              rawContent.trim(),
+              contextMode,
+              allowedScopes,
+              promptExisting,
+            ),
+            signal,
           });
-          const latestRaw = await fs.readFile(fileReal, 'utf8');
-          if (sha256(latestRaw) !== candidate.sha256) {
+
+          const proposal = parseMemoryProposal(
+            answer,
+            allowedScopes,
+            requestedScope,
+            candidateMap,
+          );
+          const targetRoot = rootMap.get(proposal.scope);
+          if (!targetRoot) {
             throw new WorkspaceMemoryError(
-              'remember_failed',
-              'Target memory file changed concurrently; retry to avoid overwriting edits.',
+              'remember_scope_mismatch',
+              `Scope ${proposal.scope} is not enabled`,
             );
           }
-          await writeAtomicInDir(
-            targetRoot.dirReal,
-            candidate.fileName,
-            renderMemoryMarkdown(proposal),
-          );
-          await upsertIndexEntry(
-            targetRoot.dirReal,
-            candidate.fileName,
-            proposal,
-          );
-          return path.join(targetRoot.dir, candidate.fileName);
-        }
 
-        const fileName = await createExclusiveInDir(
-          targetRoot.dirReal,
-          proposal.name,
-          renderMemoryMarkdown(proposal),
-        );
-        await upsertIndexEntry(targetRoot.dirReal, fileName, proposal);
-        return path.join(targetRoot.dir, fileName);
-      });
+          const filePath = await withDirLock(targetRoot.dirReal, async () => {
+            if (proposal.action === 'update') {
+              const candidate = candidateMap.get(proposal.target!)!;
+              const fileReal = await verifySafeFileInDir(
+                targetRoot.dirReal,
+                path.join(targetRoot.dirReal, candidate.fileName),
+              ).catch((error: unknown) => {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                  throw new WorkspaceMemoryError(
+                    'remember_failed',
+                    'Target memory file was removed concurrently; retry to save.',
+                  );
+                }
+                throw error;
+              });
+              const latestRaw = await fs.readFile(fileReal, 'utf8');
+              if (sha256(latestRaw) !== candidate.sha256) {
+                throw new WorkspaceMemoryError(
+                  'remember_failed',
+                  'Target memory file changed concurrently; retry to avoid overwriting edits.',
+                );
+              }
+              await writeAtomicInDir(
+                targetRoot.dirReal,
+                candidate.fileName,
+                renderMemoryMarkdown(proposal),
+              );
+              await upsertIndexEntry(
+                targetRoot.dirReal,
+                candidate.fileName,
+                proposal,
+              );
+              return path.join(targetRoot.dir, candidate.fileName);
+            }
 
-      return {
-        summary: `Memory ${proposal.action}d: ${proposal.description}`,
-        filesTouched: [filePath],
-        touchedScopes: [proposal.scope],
-      };
+            const fileName = await createExclusiveInDir(
+              targetRoot.dirReal,
+              proposal.name,
+              renderMemoryMarkdown(proposal),
+            );
+            await upsertIndexEntry(targetRoot.dirReal, fileName, proposal);
+            return path.join(targetRoot.dir, fileName);
+          });
+
+          return {
+            summary: `Memory ${proposal.action}d: ${proposal.description}`,
+            filesTouched: [filePath],
+            touchedScopes: [proposal.scope],
+          };
+        },
+        signal,
+      );
+      if (result === undefined) {
+        throw unavailableError();
+      }
+      return result;
     } catch (error) {
       if (error instanceof RequestError) throw error;
-      if (signal.aborted) {
+      if (timedOut()) {
         throw new RequestError(-32099, 'Workspace memory remember timed out', {
           errorKind: 'remember_timeout',
         });
@@ -1092,133 +1092,144 @@ export function createWorkspaceMemoryHandlers(
     const requestedScope: BridgeWorkspaceMemoryRememberTargetScope | undefined =
       rawScope;
 
-    const { config, roots } = resolveActiveRoots(wire['cwd'], requestedScope);
-    if (!config || roots.length === 0) {
-      throw unavailableError();
-    }
-
-    const signal = AbortSignal.timeout(timeoutMs);
+    const { signal, timedOut } = createOperationSignal(timeoutMs);
     try {
-      const allCandidates: ScannedMemoryFile[] = [];
-      for (const { scope, dir } of roots) {
-        const scanned = await scanSafeMemoryDir(dir, scope, false);
-        allCandidates.push(...scanned.files);
-      }
-      if (allCandidates.length === 0) {
-        return {
-          summary: 'No matching memories found.',
-          removedEntries: [],
-          touchedTopics: [],
-          touchedScopes: [],
-        };
-      }
-
-      const promptCandidates = rankForgetCandidates(
-        allCandidates,
-        trimmedQuery,
-      );
-      const candidateMap = new Map(promptCandidates.map((c) => [c.id, c]));
-      const answer = await runModel({
-        config,
-        promptId: `forget-${randomUUID()}`,
-        forkLabel: 'workspace_memory_forget',
-        querySource: 'workspace_memory_forget',
-        systemPrompt: FORGET_SYSTEM_PROMPT,
-        prompt: buildForgetUserPrompt(
-          trimmedQuery,
-          roots.map(({ scope }) => scope),
-          promptCandidates,
-        ),
-        signal,
-      });
-
-      const selectedIds = parseForgetSelection(answer, candidateMap);
-      if (selectedIds.length === 0) {
-        return {
-          summary: 'No matching memories found.',
-          removedEntries: [],
-          touchedTopics: [],
-          touchedScopes: [],
-        };
-      }
-
-      const byDir = new Map<string, ScannedMemoryFile[]>();
-      for (const id of selectedIds) {
-        const candidate = candidateMap.get(id)!;
-        const list = byDir.get(candidate.dirReal) ?? [];
-        list.push(candidate);
-        byDir.set(candidate.dirReal, list);
-      }
-
-      const removedEntries: BridgeWorkspaceMemoryForgetMatch[] = [];
-      const touchedTopics = new Set<BridgeAutoMemoryTopic>();
-      const touchedScopes = new Set<MemoryScope>();
-      let skippedConflicts = 0;
-
-      for (const [dirReal, group] of [...byDir.entries()].sort(([a], [b]) =>
-        a.localeCompare(b),
-      )) {
-        await withDirLock(dirReal, async () => {
-          const deletedFileNames: string[] = [];
-          for (const candidate of group) {
-            const candidatePath = path.join(dirReal, candidate.fileName);
-            let fileReal: string;
-            try {
-              fileReal = await verifySafeFileInDir(dirReal, candidatePath);
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                skippedConflicts++;
-                continue;
-              }
-              throw error;
-            }
-            const latestRaw = await fs
-              .readFile(fileReal, 'utf8')
-              .catch((error: unknown) => {
-                if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                  return undefined;
-                }
-                throw error;
-              });
-            if (
-              latestRaw === undefined ||
-              sha256(latestRaw) !== candidate.sha256
-            ) {
-              skippedConflicts++;
-              continue;
-            }
-            await fs.unlink(fileReal);
-            deletedFileNames.push(candidate.fileName);
-            removedEntries.push({
-              topic: candidate.type,
-              summary: candidate.description || candidate.name,
-              filePath: candidate.filePath,
-            });
-            touchedTopics.add(candidate.type);
-            touchedScopes.add(candidate.scope);
+      const result = await withTrustedMemoryConfig(
+        wire['cwd'],
+        requestedScope,
+        async ({ config, roots }) => {
+          if (roots.length === 0) {
+            throw unavailableError();
           }
-          await removeIndexEntries(dirReal, deletedFileNames);
-        });
+
+          const allCandidates: ScannedMemoryFile[] = [];
+          for (const { scope, dir } of roots) {
+            const scanned = await scanSafeMemoryDir(dir, scope, false);
+            allCandidates.push(...scanned.files);
+          }
+          if (allCandidates.length === 0) {
+            return {
+              summary: 'No matching memories found.',
+              removedEntries: [],
+              touchedTopics: [],
+              touchedScopes: [],
+            };
+          }
+
+          const promptCandidates = rankForgetCandidates(
+            allCandidates,
+            trimmedQuery,
+          );
+          const candidateMap = new Map(promptCandidates.map((c) => [c.id, c]));
+          signal.throwIfAborted();
+          const answer = await runModel({
+            config,
+            promptId: `forget-${randomUUID()}`,
+            forkLabel: 'workspace_memory_forget',
+            querySource: 'workspace_memory_forget',
+            systemPrompt: FORGET_SYSTEM_PROMPT,
+            prompt: buildForgetUserPrompt(
+              trimmedQuery,
+              roots.map(({ scope }) => scope),
+              promptCandidates,
+            ),
+            signal,
+          });
+
+          const selectedIds = parseForgetSelection(answer, candidateMap);
+          if (selectedIds.length === 0) {
+            return {
+              summary: 'No matching memories found.',
+              removedEntries: [],
+              touchedTopics: [],
+              touchedScopes: [],
+            };
+          }
+
+          const byDir = new Map<string, ScannedMemoryFile[]>();
+          for (const id of selectedIds) {
+            const candidate = candidateMap.get(id)!;
+            const list = byDir.get(candidate.dirReal) ?? [];
+            list.push(candidate);
+            byDir.set(candidate.dirReal, list);
+          }
+
+          const removedEntries: BridgeWorkspaceMemoryForgetMatch[] = [];
+          const touchedTopics = new Set<BridgeAutoMemoryTopic>();
+          const touchedScopes = new Set<MemoryScope>();
+          let skippedConflicts = 0;
+
+          for (const [dirReal, group] of [...byDir.entries()].sort(([a], [b]) =>
+            a.localeCompare(b),
+          )) {
+            await withDirLock(dirReal, async () => {
+              const deletedFileNames: string[] = [];
+              for (const candidate of group) {
+                const candidatePath = path.join(dirReal, candidate.fileName);
+                let fileReal: string;
+                try {
+                  fileReal = await verifySafeFileInDir(dirReal, candidatePath);
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                    skippedConflicts++;
+                    continue;
+                  }
+                  throw error;
+                }
+                const latestRaw = await fs
+                  .readFile(fileReal, 'utf8')
+                  .catch((error: unknown) => {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                      return undefined;
+                    }
+                    throw error;
+                  });
+                if (
+                  latestRaw === undefined ||
+                  sha256(latestRaw) !== candidate.sha256
+                ) {
+                  skippedConflicts++;
+                  continue;
+                }
+                await fs.unlink(fileReal);
+                deletedFileNames.push(candidate.fileName);
+                removedEntries.push({
+                  topic: candidate.type,
+                  summary: candidate.description || candidate.name,
+                  filePath: candidate.filePath,
+                });
+                touchedTopics.add(candidate.type);
+                touchedScopes.add(candidate.scope);
+              }
+              await removeIndexEntries(dirReal, deletedFileNames);
+            });
+          }
+
+          const removedSummary =
+            removedEntries.length > 0
+              ? `Forgot ${removedEntries.length} ${removedEntries.length === 1 ? 'memory' : 'memories'}.`
+              : 'No matching memories found.';
+          const conflictSummary =
+            skippedConflicts > 0
+              ? ` Skipped ${skippedConflicts} memory file(s) changed concurrently.`
+              : '';
+
+          return {
+            summary: `${removedSummary}${conflictSummary}`,
+            removedEntries,
+            touchedTopics: [...touchedTopics],
+            touchedScopes: sortScopes(touchedScopes),
+          };
+        },
+        signal,
+      );
+      if (result === undefined) {
+        throw unavailableError();
       }
-
-      const removedSummary =
-        removedEntries.length > 0
-          ? `Forgot ${removedEntries.length} ${removedEntries.length === 1 ? 'memory' : 'memories'}.`
-          : 'No matching memories found.';
-      const conflictSummary =
-        skippedConflicts > 0
-          ? ` Skipped ${skippedConflicts} memory file(s) changed concurrently.`
-          : '';
-
-      return {
-        summary: `${removedSummary}${conflictSummary}`,
-        removedEntries,
-        touchedTopics: [...touchedTopics],
-        touchedScopes: sortScopes(touchedScopes),
-      };
+      return result;
     } catch (error) {
       if (error instanceof RequestError) throw error;
-      if (signal.aborted) {
+      if (timedOut()) {
         throw new RequestError(-32099, 'Workspace memory forget timed out', {
           errorKind: 'forget_timeout',
         });

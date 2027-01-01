@@ -296,6 +296,7 @@ export interface QwenAcpServerOptions {
   readonly skillHookTrust?: DaemonSkillHookTrustPlugin;
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
+  readonly createDetachedConfig?: (cwd: string) => Promise<Config>;
   readonly flagSettings?: Readonly<Record<string, unknown>>;
 }
 
@@ -374,6 +375,7 @@ export class QwenAcpServer extends AcpServer {
     sessionId?: string;
     failed?: boolean;
   }) => void;
+  private readonly disposeAbort = new AbortController();
   private disposed = false;
 
   constructor(
@@ -1563,6 +1565,8 @@ export class QwenAcpServer extends AcpServer {
           getSessionConfig: (sessionId) => this.getLiveSessionConfig(sessionId),
           getPrimaryDirectory,
           isWorkspaceTrusted,
+          createDetachedConfig: this.options.createDetachedConfig,
+          signal: this.disposeAbort.signal,
         }),
       ),
       [SERVE_CONTROL_EXT_METHODS.sessionFeedback]: (request) =>
@@ -3870,6 +3874,7 @@ export class QwenAcpServer extends AcpServer {
   private cleanupListeners(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.disposeAbort.abort();
     this.activeWorkReporter?.dispose();
     this.activeWorkReporter = undefined;
     this.unsubscribeCommandQueue?.();
