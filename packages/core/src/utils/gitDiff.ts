@@ -291,13 +291,17 @@ export async function fetchGitDiff(cwd: string): Promise<GitDiffResult | null> {
   return { stats, perFileStats };
 }
 
-const PATCH_DIFF_ARGS = [
+export const PATCH_DIFF_ARGS = [
+  '-c',
+  'diff.suppressBlankEmpty=false',
   'diff',
+  '--no-color',
+  '--submodule=short',
   '--no-ext-diff',
   '--no-textconv',
   '--src-prefix=a/',
   '--dst-prefix=b/',
-];
+] as const;
 
 /**
  * Fetch structured hunks for the current working tree vs HEAD. Separate

@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { summarizeUnifiedDiff } from '../agents/arena/diff-summary.js';
 import { GitWorktreeService } from './gitWorktreeService.js';
 import { isSlowTestHost } from '../test-utils/slow-test-host.js';
 
@@ -54,6 +55,25 @@ function addReviewWorktree(repo: string): string {
   });
   return wt;
 }
+
+it.each(['diff.noprefix', 'diff.mnemonicPrefix'])(
+  'summarizes and applies linked worktree changes with %s enabled',
+  async (config) => {
+    const repo = initRepo('qwen-linked-patch-');
+    const wt = addReviewWorktree(repo);
+    execFileSync('git', ['config', config, 'true'], { cwd: repo });
+    fs.writeFileSync(path.join(wt, 'README.md'), 'changed\n');
+    const service = new GitWorktreeService(repo, path.dirname(wt));
+    const patch = await service.getWorktreeDiff(wt, 'main');
+    expect(summarizeUnifiedDiff(patch).files).toMatchObject([
+      { path: 'README.md' },
+    ]);
+    expect(await service.applyWorktreeChanges(wt)).toEqual({ success: true });
+    expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf8')).toBe(
+      'changed\n',
+    );
+  },
+);
 
 const isLinked = (repo: string, target: string) =>
   new GitWorktreeService(repo).isRegisteredLinkedWorktree(target);

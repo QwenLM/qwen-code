@@ -15,6 +15,7 @@ import {
   MAX_FILES_FOR_DETAILS,
   MAX_DIFF_SIZE_BYTES,
   MAX_LINES_PER_FILE,
+  PATCH_DIFF_ARGS,
   parseDeletedFromNameStatus,
   parseGitDiff,
   parseGitNumstat,
@@ -250,14 +251,7 @@ async function serveSshGit(
     const base = unborn
       ? (await git(['hash-object', '-t', 'tree', '/dev/null'])).stdout.trim()
       : 'HEAD';
-    const diffArgs = [
-      'diff',
-      '--relative',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-color',
-      base,
-    ];
+    const diffArgs = [...PATCH_DIFF_ARGS, '--relative', base];
     const untracked = (
       await git(['ls-files', '--others', '--exclude-standard', '-z', '--', '.'])
     ).stdout

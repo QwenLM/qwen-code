@@ -437,15 +437,63 @@ describe('fetchGitDiffHunks', () => {
   it.each(['diff.noprefix', 'diff.mnemonicPrefix'])(
     'preserves workspace and single-file hunks with %s enabled',
     async (config) => {
-      await commit(repo, { 'demo.txt': 'before\n' });
-      await write(repo, { 'demo.txt': 'after\n' });
+      await commit(repo, { 'demo.txt': 'before\n', 'gone.txt': 'gone\n' });
+      await write(repo, { 'demo.txt': 'after\n', 'added.txt': 'new\n' });
+      await git(repo, 'add', 'added.txt');
+      await git(repo, 'rm', 'gone.txt');
       await git(repo, 'config', config, 'true');
 
-      const hunks = (await fetchGitDiffHunks(repo)).get('demo.txt');
-      expect(hunks).toMatchObject([{ lines: ['-before', '+after'] }]);
-      expect((await hunksFor(repo, 'demo.txt')).hunks).toEqual(hunks);
+      const all = await fetchGitDiffHunks(repo);
+      for (const [file, lines] of Object.entries({
+        'demo.txt': ['-before', '+after'],
+        'added.txt': ['+new'],
+        'gone.txt': ['-gone'],
+      })) {
+        expect(all.get(file)).toMatchObject([{ lines }]);
+        expect((await hunksFor(repo, file)).hunks).toEqual(all.get(file));
+      }
     },
   );
+
+  it.each([
+    ['color.diff', 'always'],
+    ['diff.suppressBlankEmpty', 'true'],
+  ])('keeps blank context with %s=%s', async (key, value) => {
+    await commit(repo, { 'demo.txt': 'first\n\nbefore\n' });
+    await write(repo, { 'demo.txt': 'first\n\nafter\n' });
+    await git(repo, 'config', key, value);
+
+    const hunks = (await fetchGitDiffHunks(repo)).get('demo.txt');
+    expect(hunks).toMatchObject([
+      { lines: [' first', ' ', '-before', '+after'] },
+    ]);
+    expect((await hunksFor(repo, 'demo.txt')).hunks).toEqual(hunks);
+  });
+
+  it('keeps gitlink hunks with diff.submodule=log', async () => {
+    await commit(repo, { 'demo.txt': 'base\n' });
+    const before = await headSha(repo);
+    await fs.mkdir(path.join(repo, 'sub'));
+    await git(
+      repo,
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `160000,${before},sub`,
+    );
+    await git(repo, 'commit', '-qm', 'add gitlink');
+    const after = await headSha(repo);
+    await git(repo, 'update-index', '--cacheinfo', `160000,${after},sub`);
+    await git(repo, 'config', 'diff.submodule', 'log');
+
+    const hunks = (await fetchGitDiffHunks(repo)).get('sub');
+    expect(hunks).toMatchObject([
+      {
+        lines: [`-Subproject commit ${before}`, `+Subproject commit ${after}`],
+      },
+    ]);
+    expect((await hunksFor(repo, 'sub')).hunks).toEqual(hunks);
+  });
 
   it('returns hunks for modified tracked files', async () => {
     await commit(repo, { 'a.txt': 'one\ntwo\nthree\n' });
