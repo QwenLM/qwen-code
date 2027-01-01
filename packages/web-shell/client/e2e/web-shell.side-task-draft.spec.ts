@@ -185,5 +185,13 @@ test('manual draft tab, text and attachments survive reload without creating a c
     'draft survives reload',
   );
   await expect.soft(page.getByText('reload-note.txt')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(draft).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await draft.boundingBox();
+      return box ? Math.round(box.x + box.width) : 0;
+    })
+    .toBeLessThanOrEqual(390);
   expect(creates).toBe(0);
 });
