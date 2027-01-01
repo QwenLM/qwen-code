@@ -1576,9 +1576,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         String payloadDigest = harnessRules.payloadDigest(input);
         Admission admission;
         try {
-            admission = admit.apply(() -> store.insertTurnCommand(tenantId, SUBMIT,
+            admission = store.insertTurnCommand(tenantId, SUBMIT,
                     idempotencyKey, requestDigest, sessionId, input,
-                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions, disabledSkills)));
+                    payloadDigest, actorId, new TurnOverrides(shellEnvironment, hostInstructions, disabledSkills), admit);
         } catch (DuplicateKeyException error) {
             admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
