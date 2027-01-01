@@ -281,6 +281,37 @@ it('keeps preview confirmation usable while search is open', () => {
   expect(document.activeElement).toBe(search);
 });
 
+it('closes search from its X without discarding a visible preview', () => {
+  touch();
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => 'a\nb' },
+  });
+  act(() => term.element.dispatchEvent(paste));
+  click('search');
+  expect(host.querySelector('input')).not.toBeNull();
+  act(() =>
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="common.close"]')!
+      .click(),
+  );
+  expect(host.querySelector('input')).toBeNull();
+  expect(host.querySelector('pre')?.textContent).toBe('a\nb');
+  expect(document.activeElement).toBe(
+    host.querySelector('[role="group"] button'),
+  );
+  act(() =>
+    host.querySelector<HTMLButtonElement>('[role="group"] button')!.click(),
+  );
+  click('search');
+  act(() =>
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="common.close"]')!
+      .click(),
+  );
+  expect(host.querySelector('input')).toBeNull();
+});
+
 it('keeps desktop paste available while search is open', async () => {
   const readText = vi.fn(async () => 'x');
   vi.stubGlobal('navigator', {
@@ -307,8 +338,8 @@ it('wraps main touch keys into a 4-column grid with 44px minimums', () => {
   expect(grid.className).not.toContain('sm:grid-cols-8');
   expect(grid.querySelectorAll('button')).toHaveLength(8);
   for (const button of grid.querySelectorAll('button')) {
-    expect(button.classList.contains('h-11')).toBe(true);
-    expect(button.classList.contains('min-w-11')).toBe(true);
+    expect(button.classList.contains('h-[44px]')).toBe(true);
+    expect(button.classList.contains('min-w-[44px]')).toBe(true);
   }
   tap('Ctrl');
   const letters = host.querySelector('[aria-label="Ctrl+A"]')!.parentElement!;
@@ -383,13 +414,13 @@ it('sizes touch toolbar actions, search and preview controls to the 44px target'
   expect(
     host
       .querySelector('[aria-label^="terminal.surface.copyPath"]')!
-      .classList.contains('h-11'),
+      .classList.contains('h-[44px]'),
   ).toBe(true);
   for (const label of ['search', 'copy', 'paste', 'clear']) {
     const button = host.querySelector<HTMLButtonElement>(
       `[aria-label="terminal.surface.${label}"]`,
     )!;
-    expect(button.classList.contains('size-11')).toBe(true);
+    expect(button.classList.contains('size-[44px]')).toBe(true);
   }
   click('search');
   expect(
@@ -397,7 +428,7 @@ it('sizes touch toolbar actions, search and preview controls to the 44px target'
       .querySelector<HTMLInputElement>(
         'input[aria-label="terminal.surface.search"]',
       )!
-      .classList.contains('h-11'),
+      .classList.contains('h-[44px]'),
   ).toBe(true);
   for (const label of [
     'terminal.surface.case',
@@ -409,7 +440,7 @@ it('sizes touch toolbar actions, search and preview controls to the 44px target'
     expect(
       host
         .querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!
-        .classList.contains('size-11'),
+        .classList.contains('size-[44px]'),
     ).toBe(true);
   }
   key('Escape');
@@ -423,7 +454,7 @@ it('sizes touch toolbar actions, search and preview controls to the 44px target'
   for (const button of host.querySelectorAll<HTMLButtonElement>(
     '[role="group"] button',
   )) {
-    expect(button.classList.contains('h-11')).toBe(true);
+    expect(button.classList.contains('h-[44px]')).toBe(true);
   }
 });
 
@@ -432,19 +463,19 @@ it('keeps toolbar controls compact on desktop', () => {
     const button = host.querySelector<HTMLButtonElement>(
       `[aria-label="terminal.surface.${label}"]`,
     )!;
-    expect(button.classList.contains('size-11')).toBe(false);
+    expect(button.classList.contains('size-[44px]')).toBe(false);
   }
   expect(
     host
       .querySelector('[aria-label^="terminal.surface.copyPath"]')!
-      .classList.contains('h-11'),
+      .classList.contains('h-[44px]'),
   ).toBe(false);
   click('search');
   const input = host.querySelector<HTMLInputElement>(
     'input[aria-label="terminal.surface.search"]',
   )!;
   expect(input.classList.contains('h-7')).toBe(true);
-  expect(input.classList.contains('h-11')).toBe(false);
+  expect(input.classList.contains('h-[44px]')).toBe(false);
   for (const label of [
     'terminal.surface.case',
     'terminal.surface.regex',
@@ -455,7 +486,7 @@ it('keeps toolbar controls compact on desktop', () => {
     expect(
       host
         .querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!
-        .classList.contains('size-11'),
+        .classList.contains('size-[44px]'),
     ).toBe(false);
   }
   const paste = new Event('paste', { bubbles: true, cancelable: true });
@@ -466,7 +497,7 @@ it('keeps toolbar controls compact on desktop', () => {
   for (const button of host.querySelectorAll<HTMLButtonElement>(
     '[role="group"] button',
   )) {
-    expect(button.classList.contains('h-11')).toBe(false);
+    expect(button.classList.contains('h-[44px]')).toBe(false);
   }
 });
 

@@ -34,7 +34,7 @@ export function TerminalMobileKeys({
       <Button
         key={label}
         variant="outline"
-        className="h-11 min-w-11 px-0.5 text-xs"
+        className="h-[44px] min-w-[44px] px-0.5 text-xs"
         disabled={disabled}
         aria-label={ctrl ? `Ctrl+${label}` : label}
         onClick={() => send(typeof data === 'string' ? data : data())}
@@ -47,7 +47,7 @@ export function TerminalMobileKeys({
   const ctrlToggle = (
     <Button
       variant={ctrl ? 'default' : 'outline'}
-      className={`h-11 min-w-11 px-1 ${ctrl ? 'shrink-0' : ''}`}
+      className={`h-[44px] min-w-[44px] px-1 ${ctrl ? 'shrink-0' : ''}`}
       aria-label="Ctrl"
       aria-pressed={ctrl}
       disabled={disabled}

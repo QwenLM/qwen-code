@@ -612,8 +612,8 @@ describe('TerminalPanel', () => {
       terminalInstances[1]!.write.mock.calls[0]![1]!();
     });
     const button = container.querySelector<HTMLButtonElement>('button')!;
-    expect(button.classList.contains('h-11')).toBe(true);
-    expect(button.classList.contains('min-w-11')).toBe(true);
+    expect(button.classList.contains('h-[44px]')).toBe(true);
+    expect(button.classList.contains('min-w-[44px]')).toBe(true);
   });
 
   it('keeps binary PTY output distinct from text control frames', async () => {

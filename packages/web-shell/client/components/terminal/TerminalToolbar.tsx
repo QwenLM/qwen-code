@@ -212,6 +212,11 @@ export function TerminalToolbar({
     term.focus();
   }
 
+  function closeSearch() {
+    setSearching(false);
+    if (!preview) term.focus();
+  }
+
   return (
     <div
       className="max-h-[60%] overflow-auto border-b border-border bg-background px-2 py-1 text-xs text-foreground"
@@ -230,7 +235,7 @@ export function TerminalToolbar({
           <Button
             variant="ghost"
             size="xs"
-            className={`${touch ? 'h-11' : ''} min-w-0 flex-1 basis-28 justify-start text-muted-foreground`}
+            className={`${touch ? 'h-[44px]' : ''} min-w-0 flex-1 basis-28 justify-start text-muted-foreground`}
             title={cwd}
             aria-label={`${t('terminal.surface.copyPath')}: ${cwd}`}
             onClick={() => void copy(cwd)}
@@ -246,7 +251,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
-            className={touch ? 'size-11' : undefined}
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.search')}
             aria-label={t('terminal.surface.search')}
             aria-expanded={searching}
@@ -257,7 +262,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
-            className={touch ? 'size-11' : undefined}
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.copy')}
             aria-label={t('terminal.surface.copy')}
             disabled={!selected}
@@ -268,7 +273,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
-            className={touch ? 'size-11' : undefined}
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.paste')}
             aria-label={t('terminal.surface.paste')}
             disabled={!acceptsPaste || !!preview}
@@ -279,7 +284,7 @@ export function TerminalToolbar({
           <Button
             size="icon-sm"
             variant="ghost"
-            className={touch ? 'size-11' : undefined}
+            className={touch ? 'size-[44px]' : undefined}
             title={t('terminal.surface.clear')}
             aria-label={t('terminal.surface.clear')}
             onClick={() => {
@@ -301,7 +306,7 @@ export function TerminalToolbar({
           term={term}
           SearchAddon={SearchAddon}
           input={input}
-          close={close}
+          close={closeSearch}
           touch={touch}
         />
       )}
@@ -318,14 +323,14 @@ export function TerminalToolbar({
             ref={cancel}
             size="sm"
             variant="outline"
-            className={touch ? 'h-11' : undefined}
+            className={touch ? 'h-[44px]' : undefined}
             onClick={close}
           >
             {t('common.cancel')}
           </Button>
           <Button
             size="sm"
-            className={touch ? 'h-11' : undefined}
+            className={touch ? 'h-[44px]' : undefined}
             disabled={!acceptsAuxInput}
             onClick={() => {
               if (acceptsAuxInput) term.paste(preview);
@@ -413,7 +418,7 @@ function TerminalSearch({
     <div className="flex flex-wrap items-center gap-1">
       <Input
         ref={input}
-        className={`${touch ? 'h-11' : 'h-7'} flex-1 basis-24`}
+        className={`${touch ? 'h-[44px]' : 'h-7'} flex-1 basis-24`}
         aria-label={t('terminal.surface.search')}
         placeholder={t('terminal.surface.search')}
         value={query}
@@ -436,7 +441,7 @@ function TerminalSearch({
         <Button
           variant={caseSensitive ? 'secondary' : 'ghost'}
           size="icon-sm"
-          className={touch ? 'size-11' : undefined}
+          className={touch ? 'size-[44px]' : undefined}
           aria-pressed={caseSensitive}
           aria-label={t('terminal.surface.case')}
           title={t('terminal.surface.case')}
@@ -447,7 +452,7 @@ function TerminalSearch({
         <Button
           variant={regex ? 'secondary' : 'ghost'}
           size="icon-sm"
-          className={touch ? 'size-11' : undefined}
+          className={touch ? 'size-[44px]' : undefined}
           aria-pressed={regex}
           aria-label={t('terminal.surface.regex')}
           title={t('terminal.surface.regex')}
@@ -458,7 +463,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
-          className={touch ? 'size-11' : undefined}
+          className={touch ? 'size-[44px]' : undefined}
           disabled={!query || invalid}
           aria-label={t('terminal.surface.previous')}
           title={t('terminal.surface.previous')}
@@ -469,7 +474,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
-          className={touch ? 'size-11' : undefined}
+          className={touch ? 'size-[44px]' : undefined}
           disabled={!query || invalid}
           aria-label={t('terminal.surface.next')}
           title={t('terminal.surface.next')}
@@ -480,7 +485,7 @@ function TerminalSearch({
         <Button
           variant="ghost"
           size="icon-sm"
-          className={touch ? 'size-11' : undefined}
+          className={touch ? 'size-[44px]' : undefined}
           aria-label={t('common.close')}
           title={t('common.close')}
           onClick={close}
