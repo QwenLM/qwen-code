@@ -624,14 +624,18 @@ const HEADER_URL_ATTRIBUTE = /^(?:href|src|action|formaction|poster|cite)$/i;
 
 function isCredentialInstruction(label: string): boolean {
   const text = label.replace(/[.!?]$/, '');
-  const subject = text.replace(
-    /^(?:learn how to )?(?:change|reset|rotate|update|show|hide|view) (?:(?:your|the) )?| (?:reset|change|rotation|recovery) (?:instructions?|guide)$/i,
-    '',
-  );
-  return (
-    subject !== text &&
-    (explicitCredential.test(subject) || /^secret keys?$/i.test(subject))
-  );
+  const subject = text
+    .replace(
+      /^(?:learn how to )?(?:change|reset|rotate|update|show(?:\/hide)?|hide|view|copy|reveal|toggle) (?:(?:your|the) )?/i,
+      '',
+    )
+    .replace(
+      / (?:visibility toggle|(?:reset|change|rotation|recovery) (?:instructions?|guide))$/i,
+      '',
+    );
+  if (subject === text) return false;
+  const name = subject.replace(/ (?:visibility|link)$/i, '');
+  return explicitCredential.test(name) || /^secret keys?$/i.test(name);
 }
 
 function tooltipLabel(label: string): string {
@@ -653,8 +657,13 @@ function linkField(piece: string, hasCaption: boolean): string {
   ) {
     return piece;
   }
-  // Check both a dotted field name and the stem of a filename.
-  for (const part of new Set([piece, piece.replace(/\.[^.]+$/, '')])) {
+  // Keep dotted names and check the stem before a version or compound extension.
+  const stems = new Set([
+    piece,
+    piece.replace(/\.[^.]+$/, ''),
+    piece.split('.', 1)[0],
+  ]);
+  for (const part of stems) {
     const field = headerLabel(part.replace(/[.-]/g, ' '));
     if (
       isReportCredentialName(field.replace(/\s+/g, '')) &&
@@ -668,12 +677,15 @@ function linkField(piece: string, hasCaption: boolean): string {
 
 function headerCandidates(prepared: TextVariants): string[] {
   const visible = headerLabel(prepared.value);
-  const values: string[] = [prepared.value, prepared.neutralized];
+  const markup = stripComments(prepared.decoded);
+  const link = /<a(?:\s|>)/i.test(markup);
+  const values = [prepared.value, prepared.neutralized].filter(
+    (text) => !link || !isCredentialInstruction(headerLabel(text)),
+  );
   for (const match of prepared.decoded.matchAll(/<!--([\s\S]*?)-->/g)) {
     const body = match[1]?.trim();
     if (body) values.push(headerLabel(body));
   }
-  const markup = stripComments(prepared.decoded);
   for (const match of markup.matchAll(markupTag)) {
     values.push(match[1]!);
     const attributes = tagAttributes(match[0]);
@@ -830,8 +842,11 @@ function inspectBlock(block: ReportBlock) {
         const metric =
           credentials.length > 0 &&
           credentials.every((name) => isTokenColumn(name));
-        const descriptiveHeader =
-          candidates.find((name) => isMetadataLabel(name)) ?? '';
+        // A punctuated label may warn without naming an exact credential field.
+        const checkCellShape =
+          candidates.some(isMetadataLabel) ||
+          (!credentials.length &&
+            candidates.some((name) => credentialName.test(name)));
         // Inspect both headers even when the first already warrants a warning.
         const headerFlags = preparedHeaders.map(inspectPrepared);
         let flagged = credentials.length > 0 || headerFlags.includes(true);
@@ -846,7 +861,7 @@ function inspectBlock(block: ReportBlock) {
             throw new Error('report-credential');
           }
           if (
-            descriptiveHeader &&
+            checkCellShape &&
             preparedCell &&
             looksLikeUnformattedSecretText(preparedCell.value)
           ) {
