@@ -54,8 +54,8 @@ const confirmationSchema = z.strictObject({
 const credentialName =
   /(?:password\d*|passwd|pwd|passphrase|secret|token|(?:api|auth)[ _-]?key|(?:access|refresh|auth|session|id)[ _-]?token|(?:client|app)[ _-]?secret|secret[ _-]?access[ _-]?key|access[ _-]?key(?:[ _-]?(?:secret|id))?|private[ _-]?key|authorization|session[ _-]?(?:id|key)|basic[ _-]?auth|connection[ _-]?string|cookie|credentials?|(?<![a-z0-9])(?:dsn|pass(?:code|\d+)?|pw|auth|(?:otp|pin)(?:[ _-]?(?:code|number))?)(?![a-z0-9])|密码|密钥|令牌|口令|私钥|凭证)/i;
 const credentialField = new RegExp(
-  `^(?:[a-z0-9]+[_.-])*${credentialName.source}$`,
-  'i',
+  String.raw`^(?:[\p{L}\p{N}][\p{L}\p{N}_.-]*)?${credentialName.source}$`,
+  'iu',
 );
 const tokenMetric =
   /(?:input|output|total|prompt|completion|cost per|price per|输入|输出)[ _-]?token/i;

@@ -155,6 +155,12 @@ describe('report publication preflight', () => {
     'Compass: north',
     'Spin: clockwise',
     'Pass rate: 98%',
+    'Passage: open',
+    'Pinned: yes',
+    'Author: Alice',
+    'pin_count: 4',
+    'auth_mode: oauth',
+    'pass_count: 3',
     'Basic ' + Buffer.from('a:\x01b').toString('base64'),
     'Invalid character reference &#9999999;',
     '输出 Token：128',
@@ -386,6 +392,41 @@ describe('report publication preflight', () => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, { ...report, ...patch }),
     ).toThrow(/^report-credential$/);
+  });
+
+  it.each([
+    'dbpassword',
+    'userpassword',
+    'apppassword',
+    'mypassword',
+    'mypasswd',
+    'mypassphrase',
+    'mytoken',
+    'mysecret',
+    'xapikey',
+    'myaccesstoken',
+    'mysessiontoken',
+    'myprivatekey',
+    'mycookie',
+    'mycredentials',
+    'prefixpassword',
+  ])('blocks credential suffixes in %s without a separator', (key) => {
+    const value = key + ': fixture';
+    const preflight = new ReportPublicationPreflight();
+    for (const doc of [
+      { ...report, description: value },
+      { ...report, blocks: [{ ...table, rows: [[value, 0]] }] },
+      {
+        ...report,
+        blocks: [
+          { ...table, columns: [{ key, label: 'Value' }, table.columns[1]] },
+        ],
+      },
+    ]) {
+      expect(() => preflight.prepare(local, doc)).toThrow(
+        /^report-credential$/,
+      );
+    }
   });
 
   it.each([
