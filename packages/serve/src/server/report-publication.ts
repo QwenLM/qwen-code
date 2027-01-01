@@ -56,6 +56,12 @@ const confirmationSchema = z.strictObject({
 });
 
 const credentialName = new RegExp(REPORT_CREDENTIAL_NAME_SOURCE, 'iu');
+const explicitCredential = new RegExp(
+  `^(?:${REPORT_CREDENTIAL_NAME_SOURCE})$`,
+  'iu',
+);
+const markupTag = /<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/gi;
+const leadingTag = new RegExp('^' + markupTag.source, 'i');
 // Match the whole label so "Password Value Policy" still identifies a value.
 const metadataWord =
   '(?:policy|policies|strength|requirements?|manager|management|scanning|results?|store|name|owner|expiry|expiration|expires?|lifetime|ttl|issuer|refresh|interval|rotation|usage|budget|status|count|limit|length|timeout|window|mode|type|source|format|version|notes?|logs?|settings|scope|description|total|history|audit|schedule|details|age|state|provider|backend|location|config(?:uration)?|vault|prefix|suffix|created|updated|changed|last|at|alerts?|reports?|summary|info(?:rmation)?|permissions?|algorithm|algs?|protocol|encoding|scheme|engine|hash[ _-]?(?:algorithm|function|length|type)|estimated|consumption|consumed|spend|quota|remaining|rate|allowance|rules?|guidance|complexity|checklist|best|practices?|standard|category|handling|score|breakdown|average|growth|trend|cap|threshold|attempts|revocation|escrow|hygiene|fingerprint|lineage|provenance|classification|environment|region|endpoint|latency|errors|failures|samples|records|metric|target|ceiling|floor|median|health|grade|level|retention|entropy|custodian|posture|velocity|tier|drift)';
@@ -159,7 +165,7 @@ function matchingText(value: string): string {
   // One extra comparison verifies that the eighth pass finished decoding.
   for (let pass = 0; pass <= 8; pass++) {
     const decoded = stripComments(normalizedText(value))
-      .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/gi, '')
+      .replace(markupTag, '')
       .replace(/(?<!\\)\\+(['":=])/g, '$1');
     if (decoded === value) return value;
     value = decoded;
@@ -191,13 +197,24 @@ function isPolicyLine(line: string, name: string) {
   );
 }
 
+function headerLabel(raw: string): string {
+  const name = raw
+    .trim()
+    .replace(/^[A-Z]+ ·(?: |$)/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const colon = name.indexOf(':');
+  if (colon < 0) return name;
+  const label = name.slice(0, colon).trim();
+  return isPolicyLine(name.slice(colon + 1), label) ? label : name;
+}
+
 function isMetadataLabel(name: string): boolean {
   const colon = name.indexOf(':');
   if (colon >= 0) {
     const label = name.slice(0, colon);
     const note = name.slice(colon + 1).trim();
     if (isTokenColumn(label) && metricValue.test(note)) return true;
-    if (isPolicyLine(note, label)) name = label;
   }
   const normalized = name.trim().replace(/\s+/g, ' ');
   const withoutParens = normalized
@@ -529,9 +546,7 @@ function neutralizeMarkup(value: string): {
       }
     }
     if (value[offset] === '<') {
-      const tag = value
-        .slice(offset)
-        .match(/^<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/i);
+      const tag = value.slice(offset).match(leadingTag);
       if (tag) {
         const attributes = tagAttributes(tag[0]);
         text += ' ';
@@ -649,16 +664,14 @@ function inspectText(input: string): boolean {
 const HEADER_URL_ATTRIBUTE = /^(?:href|src|action|formaction|poster|cite)$/i;
 
 function headerCandidates(prepared: TextVariants): string[] {
+  const visible = headerLabel(prepared.value);
   const values: string[] = [prepared.value, prepared.neutralized];
-  const hasVisibleText = prepared.value.trim().length > 0;
   for (const match of prepared.decoded.matchAll(/<!--([\s\S]*?)-->/g)) {
     const body = match[1]?.trim();
-    if (body) values.push(body);
+    if (body) values.push(headerLabel(body));
   }
   const markup = stripComments(prepared.decoded);
-  for (const match of markup.matchAll(
-    /<\/?([a-z][\w:-]*)(?:\s[^<>]*)?\/?>/gi,
-  )) {
+  for (const match of markup.matchAll(markupTag)) {
     values.push(match[1]!);
     const attributes = tagAttributes(match[0]);
     const hasAlt = attributes.some(
@@ -667,7 +680,7 @@ function headerCandidates(prepared: TextVariants): string[] {
     );
     for (const { name, value } of attributes) {
       values.push(name);
-      if (hasVisibleText || !value) continue;
+      if (!value) continue;
       if (HEADER_URL_ATTRIBUTE.test(name)) {
         if (hasAlt) continue;
         const queryIndex = value.indexOf('?');
@@ -679,24 +692,28 @@ function headerCandidates(prepared: TextVariants): string[] {
               ? hashIndex
               : value.length;
         const path = value.slice(0, pathEnd).split('/').filter(Boolean).pop();
-        if (path) values.push(path);
+        const pieces: string[] = [];
+        if (path) pieces.push(path);
         if (queryIndex >= 0) {
           const queryEnd = hashIndex > queryIndex ? hashIndex : value.length;
           for (const part of value.slice(queryIndex + 1, queryEnd).split('&')) {
             for (const piece of part.split('=')) {
               const trimmed = piece.trim();
-              if (trimmed) values.push(trimmed);
+              if (trimmed) pieces.push(trimmed);
             }
           }
         }
-      } else {
-        const normalized = value.trim().replace(/\s+/g, ' ');
-        if (
-          normalized &&
-          !(isTokenColumn(normalized) && !/^tokens?$/i.test(normalized))
-        ) {
-          values.push(value);
+        for (const piece of pieces) {
+          if (!visible || explicitCredential.test(piece)) values.push(piece);
         }
+        continue;
+      }
+      const label = headerLabel(value);
+      const hint =
+        (visible && /^title$/i.test(name) && label.includes(' ')) ||
+        (/^alt$/i.test(name) && isTokenColumn(label));
+      if (!hint || explicitCredential.test(label) || isMetadataLabel(label)) {
+        values.push(label);
       }
     }
   }
@@ -803,13 +820,7 @@ function inspectBlock(block: ReportBlock) {
             preparedHeaders.flatMap((prepared) => headerCandidates(prepared)),
           ),
         ]
-          .map((header) =>
-            header
-              .trim()
-              .replace(/^[A-Z]+ · /, '')
-              .replace(/\s+/g, ' ')
-              .trim(),
-          )
+          .map((header) => headerLabel(header))
           .filter(Boolean);
         const credentials = candidates.filter(isReportCredential);
         const metric =
