@@ -443,7 +443,11 @@ function ExtensionInteractionDialog({
 
 export function ExtensionsManagerPage(props: ExtensionsManagerPageProps) {
   return props.managed ? (
-    <ManagedExtensionsManagerPage {...props.managed} onClose={props.onClose} />
+    <ManagedExtensionsManagerPage
+      {...props.managed}
+      onClose={props.onClose}
+      initialFocusRef={props.initialFocusRef}
+    />
   ) : (
     <NativeExtensionsManagerPage {...props} />
   );

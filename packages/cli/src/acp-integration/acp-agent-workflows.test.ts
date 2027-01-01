@@ -25,7 +25,9 @@ import {
 } from './__tests__/acp-agent-fixture.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { runAcpAgent } from './acpAgent.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import {
+  AuthType,
   WorkflowCheckpointUnwritableError,
   WorkflowJournalUnavailableError,
   type Config,
@@ -225,6 +227,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           argsMaxDepth: 64,
           warningAgents: expect.any(Number),
           warningTokens: expect.any(Number),
+          defaultModels: [],
         },
         meta: {
           name: 'deep-review',
@@ -342,6 +345,93 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     );
     expect(execute).toHaveBeenCalledOnce();
 
+    const start = (budget: unknown) =>
+      agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionWorkflowTaskAction, {
+        sessionId,
+        taskId: 'deep-review',
+        action: 'run-saved-with-budget',
+        args: null,
+        budget,
+      });
+    mockListSavedWorkflows.mockResolvedValue([
+      {
+        name: 'deep-review',
+        source: 'project',
+        scriptPath: '/tmp/.qwen/workflows/deep-review.js',
+      },
+    ]);
+    const models = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      generationConfig: { model: 'small' },
+      modelProvidersConfig: {
+        openai: [
+          { id: 'small' },
+          { id: 'voice', voiceOnly: true },
+          { id: 'image', imageOnly: true },
+          { id: 'vision', visionOnly: true },
+          { id: 'fast', fastOnly: true },
+          { id: 'inherit' },
+          { id: 'dup', baseUrl: 'https://a.invalid' },
+          { id: 'dup', baseUrl: 'https://b.invalid' },
+          { id: 'live', baseUrl: 'https://a.invalid', realtimeOnly: true },
+          { id: 'live', baseUrl: 'https://b.invalid' },
+          {
+            id: 'video',
+            baseUrl: 'https://a.invalid',
+            videoOnly: true,
+            videoProtocol: 'openai-videos',
+          },
+          { id: 'video', baseUrl: 'https://b.invalid' },
+        ],
+      },
+    });
+    innerConfig.getAvailableModels.mockReturnValue(models.getAvailableModels());
+    innerConfig.getModelsConfig.mockReturnValue(models);
+    mockResolveSavedWorkflowScript.mockResolvedValueOnce({
+      name: 'deep-review',
+      source: 'project',
+      scriptPath: '/tmp/.qwen/workflows/deep-review.js',
+      script: "return await agent('go')",
+    });
+    await expect(
+      agent.extMethod(SERVE_STATUS_EXT_METHODS.sessionSavedWorkflow, {
+        sessionId,
+        name: 'deep-review',
+      }),
+    ).resolves.toMatchObject({
+      workflow: { preview: { defaultModels: ['openai:small'] } },
+    });
+    for (const invalid of [
+      undefined,
+      null,
+      {},
+      { maxAgents: 0 },
+      { concurrency: 1.5 },
+      { maxOutputTokens: '2' },
+      { unknown: 1 },
+      { defaultModel: 'openai:dup' },
+      { defaultModel: 'openai:live' },
+      { defaultModel: 'openai:video' },
+      { defaultModel: 'openai:voice' },
+      { defaultModel: 'openai:inherit' },
+      { defaultModel: 'openai:missing' },
+    ])
+      await expect(start(invalid)).rejects.toMatchObject({
+        errorKind: 'workflow_invalid_params',
+      });
+    expect(execute).toHaveBeenCalledOnce();
+    const budget = {
+      maxAgents: 1,
+      concurrency: 1,
+      maxOutputTokens: 42,
+      defaultModel: 'openai:small',
+    };
+    await expect(start(budget)).resolves.toMatchObject({ changed: true });
+    expect(buildSessionOwnedBackground).toHaveBeenLastCalledWith(
+      { scriptPath: '/tmp/.qwen/workflows/deep-review.js', args: null },
+      'deep-review',
+      budget,
+    );
     mockConnectionState.resolve();
     await agentPromise;
   });

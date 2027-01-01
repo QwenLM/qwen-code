@@ -281,10 +281,16 @@ describe('sync prompt ref honesty', () => {
     const lifecycle = deriveStackLifecycle([upstream, target], target);
     expect(lifecycle?.state).toBe('upstream-merged-retarget');
     const prompt = buildStackSyncFollowUpPrompt(lifecycle!, target);
-    expect(step(prompt)).toBe(
-      "3. Rebase this branch onto origin/main, then retarget this PR's base to main.",
-    );
+    expect(step(prompt)).toBe('3. Rebase this branch onto origin/main.');
     expect(prompt).not.toContain('origin/origin/');
+    const checksIndex = prompt.indexOf('4. Run the targeted checks');
+    const confirmIndex = prompt.indexOf(
+      'Wait for explicit human confirmation before pushing or changing any GitHub PR base',
+    );
+    const retargetIndex = prompt.indexOf("retarget this PR's base to main");
+    expect(checksIndex).toBeGreaterThan(-1);
+    expect(confirmIndex).toBeGreaterThan(checksIndex);
+    expect(retargetIndex).toBeGreaterThan(confirmIndex);
   });
 
   it('drops the merged base clause when the binding base ref is unusable', () => {

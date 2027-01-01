@@ -473,7 +473,11 @@
   background: transparent;
 }
 
-.toolbarActions button:not([data-tone='primary']):hover:not(:disabled) {
+.toolbarActions
+  button:not([data-tone='primary']):hover:not(
+    :disabled,
+    [aria-disabled='true']
+  ) {
   border-color: var(--border);
   background: var(--secondary);
 }

@@ -2,7 +2,7 @@
 
 [English](2026-12-29-managed-cross-workspace-delegation.md) | [简体中文](2026-12-29-managed-cross-workspace-delegation.zh-CN.md)
 
-Status: Slices 1 and 2 implemented, off by default (Date: 2026-12-30). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
+Status: Slices 1 and 2 implemented and covered by the fault tests of Slice 3, off by default (Date: 2026-12-31). Issue: [#22906](https://github.com/QwenLM/qwen-code/issues/22906).
 Baseline of the problem statement: `main` at `5cfafb5fa2e5`.
 
 [Originating Turn policy](2027-01-01-a1-delegation-policy.md) supersedes the original locking, authorization and notification rules in §§4.4–4.6 and 4.10. Creation locks the source before receipt lookup; follow-ups lock both Sessions in stable order. Both recheck grants and the originating Turn's policy in the transaction, tracing notifications to that Turn.
@@ -409,7 +409,8 @@ waiting Turn takes no Turn slot
 assumed chains of one level. Here A can wait for B while B waits for its own child
 agent, which is still finite, because a delegated Session cannot delegate. The wait
 survives a Harness restart in the same way as the wait for a foreground child, and
-A's Turn deadline bounds it.
+A's Turn deadline bounds it. A load that has to start the approved call again answers
+once that call waits: the relay can deliver the result only to a loaded Session.
 
 An External Workspace has one holder at a time, and a Session keeps its mount while
 it waits. Two Sessions that wait for work in each other's External Workspaces would
@@ -623,7 +624,8 @@ approval, and a follow-up right after a result would fail at random.
    another Turn in B's Workspace untouched and B's Session `ACTIVE`. With a limit
    of one Turn slot, a `first-turn` delegation on one Harness completes.
 6. **Faults.** In Slice 1, lose the endpoint's answer, and restart Java and each
-   Harness during the run. In Slice 3, stop at every step between two commits.
+   Harness during the run. In Slice 3, stop at every step between two commits, for a
+   new and an existing Session, and kill the Harness or restart Java there.
 7. **Unchanged paths.** The existing `agent`, workflow and close suites pass without
    changes to their assertions.
 8. **Follow-up admission (H2 and MySQL).** Each condition of §4.10 fails in turn, all
@@ -687,3 +689,6 @@ These extensions wait for a concrete need:
 - **Narrowing a single Turn.** Slice 2 refuses instead (§4.10).
 - **Telling A about a failed `sent` delegation.** The daemon does this. Here a failure
   has no result to accept, so it would need its own notification record.
+- **Showing A's reply to a `sent` result.** Turns that a wake starts are not part of the
+  public event stream, for loops and background agents as well, so the Web Shell does
+  not show the reply. It shows the finished Task and the target Session.
