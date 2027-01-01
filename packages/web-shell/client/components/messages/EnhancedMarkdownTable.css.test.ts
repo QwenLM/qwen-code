@@ -248,9 +248,9 @@ describe('EnhancedMarkdownTable CSS contracts', () => {
     }
 
     for (const selector of [
-      '.table tbody > tr:last-child > .cell',
-      '.table tbody > tr:last-child > .fillerCell',
-      '.table tbody > tr:last-child > .detailCell',
+      '.table tbody:last-child > tr:last-child > .cell',
+      '.table tbody:last-child > tr:last-child > .fillerCell',
+      '.table tbody:last-child > tr:last-child > .detailCell',
     ]) {
       const rules = findRules(css, selector);
       expect(rules).toHaveLength(1);

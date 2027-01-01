@@ -612,6 +612,16 @@
   outline: none;
 }
 
+.scroller[data-row-window]::after {
+  content: '';
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: 1px;
+  height: var(--table-window-height);
+  pointer-events: none;
+}
+
 .scroller:focus-visible {
   outline: 2px solid var(--agent-blue-500);
   outline-offset: -2px;
@@ -1078,9 +1088,9 @@ tr:hover .frozenCell.selectedCell {
   color: var(--foreground);
 }
 
-.table tbody > tr:last-child > .cell,
-.table tbody > tr:last-child > .fillerCell,
-.table tbody > tr:last-child > .detailCell {
+.table tbody:last-child > tr:last-child > .cell,
+.table tbody:last-child > tr:last-child > .fillerCell,
+.table tbody:last-child > tr:last-child > .detailCell {
   border-bottom: 0;
 }
 

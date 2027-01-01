@@ -144,6 +144,7 @@ import {
   resolveTableEmptyMessageKey,
 } from './table-global-search';
 import { useTableScrollEdges } from './use-table-scroll-edges';
+import { TableBody, useRowWindow, type RevealRow } from './TableRowWindow';
 import {
   TableActiveFiltersClearButton,
   TableFreezeColumnOption,
@@ -3115,16 +3116,26 @@ export function EnhancedTable({
       .catch(warnClipboardWriteFailure);
   };
 
+  const revealRow = useRef<RevealRow>(null);
+  const scrollToCell = useCallback(
+    (row: number, column: number, align: 'nearest' | 'center') => {
+      const alignCell = () => {
+        const cell = containerRef.current?.querySelector<HTMLElement>(
+          `td[data-row-index="${row}"][data-column-index="${column}"]`,
+        );
+        cell?.scrollIntoView?.({ block: align, inline: align });
+        return !!cell;
+      };
+      if (!alignCell()) revealRow.current?.(row, alignCell);
+    },
+    [],
+  );
   const keyboardSelection = useRef<SelectionRange | null>(null);
   useLayoutEffect(() => {
     if (!selection || keyboardSelection.current !== selection) return;
     keyboardSelection.current = null;
-    containerRef.current
-      ?.querySelector<HTMLElement>(
-        `td[data-row-index="${selection.focusRow}"][data-column-index="${selection.focusCol}"]`,
-      )
-      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [selection]);
+    scrollToCell(selection.focusRow, selection.focusCol, 'nearest');
+  }, [selection, scrollToCell]);
 
   const selectionRowBounds = useMemo(
     () => (selection ? getSelectionRowBounds(selection) : null),
@@ -3294,6 +3305,7 @@ export function EnhancedTable({
       if (isElementOverflowing(node)) {
         overflowing = true;
       }
+      if (overflowing && layoutAvailable) break;
     }
     setHasLayoutAvailable((current) =>
       current === layoutAvailable ? current : layoutAvailable,
@@ -3850,8 +3862,12 @@ export function EnhancedTable({
     shell,
     visibleRows,
   ]);
+  const windowed = useRowWindow(visibleRows.length);
+  const detailIndex = detailRowKey
+    ? visibleRows.findIndex((row) => row.key === detailRowKey)
+    : -1;
   const hasLongText =
-    (hasStaticLongText && !hasLayoutAvailable) ||
+    (hasStaticLongText && (!hasLayoutAvailable || windowed)) ||
     hasMeasuredOverflow ||
     (longTextExpanded &&
       visibleRows.length > 0 &&
@@ -3999,11 +4015,7 @@ export function EnhancedTable({
                 const row = visibleRows.indexOf(table.rows[sourceRow - 1]!);
                 if (row < 0) return;
                 selectCoveredCell(row, column);
-                containerRef.current
-                  ?.querySelector<HTMLElement>(
-                    `td[data-row-index="${row}"][data-column-index="${column}"]`,
-                  )
-                  ?.scrollIntoView?.({ block: 'center', inline: 'center' });
+                scrollToCell(row, column, 'center');
               }}
               selection={markdownSelectionForAction}
               onAdded={
@@ -4296,6 +4308,7 @@ export function EnhancedTable({
       <div className={styles.tableViewport}>
         <div
           ref={attachScroller}
+          data-row-window={windowed || undefined}
           className={styles.scroller}
           tabIndex={0}
           aria-description={
@@ -4344,7 +4357,14 @@ export function EnhancedTable({
             overflowTooltipRef.current?.handleMouseOut(event)
           }
         >
-          <table className={styles.table}>
+          <table
+            className={styles.table}
+            aria-rowcount={
+              windowed
+                ? visibleRows.length + 1 + Number(detailIndex >= 0)
+                : undefined
+            }
+          >
             <colgroup>
               <col
                 className={styles.actionColumn}
@@ -4359,7 +4379,7 @@ export function EnhancedTable({
               {hasFillerColumn && <col className={styles.fillerColumn} />}
             </colgroup>
             <thead>
-              <tr>
+              <tr aria-rowindex={windowed ? 1 : undefined}>
                 <th
                   data-selection-copy-ignore
                   className={`${styles.headerCell} ${styles.actionHeaderCell} ${
@@ -4507,13 +4527,21 @@ export function EnhancedTable({
                 )}
               </tr>
             </thead>
-            <tbody>
-              {visibleRows.map((row, rowIndex) => {
+            <TableBody
+              rows={visibleRows}
+              columns={orderedVisibleColumnIndexes}
+              dragAnchor={isDragging ? selection?.anchorRow : undefined}
+              scroller={scrollerNode}
+              detailIndex={detailIndex}
+              revealRef={revealRow}
+              onRangeChange={measureCellOverflow}
+            >
+              {(row, rowIndex, ariaIndex) => {
                 const detailOpen = detailRowKey === row.key;
                 const detailId = `${tableId}-detail-${row.key}`;
                 return (
                   <Fragment key={row.key}>
-                    <tr>
+                    <tr aria-rowindex={ariaIndex}>
                       <td
                         data-selection-copy-ignore
                         className={`${styles.cell} ${styles.actionCell} ${
@@ -4586,7 +4614,11 @@ export function EnhancedTable({
                       )}
                     </tr>
                     {detailOpen && (
-                      <tr id={detailId} className={styles.detailRow}>
+                      <tr
+                        id={detailId}
+                        className={styles.detailRow}
+                        aria-rowindex={ariaIndex && ariaIndex + 1}
+                      >
                         <td
                           data-selection-copy-ignore
                           className={styles.detailCell}
@@ -4638,8 +4670,8 @@ export function EnhancedTable({
                     )}
                   </Fragment>
                 );
-              })}
-            </tbody>
+              }}
+            </TableBody>
           </table>
           {visibleRows.length === 0 && (
             <div className={styles.emptyState} data-selection-copy-ignore>

@@ -13,6 +13,8 @@ import {
   highlightConversationSearchRange,
 } from './conversation-search-range';
 
+import { revealTableMatch } from '../utils/table-copy-spacers';
+
 export interface LocateFlashTarget {
   messageId: string;
   /** Crossing from paged history into the live list is not an explicit jump. */
@@ -178,7 +180,10 @@ export function useMessageLocate({
       (candidate) => candidate.dataset.messageRowKey === flashTarget.rowKey,
     );
     if (!row) return;
-    const frame = requestAnimationFrame(() => {
+    let frame: number;
+    let requested = false;
+    let aligned = false;
+    const reveal = () => {
       if (
         !row.isConnected ||
         scrollGeneration.current !== flashTarget.scrollGeneration ||
@@ -186,20 +191,63 @@ export function useMessageLocate({
       ) {
         return;
       }
+      const projected = revealTableMatch(
+        row.querySelector<HTMLElement>('[data-markdown-source="assistant"]') ??
+          row,
+        searchMatch,
+      );
+      const mountedCell =
+        projected instanceof Range &&
+        projected.startContainer.parentElement?.closest('[data-row-window] td');
+      if (!requested && (projected === true || mountedCell)) {
+        if (mountedCell) {
+          aligned = true;
+          mountedCell.scrollIntoView?.({ block: 'center', inline: 'center' });
+        }
+        requested = true;
+        // Let ResizeObserver commit measured row heights before final alignment.
+        frame = requestAnimationFrame(() => {
+          frame = requestAnimationFrame(reveal);
+        });
+        return;
+      }
       revealedSearchTarget.current = flashTarget;
       const body = row.querySelector<HTMLElement>(
         '[data-markdown-source="assistant"], [data-web-shell-user-bubble]',
       );
       const range = findConversationSearchRange(body ?? row, searchMatch);
-      if (!range) return;
+      const target = projected instanceof Range ? projected : range;
+      if (!target) return;
+      if (!aligned)
+        target.startContainer.parentElement
+          ?.closest('[data-row-window] td')
+          ?.scrollIntoView?.({ block: 'center', inline: 'center' });
       const rect =
-        Array.from(range.getClientRects()).find((entry) => entry.height > 0) ??
-        range.getBoundingClientRect();
+        Array.from(target.getClientRects()).find((entry) => entry.height > 0) ??
+        target.getBoundingClientRect();
       if (rect && rect.height > 0) {
+        const table =
+          target.startContainer.parentElement?.closest<HTMLElement>(
+            '[data-row-window]',
+          );
+        let center = rect.top + rect.height / 2;
+        if (table) {
+          const edge = table.getBoundingClientRect().top + table.clientTop;
+          const bottom = edge + table.clientHeight;
+          const top = Math.max(
+            edge,
+            table.querySelector('thead th')?.getBoundingClientRect().bottom ??
+              edge,
+          );
+          if (rect.top < top || rect.bottom > bottom) {
+            const before = table.scrollTop;
+            table.scrollTop += center - (top + bottom) / 2;
+            center -= table.scrollTop - before;
+          }
+        }
         const offset =
           scroll.scrollTop +
-          rect.top +
-          rect.height / 2 -
+          center -
           scroll.getBoundingClientRect().top -
           scroll.clientHeight / 2;
         if (useVirtualScroll && !frozenViewportRef.current) {
@@ -215,8 +263,9 @@ export function useMessageLocate({
         }
       }
       clearSearchHighlight.current?.();
-      clearSearchHighlight.current = highlightConversationSearchRange(range);
-    });
+      clearSearchHighlight.current = highlightConversationSearchRange(target);
+    };
+    frame = requestAnimationFrame(reveal);
     return () => cancelAnimationFrame(frame);
   }, [
     containerRef,

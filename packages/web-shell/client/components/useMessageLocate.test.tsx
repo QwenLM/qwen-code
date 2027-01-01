@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VirtualItem, Virtualizer } from '@tanstack/react-virtual';
 import { useMessageLocate, type LocateFlashTarget } from './useMessageLocate';
 
+import { tableWindows } from '../utils/table-copy-spacers';
+
 class FakeHighlight {
   readonly ranges = new Set<Range>();
   add = (range: Range) => this.ranges.add(range);
@@ -149,6 +151,48 @@ describe('useMessageLocate', () => {
       },
     };
   }
+
+  it('retries a missing search hit after revealing its virtual table row', () => {
+    const h = mountHarness();
+    h.renderRow();
+    const body = host.querySelector<HTMLElement>('[data-markdown-source]')!;
+    const box = document.createElement('div');
+    box.dataset.rowWindow = 'true';
+    body.replaceChildren(box);
+    const table = document.createElement('table');
+    box.append(table);
+    const cell = table.insertRow().insertCell();
+    table.tBodies[0]!.dataset.index = '0';
+    const gap = table.createTBody();
+    gap.dataset.selectionCopyIgnore = 'true';
+    const text = ['First copy of retry backoff.', TARGET.searchMatch!.snippet];
+    cell.textContent = text[0]!;
+    const reveal = vi.fn((index: number) => {
+      cell.textContent = text[index]!;
+    });
+    tableWindows.set(box, { text: () => text, reveal });
+    h.flash();
+    tick(60);
+    expect(reveal).toHaveBeenCalledWith(1);
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(highlights.get('qwen-conversation-search')?.size).toBe(1);
+    gap.remove();
+    const header = document.createElement('th');
+    table.createTHead().insertRow().append(header);
+    box.scrollTop = 500;
+    box.getBoundingClientRect = () => new DOMRect(0, 100, 500, 735);
+    Object.defineProperty(box, 'clientHeight', { value: 720 });
+    header.getBoundingClientRect = () => new DOMRect(0, 100, 500, 40);
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([
+      new DOMRect(0, 110, 80, 20),
+    ] as unknown as DOMRectList);
+    cell.scrollIntoView = vi.fn();
+    h.flash();
+    tick(60);
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(cell.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(box.scrollTop).toBe(140);
+  });
 
   it('highlights a quote on row mount without remount resurrection', () => {
     const h = mountHarness();
