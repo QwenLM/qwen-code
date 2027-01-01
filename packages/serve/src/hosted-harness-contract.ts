@@ -155,6 +155,8 @@ export function createHostedHarnessContract(
       'session-skills/2',
       // createSession pins workspaceInstructionsRef/userInstructionsRef.
       'managed-instructions/1',
+      // createSession also pins workspaceRulesRef.
+      'workspace-rules/1',
       'workspace-shell-mcp/1',
       'session-mcp-management/1',
       'client-files/1',

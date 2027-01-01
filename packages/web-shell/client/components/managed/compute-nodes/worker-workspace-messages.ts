@@ -7,6 +7,10 @@
 import { useI18n, type WebShellLanguage } from '../../../i18n';
 
 export interface WorkerWorkspaceMessages {
+  readonly changedFiles: (count: number) => string;
+  readonly removeConfirmation: string;
+  readonly upgradeWorker: string;
+  readonly managementUnavailable: string;
   readonly executionLocationLabel: string;
   readonly localTargetTitle: string;
   readonly localTargetDescription: string;
@@ -68,6 +72,13 @@ export interface WorkerWorkspaceMessages {
 }
 
 const EN_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `${count} changed ${count === 1 ? 'file' : 'files'}`,
+  removeConfirmation:
+    'Remove this workspace? Remote files and session history will not be deleted. Adding the same directory again creates a new workspace.',
+  upgradeWorker:
+    'Upgrade the Worker, then use Add workspace to select the original directory on the same node again. Do not remove this workspace.',
+  managementUnavailable:
+    'Renaming and removal are unavailable for this workspace.',
   executionLocationLabel: 'Execution location',
   localTargetTitle: 'This machine (Local)',
   localTargetDescription: 'Use a folder on this server',
@@ -131,6 +142,12 @@ const EN_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `${count} 个文件有变更`,
+  removeConfirmation:
+    '确认移除此工作区？不会删除远程文件和会话历史。重新添加同一目录会创建新的工作区。',
+  upgradeWorker:
+    '请升级 Worker，然后通过“添加工作区”重新选择同一节点上的原目录。请勿移除此工作区。',
+  managementUnavailable: '此工作区暂不支持重命名和移除。',
   executionLocationLabel: '执行位置',
   localTargetTitle: '本机（Local）',
   localTargetDescription: '使用当前服务器上的目录',
@@ -192,6 +209,12 @@ const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `${count} 個檔案有變更`,
+  removeConfirmation:
+    '確定移除此工作區？不會刪除遠端檔案和工作階段記錄。再次新增相同目錄會建立新的工作區。',
+  upgradeWorker:
+    '請升級 Worker，然後透過「新增工作區」重新選擇同一節點上的原目錄。請勿移除此工作區。',
+  managementUnavailable: '此工作區暫不支援重新命名和移除。',
   executionLocationLabel: '執行位置',
   localTargetTitle: '本機（Local）',
   localTargetDescription: '使用目前伺服器上的目錄',
@@ -253,6 +276,12 @@ const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const JA_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `変更ファイル数：${count}`,
+  removeConfirmation:
+    'このワークスペースを削除しますか？リモートファイルとセッション履歴は削除されません。同じディレクトリを再度追加すると、新しいワークスペースが作成されます。',
+  upgradeWorker:
+    'Worker を更新し、「ワークスペースを追加」から同じノードの元のディレクトリを再選択してください。このワークスペースは削除しないでください。',
+  managementUnavailable: 'このワークスペースの名前変更と削除は利用できません。',
   executionLocationLabel: '実行場所',
   localTargetTitle: 'このマシン（ローカル）',
   localTargetDescription: 'このサーバー上のフォルダーを使用',
@@ -316,6 +345,13 @@ const JA_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const RU_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `Изменено файлов: ${count}`,
+  removeConfirmation:
+    'Убрать рабочую область? Файлы на удалённом узле и история сеансов сохранятся. Повторное добавление той же папки создаст новую рабочую область.',
+  upgradeWorker:
+    'Обновите Worker и снова выберите исходную папку на том же узле через «Добавить рабочую область». Не удаляйте эту рабочую область.',
+  managementUnavailable:
+    'Переименование и удаление этой рабочей области недоступны.',
   executionLocationLabel: 'Место выполнения',
   localTargetTitle: 'Этот компьютер (локально)',
   localTargetDescription: 'Использовать папку на этом сервере',
@@ -380,6 +416,12 @@ const RU_MESSAGES: WorkerWorkspaceMessages = {
 };
 
 const AR_MESSAGES: WorkerWorkspaceMessages = {
+  changedFiles: (count) => `عدد الملفات المتغيرة: ${count}`,
+  removeConfirmation:
+    'هل تريد إزالة مساحة العمل؟ لن تُحذف الملفات البعيدة أو سجل الجلسات. تؤدي إضافة المجلد نفسه مجددًا إلى إنشاء مساحة عمل جديدة.',
+  upgradeWorker:
+    'حدّث Worker ثم اختر المجلد الأصلي على العقدة نفسها مجددًا عبر «إضافة مساحة عمل». لا تُزِل مساحة العمل هذه.',
+  managementUnavailable: 'إعادة تسمية مساحة العمل هذه وإزالتها غير متاحتين.',
   executionLocationLabel: 'موقع التنفيذ',
   localTargetTitle: 'هذا الجهاز (محلي)',
   localTargetDescription: 'استخدام مجلد على هذا الخادم',

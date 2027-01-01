@@ -808,6 +808,7 @@ export interface BridgeClientSessionEntry {
   sendNowAfterDrains?: () => void;
   /** Tail of the session's prompt FIFO, including prompts not yet dispatched. */
   promptQueue?: Promise<void>;
+  hasAdmittedPrompt?: boolean;
   /**
    * True while a child-driven Goal turn is running. Set by the
    * `_qwencode/start_turn` notification and cleared by the matching
@@ -1447,6 +1448,19 @@ export class BridgeClient implements Client {
     if (!events) return;
     if (entry && params.update.sessionUpdate === 'config_option_update') {
       rememberAdvertisedSessionState(entry, params.update);
+      const meta = params.update._meta;
+      if (
+        entry.hasAdmittedPrompt === false &&
+        meta?.['qwenReasoningEffortChange']
+      ) {
+        params = {
+          ...params,
+          update: {
+            ...params.update,
+            _meta: { ...meta, qwenInitialSelection: true },
+          },
+        };
+      }
     }
     const update = params.update;
     if (

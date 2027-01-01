@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   mkdirSync,
   mkdtempSync,
@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
+import { workspaceIdentity } from './personal-worker-git-legacy.js';
 import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
 
 vi.mock('node:child_process', { spy: true });
@@ -59,7 +60,7 @@ function initRepo(dir: string, ...initArgs: string[]): void {
   git(dir, 'commit', '-q', '-m', 'initial commit');
 }
 
-async function readGit(root: string, operation: string) {
+async function readGit(root: string, operation: string, path = 'README.md') {
   const reply = await runPersonalWorkerWorkspaceGit({
     body: {
       protocolVersion: 1,
@@ -68,7 +69,7 @@ async function readGit(root: string, operation: string) {
       git: {
         protocolVersion: 1,
         operation,
-        ...(operation === 'diffFile' ? { path: 'README.md' } : {}),
+        ...(operation === 'diffFile' ? { path } : {}),
       },
     },
     allowedRoots: [root],
@@ -85,7 +86,51 @@ afterEach(() => {
 });
 
 describe('PersonalWorkerWorkspaceGit', () => {
-  it('reads a reftable checkout and still validates tables.list', async () => {
+  it.skipIf(process.platform !== 'linux')(
+    'keeps non-UTF-8 tracked filenames distinct in v1 status, diff and diffFile',
+    async () => {
+      const root = createTempDir('pw-git-bytes-');
+      initRepo(root);
+      const files = [
+        Buffer.concat([Buffer.from(root + '/a-'), Buffer.from([0xe9])]),
+        Buffer.concat([Buffer.from(root + '/a-'), Buffer.from([0xea])]),
+        join(root, 'a-~xe9'),
+        join(root, 'a-中文'),
+      ];
+      for (const file of files) writeFileSync(file, 'before\n');
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'names');
+      for (const [i, file] of files.entries())
+        writeFileSync(file, 'after-' + i + '\n');
+      expect(await readGit(root, 'status')).toMatchObject({
+        data: { unstaged: 4 },
+      });
+      const paths = ['a-~xe9', 'a-~xea', 'a-~x7exe9', 'a-中文'];
+      expect(await readGit(root, 'diff')).toMatchObject({
+        data: {
+          filesCount: 4,
+          hiddenCount: 0,
+          files: expect.arrayContaining(
+            paths.map((path) => expect.objectContaining({ path })),
+          ),
+        },
+      });
+      for (const [i, path] of paths.entries()) {
+        expect(await readGit(root, 'diffFile', path)).toMatchObject({
+          data: { path, hunks: [{ lines: ['-before', '+after-' + i] }] },
+        });
+      }
+      writeFileSync(files[0], Buffer.from([0xe9, 0x0a]));
+      expect(await readGit(root, 'diffFile', paths[0])).toMatchObject({
+        error: { code: 'workspace_git_unavailable' },
+      });
+    },
+  );
+
+  it('reads a reftable checkout and still validates tables.list', async (ctx) => {
+    const help = spawnSync('git', ['init', '-h'], { encoding: 'utf8' });
+    if (!(help.stdout + help.stderr).includes('--ref-format'))
+      ctx.skip('git init lacks --ref-format');
     const root = createTempDir('pw-git-reftable-');
     initRepo(root, '--ref-format=reftable');
     writeFileSync(join(root, 'README.md'), 'changed\n');
@@ -456,5 +501,20 @@ describe('PersonalWorkerWorkspaceGit', () => {
     });
     expect(capReply.status).toBe(200);
     expect(JSON.parse(capReply.body ?? '{}')).toEqual({ workspaceGit: 1 });
+
+    const { markerId } = await workspaceIdentity(repoDir);
+    const legacy = await noShellAgent.handleRequest({
+      requestId: 'req-legacy',
+      kind: 'WORKSPACE_GIT',
+      method: 'POST',
+      path: '/workspace-git',
+      headers: {},
+      body: JSON.stringify({ path: repoDir, markerId, operation: 'status' }),
+    });
+    expect(legacy.status).toBe(200);
+    expect(JSON.parse(legacy.body ?? '{}')).toEqual({
+      branch: 'main',
+      changed: 0,
+    });
   });
 });

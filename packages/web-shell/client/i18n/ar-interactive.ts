@@ -2242,6 +2242,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.stopCaptureHint':
     'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
+  'terminal.tabs.new': 'طرفية جديدة',
+  'terminal.tabs.rename': 'إعادة تسمية الطرفية',
+  'terminal.tabs.close': 'إنهاء وإغلاق',
+  'terminal.tabs.confirm':
+    'هل تريد إنهاء هذه الطرفيات وإغلاقها؟ قد تتوقف الأوامر الجارية. لإبقائها قيد التشغيل، اطوِ اللوحة بدلاً من ذلك.',
+  'terminal.tabs.duplicateTitle': 'توجد طرفية بهذا الاسم بالفعل.',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
     `انتهت العملية برمز الخروج ${v?.['exitCode'] ?? '?'}`,
@@ -2442,6 +2448,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.workspaceOrderError':
     'تعذر تحميل ترتيب مساحات العمل أو حفظه. أعد التحميل وحاول مرة أخرى.',
   'sidebar.workspaceReadOnly': 'للقراءة فقط',
+  'sidebar.workspaceDiff': 'التغييرات',
   'sidebar.workspaceTrustToOpen': 'ثِق في مساحة العمل هذه لفتح الجلسة.',
   'sidebar.addWorkspace': 'إضافة مساحة عمل',
   'sidebar.newWorkspace': 'مساحة عمل جديدة',
@@ -2541,6 +2548,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workspaceDirectories.removeFailed': 'تعذرت إزالة الدليل',
   'sidebar.removeWorkspace': 'إزالة مساحة العمل',
   'sidebar.workspaceActions': 'إجراءات مساحة العمل',
+  'sidebar.workerWorkspaceActions': 'إجراءات مساحة العمل البعيدة',
   'sidebar.renameWorkspace': 'إعادة التسمية…',
   'sidebar.renameWorkspaceTitle': 'إعادة تسمية مساحة العمل',
   'sidebar.workspaceNamePrompt': 'اسم العرض',

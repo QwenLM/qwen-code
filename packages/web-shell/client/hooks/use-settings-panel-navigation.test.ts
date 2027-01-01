@@ -9,6 +9,7 @@ import { buildSettingsModelManagementProps } from '../settings/use-settings-mode
 import {
   dispatchSettingsSubDialog,
   reloadModelCatalogs,
+  resolveSettingsCrossLinkGates,
 } from './use-settings-panel-navigation';
 
 function makeDeps(settingsWorkspaceCwd: string | undefined) {
@@ -308,5 +309,61 @@ describe('reloadModelCatalogs', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('resolveSettingsCrossLinkGates', () => {
+  const base = {
+    settingsAvailable: true,
+    managedMode: false,
+    hostFooter: undefined as false | { items?: readonly string[] } | undefined,
+    settingsPresentation: undefined,
+    allowAddModel: true,
+  };
+
+  it('derives model-management gates from settings availability, footer visibility, policy and presentation', () => {
+    expect(resolveSettingsCrossLinkGates(base)).toMatchObject({
+      canAddModelInSettings: true,
+      canOpenModelManagement: true,
+    });
+    expect(
+      resolveSettingsCrossLinkGates({ ...base, settingsAvailable: false }),
+    ).toMatchObject({
+      canAddModelInSettings: true,
+      canOpenModelManagement: false,
+    });
+    expect(
+      resolveSettingsCrossLinkGates({ ...base, managedMode: true }),
+    ).toMatchObject({
+      canAddModelInSettings: true,
+      canOpenModelManagement: false,
+    });
+    expect(
+      resolveSettingsCrossLinkGates({ ...base, hostFooter: false }),
+    ).toMatchObject({
+      canAddModelInSettings: true,
+      canOpenModelManagement: false,
+    });
+    expect(
+      resolveSettingsCrossLinkGates({ ...base, hostFooter: { items: [] } }),
+    ).toMatchObject({
+      canAddModelInSettings: true,
+      canOpenModelManagement: false,
+    });
+    expect(
+      resolveSettingsCrossLinkGates({ ...base, allowAddModel: false }),
+    ).toMatchObject({
+      canAddModelInSettings: false,
+      canOpenModelManagement: false,
+    });
+    expect(
+      resolveSettingsCrossLinkGates({
+        ...base,
+        settingsPresentation: { excludeItems: ['builtin:model-management'] },
+      }),
+    ).toMatchObject({
+      canAddModelInSettings: false,
+      canOpenModelManagement: false,
+    });
   });
 });

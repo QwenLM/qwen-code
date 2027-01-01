@@ -120,7 +120,8 @@ export function normalizeDaemonEvent(
     case 'model_switched':
       if (
         isRecord(event.data) &&
-        (event.data['subscriptionSignedOut'] === true ||
+        (event.data['initialSelection'] === true ||
+          event.data['subscriptionSignedOut'] === true ||
           event.data['reconciled'] === true)
       )
         return [];
@@ -1324,6 +1325,7 @@ function normalizeSessionUpdate(
       return [normalizePlanUpdate(update, base)];
     case 'config_option_update': {
       const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
+      if (meta?.['qwenInitialSelection'] === true) return [];
       const change = isRecord(meta?.['qwenReasoningEffortChange'])
         ? meta['qwenReasoningEffortChange']
         : undefined;
