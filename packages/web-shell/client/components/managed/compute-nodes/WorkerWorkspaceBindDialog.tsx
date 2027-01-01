@@ -37,6 +37,7 @@ import {
   type WorkspaceIsolationClass,
 } from './worker-gateway-client';
 import { directoryProbeReason } from './PersonalWorkerDirectoryBrowser';
+import { WorkerDirectorySpace } from './PersonalWorkerResources';
 import { useWorkerWorkspaceMessages } from './worker-workspace-messages';
 
 export function isUsableFocusTarget(
@@ -115,6 +116,7 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
     readonly nodeId: string;
     readonly path: string;
     readonly result: DirectoryProbeResult;
+    readonly sampledAt: number;
   } | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const [createdWorkspace, setCreatedWorkspace] =
@@ -227,7 +229,12 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
       ) {
         return;
       }
-      setProbeState({ nodeId: requestNodeId, path: requestPath, result });
+      setProbeState({
+        nodeId: requestNodeId,
+        path: requestPath,
+        result,
+        sampledAt: Date.now(),
+      });
     } catch (failure) {
       if (
         controller.signal.aborted ||
@@ -543,6 +550,19 @@ export const WorkerWorkspaceBindDialog = React.forwardRef<
                   {probeAllowed
                     ? copy.workspaceProbeAllowed(activeProbe.canonicalPath)
                     : copy.workspaceProbeBlocked(probeReason)}
+                  {node && probeAllowed && probeState && (
+                    <WorkerDirectorySpace
+                      node={node}
+                      measurement={
+                        activeProbe.diskFreeBytes === undefined
+                          ? undefined
+                          : {
+                              bytes: activeProbe.diskFreeBytes,
+                              sampledAt: probeState.sampledAt,
+                            }
+                      }
+                    />
+                  )}
                 </div>
               )}
 

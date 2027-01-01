@@ -204,6 +204,145 @@ describe('serializeHookConfig wire boundary', () => {
     }
   });
 
+  it.each([
+    [
+      'https://user:s3cret@h.invalid/a@b',
+      'https://***REDACTED***@h.invalid/a@b',
+    ],
+    ['https://s3cret@h.invalid', 'https://***REDACTED***@h.invalid'],
+    ['https://user:s3@cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
+    ['https://user:s3 cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
+    ['https:user:s3cret@h.invalid/', 'https:***REDACTED***@h.invalid/'],
+    [
+      'https:\n/\t/user:s3cret@h.invalid/',
+      'https:\n/\t/***REDACTED***@h.invalid/',
+    ],
+    ['https://user:s3cret@${HOST}/x', 'https://***REDACTED***@${HOST}/x'],
+    ['https://${USER}:s3cret@h.invalid/', 'https://***REDACTED***@h.invalid/'],
+    [
+      'https://${USER}:${PASS}@h.invalid/',
+      'https://${USER}:${PASS}@h.invalid/',
+    ],
+    ['https://h.invalid/a@b?to=c@d', 'https://h.invalid/a@b?to=c@d'],
+    ['https://h.invalid?to=c@d', 'https://h.invalid?to=c@d'],
+    ['https://:@h.invalid/', 'https://:@h.invalid/'],
+    ['${BASE_URL}/hook', '${BASE_URL}/hook'],
+  ])('shows the HTTP URL %s as %s', (url, shown) => {
+    expect(serializeHookConfig({ type: HookType.Http, url })).toEqual({
+      type: 'http',
+      url: shown,
+    });
+  });
+
+  const templatedPort = {
+    url: 'https://${HOOK_USER}:${HOOK_TOKEN}@h.invalid:${HOOK_PORT}/hook',
+    env: {
+      HOOK_USER: 'fixture@h.invalid',
+      HOOK_TOKEN: 'fixture-value',
+      HOOK_PORT: '9443',
+    },
+  };
+  const templatedUserinfo =
+    'https://${HOOK_USERINFO}@h.invalid:${HOOK_PORT}/hook';
+  const templatedBase = {
+    url: '${HOOK_BASE_URL}/hooks/${HOOK_PATH}',
+    env: {
+      HOOK_BASE_URL: 'https://fixture:fixture-value@h.invalid',
+      HOOK_PATH: 'notification',
+    },
+  };
+  const templatedQuery = {
+    ...templatedBase,
+    url: '${HOOK_BASE_URL}?event=${HOOK_PATH}',
+  };
+  const templatedBareQuery = {
+    ...templatedQuery,
+    url: '$HOOK_BASE_URL?event=${HOOK_PATH}',
+  };
+
+  it.each<[string, Record<string, string>, string]>([
+    [
+      '${PREFIX}user:s3cret@h.invalid/hook',
+      { PREFIX: 'https://' },
+      '${PREFIX}***REDACTED***@h.invalid/hook',
+    ],
+    [
+      '$PREFIX://user:s3cret@h.invalid/hook',
+      { PREFIX: 'https' },
+      '$PREFIX://***REDACTED***@h.invalid/hook',
+    ],
+    [
+      'https://user:s3cret@label-${PREFIX}/hook',
+      { PREFIX: '@h.invalid' },
+      '***REDACTED***',
+    ],
+    [
+      'https://${USER}:${TOKEN}@label-${PREFIX}/hook',
+      { PREFIX: '@h.invalid' },
+      '***REDACTED***',
+    ],
+    [
+      '${PREFIX}team@org',
+      { PREFIX: 'https://h.invalid/hooks/' },
+      '${PREFIX}team@org',
+    ],
+    [templatedPort.url, templatedPort.env, templatedPort.url],
+    [
+      templatedUserinfo,
+      { HOOK_USERINFO: 'fixture@h.invalid:fixture-value', HOOK_PORT: '9443' },
+      templatedUserinfo,
+    ],
+    [templatedBase.url, templatedBase.env, templatedBase.url],
+    [templatedQuery.url, templatedQuery.env, templatedQuery.url],
+    [templatedBareQuery.url, templatedBareQuery.env, templatedBareQuery.url],
+  ])('uses the resolved URL to interpret %s', (url, env, shown) => {
+    const hook: HookConfig = { type: HookType.Http, url };
+    const { hooks } = resolveEnvVarsInObjectWithHooks(
+      { hooks: { Notification: [{ hooks: [hook] }] } },
+      env,
+      { processEnvFallback: false },
+    );
+    expect(serializeHookConfig(hooks.Notification[0].hooks[0])).toEqual({
+      type: 'http',
+      url: shown,
+    });
+  });
+
+  it.each([
+    {
+      url: '${HOOK_BASE_URL}team@org',
+      env: { HOOK_BASE_URL: 'https://h.invalid/hooks/' },
+    },
+    {
+      url: 'https://${HOOK_HOST_PATH}team@org',
+      env: { HOOK_HOST_PATH: 'h.invalid/hooks/' },
+    },
+    {
+      url: 'https://${HOOK_USER}:${HOOK_TOKEN}@${HOOK_HOST}/hook',
+      env: {
+        HOOK_USER: 'fixture@example.invalid',
+        HOOK_TOKEN: 'fixture-value',
+        HOOK_HOST: 'h.invalid',
+      },
+    },
+    templatedPort,
+    templatedBase,
+    templatedQuery,
+    templatedBareQuery,
+  ])('preserves $url after runtime URL expansion', ({ url, env }) => {
+    const allowedEnvVars = Object.keys(env);
+    try {
+      for (const [name, value] of Object.entries(env)) {
+        vi.stubEnv(name, value);
+      }
+      expect(
+        serializeHookConfig({ type: HookType.Http, url, allowedEnvVars }),
+      ).toEqual({ type: 'http', url, allowedEnvVars });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('omits commandText for a shell-form command and passes other types through', () => {
     expect(
       serializeHookConfig({

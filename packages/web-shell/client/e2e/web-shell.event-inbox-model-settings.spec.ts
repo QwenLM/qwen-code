@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Page, TestInfo } from '@playwright/test';
+import type { Locator, Page, TestInfo } from '@playwright/test';
 import { expect, test } from './utils/test';
+import { openSidebarSettings } from './utils/sidebar';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -56,12 +57,16 @@ async function setupInbox(
   {
     width,
     height,
+    displayName,
     failCasesAfterSave = false,
+    dropSaveResponse,
     holdSave,
   }: {
     width: number;
     height: number;
+    displayName?: string;
     failCasesAfterSave?: boolean;
+    dropSaveResponse?: boolean;
     holdSave?: Promise<void>;
   },
 ) {
@@ -81,7 +86,13 @@ async function setupInbox(
           'workspace_session_metadata',
         ],
         workspaces: [
-          { id: 'project', cwd: workspaceCwd, trusted: true, primary: true },
+          {
+            id: 'project',
+            cwd: workspaceCwd,
+            displayName,
+            trusted: true,
+            primary: true,
+          },
         ],
       },
     }),
@@ -131,6 +142,7 @@ async function setupInbox(
         saved = structuredClone(payload.settings);
         revision += 1;
         patches += 1;
+        if (dropSaveResponse) return await route.abort('connectionreset');
         return await route.fulfill({ json: view() });
       } catch {
         return;
@@ -175,20 +187,204 @@ async function openModelSettings(page: Page) {
     state: 'visible',
   });
   await page
-    .getByRole('button', { name: 'Model settings', exact: true })
+    .getByRole('button', { name: 'Smart processing settings', exact: true })
     .click();
   await expect(
     page.getByTestId('inbox-scheduler-settings-panel'),
   ).toBeVisible();
 }
 
-test('Model settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
+async function dirtySettings(page: Page) {
+  await page
+    .getByRole('tab', { name: 'Project access and instructions' })
+    .click();
+  await page
+    .getByRole('textbox', { name: 'Instructions', exact: true })
+    .fill('edited');
+}
+
+test('retries a temporary settings failure only on request @smoke', async ({
+  page,
+}, testInfo) => {
+  const inbox = await setupInbox(page, testInfo, { width: 390, height: 844 });
+  await openModelSettings(page);
+  await dirtySettings(page);
+  let attempts = 0;
+  await page.route('**/daemon/inbox/agent/settings', (route) => {
+    if (route.request().method() === 'PATCH' && ++attempts === 1) {
+      return route.fulfill({ status: 503, json: {} });
+    }
+    return route.fallback();
+  });
+  const save = page.getByRole('button', { name: 'Save settings', exact: true });
+  await save.click();
+  await expect(
+    page.getByText(/Service temporarily unavailable\. Your draft/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('textbox', { name: 'Instructions', exact: true }),
+  ).toHaveValue('edited');
+  expect(attempts).toBe(1);
+  await save.click();
+  await inbox.patchDone;
+  await expect(page.getByText('Settings saved', { exact: true })).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(inbox.patchCount()).toBe(1);
+});
+
+test('discarding a draft after a lost save response keeps the mode unconfirmed until refresh @smoke', async ({
+  page,
+}, testInfo) => {
+  const inbox = await setupInbox(page, testInfo, {
+    width: 390,
+    height: 844,
+    dropSaveResponse: true,
+  });
+  await openModelSettings(page);
+  await chooseModel(page, 'Decision model', 'Model 1');
+  await page.getByRole('radio', { name: 'Automatic within grants' }).click();
+  await page
+    .getByRole('button', { name: 'Save settings', exact: true })
+    .click();
+  const warning = page.getByText(/Save not confirmed/);
+  await expect(warning).toBeVisible();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(warning).toBeVisible();
+  const status = page.getByTestId('inbox-scheduler-status');
+  await expect(status).toContainText('Last confirmed mode: Off');
+  await expect(page.getByText('Saved mode', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(status).toContainText('Automatic within grants');
+  await expect(warning).toHaveCount(0);
+  expect(inbox.patchCount()).toBe(1);
+});
+
+for (const target of ['General', 'Model']) {
+  test(`Manage models opens ${target} via ${target === 'General' ? 'cancel then sidebar' : 'confirmation'} @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await setupInbox(page, testInfo, { width: 1360, height: 900 });
+    await page.route('**/workspace/settings', (route) =>
+      route.fulfill({
+        json: {
+          settings: [
+            {
+              key: 'general.enableAutoUpdate',
+              type: 'boolean',
+              label: 'Enable Auto Update',
+              category: 'General',
+              requiresRestart: false,
+              default: true,
+              values: { effective: true },
+            },
+          ],
+        },
+      }),
+    );
+    await page.route('**/daemon/inbox/agent/settings', (route) =>
+      route.fulfill({
+        json: {
+          revision: 1,
+          settings: baseSettings,
+          workspaceIds: ['project'],
+          modelServiceIds: [],
+        },
+      }),
+    );
+    await openModelSettings(page);
+    const simulate = page.getByRole('radio', { name: 'Simulate only' });
+    await simulate.click();
+    const manage = page.getByRole('button', { name: 'Manage models' });
+    if (target === 'General') {
+      page.once('dialog', (dialog) => dialog.dismiss());
+      await manage.click();
+      await expect(simulate).toBeChecked();
+      page.once('dialog', (dialog) => dialog.accept());
+      await openSidebarSettings(page);
+    } else {
+      page.once('dialog', (dialog) => dialog.accept());
+      await manage.click();
+    }
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Settings' })
+        .locator('button[aria-current="page"]'),
+    ).toContainText(target);
+  });
+}
+
+async function chooseModel(page: Page, label: string, option: string) {
+  await page.getByRole('button', { name: label, exact: true }).click();
+  await page.getByRole('option').filter({ hasText: option }).click();
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+}
+
+async function expectFocusAboveActions(control: Locator) {
+  await expect(control).toBeFocused();
+  const { bottom, actionsTop, hit } = await control.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const actions = document.querySelector('[data-inbox-settings-actions]')!;
+    return {
+      bottom: el.closest('label')!.getBoundingClientRect().bottom,
+      actionsTop: actions.getBoundingClientRect().top,
+      hit: el.contains(
+        document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        ),
+      ),
+    };
+  });
+  expect(bottom).toBeLessThanOrEqual(actionsTop);
+  expect(hit).toBe(true);
+}
+
+test('keeps the selected mode visible when model validation grows the action bar @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, { width: 320, height: 700 });
+  await openModelSettings(page);
+  const observe = page.getByRole('radio', { name: 'Simulate only' });
+  await observe.click();
+  await expect(observe).toBeChecked();
+  await expect(
+    page.getByRole('button', { name: /Go to first error/ }),
+  ).toBeVisible();
+  await expectFocusAboveActions(observe);
+});
+
+test('keeps the template project above a wrapped action bar @smoke', async ({
+  page,
+}, testInfo) => {
+  await setupInbox(page, testInfo, {
+    width: 320,
+    height: 600,
+    displayName: 'project-'.repeat(23),
+  });
+  await page.addInitScript(() =>
+    localStorage.setItem('qwen-code-web-shell-language', 'ru'),
+  );
+  await page.goto('/event-inbox');
+  await page.getByRole('button', { name: 'Настройки умной обработки' }).click();
+  await page.getByRole('tab', { name: 'Политики' }).click();
+  await page.getByRole('button', { name: 'Проверить сбой CI в PR' }).click();
+  const project = page.getByRole('checkbox', { name: /project/ });
+  await expect(project).not.toBeChecked();
+  await expectFocusAboveActions(project);
+  await project.press('Space');
+  await expect(project).toBeChecked();
+  await expectFocusAboveActions(project);
+});
+
+test('Smart processing settings keeps Add knowledge under the pointer through mouseup @smoke', async ({
   page,
 }, testInfo) => {
   await setupInbox(page, testInfo, { width: 320, height: 700 });
   await openModelSettings(page);
   await expect(page.getByTestId('inbox-scheduler-tab-learning')).toBeVisible();
   const panel = page.getByTestId('inbox-scheduler-settings-panel');
+  await page.getByRole('tab', { name: 'Knowledge', exact: true }).click();
   const add = panel.getByRole('button', { name: 'Add knowledge' });
   const bar = panel.locator('[data-inbox-settings-actions]');
   const barTop = await bar.evaluate((el) => el.getBoundingClientRect().top);
@@ -208,7 +404,7 @@ for (const viewport of [
   { width: 320, height: 700 },
   { width: 390, height: 740 },
 ]) {
-  test(`Model settings keyboard focus stays clear of the action bar at ${viewport.width}x${viewport.height} @smoke`, async ({
+  test(`Smart processing settings keyboard focus stays clear of the action bar at ${viewport.width}x${viewport.height} @smoke`, async ({
     page,
     browserName,
   }, testInfo) => {
@@ -218,13 +414,10 @@ for (const viewport of [
     const actions = scroll.locator('[data-inbox-settings-actions]');
     await expect(actions).toBeVisible();
 
-    await page.getByLabel('Mode', { exact: true }).focus();
     const advance = browserName === 'webkit' ? 'Alt+Tab' : 'Tab';
-    const focusedButtons: string[] = [];
-    let reachedActions = false;
-    for (let step = 0; step < 100; step += 1) {
-      await page.keyboard.press(advance);
-      const focus = await page.evaluate(() => {
+    await chooseModel(page, 'Decision model', 'Model 2');
+    async function describeActive() {
+      return page.evaluate(() => {
         const active = document.activeElement as HTMLElement | null;
         if (!active) return null;
         const actionsElement = document.querySelector(
@@ -248,20 +441,9 @@ for (const viewport of [
                 active.textContent?.trim() ||
                 active.tagName,
           tag: active.tagName,
+          role: active.getAttribute('role'),
           inActions: actionsElement.contains(active),
           inPanel: panel.contains(active),
-          rect: {
-            top: rect.top,
-            bottom: rect.bottom,
-            left: rect.left,
-            right: rect.right,
-          },
-          actionsRect: {
-            top: actionsRect.top,
-            bottom: actionsRect.bottom,
-            left: actionsRect.left,
-            right: actionsRect.right,
-          },
           intersectsActions: !(
             rect.right <= actionsRect.left ||
             rect.left >= actionsRect.right ||
@@ -276,26 +458,93 @@ for (const viewport of [
             rect.bottom <= window.innerHeight + 1,
         };
       });
-      expect(focus).not.toBeNull();
-      if (!focus) break;
-      if (focus.inActions) {
-        expect(focus.hitSelf).toBe(true);
-        expect(focus.visible).toBe(true);
-        reachedActions = true;
-        break;
-      }
-      if (!focus.inPanel) break;
-      expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
-      expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
-      expect(focus.visible, JSON.stringify(focus)).toBe(true);
-      if (focus.tag === 'BUTTON') focusedButtons.push(focus.label);
     }
-    expect(reachedActions).toBe(true);
-    expect(focusedButtons).toContain('Add knowledge');
-    expect(focusedButtons).toContain('Add policy');
-    expect(
-      await scroll.evaluate((element) => element.scrollTop),
-    ).toBeGreaterThan(0);
+    async function checkTab(
+      tab: string,
+      expectedButtons: string[],
+      expectScroll = false,
+    ) {
+      const trigger = page.getByRole('tab', { name: tab, exact: true });
+      await trigger.click();
+      await trigger.focus();
+      const start = await describeActive();
+      expect(start).not.toBeNull();
+      expect(start?.inPanel).toBe(true);
+      expect(start?.intersectsActions).toBe(false);
+      expect(start?.hitSelf).toBe(true);
+      expect(start?.visible).toBe(true);
+      const focusedButtons: string[] = [];
+      let reachedActions = false;
+      for (let step = 0; step < 100; step += 1) {
+        await page.keyboard.press(advance);
+        const focus = await describeActive();
+        expect(focus).not.toBeNull();
+        if (!focus) break;
+        if (focus.inActions) {
+          expect(focus.hitSelf).toBe(true);
+          expect(focus.visible).toBe(true);
+          reachedActions = true;
+          break;
+        }
+        if (!focus.inPanel) break;
+        if (focus.role === 'tabpanel') continue;
+        expect(focus.intersectsActions, JSON.stringify(focus)).toBe(false);
+        expect(focus.hitSelf, JSON.stringify(focus)).toBe(true);
+        expect(focus.visible, JSON.stringify(focus)).toBe(true);
+        if (focus.tag === 'BUTTON') focusedButtons.push(focus.label);
+      }
+      expect(reachedActions).toBe(true);
+      for (const button of expectedButtons) {
+        expect(focusedButtons).toContain(button);
+      }
+      if (expectScroll) {
+        expect(
+          await scroll.evaluate((element) => element.scrollTop),
+        ).toBeGreaterThan(0);
+      }
+    }
+    await checkTab('Models', []);
+    await checkTab('Knowledge', ['Add knowledge']);
+    await page.getByRole('tab', { name: 'Policies', exact: true }).click();
+    await page.getByRole('button', { name: 'Add policy' }).click();
+    const attention = page.getByRole('checkbox', { name: 'PR attention' });
+    const ci = page.getByRole('checkbox', { name: 'Failing CI' });
+    await expect(ci).toHaveCount(0);
+    await attention.press('Space');
+    await ci.check();
+    await attention.uncheck();
+    await expect(ci).toBeChecked();
+    await expect(
+      page.getByText('Select PR attention or clear the PR signals.'),
+    ).toBeVisible();
+    await ci.press('Space');
+    await expect(ci).toHaveCount(0);
+    await expect(
+      page.getByRole('group', { name: 'Event kinds' }),
+    ).toBeFocused();
+    await checkTab(
+      'Policies',
+      ['Investigate failing PR CI', 'Add policy'],
+      true,
+    );
+    await page
+      .getByRole('button', { name: 'Investigate failing PR CI' })
+      .click();
+    const templatePolicy = page.getByRole('group', { name: 'Policy 2' });
+    const templateProject = templatePolicy.getByRole('checkbox', {
+      name: 'project · Current project',
+    });
+    await expect(templateProject).toBeFocused();
+    await expect(templateProject).not.toBeChecked();
+    await expect(
+      templatePolicy.getByRole('textbox', { name: 'Policy ID' }),
+    ).toBeHidden();
+    await templateProject.press('Space');
+    await expect(
+      templatePolicy.getByText(
+        'Disabled · project · Current project · PR attention (Failing CI) · Simulate only · Dispatch playbook (Investigate PR CI)',
+      ),
+    ).toBeVisible();
   });
 }
 
@@ -303,11 +552,12 @@ for (const viewport of [
   { width: 390, height: 844 },
   { width: 1440, height: 900 },
 ]) {
-  test(`Model settings restores focus after save so Escape returns to inbox at ${viewport.width}x${viewport.height} @smoke`, async ({
+  test(`Smart processing settings restores focus after save so Escape returns to inbox at ${viewport.width}x${viewport.height} @smoke`, async ({
     page,
   }, testInfo) => {
     await setupInbox(page, testInfo, viewport);
     await openModelSettings(page);
+    await dirtySettings(page);
     const save = page.getByRole('button', {
       name: 'Save settings',
       exact: true,
@@ -353,13 +603,14 @@ for (const viewport of [
   });
 }
 
-test('Model settings does not move a label control when clicking its text @smoke', async ({
+test('Smart processing settings does not move a label control when clicking its text @smoke', async ({
   page,
 }, testInfo) => {
   await setupInbox(page, testInfo, { width: 320, height: 700 });
   await openModelSettings(page);
   const panel = page.getByTestId('inbox-scheduler-settings-panel');
   const bar = panel.locator('[data-inbox-settings-actions]');
+  await page.getByRole('tab', { name: 'Policies', exact: true }).click();
   await panel.getByRole('button', { name: 'Add policy' }).click();
   const policy = panel
     .locator('fieldset')
@@ -388,7 +639,7 @@ test('Model settings does not move a label control when clicking its text @smoke
   expect(await panel.evaluate((el) => el.scrollTop)).toBe(scrollTop);
 });
 
-test('Model settings keeps focus and Escape inside the agent while a save is pending @smoke', async ({
+test('Smart processing settings keeps focus and Escape inside the agent while a save is pending @smoke', async ({
   page,
 }, testInfo) => {
   let releaseSave!: () => void;
@@ -401,6 +652,7 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
     holdSave,
   });
   await openModelSettings(page);
+  await dirtySettings(page);
   const save = page.getByRole('button', {
     name: 'Save settings',
     exact: true,
@@ -422,6 +674,7 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
       undefined,
       { timeout: 500 },
     );
+    page.once('dialog', (dialog) => dialog.accept());
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('event-inbox-agent')).toHaveCount(0);
     await expect(page).toHaveURL(/\/event-inbox$/);
@@ -431,7 +684,7 @@ test('Model settings keeps focus and Escape inside the agent while a save is pen
   await patchDone;
 });
 
-test('Model settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
+test('Smart processing settings keeps its save confirmation when refresh fails and clears it on edit @smoke', async ({
   page,
 }, testInfo) => {
   const { patchCount } = await setupInbox(page, testInfo, {
@@ -440,6 +693,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
     failCasesAfterSave: true,
   });
   await openModelSettings(page);
+  await chooseModel(page, 'Decision model', 'Model 2');
   const scroll = page.getByTestId('inbox-scheduler-settings-panel');
   const refresh = page.waitForResponse(
     (response) =>
@@ -452,7 +706,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
   });
   await save.click();
   await refresh;
-  await expect(save).toBeEnabled();
+  await expect(save).toBeDisabled();
   await expect(page.getByText('Settings saved', { exact: true })).toBeVisible();
   await expect(scroll).toBeFocused();
   expect(await scroll.evaluate((element) => element.scrollTop)).toBe(0);
@@ -465,9 +719,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
   });
   const scrollTop = await scroll.evaluate((element) => element.scrollTop);
   expect(scrollTop).toBeGreaterThan(0);
-  await page
-    .getByLabel('Decision model', { exact: true })
-    .selectOption('model2');
+  await chooseModel(page, 'Decision model', 'Model 1');
   await expect(page.getByText('Settings saved', { exact: true })).toHaveCount(
     0,
   );
@@ -475,7 +727,7 @@ test('Model settings keeps its save confirmation when refresh fails and clears i
   expect(patchCount()).toBe(1);
 });
 
-test('Model settings shows one decision list retry across an off to assist save @smoke', async ({
+test('Smart processing settings shows one decision list retry across an off to assist save @smoke', async ({
   page,
 }, testInfo) => {
   const { patchCount, setFailCases } = await setupInbox(page, testInfo, {
@@ -494,10 +746,17 @@ test('Model settings shows one decision list retry across an off to assist save 
   await expect(
     page.getByTestId('inbox-scheduler-settings-panel'),
   ).toBeVisible();
-  await page.getByLabel('Mode', { exact: true }).selectOption('assist');
-  await page
-    .getByLabel('Decision model', { exact: true })
-    .selectOption('model1');
+  const off = page.getByRole('radio', { name: 'Off', exact: true });
+  await expect(off).toBeChecked();
+  await off.focus();
+  for (const name of ['Simulate only', 'Require confirmation']) {
+    const next = page.getByRole('radio', { name });
+    await page.keyboard.down('ArrowDown');
+    await expect(next).toBeFocused();
+    await page.keyboard.up('ArrowDown');
+    await expect(next).toBeChecked();
+  }
+  await chooseModel(page, 'Decision model', 'Model 1');
   const patched = page.waitForResponse(
     (response) =>
       response.url().endsWith('/daemon/inbox/agent/settings') &&

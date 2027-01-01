@@ -504,7 +504,7 @@ public final class WorkspaceRecoveryStore implements RecoveryWorker.Session {
         long count = 0;
         while (true) {
             List<String> ids = jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id = ?"
-                    + " AND workspace_storage_id = ? AND session_id > ? ORDER BY session_id LIMIT ?",
+                    + " AND workspace_storage_id = ? AND status <> 'IMPORTING' AND session_id > ? ORDER BY session_id LIMIT ?",
                     String.class, tenant, storage, after, PAGE);
             if (ids.isEmpty()) {
                 break;
@@ -666,8 +666,8 @@ public final class WorkspaceRecoveryStore implements RecoveryWorker.Session {
                     && retiredHead.path("latestCheckpointResourceId").isNull()
                     && retiredHead.path("writerId").isNull() && retiredHead.path("writerLeaseUntil").isNull(), "source_drift");
             check(count(jdbc, "SELECT COUNT(*) FROM ma_operation WHERE tenant_id = ? AND session_id = ?"
-                    + " AND operation_id = ? AND operation_kind = 'DELETE' AND state = 'COMPLETED'"
-                    + " AND delivery_state = 'CONFIRMED' AND completed_at IS NOT NULL",
+                    + " AND operation_id = ? AND ((operation_kind = 'DELETE' AND state = 'COMPLETED'"
+                    + " AND delivery_state = 'CONFIRMED') OR (operation_kind = 'SESSION_IMPORT' AND state IN ('FAILED', 'CANCELLED'))) AND completed_at IS NOT NULL",
                     tenant, session, retirement.get("operation_id")) == 1, "source_drift");
             ObjectNode value = source.putObject("retirement");
             fields(value, retirement, "tenantId", "tenant_id", "sessionId", "session_id", "operationId", "operation_id",

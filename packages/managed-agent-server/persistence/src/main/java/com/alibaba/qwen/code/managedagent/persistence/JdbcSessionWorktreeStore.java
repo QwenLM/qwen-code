@@ -41,6 +41,7 @@ import java.util.UUID;
 @Repository
 public class JdbcSessionWorktreeStore
         implements SessionWorktreeStore {
+    static final int MAX_WORKTREE_JSON_BYTES = 65_535;
     private WorktreeFiles worktreeFiles;
     @Autowired
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
@@ -166,14 +167,18 @@ public class JdbcSessionWorktreeStore
         if (plan.storageIdentity() != null && !plan.storageIdentity().equals(storageIdentity(source.binding(), true))) {
             throw SessionWorktreeStore.error("worktree_source_changed");
         }
+        String planJson = json(plan);
+        if (planJson.getBytes(StandardCharsets.UTF_8).length > MAX_WORKTREE_JSON_BYTES) {
+            throw SessionWorktreeStore.error("worktree_layout_unsupported");
+        }
         long now = System.currentTimeMillis();
         String physical = JdbcWorkspaceExecutionStore.storageKey(jdbc, plan.source());
         jdbc.update("INSERT INTO ma_session_worktree (tenant_id, session_id, workspace_id, storage_id, physical_id,"
                         + " worktree_id, owner_actor_key, state, revision, plan_json, operation_id, gmt_create, gmt_modified)"
                         + " VALUES (?, ?, ?, ?, ?, ?, ?, 'PREPARING', 1, ?, ?, ?, ?)",
                 tenant, session, plan.workspaceId(), plan.storageId(), ManagedSchemaKeys.identity(physical), plan.worktreeId(),
-                actor, json(plan), plan.worktreeId(), now, now);
-        createOperation(tenant, session, plan, plan.worktreeId(), "PREPARING", null);
+                actor, planJson, plan.worktreeId(), now, now);
+        createOperation(tenant, session, plan, plan.worktreeId(), "PREPARING", planJson);
     }
 
     private void createOperation(String tenant, String session, Plan plan, String id, String state, String request) {
@@ -369,6 +374,9 @@ public class JdbcSessionWorktreeStore
     }
 
     public boolean complete(Row row, String owner, String state, String identity, String error) {
+        if (identity != null && identity.getBytes(StandardCharsets.UTF_8).length > MAX_WORKTREE_JSON_BYTES) {
+            throw SessionWorktreeStore.error("worktree_identity_conflict");
+        }
         return transaction.execute(status -> {
             if (!lockClaim(row, owner)) {
                 return false;

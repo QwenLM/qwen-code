@@ -146,15 +146,25 @@ public class JdbcManagedTaskEventStore
             if (published != null && published.longValue() != firstOrdinal) {
                 throw conflict(CODE_SEGMENT_CONFLICT, "The output range overlaps or leaves a gap.");
             }
-            long sequence = advance(tenantId, sessionId, taskId);
+            String rangesJson = null;
             if (segmented) {
+                if (published == null && cursor.outputEnds().size() >= OUTPUT_RANGE_BOUND) {
+                    throw conflict(CODE_ADMISSION_REFUSED, "The task's output stream ranges reached their bound.");
+                }
                 Map<String, Long> ends = new TreeMap<>(cursor.outputEnds());
                 ends.put(streamKey, endOrdinal);
                 ObjectNode ranges = JSON.createObjectNode();
                 ends.forEach(ranges::put);
+                rangesJson = ranges.toString();
+                if (rangesJson.getBytes(StandardCharsets.UTF_8).length > MAX_OUTPUT_RANGES_BYTES) {
+                    throw conflict(CODE_ADMISSION_REFUSED, "The task's output stream ranges reached their bound.");
+                }
+            }
+            long sequence = advance(tenantId, sessionId, taskId);
+            if (segmented) {
                 jdbc.update("UPDATE ma_event_stream SET output_ranges_json = ?, gmt_modified = ? WHERE tenant_id = ?"
                                 + " AND session_id = ? AND stream_kind = 'TASK' AND stream_id = ?",
-                        ranges.toString(), occurredAt, tenantId, sessionId, taskId);
+                        rangesJson, occurredAt, tenantId, sessionId, taskId);
             }
             jdbc.update("INSERT INTO ma_public_event (tenant_id,session_id,stream_kind,stream_id,sequence_id,"
                             + "event_id,event_type,gmt_create,schema_version,projection_version,text,is_truncated,capture_id,"

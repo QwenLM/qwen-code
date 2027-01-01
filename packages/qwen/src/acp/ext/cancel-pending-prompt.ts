@@ -4,8 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { RequestError } from '@agentclientprotocol/sdk';
+import {
+  RequestError,
+  type CancelNotification,
+} from '@agentclientprotocol/sdk';
 import { PROMPT_CANCEL_REASON_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { asWireRecord } from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
 export interface ActivePromptHandle {
@@ -20,10 +24,11 @@ export interface CancelPendingPromptHost {
 }
 
 export async function handleCancelPendingPrompt(
-  params: Record<string, unknown>,
+  params: CancelNotification,
   host: CancelPendingPromptHost,
-): Promise<Record<string, unknown>> {
-  const rawSessionId = params['sessionId'];
+): Promise<{ cancelled: boolean }> {
+  const raw = asWireRecord(params);
+  const rawSessionId = raw['sessionId'];
   if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
@@ -41,8 +46,8 @@ export async function handleCancelPendingPrompt(
   }
 
   const meta =
-    params['_meta'] && typeof params['_meta'] === 'object'
-      ? (params['_meta'] as Record<string, unknown>)
+    raw['_meta'] && typeof raw['_meta'] === 'object'
+      ? (raw['_meta'] as Record<string, unknown>)
       : undefined;
   const reason =
     meta?.[PROMPT_CANCEL_REASON_META_KEY] === 'user' ? 'user' : undefined;

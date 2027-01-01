@@ -65,6 +65,7 @@ interface Channel {
   readonly delivered: Record<Stream, number>;
   readonly acknowledged: Record<Stream, number>;
   started?: boolean;
+  prepared?: boolean;
   final?: ToolResultEnvelope;
   finalReceipt?: ManagedSessionDurableRef;
   drained?: boolean;
@@ -186,6 +187,20 @@ export class ManagedExternalPublication
       const id = this.executions.get(executionCallId);
       const channel = id && this.channels.get(id);
       if (channel && !channel.final && !channel.started) {
+        await this.retireChannel(id, channel);
+      }
+    });
+  }
+
+  /**
+   * Broker-only cleanup for a channel opened by begin but never handed to the
+   * worker executor. A prepared channel belongs to an in-flight execution.
+   */
+  discardBrokerChannel(executionCallId: string): Promise<void> {
+    return this.serialize(async () => {
+      const id = this.executions.get(executionCallId);
+      const channel = id && this.channels.get(id);
+      if (channel && !channel.prepared && !channel.final && !channel.started) {
         await this.retireChannel(id, channel);
       }
     });
@@ -358,6 +373,7 @@ export class ManagedExternalPublication
     )
       throw new Error(CLOSED);
     this.live(channel);
+    channel.prepared = true;
     return { identity: channel.identity, sink: channel.capture };
   }
 
@@ -580,7 +596,11 @@ export class ManagedExternalPublication
     executor.sealAdmission(this.retirementId);
     return this.serialize(async () => {
       const pending: string[] = [];
-      for (const [id, channel] of this.channels) {
+      for (const [id, channel] of [...this.channels]) {
+        if (!channel.final && !channel.started && !channel.prepared) {
+          await this.retireChannel(id, channel);
+          continue;
+        }
         if (!channel.drained) this.live(channel);
         if (!channel.final) {
           pending.push(id);
@@ -758,6 +778,19 @@ export class ManagedExternalPublication
                 stderr: acknowledged['stderr'],
               });
               res.json({ protocolVersion: 2, acknowledged: true });
+            } else if (route.key === 'discard') {
+              const body = publisherFields(req.body, [
+                'protocolVersion',
+                'executionCallId',
+              ]);
+              if (
+                body['protocolVersion'] !== 2 ||
+                typeof body['executionCallId'] !== 'string' ||
+                !body['executionCallId']
+              )
+                throw new Error(CLOSED);
+              await this.discardBrokerChannel(body['executionCallId']);
+              res.json({ protocolVersion: 2, discarded: true });
             } else {
               const body = publisherFields(req.body, [
                 'protocolVersion',

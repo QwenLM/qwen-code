@@ -5,63 +5,38 @@
  */
 
 import { RequestError } from '@agentclientprotocol/sdk';
+import {
+  GOAL_PAUSE_REASON_MAX_CHARACTERS,
+  type GoalActivity,
+  type GoalOrder,
+  type GoalRecord,
+  type GoalSnapshotV2,
+  type GoalStateResponse,
+  type GoalStatus,
+  type SessionGoalClearResult,
+  type SessionGoalResult,
+} from '@qwen-code/acp-protocol/child/families/goal.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  asWireRecord,
+  type ProtocolHandler,
+  type ProtocolHandlerEntry,
+} from '../child-protocol.js';
 import { normalizeSessionId } from '../session-id.js';
 
-export type SessionGoalExtHandler = (
-  params: Record<string, unknown>,
-) => Promise<Record<string, unknown>>;
+export type SessionGoalMethod =
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionGoalGet
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionGoalClear
+  | typeof SERVE_CONTROL_EXT_METHODS.sessionGoalControl;
 
 export const GOAL_STATE_VERSION = 2 as const;
-const GOAL_PAUSE_REASON_MAX_CHARACTERS = 500;
 
-export type WireGoalStatus =
-  | 'active'
-  | 'paused'
-  | 'blocked'
-  | 'usage_limited'
-  | 'complete';
-
-export type WireGoalActivity = 'idle' | 'running' | 'verifying';
-
-export interface WireGoalRecord {
-  goalId: string;
-  revision: number;
-  objective: string;
-  status: WireGoalStatus;
-  evidenceCursor: { recordId: string | null };
-  turnCount: number;
-  activeTimeMs: number;
-  tokensUsed: number;
-  turnBudget?: number;
-  createdAt: number;
-  updatedAt: number;
-  lastReason?: string;
-  limitKind?: 'token_budget' | 'turn_budget' | 'time_budget';
-}
-
-export interface WireGoalOrder {
-  goalId: string;
-  revision: number;
-  updatedAt: number;
-}
-
-export interface WireGoalSnapshotV2 {
-  v: typeof GOAL_STATE_VERSION;
-  goal: WireGoalRecord | null;
-  activity: WireGoalActivity;
-  clearedGoal?: WireGoalOrder;
-}
-
-export interface WireBridgeSessionGoal {
-  snapshot: WireGoalSnapshotV2;
-  active: {
-    condition: string;
-    iterations: number;
-    setAt: number;
-    lastReason?: string;
-  } | null;
-}
+export type WireGoalStatus = GoalStatus;
+export type WireGoalActivity = GoalActivity;
+export type WireGoalRecord = GoalRecord;
+export type WireGoalOrder = GoalOrder;
+export type WireGoalSnapshotV2 = GoalSnapshotV2;
+export type WireBridgeSessionGoal = SessionGoalResult;
 
 export interface HarnessGoalSnapshot {
   readonly id: string;
@@ -130,7 +105,11 @@ export interface SessionGoalHost {
 }
 
 export interface SessionGoalController {
-  handlers(): Array<[string, SessionGoalExtHandler]>;
+  handlers(): readonly [
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionGoalGet>,
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionGoalClear>,
+    ProtocolHandlerEntry<typeof SERVE_CONTROL_EXT_METHODS.sessionGoalControl>,
+  ];
   onThreadEvent(
     sessionId: string,
     event: {
@@ -268,15 +247,19 @@ export function createSessionGoalController(
     };
   };
 
-  const handleGoalGet: SessionGoalExtHandler = async (params) => {
-    const sessionId = requireLiveSessionId(params, host);
+  const handleGoalGet: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionGoalGet
+  > = async (params): Promise<SessionGoalResult> => {
+    const sessionId = requireLiveSessionId(asWireRecord(params), host);
     const { goal } = await host.getGoal(sessionId);
     const snapshot = syncObservedGoal(sessionId, goal);
-    return toBridgeSessionGoal(snapshot) as unknown as Record<string, unknown>;
+    return toBridgeSessionGoal(snapshot);
   };
 
-  const handleGoalClear: SessionGoalExtHandler = async (params) => {
-    const sessionId = requireLiveSessionId(params, host);
+  const handleGoalClear: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionGoalClear
+  > = async (params): Promise<SessionGoalClearResult> => {
+    const sessionId = requireLiveSessionId(asWireRecord(params), host);
     return runExclusive(sessionId, async () => {
       if (!host.isLive(sessionId)) {
         throw RequestError.invalidParams(
@@ -309,9 +292,12 @@ export function createSessionGoalController(
     });
   };
 
-  const handleGoalControl: SessionGoalExtHandler = async (params) => {
-    const sessionId = requireLiveSessionId(params, host);
-    const request = parseGoalControlRequest(params['request']);
+  const handleGoalControl: ProtocolHandler<
+    typeof SERVE_CONTROL_EXT_METHODS.sessionGoalControl
+  > = async (params): Promise<GoalStateResponse> => {
+    const raw = asWireRecord(params);
+    const sessionId = requireLiveSessionId(raw, host);
+    const request = parseGoalControlRequest(raw['request']);
     if (!request) {
       throw RequestError.invalidParams(
         undefined,
@@ -492,11 +478,12 @@ export function createSessionGoalController(
   };
 
   return {
-    handlers: () => [
-      [SERVE_CONTROL_EXT_METHODS.sessionGoalGet, handleGoalGet],
-      [SERVE_CONTROL_EXT_METHODS.sessionGoalClear, handleGoalClear],
-      [SERVE_CONTROL_EXT_METHODS.sessionGoalControl, handleGoalControl],
-    ],
+    handlers: () =>
+      [
+        [SERVE_CONTROL_EXT_METHODS.sessionGoalGet, handleGoalGet],
+        [SERVE_CONTROL_EXT_METHODS.sessionGoalClear, handleGoalClear],
+        [SERVE_CONTROL_EXT_METHODS.sessionGoalControl, handleGoalControl],
+      ] as const,
     onThreadEvent: (sessionId, event) => {
       const kind = event.notice?.kind;
       if (kind !== 'goalChanged' && kind !== 'goalCleared') return false;

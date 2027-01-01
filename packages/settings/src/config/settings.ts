@@ -874,6 +874,7 @@ export class LoadedSettings {
     corruptedPath: string | undefined = undefined,
     wasRecovered: boolean = false,
     workspaceSettingsActive: boolean = true,
+    precomputedMerged?: Settings,
   ) {
     this.system = system;
     this.systemDefaults = systemDefaults;
@@ -885,7 +886,7 @@ export class LoadedSettings {
     this.corruptedPath = corruptedPath;
     this.wasRecovered = wasRecovered;
     this.workspaceSettingsActive = workspaceSettingsActive;
-    this._merged = this.computeMergedSettings();
+    this._merged = precomputedMerged ?? this.computeMergedSettings();
   }
 
   readonly system: SettingsFile;
@@ -2095,6 +2096,7 @@ function readSettingsLayers(
     workspaceResult.corruptedPath,
     workspaceResult.wasRecovered ?? false,
     workspaceSettingsActive,
+    tempMergedSettings,
   );
 }
 

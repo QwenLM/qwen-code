@@ -125,9 +125,13 @@ Each residue arm is either an object of counts or a string. `publicationResidue`
 
 Counts are hints that may reflect an operation still running and never mean safe deletion; an orphan count is a floor, so empty, mixed or link-bearing residue directories are not reported. Compare counts to zero rather than with `>`, because `orphanCandidates` becomes the string `"unknown"` when the snapshot listing stopped early and `"unknown" > 0` is false.
 
-## Schedule ordinary directory backups
+<a id="schedule-ordinary-directory-backups"></a>
 
-Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/private/schedule.json` privately. The example uses an initialized directory repository. For an initialized OSS repository, use its `repositoryId` and `keyFile`, set `type` to `"oss"` and replace `directory` with `bucket`, `region`, `prefix` and `credentialsFile`. Managed database exports require a manual backup. Set `includeSessions` to `true` only for destinations approved for conversations.
+## Schedule ordinary backups
+
+Scheduling is off by default. The example backs up to a [directory](#directory) daily and to [OSS](#alibaba-cloud-oss-via-cli) hourly. For a single destination, remove the unused entry from `targets`. Each target must point to an initialized repository. Use that repository's location, `repositoryId` and `keyFile`.
+
+On a trusted single-user POSIX host, save the schedule as a private file at `/srv/private/schedule.json`. Set `includeSessions` to `true` only for destinations approved for conversations. Managed database exports require a manual backup.
 
 ```json
 {
@@ -141,10 +145,27 @@ Scheduling is off by default. On a trusted single-user POSIX host, save `/srv/pr
       "keyFile": "/srv/private/disk.key",
       "intervalMinutes": 1440,
       "includeSessions": false
+    },
+    {
+      "id": "cloud",
+      "name": "Hourly OSS",
+      "type": "oss",
+      "bucket": "example-backup",
+      "region": "cn-hangzhou",
+      "prefix": "archive",
+      "credentialsFile": "/srv/private/sts.json",
+      "repositoryId": "fedcba9876543210fedcba9876543210",
+      "keyFile": "/srv/private/oss.key",
+      "intervalMinutes": 60,
+      "includeSessions": false
     }
   ]
 }
 ```
+
+- For `oss://example-backup/archive`, use just `archive` as `prefix`. Use 1–906 ASCII bytes, with nonempty `/`-separated segments matching `[a-zA-Z0-9_-][a-zA-Z0-9_.-]*`. The daemon reads the schedule only at startup. An invalid prefix, inline credentials or an `endpoint` field prevents the whole schedule from starting. Only the default public HTTPS endpoint is supported, without redirects.
+- Renew STS credentials externally before expiry. Replace the private JSON file at `credentialsFile` with the same permissions. Each OSS run rereads it without a restart. Keep the original recovery key for each repository; do not rotate it with STS.
+- Once running, targets retry independently at their next interval. If STS expires, `Backup target cloud: Backup failed` does not stop `disk`. Check credential validity, prefix permissions and `GetBucketVersioning` access. The bucket must never have had versioning enabled.
 
 Start a local unsandboxed [daemon](./qwen-serve.md) from a separate workspace, with the default profile and a loopback bind. Pass the [configuration flag](./qwen-serve-config.md) explicitly on launch:
 
@@ -154,7 +175,9 @@ qwen serve --hostname 127.0.0.1 --backup-config /srv/private/schedule.json
 
 Scheduling requires `--profile default` (default) and is rejected with `--join`, `--local-control`, `--managed-only`, `--managed-web-config`, `--agent-host-server`, `--experimental-managed-runtime-worker`, `--experimental-managed-runtime-url`, or a non-loopback `--hostname`. It has no environment-variable fallback. The flag is **not preserved across any restart**: `qwen daemon restart` resets it to default, and update-triggered self-restarts deliberately strip `--backup-config` from the new process's arguments (`stripBackupConfigArgs`). After every restart or update, relaunch `qwen serve` with `--backup-config` and verify new timestamps with `qwen backup list`; scheduling stops silently when the flag is absent.
 
-Use a unique `id` (1–64 ASCII letters, digits, `_` or `-`), a nonblank `name` (1–80 letters, numbers, spaces, `_` or `-`) and an integer `intervalMinutes` from 1 to 35791. The first run waits a full interval after readiness. The same target skips ticks while busy. Take a manual snapshot now if needed and confirm new timestamps with `list` after the interval.
+Use a unique `id` (1–64 ASCII letters, digits, `_` or `-`), a nonblank `name` (1–80 letters, numbers, spaces, `_` or `-`) and an integer `intervalMinutes` from 1 to 35791. Each target's first backup starts one full interval after the daemon is ready. If a backup is still running, the daemon skips that target's next scheduled run. Take a manual snapshot if you need one immediately.
+
+After each target's first run, set `target` and `opts` for that repository as shown above, using the `repositoryId` returned by `init`. Run `qwen backup list --from "$target" "${opts[@]}"` and check for a new snapshot timestamp.
 
 ### Respond to warnings
 

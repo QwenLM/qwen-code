@@ -35,10 +35,11 @@ function render(request: PermissionRequest) {
   return { container, setLanguage };
 }
 
-it('localizes tagged AUTO guidance on language changes and preserves other text', () => {
-  const message =
-    'Reads outside the workspace require manual approval in AUTO mode.';
-  const adapted = extractPendingPermission([
+const message =
+  'Reads outside the workspace require manual approval in AUTO mode.';
+
+function permissionWithFallback(inPlan?: unknown) {
+  return extractPendingPermission([
     {
       id: 'permission-read',
       kind: 'permission',
@@ -55,7 +56,7 @@ it('localizes tagged AUTO guidance on language changes and preserves other text'
             content: {
               type: 'text',
               text: message,
-              _meta: { autoModeFallback: { reason: 'external_read' } },
+              _meta: { autoModeFallback: { reason: 'external_read', inPlan } },
             },
           },
           {
@@ -67,6 +68,7 @@ it('localizes tagged AUTO guidance on language changes and preserves other text'
                 autoModeFallback: {
                   reason: 'classifier_unavailable',
                   detail: 'timeout',
+                  inPlan,
                 },
               },
             },
@@ -82,6 +84,10 @@ it('localizes tagged AUTO guidance on language changes and preserves other text'
       updatedAt: 1,
     },
   ])!;
+}
+
+it('localizes tagged AUTO guidance on language changes and preserves other text', () => {
+  const adapted = permissionWithFallback();
   expect(adapted.content[1].autoModeFallback).toEqual({
     reason: 'classifier_unavailable',
     detail: 'timeout',
@@ -92,9 +98,37 @@ it('localizes tagged AUTO guidance on language changes and preserves other text'
     '自动模式无法判断此操作是否安全 (timeout)',
   );
   expect(container.textContent).not.toContain(message);
+  expect(container.textContent).toContain('建议切换到默认模式');
   expect(container.textContent).toContain('Other warning');
   setLanguage('en');
   expect(container.textContent).toContain(message);
+  expect(container.textContent).toContain('Switching to Default Mode');
+});
+
+it('keeps Plan diagnostics without recommending a switch to Default', () => {
+  const adapted = permissionWithFallback(true);
+  expect(adapted.content[1].autoModeFallback).toEqual({
+    reason: 'classifier_unavailable',
+    detail: 'timeout',
+    inPlan: true,
+  });
+  const { container, setLanguage } = render(adapted);
+  expect(container.textContent).toContain(
+    '自动模式无法判断此操作是否安全 (timeout)。请手动审核。',
+  );
+  expect(container.textContent).not.toContain('默认模式');
+  setLanguage('en');
+  expect(container.textContent).toContain(message);
+  expect(container.textContent).toContain(
+    "Auto Mode couldn't classify this action (timeout). Review it manually.",
+  );
+  expect(container.textContent).not.toContain('Default Mode');
+});
+
+it('ignores a non-boolean Plan marker', () => {
+  const adapted = permissionWithFallback('true');
+  expect(adapted.content[1].autoModeFallback).not.toHaveProperty('inPlan');
+  expect(render(adapted).container.textContent).toContain('建议切换到默认模式');
 });
 
 it('preserves diagnostics and unknown AUTO reasons alongside an exec command', () => {

@@ -205,6 +205,9 @@ const server = createServer((request, response) => {
         case 'ack':
           ack(response, body);
           return;
+        case 'discard':
+          discard(response, body);
+          return;
         case 'stop-drained':
           stopDrained(response, body);
           return;
@@ -222,6 +225,26 @@ const server = createServer((request, response) => {
 
 function refusal(code, message, status = 409) {
   return Object.assign(new Error(message), { code, status });
+}
+
+function discard(response, body) {
+  if (
+    body.protocolVersion !== 2 ||
+    typeof body.executionCallId !== 'string' ||
+    !body.executionCallId
+  ) {
+    throw refusal(
+      'managed_runtime_publication_invalid',
+      'Publication discard is invalid.',
+      400,
+    );
+  }
+  for (const [id, channel] of channels) {
+    if (channel.executionCallId === body.executionCallId && !channel.started) {
+      channels.delete(id);
+    }
+  }
+  respond(response, 200, { protocolVersion: 2, discarded: true });
 }
 
 /** Idempotent per execution: a recovered dispatch gets the same channel. */
@@ -279,6 +302,7 @@ function begin(response, body) {
     streams: { stdout: blocks(stdout), stderr: blocks(stderr) },
     delivered: { stdout: -1, stderr: -1 },
     acknowledged: { stdout: -1, stderr: -1 },
+    started: false,
     finalReceipt: referenceOf(
       JSON.stringify({ type: 'final', channelId, captureId }),
     ),
@@ -344,6 +368,7 @@ function read(response, body) {
   if (sequence >= parts.length) {
     throw refusal(CLOSED, 'Managed Runtime publication is closed.');
   }
+  channel.started = true;
   if (neverReady) {
     // The shipped worker answers pending above both cursor writes, so a
     // pending read mutates no cursor state.

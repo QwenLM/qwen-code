@@ -16,6 +16,7 @@ import type {
   HookEventName,
 } from './types.js';
 import { HookType } from './types.js';
+import type { SkillHookPin } from './skill-hook-trust.js';
 import { getHookMatcherTarget, getToolMatcherTargets } from './hookPlanner.js';
 import { matchesHookPattern } from './hook-matcher.js';
 
@@ -36,6 +37,7 @@ function generateHookId(): string {
  * Session hook entry with matcher and configuration
  */
 export interface SessionHookEntry {
+  skillPin?: SkillHookPin;
   hookId: string;
   eventName: HookEventName;
   matcher: string;
@@ -172,6 +174,7 @@ export class SessionHooksManager {
       sequential?: boolean;
       skillRoot?: string;
       trustGated?: boolean;
+      skillPin?: SkillHookPin;
       once?: boolean;
       beforeHookId?: string;
     },
@@ -186,6 +189,7 @@ export class SessionHooksManager {
       sequential: options?.sequential,
       skillRoot: options?.skillRoot,
       ...(options?.trustGated ? { trustGated: true } : {}),
+      ...(options?.skillPin && { skillPin: options.skillPin }),
       ...(options?.once ? { once: true } : {}),
     };
 
@@ -288,9 +292,14 @@ export class SessionHooksManager {
       return [];
     }
 
-    return (storage.hooks.get(event) || []).filter(
-      (entry) => !this.isSessionHookDisabledBySettings(entry),
-    );
+    const checked = new Map<SkillHookPin, boolean>();
+    return (storage.hooks.get(event) || []).filter((entry) => {
+      if (this.isSessionHookDisabledBySettings(entry)) return false;
+      const pin = entry.skillPin;
+      if (!pin) return true;
+      if (!checked.has(pin)) checked.set(pin, pin.unchanged());
+      return checked.get(pin);
+    });
   }
 
   /** Whether settings switched this runtime hook off (including enabled:false). */
