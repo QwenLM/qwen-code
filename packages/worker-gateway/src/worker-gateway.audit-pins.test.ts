@@ -460,6 +460,36 @@ describe('Worker Gateway audit pins (HTTP utils, WSS guards, long-poll status, C
     expect(fallbackPolled.json['displayName']).toBe('EvilPlatform');
   });
 
+  it('preserves joined emoji (ZWJ and TAG sequences) in display names', async () => {
+    const gateway = await createWorkerGateway({
+      dbPath: ':memory:',
+      providerToken: 'java-provider-secret',
+      managementToken: 'mgmt-secret',
+      sweepIntervalMs: 0,
+    });
+    cleanups.push(() => gateway.close());
+
+    // 👩‍💻 relies on ZWJ; 🏴󠁧󠁢󠁳󠁣󠁴󠁿 relies on TAG code points.
+    const joinedEmoji = '\u{1F469}\u200D\u{1F4BB}';
+    const tagFlag =
+      '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
+    const started = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/start`,
+      {
+        displayName: `Alice ${joinedEmoji} ${tagFlag}`,
+        platform: 'darwin',
+        protocolVersion: 1,
+      },
+    );
+    expect(started.status).toBe(200);
+    const polled = await postJson(
+      `${gateway.publicUrl}/v1/worker/v1/pairing/poll`,
+      { deviceCode: String(started.json['deviceCode']) },
+    );
+    expect(polled.status).toBe(200);
+    expect(polled.json['displayName']).toBe(`Alice ${joinedEmoji} ${tagFlag}`);
+  });
+
   it('closes WSS handshake with 4400 on control-character connectionId and pins HTTP long-poll reply status fallback', async () => {
     const gateway = await createWorkerGateway({
       dbPath: ':memory:',
