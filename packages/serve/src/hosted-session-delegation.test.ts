@@ -41,6 +41,7 @@ import {
 import {
   applyHostedDelegationOperation,
   DELEGATION_STATUS_UNAVAILABLE,
+  HOSTED_DELEGATION_UNAVAILABLE_TEXT,
   hostedDelegationArgumentError,
   type HostedDelegationDispatch,
 } from './hosted-session-delegation.js';
@@ -995,16 +996,20 @@ describe('create_sub_session admission', () => {
   });
 
   it('routes stack arguments without isolation to the worktree refusal', async () => {
-    for (const [index, args] of [
-      { prompt: 'x', baseSessionId: 'child-a' },
-      { prompt: 'x', dependsOnSessionIds: ['child-a'] },
+    for (const [mode, turn] of [
+      createTurn({ local: true }),
+      createTurn({}),
     ].entries()) {
-      const id = `stack-no-isolation-${index}`;
-      const output = await execute([call(args, id)], {
-        turn: createTurn({ local: true }),
-      });
-      expect(output).toContain('only with isolation "worktree"');
-      expect(record(id)).toBeUndefined();
+      for (const [index, args] of [
+        { prompt: 'x', baseSessionId: 'child-a' },
+        { prompt: 'x', dependsOnSessionIds: ['child-a'] },
+      ].entries()) {
+        const id = `stack-no-isolation-${mode}-${index}`;
+        const output = await execute([call(args, id)], { turn });
+        expect(output).toContain('only with isolation "worktree"');
+        expect(output).not.toContain(HOSTED_DELEGATION_UNAVAILABLE_TEXT);
+        expect(record(`prompt:${id}`)).toBeUndefined();
+      }
     }
     expect(dispatch).not.toHaveBeenCalled();
   });

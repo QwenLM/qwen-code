@@ -3,7 +3,9 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.adapters.workspace.LocalWorktreeFiles;
+import com.alibaba.qwen.code.managedagent.adapters.workspace.SessionWorktreeGit;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegatedApprovalMode;
 import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionDelegationModels.Answer;
@@ -25,6 +27,7 @@ import com.alibaba.qwen.code.managedagent.persistence.WorkspaceCreationStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceStorageGuard;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionDelegationStore.Row;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -53,6 +56,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
@@ -964,14 +968,14 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             Path dirB = driveWorktree(env, childB);
             String commitB = commitAndDeliver(parentB, "run-b", childB, rowB.targetTurnId(), dirB, "b");
 
-            // Refuse self, cross-parent/cross-repo, unknown session, invalid IDs, >16 limit, and extra fields.
+            // Refuse self, cross-parent, unknown session, invalid IDs, >16 limit, and extra fields.
             List<String> sixteen = java.util.stream.IntStream.range(0, 16).mapToObj(i -> "dep-" + i).toList();
             ObjectNode extraField = worktreeLaunch(parent, workspace, "x", childA, null);
             extraField.withObject("/worktree").put("baseRef", "HEAD");
             Map<String, String> messages = Map.ofEntries(
                     Map.entry("self-base", "Invalid local stacked session reference."),
                     Map.entry("self-dep", "Invalid local stacked session reference."),
-                    Map.entry("cross-repo-session", "The referenced local delivery is unavailable."),
+                    Map.entry("cross-parent-session", "The referenced local delivery is unavailable."),
                     Map.entry("unknown-id", "The referenced local delivery is unavailable."),
                     Map.entry("blank-id", "Invalid local stacked session reference."),
                     Map.entry("padded-id", "Invalid local stacked session reference."),
@@ -983,7 +987,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             for (var bad : List.of(
                     Map.entry("self-base", worktreeLaunch(parent, workspace, "x", parent, null)),
                     Map.entry("self-dep", worktreeLaunch(parent, workspace, "x", null, List.of(parent))),
-                    Map.entry("cross-repo-session", worktreeLaunch(parent, workspace, "x", childB, null)),
+                    Map.entry("cross-parent-session", worktreeLaunch(parent, workspace, "x", childB, null)),
                     Map.entry("unknown-id", worktreeLaunch(parent, workspace, "x", "missing-session", null)),
                     Map.entry("blank-id", worktreeLaunch(parent, workspace, "x", " ", null)),
                     Map.entry("padded-id", worktreeLaunch(parent, workspace, "x", " " + childA, null)),
@@ -1065,6 +1069,286 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         } finally {
             org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
         }
+    }
+
+    @Test
+    void stackedLocalWorktreeReplayRefusesReceiptFromAnotherGeneration(@TempDir Path temp) throws Exception {
+        var env = localWorktreeEnv(temp, false);
+        try {
+            String workspace = env.workspace();
+            String parent = env.parent();
+            String childA = deliverWorktree(env, parent, "run-a", "Work A");
+            String childB = deliverWorktree(env, parent, "run-b", "Work B");
+            delegate(parent, "stack-c", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Stack C", childA, List.of(childB)));
+            Row rowC = dispatches.settle(tenant, parent, "stack-c");
+            assertThat(rowC.hasTarget()).as("stack-c: %s %s", rowC.failureCode(), rowC.message()).isTrue();
+            assertThat(dispatches.settle(tenant, parent, "stack-c")).isEqualTo(rowC);
+            var frozen = delegations.findLocalStack(tenant, parent, "stack-c").stack();
+            assertThat(frozen.receipts()).hasSize(2);
+            String original = stackResult(parent, "stack-c");
+
+            long generation = jdbc.queryForObject("SELECT workspace_generation FROM ma_workspace"
+                    + " WHERE tenant_id = ? AND workspace_id = ?", Long.class, tenant, workspace);
+            try {
+                jdbc.update("UPDATE ma_workspace SET workspace_generation = ?"
+                        + " WHERE tenant_id = ? AND workspace_id = ?", generation + 1, tenant, workspace);
+                jdbc.update("UPDATE ma_session SET workspace_generation = ?"
+                        + " WHERE tenant_id = ? AND session_id = ?", generation + 1, tenant, parent);
+                assertBaseUnavailable(() -> dispatches.settle(tenant, parent, "stack-c"),
+                        "The referenced local delivery belongs to another repository.");
+            } finally {
+                jdbc.update("UPDATE ma_workspace SET workspace_generation = ?"
+                        + " WHERE tenant_id = ? AND workspace_id = ?", generation, tenant, workspace);
+                jdbc.update("UPDATE ma_session SET workspace_generation = ?"
+                        + " WHERE tenant_id = ? AND session_id = ?", generation, tenant, parent);
+            }
+            ObjectNode result = (ObjectNode) json.readTree(original);
+            ((ObjectNode) result.at("/local/stack/receipts/0"))
+                    .put("workspaceGeneration", generation + 1);
+            updateStackResult(parent, "stack-c", json.writeValueAsString(result));
+            assertBaseUnavailable(() -> dispatches.settle(tenant, parent, "stack-c"),
+                    "The referenced local delivery belongs to another repository.");
+            updateStackResult(parent, "stack-c", original);
+            assertThat(dispatches.settle(tenant, parent, "stack-c")).isEqualTo(rowC);
+            assertThat(childA).isNotEqualTo(childB);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
+        }
+    }
+
+    @Test
+    void stackedLocalWorktreeReplayRefusesFrozenReceiptFromSecondRepository(@TempDir Path temp) throws Exception {
+        var env = localWorktreeEnv(temp, false);
+        try {
+            String workspace = env.workspace();
+            String parent = env.parent();
+            String childA = deliverWorktree(env, parent, "run-a", "Work A");
+            String childB = deliverWorktree(env, parent, "run-b", "Work B");
+            delegate(parent, "stack-c", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Stack C", childA, List.of(childB)));
+            Row rowC = dispatches.settle(tenant, parent, "stack-c");
+            assertThat(rowC.hasTarget()).as("stack-c: %s %s", rowC.failureCode(), rowC.message()).isTrue();
+            String original = stackResult(parent, "stack-c");
+            Path repoB = Files.createDirectory(env.root().resolve("project-b"));
+            git(repoB, "init", "-b", "main");
+            Files.writeString(repoB.resolve("file"), "repo-b");
+            git(repoB, "add", "file");
+            git(repoB, "commit", "-m", "init-b");
+            String otherDirectory = repoB.resolve(".git").toString();
+            String otherIdentity = SessionWorktreeGit.identity(repoB.resolve(".git"));
+
+            for (var mutation : List.<String[]>of(
+                    new String[]{otherDirectory, null, "commonDirectory"},
+                    new String[]{null, otherIdentity, "commonIdentity"},
+                    new String[]{otherDirectory, otherIdentity, "both"})) {
+                ObjectNode result = (ObjectNode) json.readTree(original);
+                ObjectNode receipt = (ObjectNode) result.at("/local/stack/receipts/0");
+                assertThat(receipt.isObject()).as(mutation[2]).isTrue();
+                if (mutation[0] != null) {
+                    receipt.put("commonDirectory", mutation[0]);
+                }
+                if (mutation[1] != null) {
+                    receipt.put("commonIdentity", mutation[1]);
+                }
+                updateStackResult(parent, "stack-c", json.writeValueAsString(result));
+                assertBaseUnavailable(() -> dispatches.settle(tenant, parent, "stack-c"),
+                        "The referenced local delivery belongs to another repository.");
+            }
+            updateStackResult(parent, "stack-c", original);
+            assertThat(dispatches.settle(tenant, parent, "stack-c")).isEqualTo(rowC);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
+        }
+    }
+
+    @Test
+    void localDeliveryVerifyFrozenChecksReceiptRepositoryAndGeneration(@TempDir Path temp) throws Exception {
+        var env = localWorktreeEnv(temp, false);
+        try {
+            String workspace = env.workspace();
+            String parent = env.parent();
+            String childA = deliverWorktree(env, parent, "run-a", "Work A");
+            delegate(parent, "stack-b", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Stack B", childA, null));
+            Row rowB = dispatches.settle(tenant, parent, "stack-b");
+            assertThat(rowB.hasTarget()).as("stack-b: %s %s", rowB.failureCode(), rowB.message()).isTrue();
+            var stack = delegations.findLocalStack(tenant, parent, "stack-b").stack();
+            Plan plan = JdbcSessionWorktreeStore.find(jdbc, tenant, rowB.targetSessionId()).plan();
+            var delivery = new JdbcLocalDelivery(jdbc, env.trees(), new LocalWorktreeFiles(), properties, null);
+            var original = stack.receipts().getFirst();
+            for (var mutation : List.of(
+                    Map.entry("workspaceGeneration", receiptWith(original, original.workspaceGeneration() + 1,
+                            original.commonDirectory(), original.commonIdentity())),
+                    Map.entry("commonDirectory", receiptWith(original, original.workspaceGeneration(),
+                            original.commonDirectory() + "-other", original.commonIdentity())),
+                    Map.entry("commonIdentity", receiptWith(original, original.workspaceGeneration(),
+                            original.commonDirectory(), original.commonIdentity() + "-other")))) {
+                var mutated = new DelegationOrigin.LocalStack(stack.baseSessionId(), stack.requestedDependsOn(),
+                        stack.dependsOnSessionIds(), List.of(mutation.getValue()), stack.baseCommit());
+                assertVerifyFrozenRefused(delivery, parent, workspace, mutated, plan);
+            }
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
+        }
+    }
+
+    @Test
+    void stackedLocalWorktreeRefusesLiveDeliveryFromSecondRepository(@TempDir Path temp) throws Exception {
+        var env = localWorktreeEnv(temp, false);
+        try {
+            String workspace = env.workspace();
+            String parent = env.parent();
+            String childA = deliverWorktree(env, parent, "run-a", "Work A");
+            Path repoB = Files.createDirectory(env.root().resolve("project-b"));
+            git(repoB, "init", "-b", "main");
+            Files.writeString(repoB.resolve("file"), "repo-b");
+            git(repoB, "add", "file");
+            git(repoB, "commit", "-m", "init-b");
+
+            var originalService = env.service();
+            var redirect = new java.util.concurrent.atomic.AtomicBoolean(false);
+            var spyService = spy(originalService);
+            doAnswer(invocation -> {
+                Object[] arguments = invocation.getArguments();
+                if (redirect.get() && arguments[5] == null) {
+                    var project = (com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding) arguments[4];
+                    var other = originalService.preflight(tenant, OWNER,
+                            new WorkspaceSelection(workspace, "project-b"), new SessionWorktreeService.Request(null));
+                    return new Plan(project.getTenantId(), project.getWorkspaceId(), project.getWorkspaceGeneration(),
+                            project.getStorageId(), project.getCwdRelative(), project.getContextConfigRef(),
+                            project.getContextRevision(), other.root(), other.rootIdentity(), other.repositoryRelative(),
+                            other.sourceOffset(), other.commonDirectory(), other.commonIdentity(), other.baseRef(),
+                            other.baseCommit(), other.worktreeId(), other.worktreeRoot(), other.cwdRelative(),
+                            other.branch(), other.storageIdentity());
+                }
+                return invocation.callRealMethod();
+            }).when(spyService).preflight(any(), any(), any(), any(), any(), any());
+            sessions.setSessionWorktrees(spyService);
+            String childB;
+            Row rowB;
+            try {
+                redirect.set(true);
+                delegate(parent, "run-b", workspace, "sent",
+                        worktreeLaunch(parent, workspace, "Work B", null, null));
+                rowB = dispatches.settle(tenant, parent, "run-b");
+                redirect.set(false);
+            } finally {
+                redirect.set(false);
+                sessions.setSessionWorktrees(originalService);
+            }
+            assertThat(rowB.hasTarget()).as("run-b: %s %s", rowB.failureCode(), rowB.message()).isTrue();
+            childB = rowB.targetSessionId();
+            commitAndDeliver(parent, "run-b", childB, rowB.targetTurnId(), driveWorktree(env, childB), "b");
+            assertThat(JdbcSessionWorktreeStore.find(jdbc, tenant, childB).plan().commonDirectory())
+                    .isEqualTo(repoB.resolve(".git").toString());
+
+            delegate(parent, "stack-cross", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Stack cross", childA, List.of(childB)));
+            Row refused = dispatches.settle(tenant, parent, "stack-cross");
+            assertThat(refused.hasTarget()).isFalse();
+            assertThat(refused.failureCode()).isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+            assertThat(refused.message())
+                    .isEqualTo("The referenced local delivery belongs to another repository.");
+            assertThat(delegations.findLocalStack(tenant, parent, "stack-cross")).isNull();
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
+        }
+    }
+
+    @Test
+    void stackedLocalWorktreeRefusesReceiptFromAnotherWorkspaceGeneration(@TempDir Path temp) throws Exception {
+        var env = localWorktreeEnv(temp, false);
+        try {
+            String workspace = env.workspace();
+            String parent = env.parent();
+            String childA = deliverWorktree(env, parent, "run-a", "Work A");
+            var policies = mock(AgentStateStore.class, invocation -> {
+                if ("resolveLocalDeliveries".equals(invocation.getMethod().getName())) {
+                    @SuppressWarnings("unchecked")
+                    var receipts = (List<DelegationOrigin.LocalReceipt>) delegateTo(store, invocation);
+                    return receipts.stream().map(receipt -> receiptWith(receipt,
+                            receipt.workspaceGeneration() + 1, receipt.commonDirectory(),
+                            receipt.commonIdentity())).toList();
+                }
+                return delegateTo(store, invocation);
+            });
+            var delegated = new SessionDelegationService(writers, delegations, records, sessions, policies, registry,
+                    harness, properties, json);
+            delegate(parent, "stack-gen", workspace, "sent",
+                    worktreeLaunch(parent, workspace, "Stack gen", childA, null));
+            Row refused = delegated.settle(tenant, parent, "stack-gen");
+            assertThat(refused.hasTarget()).isFalse();
+            assertThat(refused.failureCode()).isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+            assertThat(refused.message())
+                    .isEqualTo("The referenced local delivery belongs to another Workspace generation.");
+            assertThat(delegations.findLocalStack(tenant, parent, "stack-gen")).isNull();
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
+        }
+    }
+
+    private String deliverWorktree(LocalWorktreeEnv env, String parent, String run, String prompt) throws Exception {
+        delegate(parent, run, env.workspace(), "sent", worktreeLaunch(parent, env.workspace(), prompt, null, null));
+        Row row = dispatches.settle(tenant, parent, run);
+        assertThat(row.hasTarget()).as("%s: %s %s", run, row.failureCode(), row.message()).isTrue();
+        Path dir = driveWorktree(env, row.targetSessionId());
+        commitAndDeliver(parent, run, row.targetSessionId(), row.targetTurnId(), dir, run);
+        return row.targetSessionId();
+    }
+
+    private String stackResult(String parent, String run) {
+        return jdbc.queryForObject("SELECT result_json FROM ma_operation WHERE tenant_id = ?"
+                + " AND session_id = ? AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                String.class, tenant, parent, run);
+    }
+
+    private void updateStackResult(String parent, String run, String result) {
+        jdbc.update("UPDATE ma_operation SET result_json = ? WHERE tenant_id = ? AND session_id = ?"
+                + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                result, tenant, parent, run);
+    }
+
+    private static Object delegateTo(Object target, org.mockito.invocation.InvocationOnMock invocation)
+            throws Throwable {
+        try {
+            return invocation.getMethod().invoke(target, invocation.getArguments());
+        } catch (java.lang.reflect.InvocationTargetException error) {
+            throw error.getCause();
+        }
+    }
+
+    private static DelegationOrigin.LocalReceipt receiptWith(DelegationOrigin.LocalReceipt receipt,
+            long generation, String commonDirectory, String commonIdentity) {
+        return new DelegationOrigin.LocalReceipt(receipt.targetSessionId(), receipt.childRunId(),
+                receipt.targetTurnId(), receipt.head(), receipt.worktreeId(), generation, commonDirectory,
+                commonIdentity, receipt.recordResourceId());
+    }
+
+    private static void assertBaseUnavailable(Runnable action, String message) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+            assertThat(error.getMessage()).isEqualTo(message);
+        });
+    }
+
+    private void assertVerifyFrozenRefused(JdbcLocalDelivery delivery, String parent, String workspace,
+            DelegationOrigin.LocalStack stack, Plan plan) throws Exception {
+        var method = JdbcLocalDelivery.class.getDeclaredMethod("verifyFrozen", String.class, String.class,
+                String.class, DelegationOrigin.LocalStack.class, Plan.class);
+        method.setAccessible(true);
+        new TransactionTemplate(transactions).executeWithoutResult(status -> assertThatThrownBy(() -> {
+            try {
+                method.invoke(delivery, tenant, parent, workspace, stack, plan);
+            } catch (java.lang.reflect.InvocationTargetException error) {
+                throw (RuntimeException) error.getCause();
+            }
+        }).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+            assertThat(error.getMessage()).isEqualTo("The referenced local delivery belongs to another repository.");
+        }));
     }
 
     private record LocalWorktreeEnv(String workspace, Path root, Path project, String base, String parent,

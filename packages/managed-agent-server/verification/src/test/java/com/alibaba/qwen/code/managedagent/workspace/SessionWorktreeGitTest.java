@@ -480,6 +480,25 @@ class SessionWorktreeGitTest {
     }
 
     @Test
+    void stackSourceCachesSubmoduleProbeAndStillRefusesTreeOid() throws Exception {
+        String base = run(repository, "rev-parse", "HEAD").strip();
+        Path wrapper = root.resolve("git-wrapper.sh");
+        Path log = root.resolve("git-commands.log");
+        Files.writeString(wrapper, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + log + "'\nexec git \"$@\"\n");
+        assertThat(wrapper.toFile().setExecutable(true)).isTrue();
+        try (var counted = new SessionWorktreeGit(new ChildWorktreeGit(wrapper.toString(), Duration.ofSeconds(10)))) {
+            assertThat(counted.sourceForStack(root, "project", base, List.of(base)).commit()).isEqualTo(base);
+            assertThat(counted.sourceForStack(root, "project", base, List.of(base)).commit()).isEqualTo(base);
+            long probes = Files.readAllLines(log).stream().filter(line -> line.contains("ls-tree -r")).count();
+            assertThat(probes).isEqualTo(1);
+        }
+        String tree = run(repository, "rev-parse", base + "^{tree}").strip();
+        assertThatThrownBy(() -> git.sourceForStack(root, "project", tree, List.of()))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("delegation_base_unavailable"));
+    }
+
+    @Test
     void keepsLegacyLocalMarkersReadableWithoutSshNodeId() throws Exception {
         Plan plan = plan("project", null);
         String identity = git.prepare(plan);
