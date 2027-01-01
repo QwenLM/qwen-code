@@ -11,7 +11,7 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('keeps the desktop model trigger fixed while typing with inline Live Voice', async ({
+test('keeps the desktop model trigger fixed while typing with inline Live Voice @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

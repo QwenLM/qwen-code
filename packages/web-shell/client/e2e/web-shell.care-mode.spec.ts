@@ -1262,7 +1262,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     });
   }
 
-  test('keeps the desktop model trigger fixed while typing in Care Mode', async ({
+  test('keeps the desktop model trigger fixed while typing in Care Mode @smoke', async ({
     page,
   }, testInfo) => {
     const scenario = createCareModeScenario(false);
