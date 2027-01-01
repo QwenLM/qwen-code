@@ -138,6 +138,7 @@ import {
   type ManagedSessionListScope,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
+  type ManagedSidebarWorkspaceOrder,
 } from './managed-sidebar-bridge';
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
@@ -1211,6 +1212,7 @@ function ManagedSessionsContent({
   }, [markSessionClosed, markSessionEnded]);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
+  const standaloneListScrollRef = useRef<HTMLDivElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const shellRequest = useRef<AbortController | undefined>(undefined);
   const listLifetime = useRef<AbortController | undefined>(undefined);
@@ -3148,6 +3150,8 @@ function ManagedSessionsContent({
   const retrySearch = useCallback(() => {
     setListRevision((current) => current + 1);
   }, []);
+  const [managedWorkspaceOrder, setManagedWorkspaceOrder] =
+    useState<ManagedSidebarWorkspaceOrder>();
   const grouped = (home || gateway) && provider.workspaceBinding;
   const sidebarSessionTitles = useMemo(
     () =>
@@ -3180,6 +3184,10 @@ function ManagedSessionsContent({
     onRetrySearch: retrySearch,
     onSearchScopeChange: setNavSearchScope,
     activeWorkspaceId: activeManagedWorkspaceId,
+    workspaceOrder:
+      grouped && managedWorkspaceOrder?.scope === provider.storageKey
+        ? managedWorkspaceOrder
+        : undefined,
     activeWorkspaceCwdRelative: summary?.workspace?.cwdRelative,
     activeSessionTitle: summary?.title,
     artifactLibraryAvailable: grouped ? canOpenLibrary : false,
@@ -3374,6 +3382,13 @@ function ManagedSessionsContent({
           mixed={home && sidebarHostFilters?.mixed === true}
           workspaceTargets={
             home ? sidebarHostFilters?.workspaceTargets : undefined
+          }
+          hostReorder={home ? sidebarHostFilters?.workspaceReorder : undefined}
+          scrollContainerRef={
+            gateway ? standaloneListScrollRef : sessionsNavRef
+          }
+          onWorkspaceOrderChange={
+            onSidebarSnapshotChange ? setManagedWorkspaceOrder : undefined
           }
           active={navigationActive}
           search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
@@ -5307,6 +5322,7 @@ function ManagedSessionsContent({
   return gateway ? (
     <ManagedStandaloneSidebar
       mobileTriggerRef={sidebarTrigger}
+      listScrollRef={standaloneListScrollRef}
       navigation={navigation}
       primaryNavigation={
         <ManagedGatewayNavigation
