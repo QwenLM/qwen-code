@@ -7705,10 +7705,11 @@ describe('ChatEditor mobile composer actions', () => {
     });
     await clickButton('Done');
     expect(backend.textareaRef.current!.value).toBe('hello world');
-    expect([
-      backend.textareaRef.current!.selectionStart,
-      backend.textareaRef.current!.selectionEnd,
-    ]).toEqual([6, 6]);
+    const expectRestoredSelection = () => {
+      const { selectionStart, selectionEnd } = backend.textareaRef.current!;
+      expect([selectionStart, selectionEnd]).toEqual([6, 6]);
+    };
+    await act(() => vi.waitFor(expectRestoredSelection));
     expect(
       container.querySelector('[data-web-shell-composer-attachments]')!
         .textContent,
