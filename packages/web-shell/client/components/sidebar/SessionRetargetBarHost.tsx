@@ -128,7 +128,7 @@ export function SessionRetargetBarHost({
               prompt,
               undefined,
               undefined,
-              false,
+              true,
               { restoreOnFailure: false, onRemoved },
             ),
           send: (admit) =>

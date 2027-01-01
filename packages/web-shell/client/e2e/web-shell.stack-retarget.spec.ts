@@ -126,12 +126,9 @@ test('@smoke a removed retarget can be retried until it is delivered', async ({
 }) => {
   const scenario = createWebShellDaemonScenario({
     capabilities: {
-      features: [
-        'session_events',
-        'session_mid_turn_message_mutation',
-        'session_mid_turn_message_query',
-      ],
+      features: ['session_events', 'session_prompt'],
     },
+    pendingPrompts: [],
   });
   const { daemon, bar } = await openStack(page, baseURL!, scenario);
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
@@ -143,6 +140,7 @@ test('@smoke a removed retarget can be retried until it is delivered', async ({
     assistantTextEvent('Running', { id: 2, sessionId: scenario.sessionId }),
   );
   await expect(page.getByText('Running', { exact: true })).toBeVisible();
+  scenario.queueSubmittedPrompts = true;
   await editor.click();
   await page.keyboard.insertText('Unsent draft');
   const trigger = bar.getByTestId('session-retarget-trigger');
@@ -152,7 +150,7 @@ test('@smoke a removed retarget can be retried until it is delivered', async ({
     await trigger.click();
     await confirm.click();
     await expect(queue).toContainText('PR #42');
-    await expect.poll(() => scenario.midTurnMessages.length).toBe(1);
+    await expect.poll(() => scenario.pendingPrompts.length).toBe(1);
     await expect(
       queue.getByRole('button', { name: 'Delete', exact: true }),
     ).toBeEnabled();
@@ -161,27 +159,31 @@ test('@smoke a removed retarget can be retried until it is delivered', async ({
   await enqueue();
   await queue.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(queue).toBeHidden();
-  expect(scenario.midTurnMessages).toHaveLength(0);
+  expect(scenario.pendingPrompts).toHaveLength(0);
   await expect(bar).toContainText('Request failed or cancelled');
   await bar.getByRole('button', { name: 'Review retry' }).click();
   await enqueue();
-  const { messageId, text } = scenario.midTurnMessages.shift()!;
+  const { promptId, text } = scenario.pendingPrompts.shift()!;
   await daemon.sendEvent({
     id: 3,
     v: 1,
-    type: 'mid_turn_message_injected',
+    type: 'pending_prompt_started',
     data: {
       sessionId: scenario.sessionId,
-      messages: [text],
-      messageIds: [messageId],
+      promptId,
+      text,
     },
   });
   await expect(queue).toBeHidden();
-  await expect(bar).toContainText('Sync request sent');
-  await expect(bar).toContainText('Base unconfirmed');
-  await expect(bar).not.toContainText('Retarget in progress');
+  await expect(bar).toContainText('Retarget in progress');
+  await expect(bar).not.toContainText('Sync request sent');
+  await expect(bar.getByRole('button', { name: 'Check base' })).toBeVisible();
   await expect(confirm).toHaveCount(0);
-  expect(daemon.promptRequests()).toHaveLength(1);
+  expect(
+    daemon
+      .promptRequests()
+      .filter((request) => JSON.stringify(request.body).includes('PR #42')),
+  ).toHaveLength(2);
   await expect(editor).toContainText('Unsent draft');
 });
 

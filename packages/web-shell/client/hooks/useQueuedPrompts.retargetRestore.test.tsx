@@ -256,4 +256,234 @@ describe('useQueuedPrompts generated prompt restore guard', () => {
     expect(api!.queuedPrompts).toHaveLength(0);
     expect(setText).not.toHaveBeenCalled();
   });
+
+  it('retains the removal receipt when a native admission resolves after switching sessions', async () => {
+    const text = 'Retarget verification';
+    const response = Promise.withResolvers<{ promptId: string }>();
+    const promptId = 'prompt-late';
+    let admitted = false;
+    const onAdmitted = vi.fn();
+    const onRemoved = vi.fn();
+    const sessionActions = {
+      submitPrompt: vi.fn(() => response.promise),
+      getPendingPrompts: vi.fn(async () => ({
+        pendingPrompts: admitted ? [{ promptId, text, state: 'queued' }] : [],
+      })),
+      getMidTurnMessages: vi.fn(async () => ({
+        messages: [],
+        settledMessageIds: [],
+        promotedMessageIds: [],
+      })),
+      removePendingPrompt: vi.fn().mockResolvedValue({ removed: true }),
+    } as unknown as DaemonSessionActions;
+    const store = createDaemonTranscriptStore();
+    let api: UseQueuedPromptsResult | undefined;
+    function Harness({ sessionId }: { sessionId: string }) {
+      api = useQueuedPrompts({
+        connected: true,
+        sessionId,
+        workspaceCwd: '/workspace',
+        canMutateMidTurn: true,
+        canQueryMidTurn: true,
+        canQueryPendingPrompts: true,
+        canInjectMidTurnMedia: false,
+        streamingState: 'responding',
+        sessionHasActivePrompt: true,
+        sessionActions,
+        store,
+        editorRef: { current: null },
+        reportError: vi.fn(),
+        t: getTranslator('en'),
+      });
+      return null;
+    }
+    container = document.createElement('div');
+    root = createRoot(container);
+    const render = (sessionId: string) =>
+      act(async () => {
+        root!.render(<Harness sessionId={sessionId} />);
+      });
+    await render('sa-late');
+    await act(async () => {
+      api!.enqueuePrompt(
+        text,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        onAdmitted,
+        text,
+        undefined,
+        undefined,
+        true,
+        { restoreOnFailure: false, onRemoved },
+      );
+    });
+    await render('sa-other');
+    admitted = true;
+    await act(async () => {
+      response.resolve({ promptId });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onAdmitted).toHaveBeenCalledOnce();
+    await render('sa-late');
+    expect(api!.queuedPrompts[0]).toMatchObject({ serverPromptId: promptId });
+    await act(async () => api!.removeQueuedPrompt(api!.queuedPrompts[0]!.id));
+    expect(onRemoved).toHaveBeenCalledOnce();
+  });
+
+  it('retains the removal receipt when an aborted native admission reports its admitted id and the owner switched', async () => {
+    const text = 'Retarget verification';
+    const response = Promise.withResolvers<never>();
+    const promptId = 'prompt-aborted';
+    let admitted = false;
+    const onAdmitted = vi.fn();
+    const onRemoved = vi.fn();
+    const sessionActions = {
+      submitPrompt: vi.fn(() => response.promise),
+      getPendingPrompts: vi.fn(async () => ({
+        pendingPrompts: admitted ? [{ promptId, text, state: 'queued' }] : [],
+      })),
+      getMidTurnMessages: vi.fn(async () => ({
+        messages: [],
+        settledMessageIds: [],
+        promotedMessageIds: [],
+      })),
+      removePendingPrompt: vi.fn().mockResolvedValue({ removed: true }),
+    } as unknown as DaemonSessionActions;
+    const store = createDaemonTranscriptStore();
+    let api: UseQueuedPromptsResult | undefined;
+    function Harness({ sessionId }: { sessionId: string }) {
+      api = useQueuedPrompts({
+        connected: true,
+        sessionId,
+        workspaceCwd: '/workspace',
+        canMutateMidTurn: true,
+        canQueryMidTurn: true,
+        canQueryPendingPrompts: true,
+        canInjectMidTurnMedia: false,
+        streamingState: 'responding',
+        sessionHasActivePrompt: true,
+        sessionActions,
+        store,
+        editorRef: { current: null },
+        reportError: vi.fn(),
+        t: getTranslator('en'),
+      });
+      return null;
+    }
+    container = document.createElement('div');
+    root = createRoot(container);
+    const render = (sessionId: string) =>
+      act(async () => {
+        root!.render(<Harness sessionId={sessionId} />);
+      });
+    await render('sa-late');
+    await act(async () => {
+      api!.enqueuePrompt(
+        text,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        onAdmitted,
+        text,
+        undefined,
+        undefined,
+        true,
+        { restoreOnFailure: false, onRemoved },
+      );
+    });
+    await render('sa-other');
+    admitted = true;
+    await act(async () => {
+      response.reject(
+        Object.assign(new Error('Aborted'), { admittedPromptId: promptId }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onAdmitted).toHaveBeenCalledOnce();
+    await render('sa-late');
+    expect(api!.queuedPrompts[0]).toMatchObject({ serverPromptId: promptId });
+    await act(async () => api!.removeQueuedPrompt(api!.queuedPrompts[0]!.id));
+    expect(onRemoved).toHaveBeenCalledOnce();
+  });
+
+  it('binds the removal receipt to a snapshot row when the owner returns before a late admission', async () => {
+    const text = 'Retarget verification';
+    const response = Promise.withResolvers<{ promptId: string }>();
+    const promptId = 'prompt-late-return';
+    let admitted = false;
+    const onAdmitted = vi.fn();
+    const onRemoved = vi.fn();
+    const sessionActions = {
+      submitPrompt: vi.fn(() => response.promise),
+      getPendingPrompts: vi.fn(async () => ({
+        pendingPrompts: admitted ? [{ promptId, text, state: 'queued' }] : [],
+      })),
+      getMidTurnMessages: vi.fn(async () => ({
+        messages: [],
+        settledMessageIds: [],
+        promotedMessageIds: [],
+      })),
+      removePendingPrompt: vi.fn().mockResolvedValue({ removed: true }),
+    } as unknown as DaemonSessionActions;
+    const store = createDaemonTranscriptStore();
+    let api: UseQueuedPromptsResult | undefined;
+    function Harness({ sessionId }: { sessionId: string }) {
+      api = useQueuedPrompts({
+        connected: true,
+        sessionId,
+        workspaceCwd: '/workspace',
+        canMutateMidTurn: true,
+        canQueryMidTurn: true,
+        canQueryPendingPrompts: true,
+        canInjectMidTurnMedia: false,
+        streamingState: 'responding',
+        sessionHasActivePrompt: true,
+        sessionActions,
+        store,
+        editorRef: { current: null },
+        reportError: vi.fn(),
+        t: getTranslator('en'),
+      });
+      return null;
+    }
+    container = document.createElement('div');
+    root = createRoot(container);
+    const render = (sessionId: string) =>
+      act(async () => {
+        root!.render(<Harness sessionId={sessionId} />);
+      });
+    await render('sa-late');
+    await act(async () => {
+      api!.enqueuePrompt(
+        text,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        onAdmitted,
+        text,
+        undefined,
+        undefined,
+        true,
+        { restoreOnFailure: false, onRemoved },
+      );
+    });
+    await render('sa-other');
+    admitted = true;
+    await render('sa-late');
+    expect(api!.queuedPrompts[0]).toMatchObject({ serverPromptId: promptId });
+    await act(async () => {
+      response.resolve({ promptId });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => api!.removeQueuedPrompt(api!.queuedPrompts[0]!.id));
+    expect(onAdmitted).toHaveBeenCalledOnce();
+    expect(onRemoved).toHaveBeenCalledOnce();
+  });
 });

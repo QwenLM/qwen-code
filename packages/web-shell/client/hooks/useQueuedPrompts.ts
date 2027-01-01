@@ -2176,6 +2176,27 @@ export function useQueuedPrompts({
       submitAbortControllersRef.current.set(localId, submitAbort);
       let admissionStarted = false;
       let refreshedInBody = false;
+      const keepRemovalReceipt = (serverPromptId: string) => {
+        if (!targetSessionId || !prompt.onRemoved) return;
+        const existing = queuedPromptsRef.current.find(
+          (item) => item.serverPromptId === serverPromptId,
+        );
+        if (existing) {
+          if (!existing.onRemoved) {
+            const next = queuedPromptsRef.current.map((item) =>
+              item === existing
+                ? { ...item, onRemoved: prompt.onRemoved }
+                : item,
+            );
+            queuedPromptsRef.current = next;
+            setQueuedPrompts(next);
+          }
+          return;
+        }
+        removalReceipts.current.stash(targetSessionId, [
+          { ...prompt, serverPromptId },
+        ]);
+      };
 
       if (!canQueryPendingPromptsRef.current) {
         // Hosts without native queue routes use the same streaming send as
@@ -2281,11 +2302,12 @@ export function useQueuedPrompts({
           if (submitAbortControllersRef.current.get(localId) === submitAbort) {
             submitAbortControllersRef.current.delete(localId);
           }
-          if (
+          const accepted =
             !result.removedAfterAbort &&
-            native.lifecycle.get(result.promptId) !== 'removed'
-          ) {
+            native.lifecycle.get(result.promptId) !== 'removed';
+          if (accepted) {
             runAdmitted?.();
+            keepRemovalReceipt(result.promptId);
           }
           if (
             !isCurrentOwnerTokenRef.current(ownerToken) ||
@@ -2857,11 +2879,12 @@ export function useQueuedPrompts({
             typeof error === 'object' && error !== null
               ? (error as { admittedPromptId?: unknown }).admittedPromptId
               : undefined;
-          if (
+          const admitted =
             typeof admittedPromptId === 'string' &&
-            native.lifecycle.get(admittedPromptId) !== 'removed'
-          ) {
+            native.lifecycle.get(admittedPromptId) !== 'removed';
+          if (admitted && typeof admittedPromptId === 'string') {
             runAdmitted?.();
+            keepRemovalReceipt(admittedPromptId);
           }
           if (
             !isCurrentOwnerTokenRef.current(ownerToken) ||
