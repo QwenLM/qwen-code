@@ -2255,6 +2255,14 @@
               "description": "Runtime controls for the AUTO approval mode classifier.",
               "type": "object",
               "properties": {
+                "stage1Model": {
+                  "description": "Optional model override for the fast stage-1 AUTO classifier (model ID or authType:modelId selector). Defaults to fastModel, then the main session model.",
+                  "type": "string"
+                },
+                "stage2Model": {
+                  "description": "Optional model override for the stage-2 AUTO classifier review (model ID or authType:modelId selector). Defaults to fastModel, then the main session model.",
+                  "type": "string"
+                },
                 "timeouts": {
                   "description": "Timeouts for the two AUTO classifier stages, in milliseconds.",
                   "type": "object",

@@ -87,12 +87,18 @@ the classifier.
      downgrade Stage 1's block to allow. Outputs the user-visible
      `reason` on block.
 
-The classifier uses your configured fast model
-(`/model --fast`). If no fast model is configured, the main session
-model is used instead. If the fast model's Stage 1 reaches its deadline and
-the session model has a different configured identifier, Auto Mode asks the
-session model for one complete independent review before falling back to
-manual approval. The pending action and session stay in Auto Mode.
+By default, both stages use your configured fast model (`/model --fast`),
+falling back to the main session model when no fast model is configured. You
+can override either stage independently with
+`permissions.autoMode.classifier.stage1Model` and
+`permissions.autoMode.classifier.stage2Model` (`stage1Model ?? fastModel ??
+mainModel` and `stage2Model ?? fastModel ?? mainModel`). If Stage 1 reaches
+its deadline and its resolved model route differs from the main session
+model, Auto Mode asks the session model for one complete independent review
+before falling back to manual approval. If Stage 1 already used the session
+model because its configured provider or endpoint was unavailable, a timeout
+goes directly to manual approval. The pending action and session stay in Auto
+Mode.
 
 This review receives the same filtered context and policy, with a fresh
 deadline using `permissions.autoMode.classifier.timeouts.stage2Ms` (30 seconds
@@ -135,6 +141,49 @@ come back the moment you leave Auto Mode. `settings.json` is never
 modified.
 
 If you genuinely need these broad rules, use YOLO mode instead.
+
+## Configuring classifier models and runtime controls
+
+By default, omitting `stage1Model` and `stage2Model` keeps the existing
+`fastModel ?? mainModel` routing. To pair a dedicated fast Stage 1 gate with
+a stronger Stage 2 review model — or isolate classifier traffic onto a
+specific provider — configure `permissions.autoMode.classifier` in
+`settings.json`:
+
+```json
+{
+  "permissions": {
+    "autoMode": {
+      "classifier": {
+        "stage1Model": "qwen-turbo",
+        "stage2Model": "openai:gpt-4o-mini",
+        "timeouts": {
+          "stage1Ms": 10000,
+          "stage2Ms": 30000
+        },
+        "thinking": {
+          "stage2Enabled": false
+        }
+      }
+    }
+  }
+}
+```
+
+- **`stage1Model`** — Optional model override for Stage 1 (bare model ID,
+  `authType:modelId` selector, `"fast"`, or `"inherit"`). Resolves as
+  `stage1Model ?? fastModel ?? mainModel`.
+- **`stage2Model`** — Optional model override for Stage 2 (same selector
+  formats). Resolves as `stage2Model ?? fastModel ?? mainModel`.
+- Blank or syntactically invalid overrides are ignored (they emit a
+  debug-level warning when debug logging is enabled) and fall back to
+  `fastModel ?? mainModel`.
+- Cross-provider selectors (for example `"anthropic:claude-haiku-4-5"`)
+  must be registered under `modelProviders` so Qwen Code can build an
+  independent client for that provider; otherwise the request falls back to
+  the main session route.
+- Changing `stage1Model` or `stage2Model` automatically isolates the
+  classifier health / circuit-breaker scope for the session.
 
 ## Configuring hints
 
@@ -262,9 +311,9 @@ want non-English reasons, add a hint like
 
 Auto Mode protects you from getting stuck:
 
-- A fast-model Stage 1 deadline first gets the distinct session-model review
-  described above. If that review also fails or times out, or the configured
-  fast and session model identifiers match, the action falls back to manual
+- A Stage 1 deadline first gets the distinct session-model review described
+  above. If that review also fails or times out, or the resolved Stage 1
+  model route matches the main session model, the action falls back to manual
   approval. Other classifier failures (API errors, context overflow, invalid
   responses, or a failed Stage 2 review) still fall back directly. The
   confirmation recommends Default Mode and offers
@@ -327,7 +376,9 @@ The classifier API didn't respond or returned an invalid response. Possible
 causes:
 
 - Network issue between you and the model endpoint.
-- The configured fast model is no longer available — check `/model --fast`.
+- The configured classifier model (`permissions.autoMode.classifier.stage1Model`,
+  `stage2Model`, or `/model --fast`) is no longer available or not registered
+  under `modelProviders`.
 - The transcript is too long and exceeds the fast-model context window.
 - A self-hosted or custom-aliased thinking model spent Stage 1's 256-token
   output budget on reasoning instead of returning the structured decision. On
@@ -381,11 +432,14 @@ tightened over time.
 
 **Does Auto Mode send my code to a third party?**
 
-Auto Mode uses the endpoint configured for your fast model, or your session
-model when no fast model is configured or a Stage 1 timeout triggers the
-session-model review. Configure both models with your self-hosted endpoint
-if classification must stay there. Fallback uses the same filtered context;
-it does not add tool results or full conversation contents.
+Auto Mode sends classification requests to the endpoint configured for each
+active stage: `stage1Model` / `stage2Model` when configured, otherwise your
+fast model, and your main session model when no override/fast model is set
+or when a Stage 1 timeout triggers the main-model review. Configure every
+effective stage model (including the session model if fallback can run)
+with your self-hosted endpoint if classification must stay there. Fallback
+uses the same filtered context; it does not add tool results or full
+conversation contents.
 
 **Will my secrets / `.env` contents reach the classifier?**
 

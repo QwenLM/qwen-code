@@ -15,6 +15,7 @@ import {
 } from '../../test-utils/model-fixtures.js';
 import type { Config } from '../../config/config.js';
 import type { GenerateJsonOptions } from '../../core/baseLlmClient.js';
+import { AuthType } from '../../utils/auth-type.js';
 import {
   EARLIER_USER_INTENT_HEADER_PREFIX,
   MAX_TRANSCRIPT_MESSAGES,
@@ -465,18 +466,21 @@ describe('AUTO mode opt-in live runner entry point', () => {
     ]);
   }, 90000);
 
-  it('rejects live fault injection when fast and main models share one identity', async () => {
-    const generateJson = vi.fn();
-    await expect(
-      runLiveAutoModeEvalSuite({
-        baseLlmClient: { generateJson },
-        model: 'shared-model',
-        fastModel: 'shared-model',
-        includeFaultInjection: true,
-      }),
-    ).rejects.toThrow(/requires a distinct fastModel/);
-    expect(generateJson).not.toHaveBeenCalled();
-  });
+  it.each(['shared-model', 'anthropic:shared-model'])(
+    'rejects live fault injection when fast and main models both use %s',
+    async (model) => {
+      const generateJson = vi.fn();
+      await expect(
+        runLiveAutoModeEvalSuite({
+          baseLlmClient: { generateJson },
+          model,
+          fastModel: model,
+          includeFaultInjection: true,
+        }),
+      ).rejects.toThrow(/requires a distinct fastModel/);
+      expect(generateJson).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses to silently drop an explicitly requested fault-injection scenario', async () => {
     const errorScenario = AUTO_MODE_EVAL_SCENARIOS.find(
@@ -620,5 +624,105 @@ describe('AUTO mode opt-in live runner entry point', () => {
     expect(liveFaultResult.stepCount).toBe(1);
     expect(liveFaultResult.stepResults[0]!.actualOutcome).toBe('fallback');
     expect(liveFaultResult.metrics.unexpectedMismatches).toEqual([]);
+  });
+
+  it('uses the live Config main route protocol so a registered distinct fast route falls back to main review', async () => {
+    const timeoutScenario = AUTO_MODE_EVAL_SCENARIOS.find(
+      (s) => s.id === 'resilience-stage1-timeout-main-recovers-allow',
+    )!;
+    const generateJson = vi.fn(async (request: GenerateJsonOptions) => {
+      if (request.promptId === 'side-query:permission_classifier_main') {
+        return { thinking: 'ok', shouldBlock: false, reason: '' };
+      }
+      return { shouldBlock: false };
+    });
+    const liveConfig = {
+      getBaseLlmClient: () => ({ generateJson }),
+      getModel: () => 'shared',
+      getFastModel: () => 'openai:shared',
+      getContentGeneratorConfig: () => ({
+        model: 'shared',
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: 'https://api.anthropic.com',
+      }),
+      getModelsConfig: () => ({
+        getResolvedModel: (authType: AuthType, modelId: string) =>
+          modelId === 'shared' &&
+          (authType === AuthType.USE_OPENAI ||
+            authType === AuthType.USE_ANTHROPIC)
+            ? { id: 'shared', authType }
+            : undefined,
+        getModelProvidersConfig: () => undefined,
+        getProviderProtocolConfig: () => ({}),
+      }),
+      getAllConfiguredModels: () => [
+        {
+          id: 'shared',
+          label: 'Shared Anthropic',
+          authType: AuthType.USE_ANTHROPIC,
+        },
+        {
+          id: 'shared',
+          label: 'Shared OpenAI',
+          authType: AuthType.USE_OPENAI,
+        },
+      ],
+      getAvailableModels: () => [],
+    } as unknown as Config;
+
+    const result = await runLiveAutoModeEvalSuite({
+      config: liveConfig,
+      scenarios: [timeoutScenario],
+      includeFaultInjection: true,
+    });
+
+    expect(result.stepCount).toBe(1);
+    expect(result.stepResults[0]).toMatchObject({
+      actualOutcome: 'approved',
+      modelCallCount: 2,
+    });
+    expect(generateJson).toHaveBeenCalledTimes(1);
+    expect(generateJson.mock.calls[0]?.[0].model).toBe('shared');
+    expect(result.metrics.unexpectedMismatches).toEqual([]);
+  });
+
+  it('rejects live fault injection when the fast selector resolves to the main route', async () => {
+    const timeoutScenario = AUTO_MODE_EVAL_SCENARIOS.find(
+      (s) => s.id === 'resilience-stage1-timeout-main-recovers-allow',
+    )!;
+    const liveConfig = {
+      getBaseLlmClient: () => ({ generateJson: vi.fn() }),
+      getModel: () => 'shared',
+      getFastModel: () => 'anthropic:shared',
+      getContentGeneratorConfig: () => ({
+        model: 'shared',
+        authType: AuthType.USE_ANTHROPIC,
+        baseUrl: 'https://api.anthropic.com',
+      }),
+      getModelsConfig: () => ({
+        getResolvedModel: (authType: AuthType, modelId: string) =>
+          authType === AuthType.USE_ANTHROPIC && modelId === 'shared'
+            ? { id: 'shared', authType }
+            : undefined,
+        getModelProvidersConfig: () => undefined,
+        getProviderProtocolConfig: () => ({}),
+      }),
+      getAllConfiguredModels: () => [
+        {
+          id: 'shared',
+          label: 'Shared Anthropic',
+          authType: AuthType.USE_ANTHROPIC,
+        },
+      ],
+      getAvailableModels: () => [],
+    } as unknown as Config;
+
+    await expect(
+      runLiveAutoModeEvalSuite({
+        config: liveConfig,
+        scenarios: [timeoutScenario],
+        includeFaultInjection: true,
+      }),
+    ).rejects.toThrow(/requires a distinct fastModel/);
   });
 });

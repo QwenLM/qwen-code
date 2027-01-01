@@ -11,6 +11,17 @@ export type { PermissionManagerConfig } from './permission-manager.js';
 export { extractShellOperations } from './shell-semantics.js';
 export type { ShellOperation } from './shell-semantics.js';
 export {
+  AUTO_DENIAL_ANTI_BYPASS_RULE,
+  AUTO_DENIAL_REPEATED_BLOCK_THRESHOLD,
+  AUTO_DENIAL_SAFE_CONTINUATION_RULE,
+  buildAutoDenialRecovery,
+  formatAutoDenialMessage,
+  type AutoDenialCategory,
+  type AutoDenialRecovery,
+  type AutoDenialRecoveryAction,
+  type BuildAutoDenialRecoveryInput,
+} from './auto-denial-recovery.js';
+export {
   applyAutoModeDecision,
   confirmAutomaticReviewOnAllow,
   decorateAutoModeFallbackConfirmation,

@@ -151,6 +151,40 @@ describe.skipIf(process.platform === 'win32')('PermissionDenied retry', () => {
     await expect(run([RETRY], fallback)).resolves.toBe(fallback);
   });
 
+  it('does not append the retry note when denial guidance says stop and wait', async () => {
+    const stopAndWait: AutoModeOutcome = {
+      ...BLOCKED,
+      denialRecovery: {
+        category: 'scope_or_authorization_block',
+        nextAction: 'stop_and_wait_for_user',
+        reason: 'classifier_blocked',
+        allowExactRetry: false,
+        repeatedBlock: true,
+        guidance:
+          'Denial category: scope_or_authorization_block (repeated block: 2 consecutive denials)',
+      },
+    };
+    await expect(run([RETRY], stopAndWait)).resolves.toBe(stopAndWait);
+  });
+
+  it('keeps the retry note when denial guidance allows an exact manual retry', async () => {
+    const retryExact: AutoModeOutcome = {
+      ...BLOCKED,
+      denialRecovery: {
+        category: 'scope_or_authorization_block',
+        nextAction: 'retry_exact_for_manual_approval',
+        reason: 'classifier_blocked',
+        allowExactRetry: true,
+        repeatedBlock: false,
+        guidance: 'Next action: retry_exact_for_manual_approval',
+      },
+    };
+    await expect(run([RETRY], retryExact)).resolves.toEqual({
+      ...retryExact,
+      errorMessage: `${retryExact.errorMessage}\n${PERMISSION_DENIED_RETRY_NOTE}`,
+    });
+  });
+
   it('keeps the denial when the hook system throws', async () => {
     const config = { getDisableAllHooks: () => false } as unknown as Config;
     const outcome = await runPermissionDeniedHooks(

@@ -37,6 +37,18 @@ export interface PermissionRuleSettings {
  */
 export interface AutoModeSettings {
   classifier?: {
+    /**
+     * Optional model override for the fast stage-1 classifier
+     * (model ID or `authType:modelId` selector). Falls back to `fastModel`,
+     * then the main session model when omitted or blank.
+     */
+    stage1Model?: string;
+    /**
+     * Optional model override for the stage-2 review classifier
+     * (model ID or `authType:modelId` selector). Falls back to `fastModel`,
+     * then the main session model when omitted or blank.
+     */
+    stage2Model?: string;
     timeouts?: {
       /** Stage-1 fast classifier timeout in milliseconds. */
       stage1Ms?: number;

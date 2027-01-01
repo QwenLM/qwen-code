@@ -652,6 +652,8 @@ function matchesSchemaFallbackArgs(
  * Options for the generateJson utility function.
  */
 export interface GenerateJsonOptions {
+  /** Report the actual route before a timeout can prevent onResponse. */
+  onRouteResolved?: (model: string, usesMainRoute: boolean) => void;
   onResponse?: (
     model: string,
     usage?: GenerateContentResponseUsageMetadata,
@@ -758,6 +760,11 @@ export class BaseLlmClient {
       model: requestModel,
       contextWindowSize: resolvedContextWindowSize,
     } = await this.resolveForModel(model);
+    options.onRouteResolved?.(
+      requestModel,
+      requestModel === this.config.getModel() &&
+        contentGeneratorConfig === this.config.getContentGeneratorConfig(),
+    );
     // Keep signatures in the payload: converters use them for route-specific
     // replay/demotion; budgetOutputTokensForWindow prices only wire-sent ones.
     const requestContents = slimCompactionInput(

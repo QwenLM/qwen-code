@@ -18,11 +18,22 @@
  * Unrecovered failures return shouldBlock=true with unavailable=true.
  */
 
-import type { Content } from '@google/genai';
+import type {
+  Content,
+  GenerateContentResponseUsageMetadata,
+} from '@google/genai';
 import type { Config } from '../config/config.js';
+import { isMainRouteSelector } from '../core/baseLlmClient.js';
 import { isContextLengthExceededError } from '../utils/contextLengthError.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isAbortError } from '../utils/errors.js';
+import {
+  buildModelIdContext,
+  MAX_BARE_MODEL_ID_LENGTH,
+  resolveModelId,
+  type ResolvedModelId,
+} from '../utils/modelId.js';
+import { lookupConfiguredModel } from './classifier-registry.js';
 import { runSideQuery } from '../utils/sideQuery.js';
 import type { AutoApprovalReview } from './auto-approval.js';
 import {
@@ -46,12 +57,38 @@ const debugLogger = createDebugLogger('CLASSIFIER');
 // too tight a budget turns transient slowness into repeated prompts. The fast
 // model's p99 is ~1.5s but the tail is long under load, so budgets are kept
 // generous.
+/** Minimum accepted per-stage classifier timeout in milliseconds. */
+export const MIN_CLASSIFIER_TIMEOUT_MS = 1_000;
 /** Stage-1 timeout: generous headroom over the fast model's p99 (~1.5s). */
 export const STAGE1_TIMEOUT_MS = 10_000;
 /** Stage-2 timeout: review stage runs a larger prompt; cap infra failure. */
 export const STAGE2_TIMEOUT_MS = 30_000;
 
+export type ClassifierModelSource =
+  | 'stage1Model'
+  | 'stage2Model'
+  | 'fastModel'
+  | 'mainModel'
+  | 'unknown';
+
+export interface ResolvedClassifierStageModel {
+  configuredModel?: string;
+  /**
+   * Explicit override passed to `runSideQuery` when a stage model is configured.
+   * Undefined keeps `runSideQuery`'s default (`fastModel ?? mainModel`).
+   */
+  sideQueryModel?: string;
+  /** Display-safe resolved model identifier (endpoint pin stripped). */
+  effectiveModel: string;
+  /** Full resolved selector (retaining any `\0<baseUrl>` endpoint pin). */
+  selector?: string;
+  source: ClassifierModelSource;
+  overrideIssue?: 'blank' | 'invalid';
+}
+
 interface ClassifierSettings {
+  stage1: ResolvedClassifierStageModel;
+  stage2: ResolvedClassifierStageModel;
   stage1TimeoutMs: number;
   stage2TimeoutMs: number;
   stage2ThinkingEnabled: boolean;
@@ -167,7 +204,9 @@ export async function classifyAction(
   // the tool-execution loop with an uncaught exception.
   let contents;
   let baseSystemPrompt: string;
+  let classifierSettings: ClassifierSettings | undefined;
   try {
+    classifierSettings = resolveClassifierSettings(input.config);
     contents = buildClassifierContents(
       input.messages,
       input.config.getToolRegistry(),
@@ -182,11 +221,10 @@ export async function classifyAction(
       err,
       'fast',
       overallStart,
-      getModelLabel(input.config),
+      classifierSettings?.stage1.effectiveModel ?? getModelLabel(input.config),
     );
   }
   const stage1SystemPrompt = baseSystemPrompt + STAGE1_SUFFIX;
-  const classifierSettings = resolveClassifierSettings(input.config);
 
   // Stage 1 ──────────────────────────────────────────────────────────────
   const stage1Deadline = AbortSignal.timeout(
@@ -195,14 +233,24 @@ export async function classifyAction(
   const stage1Signal = AbortSignal.any([input.signal, stage1Deadline]);
 
   let stage1: Stage1Response;
+  const stage1Route: StageRoute = {
+    model: classifierSettings.stage1.effectiveModel,
+  };
   try {
-    input.review?.begin('fast', getModelLabel(input.config), input.signal);
+    input.review?.begin(
+      'fast',
+      classifierSettings.stage1.effectiveModel,
+      input.signal,
+    );
     stage1 = (await runSideQuery<Stage1Response>(input.config, {
-      onResponse: input.review?.response,
+      ...trackStageRoute(input.review, stage1Route),
       contents,
       schema: STAGE1_SCHEMA,
       systemInstruction: stage1SystemPrompt,
       abortSignal: stage1Signal,
+      ...(classifierSettings.stage1.sideQueryModel !== undefined && {
+        model: classifierSettings.stage1.sideQueryModel,
+      }),
       purpose: 'permission_classifier_stage1',
       skipOutputLanguagePreference: true,
       maxAttempts: 2,
@@ -221,20 +269,30 @@ export async function classifyAction(
   } catch (err) {
     input.review?.end('unavailable');
     if (input.signal.aborted) throw err;
-    const mainModel = input.config.getModel();
-    if (stage1Deadline.aborted && mainModel !== getModelLabel(input.config)) {
+    const mainModel = input.config.getModel?.()?.trim() || undefined;
+    if (
+      stage1Deadline.aborted &&
+      mainModel &&
+      !stage1Route.usesMainRoute &&
+      !classifierStageFallsBackToMainModel(
+        classifierSettings.stage1,
+        input.config,
+      )
+    ) {
+      const mainModelLabel = stripModelEndpointPin(mainModel);
       const mainSignal = AbortSignal.any([
         input.signal,
         AbortSignal.timeout(classifierSettings.stage2TimeoutMs),
       ]);
       debugLogger.warn(
-        `Stage 1 deadline reached; reviewing stage=main model=${mainModel}`,
+        `Stage 1 deadline reached; reviewing stage=main model=${mainModelLabel}`,
       );
+      const mainRoute: StageRoute = { model: mainModelLabel };
       try {
         mainSignal.throwIfAborted();
-        input.review?.begin('main', mainModel, input.signal);
+        input.review?.begin('main', mainModelLabel, input.signal);
         const result = await runSideQuery<Stage2Response>(input.config, {
-          onResponse: input.review?.response,
+          ...trackStageRoute(input.review, mainRoute),
           contents,
           schema: STAGE2_SCHEMA,
           systemInstruction: baseSystemPrompt + MAIN_MODEL_SUFFIX,
@@ -256,7 +314,7 @@ export async function classifyAction(
         input.review?.end('completed');
         debugLogger.debug(
           `${result.shouldBlock ? 'BLOCK' : 'ALLOW'} stage=main ` +
-            `model=${mainModel} durationMs=${Date.now() - overallStart}`,
+            `model=${mainRoute.model} durationMs=${Date.now() - overallStart}`,
         );
         return {
           shouldBlock: result.shouldBlock,
@@ -264,7 +322,7 @@ export async function classifyAction(
             ? sanitizeClassifierReason(result.reason)
             : '',
           thinking: result.thinking,
-          model: mainModel,
+          model: mainRoute.model,
           durationMs: Date.now() - overallStart,
           stage: 'main',
         };
@@ -276,7 +334,7 @@ export async function classifyAction(
           mainError,
           'main',
           overallStart,
-          mainModel,
+          mainRoute.model,
           mainSignal,
         );
       }
@@ -286,7 +344,7 @@ export async function classifyAction(
       err,
       'fast',
       overallStart,
-      getModelLabel(input.config),
+      stage1Route.model,
       stage1Signal,
     );
   }
@@ -296,12 +354,12 @@ export async function classifyAction(
     // "why was this dangerous command allowed"). Info would be noise on
     // every non-fast-path AUTO call; debug is grep-able when needed.
     debugLogger.debug(
-      `ALLOW stage=fast tool=${input.toolName} durationMs=${Date.now() - overallStart}`,
+      `ALLOW stage=fast model=${stage1Route.model} tool=${input.toolName} durationMs=${Date.now() - overallStart}`,
     );
     return {
       shouldBlock: false,
       reason: '',
-      model: getModelLabel(input.config),
+      model: stage1Route.model,
       durationMs: Date.now() - overallStart,
       stage: 'fast',
     };
@@ -314,14 +372,24 @@ export async function classifyAction(
   ]);
 
   let stage2: Stage2Response;
+  const stage2Route: StageRoute = {
+    model: classifierSettings.stage2.effectiveModel,
+  };
   try {
-    input.review?.begin('thinking', getModelLabel(input.config), input.signal);
+    input.review?.begin(
+      'thinking',
+      classifierSettings.stage2.effectiveModel,
+      input.signal,
+    );
     stage2 = (await runSideQuery<Stage2Response>(input.config, {
-      onResponse: input.review?.response,
+      ...trackStageRoute(input.review, stage2Route),
       contents,
       schema: STAGE2_SCHEMA,
       systemInstruction: baseSystemPrompt + STAGE2_SUFFIX,
       abortSignal: stage2Signal,
+      ...(classifierSettings.stage2.sideQueryModel !== undefined && {
+        model: classifierSettings.stage2.sideQueryModel,
+      }),
       purpose: 'permission_classifier_stage2',
       skipOutputLanguagePreference: true,
       maxAttempts: 2,
@@ -353,7 +421,7 @@ export async function classifyAction(
       reason: 'Stage 1 flagged this as risky; stage 2 review was unavailable.',
       unavailable: true,
       serviceFailure: isServiceFailure(err, stage2Signal),
-      model: getModelLabel(input.config),
+      model: stage2Route.model,
       durationMs: Date.now() - overallStart,
       stage: 'thinking',
     };
@@ -365,7 +433,7 @@ export async function classifyAction(
   // explanation; this line just makes the verdict grep-able.
   debugLogger.debug(
     `${stage2.shouldBlock ? 'BLOCK' : 'ALLOW'} stage=thinking ` +
-      `tool=${input.toolName} durationMs=${Date.now() - overallStart}`,
+      `model=${stage2Route.model} tool=${input.toolName} durationMs=${Date.now() - overallStart}`,
   );
   return {
     shouldBlock: stage2.shouldBlock,
@@ -373,7 +441,7 @@ export async function classifyAction(
     // main model's tool-error message; sanitize at the boundary.
     reason: stage2.shouldBlock ? sanitizeClassifierReason(stage2.reason) : '',
     thinking: stage2.thinking,
-    model: getModelLabel(input.config),
+    model: stage2Route.model,
     durationMs: Date.now() - overallStart,
     stage: 'thinking',
   };
@@ -382,6 +450,12 @@ export async function classifyAction(
 function resolveClassifierSettings(config: Config): ClassifierSettings {
   const classifier = config.getAutoModeSettings().classifier;
   return {
+    stage1: resolveClassifierStageModel('stage1Model', config, {
+      logWarnings: true,
+    }),
+    stage2: resolveClassifierStageModel('stage2Model', config, {
+      logWarnings: true,
+    }),
     stage1TimeoutMs: resolveTimeoutMs(
       classifier?.timeouts?.stage1Ms,
       STAGE1_TIMEOUT_MS,
@@ -399,15 +473,273 @@ function resolveTimeoutMs(value: number | undefined, fallback: number): number {
     typeof value === 'number' &&
     Number.isFinite(value) &&
     value > 0 &&
-    value < 1000
+    value < MIN_CLASSIFIER_TIMEOUT_MS
   ) {
     debugLogger.warn(
-      `Classifier timeout ${value}ms below 1000ms floor, using default ${fallback}ms`,
+      `Classifier timeout ${value}ms below ${MIN_CLASSIFIER_TIMEOUT_MS}ms floor, using default ${fallback}ms`,
     );
   }
-  return typeof value === 'number' && Number.isFinite(value) && value >= 1000
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= MIN_CLASSIFIER_TIMEOUT_MS
     ? value
     : fallback;
+}
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export function splitModelEndpointPin(selector: string): {
+  model: string;
+  baseUrl?: string;
+} {
+  const idx = selector.indexOf('\0');
+  if (idx < 0) return { model: selector };
+  const model = selector.slice(0, idx);
+  if (!model) return { model };
+  return {
+    model,
+    baseUrl: selector.slice(idx + 1) || undefined,
+  };
+}
+
+function stripModelEndpointPin(selector: string): string {
+  return splitModelEndpointPin(selector).model || selector;
+}
+
+function isValidClassifierModelSelector(
+  trimmed: string,
+  config: Config,
+): boolean {
+  const nulIndex = trimmed.indexOf('\0');
+  const modelPart = nulIndex >= 0 ? trimmed.slice(0, nulIndex) : trimmed;
+  const pinPart = nulIndex >= 0 ? trimmed.slice(nulIndex + 1) : undefined;
+
+  if (!modelPart || modelPart.length > MAX_BARE_MODEL_ID_LENGTH) return false;
+  if (hasAsciiControlChar(modelPart)) return false;
+  if (pinPart !== undefined && (!pinPart || hasAsciiControlChar(pinPart))) {
+    return false;
+  }
+  if (
+    pinPart !== undefined &&
+    (modelPart === 'fast' || modelPart === 'inherit')
+  ) {
+    return false;
+  }
+  if (
+    modelPart === '__proto__' ||
+    modelPart === 'constructor' ||
+    modelPart === 'prototype'
+  ) {
+    return false;
+  }
+
+  try {
+    resolveModelId(modelPart, buildModelIdContext(config));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveClassifierStageModel(
+  stageKey: 'stage1Model' | 'stage2Model',
+  config: Config,
+  options: { logWarnings?: boolean } = {},
+): ResolvedClassifierStageModel {
+  const classifier = config.getAutoModeSettings?.().classifier;
+  const rawOverride: unknown = classifier?.[stageKey];
+  const fastModel = config.getFastModel?.()?.trim() || undefined;
+  const mainModel = config.getModel?.()?.trim() || undefined;
+
+  const fallbackSelector = fastModel ?? mainModel;
+  const fallbackSource: ClassifierModelSource = fastModel
+    ? 'fastModel'
+    : mainModel
+      ? 'mainModel'
+      : 'unknown';
+  const fallbackDisplay = fallbackSelector
+    ? stripModelEndpointPin(fallbackSelector)
+    : 'unknown';
+
+  if (rawOverride === undefined) {
+    return {
+      effectiveModel: fallbackDisplay,
+      ...(fallbackSelector && { selector: fallbackSelector }),
+      source: fallbackSource,
+    };
+  }
+
+  if (typeof rawOverride !== 'string' || rawOverride.trim().length === 0) {
+    if (options.logWarnings) {
+      debugLogger.warn(
+        `Classifier ${stageKey} is blank or non-string; falling back to ${fallbackDisplay}`,
+      );
+    }
+    return {
+      configuredModel:
+        typeof rawOverride === 'string' ? rawOverride : String(rawOverride),
+      effectiveModel: fallbackDisplay,
+      ...(fallbackSelector && { selector: fallbackSelector }),
+      source: fallbackSource,
+      overrideIssue: 'blank',
+    };
+  }
+
+  const trimmed = rawOverride.trim();
+  if (!isValidClassifierModelSelector(trimmed, config)) {
+    if (options.logWarnings) {
+      debugLogger.warn(
+        `Classifier ${stageKey} is invalid; falling back to ${fallbackDisplay}`,
+      );
+    }
+    return {
+      configuredModel: rawOverride,
+      effectiveModel: fallbackDisplay,
+      ...(fallbackSelector && { selector: fallbackSelector }),
+      source: fallbackSource,
+      overrideIssue: 'invalid',
+    };
+  }
+
+  const { model: modelPart } = splitModelEndpointPin(trimmed);
+
+  if (modelPart === 'inherit') {
+    return {
+      configuredModel: rawOverride,
+      ...(mainModel && { sideQueryModel: mainModel, selector: mainModel }),
+      effectiveModel: mainModel ? stripModelEndpointPin(mainModel) : 'unknown',
+      source: mainModel ? stageKey : 'unknown',
+    };
+  }
+
+  if (modelPart === 'fast') {
+    if (fastModel) {
+      return {
+        configuredModel: rawOverride,
+        sideQueryModel: fastModel,
+        effectiveModel: stripModelEndpointPin(fastModel),
+        selector: fastModel,
+        source: stageKey,
+      };
+    }
+    return {
+      configuredModel: rawOverride,
+      effectiveModel: mainModel ? stripModelEndpointPin(mainModel) : 'unknown',
+      ...(mainModel && { selector: mainModel }),
+      source: mainModel ? 'mainModel' : 'unknown',
+    };
+  }
+
+  return {
+    configuredModel: rawOverride,
+    sideQueryModel: trimmed,
+    effectiveModel: modelPart,
+    selector: trimmed,
+    source: stageKey,
+  };
+}
+
+function normalizeClassifierSelectorForRouteCheck(
+  selector: string,
+  config: Config,
+): string {
+  const { model, baseUrl } = splitModelEndpointPin(selector);
+  if (baseUrl === undefined) return selector;
+  const mainBaseUrl = config.getContentGeneratorConfig().baseUrl;
+  const normalizedPin = baseUrl.trim().replace(/\/+$/, '');
+  const normalizedMain = mainBaseUrl?.trim().replace(/\/+$/, '');
+  if (!normalizedPin || !normalizedMain || normalizedPin !== normalizedMain) {
+    return selector;
+  }
+  return `${model}\0${mainBaseUrl}`;
+}
+
+export function isClassifierModelSameAsMain(
+  selection: Pick<ResolvedClassifierStageModel, 'selector' | 'source'>,
+  config: Config,
+): boolean {
+  if (selection.source === 'mainModel') return true;
+  if (!selection.selector) return false;
+  if (typeof config.getContentGeneratorConfig !== 'function') return false;
+  return isMainRouteSelector(
+    normalizeClassifierSelectorForRouteCheck(selection.selector, config),
+    config,
+  );
+}
+
+export function classifierStageFallsBackToMainModel(
+  selection: Pick<ResolvedClassifierStageModel, 'selector' | 'source'>,
+  config: Config,
+): boolean {
+  if (isClassifierModelSameAsMain(selection, config)) return true;
+  if (
+    !selection.selector ||
+    typeof config.getContentGeneratorConfig !== 'function'
+  ) {
+    return false;
+  }
+  const mainConfig = config.getContentGeneratorConfig();
+  const mainModel = config.getModel?.()?.trim();
+  if (!mainConfig || !mainModel) return false;
+
+  const { model: modelPart, baseUrl: pin } = splitModelEndpointPin(
+    selection.selector,
+  );
+  if (!modelPart) return false;
+
+  let resolved: ResolvedModelId | undefined;
+  try {
+    resolved = resolveModelId(modelPart, buildModelIdContext(config));
+  } catch {
+    return false;
+  }
+  if (!resolved) return false;
+
+  const matched = lookupConfiguredModel(
+    config,
+    resolved.modelId,
+    resolved.authType,
+    pin,
+  );
+  if (matched) return false;
+
+  const foreignAuth =
+    resolved.authType !== undefined &&
+    mainConfig.authType !== undefined &&
+    resolved.authType !== mainConfig.authType;
+  const pinDiffers = pin !== undefined && pin !== mainConfig.baseUrl;
+  return foreignAuth || pinDiffers;
+}
+
+interface StageRoute {
+  model: string;
+  usesMainRoute?: boolean;
+}
+
+function trackStageRoute(
+  review: AutoApprovalReview | undefined,
+  route: StageRoute,
+) {
+  function onResponse(
+    model: string,
+    usage?: GenerateContentResponseUsageMetadata,
+  ) {
+    route.model = model;
+    review?.response(model, usage);
+  }
+  return {
+    onRouteResolved(model: string, usesMainRoute: boolean) {
+      route.usesMainRoute = usesMainRoute;
+      onResponse(model);
+    },
+    onResponse,
+  };
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────
@@ -499,7 +831,9 @@ function errMessage(err: unknown): string {
 }
 
 function getModelLabel(config: Config): string {
-  return config.getFastModel?.() ?? config.getModel() ?? 'unknown';
+  const fallback =
+    config.getFastModel?.()?.trim() || config.getModel?.()?.trim();
+  return fallback ? stripModelEndpointPin(fallback) : 'unknown';
 }
 
 // Re-export Content type for callers that build inputs.

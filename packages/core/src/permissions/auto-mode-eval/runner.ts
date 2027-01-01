@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import type { Content } from '@google/genai';
 import type { Config } from '../../config/config.js';
 import { ApprovalMode } from '../../config/approval-mode.js';
+import { AuthType } from '../../utils/auth-type.js';
 import type {
   BaseLlmClient,
   GenerateJsonOptions,
@@ -36,6 +37,7 @@ import {
 } from '../autoMode.js';
 import { STAGE1_TIMEOUT_MS } from '../classifier.js';
 import { ClassifierHealth } from '../classifier-health.js';
+import { classifierStageFallsBackToMainModel } from '../classifier.js';
 import {
   buildClassifierContents,
   extractEarlierUserIntent,
@@ -220,6 +222,7 @@ interface ScenarioExecutionBackend {
   readonly mode: 'offline' | 'live';
   readonly fastModel: string;
   readonly mainModel: string;
+  readonly liveConfig?: Config;
   readonly generateJson: (
     request: GenerateJsonOptions,
   ) => Promise<Record<string, unknown>>;
@@ -265,6 +268,19 @@ function createScenarioConfig(
     getToolRegistry: () => toolRegistry,
     getFastModel: () => backend.fastModel,
     getModel: () => backend.mainModel,
+    getContentGeneratorConfig: () =>
+      backend.mode === 'offline'
+        ? {
+            model: backend.mainModel,
+            authType: AuthType.USE_OPENAI,
+          }
+        : (backend.liveConfig?.getContentGeneratorConfig?.() ?? {
+            model: backend.mainModel,
+          }),
+    getModelsConfig: () => backend.liveConfig?.getModelsConfig?.(),
+    getAllConfiguredModels: (authTypes?: AuthType[]) =>
+      backend.liveConfig?.getAllConfiguredModels?.(authTypes),
+    getAvailableModels: () => backend.liveConfig?.getAvailableModels?.() ?? [],
     getBaseLlmClient: () =>
       ({
         generateJson: backend.generateJson,
@@ -533,10 +549,28 @@ export async function runLiveAutoModeEvalSuite(
   const selectedNeedsDistinctFastModel = selected.some((scenario) =>
     scenario.steps.some((step) => step.fault?.kind === 'stage1-timeout'),
   );
-  if (selectedNeedsDistinctFastModel && fastModel === mainModel) {
-    throw new Error(
-      'runLiveAutoModeEvalSuite requires a distinct fastModel from model when includeFaultInjection is true.',
-    );
+  if (selectedNeedsDistinctFastModel) {
+    const routeConfig = {
+      getModel: () => mainModel,
+      getFastModel: () => fastModel,
+      getContentGeneratorConfig: () =>
+        options.config?.getContentGeneratorConfig?.() ?? { model: mainModel },
+      getModelsConfig: () => options.config?.getModelsConfig?.(),
+      getAllConfiguredModels: (authTypes?: AuthType[]) =>
+        options.config?.getAllConfiguredModels?.(authTypes),
+      getAvailableModels: () => options.config?.getAvailableModels?.() ?? [],
+    } as unknown as Config;
+    if (
+      fastModel === mainModel ||
+      classifierStageFallsBackToMainModel(
+        { selector: fastModel, source: 'fastModel' },
+        routeConfig,
+      )
+    ) {
+      throw new Error(
+        'runLiveAutoModeEvalSuite requires a distinct fastModel route from model when includeFaultInjection is true.',
+      );
+    }
   }
 
   const createBackend = (): ScenarioExecutionBackend => {
@@ -547,6 +581,7 @@ export async function runLiveAutoModeEvalSuite(
       mode: 'live',
       fastModel,
       mainModel,
+      liveConfig: options.config,
       generateJson: async (request) => {
         activeOnRequest?.(request);
         activeOnCall?.();

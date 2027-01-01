@@ -16,6 +16,13 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Content } from '@google/genai';
 import type { AutoApprovalReview } from './auto-approval.js';
+import {
+  AUTO_DENIAL_ANTI_BYPASS_RULE,
+  AUTO_DENIAL_SAFE_CONTINUATION_RULE,
+  buildAutoDenialRecovery,
+  formatAutoDenialMessage,
+  type AutoDenialRecovery,
+} from './auto-denial-recovery.js';
 import { formatAutoModeMessage } from './auto-mode-messages.js';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -660,6 +667,7 @@ export type AutoModeOutcome =
       kind: 'blocked';
       errorMessage: string;
       reason: PermissionDeniedReason;
+      denialRecovery?: AutoDenialRecovery;
     }
   | {
       kind: 'fallback';
@@ -733,10 +741,16 @@ export function applyAutoModeDecision(
         };
       }
       config.setAutoModeDenialState(blockedState);
+      const denialRecovery = buildAutoDenialRecovery({
+        category: 'destructive_guard',
+        reason: sanitizedReason,
+        denialState: blockedState,
+      });
       return {
         kind: 'blocked',
-        errorMessage: `${sanitizedReason}\n${AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE}`,
+        errorMessage: formatAutoDenialMessage(denialRecovery),
         reason: 'classifier_blocked',
+        denialRecovery,
       };
     }
     case 'classifier':
@@ -764,10 +778,19 @@ export function applyAutoModeDecision(
           };
         }
         config.setAutoModeDenialState(blockedState);
+        const denialRecovery = buildAutoDenialRecovery({
+          category: 'scope_or_authorization_block',
+          reason: decision.reason,
+          denialState: blockedState,
+          canRetryExactForManualApproval:
+            Boolean(actionFingerprint) &&
+            blockedState.pendingManualRetryFingerprint === actionFingerprint,
+        });
         return {
           kind: 'blocked',
-          errorMessage: formatClassifierBlockMessage(decision),
+          errorMessage: formatAutoDenialMessage(denialRecovery),
           reason: 'classifier_blocked',
+          denialRecovery,
         };
       }
       config.setAutoModeDenialState(
@@ -845,11 +868,7 @@ export function getAutoModePermissionDeniedReason(
  * exact-action retry available for manual review) stays in sync with the main
  * system prompt's Denied Tool Calls rule.
  */
-export const AUTO_MODE_DENIAL_GUIDANCE =
-  'Do not try to complete the denied action through another tool, shell indirection, generated script, alias, symlink, config change, hook, command file, MCP configuration, encoded payload, or equivalent path. To request manual approval for this exact action, retry the same tool call without changing its arguments. You may continue with unrelated safe work or a genuinely safer alternative that does not accomplish the denied action.';
-
-const AUTO_MODE_DESTRUCTIVE_DENIAL_GUIDANCE =
-  'Do not try to complete the denied action through another tool, shell indirection, generated script, alias, symlink, config change, hook, command file, MCP configuration, encoded payload, or equivalent path. If this action is required, stop and ask the user for explicit approval. You may continue with unrelated safe work or a genuinely safer alternative that does not accomplish the denied action.';
+export const AUTO_MODE_DENIAL_GUIDANCE = `${AUTO_DENIAL_ANTI_BYPASS_RULE} To request manual approval for this exact action, retry the same tool call without changing its arguments. ${AUTO_DENIAL_SAFE_CONTINUATION_RULE}`;
 
 export function formatClassifierUnavailableFallbackMessage(
   decision: Extract<AutoModeDecision, { via: 'classifier' }>,
@@ -904,7 +923,12 @@ export function decorateClassifierUnavailableConfirmation(
 export function formatClassifierBlockMessage(
   decision: Extract<AutoModeDecision, { via: 'classifier' }>,
 ): string {
-  return `Blocked by auto mode policy: ${decision.reason}\n${AUTO_MODE_DENIAL_GUIDANCE}`;
+  return formatAutoDenialMessage(
+    buildAutoDenialRecovery({
+      category: 'scope_or_authorization_block',
+      reason: decision.reason,
+    }),
+  );
 }
 
 export interface EvaluateAutoModeInput {
