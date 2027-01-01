@@ -220,7 +220,7 @@ export function agentTools(state: BridgeState): any[] {
         // Leave an answered blocking prompt open for queued SSE chunks.
         // Still forward the cancellation, even while the handler drains.
         if (!collector?.legacyAnswerReady) {
-          interruptPromptCollector(collector, 'cancel');
+          interruptPromptCollector(collector);
         }
         // Best-effort cancel — must not prevent collector resolution
         try {

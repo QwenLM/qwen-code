@@ -43,7 +43,7 @@ export interface PromptCollector {
   promise: Promise<void>;
   resolved: boolean;
   /** Events received before the prompt response identifies its turn. */
-  pendingEvents?: Array<DaemonEvent | null | 'cancel'>;
+  pendingEvents?: Array<DaemonEvent | null>;
   /** Present for a nonblocking daemon response; terminals must match it. */
   promptId?: string;
   result?: PromptResult;

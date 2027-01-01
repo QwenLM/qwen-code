@@ -342,15 +342,31 @@ it('waits for the persistent subscription to be accepted before admitting a prom
   }
 });
 
-it('keeps a blocking reply when EOF follows its answer before HTTP returns', async () => {
+async function expectBlockingReply(
+  run: ReturnType<typeof start>,
+  response: string,
+  interrupted: boolean,
+) {
+  const result = await run.result;
+  const payload = JSON.parse(result.content[0]!.text);
+  if (interrupted) {
+    expect(result.isError).toBe(true);
+    expect(payload).toMatchObject({
+      response,
+      stop_reason: 'interrupted',
+      warning: expect.stringContaining('closed'),
+    });
+  } else {
+    expect(result.isError).not.toBe(true);
+    expect(payload).toMatchObject({ response, stop_reason: 'end_turn' });
+    expect(payload).not.toHaveProperty('warning');
+  }
+}
+
+it('marks a blocking answer interrupted when EOF precedes the HTTP reply', async () => {
   const run = start({ blocking: true, acceptAfterTerminal: true });
   try {
-    const result = await run.result;
-    expect(result.isError).not.toBe(true);
-    expect(JSON.parse(result.content[0]!.text)).toMatchObject({
-      response: 'completed answer',
-      stop_reason: 'end_turn',
-    });
+    await expectBlockingReply(run, 'completed answer', true);
   } finally {
     stopEventStream(run.state, 'session');
   }
@@ -365,10 +381,10 @@ it.each([false, true])(
       acceptAfterTerminal,
     });
     try {
-      const result = await run.result;
-      expect(result.isError).not.toBe(true);
-      expect(JSON.parse(result.content[0]!.text).response).toBe(
+      await expectBlockingReply(
+        run,
         'round onefinal answer',
+        acceptAfterTerminal,
       );
     } finally {
       stopEventStream(run.state, 'session');
@@ -385,10 +401,10 @@ it.each([true, false])(
       acceptAfterTerminal,
     });
     try {
-      const result = await run.result;
-      expect(result.isError).not.toBe(true);
-      expect(JSON.parse(result.content[0]!.text).response).toBe(
+      await expectBlockingReply(
+        run,
         'subagent textmain answer',
+        acceptAfterTerminal,
       );
     } finally {
       stopEventStream(run.state, 'session');
@@ -420,24 +436,13 @@ it.each(['eof', 'error', 'disconnect', 'cleanup', 'cancel'] as const)(
             expect(cancel).toHaveBeenCalledWith('session');
             run.tail.resolve();
           }
-          const result = await run.result;
-          const payload = JSON.parse(result.content[0]!.text);
-          if (acceptAfterTerminal && legacyMode !== 'eof') {
-            expect(result.isError).toBe(true);
-            expect(payload).toMatchObject({
-              response: 'round one',
-              stop_reason: 'interrupted',
-              warning: expect.stringContaining('closed'),
-            });
-            continue;
-          }
-          expect(result.isError).not.toBe(true);
-          expect(payload).toMatchObject({
-            response:
-              legacyMode === 'cancel' ? 'round onefinal answer' : 'round one',
-            stop_reason: 'end_turn',
-          });
-          expect(payload).not.toHaveProperty('warning');
+          await expectBlockingReply(
+            run,
+            legacyMode === 'cancel' && !acceptAfterTerminal
+              ? 'round onefinal answer'
+              : 'round one',
+            acceptAfterTerminal,
+          );
         } finally {
           run.tail.resolve();
           stopEventStream(run.state, 'session');
@@ -458,12 +463,7 @@ it.each(['goal', 'attribution'] as const)(
         trailer,
       });
       try {
-        const result = await run.result;
-        expect(result.isError).not.toBe(true);
-        expect(JSON.parse(result.content[0]!.text)).toMatchObject({
-          response: 'round one',
-          stop_reason: 'end_turn',
-        });
+        await expectBlockingReply(run, 'round one', acceptAfterTerminal);
       } finally {
         stopEventStream(run.state, 'session');
       }

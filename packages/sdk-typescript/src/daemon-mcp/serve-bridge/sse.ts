@@ -47,20 +47,15 @@ export function createPromptCollector(
 /** Preserve the first terminal outcome of a prompt collector. */
 export function interruptPromptCollector(
   collector: PromptCollector | null | undefined,
-  cause: 'cancel' | null = null,
 ): void {
   if (!collector || collector.completed || collector.interrupted) return;
   if (collector.pendingEvents) {
-    collector.pendingEvents.push(cause);
+    collector.pendingEvents.push(null);
     return;
   }
-  // A clean EOF can follow the answer before the HTTP reply arrives. A
-  // cancellation or failure before that reply can instead cut off a later
-  // round: usage is emitted per round, not just at the end of the turn.
-  if (
-    collector.legacyAnswerReady &&
-    (cause === null || collector.legacyDraining)
-  ) {
+  // Usage is emitted per round. Even clean EOF can cut off another round
+  // until the blocking HTTP reply confirms the end of the turn.
+  if (collector.legacyAnswerReady && collector.legacyDraining) {
     completePromptCollector(collector);
     return;
   }
@@ -77,8 +72,8 @@ export function bindPromptCollector(
   collector.pendingEvents = undefined;
   collector.promptId = promptId;
   for (const event of pending) {
-    if (event === 'cancel' || event === null) {
-      interruptPromptCollector(collector, event);
+    if (event === null) {
+      interruptPromptCollector(collector);
     } else {
       collectPromptEvent(collector, event);
     }
@@ -138,7 +133,7 @@ function collectPromptEvent(
     return;
   }
   if (error) {
-    interruptPromptCollector(collector, 'cancel');
+    interruptPromptCollector(collector);
     return;
   }
   const content = update?.['content'] as Record<string, unknown> | undefined;
@@ -259,8 +254,6 @@ export function startEventStream(state: BridgeState, sessionId: string): void {
         collectPromptEvent(stream.activeCollector, event);
       }
     } catch (err) {
-      // A failed connection is not a clean EOF during pending replay.
-      interruptPromptCollector(stream.activeCollector, 'cancel');
       // Log unexpected SSE disconnections (skip AbortError from intentional close)
       if (!(err instanceof Error && err.name === 'AbortError')) {
         const detail = err instanceof Error ? err.message : String(err);
@@ -271,10 +264,7 @@ export function startEventStream(state: BridgeState, sessionId: string): void {
     } finally {
       markReady();
       // Resolve any pending collector so prompt doesn't hang on disconnect
-      interruptPromptCollector(
-        stream.activeCollector,
-        abortCtrl.signal.aborted ? 'cancel' : null,
-      );
+      interruptPromptCollector(stream.activeCollector);
       // Only delete if this is still our stream (not replaced by startEventStream)
       if (state.eventStreams.get(sessionId) === stream) {
         state.eventStreams.delete(sessionId);
@@ -295,7 +285,7 @@ export function stopEventStream(state: BridgeState, sessionId: string): void {
   if (stream) {
     stream.abortCtrl.abort();
     // Resolve any pending collector so prompt doesn't hang
-    interruptPromptCollector(stream.activeCollector, 'cancel');
+    interruptPromptCollector(stream.activeCollector);
     state.eventStreams.delete(sessionId);
   }
 }
