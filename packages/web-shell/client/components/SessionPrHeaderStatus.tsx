@@ -48,6 +48,7 @@ import {
 } from './sidebar/SessionDetailsTooltip';
 import { dismissSessionDetailsHover } from './sidebar/sidebar-hover-suppression';
 import { SessionStackSyncCard } from './sidebar/SessionStackSyncCard';
+import type { StackSyncFollowUpHandler } from './sidebar/session-pr-stack-context';
 import {
   createSessionPrWorkspaceBindings,
   type SessionPrActionHandlers,
@@ -234,10 +235,7 @@ interface SessionPrHeaderStatusProps {
   /** Absent on hosts that cannot force a daemon-side PR re-read. */
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   /** Absent on hosts that cannot send a follow-up; the stack card then stays out. */
-  onSendSyncFollowUp?: (
-    targetSessionId: string,
-    prompt: string,
-  ) => Promise<void>;
+  onSendSyncFollowUp?: StackSyncFollowUpHandler;
 }
 
 function SessionPrHeaderStatusWithWorkspace({
@@ -715,10 +713,7 @@ export function renderSessionPrHeaderStatus(
     prActions?: SessionPrActionHandlers;
     prDetails?: SessionDetailsContentProps['details'];
     onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
-    onSendSyncFollowUp?: (
-      targetSessionId: string,
-      prompt: string,
-    ) => Promise<void>;
+    onSendSyncFollowUp?: StackSyncFollowUpHandler;
   },
 ) {
   if (!session) return undefined;

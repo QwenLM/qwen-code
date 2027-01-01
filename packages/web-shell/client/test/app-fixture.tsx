@@ -1330,6 +1330,9 @@ const {
         typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
       > | null,
       onOpenGitPrs: undefined as ((workspaceCwd: string) => void) | undefined,
+      sendStackSyncFollowUp: undefined as
+        | import('../components/sidebar/session-pr-stack-context').StackSyncFollowUpHandler
+        | undefined,
       openPrConsole: undefined as
         | import('../components/SessionPrBadge').OpenPrConsoleHandler
         | undefined,
@@ -2783,6 +2786,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
     '../components/autofixPr/AutofixPrContext'
   );
   const prConsoleContext = await import('../components/SessionPrBadge');
+  const stackContext = await import(
+    '../components/sidebar/session-pr-stack-context'
+  );
   const actual =
     await importOriginal<
       typeof import('../components/sidebar/WebShellSidebar')
@@ -2879,6 +2885,8 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       // to let tests drive the production in-session dispatch and its catch.
       testState.autofixCtx = autofixContext.useAutofixPrOptional();
       testState.openPrConsole = prConsoleContext.usePrConsoleOpener();
+      testState.sendStackSyncFollowUp =
+        stackContext.useStackSyncFollowUpHandler();
       // Expose the Daemon Status / Session Overview openers so tests can
       // exercise those activePanel branches (neither has a slash command).
       return React.createElement(
@@ -5151,6 +5159,7 @@ beforeEach(() => {
   testState.latestChannelsManagerProps = null;
   testState.onOpenGitPrs = undefined;
   testState.openPrConsole = undefined;
+  testState.sendStackSyncFollowUp = undefined;
   testState.onOpenWorkspaceManagement = undefined;
   testState.latestToolApprovalKeyboardActive = null;
   testState.toolApprovalKeyboardActiveHistory = [];

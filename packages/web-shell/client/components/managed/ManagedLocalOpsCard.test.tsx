@@ -1046,4 +1046,60 @@ describe('ManagedLocalOpsCard', () => {
       vi.useRealTimers();
     }
   });
+
+  it('labels durable worker record formats clearly in chip tooltips and passes cliVersion to standalone fleet', async () => {
+    const base = makeStatus();
+    const statusWithFormats = makeStatus({
+      runtime: { cliVersion: '0.35.1', javaVersion: '21.0.5' },
+      workers: {
+        ...base.workers,
+        items: [
+          { ...base.workers.items[0]!, id: 'w-1', pid: 5101, version: 1 },
+          { ...base.workers.items[0]!, id: 'w-2', pid: 5102, version: 2 },
+        ],
+      },
+    });
+    const request = vi.fn(async (path: string) => {
+      if (path === '/managed/local/ops/status')
+        return Response.json(statusWithFormats);
+      if (path === '/v1/personal-workers/nodes') {
+        return Response.json({
+          nodes: [
+            {
+              nodeId: 'fleet_old',
+              displayName: 'Actions Box',
+              platform: 'linux',
+              online: true,
+              protocolVersion: 1,
+              clientVersion: '0.34.0',
+              fleet: { enabled: true },
+            },
+          ],
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+
+    const titles = Array.from(container.querySelectorAll('[title]')).map((el) =>
+      el.getAttribute('title'),
+    );
+    expect(titles).toContain('PID 5101 · record format v1');
+    expect(titles).toContain('PID 5102 · cgroup v2 format');
+    expect(
+      container.querySelector('[data-testid="compute-node-version-fleet_old"]')
+        ?.textContent,
+    ).toBe('v0.34.0');
+    expect(
+      container.querySelector('[data-testid="compute-node-outdated-fleet_old"]')
+        ?.textContent,
+    ).toBe('Update recommended');
+  });
 });

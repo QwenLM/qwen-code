@@ -19,6 +19,9 @@ export type {
   DaemonSessionPrMergeMethod,
   DaemonSessionPrMergeOptions,
   DaemonSessionPrMergeResult,
+  DaemonSessionPrRetargetInfo,
+  DaemonSessionPrRetargetOptions,
+  DaemonSessionPrRetargetResult,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
 } from './session-pr-types.js';

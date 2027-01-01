@@ -3588,7 +3588,11 @@ describe('ManagedSessionsPage', () => {
           sessions: [{ ...first, phase: 'admitted', updatedAt: 19 }, second],
           nextCursor: 'next',
         })
-        .mockResolvedValue({ sessions: [paged] });
+        .mockImplementation(async ({ cursor }) =>
+          cursor === 'next'
+            ? { sessions: [paged] }
+            : { sessions: [first, second], nextCursor: 'next' },
+        );
       provider.workspaceBinding = {
         agentId: 'agent',
         list: vi.fn().mockResolvedValue({
@@ -3640,7 +3644,11 @@ describe('ManagedSessionsPage', () => {
         ).toBeNull();
         expect(details().textContent).toContain(statusLabel);
         expect(row('s3')).not.toBeNull();
-        expect(mocks.client.listSessions).toHaveBeenCalledTimes(2);
+        expect(
+          mocks.client.listSessions.mock.calls.map(
+            ([options]) => options.cursor,
+          ),
+        ).toEqual([undefined, 'next', undefined]);
         const firstReads = mocks.client.getSession.mock.calls.filter(
           ([id]) => id === 's1',
         ).length;
@@ -3648,6 +3656,7 @@ describe('ManagedSessionsPage', () => {
           await vi.advanceTimersByTimeAsync(6000);
           await flush();
         });
+        expect(mocks.client.listSessions).toHaveBeenCalledTimes(3);
         expect(
           mocks.client.getSession.mock.calls.filter(([id]) => id === 's1'),
         ).toHaveLength(firstReads);

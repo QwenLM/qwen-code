@@ -73,6 +73,7 @@ import {
 } from './panels/sub-session-fleet-model';
 import { sanitizeControlChars } from './messages/toolFormatting';
 import { useLiveRuntimeMs } from './tasks/task-runtime-format';
+import { RunningRingIcon } from './ui/running-ring';
 import styles from './ComposerTaskChips.module.css';
 
 export interface ComposerSubSessionFleetProps {
@@ -267,7 +268,7 @@ function FleetBucketIcon({ bucket }: { bucket: SubSessionFleetBucket }) {
     case 'running':
       return (
         <span className={`${styles.rowIcon} ${styles.fleetRowIconRunning}`}>
-          <LoaderCircleIcon className={styles.spinning} aria-hidden="true" />
+          <RunningRingIcon />
         </span>
       );
     case 'completed':
@@ -1579,7 +1580,7 @@ export const ComposerTaskChips = forwardRef<
                 ) : moving && isSingleLocal && kindIcon(group.kind) ? (
                   kindIcon(group.kind)
                 ) : moving ? (
-                  <LoaderCircleIcon className={styles.spinning} />
+                  <RunningRingIcon />
                 ) : failedOnly ? (
                   <CircleAlertIcon />
                 ) : isFleetChip ? (

@@ -4,6 +4,7 @@ import {
   isWorkspaceBuild,
   workspaceBuildProgress,
 } from './workspace-build-progress';
+import { testRunProgress } from './test-run-progress';
 import type { ACPToolCall } from '../../adapters/types';
 import { useShellDetails } from '../../shellDetailsContext';
 import { isBackgroundSubAgentToolCall } from '../../adapters/toolClassification';
@@ -155,7 +156,7 @@ function WaitActivity({
       parse:
         command && isWorkspaceBuild(command)
           ? workspaceBuildProgress()
-          : undefined,
+          : testRunProgress(command ?? ''),
     }),
     [command, id, startTime, sessionId],
   );
@@ -169,7 +170,12 @@ function WaitActivity({
   const [sample, setSample] = useState<{
     at: number;
     source: typeof source;
-    progress?: { done: number; total: number };
+    progress?: {
+      done: number;
+      total: number;
+      failed?: number;
+      current?: boolean;
+    };
     epoch: number;
   }>();
   const requestRef = useRef(0);
@@ -265,15 +271,23 @@ function WaitActivity({
   const progress = current?.progress;
   const count = progress && (
     <>
-      {t('runningCommands.live.packages')}{' '}
+      {t(
+        progress.current
+          ? 'runningCommands.live.currentTest'
+          : progress.failed !== undefined
+            ? 'runningCommands.live.tests'
+            : 'runningCommands.live.packages',
+      )}{' '}
       <bdi dir="ltr">
         {progress.done}/{progress.total}
       </bdi>
+      {!!progress.failed &&
+        ` · ${t('runningCommands.live.failed', { count: progress.failed })}`}
     </>
   );
   return (
     <>
-      {ids && progress ? (
+      {ids && progress && !progress.current ? (
         <WaitTrack fraction={progress.done / progress.total} />
       ) : (
         timer
