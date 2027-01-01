@@ -523,10 +523,16 @@ verifier can be wrong too, and nothing is silently omitted.
 When the user's message sets a turn target with a `+500k`-style directive
 (`+1m`, "use 300k tokens"), `budget.total` is that target and `spent()` then
 counts every output token this turn — the main loop and every agent, not just
-this run. Otherwise `total` is an operator's per-run cap, or `null`. Once
-`spent()` reaches `total`, further `agent()` calls throw; agents already
-running are not stopped by it. Loop with
+this run. Otherwise `total` is a per-run cap (from this run's budget or an
+operator's env cap), or `null`. When a run also has a stricter per-run cap
+under a turn directive, `total` and `spent()` stay turn-scoped while
+`remaining()` is the smaller of the turn and per-run allowances, so
+`remaining()` can reach `0` before `spent()` reaches `total`. Once
+`remaining()` reaches `0` (either cap is reached), further `agent()` calls
+throw; agents already running are not stopped by it. Loop with
 `while (budget.total && budget.remaining() > 50_000) { ... }` — guard on
 `budget.total`, since with no target `remaining()` is `Infinity` and the loop
 runs to the 1000-agent cap — or size a fan-out once with
-`const FLEET = budget.total ? Math.floor(budget.total / 100_000) : 5;`.
+`const FLEET = budget.total ? Math.floor(budget.total / 100_000) : 5;` (use
+`budget.remaining()` when pacing work so a stricter per-run cap is also
+respected).

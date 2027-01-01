@@ -264,6 +264,28 @@ describe('WorkflowBudgetImpl.fromConfig', () => {
     expect(b.runSpent()).toBe(81);
   });
 
+  it('enforces the host env cap under a turn directive even without a requested cap', () => {
+    const { config, beginTurn, charge } = session();
+    beginTurn(1000);
+    charge(200);
+    const b = WorkflowBudgetImpl.fromConfig(config, envCap('80'));
+    expect(b.source).toBe('directive');
+    expect(b.total).toBe(1000);
+    expect(b.runCap()).toBe(80);
+    expect(b.remaining()).toBe(80);
+    b.recordSpent(80);
+    expect(b.remaining()).toBe(0);
+  });
+
+  it('clamps runCap() to the turn target when a directive is tighter', () => {
+    const { config, beginTurn } = session();
+    beginTurn(5_000);
+    const fromRequest = WorkflowBudgetImpl.fromConfig(config, {}, 60_000);
+    expect(fromRequest.runCap()).toBe(5_000);
+    const fromEnv = WorkflowBudgetImpl.fromConfig(config, envCap('60000'));
+    expect(fromEnv.runCap()).toBe(5_000);
+  });
+
   it('prefers the turn directive over the env cap', () => {
     const { config, charge, beginTurn } = session();
     charge(70_000);

@@ -88,16 +88,46 @@ describe('saved workflow inputs', () => {
     expect(session.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();
   });
 
-  it('requires budget support even when the session accepts args', async () => {
+  it.each([
+    ['budget disabled when args enabled', connection(true, false), false],
+    ['args disabled when budget enabled', connection(false, true), undefined],
+  ] as const)(
+    'requires both budget and args support (%s)',
+    async (_, state, args) => {
+      const session = createMockSession('session-a');
+      const { actions } = createActionsHarness({
+        session,
+        connection: state,
+      });
+      await expect(
+        actions.runSavedWorkflow('deep-review', args, { maxAgents: 1 }),
+      ).rejects.toThrow(/does not support saved workflow budgets/);
+      expect(session.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it('sends a budget without adding an args key when args is omitted', async () => {
     const session = createMockSession('session-a');
+    session.client.sessionWorkflowTaskAction.mockResolvedValueOnce({
+      changed: true,
+    });
     const { actions } = createActionsHarness({
       session,
-      connection: connection(true, false),
+      connection: connection(true),
     });
-    await expect(
-      actions.runSavedWorkflow('deep-review', false, { maxAgents: 1 }),
-    ).rejects.toThrow(/does not support saved workflow budgets/);
-    expect(session.client.sessionWorkflowTaskAction).not.toHaveBeenCalled();
+    await actions.runSavedWorkflow('deep-review', undefined, { maxAgents: 2 });
+    expect(
+      session.client.sessionWorkflowTaskAction,
+    ).toHaveBeenCalledExactlyOnceWith(
+      'session-a',
+      'deep-review',
+      'run-saved-with-budget',
+      'client-session-a',
+      { budget: { maxAgents: 2 } },
+    );
+    const payload = session.client.sessionWorkflowTaskAction.mock
+      .calls[0]?.[4] as Record<string, unknown>;
+    expect(Object.hasOwn(payload, 'args')).toBe(false);
   });
 
   it.each([null, false, 0, '', { items: [1, 'two'] }])(

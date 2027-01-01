@@ -3,17 +3,110 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import type { Node, Program } from 'acorn';
-import { simple } from 'acorn-walk';
+import type { Node, Pattern, Program, Statement } from 'acorn';
 import { compileWorkflowScript } from './workflow-sandbox.js';
 
 function nonFunction(node: Node | null) {
   return (
     !node ||
     node.type === 'Literal' ||
+    node.type === 'TemplateLiteral' ||
     node.type === 'ArrayExpression' ||
     node.type === 'ObjectExpression'
   );
+}
+
+function patternBinds(pattern: Pattern, name: string): boolean {
+  switch (pattern.type) {
+    case 'Identifier':
+      return pattern.name === name;
+    case 'RestElement':
+      return patternBinds(pattern.argument, name);
+    case 'AssignmentPattern':
+      return patternBinds(pattern.left, name);
+    case 'ArrayPattern':
+      return pattern.elements.some(
+        (element) => element !== null && patternBinds(element, name),
+      );
+    case 'ObjectPattern':
+      return pattern.properties.some((property) =>
+        property.type === 'RestElement'
+          ? patternBinds(property.argument, name)
+          : patternBinds(property.value, name),
+      );
+    default:
+      return false;
+  }
+}
+
+function statementShadowsTopLevel(
+  statement: Statement,
+  name: string,
+  topLevel: boolean,
+): boolean {
+  switch (statement.type) {
+    case 'FunctionDeclaration':
+    case 'ClassDeclaration':
+      return topLevel && statement.id?.name === name;
+    case 'VariableDeclaration':
+      return (
+        (topLevel || statement.kind === 'var') &&
+        statement.declarations.some((decl) => patternBinds(decl.id, name))
+      );
+    case 'BlockStatement':
+      return statement.body.some((child) =>
+        statementShadowsTopLevel(child, name, false),
+      );
+    case 'IfStatement':
+      return (
+        statementShadowsTopLevel(statement.consequent, name, false) ||
+        (statement.alternate !== null &&
+          statement.alternate !== undefined &&
+          statementShadowsTopLevel(statement.alternate, name, false))
+      );
+    case 'LabeledStatement':
+    case 'WithStatement':
+    case 'WhileStatement':
+    case 'DoWhileStatement':
+      return statementShadowsTopLevel(statement.body, name, false);
+    case 'SwitchStatement':
+      return statement.cases.some((c) =>
+        c.consequent.some((child) =>
+          statementShadowsTopLevel(child, name, false),
+        ),
+      );
+    case 'TryStatement':
+      return (
+        statementShadowsTopLevel(statement.block, name, false) ||
+        (statement.handler !== null &&
+          statement.handler !== undefined &&
+          statementShadowsTopLevel(statement.handler.body, name, false)) ||
+        (statement.finalizer !== null &&
+          statement.finalizer !== undefined &&
+          statementShadowsTopLevel(statement.finalizer, name, false))
+      );
+    case 'ForStatement':
+      return (
+        (statement.init?.type === 'VariableDeclaration' &&
+          statement.init.kind === 'var' &&
+          statement.init.declarations.some((decl) =>
+            patternBinds(decl.id, name),
+          )) ||
+        statementShadowsTopLevel(statement.body, name, false)
+      );
+    case 'ForInStatement':
+    case 'ForOfStatement':
+      return (
+        (statement.left.type === 'VariableDeclaration' &&
+          statement.left.kind === 'var' &&
+          statement.left.declarations.some((decl) =>
+            patternBinds(decl.id, name),
+          )) ||
+        statementShadowsTopLevel(statement.body, name, false)
+      );
+    default:
+      return false;
+  }
 }
 
 export function workflowPreflightError(
@@ -57,12 +150,9 @@ export function workflowPreflightError(
     return;
   const name = call.callee.name;
   if (name !== 'agent' && name !== 'parallel' && name !== 'pipeline') return;
-  let shadowed = false;
-  simple(ast, {
-    Pattern(node) {
-      if (node.type === 'Identifier' && node.name === name) shadowed = true;
-    },
-  });
+  const shadowed = fn.body.body.some((statement) =>
+    statementShadowsTopLevel(statement, name, true),
+  );
   if (shadowed || call.arguments.some((arg) => arg.type === 'SpreadElement'))
     return;
   const [first, ...rest] = call.arguments;
@@ -72,12 +162,19 @@ export function workflowPreflightError(
       first.type === 'ArrayExpression' ||
       first.type === 'ObjectExpression' ||
       (first.type === 'Literal' &&
-        (typeof first.value !== 'string' || !first.value))
+        (typeof first.value !== 'string' || !first.value)) ||
+      (first.type === 'TemplateLiteral' &&
+        first.expressions.length === 0 &&
+        first.quasis.every((quasi) => !quasi.value.cooked))
     )
       return name;
     return;
   }
-  if (first.type === 'Literal' || first.type === 'ObjectExpression')
+  if (
+    first.type === 'Literal' ||
+    first.type === 'TemplateLiteral' ||
+    first.type === 'ObjectExpression'
+  )
     return name;
   if (
     name === 'parallel' &&

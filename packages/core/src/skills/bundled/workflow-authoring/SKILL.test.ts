@@ -384,6 +384,8 @@ describe('bundled workflow-authoring skill', () => {
     // does not stop, and the two ways to size work to it.
     ['a `+500k`-style directive'],
     ['`spent()` then counts every output token this turn'],
+    ["from this run's budget or an operator's env cap"],
+    ['`remaining()` can reach `0` before `spent()` reaches `total`'],
     ['agents already running are not stopped by it'],
     ['guard on `budget.total`'],
     ['budget.remaining() > 50_000'],

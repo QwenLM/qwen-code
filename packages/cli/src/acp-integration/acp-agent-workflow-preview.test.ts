@@ -14,6 +14,7 @@ import {
 } from './__tests__/acp-agent-fixture.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import * as preflight from '@qwen-code/qwen-code-core/agents/runtime/workflow-preflight.js';
 import * as shape from '@qwen-code/qwen-code-core/agents/runtime/workflow-script-shape.js';
 
 const meta = `export const meta = {
@@ -58,14 +59,17 @@ it.each(['oversize', 'scan error'])(
   'keeps valid inputs and metadata without a preview on %s',
   async (reason) => {
     const scan = vi.spyOn(shape, 'scanWorkflowScriptShape');
+    const check = vi.spyOn(preflight, 'workflowPreflightError');
     const large = reason === 'oversize';
-    const script = meta + (large ? '// ' + '字'.repeat(3000) : 'return 1');
+    const script =
+      meta + (large ? 'return ( ; // ' + '字'.repeat(3000) : 'return 1');
     if (!large)
       scan.mockImplementationOnce(() => {
         throw new Error('preview unavailable');
       });
     const workflow = await readWorkflow(script);
     expect(scan).toHaveBeenCalledTimes(large ? 0 : 1);
+    expect(check).toHaveBeenCalledTimes(0);
     expect(workflow).toMatchObject({
       script,
       meta: { name: 'audit', description: 'Review' },

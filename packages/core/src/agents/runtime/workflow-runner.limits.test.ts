@@ -5,6 +5,7 @@
  */
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Config } from '../../config/config.js';
+import { TurnBudget } from '../../core/turn-budget.js';
 import { WorkflowRunner } from './workflow-runner.js';
 import {
   MAX_WORKFLOW_AGENTS_ENV,
@@ -72,3 +73,41 @@ it.each([
     expect(run.budget.runCap()).toBe(10);
   },
 );
+
+it('attributes a per-run budget refusal to the run figures under a wider turn directive', async () => {
+  const turns = new TurnBudget();
+  turns.beginTurn({
+    promptId: 'turn',
+    sessionId: 'directive-run-exceeded',
+    budget: 500_000,
+    directiveText: '+500k',
+    outputTokensAtTurnStart: 0,
+  });
+  const turnConfig = {
+    getSessionId: () => 'directive-run-exceeded',
+    getTurnBudget: () => turns,
+  } as unknown as Config;
+  const dispatched: string[] = [];
+  const run = await WorkflowRunner.start({
+    config: turnConfig,
+    signal: new AbortController().signal,
+    args: undefined,
+    limits: { maxOutputTokens: 42 },
+    script: `await agent('first'); await agent('second'); return 'done';`,
+    dispatch: async (prompt) => {
+      dispatched.push(prompt);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      run.budget.recordSpent(42);
+      return 'ok';
+    },
+  });
+  const result = await run.completion;
+  expect(dispatched).toEqual(['first']);
+  expect(result).toMatchObject({
+    ok: false,
+    message: expect.stringContaining(
+      'token budget exceeded (42 / 42 output tokens)',
+    ),
+  });
+  expect(result.ok === false && result.message).not.toContain('500000');
+});

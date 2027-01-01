@@ -15,7 +15,10 @@ import {
   resolveWorkflowSizeGuidelineSetting,
 } from '@qwen-code/qwen-code-core/agents/runtime/workflow-size.js';
 
-// The synchronous shape scan can revisit nested calls on a detail read.
+// Cap synchronous detail-read work (both shape scanning and script
+// compilation). Scripts above 8 KB omit `preview` — including preflight error
+// codes and preview-bundled `defaultModels` — while keeping `meta`/`inputs`
+// intact; launch-time compilation and validation remain authoritative.
 const MAX_WORKFLOW_PREVIEW_BYTES = 8 * 1024;
 
 export function buildSavedWorkflowPreview(
