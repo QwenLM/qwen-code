@@ -23,15 +23,25 @@ export function resolveSettingsCrossLinkGates({
   managedLocalOpsEnabled = hasManagedAppMarker(),
   hostFooter,
   settingsPresentation,
+  allowAddModel = true,
 }: {
   settingsAvailable: boolean;
   managedMode: boolean;
   managedLocalOpsEnabled?: boolean;
   hostFooter: false | { items?: readonly string[] } | undefined;
   settingsPresentation: WebShellSettingsOptions | undefined;
-}): { canOpenLocalControlSettings: boolean; canOpenDaemonStatus: boolean } {
+  allowAddModel?: boolean;
+}): {
+  canOpenLocalControlSettings: boolean;
+  canOpenDaemonStatus: boolean;
+  canAddModelInSettings: boolean;
+  canOpenModelManagement: boolean;
+} {
   const footerAllowed = (item: string) =>
     hostFooter !== false && (hostFooter?.items?.includes(item) ?? true);
+  const canAddModelInSettings =
+    allowAddModel &&
+    isItemVisible('builtin:model-management', settingsPresentation);
   return {
     canOpenLocalControlSettings:
       settingsAvailable &&
@@ -39,6 +49,12 @@ export function resolveSettingsCrossLinkGates({
       isItemVisible('builtin:local-control', settingsPresentation),
     canOpenDaemonStatus:
       (!managedMode || managedLocalOpsEnabled) && footerAllowed('daemonStatus'),
+    canAddModelInSettings,
+    canOpenModelManagement:
+      settingsAvailable &&
+      !managedMode &&
+      footerAllowed('settings') &&
+      canAddModelInSettings,
   };
 }
 

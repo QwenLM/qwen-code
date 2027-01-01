@@ -256,6 +256,24 @@ async function mockPreviewBridge(page: Page) {
   });
 }
 
+test('Escape cancels the address draft before closing the preview drawer', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  const address = page.getByRole('textbox', { name: 'Development URL' });
+  await expect(page.getByRole('dialog').filter({ has: address })).toBeVisible();
+  await openPreview(page, fixtureUrl);
+  const input = appFrame(page).getByRole('textbox');
+  await input.fill('still mounted');
+  await address.fill('');
+  await address.press('Escape');
+  await expect(address).toHaveValue(`${fixtureUrl}/`);
+  await expect(address).toBeFocused();
+  await expect(input).toHaveValue('still mounted');
+  await address.press('Escape');
+  await expect(address).toBeHidden();
+});
+
 test('reuses a blank preview unless explicitly creating another', async ({
   page,
 }) => {

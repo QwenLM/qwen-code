@@ -55,6 +55,7 @@ class SessionCreationCommandContractTest {
         assertThat(command.payloadDigest()).isNull();
         assertThat(command.requestedApprovalMode()).isNull();
         assertThat(command.approvalSelectionSupported()).isFalse();
+        assertThat(command.externalShellApprovalSelectionSupported()).isFalse();
         assertThat(command.requestedPlanMode()).isNull();
         assertThat(command.planModeSupported()).isFalse();
         assertThat(command.skills()).isEmpty();
@@ -108,7 +109,9 @@ class SessionCreationCommandContractTest {
         var delegation = new DelegationOrigin("session", "run", Set.of("person"));
         assertThat(SessionCreationCommand.builder().delegation(delegation).build().delegation())
                 .isEqualTo(delegation);
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(36);
+        assertThat(SessionCreationCommand.builder().externalShellApprovalSelectionSupported(true).build()
+                .externalShellApprovalSelectionSupported()).isTrue();
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(37);
         assertThat(SessionCreationCommand.class.getDeclaredConstructors()).hasSize(1);
     }
 

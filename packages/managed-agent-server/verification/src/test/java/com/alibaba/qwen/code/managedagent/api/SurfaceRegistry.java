@@ -99,6 +99,21 @@ public enum SurfaceRegistry {
     INTERNAL_SIDE_QUERY_HEARTBEAT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/heartbeat",
             Surface.INTERNAL, RuleClass.INTERNAL_SIDE_QUERY, EnumSet.of(Capability.STORE_SIDE_QUERY)),
+    INTERNAL_SESSION_IMPORT_SOURCE(Method.GET,
+            "/internal/managed-session-store/v1/session-imports/{importId}/source",
+            Surface.INTERNAL, RuleClass.INTERNAL_SESSION_IMPORT, EnumSet.of(Capability.STORE_SESSION_IMPORT)),
+    INTERNAL_SESSION_IMPORT_HEARTBEAT(Method.POST,
+            "/internal/managed-session-store/v1/session-imports/{importId}/heartbeat",
+            Surface.INTERNAL, RuleClass.INTERNAL_SESSION_IMPORT, EnumSet.of(Capability.STORE_SESSION_IMPORT)),
+    INTERNAL_SESSION_IMPORT_PUBLIC_BATCHES(Method.POST,
+            "/internal/managed-session-store/v1/session-imports/{importId}/public-batches",
+            Surface.INTERNAL, RuleClass.INTERNAL_SESSION_IMPORT, EnumSet.of(Capability.STORE_SESSION_IMPORT)),
+    INTERNAL_SESSION_IMPORT_COMPLETE(Method.POST,
+            "/internal/managed-session-store/v1/session-imports/{importId}:complete",
+            Surface.INTERNAL, RuleClass.INTERNAL_SESSION_IMPORT, EnumSet.of(Capability.STORE_SESSION_IMPORT)),
+    INTERNAL_SESSION_IMPORT_FAIL(Method.POST,
+            "/internal/managed-session-store/v1/session-imports/{importId}:fail",
+            Surface.INTERNAL, RuleClass.INTERNAL_SESSION_IMPORT, EnumSet.of(Capability.STORE_SESSION_IMPORT)),
     PUBLIC_MEMORY_STORE_CREATE(Method.POST, "/v1/agents/memory-stores",
             Surface.PUBLIC, RuleClass.PERSONAL_MEMORY, EnumSet.of(Capability.MEMORY_STORE_CREATE)),
     PUBLIC_MEMORY_STORE_LIST(Method.GET, "/v1/agents/memory-stores",
@@ -1233,6 +1248,7 @@ public enum SurfaceRegistry {
         MANAGED_ACP,
         SIDE_QUERY_CREATE, SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT, SIDE_QUERY_GET, SIDE_QUERY_CANCEL, SIDE_QUERY_STREAM,
         STORE_SIDE_QUERY,
+        STORE_SESSION_IMPORT,
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
         INTERNAL_CLIENT_FILES_MCP,
         HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON,
@@ -1441,6 +1457,8 @@ public enum SurfaceRegistry {
         SIDE_QUERY_ACTOR,
         /** Query-scoped claim, boot and generation; never a Session writer grant. */
         INTERNAL_SIDE_QUERY,
+        /** Operation- and generation-bound import token and live claim lease; internal store listener only. */
+        INTERNAL_SESSION_IMPORT,
         /**
          * Client files registration and teardown: the read grant ({@code 404
          * session_not_found} below it) plus current execution authority on the
