@@ -166,7 +166,11 @@ export function TerminalPanel({
   const availability = useDaemonAvailabilityController();
   const runtime = useTerminalRuntime(enabled, runtimeAttempt);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<TerminalSurface | null>(null);
+  const overlayOwnsFocus = () =>
+    typeof document !== 'undefined' &&
+    (overlayRef.current?.contains(document.activeElement) ?? false);
   const wsRef = useRef<WebSocket | null>(null);
   const unavailableRef = useRef(onUnavailable);
   unavailableRef.current = onUnavailable;
@@ -223,7 +227,7 @@ export function TerminalPanel({
           ws.send(new TextEncoder().encode(data));
         }
       },
-      isActive: () => activeRef.current,
+      isActive: () => activeRef.current && !overlayOwnsFocus(),
       onReady: (next) => {
         reconnectDelay = RECONNECT_INITIAL_MS;
         setTerm(next);
@@ -397,7 +401,7 @@ export function TerminalPanel({
     };
     releaseCallbacks.set(terminalId, release);
 
-    if (activeRef.current) surface.focus();
+    if (activeRef.current && !overlayOwnsFocus()) surface.focus();
 
     return () => {
       disposed = true;
@@ -436,7 +440,7 @@ export function TerminalPanel({
       } catch {
         // The panel may be changing visibility while it unmounts.
       }
-      surface?.focus();
+      if (!overlayOwnsFocus()) surface?.focus();
     } else {
       surface?.blur();
     }
@@ -446,7 +450,6 @@ export function TerminalPanel({
     <div
       data-web-terminal
       style={{
-        position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
@@ -499,54 +502,64 @@ export function TerminalPanel({
         </Button>
       )}
       <div
-        ref={containerRef}
+        data-terminal-viewport
         style={{
           flex: 1,
+          position: 'relative',
           overflow: 'hidden',
           padding: '0.25rem 0.5rem',
         }}
       >
-        {unavailableSeenRef.current &&
-        !surfaceRef.current &&
-        runtime !== 'failed' ? (
-          <div role="status">{t('terminal.notice.lost')}</div>
-        ) : (
-          enabled &&
-          (!runtime || runtime === 'failed') && (
-            <div role={runtime === 'failed' ? 'alert' : 'status'}>
-              {t(
-                runtime === 'failed' ? 'common.failedToLoad' : 'common.loading',
-              )}
-            </div>
-          )
+        <div ref={containerRef} style={{ height: '100%' }}>
+          {unavailableSeenRef.current &&
+          !surfaceRef.current &&
+          runtime !== 'failed' ? (
+            <div role="status">{t('terminal.notice.lost')}</div>
+          ) : (
+            enabled &&
+            (!runtime || runtime === 'failed') && (
+              <div role={runtime === 'failed' ? 'alert' : 'status'}>
+                {t(
+                  runtime === 'failed'
+                    ? 'common.failedToLoad'
+                    : 'common.loading',
+                )}
+              </div>
+            )
+          )}
+        </div>
+        {active && bridge && (
+          <div ref={overlayRef}>
+            {bridge.command !== undefined ? (
+              <TerminalPreview
+                key={bridge.command}
+                bridge={bridge}
+                term={status === 'connected' ? term : null}
+                focusTerminal={() => surfaceRef.current?.focus()}
+                fill={(text) => {
+                  const ws = wsRef.current;
+                  const surface = surfaceRef.current;
+                  if (
+                    !term ||
+                    !surface ||
+                    surface.ended ||
+                    surface.terminal !== term ||
+                    ws?.readyState !== WebSocket.OPEN
+                  )
+                    return false;
+                  ws.send(new TextEncoder().encode(text));
+                  surface.focus();
+                  return true;
+                }}
+              />
+            ) : (
+              term && (
+                <TerminalSelection term={term} composer={bridge.composer} />
+              )
+            )}
+          </div>
         )}
       </div>
-      {active &&
-        bridge &&
-        (bridge.command !== undefined ? (
-          <TerminalPreview
-            key={bridge.command}
-            bridge={bridge}
-            term={status === 'connected' ? term : null}
-            fill={(text) => {
-              const ws = wsRef.current;
-              const surface = surfaceRef.current;
-              if (
-                !term ||
-                !surface ||
-                surface.ended ||
-                surface.terminal !== term ||
-                ws?.readyState !== WebSocket.OPEN
-              )
-                return false;
-              ws.send(new TextEncoder().encode(text));
-              surface.focus();
-              return true;
-            }}
-          />
-        ) : (
-          term && <TerminalSelection term={term} composer={bridge.composer} />
-        ))}
     </div>
   );
 }

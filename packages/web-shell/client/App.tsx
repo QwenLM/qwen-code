@@ -338,6 +338,7 @@ import type {
 import { ChatSurface } from './chat-core/ChatSurface';
 import {
   TerminalTargets,
+  terminalAiComposer,
   useTerminalAi,
 } from './components/terminal/TerminalAi';
 import type { TableComposer } from './components/table-selection/TableSelectionAction';
@@ -28404,14 +28405,18 @@ export function App({
     deviceLabel: t('localFiles.device'),
     baseProviders: composerAtProviders,
   });
+  const terminalComposer = terminalAiComposer(tableComposer, {
+    webTerminalAvailable,
+    dialogOpen,
+    restoring: artifactPanelRestoring,
+    restoredSessionKey: artifactPanelRestoredSessionKeyRef.current,
+    sessionKey: panelStateKey,
+  });
   const terminalAi = useTerminalAi(
-    webTerminalAvailable &&
-      tableComposer?.enabled &&
-      !dialogOpen &&
-      !artifactPanelRestoring &&
-      artifactPanelRestoredSessionKeyRef.current === panelStateKey
-      ? { ...tableComposer, reveal: revealPanelComposer }
-      : undefined,
+    terminalComposer && {
+      ...terminalComposer,
+      reveal: revealPanelComposer,
+    },
     panelWorkspaceCwd,
     artifactPanelTabs,
     activeArtifactPanelTabId ?? undefined,

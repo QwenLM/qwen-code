@@ -8,8 +8,8 @@ Copying output into chat and retyping shell snippets lose context. Link only the
 
 ## Design
 
-- `App.tsx` binds the restored panel owner, workspace, capability and composer guard. Reuse tab selection and creation (return the created id). `ArtifactPanel` passes the bridge only to the matching active `TerminalPanel`.
-- Observe xterm selection, including after snapshot replacement. Read only selected text. Copy the selection or append up to 4096 UTF-16 units as quoted data, optionally with an analysis request. Warn about secrets and clipping before insertion. Preserve existing editor content and block command drafts.
+- `App.tsx` binds the restored panel owner, workspace, capability and composer guard. Reuse tab selection and creation (return the created id). `ArtifactPanel` passes the bridge only to the matching active `TerminalPanel`. Keep a staged command bound to its owner and active tab across temporary composer availability flips (shell mode, reconnect).
+- Observe xterm selection, including after snapshot replacement. Read only selected text. Copy the selection or append up to 4096 UTF-16 units as quoted data, optionally with an analysis request. Show the full clipped excerpt in an LTR reading order, warn about secrets and clipping before insertion, preserve existing editor content, and block command drafts with cause-specific guidance. Keep selection actions positioned inside the terminal viewport below the toolbar. Focus the selection actions and the staged-command preview when they appear, handle Escape to dismiss, and restore terminal focus on dismiss without letting a reconnect steal focus from the preview.
 - `Markdown` shell fences and `UserShellMessage` offer current, named or new targets. Stage a volatile editable draft bound to owner and tab. Only an explicit fill gesture writes a nonempty single line without control characters or separators to a live terminal. No Enter, delayed writes or retries. A PTY may have a foreground application; users must check the prompt first.
 
 ## Acceptance and open questions

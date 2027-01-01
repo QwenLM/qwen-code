@@ -5,12 +5,16 @@
  */
 
 // @vitest-environment jsdom
+import { act, createElement } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ArtifactPanelTab } from './ArtifactPanel';
 import {
   confirmTerminalClose,
   nextTerminalTitle,
   recentTerminal,
   restoreTerminalTab,
+  useTerminalTabs,
 } from './terminal-tabs';
 
 const one = {
@@ -83,4 +87,51 @@ it('asks once for just the targeted terminals before closing a mixed set', () =>
   ).toBe(false);
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(confirm).toHaveBeenCalledWith('Stop?\n\nTerminal\nTerminal (3)');
+});
+
+it('returns the id of the terminal tab it appends', () => {
+  let api: ReturnType<typeof useTerminalTabs> | undefined;
+  const setTabs = vi.fn();
+  const setActiveId = vi.fn();
+  const setOpen = vi.fn();
+  const selectTab = vi.fn();
+  function Harness() {
+    api = useTerminalTabs({
+      t: (key) => (key === 'terminal.title' ? 'Terminal' : key),
+      tabsRef: { current: [] },
+      activeIdRef: { current: null },
+      workspaceCwd: '/one',
+      setTabs,
+      setActiveId,
+      selectTab,
+      setOpen,
+    });
+    return null;
+  }
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() => root.render(createElement(Harness)));
+  let id: string | undefined;
+  act(() => {
+    id = api!.createTerminalTab();
+  });
+  expect(id).toMatch(/^terminal:/);
+  expect(setTabs).toHaveBeenCalledOnce();
+  const updater = setTabs.mock.calls[0]![0] as (
+    tabs: ArtifactPanelTab[],
+  ) => ArtifactPanelTab[];
+  const next = updater([one]);
+  expect(next).toHaveLength(2);
+  expect(next[1]).toMatchObject({
+    id,
+    kind: 'terminal',
+    title: 'Terminal (2)',
+    workspaceCwd: '/one',
+    initialized: true,
+  });
+  expect(setActiveId).toHaveBeenCalledWith(id);
+  expect(setOpen).toHaveBeenCalledWith(true);
+  act(() => root.unmount());
+  host.remove();
 });
