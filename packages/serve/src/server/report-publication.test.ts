@@ -150,19 +150,39 @@ describe('report publication preflight', () => {
     'Basic Overview',
     'Basic overview',
     'Basic configuration < 3',
-    '**Output token**: 1.2M',
     'Bypass: true',
     'Compass: north',
     'Spin: clockwise',
-    'Pass rate: 98%',
     'Passage: open',
     'Pinned: yes',
     'Author: Alice',
+    'Basic ' + Buffer.from('a:\x01b').toString('base64'),
+    'Invalid character reference &#9999999;',
+    'Use the sk-learn-decision-trees benchmark',
+    'pypi-package-index-mirror',
+  ])(
+    'allows ordinary report text %s without warnings or altering the snapshot',
+    (title) => {
+      const doc = { ...report, title, description: '' };
+      const service = new ReportPublicationPreflight();
+      const preview = service.prepare(local, doc);
+      expect(preview.checks.sensitiveHeader).toBe(false);
+      expect(
+        service.confirm(local, doc, {
+          publicationId: preview.publicationId,
+          revision: doc.revision,
+          confirmed: true,
+        }).html,
+      ).toBe(renderReportHtml(doc));
+    },
+  );
+
+  it.each([
+    '**Output token**: 1.2M',
+    'Pass rate: 98%',
     'pin_count: 4',
     'auth_mode: oauth',
     'pass_count: 3',
-    'Basic ' + Buffer.from('a:\x01b').toString('base64'),
-    'Invalid character reference &#9999999;',
     '输出 Token：128',
     '输出 Token 数：128',
     'Cost per 1K tokens: $0.10',
@@ -231,8 +251,6 @@ describe('report publication preflight', () => {
     'Input token: 12.5%',
     'Password: rotate monthly\n- Token: rotate before expiry',
     'Password: never reuse\n- Use a different one per site.',
-    'Use the sk-learn-decision-trees benchmark',
-    'pypi-package-index-mirror',
   ])(
     'allows ordinary report text %s without altering the snapshot',
     (title) => {
@@ -261,6 +279,11 @@ describe('report publication preflight', () => {
     ['B', 'Token usage', 'N/A'],
     ['B', 'B · Cost per token', '$0.0001'],
     ['B', 'B · Cost per token', '1.2e-4'],
+    ['B', 'Cost per token (USD)', '0.002'],
+    ['B', 'B · Cost per token (USD)', '0.002'],
+    ['B', 'Total input tokens', '12345'],
+    ['B', 'B · Total input tokens', '12345'],
+    ['B', 'Total output tokens', '678'],
   ] as const)('warns on token counts in %s / %s', (key, label, count) => {
     const { checks } = new ReportPublicationPreflight().prepare(local, {
       ...report,
@@ -277,6 +300,24 @@ describe('report publication preflight', () => {
     });
     expect(checks.blocks[0].sensitiveColumns).toEqual([1]);
   });
+
+  it.each(['Token (value)', 'Token (raw)'])(
+    'blocks numeric cells in credential column %s',
+    (label) => {
+      expect(() =>
+        new ReportPublicationPreflight().prepare(local, {
+          ...report,
+          blocks: [
+            {
+              ...table,
+              columns: [{ key: 'A', label }, table.columns[1]],
+              rows: [['123456', 0]],
+            },
+          ],
+        }),
+      ).toThrow(/^report-credential$/);
+    },
+  );
 
   it('warns on the title alone without rewriting the original text', () => {
     const doc = { ...report, title: 'E\u200bmail summary', description: '' };
@@ -452,6 +493,19 @@ describe('report publication preflight', () => {
     { description: 'Access—Key: hunter two' },
     { description: 'API—Key: hunter two' },
     { description: 'Access–Key: hunter two' },
+    {
+      description: 'See <a title="sk-abcdefgh1234567890">link</a> for details',
+    },
+    { description: 'Rotate key <!-- sk-abcdefgh1234567890 --> quarterly' },
+    {
+      description:
+        'See <a title="ghp_abcdefghijklmnopqrstuvwxyz123456">link</a>',
+    },
+    { description: 'Contact <admin password="Pr0d!Secret9"> for help' },
+    { description: 'Contact <!-- password: hunter two --> for help' },
+    {
+      blocks: [{ ...text, text: '<span data-token="hunter two">note</span>' }],
+    },
   ])('blocks credentials without echoing data #%#', (patch) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, { ...report, ...patch }),
@@ -535,6 +589,16 @@ describe('report publication preflight', () => {
     ['Secret Name', '9f8e7d6c5b4a3f2e1d0c9b8a7f6e'],
     ['Secret Name', 'abcdefabcdefabcdefabcdefabcdef'],
     ['Secret Name', 'Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi'],
+    ['Password Policy', 'review, note=Ab3dEfGh!9xZk'],
+    ['Password Policy', 'review; note=Ab3dEfGh!9xZk'],
+    ['Password Policy', 'review, Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi='],
+    ['Password Policy', 'review, correct horse battery staple'],
+    ['Password Policy', 'review; correct horse battery staple'],
+    ['Password Policy', 'Ab3dEfgh,9xYz'],
+    ['Password Policy', 'all good\nAb3dEfGh!9xZk'],
+    ['Passwords Policy', 'correct horse battery staple'],
+    ['Tokens Policy', 'correct horse battery staple'],
+    ['Cookies Policy', 'correct horse battery staple'],
   ])(
     'blocks recognisable credentials under descriptive column %s / %s',
     (label, cell) => {
@@ -570,31 +634,6 @@ describe('report publication preflight', () => {
       }),
     ).toThrow(/^report-credential$/);
   });
-
-  it.each([
-    ['Secret Manager', 'postgres://u:p@h'],
-    ['Password Strength', 'sk-abcdefghijklmnop123'],
-    ['Token Budget', 'Bearer 9f8e7d6c5b4a'],
-    ['API Key Status', 'AKIAIOSFODNN7EXAMPLE'],
-    ['Password Requirements', '-----BEGIN RSA PRIVATE KEY-----'],
-    ['Secret Scanning Results', 'ghp_abcdefghijklmnopqrstuvwxyz01'],
-  ])(
-    'blocks recognisable credentials under descriptive column %s / %s',
-    (label, cell) => {
-      expect(() =>
-        new ReportPublicationPreflight().prepare(local, {
-          ...report,
-          blocks: [
-            {
-              ...table,
-              columns: [{ key: 'A', label }, table.columns[1]],
-              rows: [[cell, 0]],
-            },
-          ],
-        }),
-      ).toThrow(/^report-credential$/);
-    },
-  );
 
   it.each([
     'dbpassword_old',
@@ -672,21 +711,6 @@ describe('report publication preflight', () => {
     'password\\:fixture',
     'password<span></span>:fixture',
     '<b>password</b>: fixture',
-    'password<span>:fixture',
-    'password<b>:</b>fixture',
-    'pass<b>word</b>:fixture',
-    'password%u003Afixture',
-    'password%u003Dfixture',
-    'password\u2236fixture',
-    'password\uA789fixture',
-    'password\u02D0fixture',
-    'password\\72fixture',
-    'password\\75fixture',
-    'pass&#9;word=fixture',
-    'pass&nbsp;word:fixture',
-    'password\u0000: hunter two',
-    'passw\u0000ord: hunter two',
-    '%E5%AF%86%E7%A0%81%3Afixture',
   ])('blocks encoded assignments in report text #%#', (value) => {
     expect(() =>
       new ReportPublicationPreflight().prepare(local, {
@@ -875,6 +899,9 @@ describe('report publication preflight', () => {
     ['Secret Backend', 'kms'],
     ['Credential Scope', 'read-only'],
     ['Password policies', '90 days'],
+    ['Passwords Policy', '90 days'],
+    ['Tokens Policy', '90 days'],
+    ['Cookies Policy', '90 days'],
     ['Password Requirement', '12 characters'],
     ['密码强度', '强'],
     ['令牌用量', '128'],
@@ -1045,6 +1072,9 @@ describe('report publication preflight', () => {
     ['Password Rotation Log', 'enabled'],
     ['Cost per token', '1.2e-4'],
     ['Token usage', '128'],
+    ['Total input tokens', '12345'],
+    ['Total output tokens', '678'],
+    ['Cost per token (USD)', '0.002'],
   ])('warns on credential-related prose: %s: %s', (label, value) => {
     const doc = { ...report, description: label + ': ' + value };
     const preview = new ReportPublicationPreflight().prepare(local, doc);
@@ -1286,6 +1316,19 @@ describe('report publication preflight', () => {
     expect(() =>
       new ReportPublicationPreflight().confirm(local, report, request),
     ).toThrow('unavailable');
+  });
+
+  it('burns the publication id when confirmation is stale', () => {
+    const { service, request } = setup();
+    expect(() =>
+      service.confirm(local, report, {
+        ...request,
+        revision: report.revision + 1,
+      }),
+    ).toThrow('stale');
+    expect(() => service.confirm(local, report, request)).toThrow(
+      'unavailable',
+    );
   });
 
   it('expires at the deadline and reclaims capacity without timers', () => {

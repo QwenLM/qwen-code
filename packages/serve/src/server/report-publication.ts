@@ -62,11 +62,13 @@ const metadataWord =
 const chineseMetadataWord =
   '(?:策略|政策|强度|要求|管理器|管理|扫描|结果|存储|名称|所有者|到期|过期|有效期|有效|生命周期|刷新|间隔|轮换|用量|预算|状态|计数|数量|限制|长度|超时|窗口|模式|类型|来源|格式|版本|备注|日志|设置|范围|描述|总计|历史|审计|计划|详情|年龄|提供方|后端|位置|配置|保管库|前缀|后缀|创建|更新|修改|最后|告警|报告|摘要|权限|算法|协议|编码|方案|引擎|次数)';
 const metadataLabel = new RegExp(
-  String.raw`^(?:(?:(?:password|passwd|passphrase|token|secrets?|credentials?|cookie|dsn|pin|otp|authorization|session)|(?:api|auth)[ _-]?keys?|(?:access|refresh|auth|session|id)[ _-]?tokens?|(?:client|app)[ _-]?secrets?|secret[ _-]?access[ _-]?keys?|access[ _-]?keys?|private[ _-]?keys?|session[ _-]?(?:id|key)s?|basic[ _-]?auth|connection[ _-]?strings?)\s+${metadataWord}(?:\s+${metadataWord})*|(?:密码|密钥|令牌|口令|私钥|凭证)${chineseMetadataWord}+)$`,
+  String.raw`^(?:(?:sessions?|${REPORT_CREDENTIAL_NAME_SOURCE})\s+${metadataWord}(?:\s+${metadataWord})*|(?:密码|密钥|令牌|口令|私钥|凭证)${chineseMetadataWord}+)$`,
   'iu',
 );
 const tokenColumn =
-  /^(?:(?:input|output|total|总|prompt|completion|(?:cost|price) per(?: \d+[kmb]?)?|输入|输出)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
+  /^(?:(?:total|总)[ _-]?)?(?:(?:input|output|prompt|completion|(?:cost|price) per(?: \d+[kmb]?)?|输入|输出)[ _-]?)?tokens?(?:[ _-]?(?:count|usage|cost|price|数))?$/i;
+const tokenUnit =
+  /^(?:usd|eur|gbp|cny|rmb|jpy|hkd|aud|cad|sgd|chf|inr|krw|nzd|[$¥€£%]|thousands?|millions?|billions?|per (?:token|tokens|day|month|year|call|request)|\d+[kmb]?|[kmb])$/i;
 const amount =
   /[$¥€£]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?(?:[kKmMbB%])?(?:\s*(?:\/|per)\s*token|\s+tokens?)?/;
 const metricValue = new RegExp(
@@ -122,11 +124,9 @@ function stripComments(value: string): string {
   return result + value.slice(offset);
 }
 
-// Bound decoding of nested log and HTML escapes. Render and bind the original.
-function matchingText(value: string): string {
-  // One extra comparison verifies that the eighth pass finished decoding.
-  for (let pass = 0; pass <= 8; pass++) {
-    const normalized = decodeHTML(value)
+function normalizedText(value: string): string {
+  return (
+    decodeHTML(value)
       .replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
         try {
           return decodeURIComponent(run);
@@ -145,10 +145,27 @@ function matchingText(value: string): string {
       // eslint-disable-next-line no-control-regex
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
       .replace(/[\u2236\uA789\u02D0\u05C3\uFE13\uFE55]/g, ':')
-      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '');
-    const decoded = stripComments(normalized)
+      .replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+  );
+}
+
+// Bound decoding of nested log and HTML escapes. Render and bind the original.
+function matchingText(value: string): string {
+  // One extra comparison verifies that the eighth pass finished decoding.
+  for (let pass = 0; pass <= 8; pass++) {
+    const decoded = stripComments(normalizedText(value))
       .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/gi, '')
       .replace(/(?<!\\)\\+(['":=])/g, '$1');
+    if (decoded === value) return value;
+    value = decoded;
+  }
+  throw new ReportValidationError('invalid-field', 'nested text encoding');
+}
+
+// Keep literal tag and comment contents that the renderer will escape and show.
+function decodedText(value: string): string {
+  for (let pass = 0; pass <= 8; pass++) {
+    const decoded = normalizedText(value).replace(/(?<!\\)\\+(['":=])/g, '$1');
     if (decoded === value) return value;
     value = decoded;
   }
@@ -194,18 +211,23 @@ function isReportCredential(name: string): boolean {
   );
 }
 
+function isTokenColumn(name: string): boolean {
+  const trimmed = name.trim();
+  if (tokenColumn.test(trimmed)) return true;
+  const unit = trimmed.match(/^(.*?)\s*\(([^()]*)\)$/);
+  return Boolean(
+    unit && tokenColumn.test(unit[1].trim()) && tokenUnit.test(unit[2].trim()),
+  );
+}
+
 const reportVersion =
   /^(?:[a-z]+[ \t]+)*[a-z]*\d+(?:\.\d+)+(?:[-+~][\w.]*)?(?:[ \t]*\([\w.+ -]+\))?$/i;
 const reportDate =
   /^(?:[a-z]+[ \t]+)+(?:\d{4}(?:[-/]\d{2}(?:[-/]\d{2})?)?|q[1-4]-\d{4})$/i;
 const reportIdentifier = /^[a-z]+[ -]\d{2,4}$/i;
 
-function looksLikeUnformattedSecret(value: string): boolean {
-  const raw = matchingText(value)
-    .trim()
-    .replace(/^["']+|["']+$/g, '');
-  // Do not combine a value with the next field's label and punctuation.
-  const [first = raw] = raw.split(/[,;]\s*(?=[A-Za-z][\w _-]*[:=])/, 1);
+function secretShape(value: string): boolean {
+  const first = value.trim().replace(/^["']+|["']+$/g, '');
   const text = first.replace(/[.,;!?]+$/, '').trim();
   if (!text || isPolicyLine(text, 'secret')) return false;
   if (/^[0-9a-f]{30,}$/i.test(text)) return true;
@@ -229,6 +251,26 @@ function looksLikeUnformattedSecret(value: string): boolean {
   );
 }
 
+function looksLikeUnformattedSecret(value: string): boolean {
+  const raw = matchingText(value);
+  return raw.split(/\r?\n/).some((line) => {
+    // Do not combine a value with the next field's label and punctuation.
+    const valueText = line.split(/[,;]\s*(?=[A-Za-z][\w _-]*[:=])/, 1)[0] ?? '';
+    return (
+      secretShape(valueText) ||
+      line
+        .split(/[,;]\s*/)
+        .some((segment, index) =>
+          secretShape(
+            index === 0
+              ? segment
+              : segment.replace(/^[A-Za-z][\w _-]*(?::|=(?![=]))\s*(?=\S)/, ''),
+          ),
+        )
+    );
+  });
+}
+
 function reportAssignments(value: string) {
   const fields = [];
   for (const match of value.matchAll(assignment)) {
@@ -237,7 +279,7 @@ function reportAssignments(value: string) {
     // Check compound identifiers without treating surrounding prose as a key.
     for (const word of label.matchAll(/\S+/g)) {
       const name = label.slice(word.index);
-      const metric = tokenColumn.test(name) && !/^tokens?$/i.test(name);
+      const metric = isTokenColumn(name) && !/^tokens?$/i.test(name);
       const metadata = isMetadataLabel(name);
       if (metric || metadata || isReportCredential(name)) {
         fields.push({
@@ -255,11 +297,23 @@ function reportAssignments(value: string) {
   return fields;
 }
 
-function inspectText(input: string): boolean {
-  const value = matchingText(input);
+function inspectHardCredentials(value: string) {
   if (scanForSecrets(value).length || credentialValue.test(value)) {
     throw new Error('report-credential');
   }
+  for (const match of value.matchAll(/\bBasic\s+([A-Za-z0-9+/]+=*)/gi)) {
+    const decoded = Buffer.from(match[1], 'base64');
+    if (
+      decoded.includes(':') &&
+      isUtf8(decoded) &&
+      !/\p{Cc}/u.test(decoded.toString())
+    ) {
+      throw new Error('report-credential');
+    }
+  }
+}
+
+function inspectAssignments(value: string) {
   const assignments = reportAssignments(value);
   for (const [
     index,
@@ -294,17 +348,32 @@ function inspectText(input: string): boolean {
     }
     throw new Error('report-credential');
   }
-  for (const match of value.matchAll(/\bBasic\s+([A-Za-z0-9+/]+=*)/gi)) {
-    const decoded = Buffer.from(match[1], 'base64');
-    if (
-      decoded.includes(':') &&
-      isUtf8(decoded) &&
-      !/\p{Cc}/u.test(decoded.toString())
-    ) {
-      throw new Error('report-credential');
-    }
+}
+
+function markupText(value: string): string {
+  const parts: string[] = [];
+  for (const match of value.matchAll(/<!--([\s\S]*?)-->/g)) {
+    parts.push(match[1]);
   }
-  return sensitive.test(value) || credentialName.test(value);
+  for (const match of value.matchAll(/<\/?[a-z][\w:-]*(?:\s[^<>]*)?\/?>/gi)) {
+    parts.push(match[0]);
+  }
+  return parts.join('\n');
+}
+
+function inspectText(input: string): boolean {
+  const value = matchingText(input);
+  const decoded = decodedText(input);
+  inspectHardCredentials(value);
+  inspectAssignments(value);
+  let flagged = sensitive.test(value) || credentialName.test(value);
+  if (decoded !== value) {
+    inspectHardCredentials(decoded);
+    inspectAssignments(markupText(decoded));
+    flagged =
+      sensitive.test(decoded) || credentialName.test(decoded) || flagged;
+  }
+  return flagged;
 }
 
 function rejectChartMetadata(dataUri: string) {
@@ -409,7 +478,7 @@ function inspectBlock(block: ReportBlock) {
         const credentials = headersText.filter(isReportCredential);
         const metric =
           credentials.length > 0 &&
-          credentials.every((name) => tokenColumn.test(name));
+          credentials.every((name) => isTokenColumn(name));
         const descriptiveHeader =
           headersText.find((name) => isMetadataLabel(name)) ?? '';
         const headers = [key, label].map(inspectText);
