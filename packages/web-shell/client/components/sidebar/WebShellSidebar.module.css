@@ -4797,7 +4797,7 @@ button.livePendingSession:hover {
   padding-block-end: 0;
 }
 
-.sessionRow:has(> .compactPrMarkers[data-compact-pr-mode='inline'])
+.sessionRow:not(.sessionRowTwoLine):has(> [data-compact-pr-mode='inline'])
   .sessionStatusSlot {
   top: 50%;
 }
