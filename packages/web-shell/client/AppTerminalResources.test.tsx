@@ -900,6 +900,115 @@ it.each(['manager', 'empty panel', 'untrusted workspace'] as const)(
     expect(document.activeElement).toBe(target);
   },
 );
+it('keeps focus in the dock panel after a drawer handoff with a remembered trigger', async () => {
+  seedRemoteFixture();
+  mockConnection.workspaceCwd = cwd;
+  mockConnection.sessionContext = { kind: 'workspace', cwd };
+  localStorage.setItem(
+    storageKey,
+    JSON.stringify({
+      v: 1,
+      [sourceKey]: { open: false, activeTabId: null, tabs: [] },
+      [targetKey]: {
+        open: false,
+        activeTabId: 'terminal:Build',
+        tabs: [terminal('Build'), terminal('Tests')],
+      },
+    }),
+  );
+  const dockQuery = '(min-width: 1001px)';
+  let dockMatches = true;
+  const dockChangeListeners = new Set<(event: { matches: boolean }) => void>();
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query === dockQuery ? dockMatches : query.includes('min-width'),
+      media: query,
+      addEventListener: vi.fn((type: string, handler: unknown) => {
+        if (type === 'change' && query === dockQuery) {
+          dockChangeListeners.add(
+            handler as (event: { matches: boolean }) => void,
+          );
+        }
+      }),
+      removeEventListener: vi.fn((type: string, handler: unknown) => {
+        if (type === 'change' && query === dockQuery) {
+          dockChangeListeners.delete(
+            handler as (event: { matches: boolean }) => void,
+          );
+        }
+      }),
+    })),
+  });
+  const { container } = renderApp({
+    rightPanel: { items: ['files', 'terminal'] },
+  });
+  await flush();
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[data-testid="chat-header-workspace"]',
+  )!;
+  expect(trigger).not.toBeNull();
+  trigger.focus();
+  expect(document.activeElement).toBe(trigger);
+  act(() => trigger.click());
+  await flush();
+  expect(
+    testState.latestArtifactPanelProps?.tabs.some(
+      (tab) => tab.kind === 'files',
+    ),
+  ).toBe(true);
+  dockMatches = false;
+  act(() => {
+    dockChangeListeners.forEach((handler) => handler({ matches: false }));
+  });
+  await flush();
+  const drawerTarget = document.querySelector<HTMLButtonElement>(
+    '[data-artifact-panel-drawer] button[aria-label="Add panel"]',
+  );
+  expect(drawerTarget).not.toBeNull();
+  drawerTarget.focus();
+  expect(document.activeElement).toBe(drawerTarget);
+  dockMatches = true;
+  act(() => {
+    dockChangeListeners.forEach((handler) => handler({ matches: true }));
+  });
+  await flush();
+  const dockTarget = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Add panel"]',
+  );
+  expect(dockTarget).not.toBeNull();
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-artifact-panel-drawer]')).toBeNull();
+    expect(document.activeElement).toBe(dockTarget);
+  });
+  expect(document.activeElement).not.toBe(trigger);
+});
+
+it('suppresses already-dispatched and daemon-turn remote open failures', async () => {
+  for (const marker of [
+    { _alreadyDispatched: true },
+    { _daemonTurnError: true },
+  ]) {
+    seedRemoteFixture();
+    mockSessionActions.loadSession.mockRejectedValueOnce(
+      Object.assign(new Error('dismissed'), marker),
+    );
+    const onToast = vi.fn();
+    renderApp({ onToast, rightPanel: { items: ['terminal'] } });
+    await flush();
+    await openTerminalManager();
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Open: Project B · Tests"]',
+        )!
+        .click(),
+    );
+    await flush();
+    expect(onToast).not.toHaveBeenCalled();
+  }
+});
+
 it('does not offer terminal management while a sidebar session switch is pending', async () => {
   seedRemoteFixture();
   let finishLoad!: () => void;

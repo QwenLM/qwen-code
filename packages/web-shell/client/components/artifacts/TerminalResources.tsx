@@ -11,9 +11,10 @@ import {
   type MouseEvent,
 } from 'react';
 import { SquareTerminalIcon } from 'lucide-react';
-import type {
-  DaemonClient,
-  DaemonSessionListPage,
+import {
+  isDaemonTurnError,
+  type DaemonClient,
+  type DaemonSessionListPage,
 } from '@qwen-code/sdk/daemon';
 import {
   isWebShellSessionSource,
@@ -379,7 +380,7 @@ export function TerminalResources({
     page !== 'failed' &&
     (page.nextCursor !== undefined || page.truncated || page.liveMergeFailed);
   const completeCatalog =
-    !client || (page !== undefined && page !== 'failed' && !partial);
+    !!client && page !== undefined && page !== 'failed' && !partial;
   return (
     <Dialog
       open
@@ -525,6 +526,15 @@ export function createTerminalJumpScope(
     invocation,
     report: (error) => {
       if (isAbortError(error)) return;
+      if (
+        isDaemonTurnError(error) ||
+        (typeof error === 'object' &&
+          error !== null &&
+          (error as { _alreadyDispatched?: unknown })._alreadyDispatched ===
+            true)
+      ) {
+        return;
+      }
       if (
         isSystemOverloadedError(error) ||
         isAcpChildCapacityError(error) ||

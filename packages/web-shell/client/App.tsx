@@ -9720,46 +9720,47 @@ export function App({
           releaseWebTerminal(tab.id);
         }
       }
-      setArtifactPanelTabs((tabs) => {
-        const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
-        if (nextTabs.length === tabs.length) return tabs;
-        if (nextTabs.length === 0) {
-          terminalJump.cancel();
-          if (keepPanelOpen) {
-            setKeepEmptyArtifactPanelOpen(true);
-            setActiveArtifactPanelTabId(null);
-          } else {
-            resetEmptyArtifactPanel();
-          }
-          return nextTabs;
+      const tabs = artifactPanelTabsRef.current;
+      const nextTabs = tabs.filter((tab) => !tabIds.has(tab.id));
+      if (nextTabs.length === tabs.length) return;
+      if (nextTabs.length === 0) {
+        terminalJump.cancel();
+        if (keepPanelOpen) {
+          setKeepEmptyArtifactPanelOpen(true);
+          setActiveArtifactPanelTabId(null);
+        } else {
+          resetEmptyArtifactPanel();
         }
-        if (
-          activeArtifactPanelTabIdRef.current &&
-          tabIds.has(activeArtifactPanelTabIdRef.current)
-        ) {
-          const closedIndex = tabs.findIndex((tab) => tabIds.has(tab.id));
-          const nextActive =
-            nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
-          setActiveArtifactPanelTabId(nextActive.id);
-          const activatedTabs =
-            nextActive.kind === 'terminal'
-              ? nextTabs.map((tab) =>
-                  tab.id === nextActive.id
-                    ? { ...tab, initialized: true, selectedAt: Date.now() }
-                    : tab,
-                )
-              : nextTabs;
-          void hydrateRestoredAttachmentTab(nextActive);
-          void hydratePendingArtifactPanelTab(
-            nextActive.kind === 'pending' ? nextActive : undefined,
-          );
-          void hydrateReviewTurnHistoryTab(
-            nextActive.kind === 'review' ? nextActive : undefined,
-          );
-          return activatedTabs;
-        }
-        return nextTabs;
-      });
+        setArtifactPanelTabs(nextTabs);
+        return;
+      }
+      if (
+        activeArtifactPanelTabIdRef.current &&
+        tabIds.has(activeArtifactPanelTabIdRef.current)
+      ) {
+        const closedIndex = tabs.findIndex((tab) => tabIds.has(tab.id));
+        const nextActive =
+          nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
+        setActiveArtifactPanelTabId(nextActive.id);
+        const activatedTabs =
+          nextActive.kind === 'terminal'
+            ? nextTabs.map((tab) =>
+                tab.id === nextActive.id
+                  ? { ...tab, initialized: true, selectedAt: Date.now() }
+                  : tab,
+              )
+            : nextTabs;
+        void hydrateRestoredAttachmentTab(nextActive);
+        void hydratePendingArtifactPanelTab(
+          nextActive.kind === 'pending' ? nextActive : undefined,
+        );
+        void hydrateReviewTurnHistoryTab(
+          nextActive.kind === 'review' ? nextActive : undefined,
+        );
+        setArtifactPanelTabs(activatedTabs);
+        return;
+      }
+      setArtifactPanelTabs(nextTabs);
     },
     [
       hydratePendingArtifactPanelTab,
@@ -33114,14 +33115,18 @@ export function App({
                       ? '!duration-0 !transition-none data-[state=open]:!animate-none'
                       : ''
                   }`}
-                  onCloseAutoFocus={(event) =>
+                  onCloseAutoFocus={(event) => {
+                    if (artifactPanelOpenRef.current) {
+                      event.preventDefault();
+                      return;
+                    }
                     subSessionsTabs.handleDrawerCloseAutoFocus(
                       event,
                       panelComposerFocusRef,
                       artifactPanelTriggerRef,
                       handleReturnToEditor,
-                    )
-                  }
+                    );
+                  }}
                   onEscapeKeyDown={(event) => {
                     if (event.defaultPrevented) return;
                     if (isWebTerminalTarget(event)) {

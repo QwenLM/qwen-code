@@ -473,6 +473,11 @@ it('reloads the catalog when the client or workspace changes', async () => {
     { fresh: true },
   );
 });
+it('does not claim an empty saved-tab list when the catalog is unavailable', async () => {
+  const dialog = await render(false, []);
+  expect(dialog.textContent).toContain('Saved tabs shown: 0');
+  expect(dialog.textContent).not.toContain('No saved terminal tabs to show.');
+});
 it('uses 44px touch targets for manager row actions', async () => {
   const dialog = await render(false, [tab]);
   for (const button of dialog.querySelectorAll<HTMLButtonElement>(

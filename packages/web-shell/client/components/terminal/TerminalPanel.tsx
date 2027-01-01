@@ -193,7 +193,13 @@ export function TerminalPanel({
   useImperativeHandle(
     focusRef,
     () => () => {
-      if (!touch && active) surfaceRef.current?.focus();
+      if (touch || !active) return;
+      const overlay = overlayRef.current;
+      if (overlay?.firstElementChild) {
+        overlay.querySelector<HTMLElement>('textarea')?.focus();
+        return;
+      }
+      surfaceRef.current?.focus();
     },
     [touch, active],
   );

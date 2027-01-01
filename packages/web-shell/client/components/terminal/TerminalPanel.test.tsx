@@ -1602,6 +1602,29 @@ describe('TerminalPanel', () => {
     expect(terminal.focus).not.toHaveBeenCalled();
   });
 
+  it('keeps focus in the command preview when the imperative focus handle runs', async () => {
+    const focus = { current: null as (() => void) | null };
+    const bridge = stageBridge('echo test');
+    act(() =>
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          focusRef={focus}
+          bridge={bridge}
+        />,
+      ),
+    );
+    await act(async () => vi.dynamicImportSettled());
+    const preview = container.querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(preview).not.toBeNull();
+    preview.focus();
+    terminal.focus.mockClear();
+    act(() => focus.current?.());
+    expect(terminal.focus).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(preview);
+  });
+
   it('restores focus when its terminal tab becomes active', async () => {
     const ws = await render(false);
     act(() => ws.open());

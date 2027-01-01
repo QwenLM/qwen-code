@@ -126,13 +126,30 @@ export interface RightPanelShellProps {
   children?: ReactNode;
 }
 
+function focusIsUnclaimed(): boolean {
+  let active: Element | null = document.activeElement;
+  if (
+    !active ||
+    active === document.body ||
+    active === document.documentElement
+  ) {
+    return true;
+  }
+  while (active?.shadowRoot) {
+    const inner: Element | null = active.shadowRoot.activeElement;
+    if (!inner) return true;
+    active = inner;
+  }
+  return false;
+}
+
 export function useRightPanelHandoffFocus(floating: boolean, open: boolean) {
   const focusRef = useRef<HTMLButtonElement>(null);
   const previousFloatingRef = useRef(floating);
   useLayoutEffect(() => {
     if (previousFloatingRef.current === floating) return;
     previousFloatingRef.current = floating;
-    if (open && document.activeElement === document.body) {
+    if (open && focusIsUnclaimed()) {
       focusRef.current?.focus();
     }
   }, [floating, open]);
