@@ -38,6 +38,8 @@ export interface PersonalWorkerGitLayout {
   readonly gitDir: string;
   readonly commonDir: string;
   readonly reftableDir?: string;
+  readonly commonReftableDir?: string;
+  readonly worktreeReftableDir?: string;
   readonly identity: string;
 }
 
@@ -223,13 +225,24 @@ async function verifyObjectsDirectChildren(
     const child = path.join(objectsDir, entry.name);
     const info = await lstatOptional(child);
     if (!info) continue;
+    const isLooseBucket = /^[0-9a-f]{2}$/.test(entry.name);
     if (
       entry.name === 'info' ||
       entry.name === 'pack' ||
-      /^[0-9a-f]{2}$/.test(entry.name) ||
+      isLooseBucket ||
       info.isDirectory()
     ) {
       await requireRealDir(child, info);
+      if (isLooseBucket) {
+        let objSeen = 0;
+        for await (const obj of await fs.opendir(child)) {
+          if ((++objSeen & 0x3ff) === 0) requireValid(Date.now() <= deadline);
+          requireValid(!obj.name.includes('\uFFFD'));
+          if (obj.isFile()) continue;
+          const objInfo = await lstatOptional(path.join(child, obj.name));
+          requireValid(!objInfo || objInfo.isFile());
+        }
+      }
     } else {
       requireValid(info.isFile());
     }
@@ -319,7 +332,10 @@ export async function scanPersonalWorkerGitConfig(
     [path.join(gitDir, 'config.worktree'), false],
     ...(gitDir === commonDir
       ? []
-      : ([[path.join(gitDir, 'config'), false]] as Array<[string, boolean]>)),
+      : ([
+          [path.join(commonDir, 'config.worktree'), false],
+          [path.join(gitDir, 'config'), false],
+        ] as Array<[string, boolean]>)),
   ];
   for (const [f, allowHooks] of files)
     await scanGitConfigFile(f, repoRoot, deadline, allowHooks, signal);
@@ -403,6 +419,7 @@ export async function resolvePersonalWorkerGitLayout(
       `commondir:${signature(commondirFile.info)}`,
       `gitdir:${signature(gitdirFile.info)}`,
       `git-config:${await pinnedOptionalFile(path.join(gitDir, 'config'))}`,
+      `common-config.worktree:${await pinnedOptionalFile(path.join(commonDir, 'config.worktree'))}`,
     );
   }
 
@@ -418,11 +435,13 @@ export async function resolvePersonalWorkerGitLayout(
 
   const commonReftable = await verifyReftable(commonDir);
   const gitReftable = isMain ? undefined : await verifyReftable(gitDir);
-  const reftableDir = gitReftable
+  const commonReftableDir = commonReftable
+    ? path.join(commonDir, 'reftable')
+    : undefined;
+  const worktreeReftableDir = gitReftable
     ? path.join(gitDir, 'reftable')
-    : commonReftable
-      ? path.join(commonDir, 'reftable')
-      : undefined;
+    : undefined;
+  const reftableDir = worktreeReftableDir ?? commonReftableDir;
 
   for (const rel of ['refs/heads', 'refs/tags']) {
     const dir = path.join(commonDir, rel);
@@ -498,6 +517,8 @@ export async function resolvePersonalWorkerGitLayout(
     gitDir,
     commonDir,
     reftableDir,
+    commonReftableDir,
+    worktreeReftableDir,
     identity,
   };
 }

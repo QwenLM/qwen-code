@@ -24,6 +24,7 @@ import {
 } from './personal-worker-git-layout.js';
 
 const tempDirs: string[] = [];
+const toGitPath = (p: string): string => p.replaceAll('\\', '/');
 
 function createTempDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -261,8 +262,8 @@ describe('personal-worker-git-layout', () => {
     ).rejects.toThrow();
 
     // 5. Tampered <gitDir>/gitdir pointing elsewhere.
-    const origGitdir = `${wtPath}/.git\n`;
-    writeFileSync(join(gitDir, 'gitdir'), `${spoofedWt}/.git\n`);
+    const origGitdir = `${toGitPath(wtPath)}/.git\n`;
+    writeFileSync(join(gitDir, 'gitdir'), `${toGitPath(spoofedWt)}/.git\n`);
     await expect(
       resolvePersonalWorkerGitLayout(wtPath, [allowed], deadline()),
     ).rejects.toThrow();
@@ -332,9 +333,9 @@ describe('personal-worker-git-layout', () => {
     const fakeWt = join(allowed, 'fake-wt');
     mkdirSync(fakeGitDir, { recursive: true });
     mkdirSync(fakeWt, { recursive: true });
-    writeFileSync(join(fakeWt, '.git'), `gitdir: ${fakeGitDir}\n`);
-    writeFileSync(join(fakeGitDir, 'commondir'), `${commonDir}\n`);
-    writeFileSync(join(fakeGitDir, 'gitdir'), `${fakeWt}/.git\n`);
+    writeFileSync(join(fakeWt, '.git'), `gitdir: ${toGitPath(fakeGitDir)}\n`);
+    writeFileSync(join(fakeGitDir, 'commondir'), `${toGitPath(commonDir)}\n`);
+    writeFileSync(join(fakeGitDir, 'gitdir'), `${toGitPath(fakeWt)}/.git\n`);
     writeFileSync(join(fakeGitDir, 'HEAD'), 'ref: refs/heads/main\n');
     await expect(
       resolvePersonalWorkerGitLayout(fakeWt, [allowed], deadline()),
@@ -344,19 +345,21 @@ describe('personal-worker-git-layout', () => {
   it('rejects pointer syntax smuggling and oversized or invalid UTF-8 pointer files', async () => {
     const parent = createTempDir('pw-layout-syntax-');
     const { wtPath, gitDir } = initMainWithWorktree(parent);
+    const gitDirPosix = toGitPath(gitDir);
+    const parentPosix = toGitPath(parent);
     const badPointers = [
       '',
       'gitdir: ',
-      `gitdir: ${gitDir}\nextra\n`,
-      `gitdir: ${gitDir}\rextra`,
-      `gitdir: ${gitDir}\0extra`,
-      `gitdir: ${gitDir.replaceAll('/', '\\')}`,
-      `gitdir: ${parent}/main/../main/.git/worktrees/wt-1`,
+      `gitdir: ${gitDirPosix}\nextra\n`,
+      `gitdir: ${gitDirPosix}\rextra`,
+      `gitdir: ${gitDirPosix}\0extra`,
+      `gitdir: ${gitDirPosix.replaceAll('/', '\\')}`,
+      `gitdir: ${parentPosix}/main/../main/.git/worktrees/wt-1`,
       'gitdir: ./../main/.git/worktrees/wt-1',
-      `gitdir: ${gitDir}/`,
+      `gitdir: ${gitDirPosix}/`,
       `gitdir: ${'a'.repeat(9000)}`,
     ];
-    const orig = `gitdir: ${gitDir}\n`;
+    const orig = `gitdir: ${gitDirPosix}\n`;
     for (const bad of badPointers) {
       writeFileSync(join(wtPath, '.git'), bad);
       await expect(
@@ -502,6 +505,18 @@ describe('personal-worker-git-layout', () => {
         ({ commonDir }) => {
           symlinkSync(secretDir, join(commonDir, 'objects', 'ab'));
         },
+        ({ commonDir }) => {
+          mkdirSync(join(commonDir, 'objects', 'ab'), { recursive: true });
+          symlinkSync(
+            secretFile,
+            join(
+              commonDir,
+              'objects',
+              'ab',
+              '0123456789abcdef0123456789abcdef012345',
+            ),
+          );
+        },
       ];
 
       for (const [idx, mutate] of cases.entries()) {
@@ -636,5 +651,23 @@ describe('personal-worker-git-layout', () => {
         scanPersonalWorkerGitConfig(layout, deadline()),
       ).rejects.toBeInstanceOf(PersonalWorkerGitConfigError);
     }
+
+    // Unsafe filter in <commonDir>/config.worktree is also caught on linked worktrees (pins R1-6).
+    writeFileSync(
+      join(gitDir, 'config.worktree'),
+      '[core]\n\tautocrlf = false\n',
+    );
+    writeFileSync(
+      join(layout.commonDir, 'config.worktree'),
+      '[filter "evil"]\n\tsmudge = echo pwned\n',
+    );
+    await expect(
+      scanPersonalWorkerGitConfig(layout, deadline()),
+    ).rejects.toBeInstanceOf(PersonalWorkerGitConfigError);
+    await expect(
+      scanPersonalWorkerGitConfig(layout, deadline(), undefined, {
+        worktreeFilesOnly: true,
+      }),
+    ).rejects.toBeInstanceOf(PersonalWorkerGitConfigError);
   });
 });
