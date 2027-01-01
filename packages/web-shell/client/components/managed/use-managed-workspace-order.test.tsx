@@ -192,10 +192,65 @@ describe('useManagedWorkspaceOrder', () => {
     expect(current.order).toEqual(['ws-c', 'ws-a', 'ws-b']);
   });
 
-  it('does not abort an in-flight save when the host bumps the revision', async () => {
-    const pending = deferred<string[]>();
-    setOrder.mockReturnValueOnce(pending.promise);
+  it('keeps in-flight saves serialized and rolls back to committed order across a revision bump', async () => {
+    const first = deferred<string[]>();
+    const second = deferred<string[]>();
+    setOrder
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
     const { rerender } = renderHook({ serverSupported: true, revision: 0 });
+    await flushReact();
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+
+    let save1!: Promise<boolean>;
+    act(() => {
+      save1 = current.saveOrder(['ws-a', 'ws-b']);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const save1Signal = setOrder.mock.calls[0]![1]!.signal as AbortSignal;
+
+    // A revision bump while saving must neither abort save1, nor flash back
+    // to stale getOrder data, nor break serialization for a subsequent save.
+    getOrder.mockRejectedValueOnce(new Error('refresh 503'));
+    rerender(1);
+    await flushReact();
+    expect(save1Signal.aborted).toBe(false);
+    expect(current.order).toEqual(['ws-a', 'ws-b']);
+    expect(onError).not.toHaveBeenCalled();
+
+    let save2!: Promise<boolean>;
+    act(() => {
+      save2 = current.saveOrder(['ws-c', 'ws-a', 'ws-b']);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // save2 must wait for save1 instead of firing concurrently.
+    expect(setOrder).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      first.reject(new Error('save1 failed'));
+      await expect(save1).rejects.toThrow('save1 failed');
+    });
+    // After save1 fails, save2 starts; when save2 also fails, order must roll
+    // back to the true committed baseline ['ws-b', 'ws-a'], not the uncommitted
+    // optimistic order from save1.
+    expect(setOrder).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      second.reject(new Error('save2 failed'));
+      await expect(save2).rejects.toThrow('save2 failed');
+    });
+    expect(current.order).toEqual(['ws-b', 'ws-a']);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts an old-source save synchronously on scope switch before the new read settles', async () => {
+    const oldSave = deferred<string[]>();
+    const newRead = deferred<string[]>();
+    setOrder.mockReturnValueOnce(oldSave.promise);
+    renderHook({ scope: 'managed:scope-a', serverSupported: true });
     await flushReact();
 
     let saving!: Promise<boolean>;
@@ -205,16 +260,24 @@ describe('useManagedWorkspaceOrder', () => {
     await act(async () => {
       await Promise.resolve();
     });
-    const saveSignal = setOrder.mock.calls[0]![1]!.signal as AbortSignal;
-    rerender(1);
-    await flushReact();
-    expect(saveSignal.aborted).toBe(false);
+    const oldSignal = setOrder.mock.calls[0]![1]!.signal as AbortSignal;
 
+    // Switch scope while oldSave is in flight and immediately resolve oldSave
+    // in the same turn so any passive-effect delay would advance saveGeneration.
+    getOrder.mockReturnValueOnce(newRead.promise);
+    renderHook({ scope: 'managed:scope-b', serverSupported: true });
+    expect(oldSignal.aborted).toBe(true);
     await act(async () => {
-      pending.resolve(['ws-a', 'ws-b']);
-      await saving;
+      oldSave.resolve(['ws-a', 'ws-b']);
+      expect(await saving).toBe(false);
     });
-    expect(current.order).toEqual(['ws-a', 'ws-b']);
+    await act(async () => {
+      newRead.resolve(['ws-new-1', 'ws-new-2']);
+      await Promise.resolve();
+    });
+    expect(current.scope).toBe('managed:scope-b');
+    expect(current.canReorder).toBe(true);
+    expect(current.order).toEqual(['ws-new-1', 'ws-new-2']);
   });
 
   it('keeps the loaded order and drag enabled while a revision retry reads', async () => {

@@ -1188,6 +1188,7 @@ function ManagedSessionsContent({
   }, [markSessionClosed, markSessionEnded]);
   const composerCommit = useRef<ComposerSubmitCommit | undefined>(undefined);
   const sessionsNavRef = useRef<HTMLElement | null>(null);
+  const standaloneListScrollRef = useRef<HTMLDivElement | null>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const shellRequest = useRef<AbortController | undefined>(undefined);
   const listLifetime = useRef<AbortController | undefined>(undefined);
@@ -3342,7 +3343,9 @@ function ManagedSessionsContent({
             home ? sidebarHostFilters?.workspaceTargets : undefined
           }
           hostReorder={home ? sidebarHostFilters?.workspaceReorder : undefined}
-          scrollContainerRef={sessionsNavRef}
+          scrollContainerRef={
+            gateway ? standaloneListScrollRef : sessionsNavRef
+          }
           onWorkspaceOrderChange={
             onSidebarSnapshotChange ? setManagedWorkspaceOrder : undefined
           }
@@ -5221,6 +5224,7 @@ function ManagedSessionsContent({
   return gateway ? (
     <ManagedStandaloneSidebar
       mobileTriggerRef={sidebarTrigger}
+      listScrollRef={standaloneListScrollRef}
       navigation={navigation}
       primaryNavigation={
         <ManagedGatewayNavigation

@@ -849,11 +849,12 @@ describe('ManagedSessionsPage host integration', () => {
       expect(lastA?.workspaceOrder?.canReorder).toBe(true);
       expect(lastA?.workspaceOrder?.order).toEqual(['ws-b', 'ws-a']);
 
-      // Switching to a provider without workspaceBinding must drop workspaceOrder immediately.
+      // Dropping workspaceBinding on the same storageKey must drop workspaceOrder immediately
+      // (pins the `grouped &&` guard independently of storageKey changes).
       snapshots.length = 0;
       const providerB: ManagedAgentProvider = {
         ...provider,
-        storageKey: 'provider-b',
+        storageKey: 'provider-a',
         workspaceBinding: undefined,
       };
       await render(undefined, 'en', providerB, slot, true, {

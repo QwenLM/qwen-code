@@ -48,11 +48,12 @@ public class WorkspaceOrderController {
     @PostMapping("/api/agent/web-shell/v1/workspaces/order/set")
     public ResponseEntity<WorkspaceOrderResponse> set(TenantContext tenant,
             @RequestBody SetRequest request) {
+        String actorId = tenant.requireActorId();
         if (request == null || request.workspaceIds() == null) {
             throw invalid("workspaceIds is required.");
         }
         return noStore(new WorkspaceOrderResponse(
-                store.set(tenant.tenantId(), tenant.requireActorId(), request.workspaceIds())));
+                store.set(tenant.tenantId(), actorId, request.workspaceIds())));
     }
 
     private static ManagedAgentException invalid(String message) {

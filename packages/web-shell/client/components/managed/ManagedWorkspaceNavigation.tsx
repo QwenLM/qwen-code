@@ -230,13 +230,15 @@ export function ManagedWorkspaceNavigation({
       ? discovery.page
       : undefined;
   const supported = workspacePage?.supported === true;
+  const [restoreRevision, setRestoreRevision] = useState(0);
+  const standaloneSaveSeqRef = useRef(0);
   const managedOrder = useManagedWorkspaceOrder({
     workspaceBinding: binding,
     clientId,
     scope: provider.storageKey,
     serverSupported:
       workspacePage && supported && workspacePage.workspaceOrder === true,
-    revision,
+    revision: revision + restoreRevision,
     onError: hostReorder ? undefined : () => setOrderError(true),
   });
   const orderReadFailed = managedOrder.ready && !managedOrder.canReorder;
@@ -500,10 +502,13 @@ export function ManagedWorkspaceNavigation({
   const saveStandaloneOrder = useCallback(
     (next: string[] | null) => {
       if (!next) return;
+      const saveSeq = ++standaloneSaveSeqRef.current;
       setOrderError(false);
       void managedOrder.saveOrder(next).then(
         (saved) => {
-          if (saved) setOrderError(false);
+          if (saved && standaloneSaveSeqRef.current === saveSeq) {
+            setOrderError(false);
+          }
         },
         () => {},
       );
@@ -784,6 +789,7 @@ export function ManagedWorkspaceNavigation({
                   ...items.filter((w) => w.workspaceId !== item.workspaceId),
                   item,
                 ]);
+                setRestoreRevision((current) => current + 1);
                 setShowRemoved(false);
                 setTimeout(() => removedButtonRef.current?.focus(), 0);
                 callbacks.current.onWorkspaceRestored?.(item.workspaceId);

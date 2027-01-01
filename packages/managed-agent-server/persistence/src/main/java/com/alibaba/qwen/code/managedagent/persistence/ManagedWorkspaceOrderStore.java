@@ -79,8 +79,8 @@ public class ManagedWorkspaceOrderStore {
                 return;
             }
             // With useAffectedRows=true an identical rewrite also reports zero,
-            // so the row's existence decides whether this was the first write.
-            if (rowExists(tenantId, actorId)) {
+            // so only treat the row as already written when its payload matches.
+            if (rowMatches(tenantId, actorId, encoded)) {
                 return;
             }
             try {
@@ -93,7 +93,7 @@ public class ManagedWorkspaceOrderStore {
             } catch (DuplicateKeyException race) {
                 if (attempt == 1
                         && updateRow(tenantId, actorId, encoded, now) == 0
-                        && !rowExists(tenantId, actorId)) {
+                        && !rowMatches(tenantId, actorId, encoded)) {
                     throw new ManagedAgentException(409, "workspace_order_conflict",
                             "The workspace order changed concurrently; retry.");
                 }
@@ -101,11 +101,11 @@ public class ManagedWorkspaceOrderStore {
         }
     }
 
-    private boolean rowExists(String tenantId, String actorId) {
+    private boolean rowMatches(String tenantId, String actorId, String encoded) {
         Integer count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_actor_workspace_order"
-                        + " WHERE tenant_id = ? AND actor_key = ?",
-                Integer.class, tenantId, actorId);
+                        + " WHERE tenant_id = ? AND actor_key = ? AND workspace_ids_json = ?",
+                Integer.class, tenantId, actorId, encoded);
         return count != null && count > 0;
     }
 

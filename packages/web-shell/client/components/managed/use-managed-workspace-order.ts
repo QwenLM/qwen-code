@@ -71,7 +71,7 @@ export function useManagedWorkspaceOrder({
   clientId: string;
   scope: string;
   serverSupported: boolean | undefined;
-  /** Bumped by the host to retry a failed read. */
+  /** Bumped by the host to retry a failed read or refresh after restore. */
   revision: number;
   onError?: (error: unknown) => void;
 }): ManagedWorkspaceOrderHandle {
@@ -91,68 +91,99 @@ export function useManagedWorkspaceOrder({
   }>();
   const stateRef = useRef(state);
   stateRef.current = state;
+  const activeSourceRef = useRef<typeof source | undefined>(undefined);
   const committedRef = useRef<string[]>([]);
   const saveChainRef = useRef(Promise.resolve(true));
   const saveSeqRef = useRef(0);
+  const saveGenerationRef = useRef(0);
+  const saveSignalsRef = useRef(new Set<AbortController>());
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
-  const saveSignalsRef = useRef(new Set<AbortController>());
-  const saveGenerationRef = useRef(0);
 
-  // A revision retry only supersedes the read; a provider switch also cancels
-  // any save still in flight so the old scope cannot land in the new one.
+  // Cancel any remaining in-flight saves when the hook unmounts.
   useEffect(() => {
     const signals = saveSignalsRef.current;
     return () => {
+      activeSourceRef.current = undefined;
       for (const controller of signals) controller.abort();
       signals.clear();
     };
-  }, [source]);
+  }, []);
 
   useLayoutEffect(() => {
+    const sameSource = activeSourceRef.current === source;
+    if (!sameSource) {
+      // Abort old-source saves synchronously before the new read starts so a
+      // settling microtask cannot advance saveGenerationRef for the new source.
+      for (const controller of saveSignalsRef.current) controller.abort();
+      saveSignalsRef.current.clear();
+      saveChainRef.current = Promise.resolve(true);
+      saveSeqRef.current = 0;
+      saveGenerationRef.current = 0;
+      committedRef.current = [];
+      activeSourceRef.current = source;
+    }
     if (source.serverSupported === undefined) {
       setState(undefined);
+      return;
+    }
+    // While a save is already in flight on the same loaded source, let the
+    // save own the authoritative order instead of racing a re-read against it.
+    if (
+      sameSource &&
+      stateRef.current?.source === source &&
+      stateRef.current.loaded &&
+      saveSignalsRef.current.size > 0
+    ) {
       return;
     }
     const controller = new AbortController();
     const { signal } = controller;
     const saveSeq = saveSeqRef.current;
     const saveGeneration = saveGenerationRef.current;
-    saveChainRef.current = Promise.resolve(true);
     const previous = stateRef.current;
-    // A revision retries the read. Keep the order already on screen so the
-    // list neither blanks nor loses drag while the retry is in flight.
-    const retained =
-      previous?.source === source && previous.loaded
-        ? previous.order
-        : undefined;
-    if (retained) setState({ source, signal, order: retained, loaded: true });
-    const finish = (order: string[], loaded: boolean) => {
-      // A save issued after this read started owns the order now.
+    const hasRetained =
+      sameSource && previous?.source === source && previous.loaded;
+    const retainedCommitted = hasRetained ? committedRef.current : undefined;
+    if (hasRetained && retainedCommitted) {
+      setState({ source, signal, order: retainedCommitted, loaded: true });
+    }
+    const finish = (
+      order: string[],
+      loaded: boolean,
+      commitBaseline: boolean,
+    ) => {
       if (
         signal.aborted ||
+        activeSourceRef.current !== source ||
+        saveSignalsRef.current.size > 0 ||
         saveSeqRef.current !== saveSeq ||
         saveGenerationRef.current !== saveGeneration
       ) {
         return;
       }
-      committedRef.current = order;
+      if (commitBaseline) committedRef.current = order;
       setState({ source, signal, order, loaded });
     };
     if (serverEnabled && source.workspaceBinding?.getOrder) {
       void source.workspaceBinding
         .getOrder({ clientId: source.clientId, signal })
-        .then((ids) => finish(normalizeOrderKeys(ids), true))
+        .then((ids) => finish(normalizeOrderKeys(ids), true, true))
         .catch((error) => {
-          if (signal.aborted) return;
-          finish(retained ?? [], retained !== undefined);
-          if (saveSeqRef.current === saveSeq) onErrorRef.current?.(error);
+          if (signal.aborted || activeSourceRef.current !== source) return;
+          finish(retainedCommitted ?? [], hasRetained, false);
+          if (
+            saveSignalsRef.current.size === 0 &&
+            saveSeqRef.current === saveSeq
+          ) {
+            onErrorRef.current?.(error);
+          }
         });
     } else {
-      finish(readManagedWorkspaceOrder(source.scope), true);
+      finish(readManagedWorkspaceOrder(source.scope), true, true);
     }
     return () => controller.abort();
-    // A new revision retries a read that failed earlier.
+    // A new revision retries a read that failed earlier or refreshes after restore.
   }, [source, serverEnabled, revision]);
 
   const current = state?.source === source ? state : undefined;
@@ -162,27 +193,46 @@ export function useManagedWorkspaceOrder({
   const saveOrder = useCallback(
     async (nextRaw: readonly string[]) => {
       const currentState = stateRef.current;
-      if (!currentState?.loaded || currentState.source !== source) return false;
+      if (
+        activeSourceRef.current !== source ||
+        !currentState?.loaded ||
+        currentState.source !== source
+      ) {
+        return false;
+      }
       const controller = new AbortController();
       const saveSignal = controller.signal;
       saveSignalsRef.current.add(controller);
       const next = normalizeOrderKeys(nextRaw);
       const saveSeq = ++saveSeqRef.current;
-      const publish = (order: string[]) => {
-        if (!saveSignal.aborted && saveSeqRef.current === saveSeq) {
-          setState({ source, signal: saveSignal, order, loaded: true });
+      const publish = (nextOrder: string[]) => {
+        if (
+          !saveSignal.aborted &&
+          activeSourceRef.current === source &&
+          saveSeqRef.current === saveSeq
+        ) {
+          setState({
+            source,
+            signal: saveSignal,
+            order: nextOrder,
+            loaded: true,
+          });
         }
       };
       publish(next);
       const persist = saveChainRef.current.then(async () => {
-        if (saveSignal.aborted) return false;
+        if (saveSignal.aborted || activeSourceRef.current !== source) {
+          return false;
+        }
         try {
           if (serverEnabled && source.workspaceBinding?.setOrder) {
             const saved = await source.workspaceBinding.setOrder(next, {
               clientId: source.clientId,
               signal: saveSignal,
             });
-            if (saveSignal.aborted) return false;
+            if (saveSignal.aborted || activeSourceRef.current !== source) {
+              return false;
+            }
             committedRef.current = normalizeOrderKeys(saved);
             saveGenerationRef.current += 1;
             publish(committedRef.current);
@@ -193,7 +243,9 @@ export function useManagedWorkspaceOrder({
           }
           return true;
         } catch (error) {
-          if (saveSignal.aborted) return false;
+          if (saveSignal.aborted || activeSourceRef.current !== source) {
+            return false;
+          }
           publish(committedRef.current);
           // Only the newest save reports; a superseded failure is stale.
           if (saveSeqRef.current === saveSeq) onErrorRef.current?.(error);

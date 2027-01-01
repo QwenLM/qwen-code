@@ -283,13 +283,14 @@ class ManagedWorkspaceOrderStoreTest {
     @Test
     void winsTheFirstWriteRaceOnTheRetryUpdate() {
         seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        seedWorkspace("tenant-a", "ws-2", "actor-a", "READER");
         var updates = new int[] {0};
         var recoveringRace = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
             @Override
             public int update(String sql, Object... arguments) {
                 if (sql.startsWith("INSERT INTO ma_actor_workspace_order")) {
-                    // Let the other writer land first, then report the lost race.
-                    super.update(sql, arguments);
+                    // Let another writer insert a different order first, then report the lost race.
+                    super.update(sql, "tenant-a", "actor-a", "[\"ws-2\"]", arguments[3], arguments[4]);
                     throw new DuplicateKeyException("another writer inserted first");
                 }
                 if (sql.startsWith("UPDATE ma_actor_workspace_order") && updates[0]++ == 0) {
@@ -305,15 +306,44 @@ class ManagedWorkspaceOrderStoreTest {
     }
 
     @Test
+    void doesNotSilentlyDropFirstWriteWhenAnotherWriterInsertsDifferentOrder() {
+        seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        seedWorkspace("tenant-a", "ws-2", "actor-a", "READER");
+        var firstUpdate = new boolean[] {true};
+        var racingBetweenUpdateAndCheck = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public int update(String sql, Object... arguments) {
+                if (sql.startsWith("UPDATE ma_actor_workspace_order") && firstUpdate[0]) {
+                    firstUpdate[0] = false;
+                    // Simulate another writer inserting ["ws-2"] right after caller's UPDATE sees 0 rows.
+                    store.set("tenant-a", "actor-a", List.of("ws-2"));
+                    return 0;
+                }
+                return super.update(sql, arguments);
+            }
+        };
+        var racing = new ManagedWorkspaceOrderStore(racingBetweenUpdateAndCheck,
+                new JdbcManagedWorkspaceRegistry(racingBetweenUpdateAndCheck));
+
+        assertThat(racing.set("tenant-a", "actor-a", List.of("ws-1"))).containsExactly("ws-1");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-1");
+    }
+
+    @Test
     void acceptsAnIdenticalRewriteWhenTheDriverReportsAffectedRows() {
         seedWorkspace("tenant-a", "ws-1", "actor-a", "READER");
+        seedWorkspace("tenant-a", "ws-2", "actor-a", "READER");
         store.set("tenant-a", "actor-a", List.of("ws-1"));
+        var inserts = new int[] {0};
         var affectedRows = new ManagedSchemaJdbcTemplate(jdbc.getDataSource()) {
             @Override
             public int update(String sql, Object... arguments) {
                 if (sql.startsWith("UPDATE ma_actor_workspace_order")) {
                     // useAffectedRows=true reports unchanged rows as zero.
                     return 0;
+                }
+                if (sql.startsWith("INSERT INTO ma_actor_workspace_order")) {
+                    inserts[0]++;
                 }
                 return super.update(sql, arguments);
             }
@@ -322,6 +352,15 @@ class ManagedWorkspaceOrderStoreTest {
                 new JdbcManagedWorkspaceRegistry(affectedRows));
 
         assertThat(rerun.set("tenant-a", "actor-a", List.of("ws-1"))).containsExactly("ws-1");
+        assertThat(inserts[0]).isZero();
+
+        // A different payload whose UPDATE reports zero must not silently return 200.
+        assertThatThrownBy(() -> rerun.set("tenant-a", "actor-a", List.of("ws-2")))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(e -> ((ManagedAgentException) e).getStatus(),
+                        e -> ((ManagedAgentException) e).getCode())
+                .containsExactly(409, "workspace_order_conflict");
+        assertThat(store.get("tenant-a", "actor-a")).containsExactly("ws-1");
     }
 
     private void seedWorkspace(String tenantId, String workspaceId, String actorId, String role) {

@@ -123,6 +123,13 @@ class WorkspaceOrderControllerTest {
 
         mvc.perform(post("/api/agent/web-shell/v1/workspaces/order/set")
                         .header(TenantContextFilter.HEADER, TENANT)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error.code").value("actor_required"));
+
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/order/set")
+                        .header(TenantContextFilter.HEADER, TENANT)
                         .principal(principal)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"workspaceIds\":[],\"extra\":1}"))
