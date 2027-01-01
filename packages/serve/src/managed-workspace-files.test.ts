@@ -777,20 +777,9 @@ describe('Managed Workspace file snapshots', () => {
 
 describe('private segment rules', () => {
   it('rejects win32-normalized aliases of private segments', () => {
-    for (const segment of [
-      '.git',
-      '.GIT',
-      '.git.',
-      '.git ',
-      '.git:stream',
-      '.git.:stream',
-      '.git :stream',
-      '.qwen-child-workspaces.:stream',
-      'GIT~1',
-      'git~7',
-      '.qwen-child-workspaces.',
-      '.qwen-managed-x:y',
-    ])
+    const aliases =
+      '.git|.GIT|.git.|.git |.git:stream|.git.:stream|.git :stream|.qwen-child-workspaces.:stream|GIT~1|git~7|.qwen-child-workspaces.|.qwen-managed-x:y';
+    for (const segment of aliases.split('|'))
       expect(isPrivateWorkspaceSegment(segment, 'win32')).toBe(true);
     for (const segment of ['file.txt', 'git~1.txt', '.gitignore'])
       expect(isPrivateWorkspaceSegment(segment, 'win32')).toBe(false);

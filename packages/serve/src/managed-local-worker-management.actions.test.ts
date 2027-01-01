@@ -305,25 +305,23 @@ it('cleans Java-removed leftover Gateway rows on failed re-adds, offline or onli
     .expect(200);
 });
 
-it('treats remove of a workspace already removed in both stores as idempotent 200', async () => {
-  upstream
-    .mockResolvedValueOnce(new Response(null, { status: 404 }))
-    .mockResolvedValueOnce(
-      Response.json({ workspaceId: workspace.workspaceId, state: 'removed' }),
+it.each([
+  ['removed', 200],
+  ['active', 404],
+])(
+  'on repeated remove with Java state %s answers %i',
+  async (state, status) => {
+    upstream
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ workspaceId, state }));
+    await post('manage', { operation: 'remove' }).expect(
+      status,
+      ...(status === 200 ? [{ ok: true }] : []),
     );
-  await post('manage', { operation: 'remove' }).expect(200, { ok: true });
-  expectStateQuery(true);
-  expect(upstream).toHaveBeenCalledTimes(2);
-});
-
-it('still returns 404 on remove when Gateway 404 is not backed by Java removed state', async () => {
-  upstream
-    .mockResolvedValueOnce(new Response(null, { status: 404 }))
-    .mockResolvedValueOnce(
-      Response.json({ workspaceId: workspace.workspaceId, state: 'active' }),
-    );
-  await post('manage', { operation: 'remove' }).expect(404);
-});
+    expectStateQuery(true);
+    expect(upstream).toHaveBeenCalledTimes(2);
+  },
+);
 
 it('uses a fresh timeout signal for the second remove forward attempt', async () => {
   visible();
@@ -396,25 +394,23 @@ it('accepts workspace IDs derived by the Gateway contract for every revision', a
   }
 });
 
-it('rejects a mismatched generation before consulting Java', async () => {
-  upstream.mockResolvedValueOnce(
-    Response.json({ ...workspace, registrationRevision: 8 }),
-  );
-  await post('manage', { operation: 'remove' }).expect(502);
-  expect(upstream).toHaveBeenCalledTimes(1);
-});
-
-it('does not commit Java changes against a legacy gateway', async () => {
-  upstream.mockResolvedValueOnce(Response.json(workspace));
-  await post('manage', { operation: 'remove' }).expect(501);
-  expect(upstream).toHaveBeenCalledTimes(1);
-});
-
-it('returns 501 for Git reads on a legacy gateway before consulting Java', async () => {
-  upstream.mockResolvedValueOnce(Response.json(workspace));
-  await post('git', { operation: 'status' }).expect(501);
-  expect(upstream).toHaveBeenCalledTimes(1);
-});
+it.each([
+  [
+    'manage',
+    { operation: 'remove' },
+    { ...workspace, registrationRevision: 8 },
+    502,
+  ],
+  ['manage', { operation: 'remove' }, workspace, 501],
+  ['git', { operation: 'status' }, workspace, 501],
+])(
+  'stops %s before Java on wrong generation or legacy gateway',
+  async (route, body, binding, status) => {
+    upstream.mockResolvedValueOnce(Response.json(binding));
+    await post(route, body).expect(status);
+    expect(upstream).toHaveBeenCalledTimes(1);
+  },
+);
 
 it('rejects concurrent mutations until both stores have acknowledged the first', async () => {
   visible();
