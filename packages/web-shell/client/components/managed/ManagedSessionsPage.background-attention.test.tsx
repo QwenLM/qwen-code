@@ -354,6 +354,30 @@ it.each([true, false])(
   },
 );
 
+it('ignores a poll superseded by clearing search at the same list version', async () => {
+  const { mount, list, running, row } = fixture(local, true);
+  await mount();
+  expect(row().textContent).toContain(approval);
+  const slow = Promise.withResolvers<Awaited<ReturnType<typeof list>>>();
+  list.mockReturnValueOnce(slow.promise);
+  await tick();
+  expect(list).toHaveBeenCalledTimes(2);
+  list.mockResolvedValueOnce({ sessions: [] });
+  await mount('unmatched');
+  await tick(300);
+  list.mockResolvedValueOnce({
+    sessions: [{ ...running, pendingApproval: false }],
+  });
+  await mount();
+  expect(row().textContent).toBe(running.title);
+  await act(async () =>
+    slow.resolve({ sessions: [{ ...running, pendingApproval: true }] }),
+  );
+  expect(row().textContent).toBe(running.title);
+  await tick();
+  expect(row().textContent).toContain(approval);
+});
+
 it('rejects an older list result even if the detail still lags both pages', async () => {
   const { mount, list, running, row } = fixture();
   await mount();

@@ -222,7 +222,6 @@ import {
   clearAcceptedManagedDraft,
   submitRetriedTurn,
   useRestorePendingDraft,
-  type ManagedComposerSubmit,
 } from './managed-pending-restore';
 import {
   appendOptimisticManagedMessage,
@@ -1830,7 +1829,7 @@ function ManagedSessionsContent({
   // effect below reads them through refs: depending on them directly would
   // re-run a guard that can only early-return, and wrapping either in
   // useCallback would change when their large closures are captured.
-  const submitRef = useRef<ManagedComposerSubmit>(() => {});
+  const submitRef = useRef(submit);
   const discardPendingRef = useRef<() => Promise<boolean>>(async () => false);
   const pendingHereRef = useRef(pendingHere);
   pendingHereRef.current = pendingHere;
@@ -2369,13 +2368,14 @@ function ManagedSessionsContent({
     images?: PromptImage[],
     files?: PromptFile[],
     metadata?: ComposerSubmitMetadata,
-    options?: { retryTurn?: boolean },
-  ) {
+    options?: { retryTurn?: boolean; resolvedSkill?: boolean },
+  ): Promise<void> {
     if (hasPendingActionsRef.current) return;
     const retryTurn = options?.retryTurn === true;
     composerStatus.clear();
     const handling =
       !retryTurn &&
+      !options?.resolvedSkill &&
       compressCommand.handle(
         submittedText,
         composerDisabled,
@@ -2384,8 +2384,13 @@ function ManagedSessionsContent({
         files,
         metadata,
       );
-    if (handling && ((await handling) || !compressCommand.canResume(metadata)))
-      return;
+    if (handling) {
+      if ((await handling) || !compressCommand.canResume(metadata)) return;
+      // Queue and turn state may have changed during the Skill lookup.
+      return submitRef.current(submittedText, commit, images, files, metadata, {
+        resolvedSkill: true,
+      });
+    }
     if (
       !pendingRef.current &&
       !retryTurn &&

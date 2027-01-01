@@ -507,6 +507,43 @@ it('suppresses a skills notice when an aborted catalog rejects after switching s
   expect(commit).not.toHaveBeenCalled();
 });
 
+it('queues a matching Skill when the queue pauses during catalog lookup', async () => {
+  const catalog = Promise.withResolvers<{ skills: { name: string }[] }>();
+  const list = vi.fn().mockReturnValue(catalog.promise);
+  let paused = false;
+  provider = {
+    ...provider,
+    skills: { list },
+    userMessages: {
+      query: async () => ({ paused, messages: [] }),
+      command: queue.mockResolvedValue({ paused: true, messages: [] }),
+    },
+  };
+  await render();
+  await act(async () => {
+    editor.onSubmit('/compress images', undefined, undefined, commit);
+  });
+  paused = true;
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(box.textContent).toContain('Continue sending');
+  await act(async () => {
+    catalog.resolve({ skills: [{ name: 'compress' }] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(list).toHaveBeenCalledOnce();
+  expect(queue).toHaveBeenCalledExactlyOnceWith(
+    's1',
+    {
+      action: 'submit',
+      input: [{ type: 'input_text', text: '/compress images' }],
+    },
+    expect.any(Object),
+  );
+  expect(submit).not.toHaveBeenCalled();
+  expect(compress).not.toHaveBeenCalled();
+  expect(commit).toHaveBeenCalledOnce();
+});
+
 it.each(['menu', 'paste'])(
   'leaves a matching session Skill in charge of its arguments via %s',
   async (source) => {

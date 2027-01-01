@@ -95,6 +95,22 @@ for (const workspaceId of ['ws-local', 'pw_0123456789abcdef']) {
           });
         }
         switch (path) {
+          case 'status/summary':
+            return reply({ controlPlane: { status: 'healthy' } });
+          case 'deliverables/query':
+            return reply({ data: [], hasMore: false });
+          case 'workspaces/files/query':
+            return reply({
+              scopeRevision: 'r1',
+              directory: '.',
+              entries: [],
+              truncated: false,
+            });
+          case 'workspaces/git/read':
+            return route.fulfill({
+              status: 409,
+              json: { error: { code: 'workspace_git_not_repository' } },
+            });
           case 'workspaces/query':
             return reply({
               data: [workspace],
@@ -141,6 +157,7 @@ for (const workspaceId of ['ws-local', 'pw_0123456789abcdef']) {
           case 'user-messages/query':
             return reply({ paused: false, messages: [] });
           default:
+            errors.push(`${request.method()} ${pathname}`);
             return route.fulfill({
               status: 500,
               json: {

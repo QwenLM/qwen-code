@@ -449,6 +449,7 @@ export function startManagedBackgroundPoll({
     if (stopped || isHidden() || listRequest || isListLoading()) return;
     const { targets } = read();
     if (!targets.size) return;
+    const requestedPages = new Map<string, ManagedSidebarPage>();
     const groups = new Map<string | undefined, ManagedSidebarPage[]>();
     for (const [id, row] of targets) {
       const previous = pages.get(id);
@@ -457,6 +458,7 @@ export function startManagedBackgroundPoll({
         previous.snapshot.workspace?.workspaceId !== row.workspace?.workspaceId
       )
         continue;
+      requestedPages.set(id, previous);
       const group = groups.get(previous.cursor) ?? [];
       group.push(previous);
       groups.set(previous.cursor, group);
@@ -504,15 +506,18 @@ export function startManagedBackgroundPoll({
       for (const snapshot of rows) {
         const id = snapshot.sessionId;
         const target = current.targets.get(id);
+        // A foreground reload can replace the flags without changing the version.
+        const entry = pages.get(id);
         if (
           !target ||
+          entry !== requestedPages.get(id) ||
           target.workspace?.workspaceId !== snapshot.workspace?.workspaceId ||
           (snapshot.lifecycleStatus === 'archived') !==
             (archiveState === 'archived')
         )
           continue;
         // The list can lead the detail. Never advance the detail's own clock.
-        const previous = pages.get(id)?.snapshot;
+        const previous = entry?.snapshot;
         if (
           previous &&
           (previous.createdAt !== snapshot.createdAt ||
