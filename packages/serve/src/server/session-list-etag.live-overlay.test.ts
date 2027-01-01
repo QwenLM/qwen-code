@@ -340,7 +340,11 @@ describe('session-list stable persisted page & O(live) overlay', () => {
 
     try {
       // Mutate only volatile live session state (updatedAt + clientCount + active prompt).
-      const advancedUpdatedAt = new Date(Date.now() + 60_000).toISOString();
+      const isLiveRow = (s: { sessionId: string }) => s.sessionId === sidLive;
+      const baseline = first.body.sessions.find(isLiveRow);
+      const advancedUpdatedAt = new Date(
+        Date.parse(baseline.updatedAt) + 25_000,
+      ).toISOString();
       liveSessions = [
         {
           sessionId: sidLive,
@@ -364,9 +368,7 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       expect(fsReadTracker.paths).not.toContain(worktreeMarker);
       expect(fsReadTracker.paths).not.toContain(cronFile);
 
-      const liveRow = second.body.sessions.find(
-        (s: { sessionId: string }) => s.sessionId === sidLive,
-      );
+      const liveRow = second.body.sessions.find(isLiveRow);
       expect(liveRow?.clientCount).toBe(1);
       expect(liveRow?.hasActivePrompt).toBe(true);
       expect(liveRow?.updatedAt).toBe(advancedUpdatedAt);

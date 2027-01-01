@@ -51,6 +51,7 @@ import {
   useWebShellNavigation,
   type WebShellSettingsRouteOptions,
 } from './navigation';
+import * as navGuards from './app-guarded-navigation';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
@@ -9830,6 +9831,8 @@ export function App({
     (!managedMode &&
       canActOnPendingApproval &&
       transcriptSummary.rawPendingApproval !== null);
+  const preserveSkillsPanel = approvalOverlayActive && navGuards.hasGuard();
+  const panelCoveringChat = activePanel !== null && !preserveSkillsPanel;
   const floatingTodosState = useMemo(
     () => getFloatingTodos(toolActivityMessages),
     [toolActivityMessages],
@@ -12006,12 +12009,12 @@ export function App({
   const { activeManagedToolContext, artifactsPageAvailable } = managedTools;
   const chatActive =
     !managedMode &&
-    !activePanel &&
+    !panelCoveringChat &&
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const managedChatVisible =
     managedMode &&
-    !activePanel &&
+    !panelCoveringChat &&
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const navigateToMessage = useMessageNavigation(messageListRef, chatActive);
@@ -12123,7 +12126,7 @@ export function App({
       t('eventInbox.schedulerSettings.confirmDiscard'),
     );
   const canLeaveRef = useRef(canLeaveEventInbox);
-  const openPanel = useCallback(
+  const openPanel = navGuards.useGuardedCallback(
     (
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
@@ -12151,6 +12154,17 @@ export function App({
     },
     [showChat],
   );
+  const openPanelGuarded = navGuards.useGuardedPanelOpen<BuiltinActivePanel>(
+    openPanel,
+    [openPanel],
+  );
+  const navigateToPlugins = navGuards.useNavigateToPlugins(
+    setPluginInitialTab,
+    setPluginWorkspaceCwd,
+    setPluginNavigationRequest,
+    closeMobileDrawer,
+    openPanel,
+  );
   const {
     settingsInitialCategory,
     settingsInitialScope,
@@ -12176,9 +12190,8 @@ export function App({
     return {
       ...hostCustomization,
       modelPicker: {
-        onManageModels: ({ workspaceCwd }) => {
-          if (handleOpenModelSettings()) setSettingsWorkspaceCwd(workspaceCwd);
-        },
+        onManageModels: ({ workspaceCwd }) =>
+          handleOpenModelSettings(() => setSettingsWorkspaceCwd(workspaceCwd)),
         ...hostCustomization.modelPicker,
       },
     };
@@ -12193,7 +12206,7 @@ export function App({
     () => ({ ...customization, hostOwnsEditDiffPreview }),
     [customization, hostOwnsEditDiffPreview],
   );
-  const openFullPage = useCallback(
+  const openFullPage = navGuards.useGuardedCallback(
     (view: MainView, page: WebShellPage) => {
       if (!canLeaveRef.current()) return false;
       splitClassificationGenerationRef.current += 1;
@@ -12213,7 +12226,7 @@ export function App({
     () => openFullPage('scheduledTasks', 'scheduled-tasks'),
     [openFullPage],
   );
-  const openWorkflows = useCallback(() => {
+  const openWorkflows = navGuards.useGuardedCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return false;
     if (!canLeaveRef.current()) return false;
     splitClassificationGenerationRef.current += 1;
@@ -12249,7 +12262,7 @@ export function App({
       showChat();
     }
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
-  const openArtifacts = useCallback(() => {
+  const openArtifacts = navGuards.useGuardedCallback(() => {
     if (!artifactsPageAvailable) return false;
     if (!canLeaveRef.current()) return false;
     splitClassificationGenerationRef.current += 1;
@@ -12264,7 +12277,7 @@ export function App({
       showChat();
     }
   }, [artifactsPageAvailable, mainView, showChat]);
-  const returnToChat = useCallback(() => {
+  const returnToChat = navGuards.useGuardedCallback(() => {
     if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
       if (pendingCustomPanelRef.current) closePanel();
       navigationRef.current.returnToChat();
@@ -12589,7 +12602,7 @@ export function App({
     }
     navigation.reconcilePage(visibleNavigationPage);
   }, [navigation, visibleNavigationPage, workspaceCapabilitiesReady]);
-  const openSessionDrawer = useCallback(() => {
+  const openSessionDrawer = navGuards.useGuardedCallback(() => {
     if (!sidebarOptions.enabled) return;
     if (!canLeaveRef.current()) return;
     splitClassificationGenerationRef.current += 1;
@@ -12721,7 +12734,7 @@ export function App({
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
-  const openSplitView = useCallback(
+  const openSplitView = navGuards.useGuardedCallback(
     (
       sessionIds?: readonly string[],
       explicitReturnTarget?: SplitReturnTarget,
@@ -12954,37 +12967,38 @@ export function App({
     [closeUsageTabs, externalSplitControlled],
   );
   const addSessionToSplitView = useCallback(
-    (sessionId: string) => {
-      if (!isLargeScreen || !projectFeaturesAvailable) return false;
-      if (externalSplitControlled && !onSplitSessionIdsChangeRef.current)
-        return false;
-      const pending = pendingSplitOpenRef.current;
-      // Only merge an opening request that navigation has not superseded.
-      const previous =
-        pending?.generation === splitClassificationGenerationRef.current
-          ? pending.sessionIds
-          : mainView === 'split'
-            ? splitSessionIds
-            : undefined;
-      if (
-        previous &&
-        (previous.includes(sessionId) || previous.length >= MAX_SPLIT_PANES)
-      ) {
-        return false;
-      }
-      if (mainView === 'split' && previous) {
-        if (!canLeaveRef.current()) return false;
-        if (!handleSplitPanesChange([...previous, sessionId])) return false;
+    (sessionId: string) =>
+      navGuards.runGuardedAction(() => {
+        if (!isLargeScreen || !projectFeaturesAvailable) return false;
+        if (externalSplitControlled && !onSplitSessionIdsChangeRef.current)
+          return false;
+        const pending = pendingSplitOpenRef.current;
+        // Only merge an opening request that navigation has not superseded.
+        const previous =
+          pending?.generation === splitClassificationGenerationRef.current
+            ? pending.sessionIds
+            : mainView === 'split'
+              ? splitSessionIds
+              : undefined;
+        if (
+          previous &&
+          (previous.includes(sessionId) || previous.length >= MAX_SPLIT_PANES)
+        ) {
+          return false;
+        }
+        if (mainView === 'split' && previous) {
+          if (!canLeaveRef.current()) return false;
+          if (!handleSplitPanesChange([...previous, sessionId])) return false;
+          closeMobileDrawer();
+          return true;
+        }
+        const requested = Array.from(
+          new Set([...(previous ?? splitSeedIds()), sessionId]),
+        );
+        if (!requestSplitWithIds(requested)) return false;
         closeMobileDrawer();
         return true;
-      }
-      const requested = Array.from(
-        new Set([...(previous ?? splitSeedIds()), sessionId]),
-      );
-      if (!requestSplitWithIds(requested)) return false;
-      closeMobileDrawer();
-      return true;
-    },
+      }),
     [
       closeMobileDrawer,
       externalSplitControlled,
@@ -13378,7 +13392,7 @@ export function App({
     // is also a security hole: the user could pick "yolo" and silently
     // auto-approve a tool call they never saw (handleSetMode auto-approves
     // pendingApprovalRef.current).
-    if (activePanel) setActivePanel(null);
+    if (activePanel && !preserveSkillsPanel) setActivePanel(null);
     if (modelDialogMode) setModelDialogMode(null);
     if (showApprovalModeDialog) setShowApprovalModeDialog(false);
     // The fullscreen artifact panel hides the chat (display:none +
@@ -13412,6 +13426,7 @@ export function App({
     showApprovalModeDialog,
     mainView,
     artifactPanelFullscreen,
+    preserveSkillsPanel,
   ]);
   // Whether each approval overlay is the topmost (visible, uncovered) one. The
   // overlay components consume this as `keyboardActive`: when it flips true — on
@@ -13422,7 +13437,7 @@ export function App({
   const toolApprovalOverlayVisible =
     !managedMode &&
     pendingToolApproval !== null &&
-    !activePanel &&
+    !panelCoveringChat &&
     modelDialogMode === null &&
     !showApprovalModeDialog &&
     mainView === 'chat' &&
@@ -13430,12 +13445,22 @@ export function App({
   const askUserOverlayVisible =
     !managedMode &&
     pendingAskUserApproval !== null &&
-    !activePanel &&
+    !panelCoveringChat &&
     modelDialogMode === null &&
     !showApprovalModeDialog &&
     mainView === 'chat' &&
     !artifactPanelFullscreen;
   const [showMemoryDialog, setShowMemoryDialog] = useState(false);
+  const openWorkspaceManagement = navGuards.useWorkspaceManagementNavigation({
+    openPanel,
+    navigateToPlugins,
+    channelNav,
+    setSettingsWorkspaceCwd,
+    setMemoryDialogWorkspaceCwd,
+    setShowMemoryDialog,
+    setHooksDialogWorkspaceCwd,
+    closeMobileDrawer,
+  });
   const [showAuthDialog, setShowAuthDialog] = useState(false);
   const showAuthDialogRef = useRef(showAuthDialog);
   useEffect(() => {
@@ -18965,7 +18990,7 @@ export function App({
     },
     [],
   );
-  const createNewSession = useCallback(
+  const createNewSessionInner = useCallback(
     async (
       intent: NewSessionIntent,
       /** Preserve the current full-page view and/or active panel while clearing. */
@@ -19238,6 +19263,9 @@ export function App({
       workspace.client,
       workspace.status,
     ],
+  );
+  const createNewSession = navGuards.useGuardedCreateSession(
+    createNewSessionInner,
   );
   /**
    * Serializes workspace intent. An active session keeps its owner and is
@@ -20325,11 +20353,15 @@ export function App({
         sessionActions.refreshModels(undefined, { reloadProviders: false }),
       navigateToMessage,
       openSplitView: () => {
-        if (requestOpenSplitView()) closeMobileDrawer();
+        navGuards.runNavigationWithGuard(() => {
+          if (requestOpenSplitView()) closeMobileDrawer();
+        });
       },
       openSessionOverview: () => {
         if (!projectFeaturesAvailable) return;
-        if (openPanel('sessions')) closeMobileDrawer();
+        navGuards.runNavigationWithGuard(() => {
+          if (openPanel('sessions')) closeMobileDrawer();
+        });
       },
       openSessionDrawer,
       createNewSession: () => createNewSession({ kind: 'global' }),
@@ -20515,7 +20547,7 @@ export function App({
     ],
   );
 
-  const selectCurrentSidebarSession = useCallback(() => {
+  const selectCurrentSidebarSession = navGuards.useGuardedCallback(() => {
     if (!canLeaveRef.current()) return;
     setManagedHome(false);
     closeMobileDrawer();
@@ -20524,8 +20556,8 @@ export function App({
     returnToChat();
   }, [closeMobileDrawer, closePanel, returnToChat]);
 
-  const handleSidebarBranchSession = useCallback(
-    async (sessionId: string, workspaceCwd: string) => {
+  const handleSidebarBranchSession = navGuards.useGuardedCallbackAsync(
+    async (ok, sessionId: string, workspaceCwd: string) => {
       const current = connectionRef.current;
       if (
         workspaceContextActive &&
@@ -20566,9 +20598,11 @@ export function App({
             if (branch.sourceWarnings?.length) {
               pushToast('warning', branch.sourceWarnings.join(' '));
             }
-            showChat();
             try {
-              await loadSidebarSession(branch.sessionId, workspaceCwd);
+              await navGuards.runWithNavigationApprovalAsync(ok, async () => {
+                showChat();
+                await loadSidebarSession(branch.sessionId, workspaceCwd);
+              });
             } catch (error) {
               if (!isAbortError(error))
                 pushToast('error', t('branch.openFailed'));
@@ -20594,7 +20628,7 @@ export function App({
     ],
   );
 
-  const openSessionFromArtifactLibrary = useCallback(
+  const openSessionFromArtifactLibrary = navGuards.useGuardedCallback(
     (
       sessionId: string,
       archiveState: 'active' | 'archived',
@@ -20652,16 +20686,16 @@ export function App({
   );
   const finishOverview = RetainedUi.useOverviewOpen(t, pushToast, reportError);
 
-  const retrySessionPreview = () => {
+  const retrySessionPreview = navGuards.useGuardedCallback(() => {
     const { sessionId, workspaceCwd, sessionContext } = connection;
     if (sessionId) {
       void loadSidebarSession(sessionId, workspaceCwd, sessionContext).catch(
         () => undefined,
       );
     }
-  };
+  }, [connection, loadSidebarSession]);
 
-  const handleRetryStandaloneSession = useCallback(() => {
+  const handleRetryStandaloneSession = navGuards.useGuardedCallback(() => {
     const sessionId = connectionRef.current.sessionId;
     if (!sessionId || standaloneRetryRef.current?.sessionId === sessionId)
       return;
@@ -20680,7 +20714,7 @@ export function App({
   // A session row opened from a fan-out host group (#13727): same in-app
   // focus switch as the hosted composer pick, with an 'open' intent drained
   // by the handoff effect below.
-  const handleOpenHostSession = useCallback(
+  const handleOpenHostSession = navGuards.useGuardedCallback(
     (origin: string, sessionId: string, workspaceCwd?: string) => {
       if (!daemonTarget) return;
       if (origin === focusedHostOrigin) {
@@ -20940,7 +20974,7 @@ export function App({
   // Clicking a card in the Session Overview panel switches the current window
   // to that session. loadSidebarSession already closes the panel, so this just
   // returns to the chat view and reports load failures.
-  const handleOpenSessionFromOverview = useCallback(
+  const handleOpenSessionFromOverview = navGuards.useGuardedCallback(
     (
       sessionId: string,
       workspaceCwd?: string,
@@ -21958,21 +21992,22 @@ export function App({
           new DOMException('New session run was superseded', 'AbortError'),
         );
       }
-      const prevTitleBeforeCreate = pendingManualTitleRef.current;
-      const createPromise = createNewSession(
-        { kind: 'workspace', cwd: targetCwd },
-        request.sessionTitle
-          ? { carryManualTitle: request.sessionTitle }
-          : undefined,
-      );
-      // Capture the exact object identity that `createNewSession` synchronously
-      // installed before its first `await`, so an overlapping run can neither
-      // claim nor clear another run's title object.
-      const carriedManualTitleToken =
-        request.sessionTitle &&
-        pendingManualTitleRef.current !== prevTitleBeforeCreate
-          ? pendingManualTitleRef.current
-          : undefined;
+      let carriedManualTitleToken: { displayName: string } | undefined;
+      const createPromise = navGuards.runNavigationWithGuardAsync(() => {
+        const prevTitleBeforeCreate = pendingManualTitleRef.current;
+        const createResult = createNewSessionInner(
+          { kind: 'workspace', cwd: targetCwd },
+          request.sessionTitle
+            ? { carryManualTitle: request.sessionTitle }
+            : undefined,
+        );
+        carriedManualTitleToken =
+          request.sessionTitle &&
+          pendingManualTitleRef.current !== prevTitleBeforeCreate
+            ? pendingManualTitleRef.current
+            : undefined;
+        return createResult;
+      });
       const created = await createPromise;
       if (autofixNewSessionAttemptRef.current !== startAttempt) {
         disarmCarriedAutofixTitle(carriedManualTitleToken);
@@ -22004,7 +22039,7 @@ export function App({
       }
     },
     [
-      createNewSession,
+      createNewSessionInner,
       disarmCarriedAutofixTitle,
       onSessionIdChange,
       resolveAutofixWorkspaceCwd,
@@ -22067,8 +22102,8 @@ export function App({
     },
     [reportScheduledTaskError, runTaskManually, t, workspace.client],
   );
-  const openAutofixPrWatch = useCallback(
-    async (entry: IndexedAutofixPrWatch): Promise<void> => {
+  const openAutofixPrWatch = navGuards.useGuardedCallbackAsync(
+    async (approval, entry: IndexedAutofixPrWatch) => {
       const openSeq = sessionOpenInvocationRef.current;
       const startClient = workspaceClientRef.current;
       const taskLists = await Promise.all(
@@ -22091,37 +22126,39 @@ export function App({
       ) {
         return;
       }
-      closeMobileDrawer();
-      const cronOwners = findWatchCronOwners(taskLists, entry.watch);
-      if (cronOwners.length === 1) {
-        showChat();
-        await loadSidebarSession(
-          cronOwners[0]!.sessionId,
-          cronOwners[0]!.cwd,
-        ).catch((error: unknown) => {
-          reportError(error, 'Failed to open session');
-        });
-        return;
-      }
-      if (cronOwners.length === 0) {
-        const nativeOwnerCwd = resolveConfirmedNativeWatchOwnerCwd(
-          entry.watch,
-          entry.listRoot,
-          sharedAutofixPrWatches.lists,
-          autofixPrOperableWorkspaces,
-          autofixPrWatchesKey,
-        );
-        if (nativeOwnerCwd && entry.watch.session) {
+      await navGuards.runWithNavigationApprovalAsync(approval, async () => {
+        closeMobileDrawer();
+        const cronOwners = findWatchCronOwners(taskLists, entry.watch);
+        if (cronOwners.length === 1) {
           showChat();
-          await loadSidebarSession(entry.watch.session, nativeOwnerCwd).catch(
-            (error: unknown) => {
-              reportError(error, 'Failed to open session');
-            },
-          );
+          await loadSidebarSession(
+            cronOwners[0]!.sessionId,
+            cronOwners[0]!.cwd,
+          ).catch((error: unknown) => {
+            reportError(error, 'Failed to open session');
+          });
           return;
         }
-      }
-      openPrWatches(entry.watch.url);
+        if (cronOwners.length === 0) {
+          const nativeOwnerCwd = resolveConfirmedNativeWatchOwnerCwd(
+            entry.watch,
+            entry.listRoot,
+            sharedAutofixPrWatches.lists,
+            autofixPrOperableWorkspaces,
+            autofixPrWatchesKey,
+          );
+          if (nativeOwnerCwd && entry.watch.session) {
+            showChat();
+            await loadSidebarSession(entry.watch.session, nativeOwnerCwd).catch(
+              (error: unknown) => {
+                reportError(error, 'Failed to open session');
+              },
+            );
+            return;
+          }
+        }
+        openPrWatches(entry.watch.url);
+      });
     },
     [
       autofixPrOperableWorkspaces,
@@ -22273,19 +22310,28 @@ export function App({
       workflowsEnabled,
     ],
   );
-  const openCockpit = useCallback((): boolean => {
+  const keepWorkflowDrawerClosedForCanvasRef = useRef(false);
+  const expandWorkflowGraph = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
     if (!canLeaveRef.current()) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
-    if (!cockpitViewRequested()) updateCockpitLocation(true);
-    setActivePanel(null);
-    closeTasksPanel();
-    setMainView('cockpit');
-    return true;
+    return !navGuards.runNavigationWithGuard(() => {
+      if (!cockpitViewRequested()) updateCockpitLocation(true);
+      setActivePanel(null);
+      closeTasksPanel();
+      setMainView('cockpit');
+      if (artifactPanelFullscreen) setArtifactPanelFullscreen(false);
+      if (useFloatingArtifactPanel) {
+        keepWorkflowDrawerClosedForCanvasRef.current = true;
+        setArtifactPanelOpen(false);
+      }
+    });
   }, [
     approvalOverlayActive,
+    artifactPanelFullscreen,
     closeTasksPanel,
     requireActiveSessionForLocalCommand,
+    useFloatingArtifactPanel,
     workflowSurfaceEnabled,
   ]);
   const openWorkflowInspector = useCallback(() => {
@@ -22315,20 +22361,7 @@ export function App({
     workflowSurfaceEnabled,
     t,
   ]);
-  const keepWorkflowDrawerClosedForCanvasRef = useRef(false);
   const workflowCanvasEntryHandledRef = useRef(false);
-  const expandWorkflowGraph = useCallback(() => {
-    // Only close the floating inspector drawer when the cockpit actually
-    // opened: openCockpit() silently aborts on the approval-overlay and
-    // active-session guards, and closing the drawer anyway would drop the
-    // interactive workflow surface without delivering the expand action.
-    if (!openCockpit()) return;
-    if (artifactPanelFullscreen) setArtifactPanelFullscreen(false);
-    if (useFloatingArtifactPanel) {
-      keepWorkflowDrawerClosedForCanvasRef.current = true;
-      setArtifactPanelOpen(false);
-    }
-  }, [artifactPanelFullscreen, openCockpit, useFloatingArtifactPanel]);
   useEffect(() => {
     if (mainView !== 'cockpit') {
       keepWorkflowDrawerClosedForCanvasRef.current = false;
@@ -25807,8 +25840,13 @@ export function App({
 
   // The sidebar footer buttons for Session Overview and Split View; the view
   // hotkeys below run these same callbacks.
-  const openCustomSidebarPanel = useCallback(
-    (id: string) => {
+  const activeCustomPanelId = activeCustomPanel?.id ?? null;
+  const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
+    undefined,
+  );
+  const openCustomSidebarPanel = navGuards.useGuardedCallback(
+    (id: string, controlledId?: string) => {
+      if (controlledId) prevControlledCustomItemIdRef.current = controlledId;
       const key = toCustomSidebarPageKey(id);
       const currentNavigation = navigationRef.current;
       splitClassificationGenerationRef.current += 1;
@@ -25830,6 +25868,12 @@ export function App({
       }
     },
     [showChat],
+    (reason, _id, controlledId) => {
+      if (!controlledId) return;
+      prevControlledCustomItemIdRef.current = controlledId;
+      if (reason === 'user')
+        onActiveCustomSidebarItemChange?.(activeCustomPanelId);
+    },
   );
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
@@ -25837,16 +25881,12 @@ export function App({
       if (item.renderContent && !canLeaveRef.current()) return false;
       closeMobileDrawer();
       if (item.renderContent) {
-        openCustomSidebarPanel(item.id);
+        openCustomSidebarPanel(item.id, undefined);
       }
       item.onClick?.();
       return true;
     },
     [closeMobileDrawer, openCustomSidebarPanel],
-  );
-  const activeCustomPanelId = activeCustomPanel?.id ?? null;
-  const prevControlledCustomItemIdRef = useRef<string | null | undefined>(
-    undefined,
   );
   useEffect(() => {
     if (activeCustomSidebarItemId === undefined) {
@@ -25863,9 +25903,10 @@ export function App({
     }
     const targetItem = customSidebarItemsById.get(activeCustomSidebarItemId);
     if (!targetItem?.renderContent) return;
-    prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
     if (activePanel !== toCustomSidebarPageKey(targetItem.id)) {
-      openCustomSidebarPanel(targetItem.id);
+      openCustomSidebarPanel(targetItem.id, activeCustomSidebarItemId);
+    } else {
+      prevControlledCustomItemIdRef.current = activeCustomSidebarItemId;
     }
   }, [
     activeCustomSidebarItemId,
@@ -25882,16 +25923,19 @@ export function App({
     prevNotifiedCustomPanelIdRef.current = activeCustomPanelId;
     onActiveCustomSidebarItemChange?.(activeCustomPanelId);
   }, [activeCustomPanelId, onActiveCustomSidebarItemChange]);
-  const openSessionsOverviewFromSidebar = useCallback(() => {
-    if (!openPanel('sessions')) return false;
-    closeMobileDrawer();
-    return true;
-  }, [closeMobileDrawer, openPanel]);
+  const openSessionsOverviewFromSidebar = useCallback(
+    () => openPanelGuarded('sessions', closeMobileDrawer),
+    [closeMobileDrawer, openPanelGuarded],
+  );
   const openSplitViewFromSidebar = useCallback(() => {
     if (!openSplitView()) return false;
     closeMobileDrawer();
     return true;
   }, [closeMobileDrawer, openSplitView]);
+  const openWorkspacesOverview = useCallback(
+    () => openPanelGuarded('workspaces', closeMobileDrawer),
+    [closeMobileDrawer, openPanelGuarded],
+  );
   // The sidebar buttons' own availability gates, passed to WebShellSidebar
   // below and shared with the view hotkeys; the rail table reads the same
   // predicate, so button and chord cannot drift apart.
@@ -26967,6 +27011,8 @@ export function App({
     onSelectWorkspace: handleSelectComposerWorkspace,
     selectedWorkspaceCwd: workspaceContextActive ? activeWorkspaceCwd : null,
     setPluginInitialTab,
+    setPluginWorkspaceCwd,
+    setPluginNavigationRequest,
     openPanel,
     onOpenTokenUsage: connection.sessionId ? openComposerUsagePanel : undefined,
     onOpenContextUsage: contextUsageAvailable
@@ -29236,7 +29282,7 @@ export function App({
             onSettingsDirtyChange={onSettingsDirtyChange}
             onOpenModelSettings={
               standalone && projectFeaturesAvailable && canOpenModelManagement
-                ? handleOpenModelSettings
+                ? () => handleOpenModelSettings()
                 : undefined
             }
           />
@@ -29978,98 +30024,97 @@ export function App({
                   activePage={sidebarPage}
                   onOpenHome={() => {
                     if (!canLeaveRef.current()) return false;
-                    // No handleSidebarCollapsedChange here in the general
-                    // case: the rail's openNavigation already restores the
-                    // column when it is actually collapsed, and writing from
-                    // inside the forced-open mobile drawer would silently
-                    // clear the desktop preference. Leaving split view in the
-                    // fold band is the one exception — the rail's
-                    // restoresColumn call is clamped by design for taps that
-                    // stay in split view, so the exit-split entry points
-                    // must restore the user's column themselves.
-                    closeMobileDrawer();
-                    closePanel();
-                    setSidebarSection('home');
-                    splitFoldedByShrinkRef.current = false;
-                    returnToChat();
-                    if (splitFoldedSidebarRef.current) {
-                      handleSidebarCollapsedChange(false, {
-                        exitFoldBand: true,
-                      });
-                    }
+                    return navGuards.runGuardedAction(() => {
+                      // No handleSidebarCollapsedChange here in the general
+                      // case: the rail's openNavigation already restores the
+                      // column when it is actually collapsed, and writing from
+                      // inside the forced-open mobile drawer would silently
+                      // clear the desktop preference. Leaving split view in the
+                      // fold band is the one exception — the rail's
+                      // restoresColumn call is clamped by design for taps that
+                      // stay in split view, so the exit-split entry points
+                      // must restore the user's column themselves.
+                      closeMobileDrawer();
+                      closePanel();
+                      setSidebarSection('home');
+                      splitFoldedByShrinkRef.current = false;
+                      returnToChat();
+                      if (splitFoldedSidebarRef.current) {
+                        handleSidebarCollapsedChange(false, {
+                          exitFoldBand: true,
+                        });
+                      }
+                      return true;
+                    });
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
-                  onOpenSettings={() => {
-                    if (!openPanel('settings')) return false;
-                    closeMobileDrawer();
-                  }}
+                  onOpenSettings={() =>
+                    openPanelGuarded('settings', closeMobileDrawer)
+                  }
                   commandPalette={appCommandPalette}
                   onOpenLive={
                     liveSidebarEnabled
-                      ? () => {
-                          if (!openPanel('live')) return false;
-                          closeMobileDrawer();
-                          // Leaving split view for a section column restores
-                          // the rail column just like the Home entry does.
-                          if (splitFoldedSidebarRef.current) {
-                            handleSidebarCollapsedChange(false, {
-                              exitFoldBand: true,
-                            });
-                          }
-                        }
+                      ? () =>
+                          openPanelGuarded('live', () => {
+                            closeMobileDrawer();
+                            // Leaving split view for a section column restores
+                            // the rail column just like the Home entry does.
+                            if (splitFoldedSidebarRef.current) {
+                              handleSidebarCollapsedChange(false, {
+                                exitFoldBand: true,
+                              });
+                            }
+                          })
                       : undefined
                   }
                   onLiveVoiceSlotChange={setLiveVoiceSlot}
                   onOpenAgents={
                     collaborationAvailable
-                      ? (view = 'agents') => {
-                          if (!openPanel('agents')) return false;
-                          setAgentsNav((current) => ({
-                            view,
-                            request: current.request + 1,
-                          }));
-                          closeMobileDrawer();
-                          setAgentsCreateScope(null);
-                        }
+                      ? (view = 'agents') =>
+                          openPanelGuarded('agents', () => {
+                            setAgentsNav((current) => ({
+                              view,
+                              request: current.request + 1,
+                            }));
+                            closeMobileDrawer();
+                            setAgentsCreateScope(null);
+                          })
                       : undefined
                   }
-                  onOpenPlugins={() => {
-                    if (!openPanel('plugins')) return false;
-                    setPluginInitialTab('extensions');
-                    closeMobileDrawer();
-                  }}
-                  onOpenChannels={() => {
-                    if (!openPanel('channels')) return false;
-                    closeMobileDrawer();
-                    if (
-                      splitFoldedSidebarRef.current &&
-                      channelSidebarEnabled
-                    ) {
-                      handleSidebarCollapsedChange(false, {
-                        exitFoldBand: true,
-                      });
-                    }
-                  }}
+                  onOpenPlugins={() => navigateToPlugins('extensions')}
+                  onOpenChannels={() =>
+                    openPanelGuarded('channels', () => {
+                      closeMobileDrawer();
+                      if (
+                        splitFoldedSidebarRef.current &&
+                        channelSidebarEnabled
+                      ) {
+                        handleSidebarCollapsedChange(false, {
+                          exitFoldBand: true,
+                        });
+                      }
+                    })
+                  }
                   onOpenChannelEvents={
                     channelNavigationEnabled
-                      ? () => {
-                          if (!openPanel('channel-events')) return false;
-                          closeMobileDrawer();
-                        }
+                      ? () =>
+                          openPanelGuarded('channel-events', closeMobileDrawer)
                       : undefined
                   }
-                  onOpenEventInbox={() => {
-                    if (!openPanel('event-inbox')) return false;
-                    closeMobileDrawer();
-                  }}
+                  onOpenEventInbox={() =>
+                    openPanelGuarded('event-inbox', closeMobileDrawer)
+                  }
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
                           if (!canLeaveRef.current()) return false;
-                          closeMobileDrawer();
-                          closePanel();
-                          setManagedHome(true);
-                          returnToChat();
+                          return navGuards.runGuardedAction(() => {
+                            closeMobileDrawer();
+                            closePanel();
+                            setManagedHome(true);
+                            returnToChat();
+                            return true;
+                          });
                         }
                       : undefined
                   }
@@ -30139,14 +30184,15 @@ export function App({
                   // not managed-gated: it reconciles the same daemon issues in
                   // every mode, so the badge has to count them here too.
                   daemonIssues={daemonIssues}
-                  onInspectOverload={() => {
-                    if (!openPanel('status')) return false;
-                    closeMobileDrawer();
-                    setDaemonStatusTabRequest((prev) => ({
-                      tab: 'metrics',
-                      key: prev.key + 1,
-                    }));
-                  }}
+                  onInspectOverload={() =>
+                    openPanelGuarded('status', () => {
+                      closeMobileDrawer();
+                      setDaemonStatusTabRequest((prev) => ({
+                        tab: 'metrics',
+                        key: prev.key + 1,
+                      }));
+                    })
+                  }
                   loadAdmission={activeLoadAdmission}
                   hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
@@ -30166,14 +30212,15 @@ export function App({
                       : undefined
                   }
                   showResourceStrip={showSidebarResourceStrip}
-                  onInspectDiskSpace={() => {
-                    if (!openPanel('status')) return false;
-                    closeMobileDrawer();
-                    setDaemonStatusTabRequest((prev) => ({
-                      tab: 'overview',
-                      key: prev.key + 1,
-                    }));
-                  }}
+                  onInspectDiskSpace={() =>
+                    openPanelGuarded('status', () => {
+                      closeMobileDrawer();
+                      setDaemonStatusTabRequest((prev) => ({
+                        tab: 'overview',
+                        key: prev.key + 1,
+                      }));
+                    })
+                  }
                   onOverloadRefused={() => {
                     pushToast(
                       'warning',
@@ -30379,36 +30426,8 @@ export function App({
                   lockedWorkspaceCwd={lockedWorkspaceCwd}
                   lockedWorkspace={sidebarOptions.lockedWorkspace}
                   workspaceOverview={sidebarOptions.workspaceOverview}
-                  onOpenWorkspaceManagement={(target, workspaceCwd) => {
-                    if (
-                      target === 'mcp' ||
-                      target === 'skills' ||
-                      target === 'extensions'
-                    ) {
-                      if (!openPanel('plugins')) return;
-                      setPluginInitialTab(target);
-                      setPluginWorkspaceCwd(workspaceCwd);
-                      setPluginNavigationRequest((n) => (n ?? 0) + 1);
-                    } else if (target === 'channels') {
-                      if (!openPanel('channels')) return;
-                      channelNav.setChannelsWorkspaceCwd(workspaceCwd);
-                      channelNav.setChannelsNavigationRequest((n) => (n ?? 0) + 1);
-                    } else if (target === 'settings') {
-                      if (!openPanel('settings')) return;
-                      setSettingsWorkspaceCwd(workspaceCwd);
-                    } else if (target === 'context') {
-                      setMemoryDialogWorkspaceCwd(workspaceCwd);
-                      setShowMemoryDialog(true);
-                    } else if (target === 'hooks') {
-                      setHooksDialogWorkspaceCwd(workspaceCwd);
-                    }
-                    closeMobileDrawer();
-                  }}
-                  onOpenWorkspacesOverview={() => {
-                    if (!openPanel('workspaces')) return false;
-                    closeMobileDrawer();
-                    return true;
-                  }}
+                  onOpenWorkspaceManagement={openWorkspaceManagement}
+                  onOpenWorkspacesOverview={openWorkspacesOverview}
                   onNewWorktreeSession={handleNewWorktreeSession}
                   branding={sidebarOptions.branding}
                   primaryNav={sidebarPrimaryNav}
@@ -30841,6 +30860,7 @@ export function App({
                 )}
               <InlinePanelHost
                 activePanel={activePanel}
+                suspended={preserveSkillsPanel}
                 activeCustomPanel={activeCustomPanel}
                 projectFeaturesAvailable={projectFeaturesAvailable}
                 settingsAvailable={settingsAvailable}
@@ -31554,7 +31574,7 @@ export function App({
                   isChatEmptyState && effectiveComposerCollapsed
                     ? styles.chatViewCollapsedEmpty
                     : undefined,
-                  managedMode || activePanel ||
+                  managedMode || panelCoveringChat ||
                   mainView !== 'chat' ||
                   artifactPanelFullscreen
                     ? styles.chatViewHidden
@@ -31569,7 +31589,7 @@ export function App({
                 // reach the outer composer/toolbar behind the covering surface.
                 // State is preserved (the node stays mounted).
                 aria-hidden={
-                  managedMode || activePanel ||
+                  managedMode || panelCoveringChat ||
                   mainView !== 'chat' ||
                   artifactPanelFullscreen
                     ? true
