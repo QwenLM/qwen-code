@@ -272,6 +272,46 @@ it('ignores a late catalog after switching sessions', async () => {
   expect(commit).not.toHaveBeenCalled();
 });
 
+it('hands a revised /compress draft to a fresh catalog check', async () => {
+  const first = Promise.withResolvers<{ skills: [] }>();
+  const second = Promise.withResolvers<{ skills: [] }>();
+  const list = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  provider = { ...provider, skills: { list } };
+  await render();
+  const firstCommit = vi.fn();
+  let firstCurrent = true;
+  await act(async () => {
+    editor.onSubmit('  /compress logs', undefined, undefined, firstCommit, {
+      draftText: '/compress logs',
+      isCurrentDraft: () => firstCurrent,
+    });
+  });
+  expect(list).toHaveBeenCalledOnce();
+  firstCurrent = false;
+  const secondCommit = vi.fn();
+  await act(async () => {
+    editor.onSubmit('/compress', undefined, undefined, secondCommit, {
+      draftText: '/compress',
+      isCurrentDraft: () => true,
+    });
+  });
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(list.mock.calls[0]![1].signal.aborted).toBe(true);
+  await act(async () => first.resolve({ skills: [] }));
+  expect(compress).not.toHaveBeenCalled();
+  expect(firstCommit).not.toHaveBeenCalled();
+  expect(secondCommit).not.toHaveBeenCalled();
+  await act(async () => second.resolve({ skills: [] }));
+  expect(compress).toHaveBeenCalledOnce();
+  expect(secondCommit).toHaveBeenCalledOnce();
+  expect(firstCommit).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
+});
+
 it.each(['menu', 'paste'])(
   'leaves a matching session Skill in charge of its arguments via %s',
   async (source) => {

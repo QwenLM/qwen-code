@@ -45,10 +45,18 @@ export function useManagedCompressCommand({
   notify: (tone: 'error', message: string) => void;
 }) {
   const { t, language } = useI18n();
-  const skillCheck = useRef<AbortController | undefined>(undefined);
+  const skillCheck = useRef<
+    | {
+        controller: AbortController;
+        submittedText: string;
+        attachments: boolean;
+        metadata?: ComposerSubmitMetadata;
+      }
+    | undefined
+  >(undefined);
   useEffect(
     () => () => {
-      skillCheck.current?.abort();
+      skillCheck.current?.controller.abort();
       skillCheck.current = undefined;
     },
     [
@@ -82,6 +90,21 @@ export function useManagedCompressCommand({
     );
   }
 
+  function hasInputAttachments(
+    images?: PromptImage[],
+    files?: PromptFile[],
+    metadata?: ComposerSubmitMetadata,
+  ) {
+    return Boolean(
+      hasComposerSubmissionAttachments(images, files, metadata) ||
+        metadata?.draftTags?.length ||
+        metadata?.draftReplyQuotes?.length ||
+        metadata?.draftInputAnnotations?.length ||
+        metadata?.assetReference ||
+        hasAttachments(),
+    );
+  }
+
   function handle(
     submittedText: string,
     disabled: boolean,
@@ -95,8 +118,17 @@ export function useManagedCompressCommand({
     const text = (metadata?.draftText ?? submittedText).trim();
     const command = SLASH_COMMAND_PATTERN.exec(text)?.[1];
     if (command?.toLowerCase() !== 'compress') return;
-    if (!isSelected() || compression.isBlocked() || skillCheck.current)
-      return true;
+    if (!isSelected() || compression.isBlocked()) return true;
+    const attachments = hasInputAttachments(images, files, metadata);
+    const pending = skillCheck.current;
+    if (pending) {
+      const sameDraft = pending.metadata?.isCurrentDraft
+        ? pending.metadata.isCurrentDraft() !== false
+        : pending.submittedText === text && pending.attachments === attachments;
+      if (sameDraft) return true;
+      pending.controller.abort();
+      skillCheck.current = undefined;
+    }
     if (skills.skills.some(({ name }) => name === command)) return;
     return dispatch(sessionId);
 
@@ -104,7 +136,13 @@ export function useManagedCompressCommand({
       if (provider.skills && !skills.loaded) {
         // Paste and history recall can bypass the lazy slash menu entirely.
         const check = new AbortController();
-        skillCheck.current = check;
+        const current = {
+          controller: check,
+          submittedText: text,
+          attachments,
+          metadata,
+        };
+        skillCheck.current = current;
         try {
           const result = await provider.skills.list(target, {
             clientId,
@@ -117,17 +155,10 @@ export function useManagedCompressCommand({
             notify('error', t('managed.creationSkillsUnavailable'));
           return true;
         } finally {
-          if (skillCheck.current === check) skillCheck.current = undefined;
+          if (skillCheck.current === current) skillCheck.current = undefined;
         }
       }
-      if (
-        hasComposerSubmissionAttachments(images, files, metadata) ||
-        metadata?.draftTags?.length ||
-        metadata?.draftReplyQuotes?.length ||
-        metadata?.draftInputAnnotations?.length ||
-        metadata?.assetReference ||
-        hasAttachments()
-      ) {
+      if (hasInputAttachments(images, files, metadata)) {
         notify('error', t('composerCompression.attachmentsUnsupported'));
       } else if (text.length > '/compress'.length) {
         notify(

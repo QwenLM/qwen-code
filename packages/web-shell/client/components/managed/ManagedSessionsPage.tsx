@@ -123,7 +123,7 @@ import {
   replaceManagedSessionCatalog,
   withManagedListAttention,
   resolveManagedSearchTarget,
-  startManagedBackgroundPoll,
+  useManagedBackgroundPoll,
   syncManagedSessionSummary,
   useManagedSidebarBridge,
   type ManagedNavigationSearchScope,
@@ -2196,71 +2196,30 @@ function ManagedSessionsContent({
     searching,
   ]);
 
-  const backgroundSessionIds = JSON.stringify(
-    sessions
-      .filter(
-        (row) =>
-          row.sessionId !== sessionId && isManagedSessionRunning(row.phase),
-      )
-      .map((row) => row.sessionId)
-      .sort(),
-  );
-  const attentionTargets = JSON.stringify(
-    (sidebarUsesCatalog ? unfilteredSessions : sessions)
-      .filter(
-        (row) =>
-          (!navigationActive || row.sessionId !== sessionId) &&
-          (row.pendingApproval ||
-            row.pendingQuestion ||
-            isManagedSessionRunning(row.phase)),
-      )
-      .map((row) => [
-        row.sessionId,
-        row.workspace?.workspaceId ?? null,
-        Boolean(row.pendingApproval || row.pendingQuestion),
-      ]),
-  );
   const attentionPage = useRef(0);
-  useEffect(() => {
-    const ids = JSON.parse(backgroundSessionIds) as string[];
-    const targets = JSON.parse(attentionTargets) as Array<
-      [string, string | null, boolean]
-    >;
-    if (
-      hostSessionOnly ||
-      navigationTarget === null ||
-      listLoading ||
-      (!ids.length && !targets.length)
-    )
-      return;
-    return startManagedBackgroundPoll({
-      provider,
-      clientId,
-      archiveState,
-      sidebarQuery,
-      ids,
-      targets,
-      pages: sidebarPages.current,
-      nextPage: () => attentionPage.current++,
-      onUpdate(applyUpdates) {
-        setSessions(applyUpdates);
-        setUnfilteredSessions(applyUpdates);
-      },
-    });
-  }, [
+  useManagedBackgroundPoll({
     provider,
     clientId,
-    backgroundSessionIds,
-    attentionTargets,
-    listRevision,
-    hostSessionOnly,
-    navigationTarget,
-    listLoading,
     archiveState,
     sidebarQuery,
     rawListQuery,
     searchTargetKey,
-  ]);
+    listRevision,
+    hostSessionOnly,
+    navigationTarget,
+    listLoading,
+    sessionId,
+    navigationActive,
+    sidebarUsesCatalog,
+    sessions,
+    unfilteredSessions,
+    pages: sidebarPages.current,
+    nextPage: () => attentionPage.current++,
+    onUpdate(applyUpdates) {
+      setSessions(applyUpdates);
+      setUnfilteredSessions(applyUpdates);
+    },
+  });
 
   const reloadSession = detail.reload;
   const refresh = useCallback(() => {

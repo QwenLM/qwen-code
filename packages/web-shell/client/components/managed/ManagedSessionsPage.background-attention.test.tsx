@@ -505,3 +505,85 @@ it('only polls the last selected session’s list flags while the host is showin
     detail.mock.calls.every(([, options]) => options.signal === selectedSignal),
   ).toBe(true);
 });
+
+it('confirms an ended background row from the list projection while search hides it, then stops polling', async () => {
+  const { mount, list, detail, selected, running, done, row } = fixture(
+    local,
+    true,
+  );
+  let completed = false;
+  list.mockImplementation(async ({ titleQuery }) => {
+    if (titleQuery) return { sessions: [] };
+    return {
+      sessions: [
+        selected,
+        completed
+          ? { ...done, pendingApproval: false, pendingQuestion: false }
+          : { ...running, pendingApproval: true },
+      ],
+    };
+  });
+  detail.mockImplementation(async (id) =>
+    id === 'here' ? selected : completed ? done : running,
+  );
+  await mount();
+  await mount('unmatched');
+  await tick(300);
+  completed = true;
+  await tick();
+  expect(
+    row('there').querySelector('[data-web-shell-session-running]'),
+  ).toBeNull();
+  expect(row('there').textContent).toBe(done.title);
+  expect(detail.mock.calls.filter(([id]) => id === 'there')).toHaveLength(1);
+  const calls = list.mock.calls.length;
+  await tick(30_000);
+  expect(list).toHaveBeenCalledTimes(calls);
+});
+
+it('keeps detail refreshes moving while a list request is slow', async () => {
+  const { mount, list, detail, selected, running, done, row } = fixture(
+    local,
+    true,
+  );
+  const ticker = summary('ticker', {
+    workspace: running.workspace,
+    phase: 'agent_running',
+    updatedAt: 100,
+  });
+  const updated = { ...ticker, title: 'Updated ticker', updatedAt: 200 };
+  let tickerReads = 0;
+  list.mockResolvedValueOnce({ sessions: [selected, running, ticker] });
+  await mount();
+  const slow = Promise.withResolvers<Awaited<ReturnType<typeof list>>>();
+  list.mockReturnValueOnce(slow.promise);
+  detail.mockImplementation(async (id) => {
+    if (id === 'here') return selected;
+    if (id === 'there') return done;
+    tickerReads++;
+    return updated;
+  });
+  await tick();
+  expect(
+    row('there').querySelector('[data-web-shell-session-running]'),
+  ).toBeNull();
+  expect(row('ticker').textContent).toBe(updated.title);
+  expect(tickerReads).toBe(1);
+  expect(list).toHaveBeenCalledTimes(2);
+  await tick(27_000);
+  expect(tickerReads).toBe(10);
+  expect(list).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    slow.resolve({
+      sessions: [
+        selected,
+        { ...done, pendingApproval: true },
+        { ...updated, pendingQuestion: true },
+      ],
+    });
+  });
+  await tick(0);
+  expect(row('there').textContent).toBe(done.title);
+  expect(row('ticker').textContent).toContain(updated.title);
+  expect(row('ticker').textContent).toContain(question);
+});
