@@ -195,7 +195,7 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
     );
   });
 
-  it('shows Files + Shell (approval required) when server enables External Shell and node supports fg-shell/1', async () => {
+  it('shows Files + Shell when server enables External Shell and node supports fg-shell/1', async () => {
     const node = makeNode();
     const request: WorkerGatewayRequester = vi.fn(async (path) => {
       if (path === '/v1/personal-workers/nodes') {
@@ -225,7 +225,7 @@ describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell cap
         '[data-node-execution-mode="files-and-shell"]',
       );
       expect(nodeBadge).not.toBeNull();
-      expect(nodeBadge?.textContent).toBe('Files + Shell (approval required)');
+      expect(nodeBadge?.textContent).toBe('Files + Shell');
     });
   });
 

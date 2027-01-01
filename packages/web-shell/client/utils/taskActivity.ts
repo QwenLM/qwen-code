@@ -3,7 +3,13 @@ import {
   backgroundShellTaskId,
   isBackgroundSubAgentToolCall,
 } from '../adapters/toolClassification';
-import { isWorkflowToolName } from '../components/messages/toolFormatting';
+import {
+  getWaitReason,
+  isActiveToolStatus,
+  isShellToolName,
+  isWorkflowToolName,
+  truncateText,
+} from '../components/messages/toolFormatting';
 import { isAutomaticTriggerSource } from './automatic-trigger.js';
 
 function isBackgroundTaskToolCall(tool: ACPToolCall): boolean {
@@ -52,6 +58,9 @@ export function getTaskActivityKey(messages: readonly Message[]): string {
   forEachBackgroundTaskToolCall(messages, (tool) => {
     parts.push(`${tool.callId}:${tool.status}`);
   });
+  // A restored wait can outlive a shell whose launch is outside the loaded
+  // history. Request a snapshot without treating the wait as a running task.
+  if (!parts.length && hasActiveTimedWait(messages)) return 'wait';
   return parts.join('|');
 }
 
@@ -81,6 +90,57 @@ export function hasActiveTaskActivity(
     active = true;
   });
   return active;
+}
+
+/**
+ * Whether an active foreground timed wait is on screen. Waiting does not
+ * create a task, but the wait row may need a fresh task snapshot to resolve
+ * a background shell on cold-restored transcripts.
+ */
+export function hasActiveTimedWait(messages: readonly Message[]): boolean {
+  const sleep =
+    /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/;
+  const isActiveWaitTool = (tool: ACPToolCall) => {
+    if (
+      !isActiveToolStatus(tool.status) ||
+      tool.status === 'pending' ||
+      isBackgroundSubAgentToolCall(tool) ||
+      !isShellToolName(tool.toolName) ||
+      tool.wasCancelled ||
+      tool.endTime != null ||
+      tool.executionMode === 'background' ||
+      tool.args?.is_background ||
+      tool.args?.run_in_background ||
+      typeof tool.args?.command !== 'string'
+    )
+      return false;
+    const match = sleep.exec(tool.args.command);
+    if (!match) return false;
+    const [, value, unit] = match;
+    const seconds =
+      Number(value) *
+      (unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
+    if (!Number.isSafeInteger(Math.ceil(seconds)) || value.length > 16)
+      return false;
+    const description = getWaitReason(tool);
+    return (
+      description === undefined ||
+      truncateText(description, 120) === description
+    );
+  };
+  const checkGroup = (tools: readonly ACPToolCall[]): boolean => {
+    const active = tools.filter(
+      (tool) =>
+        isActiveToolStatus(tool.status) && !isBackgroundSubAgentToolCall(tool),
+    );
+    if (active.length === 1 && isActiveWaitTool(active[0])) return true;
+    return tools.some(
+      (tool) => tool.subTools !== undefined && checkGroup(tool.subTools),
+    );
+  };
+  return messages.some(
+    (message) => message.role === 'tool_group' && checkGroup(message.tools),
+  );
 }
 
 function isScheduledTaskToolCall(tool: ACPToolCall): boolean {
