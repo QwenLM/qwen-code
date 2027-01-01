@@ -9725,6 +9725,7 @@ export function App({
       if (nextTabs.length === tabs.length) return;
       if (nextTabs.length === 0) {
         terminalJump.cancel();
+        activeArtifactPanelTabIdRef.current = null;
         if (keepPanelOpen) {
           setKeepEmptyArtifactPanelOpen(true);
           setActiveArtifactPanelTabId(null);
@@ -9742,6 +9743,7 @@ export function App({
         const closedIndex = tabs.findIndex((tab) => tabIds.has(tab.id));
         const nextActive =
           nextTabs[Math.min(closedIndex, nextTabs.length - 1)] ?? nextTabs[0];
+        activeArtifactPanelTabIdRef.current = nextActive.id;
         setActiveArtifactPanelTabId(nextActive.id);
         const activatedTabs =
           nextActive.kind === 'terminal'

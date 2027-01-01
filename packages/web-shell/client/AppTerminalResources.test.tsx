@@ -1018,7 +1018,7 @@ it('applies two tab closes queued in the same tick without resurrecting tabs', a
       [sourceKey]: {
         open: true,
         activeTabId: 'terminal:Source',
-        tabs: [terminal('Source'), terminal('Other')],
+        tabs: [terminal('Source'), terminal('Other'), terminal('Third')],
       },
       [targetKey]: {
         open: false,
@@ -1036,8 +1036,12 @@ it('applies two tab closes queued in the same tick without resurrecting tabs', a
     onCloseTab('terminal:Other', false);
   });
   await flush();
-  expect(document.querySelector('[data-terminal-id]')).toBeNull();
-  expect(savedPanels()[sourceKey]).toMatchObject({ open: false, tabs: [] });
+  expect(activeTerminal()).toBe('terminal:Third');
+  expect(savedPanels()[sourceKey]).toMatchObject({
+    open: true,
+    activeTabId: 'terminal:Third',
+    tabs: [terminal('Third')],
+  });
   confirm.mockRestore();
 });
 
