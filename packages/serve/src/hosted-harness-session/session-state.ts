@@ -147,6 +147,9 @@ export interface HostedSession {
     nonAbortable?: 'file_rewind';
     /** Foreground child results the Turn waits for; while any, it takes no Turn slot. */
     childWaits?: number;
+    /** Lets the load that resumed this Turn answer. Only a relay that has the
+     * Session loaded can end a wait for a child. */
+    childWaitStarted?: () => void;
     /** Requests immediate consumption of queued user messages during an open model stream. */
     sendQueuedUserMessagesNow?: () => boolean;
   };
@@ -231,6 +234,7 @@ export interface HostedSession {
    * Workspace. Every create or load restates it and nothing persists it.
    */
   crossWorkspaceDelegation?: boolean;
+  sameWorkspaceWorktreeDelegation?: boolean;
   /** Depth of this Session in its child tree; absent or 0 is the root. */
   childDepth?: number;
   /** Tool-arm results answered by a turn; flushed at that turn's settle. */

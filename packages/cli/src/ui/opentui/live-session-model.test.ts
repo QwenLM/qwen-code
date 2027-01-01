@@ -720,6 +720,27 @@ describe('foldLiveEvent status rows (ink StatusMessage parity)', () => {
     ]);
   });
 
+  it('keeps the startup-warning presentation on the warning row', () => {
+    const items = foldLiveEvent([], {
+      type: 'warning',
+      text: 'Warning: Loaded always-on context',
+      presentation: 'startup-warning',
+    });
+    expect(items[0]).toMatchObject({
+      kind: 'warning',
+      text: 'Warning: Loaded always-on context',
+      presentation: 'startup-warning',
+    });
+    expect(snapshotCanonicalHistory(items)).toEqual([
+      {
+        id: expect.any(Number),
+        type: 'warning',
+        text: 'Warning: Loaded always-on context',
+        presentation: 'startup-warning',
+      },
+    ]);
+  });
+
   it('restarts the countdown in place on a second retry event', () => {
     let items = foldLiveEvent([], {
       type: 'retry-countdown',

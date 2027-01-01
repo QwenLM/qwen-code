@@ -524,7 +524,7 @@ export async function startManagedRuntimePoolWorker(
             ]);
             terminals = new ManagedRuntimeTerminals(
               slotBoot,
-              slotBoot.mountRoot,
+              { mountRoot: slotBoot.mountRoot, executor },
               workerEnv,
             );
             registerManagedTerminalRoutes(subApp, slotBoot, terminals);

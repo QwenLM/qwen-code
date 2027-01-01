@@ -716,6 +716,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
+  'workspace_github_pr_retarget',
   'workspace_github_pr_discussion',
   'workspace_github_pr_discussion_actions',
   'workspace_github_pr_file_diff',
@@ -784,6 +785,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_session_metadata',
   'session_pr_actions',
   'session_pr_merge',
+  'session_pr_retarget',
   'session_pr_unbind',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
@@ -841,7 +843,12 @@ const EXPECTED_REGISTERED_FEATURES = [
       return [feature, 'workspace_skills_config_runtime'];
     }
     if (feature === 'workspace_skill_manage') {
-      return [feature, 'skill_archive_install', 'skill_zip_file_source'];
+      return [
+        feature,
+        'skill_archive_install',
+        'skill_zip_file_source',
+        'workspace_skill_files',
+      ];
     }
     if (feature === 'session_artifacts') {
       return [
@@ -885,6 +892,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_pr_resolve' &&
       f !== 'workspace_github_pr_decision' &&
       f !== 'workspace_github_pr_actions' &&
+      f !== 'workspace_github_pr_retarget' &&
       f !== 'workspace_github_pr_discussion' &&
       f !== 'workspace_github_pr_discussion_actions' &&
       f !== 'workspace_github_pr_file_diff' &&
@@ -915,6 +923,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'session_message_deletion' &&
       f !== 'session_pr_actions' &&
       f !== 'session_pr_merge' &&
+      f !== 'session_pr_retarget' &&
       f !== 'session_pr_unbind' &&
       f !== 'session_rewind' &&
       f !== 'workspace_hooks' &&
@@ -980,6 +989,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_resolve',
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
+  'workspace_github_pr_retarget',
   'workspace_github_pr_discussion',
   'workspace_github_pr_discussion_actions',
   'workspace_github_pr_file_diff',
@@ -1074,6 +1084,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_pr_refresh',
   'session_pr_actions',
   'session_pr_merge',
+  'session_pr_retarget',
   'session_pr_unbind',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',

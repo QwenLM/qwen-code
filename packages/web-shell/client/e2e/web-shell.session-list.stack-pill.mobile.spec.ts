@@ -7,6 +7,40 @@ import {
   resolveBaseURL,
 } from './visuals/harness';
 
+test('a blocked direct upstream keeps its warning visible on phones', async ({
+  page,
+}, testInfo) => {
+  const scenario = createSessionListDensityScenario();
+  const current = scenario.sessions[0]!;
+  const delivery = {
+    number: 52483,
+    url: 'https://github.com/QwenLM/qwen-code/pull/52483',
+    state: 'open' as const,
+    activity: {
+      observedAt: FIXED_CAPTURE_TIME.toISOString(),
+      checks: 'failing' as const,
+    },
+  };
+  scenario.sessions.push({
+    ...current,
+    sessionId: 'upstream',
+    displayName: 'Upstream',
+    prs: [delivery, { ...delivery, role: 'verify' }],
+  });
+  current.dependsOnSessionIds = ['upstream'];
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const pill = page.getByTestId('chat-header-session-stack');
+  await expect(pill).toHaveAccessibleName(/#52483 · Checks failing/);
+  await expect(
+    pill.locator('[data-web-shell-stack-blocker="ci"]'),
+  ).toBeVisible();
+});
+
 test('Stacked child rows keep ink breathing room after the position pill', async ({
   page,
 }, testInfo) => {

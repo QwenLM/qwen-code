@@ -64,6 +64,7 @@ import {
   type LiveThinkingItem,
   type LiveToolItem,
   type LiveArenaSessionItem,
+  type LiveWarningItem,
 } from './live-session-model.js';
 import { renderDiffBody } from './diff-render.js';
 import {
@@ -977,7 +978,13 @@ function TranscriptItem({
         />
       );
     case 'warning':
-      return <WarningRow text={item.text} screenReader={screenReader} />;
+      return (
+        <WarningRow
+          text={item.text}
+          presentation={item.presentation}
+          screenReader={screenReader}
+        />
+      );
     case 'retry':
       return (
         <RetryRows
@@ -1425,9 +1432,11 @@ function InfoRow({
 
 function WarningRow({
   text,
+  presentation,
   screenReader,
 }: {
   text: string;
+  presentation?: LiveWarningItem['presentation'];
   screenReader?: boolean;
 }) {
   const [dismissed, setDismissed] = useState(false);
@@ -1442,6 +1451,20 @@ function WarningRow({
       <box>
         <text fg={C.yellow} {...selectionProps()}>
           {sanitizeTerminalText(text)}
+        </text>
+      </box>
+    );
+  }
+
+  if (presentation !== 'startup-warning') {
+    const body = sanitizeTerminalText(text);
+    return (
+      <box flexDirection="row">
+        {body.startsWith('✕') ? null : (
+          <text fg={C.yellow} flexShrink={0}>{`${ICON.TRIANGLE} `}</text>
+        )}
+        <text fg={C.yellow} {...selectionProps()}>
+          {body}
         </text>
       </box>
     );

@@ -189,6 +189,7 @@ import {
   persistPermissionOutcome,
 } from './permission-helpers.js';
 import {
+  canPromptForToolApproval,
   canUsePortableApproval,
   evaluatePermissionFlow,
   getEffectivePermissionForConfirmation,
@@ -6393,7 +6394,7 @@ export class CoreToolScheduler {
       !result.shouldProceed &&
       (result.blockType !== 'ask' ||
         fixedPolicy ||
-        !this.canPromptForPreToolUseAsk())
+        !canPromptForToolApproval(this.config))
     ) {
       // An 'ask' needs a confirmation surface. A non-interactive or
       // background caller cannot prompt, and a fixed_policy invocation is
@@ -6571,7 +6572,7 @@ export class CoreToolScheduler {
         tool,
         invocation,
         modToolCheck: this.schedulerOptions.modToolCheck,
-        canPrompt: () => this.canPromptForPreToolUseAsk(),
+        canPrompt: () => canPromptForToolApproval(this.config),
         signal,
       }),
     );
@@ -6626,28 +6627,6 @@ export class CoreToolScheduler {
         .getMatchingHooks(sessionId, HookEventName.PreToolUse, toolName)
         .map((entry) => entry.hookId) ?? [],
     );
-  }
-
-  /**
-   * Whether a PreToolUse 'ask' decision can be surfaced as an interactive
-   * confirmation. Mirrors the confirmation-phase guards: a non-interactive
-   * CLI (unless STREAM_JSON, which can answer control requests) and
-   * background agents cannot prompt, so an 'ask' there must fall back to
-   * deny rather than hang forever in awaiting_approval.
-   */
-  private canPromptForPreToolUseAsk(): boolean {
-    const isNonInteractive =
-      !this.config.isInteractive() &&
-      !this.config.getExperimentalZedIntegration() &&
-      (this.config.getInputFormat() !== InputFormat.STREAM_JSON ||
-        !this.config.getSdkMode());
-    if (isNonInteractive) {
-      return false;
-    }
-    if (this.config.getShouldAvoidPermissionPrompts?.()) {
-      return false;
-    }
-    return true;
   }
 
   private safelyAddToolArgumentsAttributes(
