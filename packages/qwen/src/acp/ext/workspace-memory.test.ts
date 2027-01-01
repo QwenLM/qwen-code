@@ -886,5 +886,85 @@ describe('workspace memory handlers (availability, remember, forget)', () => {
         data: { errorKind: 'managed_memory_unavailable' },
       });
     });
+
+    it('preserves over-cap MEMORY.md entries and blank-line grouping across remember and forget', async () => {
+      await fs.mkdir(projectMemA, { recursive: true });
+      const padding = 'x'.repeat(140);
+      const seededLines: string[] = [
+        '# Group A',
+        '- [entry-001](entry-001.md) — first entry',
+        '',
+        '# Group B',
+      ];
+      for (let i = 2; i <= 250; i++) {
+        seededLines.push(`- [entry-${i}](entry-${i}.md) — ${padding} #${i}`);
+      }
+      await fs.writeFile(
+        path.join(projectMemA, 'MEMORY.md'),
+        `${seededLines.join('\n')}\n`,
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(projectMemA, 'entry-001.md'),
+        '---\nname: entry-001\ndescription: first entry\nmetadata:\n  type: project\n---\n\nFirst entry.\n',
+        'utf8',
+      );
+
+      let mode: 'remember' | 'forget' = 'remember';
+      const api = setup({
+        sessions: [
+          {
+            id: 's1',
+            config: createFakeConfig({
+              cwd: workspaceA,
+              projectMemoryDir: projectMemA,
+            }),
+          },
+        ],
+        runModel: async () =>
+          mode === 'remember'
+            ? JSON.stringify({
+                action: 'create',
+                scope: 'project',
+                type: 'project',
+                name: 'new-fact',
+                description: 'Added beyond 200 lines and 25KB',
+                content: 'Added beyond 200 lines and 25KB.',
+              })
+            : JSON.stringify({ ids: ['project/entry-001.md'] }),
+      });
+
+      await api.remember({
+        cwd: workspaceA,
+        content: 'Added beyond 200 lines and 25KB.',
+        scope: 'project',
+      });
+      const afterRemember = await fs.readFile(
+        path.join(projectMemA, 'MEMORY.md'),
+        'utf8',
+      );
+      expect(afterRemember).not.toContain('> WARNING:');
+      expect(afterRemember).toContain(
+        '# Group A\n- [entry-001](entry-001.md) — first entry\n\n# Group B\n',
+      );
+      expect(afterRemember).toContain('- [entry-250](entry-250.md)');
+      expect(afterRemember).toContain('- [new-fact](new-fact.md)');
+
+      mode = 'forget';
+      await api.forget({
+        cwd: workspaceA,
+        query: 'first entry',
+        scope: 'project',
+      });
+      const afterForget = await fs.readFile(
+        path.join(projectMemA, 'MEMORY.md'),
+        'utf8',
+      );
+      expect(afterForget).not.toContain('> WARNING:');
+      expect(afterForget).not.toContain('(entry-001.md)');
+      expect(afterForget).toContain('# Group A\n\n# Group B\n');
+      expect(afterForget).toContain('- [entry-250](entry-250.md)');
+      expect(afterForget).toContain('- [new-fact](new-fact.md)');
+    });
   });
 });

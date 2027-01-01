@@ -215,4 +215,70 @@ describe('MemoryImportService with harness layout target', () => {
       const secondDone = await svc.idle(second.id);
       expect(secondDone.items[0]?.status).toBe('conflict');
     }));
+
+  it('preserves over-cap MEMORY.md entries and blank-line grouping when importing into harness layout', () =>
+    inRuntime(async () => {
+      await fs.mkdir(userMemoryDir, { recursive: true });
+      const padding = 'y'.repeat(140);
+      const seededLines: string[] = [
+        '# Section 1',
+        '- [keep-1](keep-1.md) — Keep first',
+        '',
+        '# Section 2',
+      ];
+      for (let i = 2; i <= 250; i++) {
+        seededLines.push(`- [keep-${i}](keep-${i}.md) — ${padding} #${i}`);
+      }
+      await fs.writeFile(
+        path.join(userMemoryDir, 'MEMORY.md'),
+        `${seededLines.join('\n')}\n`,
+        'utf8',
+      );
+
+      const source = {
+        version: 1,
+        source: 'codex',
+        files: [{ path: 'MEMORY.md', content: '# Notes\nI always use pnpm.' }],
+      };
+      const preview = previewSource(source);
+      const userSection = preview.sections.find((s) => s.selectable)!;
+
+      const svc = new MemoryImportService({
+        projectRoot: projectDir,
+        target: {
+          layout: 'harness',
+          userDir: userMemoryDir,
+          projectDir: projectMemoryDir,
+          anchorDir: configHome,
+        },
+        assertActive: () => {},
+        propose: vi.fn(async (input: MemoryImportModelInput) => ({
+          items: input.sources.map((s) => ({
+            id: s.id,
+            decision: 'new' as const,
+            reason: 'New fact',
+            documents: [USER_DOC],
+          })),
+        })),
+      });
+
+      const task = await svc.submit(
+        source,
+        [{ id: userSection.id, scope: 'user' }],
+        'harness-overcap-1',
+      );
+      const done = await svc.idle(task.id);
+      expect(done.status).toBe('completed');
+
+      const index = await fs.readFile(
+        path.join(userMemoryDir, 'MEMORY.md'),
+        'utf8',
+      );
+      expect(index).not.toContain('> WARNING:');
+      expect(index).toContain(
+        '# Section 1\n- [keep-1](keep-1.md) — Keep first\n\n# Section 2\n',
+      );
+      expect(index).toContain('- [keep-250](keep-250.md)');
+      expect(index).toContain('Prefers pnpm');
+    }));
 });

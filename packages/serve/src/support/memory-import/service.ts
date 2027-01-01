@@ -233,8 +233,6 @@ const HARNESS_VALID_TYPES = new Set([
   'project',
   'reference',
 ]);
-const HARNESS_INDEX_MAX_LINES = 200;
-const HARNESS_INDEX_MAX_BYTES = 25_000;
 
 interface ParsedExistingMemory {
   title: string;
@@ -314,33 +312,6 @@ function sanitizeHarnessIndexText(value: string): string {
       .trim()
       .slice(0, 200)
   );
-}
-
-function truncateHarnessIndex(content: string): string {
-  const encoder = new TextEncoder();
-  const lines = content.split('\n');
-  const overLines = lines.length > HARNESS_INDEX_MAX_LINES;
-  const overBytes = encoder.encode(content).length > HARNESS_INDEX_MAX_BYTES;
-  if (!overLines && !overBytes) return content;
-  let truncated = overLines
-    ? lines.slice(0, HARNESS_INDEX_MAX_LINES).join('\n')
-    : content;
-  if (encoder.encode(truncated).length > HARNESS_INDEX_MAX_BYTES) {
-    const candidateLines = truncated.split('\n');
-    let lo = 0;
-    let hi = candidateLines.length;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >>> 1;
-      const candidate = candidateLines.slice(0, mid).join('\n');
-      if (encoder.encode(candidate).length <= HARNESS_INDEX_MAX_BYTES) {
-        lo = mid;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    truncated = candidateLines.slice(0, lo).join('\n');
-  }
-  return `${truncated}\n\n> WARNING: MEMORY.md exceeded the index limit. Only part of it was loaded.`;
 }
 
 function selectImportContext(
@@ -1086,12 +1057,10 @@ export class MemoryImportService {
       );
     }
     const current = stat ? await fs.readFile(indexPath, 'utf8') : '';
-    const lines = current
-      .split(/\r?\n/)
-      .filter(
-        (line) =>
-          line.trim() !== '' && !line.startsWith('> WARNING: MEMORY.md '),
-      );
+    const lines = current.split(/\r?\n/);
+    while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
+      lines.pop();
+    }
     for (const output of outputs) {
       const file = await this.resolveOutputFile(root, output.relativePath);
       if (!file) continue;
@@ -1117,7 +1086,7 @@ export class MemoryImportService {
       if (idx >= 0) lines[idx] = entry;
       else lines.push(entry);
     }
-    const next = `${truncateHarnessIndex(lines.join('\n')).replace(/\n+$/, '')}\n`;
+    const next = lines.length > 0 ? `${lines.join('\n')}\n` : '';
     heldLocks.getStore()?.throwIfAborted();
     const tmp = path.join(rootReal, `.MEMORY.md.${randomUUID()}.tmp`);
     await fs.writeFile(tmp, next, { mode: 0o600, flag: 'wx' });

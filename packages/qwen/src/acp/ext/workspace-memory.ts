@@ -23,7 +23,6 @@ import {
   getScopedAutoMemoryDirs,
   runForkedAgent,
   sessionIdContext,
-  truncateIndexContent,
   type Config,
   type MemoryScope,
 } from '@qwen-code/core';
@@ -628,11 +627,10 @@ async function upsertIndexEntry(
   }
   const current = stat ? await fs.readFile(indexPath, 'utf8') : '';
   const entry = `- [${sanitizeIndexText(proposal.name)}](${fileName}) — ${sanitizeIndexText(proposal.description)}`;
-  const lines = current
-    .split(/\r?\n/)
-    .filter(
-      (line) => line.trim() !== '' && !line.startsWith('> WARNING: MEMORY.md '),
-    );
+  const lines = current.split(/\r?\n/);
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') {
+    lines.pop();
+  }
   const matcher = new RegExp(`\\]\\(${escapeRegExp(fileName)}\\)`);
   const at = lines.findIndex((line) => matcher.test(line));
   if (at >= 0) {
@@ -640,7 +638,7 @@ async function upsertIndexEntry(
   } else {
     lines.push(entry);
   }
-  const next = `${truncateIndexContent(lines.join('\n')).replace(/\n+$/, '')}\n`;
+  const next = `${lines.join('\n')}\n`;
   await writeAtomicInDir(dirReal, 'MEMORY.md', next);
 }
 
@@ -667,8 +665,11 @@ async function removeIndexEntries(
     (line) => !matchers.some((matcher) => matcher.test(line)),
   );
   if (kept.length === lines.length) return;
-  const joined = kept.join('\n').replace(/\n+$/, '');
-  const next = joined ? `${truncateIndexContent(joined)}\n` : '';
+  while (kept.length > 0 && kept[kept.length - 1]!.trim() === '') {
+    kept.pop();
+  }
+  const joined = kept.join('\n');
+  const next = joined ? `${joined}\n` : '';
   await writeAtomicInDir(dirReal, 'MEMORY.md', next);
 }
 
