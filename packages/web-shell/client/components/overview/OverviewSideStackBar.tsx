@@ -6,11 +6,10 @@
 
 import { Fragment } from 'react';
 import { ChevronRightIcon, ListTreeIcon } from 'lucide-react';
-import {
-  getStackMemberLabel,
-  isStackBlockingCard,
-  type SessionCard,
-} from './overview-model';
+import { describeCompactPrStatus } from '../SessionPrBadge';
+import { SessionPrStateIcon } from '../SessionPrStateIcon';
+import { selectStackMemberDeliveryPr } from '../sidebar/session-stack';
+import { isStackBlockingCard, type SessionCard } from './overview-model';
 import { canOpenCardInSidePane } from './overview-side-session-model';
 import styles from './OverviewSideSessionPane.module.css';
 
@@ -59,7 +58,33 @@ export function OverviewSideStackBar({
         {stack.stackChain.map((sessionId, index) => {
           const member = cardsById.get(sessionId);
           const current = sessionId === card.sessionId;
-          const name = getStackMemberLabel(member, sessionId);
+          const pr = selectStackMemberDeliveryPr(member?.prs);
+          const name = pr
+            ? `#${pr.number}`
+            : member?.label || sessionId.slice(0, 8);
+          const prStatus = pr
+            ? describeCompactPrStatus(sessionId, pr, t)
+            : undefined;
+          const memberSummary = prStatus?.summary
+            ? `${name} · ${prStatus.summary}`
+            : name;
+          const prIcon = pr ? (
+            <SessionPrStateIcon state={pr.state} isDraft={prStatus?.isDraft} />
+          ) : null;
+          const blockingDot = prStatus?.blockingSignal ? (
+            <span
+              className={`${styles.stackBarSignalDot} ${
+                prStatus.blockingSignal.tone === 'danger'
+                  ? styles.stackBarSignalDanger
+                  : styles.stackBarSignalWarning
+              }`}
+              data-web-shell-overview-side-stack-signal={
+                prStatus.blockingSignal.kind
+              }
+              data-pr-tone={prStatus.blockingSignal.tone}
+              aria-hidden="true"
+            />
+          ) : null;
           const navigable = Boolean(
             member && !current && canOpenCardInSidePane(member),
           );
@@ -77,28 +102,35 @@ export function OverviewSideStackBar({
                   aria-current="true"
                   data-web-shell-overview-side-stack-current
                   data-web-shell-overview-side-stack-member={index + 1}
-                  title={name}
+                  title={memberSummary}
                 >
-                  {name} ({t('sessionsOverview.stackCurrent')})
+                  {prIcon}
+                  {name} ({t('sessionsOverview.stackCurrent')}){blockingDot}
                 </span>
               ) : navigable && member ? (
                 <button
                   type="button"
                   className={`${styles.stackBarMember} ${styles.stackBarButton}`}
                   data-web-shell-overview-side-stack-member={index + 1}
-                  aria-label={t('sessionsOverview.stackMember', { name })}
-                  title={name}
+                  aria-label={t('sessionsOverview.stackMember', {
+                    name: memberSummary,
+                  })}
+                  title={memberSummary}
                   onClick={() => onNavigate(member)}
                 >
+                  {prIcon}
                   {name}
+                  {blockingDot}
                 </button>
               ) : (
                 <span
                   className={styles.stackBarMember}
                   data-web-shell-overview-side-stack-member={index + 1}
-                  title={name}
+                  title={memberSummary}
                 >
+                  {prIcon}
                   {name}
+                  {blockingDot}
                 </span>
               )}
             </Fragment>

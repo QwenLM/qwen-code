@@ -29,6 +29,7 @@ import {
   type RelayedWorkerReply,
   type RelayedWorkerRequest,
 } from './personal-worker-agent.js';
+import { workspaceIdentity } from './personal-worker-git-legacy.js';
 import type { PersonalWorkerConfig } from './personal-worker-policy.js';
 
 type MockGatewayHarness = Awaited<ReturnType<typeof startMockWorkerGateway>>;
@@ -731,10 +732,20 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
       { path: workspace, displayName: 'Repo' },
     );
     expect(register.status).toBe(200);
+    const { markerId } = await workspaceIdentity(workspace);
     expect(JSON.parse(register.body!)).toMatchObject({
       allowed: true,
       canonicalRoot: workspace,
+      markerId,
     });
+    const again = await wsPost(
+      gateway,
+      'REGISTER_STORAGE',
+      '/register-storage',
+      { path: workspace },
+    );
+    expect(again.status).toBe(200);
+    expect(JSON.parse(again.body!).markerId).toBe(markerId);
 
     // 2. PROVISION with externalStorage (scoped per-test TMPDIR for hermetic spool assertion)
     const spoolRoot = await makeTempDir('qwen-pw-spool-');

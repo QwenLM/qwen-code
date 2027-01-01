@@ -64,6 +64,16 @@ import {
   type WorkspaceStatusExpected,
 } from './workspace-artifact-status.js';
 import { CountTrackedMap } from './live-summary-tracking.js';
+import {
+  assertArtifactAllowed,
+  canPersistSnapshots,
+  filterVisibleArtifacts,
+  isArtifactAllowed,
+  logPrivateHidden,
+  SessionArtifactValidationError,
+} from './sessionArtifacts-private-policy.js';
+
+export { SessionArtifactValidationError };
 
 export type DaemonSessionArtifactKind =
   | 'file'
@@ -254,18 +264,6 @@ export interface SessionArtifactRestoreOptions {
 export interface SessionArtifactPersistence {
   recordEvent(payload: SessionArtifactEventRecordPayload): Promise<void>;
   recordSnapshot(payload: SessionArtifactSnapshotRecordPayload): Promise<void>;
-}
-
-export class SessionArtifactValidationError extends Error {
-  readonly code = 'VALIDATION_FAILED';
-
-  constructor(
-    message: string,
-    readonly field?: string,
-  ) {
-    super(message);
-    this.name = 'SessionArtifactValidationError';
-  }
 }
 
 export class SessionArtifactAuthorizationError extends Error {
@@ -591,7 +589,10 @@ export class SessionArtifactStore {
   async publishVideoArtifact(
     input: Record<string, unknown>,
   ): Promise<{ artifactId: string; changes: SessionArtifactChange[] }> {
-    this.assertArtifactAllowed({ storage: 'workspace' });
+    assertArtifactAllowed(
+      { storage: 'workspace' },
+      this.allowWorkspaceArtifacts,
+    );
     const {
       sessionId,
       turnId,
@@ -691,7 +692,7 @@ export class SessionArtifactStore {
       const warningDetails: SessionArtifactWarningDetail[] = [];
       for (const input of inputs) {
         try {
-          this.assertArtifactAllowed(input);
+          assertArtifactAllowed(input, this.allowWorkspaceArtifacts);
           if (await this.isUnmatchedWorkspaceUpdate(input)) {
             this.logUnmatchedWorkspaceDrop(input.workspacePath);
             continue;
@@ -1258,7 +1259,7 @@ export class SessionArtifactStore {
     const artifacts: DaemonSessionArtifact[] = [];
     const warnings = [...snapshot.warnings];
     for (const artifact of snapshot.artifacts) {
-      if (!this.allowsArtifact(artifact)) continue;
+      if (!isArtifactAllowed(artifact, this.allowWorkspaceArtifacts)) continue;
       if (this.dropLegacyLocalPublished(artifact)) continue;
       if (artifact.retention === 'pinned') {
         warnings.push(
@@ -1412,12 +1413,11 @@ export class SessionArtifactStore {
     }
     return this.enqueue(async () => {
       this.legacyOnlyRestore = false;
-      const artifacts = this.allowWorkspaceArtifacts
-        ? snapshot.artifacts
-        : snapshot.artifacts.filter((artifact) =>
-            this.allowsArtifact(artifact),
-          );
-      const hiddenArtifactCount = snapshot.artifacts.length - artifacts.length;
+      const { artifacts, hiddenCount: hiddenArtifactCount } =
+        filterVisibleArtifacts(
+          snapshot.artifacts,
+          this.allowWorkspaceArtifacts,
+        );
       const warnings = [...(snapshot?.warnings ?? [])];
       const baselineWarnings = [...warnings];
       const previousState = this.cloneState();
@@ -1454,7 +1454,7 @@ export class SessionArtifactStore {
         ]);
         for (const artifact of snapshot.markerArtifacts ?? []) {
           if (!markerIds.has(artifact.id)) continue;
-          if (!this.allowsArtifact(artifact)) {
+          if (!isArtifactAllowed(artifact, this.allowWorkspaceArtifacts)) {
             hiddenMarkerCount++;
             continue;
           }
@@ -1468,13 +1468,7 @@ export class SessionArtifactStore {
             this.markerArtifacts.set(artifact.id, markerArtifact);
         }
       }
-      if (hiddenArtifactCount + hiddenMarkerCount > 0) {
-        writeStderrLine(
-          `[artifacts] session=${this.sessionId} action=private_workspace_hidden count=${
-            hiddenArtifactCount + hiddenMarkerCount
-          }`,
-        );
-      }
+      logPrivateHidden(this.sessionId, hiddenArtifactCount + hiddenMarkerCount);
       for (const artifact of artifacts) {
         if (this.dropLegacyLocalPublished(artifact)) {
           expectedExpiredDrops++;
@@ -1678,12 +1672,6 @@ export class SessionArtifactStore {
     });
   }
 
-  private canPersistSnapshots(): boolean {
-    // A private store only sees part of the child's artifacts; writing its
-    // filtered view back would replace the child's record and drop the rest.
-    return this.allowWorkspaceArtifacts;
-  }
-
   async recordSnapshot(): Promise<string[]> {
     const persistence = this.persistence;
     if (!persistence) {
@@ -1691,7 +1679,7 @@ export class SessionArtifactStore {
         'artifact persistence unavailable; restored artifacts not snapshotted',
       ];
     }
-    if (!this.canPersistSnapshots()) {
+    if (!canPersistSnapshots(this.allowWorkspaceArtifacts)) {
       return [];
     }
     return this.enqueue(async () => {
@@ -1989,7 +1977,8 @@ export class SessionArtifactStore {
 
   private async maybeRecordSnapshot(recordedAt: string): Promise<void> {
     const persistence = this.persistence;
-    if (!persistence || !this.canPersistSnapshots()) return;
+    if (!persistence || !canPersistSnapshots(this.allowWorkspaceArtifacts))
+      return;
     this.durableEventsSinceSnapshot++;
     const snapshotThreshold =
       SNAPSHOT_AFTER_DURABLE_EVENTS *
@@ -2186,31 +2175,6 @@ export class SessionArtifactStore {
       () => undefined,
     );
     return result;
-  }
-
-  private allowsArtifact(
-    artifact: Pick<ToolArtifactLike, 'storage' | 'workspacePath'>,
-  ): boolean {
-    return (
-      this.allowWorkspaceArtifacts ||
-      (!artifact.workspacePath && artifact.storage !== 'workspace')
-    );
-  }
-
-  private assertArtifactAllowed(
-    artifact: Pick<ToolArtifactLike, 'storage' | 'workspacePath'>,
-  ): void {
-    if (!this.allowsArtifact(artifact)) {
-      const field =
-        typeof artifact.workspacePath === 'string' &&
-        artifact.workspacePath.trim()
-          ? 'workspacePath'
-          : 'storage';
-      throw new SessionArtifactValidationError(
-        'Workspace artifacts are unavailable in private sessions',
-        field,
-      );
-    }
   }
 
   private denyCrossClientMutation(

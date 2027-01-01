@@ -2979,6 +2979,17 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'artifact.selectionActionRephrasePrefix': 'Rephrase this: ',
       } satisfies Messages)),
   'terminal.title': 'Terminal',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'terminal.tabs.new': 'New terminal',
+        'terminal.tabs.rename': 'Rename terminal',
+        'terminal.tabs.close': 'Terminate and close',
+        'terminal.tabs.confirm':
+          'Terminate and close these terminals? Running commands may stop. Hide the panel instead to keep them running.',
+        'terminal.tabs.duplicateTitle':
+          'A terminal with this title already exists.',
+      } satisfies Messages)),
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
     `Process exited with code ${v?.exitCode ?? '?'}`,
@@ -3218,6 +3229,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.workspaceOrderError':
     'Could not load or save workspace order. Reload and try again.',
   'sidebar.workspaceReadOnly': 'read-only',
+  'sidebar.workspaceDiff': 'Diff',
   'sidebar.workspaceTrustToOpen': 'Trust this workspace to open the session.',
   'sidebar.addWorkspace': 'Add workspace',
   'sidebar.newWorkspace': 'New workspace',
@@ -3321,6 +3333,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'workspaceDirectories.removeFailed': 'Could not remove the directory',
   'sidebar.removeWorkspace': 'Remove workspace',
   'sidebar.workspaceActions': 'Workspace actions',
+  'sidebar.workerWorkspaceActions': 'Worker workspace actions',
   'sidebar.renameWorkspace': 'Rename…',
   'sidebar.renameWorkspaceTitle': 'Rename workspace',
   'sidebar.workspaceNamePrompt': 'Display name',
@@ -6687,6 +6700,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           'The workspace no longer matches. Check the original workspace and session directory.',
         'worktreeRestore.session':
           'The session could not be uniquely located in the active list. Refresh the list and check archived sessions.',
+        'worktreeRestore.superseded':
+          'This worktree session was replaced by a newer session. Refresh the session list and open the replacement session.',
         'worktreeRestore.checkout':
           'The worktree is missing or inaccessible. Check the original directory and its permissions.',
         'worktreeRestore.integrity':
