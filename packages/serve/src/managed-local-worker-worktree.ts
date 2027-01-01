@@ -86,6 +86,7 @@ function safeError(raw: unknown, tok?: string) {
     det['suggestedParents'] = sp.filter((x) => okS(x, 1024)).slice(0, 64);
   if (host.safeParse(d['parentDir']).success) det['parentDir'] = d['parentDir'];
   if (okS(d['hint'], 1200)) det['hint'] = d['hint'];
+  if (d['workspaceBound'] === true) det['workspaceBound'] = true;
   for (const k of [
     'dirtyCount',
     'untrackedCount',

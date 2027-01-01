@@ -249,6 +249,16 @@ export async function executeWorkspaceWorktree(
       if (workspace.workspaceId === wid) bad();
       return { workspace, branch: br, baseCommit: sha, sourceWorkspaceId: wid };
     } catch (e) {
+      // registerWorkspace commits the personal_workspaces row and materializes
+      // the Java workspace before it confirms the binding, so a confirmation
+      // failure leaves a live, persisted workspace behind. Deleting the
+      // directory then would strand that record on a path that no longer
+      // exists, so the worktree must be kept and the caller told it is bound.
+      if (isGatewayError(e) && e.code === 'capability_sync_failed')
+        fail(e.status, e.code, e.message, {
+          ...e.details,
+          workspaceBound: true,
+        });
       const del = raw['existingBranch'] !== true;
       const c1 = { operation: 'remove', path: p, markerId: m, force: true };
       const c2 = { deleteBranch: del, forceDeleteBranch: del };

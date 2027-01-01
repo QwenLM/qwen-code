@@ -293,22 +293,27 @@ async function handleCreate(p: Req, rs: Roots, dl: number) {
   });
 }
 
-async function hasNestedRepo(root: string) {
+// Three states, because "not found" and "could not finish looking" must never
+// collapse into the same answer: the nested-repository blocker is not
+// force-overridable, so a silently truncated scan would delete a real repository.
+type NestedScan = 'none' | 'found' | 'incomplete';
+
+async function scanNestedRepo(root: string, dl: number): Promise<NestedScan> {
   let seen = 0;
-  for (const q: Array<[string, number]> = [[root, 0]]; q.length; ) {
+  const q: Array<[string, number]> = [[root, 0]];
+  while (q.length) {
+    if (Date.now() > dl) return 'incomplete';
     const [dir, d] = q.pop()!;
-    if (d > 12) continue;
     const es = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const e of es) {
       if (e.isSymbolicLink()) continue;
-      if (e.name === '.git' && d > 0) return true;
-      if (e.name === '.git' || !e.isDirectory() || e.name === 'node_modules')
-        continue;
-      if (++seen > 5_000) return false;
+      if (e.name === '.git' && d > 0) return 'found';
+      if (e.name === '.git' || !e.isDirectory()) continue;
+      if (++seen > 20_000) return 'incomplete';
       q.push([path.join(dir, e.name), d + 1]);
     }
   }
-  return false;
+  return 'none';
 }
 async function isAbsentInRoots(t: string, rs: Roots) {
   const norm = path.isAbsolute(t) && path.normalize(t) === t;
@@ -376,8 +381,8 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
       }
     }
   }
-  if (nested || (await hasNestedRepo(t)))
-    bs.push(blk('worktree_nested_repository'));
+  const nestedScan = nested ? 'found' : await scanNestedRepo(t, dl);
+  if (nestedScan === 'found') bs.push(blk('worktree_nested_repository'));
   const ig = await g
     .w(
       'ls-files',
@@ -390,8 +395,12 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
     .catch(() => null);
   if (ig === null) bs.push(blk('worktree_scope_invalid'));
   const ignored = ig ? ig.split('\0').filter(Boolean).length : 0;
-  const dMsg = `${dirty} modified, ${untracked} untracked, ${ignored} ignored`;
-  if (dirty || untracked || ignored) bs.push(blk('worktree_dirty', true, dMsg));
+  const partial = nestedScan === 'incomplete';
+  const dMsg = `${dirty} modified, ${untracked} untracked, ${ignored} ignored${
+    partial ? ', nested-repository scan incomplete' : ''
+  }`;
+  if (dirty || untracked || ignored || partial)
+    bs.push(blk('worktree_dirty', true, dMsg));
   const branch = br || null;
   let unpushed = 0;
   if (head) {
@@ -462,9 +471,42 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
     let reason: string | undefined;
     if (p.deleteBranch === true && pre.branch && isBranch(pre.branch)) {
       const flg = p.forceDeleteBranch === true ? '-D' : '-d';
-      branchDeleted = await okGit(g.m(false, 'branch', flg, '--', pre.branch));
-      if (!branchDeleted)
-        reason = flg === '-d' ? 'branch_not_merged' : 'branch_delete_failed';
+      // Removing the worktree first releases the only guard git has
+      // ("branch is checked out"), so deleting the repository's own default
+      // branch has to be refused here.
+      const head = await trim(
+        g.m(true, 'symbolic-ref', '--quiet', '--short', 'HEAD'),
+      );
+      const remote = await trim(
+        g.m(
+          true,
+          'symbolic-ref',
+          '--quiet',
+          '--short',
+          'refs/remotes/origin/HEAD',
+        ),
+      );
+      const locals = await trim(
+        g.m(true, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'),
+      );
+      const names = locals.split('\n').filter(Boolean);
+      const initDefault = await trim(
+        g.m(true, 'config', '--get', 'init.defaultBranch'),
+      );
+      const isDefault =
+        head === pre.branch ||
+        remote.replace(/^origin\//, '') === pre.branch ||
+        initDefault === pre.branch ||
+        (names.length === 1 && names[0] === pre.branch);
+      if (isDefault) reason = 'branch_is_default';
+      else if (!head && !remote) reason = 'branch_retention_unknown';
+      else {
+        branchDeleted = await okGit(
+          g.m(false, 'branch', flg, '--', pre.branch),
+        );
+        if (!branchDeleted)
+          reason = flg === '-d' ? 'branch_not_merged' : 'branch_delete_failed';
+      }
     }
     const extra = reason ? { branchDeleteReason: reason } : {};
     return ok({ ok: true, worktreeRemoved: true, branchDeleted, ...extra });

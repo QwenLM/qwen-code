@@ -602,6 +602,40 @@ describe('personal worker workspace worktree', () => {
     ).toBe('');
   });
 
+  it('refuses to delete the repository default branch once the worktree released it', async () => {
+    gitIn(mainRepo, 'checkout', '--detach', '-q');
+    const created = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'main',
+      existingBranch: true,
+    });
+    expect(created.status).toBe(200);
+    const wt = JSON.parse(created.body!) as {
+      canonicalPath: string;
+      markerId: string;
+    };
+
+    const rm = await worktreeReq(agent, {
+      operation: 'remove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+      force: true,
+      deleteBranch: true,
+      forceDeleteBranch: true,
+    });
+    expect(rm.status).toBe(200);
+    expect(JSON.parse(rm.body!)).toMatchObject({
+      branchDeleted: false,
+      branchDeleteReason: 'branch_is_default',
+    });
+    expect(gitIn(mainRepo, 'branch', '--list', 'main').trim()).toContain(
+      'main',
+    );
+    gitIn(mainRepo, 'checkout', '-q', 'main');
+  }, 30000);
+
   it('treats gitignored-only worktrees as dirty so removal cannot silently drop them', async () => {
     const c = await worktreeReq(agent, {
       operation: 'create',
@@ -651,6 +685,91 @@ describe('personal worker workspace worktree', () => {
     });
     expect(forced.status).toBe(200);
     expect(existsSync(wt.canonicalPath)).toBe(false);
+  }, 30000);
+
+  it('finds a gitignored nested repository inside node_modules', async () => {
+    const created = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'feat/nested-node-modules',
+    });
+    const wt = JSON.parse(created.body!) as {
+      canonicalPath: string;
+      markerId: string;
+    };
+    const vendored = path.join(wt.canonicalPath, 'node_modules', 'vendored');
+    await mkdir(path.join(vendored, 'pkg'), { recursive: true });
+    await writeFile(path.join(vendored, 'keep.txt'), 'history\n');
+    gitIn(vendored, 'init', '-q');
+    gitIn(vendored, 'add', 'keep.txt');
+    gitIn(vendored, 'commit', '-qm', 'vendored');
+
+    const pre = await worktreeReq(agent, {
+      operation: 'preflightRemove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+    });
+    expect(pre.status).toBe(200);
+    const preBody = JSON.parse(pre.body!) as {
+      canRemove: boolean;
+      forceOverridable: boolean;
+      blockers: Array<{ code: string; overridable: boolean }>;
+    };
+    expect(preBody.canRemove).toBe(false);
+    expect(preBody.forceOverridable).toBe(false);
+    expect(preBody.blockers).toContainEqual(
+      expect.objectContaining({
+        code: 'worktree_nested_repository',
+        overridable: false,
+      }),
+    );
+
+    const forced = await worktreeReq(agent, {
+      operation: 'remove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+      force: true,
+    });
+    expect(forced.status).toBe(409);
+    expect(forced.errorCode).toBe('worktree_nested_repository');
+    expect(existsSync(path.join(vendored, 'keep.txt'))).toBe(true);
+  }, 30000);
+
+  it('finds a nested repository below the former depth cutoff', async () => {
+    const created = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'feat/nested-deep',
+    });
+    const wt = JSON.parse(created.body!) as {
+      canonicalPath: string;
+      markerId: string;
+    };
+    const deep = path.join(wt.canonicalPath, ...Array<string>(14).fill('d'));
+    await mkdir(deep, { recursive: true });
+    gitIn(deep, 'init', '-q');
+
+    const pre = await worktreeReq(agent, {
+      operation: 'preflightRemove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+    });
+    expect(pre.status).toBe(200);
+    const preBody = JSON.parse(pre.body!) as {
+      canRemove: boolean;
+      forceOverridable: boolean;
+      blockers: Array<{ code: string; overridable: boolean }>;
+    };
+    expect(preBody.canRemove).toBe(false);
+    expect(preBody.forceOverridable).toBe(false);
+    expect(preBody.blockers).toContainEqual(
+      expect.objectContaining({
+        code: 'worktree_nested_repository',
+        overridable: false,
+      }),
+    );
   }, 30000);
 
   it('recovers idempotently via git worktree prune when directory is already deleted, and rejects out-of-root absent paths', async () => {

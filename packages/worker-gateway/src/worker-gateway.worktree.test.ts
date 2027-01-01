@@ -383,6 +383,47 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
     });
   });
 
+  it('keeps the worktree when the failure happens only at capability confirmation', async () => {
+    let materializeCount = 0;
+    const { gateway, sourceWorkspaceId, worktreeCalls } =
+      await setupWorktreeGateway({
+        javaHandler: (pathname) => {
+          if (pathname.endsWith('/workspace:materialize-external'))
+            materializeCount++;
+          if (
+            materializeCount > 1 &&
+            pathname.endsWith('/storage:update-capabilities')
+          ) {
+            return {
+              status: 503,
+              body: {
+                error: {
+                  code: 'java_unavailable',
+                  message: 'Java unavailable',
+                },
+              },
+            };
+          }
+          return { status: 200, body: {} };
+        },
+      });
+
+    const resp = await postJson(
+      `${gateway.publicUrl}/v1/personal-workers/workspaces/${sourceWorkspaceId}/worktree`,
+      { operation: 'create', branchName: 'feat/keep-wt' },
+      ownerHeaders(),
+    );
+    expect(resp.status).toBe(502);
+    expect(resp.json['error']).toMatchObject({
+      code: 'capability_sync_failed',
+      details: { workspaceBound: true },
+    });
+    // The personal_workspaces row and the Java materialization already exist,
+    // so removing the directory here would strand a live binding.
+    expect(worktreeCalls).toHaveLength(1);
+    expect(worktreeCalls[0]!['operation']).toBe('create');
+  });
+
   it('enforces the four-step removal fence: active lease, Java refusal, Step 3 failure retention, and idempotent retry', async () => {
     const events: string[] = [];
     let javaBlockRemove = false;
