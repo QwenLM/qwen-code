@@ -1,0 +1,578 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { type ChildProcess, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { beforeEach, expect, it } from 'vitest';
+import { type Input, plan, run } from './refs.js';
+
+let home: string;
+let root: string;
+const ctx = () => ({ root, signal: new AbortController().signal });
+const emptyFiles = createHash('sha256').update('[]').digest('hex');
+
+function git(...args: string[]) {
+  return execFileSync(
+    'git',
+    [
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=test@example.invalid',
+      ...args,
+    ],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: 2 * 1024 * 1024,
+      env: {
+        HOME: home,
+        PATH: process.env['PATH'],
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_ALLOW_PROTOCOL: '',
+      },
+    },
+  ).trim();
+}
+
+beforeEach(() => {
+  home = realpathSync(mkdtempSync(join(tmpdir(), 'd73-switch-')));
+  root = home;
+  git('init', '-b', 'main', 'repo');
+  root = join(home, 'repo');
+  writeFileSync(join(root, 'tracked'), 'base');
+  git('add', 'tracked');
+  git('commit', '-qm', 'base');
+  return () => rmSync(home, { recursive: true, force: true });
+});
+
+async function guard(targetRoot = root) {
+  const result = await run(
+    { root: targetRoot, signal: new AbortController().signal },
+    { operation: 'refs' },
+  );
+  if (result.operation !== 'refs') throw new Error();
+  return {
+    expectedHead: result.data.head,
+    refsVersion: result.data.refsVersion,
+  };
+}
+
+async function prepareAndSwitch(name: string, targetRoot = root) {
+  const context = { root: targetRoot, signal: new AbortController().signal };
+  const input: Input = {
+    operation: 'switchBranch',
+    name,
+    ...(await guard(targetRoot)),
+  };
+  const prepared = await plan(context, { phase: 'prepare', input });
+  if (prepared.operation !== 'prepare') throw new Error();
+  expect(await plan(context, { phase: 'actual', input })).toEqual({
+    operation: 'actual',
+    data: { v: 1, actual: prepared.data.before },
+  });
+  await run(context, input);
+  expect(await plan(context, { phase: 'actual', input })).toEqual({
+    operation: 'actual',
+    data: { v: 1, actual: prepared.data.intended },
+  });
+  return prepared.data;
+}
+
+it('projects an empty orphan target tree and switches back cleanly', async () => {
+  git('switch', '-q', '--orphan', 'empty-branch');
+  git('commit', '--allow-empty', '-qm', 'empty');
+  git('switch', '-q', 'main');
+  const toEmpty = await prepareAndSwitch('empty-branch');
+  expect(toEmpty.intended.index).toBe(
+    createHash('sha256').update('').digest('hex'),
+  );
+  expect(toEmpty.intended.files).toBe(emptyFiles);
+  await prepareAndSwitch('main');
+  expect(readFileSync(join(root, 'tracked'), 'utf8')).toBe('base');
+});
+
+it('rejects switchBranch prepare for invalid branch states, index flags, submodules and locks', async () => {
+  git('branch', 'topic');
+  const missing: Input = {
+    operation: 'switchBranch',
+    name: 'nope',
+    ...(await guard()),
+  };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: missing }),
+  ).rejects.toMatchObject({ status: 409 });
+
+  const sameCurrent: Input = {
+    operation: 'switchBranch',
+    name: 'main',
+    ...(await guard()),
+  };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: sameCurrent }),
+  ).rejects.toMatchObject({ status: 409 });
+
+  const sibling = join(home, 'wt-occ');
+  git('worktree', 'add', '-q', sibling, 'topic');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  git('worktree', 'remove', '--force', sibling);
+
+  for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+    git('update-index', flag, 'tracked');
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    git('update-index', flag.replace('--', '--no-'), 'tracked');
+  }
+
+  const head = git('rev-parse', 'HEAD');
+  git('update-index', '--add', '--cacheinfo', `160000,${head},submod`);
+  const gitlinkCommit = git('commit-tree', git('write-tree'), '-m', 'gitlink');
+  git('branch', 'with-gitlink', gitlinkCommit);
+  git('reset', '-q', 'HEAD', '--', 'submod');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: {
+        operation: 'switchBranch',
+        name: 'with-gitlink',
+        ...(await guard()),
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+
+  // Current index containing a 160000 gitlink -> rejected in prepare
+  git('switch', '-q', 'with-gitlink');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { operation: 'switchBranch', name: 'main', ...(await guard()) },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  git('switch', '-q', 'main');
+
+  for (const state of [
+    'MERGE_HEAD',
+    'CHERRY_PICK_HEAD',
+    'REVERT_HEAD',
+    'REBASE_HEAD',
+    'BISECT_LOG',
+    'index.lock',
+  ]) {
+    const marker = join(root, '.git', state);
+    writeFileSync(marker, head);
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    unlinkSync(marker);
+  }
+  for (const dirState of ['rebase-apply', 'rebase-merge', 'sequencer']) {
+    const marker = join(root, '.git', dirState);
+    mkdirSync(marker);
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    rmSync(marker, { recursive: true, force: true });
+  }
+
+  // Dirty worktree: modified tracked, staged, untracked
+  writeFileSync(join(root, 'tracked'), 'dirty');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  git('add', 'tracked');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  git('reset', '-q', '--hard', 'HEAD');
+  writeFileSync(join(root, 'untracked'), 'dirty');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  unlinkSync(join(root, 'untracked'));
+
+  // Stale expectedHead / refsVersion
+  const fresh = await guard();
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: {
+        operation: 'switchBranch',
+        name: 'topic',
+        expectedHead: '0'.repeat(fresh.expectedHead.length),
+        refsVersion: fresh.refsVersion,
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: {
+        operation: 'switchBranch',
+        name: 'topic',
+        expectedHead: fresh.expectedHead,
+        refsVersion: '0'.repeat(64),
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+
+  // Symlink along reflog path for target branch
+  if (process.platform !== 'win32') {
+    const logPath = join(root, '.git/logs/refs/heads/topic');
+    const savedLog = readFileSync(logPath);
+    unlinkSync(logPath);
+    symlinkSync(join(root, '.git/logs/HEAD'), logPath);
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    unlinkSync(logPath);
+    writeFileSync(logPath, savedLog);
+  }
+
+  git('checkout', '-q', '--detach', 'HEAD');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { operation: 'switchBranch', name: 'topic', ...(await guard()) },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(git('rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+});
+
+it('rejects all colliding ignored shapes in prepare while permitting benign ignored trees', async () => {
+  const makeTarget = (branch: string, setup: () => void) => {
+    git('switch', '-qc', branch, 'main');
+    setup();
+    git('add', '-A');
+    git('commit', '-qm', branch);
+    git('switch', '-q', 'main');
+  };
+
+  makeTarget('dir-file', () => {
+    mkdirSync(join(root, 'build'));
+    writeFileSync(join(root, 'build/app.js'), 'from-target');
+  });
+  makeTarget('dir-other', () => {
+    mkdirSync(join(root, 'build'));
+    writeFileSync(join(root, 'build/other.js'), 'from-target');
+  });
+  makeTarget('file-at-foo', () => {
+    writeFileSync(join(root, 'foo'), 'file-content');
+  });
+  makeTarget('dir-at-foo', () => {
+    mkdirSync(join(root, 'foo'));
+    writeFileSync(join(root, 'foo/bar'), 'nested');
+  });
+
+  // 1. Ignored dir with same file -> rejected in prepare
+  writeFileSync(join(root, '.git/info/exclude'), 'build/\nfoo\nfoo/\n');
+  mkdirSync(join(root, 'build'));
+  writeFileSync(join(root, 'build/app.js'), 'local-ignored');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: {
+        operation: 'switchBranch',
+        name: 'dir-file',
+        ...(await guard()),
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(readFileSync(join(root, 'build/app.js'), 'utf8')).toBe(
+    'local-ignored',
+  );
+
+  // 2. Ignored dir with DIFFERENT file -> allowed in prepare & run
+  await prepareAndSwitch('dir-other');
+  expect(readFileSync(join(root, 'build/app.js'), 'utf8')).toBe(
+    'local-ignored',
+  );
+  await prepareAndSwitch('main');
+  rmSync(join(root, 'build'), { recursive: true, force: true });
+
+  // 3. Ignored file colliding with target ancestor directory -> rejected
+  writeFileSync(join(root, 'foo'), 'local-file');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: {
+        operation: 'switchBranch',
+        name: 'dir-at-foo',
+        ...(await guard()),
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  unlinkSync(join(root, 'foo'));
+
+  // 4. Ignored symlink-to-dir colliding with target ancestor directory -> rejected
+  if (process.platform !== 'win32') {
+    const outside = mkdtempSync(join(home, 'outside-'));
+    symlinkSync(outside, join(root, 'foo'));
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: {
+          operation: 'switchBranch',
+          name: 'dir-at-foo',
+          ...(await guard()),
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    unlinkSync(join(root, 'foo'));
+  }
+
+  // 5. Ignored directory containing a file colliding with target file -> rejected
+  mkdirSync(join(root, 'foo'));
+  writeFileSync(join(root, 'foo/secret'), 'keep');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: {
+        operation: 'switchBranch',
+        name: 'file-at-foo',
+        ...(await guard()),
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  unlinkSync(join(root, 'foo/secret'));
+
+  // 6. Empty untracked directory replaced by target file -> allowed
+  await prepareAndSwitch('file-at-foo');
+  expect(readFileSync(join(root, 'foo'), 'utf8')).toBe('file-content');
+  await prepareAndSwitch('main');
+});
+
+it('allows tracked dir-to-file and file-to-dir transitions unless ignored files remain inside', async () => {
+  mkdirSync(join(root, 'swap'));
+  writeFileSync(join(root, 'swap/old'), 'old');
+  git('add', 'swap/old');
+  git('commit', '-qm', 'tracked dir');
+
+  git('switch', '-qc', 'as-file');
+  git('rm', '-rq', 'swap');
+  writeFileSync(join(root, 'swap'), 'now-file');
+  git('add', 'swap');
+  git('commit', '-qm', 'now file');
+  git('switch', '-q', 'main');
+
+  writeFileSync(join(root, '.git/info/exclude'), 'swap/keep\n');
+  writeFileSync(join(root, 'swap/keep'), 'local');
+  await expect(
+    plan(ctx(), {
+      phase: 'prepare',
+      input: { operation: 'switchBranch', name: 'as-file', ...(await guard()) },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  unlinkSync(join(root, 'swap/keep'));
+
+  await prepareAndSwitch('as-file');
+  expect(readFileSync(join(root, 'swap'), 'utf8')).toBe('now-file');
+  await prepareAndSwitch('main');
+  expect(readFileSync(join(root, 'swap/old'), 'utf8')).toBe('old');
+});
+
+it('handles case-only renames and catches case collisions on case-insensitive platforms', async () => {
+  writeFileSync(join(root, 'FOO.txt'), 'v1');
+  git('add', 'FOO.txt');
+  git('commit', '-qm', 'upper');
+  git('switch', '-qc', 'lower');
+  git('mv', 'FOO.txt', 'foo.txt');
+  git('commit', '-qm', 'lower');
+  git('switch', '-q', 'main');
+  await prepareAndSwitch('lower');
+  await prepareAndSwitch('main');
+
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    git('switch', '-qc', 'ign-target');
+    writeFileSync(join(root, 'ignored.txt'), 'target');
+    git('add', 'ignored.txt');
+    git('commit', '-qm', 'ignored target');
+    git('switch', '-q', 'main');
+    writeFileSync(join(root, '.git/info/exclude'), 'Ignored.txt\n');
+    writeFileSync(join(root, 'Ignored.txt'), 'local');
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: {
+          operation: 'switchBranch',
+          name: 'ign-target',
+          ...(await guard()),
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    unlinkSync(join(root, 'Ignored.txt'));
+
+    const b1 = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: root,
+      input: 'first',
+      encoding: 'utf8',
+    }).trim();
+    const b2 = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+      cwd: root,
+      input: 'second',
+      encoding: 'utf8',
+    }).trim();
+    const tree = execFileSync('git', ['mktree'], {
+      cwd: root,
+      input: `100644 blob ${b1}\tdup.txt\n100644 blob ${b2}\tDUP.txt\n`,
+      encoding: 'utf8',
+    }).trim();
+    const collideCommit = git('commit-tree', tree, '-m', 'case collide');
+    git('branch', 'case-collide', collideCommit);
+    await expect(
+      plan(ctx(), {
+        phase: 'prepare',
+        input: {
+          operation: 'switchBranch',
+          name: 'case-collide',
+          ...(await guard()),
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+  }
+});
+
+it('observes interrupted dirty worktrees in actual even with index.lock and keeps dirty createBranch consistent', async () => {
+  git('switch', '-qc', 'topic');
+  writeFileSync(join(root, 'added'), 'hello');
+  git('add', 'added');
+  git('commit', '-qm', 'topic');
+  git('switch', '-q', 'main');
+
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'topic',
+    ...(await guard()),
+  };
+  const prepared = await plan(ctx(), { phase: 'prepare', input });
+  if (prepared.operation !== 'prepare') throw new Error();
+  await run(ctx(), input);
+
+  // Simulate partial checkout residue plus stale index.lock
+  unlinkSync(join(root, 'added'));
+  writeFileSync(join(root, '.git/index.lock'), 'stale-lock');
+  const interrupted = await plan(ctx(), { phase: 'actual', input });
+  if (interrupted.operation !== 'actual') throw new Error();
+  expect(interrupted.data.actual.head).toBe(prepared.data.intended.head);
+  expect(interrupted.data.actual.index).toBe(prepared.data.intended.index);
+  expect(interrupted.data.actual.files).not.toBe(emptyFiles);
+  expect(interrupted.data.actual.files).not.toBe(prepared.data.intended.files);
+  unlinkSync(join(root, '.git/index.lock'));
+
+  // Dirty createBranch keeps before.files === intended.files === actual.files
+  const createInput: Input = {
+    operation: 'createBranch',
+    name: 'from-dirty',
+    ...(await guard()),
+  };
+  const dirtyCreate = await plan(ctx(), {
+    phase: 'prepare',
+    input: createInput,
+  });
+  if (dirtyCreate.operation !== 'prepare') throw new Error();
+  expect(dirtyCreate.data.before.files).not.toBe(emptyFiles);
+  expect(dirtyCreate.data.intended.files).toBe(dirtyCreate.data.before.files);
+  await run(ctx(), createInput);
+  expect(await plan(ctx(), { phase: 'actual', input: createInput })).toEqual({
+    operation: 'actual',
+    data: { v: 1, actual: dirtyCreate.data.intended },
+  });
+  writeFileSync(join(root, 'extra-untracked'), 'drift');
+  const afterDrift = await plan(ctx(), {
+    phase: 'actual',
+    input: createInput,
+  });
+  if (afterDrift.operation !== 'actual') throw new Error();
+  expect(afterDrift.data.actual.files).not.toBe(
+    dirtyCreate.data.intended.files,
+  );
+});
+
+it('rejects concurrent worktree dirtiness during switchBranch prepare', async () => {
+  git('branch', 'topic');
+  const input: Input = {
+    operation: 'switchBranch',
+    name: 'topic',
+    ...(await guard()),
+  };
+  const processes = channel('child_process');
+  let injected = false;
+  function inject(message: unknown) {
+    const { process: proc } = message as { process: ChildProcess };
+    proc.once('exit', () => {
+      if (proc.spawnargs.slice(-2).join(' ') !== 'rev-parse HEAD' || injected)
+        return;
+      writeFileSync(join(root, 'concurrent-untracked'), 'dirty');
+      injected = true;
+    });
+  }
+  processes.subscribe(inject);
+  try {
+    await expect(
+      plan(ctx(), { phase: 'prepare', input }),
+    ).rejects.toMatchObject({ status: 409 });
+  } finally {
+    processes.unsubscribe(inject);
+  }
+  expect(injected).toBe(true);
+  expect(existsSync(join(root, 'concurrent-untracked'))).toBe(true);
+  expect(git('branch', '--show-current')).toBe('main');
+});
+
+it('plans and switches inside a linked worktree', async () => {
+  git('branch', 'wt-start');
+  git('switch', '-qc', 'wt-target');
+  writeFileSync(join(root, 'wt-file'), 'wt');
+  git('add', 'wt-file');
+  git('commit', '-qm', 'wt target');
+  git('switch', '-q', 'main');
+
+  const wt = join(home, 'linked-wt');
+  git('worktree', 'add', '-q', wt, 'wt-start');
+  await prepareAndSwitch('wt-target', wt);
+  expect(readFileSync(join(wt, 'wt-file'), 'utf8')).toBe('wt');
+  expect(git('branch', '--show-current')).toBe('main');
+});

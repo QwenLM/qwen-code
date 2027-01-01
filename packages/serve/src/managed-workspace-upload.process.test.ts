@@ -156,6 +156,7 @@ describe('Managed Workspace upload bootstrap processes', () => {
         workspaceGitPlan: 1,
         workspaceGitRefs: 1,
         workspaceGitRefsPlan: 1,
+        workspaceGitSwitchPlan: 1,
         workspaceGitHubCiPreview: 1,
         workspaceFileSave: 1,
       },

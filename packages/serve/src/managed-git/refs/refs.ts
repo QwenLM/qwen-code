@@ -7,6 +7,7 @@
 import { execFile, type ExecFileException, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import type { Stats } from 'node:fs';
 import {
   link,
   lstat,
@@ -62,6 +63,9 @@ export type Output =
 const exec = promisify(execFile);
 const log = createDebugLogger('MANAGED_GIT_REFS');
 const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const treeEntry =
+  /^(100644|100755|120000) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/;
+const foldPath = (value: string) => value.normalize('NFD').toLowerCase();
 const safeUrl =
   /^https:\/\/github\.com\/(?![^/]*--)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/;
 const remoteName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/;
@@ -189,11 +193,7 @@ async function worker(
   validate(raw);
   // Callers may reuse the request while Git commands are in flight.
   const input = { ...raw };
-  requireState(
-    !phase ||
-      (input.operation !== 'refs' && input.operation !== 'switchBranch'),
-    400,
-  );
+  requireState(!phase || input.operation !== 'refs', 400);
   if (
     input.operation === 'createBranch' &&
     phase !== 'actual' &&
@@ -265,6 +265,239 @@ async function worker(
     const [code] = await once(child, 'close');
     requireState(code === 0 && valid && !partial);
     return digest.digest('hex');
+  }
+
+  async function observeFiles() {
+    const child = spawn(
+      'git',
+      [
+        ...gitArgs,
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--untracked-files=all',
+        '--ignore-submodules=none',
+      ],
+      {
+        ...gitOptions,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    const digest = createHash('sha256');
+    let clean = true;
+    let ended = true;
+    let valid = true;
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('error', () => {
+      valid = false;
+    });
+    child.stdout.on('data', (chunk: string) => {
+      if (chunk.includes('\uFFFD')) valid = false;
+      if (chunk.length > 0) {
+        clean = false;
+        ended = chunk.endsWith('\0');
+        digest.update(chunk);
+      }
+    });
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid && (clean || ended));
+    return { clean, digest: clean ? hash('[]') : digest.digest('hex') };
+  }
+
+  async function projectTargetIndex(
+    targetOid: string,
+    oidLength: number,
+    ignoreCase: boolean,
+  ) {
+    const child = spawn('git', [...gitArgs, 'ls-tree', '-rz', targetOid], {
+      ...gitOptions,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const digest = createHash('sha256');
+    const seenFiles = ignoreCase ? new Set<string>() : undefined;
+    const seenDirs = ignoreCase ? new Set<string>() : undefined;
+    let partial = '';
+    let valid = true;
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('error', () => {
+      valid = false;
+    });
+    child.stdout.on('data', (chunk: string) => {
+      if (!valid) return;
+      if (chunk.includes('\uFFFD')) {
+        valid = false;
+        return;
+      }
+      const entries = (partial + chunk).split('\0');
+      partial = entries.pop()!;
+      for (const entry of entries) {
+        const match = treeEntry.exec(entry);
+        if (!match) {
+          valid = false;
+          return;
+        }
+        const [, mode, obj, filePath] = match;
+        if (
+          obj.length !== oidLength ||
+          filePath.startsWith('/') ||
+          filePath.endsWith('/') ||
+          filePath
+            .split('/')
+            .some(
+              (part) =>
+                !part ||
+                part === '.' ||
+                part === '..' ||
+                /^\.git$/i.test(part),
+            )
+        ) {
+          valid = false;
+          return;
+        }
+        if (seenFiles && seenDirs) {
+          const folded = foldPath(filePath);
+          if (seenFiles.has(folded) || seenDirs.has(folded)) {
+            valid = false;
+            return;
+          }
+          seenFiles.add(folded);
+          for (
+            let slash = folded.lastIndexOf('/');
+            slash >= 0;
+            slash = folded.lastIndexOf('/', slash - 1)
+          ) {
+            const dir = folded.slice(0, slash);
+            if (seenFiles.has(dir)) {
+              valid = false;
+              return;
+            }
+            if (seenDirs.has(dir)) break;
+            seenDirs.add(dir);
+          }
+        }
+        digest.update(`H ${mode} ${obj} 0\t${filePath}\0`);
+      }
+    });
+    const [code] = await once(child, 'close');
+    requireState(code === 0 && valid && !partial);
+    return digest.digest('hex');
+  }
+
+  async function checkSwitchCollisions(
+    fromOid: string,
+    toOid: string,
+    ignoreCase: boolean,
+  ) {
+    if (fromOid === toOid) return;
+    const diff = await git(
+      'diff-tree',
+      '-r',
+      '--no-commit-id',
+      '--no-renames',
+      '--name-status',
+      '-z',
+      fromOid,
+      toOid,
+    );
+    if (!diff) return;
+    const fields = diff.split('\0');
+    requireState(fields.pop() === '' && fields.length % 2 === 0);
+    const added: string[] = [];
+    const deleted = new Set<string>();
+    for (let i = 0; i < fields.length; i += 2) {
+      const status = fields[i]!;
+      const filePath = fields[i + 1]!;
+      requireState(
+        (status === 'A' ||
+          status === 'D' ||
+          status === 'M' ||
+          status === 'T') &&
+          filePath.length > 0,
+      );
+      if (status === 'A') added.push(filePath);
+      else if (status === 'D') deleted.add(filePath);
+    }
+    if (!added.length) return;
+    const deletedByFold = new Map<string, string[]>();
+    if (ignoreCase) {
+      for (const path of deleted) {
+        const folded = foldPath(path);
+        const list = deletedByFold.get(folded);
+        if (list) list.push(path);
+        else deletedByFold.set(folded, [path]);
+      }
+    }
+    const isDeletedEntry = async (rel: string, info: Stats) => {
+      if (deleted.has(rel)) return true;
+      if (!ignoreCase) return false;
+      const candidates = deletedByFold.get(foldPath(rel));
+      if (!candidates) return false;
+      for (const candidate of candidates) {
+        const candidateInfo = await exists(join(root, candidate));
+        if (
+          candidateInfo &&
+          candidateInfo.dev === info.dev &&
+          candidateInfo.ino === info.ino
+        )
+          return true;
+      }
+      return false;
+    };
+    const ancestorState = new Map<string, 'absent' | 'dir'>();
+    for (const targetPath of added) {
+      deadline.throwIfAborted();
+      const parts = targetPath.split('/');
+      let skipped = false;
+      let prefix = '';
+      for (let i = 0; i < parts.length - 1; i++) {
+        prefix = i === 0 ? parts[0]! : `${prefix}/${parts[i]!}`;
+        const cached = ancestorState.get(prefix);
+        if (cached === 'absent') {
+          skipped = true;
+          break;
+        }
+        if (cached === 'dir') continue;
+        const info = await exists(join(root, prefix));
+        if (!info) {
+          ancestorState.set(prefix, 'absent');
+          skipped = true;
+          break;
+        }
+        if (info.isDirectory()) {
+          ancestorState.set(prefix, 'dir');
+          continue;
+        }
+        requireState(await isDeletedEntry(prefix, info));
+        ancestorState.set(prefix, 'absent');
+        skipped = true;
+        break;
+      }
+      if (skipped) continue;
+      const info = await exists(join(root, targetPath));
+      if (!info) continue;
+      if (!info.isDirectory()) {
+        requireState(await isDeletedEntry(targetPath, info));
+        continue;
+      }
+      const pending = [targetPath];
+      while (pending.length) {
+        const dirRel = pending.pop()!;
+        for await (const entry of await opendir(join(root, dirRel))) {
+          deadline.throwIfAborted();
+          requireState(!entry.name.includes('\uFFFD'));
+          const childRel = `${dirRel}/${entry.name}`;
+          if (entry.isDirectory()) {
+            requireState(!/^\.git$/i.test(entry.name));
+            pending.push(childRel);
+            continue;
+          }
+          const childInfo = await exists(join(root, childRel));
+          requireState(
+            childInfo && (await isDeletedEntry(childRel, childInfo)),
+          );
+        }
+      }
+    }
   }
 
   function symbolicHead() {
@@ -429,14 +662,14 @@ async function worker(
       requireState(Buffer.byteLength(lines.join('\n')) + 1 <= 1024 * 1024);
       return hash(JSON.stringify(lines.sort()));
     };
-    if (operation !== 'switchBranch') digestRefs(allRefs);
+    const refsDigest = digestRefs(allRefs);
     const before: Evidence | undefined = phase
       ? {
           head,
           symbolicRef: hash(await symbolicHead()),
           index: await scanListing(['ls-files', '-svz']),
-          files: hash('[]'),
-          refs: digestRefs(allRefs),
+          files: (await observeFiles()).digest,
+          refs: refsDigest,
           config: hash(original),
         }
       : undefined;
@@ -451,6 +684,7 @@ async function worker(
       'MERGE_HEAD',
       'CHERRY_PICK_HEAD',
       'REVERT_HEAD',
+      'REBASE_HEAD',
       'rebase-apply',
       'rebase-merge',
       'sequencer',
@@ -590,19 +824,43 @@ async function worker(
         );
       } else {
         requireState(target && !target.current && !target.occupied);
-        await scanListing(['ls-files', '-svz'], /^(?:[a-z]|S) |^H 160000 /);
-        await scanListing(['ls-tree', '-rz', target.oid], /^160000 /);
-        requireState(
-          !(await git(
-            'status',
-            '--porcelain=v1',
-            '-z',
-            '--untracked-files=all',
-            '--ignore-submodules=none',
-          )),
+        const ignoreCase =
+          settings.get('core.ignorecase')?.toLowerCase() === 'true' ||
+          process.platform === 'darwin' ||
+          process.platform === 'win32';
+        const currentIndex = await scanListing(
+          ['ls-files', '-svz'],
+          /^(?!H (?:100644|100755|120000) )/,
         );
+        if (before) requireState(currentIndex === before.index);
+        const projectedIndex = await projectTargetIndex(
+          target.oid,
+          head.length,
+          ignoreCase,
+        );
+        const status = await observeFiles();
+        requireState(
+          status.clean && (!before || before.files === status.digest),
+        );
+        await checkSwitchCollisions(head, target.oid, ignoreCase);
         await recheck();
         await checkBranchPaths();
+        requireState(
+          (await scanListing(['ls-files', '-svz'])) === currentIndex &&
+            (await observeFiles()).clean,
+        );
+        if (before) {
+          const symbolicRef = hash(`refs/heads/${name}`);
+          requireState(before.symbolicRef !== symbolicRef);
+          const intended: Evidence = {
+            ...before,
+            head: target.oid,
+            symbolicRef,
+            index: projectedIndex,
+            files: hash('[]'),
+          };
+          return { operation: 'prepare', data: { v: 1, before, intended } };
+        }
         await git(
           'switch',
           '--no-guess',

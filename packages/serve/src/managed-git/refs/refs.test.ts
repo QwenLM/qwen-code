@@ -8,12 +8,14 @@ import { type ChildProcess, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -184,7 +186,7 @@ it('rejects a branch that would overflow the post-write evidence', async () => {
   expect(git('branch', '--list', input.name)).toBe('');
   expect(await inspect()).toMatchObject({ head });
 });
-it('refuses direct remote writes when refs evidence exceeds 1 MiB', async () => {
+it('refuses planned mutations when refs evidence exceeds 1 MiB', async () => {
   const head = git('rev-parse', 'HEAD');
   const tags = Array.from(
     { length: 20000 },
@@ -200,6 +202,7 @@ it('refuses direct remote writes when refs evidence exceeds 1 MiB', async () => 
     { operation: 'addRemote', url: url + '1', ...common, name: 'second' },
     { operation: 'setRemote', url: url + '2', ...common },
     { operation: 'removeRemote', ...common },
+    { operation: 'switchBranch', ...common, name: 'other' },
   ];
   for (const input of inputs) {
     await expect(
@@ -210,12 +213,7 @@ it('refuses direct remote writes when refs evidence exceeds 1 MiB', async () => 
     await expect(run(ctx(), input)).rejects.toMatchObject({ status: 409 });
   }
   expect(readFileSync(join(root, '.git/config'))).toEqual(configBefore);
-  await run(ctx(), {
-    operation: 'switchBranch',
-    name: 'other',
-    ...(await guard()),
-  });
-  expect(git('branch', '--show-current')).toBe('other');
+  expect(git('branch', '--show-current')).toBe('main');
 });
 it('creates without checkout, then switches and returns the new tip', async () => {
   const base = git('rev-parse', 'HEAD');
@@ -1102,4 +1100,84 @@ it('removes origin without touching sibling dotted remote origin.dev', async () 
   });
   expect(git('remote')).toBe('origin.dev');
   expect(git('config', 'remote.origin.dev.url')).toBe(url);
+});
+it('predicts switchBranch across modes, paths, ignored collisions and dirty actual', async () => {
+  git('branch', 'same-tip');
+  git('switch', '-qc', 'feature');
+  mkdirSync(join(root, 'a-b'), { recursive: true });
+  mkdirSync(join(root, 'a/sub'), { recursive: true });
+  mkdirSync(join(root, '中文'), { recursive: true });
+  writeFileSync(join(root, 'a-a'), 'regular');
+  writeFileSync(join(root, 'a-b/run.sh'), '#!/bin/sh\n');
+  chmodSync(join(root, 'a-b/run.sh'), 0o755);
+  writeFileSync(join(root, 'a.txt'), 'dot');
+  writeFileSync(join(root, "a/sub/space (1) [a]'b'!.txt"), 'special');
+  writeFileSync(join(root, '中文/测试 文件.txt'), '你好');
+  if (process.platform !== 'win32') {
+    writeFileSync(join(root, 'a/sub/tab\t"q".txt'), 'posix-special');
+    symlinkSync('../a.txt', join(root, 'a/link'));
+  }
+  git('add', '-A');
+  git('commit', '-qm', 'feature tree');
+  const featureOid = git('rev-parse', 'HEAD');
+  git('switch', '-q', 'main');
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+  const sameInput: Input = {
+    operation: 'switchBranch',
+    name: 'same-tip',
+    ...(await guard()),
+  };
+  const samePlan = await plan(ctx(), { phase: 'prepare', input: sameInput });
+  if (samePlan.operation !== 'prepare') throw new Error();
+  expect(samePlan.data.intended).toEqual({
+    ...samePlan.data.before,
+    symbolicRef: sha('refs/heads/same-tip'),
+    files: sha('[]'),
+  });
+  await run(ctx(), sameInput);
+  expect(await plan(ctx(), { phase: 'actual', input: sameInput })).toEqual({
+    operation: 'actual',
+    data: { v: 1, actual: samePlan.data.intended },
+  });
+
+  writeFileSync(join(root, '.git/info/exclude'), 'a-a\n.env\n');
+  writeFileSync(join(root, '.env'), 'benign');
+  writeFileSync(join(root, 'a-a'), 'local-ignored');
+  const diffInput: Input = {
+    operation: 'switchBranch',
+    name: 'feature',
+    ...(await guard()),
+  };
+  await expect(
+    plan(ctx(), { phase: 'prepare', input: diffInput }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(readFileSync(join(root, 'a-a'), 'utf8')).toBe('local-ignored');
+  rmSync(join(root, 'a-a'));
+
+  const indexBefore = readFileSync(join(root, '.git/index'));
+  const headBefore = readFileSync(join(root, '.git/HEAD'));
+  const diffPlan = await plan(ctx(), { phase: 'prepare', input: diffInput });
+  if (diffPlan.operation !== 'prepare') throw new Error();
+  expect(readFileSync(join(root, '.git/index'))).toEqual(indexBefore);
+  expect(readFileSync(join(root, '.git/HEAD'))).toEqual(headBefore);
+  expect(existsSync(join(root, '中文/测试 文件.txt'))).toBe(false);
+  expect(diffPlan.data.intended).toEqual({
+    ...diffPlan.data.before,
+    head: featureOid,
+    symbolicRef: sha('refs/heads/feature'),
+    index: diffPlan.data.intended.index,
+    files: sha('[]'),
+  });
+  expect(diffPlan.data.intended.index).not.toBe(diffPlan.data.before.index);
+  await run(ctx(), diffInput);
+  expect(await plan(ctx(), { phase: 'actual', input: diffInput })).toEqual({
+    operation: 'actual',
+    data: { v: 1, actual: diffPlan.data.intended },
+  });
+  expect(readFileSync(join(root, '.env'), 'utf8')).toBe('benign');
+  writeFileSync(join(root, 'a-a'), 'partial-drift');
+  const dirty = await plan(ctx(), { phase: 'actual', input: diffInput });
+  if (dirty.operation !== 'actual') throw new Error();
+  expect(dirty.data.actual.files).not.toBe(diffPlan.data.intended.files);
 });

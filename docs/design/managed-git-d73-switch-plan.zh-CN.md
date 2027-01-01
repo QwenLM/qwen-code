@@ -1,0 +1,104 @@
+# D73：只读 `switchBranch` 计划契约与 `workspaceGitSwitchPlan` 能力信号
+
+[English](managed-git-d73-switch-plan.md) | [简体中文](managed-git-d73-switch-plan.zh-CN.md)
+
+## 问题与范围
+
+[D12b](managed-git-d12b-refs.zh-CN.md) 在 `packages/serve/src/managed-git/refs/refs.ts` 中实现了 `switchBranch` 的直接执行，但未将其纳入 `plan(ctx, { phase: 'prepare' | 'actual', input })` 预演契约。受监督的 LOCAL Git 写操作编排（D28/D29b）要求在写入准入前完成严格只读的 `prepare` 预测，并在执行后通过独立 `actual` 观测比对全部六个快照字段（`head`、`symbolicRef`、`index`、`files`、`refs`、`config`）。
+
+D73 补齐引用工作器的 `switchBranch` 预演与观测契约，并声明独立的握手能力信号，但不提前放开生产探针派发或服务端执行：
+
+- 在 `packages/serve/src/managed-git/refs/refs.ts` 中为 `switchBranch` 补齐只读 `prepare` 与独立 `actual` 六字段快照支持。
+- 在 `packages/serve/src/managed-runtime-bootstrap.ts` 中新增独立能力信号 `workspaceGitSwitchPlan: 1`，同时原样保留 `workspaceGitRefs: 1` 与 `workspaceGitRefsPlan: 1` 以保持向后兼容。
+- 在 `packages/serve/src/managed-git/refs/refs.test.ts`、`refs.switch-plan.test.ts`、`managed-runtime-bootstrap.capability.test.ts` 和 `managed-workspace-upload.process.test.ts` 中覆盖树投影、忽略文件冲突预检、`actual.files` 失败封闭观测及能力握手测试。
+- D73 明确不涉及（留待 D74+）：在 `packages/serve/src/managed-workspace-git.ts` 放开 `switchBranch`（`runGitProbe` 仍对 `switchBranch` 返回 `workspace_git_unsupported`）、`packages/managed-agent-server` 中的 Java 运行器/服务/投影改动，以及 `packages/web-shell` 前端改动。
+
+## 六字段快照契约
+
+`plan(ctx, { phase, input })` 现支持引用工作器的全部五种写操作（`createBranch`、`switchBranch`、`addRemote`、`setRemote`、`removeRemote`），对只读查询 `operation: 'refs'` 仍返回 `400`。
+
+### `before` 与 `actual`
+
+`prepare.before` 与 `actual` 均通过 `--no-optional-locks` 从实时仓库状态计算六个 `Evidence` 字段（绝不修改 `.git/index` 或任何仓库字节）：
+
+| 字段 | 计算口径 |
+| --- | --- |
+| `head` | `git rev-parse --verify HEAD^{commit}`（40 或 64 位小写十六进制 OID） |
+| `symbolicRef` | `sha256(symbolic-ref --quiet HEAD)`（detached 时为 `HEAD`，不受同名 `HEAD` 引用干扰） |
+| `index` | 流式计算 `git ls-files -svz` 输出的 `sha256` |
+| `files` | 流式执行 `git status --porcelain=v1 -z --untracked-files=all --ignore-submodules=none`：输出为空时为 `sha256('[]')`；非空时为原始 NUL 分隔 UTF-8 状态流的 `sha256` |
+| `refs` | 对 `for-each-ref --format=%(refname)%00%(objectname)%00%(symref)` 排序后计算 `sha256(JSON.stringify(allRefs.sort()))`，列表上限 `1 MiB` |
+| `config` | 原始 `<common>/config` 字节的 `sha256`，上限 `1 MiB` |
+
+在 `before` 与 `actual` 中统一按真实状态计算 `files` 具备两条关键性质：
+
+1. 对 `switchBranch`，`prepare` 要求工作区完全干净（`before.files === sha256('[]')`，`intended.files === sha256('[]')`）。若真实 `git switch` 中断或异常退出导致工作区残留修改、删除、暂存或未跟踪文件（即使同时遗留陈旧 `.git/index.lock`），`actual` 仍可通过 `--no-optional-locks` 正常观测并对真实脏状态流哈希，使 `actual.files !== intended.files`，触发 fail-closed 捕获。
+2. 对 `createBranch` 与远端写入，干净工作区场景仍返回 `sha256('[]')`（兼容全部既有断言）；脏工作区场景下 `before.files === intended.files === actual.files` 保持一致，同时能够捕获 `prepare` 与 `actual` 之间的外部工作区漂移。
+
+### `switchBranch` 的 `intended`
+
+当 `switchBranch` 的 `phase === 'prepare'` 通过全部守卫时，`intended` 六字段精确定义为：
+
+- `head`：`target.oid`
+- `symbolicRef`：`sha256('refs/heads/' + name)`（确保与 `before.symbolicRef` 不同）
+- `index`：由 `target.oid` 树流式投影为 `git ls-files -svz` 逐字节格式的 SHA-256 摘要
+- `files`：`sha256('[]')`
+- `refs`：与 `before.refs` 保持不变
+- `config`：与 `before.config` 保持不变
+
+## 只读 `prepare` 守卫与索引投影
+
+`switchBranch` 在 `prepare` 与直接 `run` 中执行完全一致的前置守卫，任何不满足条件的状态均在写入前返回 `409`，且 `prepare` 严禁写入工作区或 `.git/`：
+
+1. **通用守卫**：严格普通对象与分支名语法校验（`400`）；规范 `.git` / 工作树 / 防符号链接校验；禁用敏感配置键（`include*`、`extensions.worktreeconfig`、`url.*`、`filter.*`、`credential.*`、`submodule.*`、`core.worktree`、`core.attributesfile`、`core.excludesfile`、`core.sparsecheckout`、`core.fsmonitor`、`core.hookspath`、`extensions.partialclone`）；`1 MiB` 引用证据上限（统一覆盖含 `switchBranch` 在内的全部五种计划写操作）；附加分支检出（`current.oid === head`）；`expectedHead` 与 `refsVersion` CAS 匹配；禁止存在 `MERGE_HEAD`、`CHERRY_PICK_HEAD`、`REVERT_HEAD`、`REBASE_HEAD`、`rebase-apply`、`rebase-merge`、`sequencer`、`BISECT_LOG`、`index.lock`；`ls-files -u` 为空；`checkBranchPaths()` 校验分支引用与 reflog 路径防符号链接及 macOS/Windows 大小写冲突。
+2. **目标与索引守卫**：目标分支存在、非当前分支且未被其他 worktree 占用；当前 `git ls-files -svz` 仅允许正常 stage-0 的 `H` 条目且模式为 `100644`、`100755` 或 `120000`（拒绝 assume-unchanged `[a-z]`、skip-worktree `S`/`s`、未合并 `M` 与子模块 gitlink `160000`）。
+3. **`ls-tree -rz` 到 `ls-files -svz` 精确投影**：流式读取 `git ls-tree -rz <target.oid>`，无需将整棵树缓冲进内存。由于 Git 树排序对子树名附加虚拟尾部 `/` 比较，与索引 `cache_name_compare` 的逐字节序完全等价，`ls-tree -rz` 输出顺序与 `ls-files -svz` 逐字节一致。每条记录必须匹配 `^(100644|100755|120000) blob <oid>\t<path>$`（拒绝 `160000` 子模块和非规范模式）、OID 长度与仓库一致、UTF-8 合法且无 `\uFFFD`、路径段不含空段、`.`、`..` 或不区分大小写的 `.git`。通过校验的条目按 `H <mode> <oid> 0\t<path>\0` 顺序喂入 SHA-256（空树对应空输入哈希，与空索引 `ls-files -svz` 一致）。当 `core.ignorecase` 为 `true`（或在 `darwin`/`win32` 平台）时，前置拒绝目标树内存在大小写或 NFD 归一化碰撞的文件/文件或文件/目录路径，避免切换后留下脏工作区。
+4. **工作区干净检查与 `--no-overwrite-ignore` 冲突预检**：先确认 `observeFiles().clean` 为 `true`，再执行 `git diff-tree -r --no-commit-id --no-renames --name-status -z <head> <target.oid>` 收集新增路径（`A`）与删除路径（`D`）。对每个新增路径：
+   - 自顶向下使用 `lstat` 检查严格祖先目录前缀（带记忆化、永不跟随符号链接）。祖先不存在或命中 `D` 中即将删除的已跟踪非目录项时短路跳过深层检查；祖先命中未跟踪/忽略的文件或符号链接则立即返回 `409`。
+   - 使用 `lstat` 检查目标路径本身。若存在未跟踪/忽略的文件或符号链接则返回 `409`（在大小写不敏感平台上，通过 NFD 折叠路径与 `(dev, ino)` 核对区分 `D` 中的合法纯大小写重命名）。若目标路径当前为目录，则使用 `opendir` 遍历（永不跟随符号链接，拒绝 `.git` 子目录），仅当内部所有非目录条目均属于 `D` 时放行（允许空目录及干净的已跟踪目录转文件替换，拒绝目录内存在被忽略文件或子仓库）。
+   - 与新增目标路径无冲突的无害忽略文件与目录（如 `.env`、`node_modules/` 或同目录下不同名的被忽略文件）保持不动且正常放行。
+5. **最终复检**：执行 `recheck()` 与 `checkBranchPaths()`；在 `prepare` 阶段再次确认实时索引摘要仍等于 `before.index`、工作区仍干净且 `intended.symbolicRef !== before.symbolicRef`。
+
+## 能力信号与暴露给 D74 的精确契约
+
+`managed-runtime-bootstrap.ts --help` 现输出：
+
+```json
+{
+  "protocolVersion": 1,
+  "capabilities": {
+    "workspaceFiles": 1,
+    "workspaceFileUpload": 1,
+    "workspaceGitHub": 1,
+    "workspaceGit": 1,
+    "workspaceGitInspect": 1,
+    "workspaceGitIndex": 1,
+    "workspaceGitPlan": 1,
+    "workspaceGitRefs": 1,
+    "workspaceGitRefsPlan": 1,
+    "workspaceGitSwitchPlan": 1,
+    "workspaceGitHubCiPreview": 1,
+    "workspaceFileSave": 1
+  }
+}
+```
+
+暴露给 D74 的精确边界：
+
+- **引用工作器（`packages/serve/src/managed-git/refs/refs.ts`）**：`plan(ctx, { phase: 'prepare' | 'actual', input })` 与 `run(ctx, input)` 均已支持 `{ operation: 'switchBranch', name, expectedHead, refsVersion }` 及上述六字段 `Evidence` 契约，与 Java 侧 `WorkspaceGitMutationsWire.checkPlan`（要求 `!before.symbolicRef.equals(intended.symbolicRef)`）和 `checkActual` 完全对齐。
+- **Bootstrap 能力信号（`packages/serve/src/managed-runtime-bootstrap.ts`）**：在保留原有 `workspaceGitRefs: 1` 与 `workspaceGitRefsPlan: 1` 的基础上独立宣告 `workspaceGitSwitchPlan: 1`。
+- **留给 D74 的探针封闭边界（`packages/serve/src/managed-workspace-git.ts`）**：D73 刻意保持 `runGitProbe` 对 `mutation.operation === 'switchBranch'` 返回 `workspace_git_unsupported`（既有 `managed-runtime-bootstrap.git-worker.test.ts` 断言不变）。D74 接线时须在 `runGitProbe` 中仅对非会话主检出放开 `switchBranch`（对带 `scope` 的会话关联工作树继续返回 `workspace_git_unsupported`）、核对写后检出不变量，并在 Java `WorkspaceGitLocalRunner` / `WorkspaceGitService` / `WorkspaceGitCapabilities` 中将 `workspaceGitSwitchPlan === 1` 与 `workspaceGitRefs === 1`、`workspaceGitRefsPlan === 1` 一并纳入能力门禁。
+
+## 风险与约束
+
+- **引用证据上限统一**：将 `switchBranch` 纳入 `plan` 契约后，直接调用 `run` 执行 `switchBranch` 也与 `createBranch` 及远端写入一致受 `1 MiB` 引用证据上限约束，保证 `prepare`、`run`、`actual` 三者准入语义一致。
+- **非事务边界**：与 D12b 相同，`prepare` 与 `recheck` 无法消除非合作外部进程恰在 `git switch` 瞬间并发改写的竞态；受监督调用方（D74）仍须持有独占检出围栏，并通过 `actual` 完成结果对账。
+- **大小写不敏感文件系统**：在 `darwin`/`win32`（或 `core.ignorecase=true`）上，`projectTargetIndex` 会在内存中记录折叠后的目标路径以提前拦截大小写碰撞目标树；Linux 默认未开启 `core.ignorecase` 时保持 `O(1)` 流式内存占用。
+
+## 验收与验证
+
+- 真实临时 Git 仓库用例验证 `prepare` 严格只读（`.git/HEAD`、`.git/index` 与工作区零改动），并验证 `prepare.intended` 与真实 `run` 后 `actual` 在 `100644` 普通文件、`100755` 可执行文件、`120000` 符号链接、中文与特殊字符路径、树/索引排序边界、空孤儿树、同 commit 不同分支切换以及关联工作树下逐字节一致。
+- 前置守卫与冲突矩阵用例验证 detached `HEAD`、目标缺失/为当前分支/被其他工作树占用、`160000` 子模块、`--assume-unchanged`/`--skip-worktree`、脏工作区、进行中状态与锁文件、过期 CAS 令牌、并发脏写以及各类 `--no-overwrite-ignore` 冲突均在 `prepare` 阶段返回 `409`，同时放行无害忽略文件及干净的已跟踪目录/文件互换。
+- 异常观测用例验证切换残缺或工作区漂移（含残留 `.git/index.lock`）时 `actual.files !== intended.files` 能 fail-closed 捕获，同时 `createBranch` 与远端写入在干净和脏工作区下均保持自洽。
+- 能力测试验证打包与进程握手均宣告 `workspaceGitSwitchPlan: 1` 且保留 `workspaceGitRefs: 1` 与 `workspaceGitRefsPlan: 1`。
+- 完整本地及 CI vitest 验收清单见 `.qwen/e2e-tests/managed-git-d73-switch-plan.md`。

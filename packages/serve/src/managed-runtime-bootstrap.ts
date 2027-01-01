@@ -40,7 +40,7 @@ import {
 
 const MARKER = '.qwen-managed-storage.json';
 const MAX_BYTES = 64 * 1024;
-// workspaceGitRefsPlan rides gitPlan with refsVersion; gitClone is refused on ordinary probes.
+// workspaceGitRefsPlan and workspaceGitSwitchPlan ride gitPlan with refsVersion; gitClone is refused on ordinary probes.
 const gitKeys = ['gitIndex', 'gitPlan', 'gitRefs', 'gitClone'] as const;
 const MAX_UPLOAD_REQUEST_BYTES = 12 * 1024 * 1024;
 const READY_WAIT_STEPS_MS = [10, 25, 50];
@@ -1325,6 +1325,7 @@ export async function runManagedRuntimeBootstrap(
           workspaceGitPlan: 1,
           workspaceGitRefs: 1,
           workspaceGitRefsPlan: 1,
+          workspaceGitSwitchPlan: 1,
           workspaceGitHubCiPreview: 1,
           workspaceFileSave: 1,
           ...(typeof __QWEN_GITHUB_IDENTITY_WORKER__ !== 'undefined' &&
