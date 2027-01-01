@@ -106,6 +106,11 @@ for (const width of [1280, 375]) {
     await badge.click();
     const details = page.locator('[data-web-shell-overview-stack-details]');
     await expect(details).toContainText('#42');
+    await page.keyboard.press('Escape');
+    await expect(details).toBeHidden();
+    await expect(badge).toBeFocused();
+    await badge.press('Enter');
+    await expect(details).toContainText('#42');
     const trigger = details.getByTestId('overview-retarget-trigger');
     const confirm = details.getByTestId('overview-retarget-confirm');
     const cancel = details.getByTestId('overview-retarget-cancel');
@@ -129,20 +134,62 @@ for (const width of [1280, 375]) {
     expect(sends).toHaveLength(0);
     await trigger.click();
     await confirm.click();
-    await expect(details).toContainText('Sync request sent');
+    await expect.poll(() => sends.length).toBe(1);
+    await expect
+      .poll(
+        async () => {
+          if (!(await details.isVisible().catch(() => false))) return true;
+          return (await details.innerText().catch(() => '')).includes(
+            'Sync request sent',
+          );
+        },
+        { timeout: 15000 },
+      )
+      .toBe(true);
+    await page.waitForTimeout(400);
+    if (await details.isVisible().catch(() => false)) {
+      await badge.click();
+      await expect(details).toBeHidden();
+    }
     expect(sends).toHaveLength(1);
     expect(sends[0]).toMatchObject({
       path: `/session/${caller.sessionId}/sub-sessions`,
       body: { targetSessionId, prompt: expect.stringContaining('PR #42') },
     });
     expect(sends[0]?.body['prompt']).toContain('release/1');
-    await page.keyboard.press('Escape');
-    await expect(details).toBeHidden();
-    await expect(badge).toBeFocused();
-    await badge.press('Enter');
+    await expect(badge).toBeVisible();
+    await badge.click();
     await expect(details).toContainText('Sync request sent');
+    await expect(details.getByTestId('overview-retarget-trigger')).toHaveCount(
+      0,
+    );
     await expect(page).toHaveURL(overviewUrl);
     await expect(panel).toBeVisible();
+    if (!narrow) {
+      if (await details.isVisible().catch(() => false)) {
+        await badge.click();
+        await expect(details).toBeHidden();
+      }
+      await panel
+        .getByRole('row')
+        .filter({ hasText: 'Dependent PR' })
+        .locator('[data-web-shell-session-status]')
+        .click();
+      const sidePane = page.locator('[data-web-shell-overview-side-pane]');
+      await expect(sidePane).toBeVisible();
+      await expect(sidePane).toHaveAttribute(
+        'data-web-shell-overview-side-session-id',
+        targetSessionId,
+      );
+      await sidePane.locator('[data-web-shell-overview-side-close]').click();
+      await expect(sidePane).toHaveCount(0);
+      await expect(badge).toBeVisible();
+      await badge.click();
+      await expect(details).toContainText('Sync request sent');
+      await expect(
+        details.getByTestId('overview-retarget-trigger'),
+      ).toHaveCount(0);
+    }
     expect(sends).toHaveLength(1);
     expect(daemon.promptRequests()).toHaveLength(0);
   });

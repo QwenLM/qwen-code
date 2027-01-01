@@ -29326,7 +29326,9 @@ export function App({
               !showMissingSessionState &&
               connection.status === 'connected' &&
               !connection.runtimeStopped &&
-              !isGoalGateBlocked()
+              !isGoalGateBlocked() &&
+              (!lockedWorkspaceCapability ||
+                lockedWorkspaceCapability.trusted === true)
                 ? sendStackSyncFollowUp
                 : undefined
             }

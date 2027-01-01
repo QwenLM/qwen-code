@@ -90,12 +90,21 @@ describe('overview stack retarget', () => {
     portal.querySelector<HTMLButtonElement>(
       `[data-testid="overview-retarget-${id}"]`,
     );
+  const badges = () => host.querySelectorAll<HTMLButtonElement>('button');
   const click = async (id: string | number) =>
     act(async () => {
-      (typeof id === 'number'
-        ? host.querySelectorAll('button')[id]
-        : action(id))!.click();
+      (typeof id === 'number' ? badges()[id] : action(id))!.click();
     });
+  const closeWithEscape = async (badgeIndex: number) => {
+    await act(async () => {
+      (document.activeElement ?? document.body).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await vi.waitFor(() =>
+      expect(document.activeElement).toBe(badges()[badgeIndex]),
+    );
+  };
 
   it.each([false, true])(
     'confirms only the direct dependent and shares receipts (grouped: %s)',
@@ -117,7 +126,7 @@ describe('overview stack retarget', () => {
       );
       expect(send.mock.calls[0]![1]).toContain('origin/release/1');
       expect(openCard).not.toHaveBeenCalled();
-      await click(1);
+      await closeWithEscape(1);
       await click(0);
       expect(portal.textContent).toContain('Sync request sent');
       expect(action('trigger')).toBeNull();
@@ -162,6 +171,76 @@ describe('overview stack retarget', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each(['aaa-new-parent', 'zzz-new-parent'])(
+    'withholds dispatch when the upstream branch is ambiguous (%s)',
+    async (newParentId) => {
+      const sessions = stack();
+      sessions.push({
+        sessionId: newParentId,
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 77,
+            url: 'https://github.com/acme/widgets/pull/77',
+            state: 'open',
+            headRefName: 'feat/0',
+            baseRefName: 'release/1',
+          },
+        ],
+      });
+      render({ sessions });
+      await click(0);
+      expect(action('trigger')).toBeNull();
+    },
+  );
+
+  it('withholds dispatch when two same-workspace sessions own the delivery PR', async () => {
+    const sessions = stack();
+    sessions.push({
+      ...structuredClone(sessions[1]!),
+      sessionId: 'child-copy',
+    });
+    render({ sessions });
+    await click(0);
+    expect(action('trigger')).toBeNull();
+  });
+
+  it('does not show a caller receipt to a different caller in the same workspace', async () => {
+    render();
+    await click(0);
+    await click('trigger');
+    await click('confirm');
+    expect(portal.textContent).toContain('Sync request sent');
+    await closeWithEscape(0);
+    render({ caller: 'grandchild' });
+    await click(0);
+    expect(portal.textContent).not.toContain('Sync request sent');
+    expect(action('trigger')).not.toBeNull();
+  });
+
+  it('keeps a target locked when a decision refresh lands during an in-flight send', async () => {
+    render();
+    await click(0);
+    await click('trigger');
+    const request = Promise.withResolvers<void>();
+    send.mockReturnValueOnce(request.promise);
+    await act(async () => {
+      action('confirm')!.click();
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    const changed = stack();
+    changed[0]!.prs![0]!.activity = {
+      observedAt: '2027-01-01T00:00:00.000Z',
+      headSha: 'abcdef1',
+    };
+    render({ sessions: changed });
+    expect(portal.textContent).toContain('Sending');
+    expect(action('trigger')).toBeNull();
+    await act(async () => request.resolve());
+    expect(action('trigger')).not.toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('invalidates confirmation on base change and permits retry only after rejection', async () => {
     render();
     await click(0);
@@ -177,10 +256,11 @@ describe('overview stack retarget', () => {
       confirm.click();
     });
     expect(send).toHaveBeenCalledTimes(1);
-    await click(0);
+    await closeWithEscape(0);
     await act(async () => request.reject(new Error('denied')));
     await click(1);
     expect(portal.querySelector('[role="alert"]')).not.toBeNull();
+    expect(document.activeElement).toBe(portal.querySelector('[role="alert"]'));
     expect(send).toHaveBeenCalledTimes(1);
     await click('trigger');
     await click('confirm');

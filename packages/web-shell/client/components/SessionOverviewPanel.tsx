@@ -4217,40 +4217,40 @@ function SessionOverviewPanelInner({
   );
 
   return (
-    <OverviewWithSideSession
-      preserveList={overviewView === 'supervisor'}
-      sideSession={sideSession}
-      host={sideSessionHost}
-      displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
-      cardsById={cardsById}
-      sessionByIdentity={sessionByIdentity}
-      registeredWorkspaces={registeredWorkspaces}
-      scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
-      panelRef={panelRef}
-      onOpenFullScreen={openSessionFullScreen}
-      onOpenInNewTab={openInNewTab}
+    <OverviewRetargetProvider
+      callerId={connection.sessionId}
+      workspaceCwd={connection.workspaceCwd}
+      sessions={mergedSessions}
+      send={
+        (!workspaceCwd || workspaceCwd === connection.workspaceCwd) &&
+        (workspaceCatalogAdvertised
+          ? registeredWorkspaces?.some(
+              (entry) =>
+                entry.cwd === connection.workspaceCwd &&
+                entry.trusted &&
+                entry.kind !== 'live',
+            )
+          : connection.workspaceCwd === primaryCwd)
+          ? onSendStackRetarget
+          : undefined
+      }
     >
-      <OverviewRetargetProvider
-        callerId={connection.sessionId}
-        workspaceCwd={connection.workspaceCwd}
-        sessions={mergedSessions}
-        send={
-          (!workspaceCwd || workspaceCwd === connection.workspaceCwd) &&
-          (workspaceCatalogAdvertised
-            ? registeredWorkspaces?.some(
-                (entry) =>
-                  entry.cwd === connection.workspaceCwd &&
-                  entry.trusted &&
-                  entry.kind !== 'live',
-              )
-            : connection.workspaceCwd === primaryCwd)
-            ? onSendStackRetarget
-            : undefined
-        }
+      <OverviewWithSideSession
+        preserveList={overviewView === 'supervisor'}
+        sideSession={sideSession}
+        host={sideSessionHost}
+        displayRows={overviewView === 'supervisor' ? [] : sideDisplayRows}
+        cardsById={cardsById}
+        sessionByIdentity={sessionByIdentity}
+        registeredWorkspaces={registeredWorkspaces}
+        scopeByWorkspace={multiWorkspace || Boolean(workspaceCwd)}
+        panelRef={panelRef}
+        onOpenFullScreen={openSessionFullScreen}
+        onOpenInNewTab={openInNewTab}
       >
         {overviewContent}
-      </OverviewRetargetProvider>
-    </OverviewWithSideSession>
+      </OverviewWithSideSession>
+    </OverviewRetargetProvider>
   );
 }
 
