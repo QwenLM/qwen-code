@@ -162,6 +162,11 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public CompletionStage<RuntimeDrainReceipt> recoverDrainReceipt(RuntimeBindingRecord binding) {
+        return provider(binding.getRequest()).recoverDrainReceipt(binding);
+    }
+
+    @Override
     public CompletionStage<RuntimeDrainReceipt> stopDrained(RuntimeBindingRecord binding) {
         return provider(binding.getRequest()).stopDrained(binding).thenApply(receipt -> {
             if (receipt != null && receipt.matches(binding) && binding.getLease() != null) {

@@ -260,8 +260,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.searchTruncated': 'يتم عرض أبرز النتائج. عدّل البحث لعرض المزيد.',
   'managed.prompt': 'أرسل رسالة إلى الوكيل المُدار',
   'managed.queue.title': 'الرسائل في قائمة الانتظار',
+  'managed.queue.pausedTitle': 'قائمة انتظار الرسائل · متوقف مؤقتًا',
+  'managed.queue.emptyPausedNotice':
+    'لا توجد رسائل في قائمة الانتظار. ستبقى الرسائل الجديدة متوقفة مؤقتًا في القائمة حتى تستأنفها.',
   'managed.queue.paused': 'متوقف مؤقتًا',
   'managed.queue.resume': 'متابعة الإرسال',
+  'managed.queue.resumeEmpty': 'استئناف القائمة',
   'managed.queue.edit': 'تعديل',
   'managed.queue.withdraw': 'سحب',
   'managed.queue.discard': 'تجاهل من قائمة الانتظار',
@@ -1790,6 +1794,31 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'الجدولة في المحادثة الحالية غير متاحة على هذه الخدمة الخلفية.',
   'scheduledTasks.session.currentUnavailable':
     'افتح محادثة قائمة قبل اختيار المحادثة الحالية.',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'غير متاح لمحادثات Managed. تعمل المهام المجدولة في محادثات الخدمة المحلية فقط.',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `تعمل المهام المجدولة على الخدمة المحلية، وليس في مساحة عمل Managed (${v?.workspace ?? ''}). اختر مساحة عمل محلية قبل إنشاء مهمة.`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'تعمل المهام المجدولة على الخدمة المحلية، وليس في محادثة Managed النشطة. اختر مساحة عمل محلية قبل إنشاء مهمة.',
+  'scheduledTasks.workspace.chooseLocal': 'اختر مساحة عمل محلية…',
+  'scheduledTasks.workspace.notSelected': 'غير محدد (اختر مساحة عمل محلية)',
+  'scheduledTasks.workspace.localDaemonHint':
+    'تعمل على الخدمة المحلية، وليس في مساحة عمل Managed النشطة.',
+  'scheduledTasks.error.workspaceRequired':
+    'اختر مساحة عمل محلية قبل إنشاء مهمة مجدولة.',
+  'workspaceTools.service.localDaemon': 'الخدمة المحلية',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'الخدمة المحلية فقط',
+  'workspaceTools.scope.service': 'الخدمة',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `تفحص مراقبات طلبات السحب وتعمل على الخدمة المحلية (${v?.targets ?? ''})، وليس في مساحة عمل Managed (${v?.workspace ?? ''}).`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `تفحص مراقبات طلبات السحب وتعمل على الخدمة المحلية (${v?.targets ?? ''})، وليس في محادثة Managed النشطة.`,
+  'autofixPr.dialog.chooseLocalWorkspace': 'اختر مساحة عمل محلية…',
+  'autofixPr.dialog.workspaceRequired':
+    'اختر مساحة عمل محلية قبل بدء مراقبة طلب سحب.',
+  'autofixPr.dialog.localDaemonNotice':
+    'تعمل مراقبات طلبات السحب على الخدمة المحلية، وليس في مساحة عمل Managed النشطة. اختر مساحة العمل المحلية المستهدفة.',
   'scheduledTasks.session.currentBusy':
     'انتظر انتهاء الدور الحالي أو التفاعل المعلق.',
   'scheduledTasks.session.currentIneligible':
@@ -2239,6 +2268,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'webPreview.stopCaptureHint':
     'إلغاء جلسة جسر الفحص والعودة إلى المعاينة المباشرة',
   'terminal.title': 'الطرفية',
+  'terminal.tabs.new': 'طرفية جديدة',
+  'terminal.tabs.rename': 'إعادة تسمية الطرفية',
+  'terminal.tabs.close': 'إنهاء وإغلاق',
+  'terminal.tabs.confirm':
+    'هل تريد إنهاء هذه الطرفيات وإغلاقها؟ قد تتوقف الأوامر الجارية. لإبقائها قيد التشغيل، اطوِ اللوحة بدلاً من ذلك.',
+  'terminal.tabs.duplicateTitle': 'توجد طرفية بهذا الاسم بالفعل.',
   'terminal.open': 'فتح طرفية',
   'terminal.notice.exited': (v) =>
     `انتهت العملية برمز الخروج ${v?.['exitCode'] ?? '?'}`,
@@ -2439,6 +2474,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.workspaceOrderError':
     'تعذر تحميل ترتيب مساحات العمل أو حفظه. أعد التحميل وحاول مرة أخرى.',
   'sidebar.workspaceReadOnly': 'للقراءة فقط',
+  'sidebar.workspaceDiff': 'التغييرات',
   'sidebar.workspaceTrustToOpen': 'ثِق في مساحة العمل هذه لفتح الجلسة.',
   'sidebar.addWorkspace': 'إضافة مساحة عمل',
   'sidebar.newWorkspace': 'مساحة عمل جديدة',
@@ -2538,6 +2574,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'workspaceDirectories.removeFailed': 'تعذرت إزالة الدليل',
   'sidebar.removeWorkspace': 'إزالة مساحة العمل',
   'sidebar.workspaceActions': 'إجراءات مساحة العمل',
+  'sidebar.workerWorkspaceActions': 'إجراءات مساحة العمل البعيدة',
   'sidebar.renameWorkspace': 'إعادة التسمية…',
   'sidebar.renameWorkspaceTitle': 'إعادة تسمية مساحة العمل',
   'sidebar.workspaceNamePrompt': 'اسم العرض',

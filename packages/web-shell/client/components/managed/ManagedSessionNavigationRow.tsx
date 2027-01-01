@@ -17,6 +17,7 @@ import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
   isManagedSessionRunning,
+  managedSessionDisplayLifecycleState,
   type ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 import { isExternalOpenUrl } from '../../utils/externalOpen';
@@ -39,9 +40,10 @@ export function ManagedSessionNavigationRow({
   // Embedded navigation can stay inline on phones without an action sheet.
   const desktopTitle = !touch && !isCoarsePointerDevice();
   const [touchDetailsOpen, setTouchDetailsOpen] = useState(false);
+  const displayLifecycleState = managedSessionDisplayLifecycleState(session);
   const statusLabel = t(
-    session.lifecycleStatus && session.lifecycleStatus !== 'active'
-      ? `managed.sessionState.${session.lifecycleStatus}`
+    displayLifecycleState
+      ? `managed.sessionState.${displayLifecycleState}`
       : `managed.phase.${session.phase}`,
   );
   const running = isManagedSessionRunning(session.phase);

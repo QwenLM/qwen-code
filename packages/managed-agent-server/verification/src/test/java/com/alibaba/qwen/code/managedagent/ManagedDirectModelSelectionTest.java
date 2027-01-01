@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.session.TurnSettings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessBoundary;
@@ -20,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnModelSelection;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcTurnSettingsStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedModelCatalogStore.CatalogEntry;
@@ -79,6 +81,7 @@ class ManagedDirectModelSelectionTest {
     @Autowired private JdbcManagedWorkspaceRegistry registry;
     @Autowired private PlatformTransactionManager manager;
     @Autowired private ManagedModelCatalogStore catalogs;
+    @Autowired private JdbcTurnSettingsStore settings;
     private final RequestDigests digests = new RequestDigests();
     private String tenant;
     private ManagedAgentProperties properties;
@@ -466,6 +469,80 @@ class ManagedDirectModelSelectionTest {
     }
 
     @Test
+    void aWakeTurnKeepsTheModelOfItsFirstRead() {
+        String session = create("alice", "create", null, null).sessionId();
+        var nothing = new TurnSettings(null, null, null, null, null);
+        assertThat(wake(session, "loop:none")).isEqualTo(nothing);
+        change("alice", session, "to-b", EFFORT, 0);
+        Map<String, Object> modelB = Map.of("modelId", "model-b", "revision", 1L, "reasoningEffort", "low",
+                "contextWindowSize", 32_768L, "reasoningEfforts", List.of("low", "high"), "hostCatalog", true,
+                "reasoning", TIERED.wireValue());
+        assertThat(wake(session, "loop:b").modelSelection()).isEqualTo(modelB);
+        // An older Harness does not ask, so nothing is recorded for its Turn.
+        assertThat(settings.bindWake(tenant, session, "loop:later", false, () -> {})).isEqualTo(nothing);
+        change("bob", session, "to-a", PLAIN, 1);
+
+        assertThat(wake(session, "loop:none")).isEqualTo(nothing);
+        assertThat(wake(session, "loop:b").modelSelection()).isEqualTo(modelB);
+        // The grant of a direct selection belongs to the actor who made it, also in the Session of another owner.
+        assertThat(wake(session, "loop:later").modelSelection())
+                .isEqualTo(Map.of("modelId", "model-a", "revision", 2L, "hostCatalog", true));
+    }
+
+    @Test
+    void aWakeTurnMayUseWhatTheCatalogAllowsTheOwner() {
+        publish(null, new CatalogEntry("shared", "Shared", 8_192L, null, null),
+                new CatalogEntry("bobs", "Bob's", null, null, List.of("bob")));
+        String session = create("alice", "create", "shared", null, null, null).sessionId();
+        assertThat(wake(session, "loop:1").modelSelection()).containsEntry("modelId", "shared");
+        pick("bob", session, "bobs", "bobs", null, 1);
+        assertThat(wake(session, "loop:2")).isEqualTo(new TurnSettings(null, null, null, null, true));
+
+        // A refusal ends the Turn, so it is not recorded; what a Turn got before stays.
+        publish(1L, new CatalogEntry("bobs", "Bob's", 16_384L, null, List.of("alice", "bob")));
+        assertThat(wake(session, "loop:2").modelSelection()).isEqualTo(
+                Map.of("modelId", "bobs", "revision", 2L, "contextWindowSize", 16_384L, "hostCatalog", true));
+        publish(2L);
+        assertThat(wake(session, "loop:1").modelSelection()).containsEntry("modelId", "shared");
+        assertThat(wake(session, "loop:2").modelSelection()).containsEntry("modelId", "bobs");
+        assertThat(wake(session, "loop:3").modelUnavailable()).isTrue();
+
+        // The owner counts, also when somebody else created the Session.
+        publish(3L, new CatalogEntry("bobs", "Bob's", null, null, List.of("bob")));
+        assertThat(wake(session, "loop:4").modelUnavailable()).isTrue();
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'bob' WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
+        assertThat(wake(session, "loop:4").modelSelection()).containsEntry("modelId", "bobs");
+    }
+
+    @Test
+    void aChildThatAWakeTurnLaunchedRunsOnTheModelOfThatTurn() throws Exception {
+        String session = create("alice", "create", null, null).sessionId();
+        jdbc.update("UPDATE ma_session SET public_child_agents_version = 1 WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
+        wake(session, "loop:none");
+        change("alice", session, "to-b", EFFORT, 0);
+        wake(session, "loop:b");
+        change("alice", session, "off", new DirectModelSelection("model-b", 1_024L, "none", TIERED), 1);
+
+        String route = "{\"authType\":\"openai\",\"endpointDigest\":\"" + "a".repeat(64)
+                + "\",\"providerPin\":\"" + "b".repeat(64) + "\"}";
+        var inherited = new TurnModelSelection("model-b", 1, "low", 32_768L, List.of("low", "high"), true, TIERED);
+        assertThat(child(session, "loop:b", "from-b", "model-b", route)).isEqualTo(inherited);
+        assertThat(child(session, "loop:none", "from-none", "model-b", route)).isEqualTo(
+                new TurnModelSelection("model-b", 1, null, null, null, false, null));
+        // The Harness never asked for this Turn's model, as before this query existed.
+        assertThat(child(session, "loop:old", "from-old", "model-b", route)).isEqualTo(
+                new TurnModelSelection("model-b", 1, "none", 1_024L, List.of("low", "high"), true, TIERED));
+
+        // The child keeps the model of its launch, which no catalog lists.
+        String child = jdbc.queryForObject("SELECT session_id FROM ma_session WHERE tenant_id=? AND parent_session_id=?"
+                + " AND reasoning_effort='low'", String.class, tenant, session);
+        assertThat(wake(child, "loop:child").modelSelection()).containsEntry("modelId", "model-b")
+                .containsEntry("reasoningEffort", "low");
+    }
+
+    @Test
     void aTurnThatRacesWithAChangeSeesTheWholeSelection() throws Exception {
         String session = create("alice", "create", PLAIN, null).sessionId();
         var racer = new AtomicReference<Thread>();
@@ -514,6 +591,11 @@ class ManagedDirectModelSelectionTest {
                 new SessionLineage(session, session, "run-" + key, 1), snapshot));
         assertThat(grantActor(child.sessionId())).isNull();
         return turnModel(child.sessionId(), child.turnId());
+    }
+
+    /** What the Harness reads for a Turn it started itself. */
+    private TurnSettings wake(String session, String inputId) {
+        return settings.bindWake(tenant, session, inputId, true, () -> {});
     }
 
     private CommandAdmission create(String actor, String key, DirectModelSelection direct, String input) {

@@ -128,6 +128,19 @@ export function resolvePersonalWorkerWorkspaceMeta(
   return undefined;
 }
 
+const WORKER_PLATFORM_NAMES = new Map([
+  ['darwin', 'macOS'],
+  ['win32', 'Windows'],
+  ['linux', 'Linux'],
+  ['freebsd', 'FreeBSD'],
+  ['openbsd', 'OpenBSD'],
+  ['android', 'Android'],
+]);
+
+export function formatWorkerPlatform(platform: string): string {
+  return WORKER_PLATFORM_NAMES.get(platform) ?? platform;
+}
+
 export function formatPersonalWorkerNodeStateLabel(
   state: PersonalWorkerNodeState,
   copy: WorkerWorkspaceMessages,

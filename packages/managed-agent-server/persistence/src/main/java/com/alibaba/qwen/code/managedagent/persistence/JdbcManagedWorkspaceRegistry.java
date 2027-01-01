@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
@@ -97,6 +98,20 @@ public class JdbcManagedWorkspaceRegistry
 
     public boolean externalShellAvailable() {
         return externalShellActivation.getAsBoolean();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public String externalCreationProfile(String tenantId, String actorId, String workspaceId, boolean shellEnabled) {
+        var binding = resolveForRead(tenantId, actorId, new WorkspaceSelection(workspaceId, ".")).binding();
+        if (!isExternal(binding)) {
+            return null;
+        }
+        if (shellEnabled && ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(
+                this, binding, WorkspaceToolProfiles.SHELL)) {
+            return WorkspaceToolProfiles.SHELL;
+        }
+        return ExternalWorkspaceSessionPolicies.defaultProfile(this, binding);
     }
 
     public boolean externalExtensionsAvailable() {
@@ -307,7 +322,8 @@ public class JdbcManagedWorkspaceRegistry
                         + " JOIN ma_workspace_access a ON a.tenant_id = r.tenant_id AND a.workspace_id = r.workspace_id"
                         + " LEFT JOIN ma_storage s ON s.tenant_id = r.tenant_id AND s.storage_id = r.storage_id"
                         + " WHERE r.tenant_id = ? AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
-                        + " AND r.workspace_id > ?" + removedClause + privateClause + " ORDER BY r.workspace_id LIMIT ?",
+                        + " AND r.workspace_id > ?" + removedClause
+                        + privateClause + " ORDER BY r.workspace_id LIMIT ?",
                 (result, row) -> workspaceRow(result), arguments.toArray());
         return withDefaults(tenantId, summarize(tenantId, rows));
     }

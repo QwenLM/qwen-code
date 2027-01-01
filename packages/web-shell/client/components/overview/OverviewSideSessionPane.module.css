@@ -285,6 +285,7 @@
 .stackBarMember {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   flex-shrink: 0;
   max-width: 160px;
   padding: 2px 6px;
@@ -301,6 +302,28 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.stackBarMember svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+}
+
+.stackBarSignalDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+}
+
+.stackBarSignalDanger {
+  background: var(--destructive, #ef4444);
+}
+
+.stackBarSignalWarning {
+  background: var(--warning-color, #f59e0b);
 }
 
 .stackBarButton {

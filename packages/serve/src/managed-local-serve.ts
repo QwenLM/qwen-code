@@ -1313,6 +1313,8 @@ export async function runManagedLocalServe(
       javaEnv['SPRING_CONFIG_IMPORT'] =
         'classpath:managed-s1-admission.properties';
       javaEnv[MANAGED_SECURITY_PROFILE_KEY] = profile;
+      if (options.team)
+        javaEnv['QWEN_MANAGED_AGENT_LOCAL_WORKSPACE_MEMBERS_ENABLED'] = 'true';
       javaEnv['QWEN_MANAGED_LOCAL_LOOPBACK_ADMISSION'] = 'v1';
     }
     const aotEnabled = shouldEnableManagedLocalAot(
@@ -1644,6 +1646,15 @@ export async function runManagedLocalServe(
       directory,
       runtime.cliEntry,
       launcherBaseEnv,
+      managedSpawn
+        ? {
+            internalUrl,
+            harnessToken: state.harnessToken,
+            isAlive: () =>
+              serverEntry?.process.exitCode === null &&
+              serverEntry.process.signalCode === null,
+          }
+        : undefined,
     );
     const management =
       workerGatewayConfig.mode === 'external'
@@ -1842,8 +1853,19 @@ export async function runManagedLocalServe(
         };
       }
     }
+    let teamAuth;
+    if (options.team) {
+      const { createTeamUsers } = await import('./managed-team-users.js');
+      const { createTeamAuth } = await import('./managed-team-auth.js');
+      teamAuth = createTeamAuth(
+        createTeamUsers(directory, state),
+        frontDoorToken,
+        managedLocalWeb,
+      );
+    }
     frontDoor = !legacy
       ? await startManagedLocalGateway({
+          ...(teamAuth ? { teamAuth } : {}),
           managedOnlyWorkspaces: imports,
           team: state.schemaVersion === 2,
           port: options.port,
@@ -1957,10 +1979,10 @@ export async function runManagedLocalServe(
     );
     if (options.team) {
       writeStdoutLine(
-        'Team preview: single administrator only. Do not share the token.',
+        'Team preview: members can discover assigned workspaces. Do not share the setup token.',
       );
       writeStdoutLine(
-        `WebShell: ${frontDoor.url} (use --open-with-auth to sign in)`,
+        `WebShell: ${frontDoor.url} (use --open-with-auth for initial setup)`,
       );
     } else {
       writeStdoutLine(
