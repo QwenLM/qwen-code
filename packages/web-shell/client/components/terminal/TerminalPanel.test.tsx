@@ -1362,4 +1362,27 @@ describe('TerminalPanel', () => {
     expect(ws.send).not.toHaveBeenCalled();
     expect(dismiss).not.toHaveBeenCalled();
   });
+
+  it('leaves terminal copy and search shortcuts to the staged preview field', async () => {
+    await renderWithBridge(stageBridge('echo test'));
+    const textarea = container.querySelector('textarea')!;
+    expect(document.activeElement).toBe(textarea);
+    terminal.focus.mockClear();
+    for (const init of [
+      { key: 'c', metaKey: true, code: 'KeyC' },
+      { key: 'f', metaKey: true, code: 'KeyF' },
+      { key: 'C', ctrlKey: true, shiftKey: true, code: 'KeyC' },
+      { key: 'F', ctrlKey: true, shiftKey: true, code: 'KeyF' },
+    ]) {
+      const event = new KeyboardEvent('keydown', {
+        ...init,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => textarea.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(terminal.focus).not.toHaveBeenCalled();
+    expect(container.querySelector('input')).toBeNull();
+  });
 });
