@@ -137,22 +137,37 @@ function webShellSessionStateKey(workspaceCwd: string): string {
   return `${WEB_SHELL_SESSION_STATE_PREFIX}${workspaceCwd}`;
 }
 
+function decodePercentSequencesOnce(value: string): string {
+  return value.replace(/(?:%[0-9a-fA-F]{2})+/g, (segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment;
+    }
+  });
+}
+
 function isPublicAccountBaseUrlPath(pathname: string): boolean {
   let decoded = pathname;
   for (let pass = 0; pass < 16; pass += 1) {
-    if (/:\/\//.test(decoded) || decoded.includes('\\')) return false;
-    let next: string;
-    try {
-      next = decodeURIComponent(decoded);
-    } catch {
+    if (
+      /:\/\//.test(decoded) ||
+      decoded.includes('\\') ||
+      /(?:^|\/)\/\/[^/]*:[^/]*@/.test(decoded)
+    ) {
       return false;
     }
+    const next = decodePercentSequencesOnce(decoded);
     if (next === decoded) {
-      return !/(?:^|\/)[^/]*:[^/]*@/.test(decoded);
+      return true;
     }
     decoded = next;
   }
   return false;
+}
+
+function hasNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
 }
 
 function sanitizeAccountBaseUrl(raw: unknown): string | null {
@@ -183,7 +198,7 @@ function resolveAuthEnvFallback(
   authType: string | null,
   settingsEnv?: Record<string, unknown>,
 ): { envKey: string | null; baseUrl: string | null } {
-  if (!authType || !(authType in AUTH_ENV_MAPPINGS)) {
+  if (!authType || !Object.hasOwn(AUTH_ENV_MAPPINGS, authType)) {
     return { envKey: null, baseUrl: null };
   }
   const mapping = AUTH_ENV_MAPPINGS[authType as keyof typeof AUTH_ENV_MAPPINGS];
@@ -1145,10 +1160,16 @@ export class WebViewProvider {
     }
   }
 
-  private readFallbackAccountInfo(): AccountInfoResult {
+  private readFallbackAccountInfo(): {
+    account: AccountInfoResult;
+    hasConfiguredBaseUrl: boolean;
+  } {
     const raw = snapshotSettingsForRollback();
     if (!raw) {
-      return { authType: null, baseUrl: null, envKey: null, modelId: null };
+      return {
+        account: { authType: null, baseUrl: null, envKey: null, modelId: null },
+        hasConfiguredBaseUrl: false,
+      };
     }
     const resolved = resolveProviderSettings(raw);
     const security = resolved['security'] as
@@ -1203,24 +1224,30 @@ export class WebViewProvider {
       authType,
       resolved['env'] as Record<string, unknown> | undefined,
     );
+    const rawConfiguredBaseUrl = matchedModel?.baseUrl ?? persistedBaseUrl;
+    const hasConfiguredBaseUrl = hasNonEmptyString(rawConfiguredBaseUrl);
 
     return {
-      authType,
-      baseUrl:
-        sanitizeAccountBaseUrl(matchedModel?.baseUrl ?? persistedBaseUrl) ??
-        envFallback.baseUrl,
-      envKey:
-        (typeof matchedModel?.envKey === 'string' && matchedModel.envKey.trim()
-          ? matchedModel.envKey.trim()
-          : null) ?? envFallback.envKey,
-      modelId,
+      account: {
+        authType,
+        baseUrl: hasConfiguredBaseUrl
+          ? sanitizeAccountBaseUrl(rawConfiguredBaseUrl)
+          : envFallback.baseUrl,
+        envKey:
+          (typeof matchedModel?.envKey === 'string' &&
+          matchedModel.envKey.trim()
+            ? matchedModel.envKey.trim()
+            : null) ?? envFallback.envKey,
+        modelId,
+      },
+      hasConfiguredBaseUrl,
     };
   }
 
   private async handleGetAccountInfo(): Promise<AccountInfoResult> {
     const owner = this.subscriptionRuntime;
     if (!owner) {
-      const fallback = this.readFallbackAccountInfo();
+      const { account: fallback } = this.readFallbackAccountInfo();
       if (fallback.authType || fallback.modelId) {
         return fallback;
       }
@@ -1340,18 +1367,26 @@ export class WebViewProvider {
         sessionModelId === providersStatus.current.modelId ||
         stripAuthSuffix(sessionModelId) ===
           stripAuthSuffix(providersStatus.current.modelId));
-    let baseUrl =
-      sanitizeAccountBaseUrl(
-        matchedModel?.baseUrl ??
-          (currentMatchesTarget ? providersStatus.current?.baseUrl : undefined),
-      ) ?? null;
+    const rawDaemonBaseUrl =
+      matchedModel?.baseUrl ??
+      (currentMatchesTarget ? providersStatus.current?.baseUrl : undefined);
+    let hasConfiguredBaseUrl = hasNonEmptyString(rawDaemonBaseUrl);
+    let baseUrl = sanitizeAccountBaseUrl(rawDaemonBaseUrl) ?? null;
     let envKey =
       typeof matchedModel?.envKey === 'string' && matchedModel.envKey.trim()
         ? matchedModel.envKey.trim()
         : null;
 
-    if (!authType || !modelId || !baseUrl || !envKey) {
-      const fallback = this.readFallbackAccountInfo();
+    if (
+      !authType ||
+      !modelId ||
+      (!baseUrl && !hasConfiguredBaseUrl) ||
+      !envKey
+    ) {
+      const {
+        account: fallback,
+        hasConfiguredBaseUrl: fallbackHasConfiguredBaseUrl,
+      } = this.readFallbackAccountInfo();
       const sameAuth =
         !authType || !fallback.authType || fallback.authType === authType;
       authType ??= fallback.authType;
@@ -1360,15 +1395,20 @@ export class WebViewProvider {
         const sameModel =
           !modelId || !fallback.modelId || fallback.modelId === modelId;
         if (sameModel) {
-          baseUrl ??= fallback.baseUrl;
+          if (!hasConfiguredBaseUrl) {
+            baseUrl ??= fallback.baseUrl;
+            hasConfiguredBaseUrl = fallbackHasConfiguredBaseUrl;
+          }
           envKey ??= fallback.envKey;
         }
       }
     }
 
-    if (authType && (!baseUrl || !envKey)) {
+    if (authType && ((!baseUrl && !hasConfiguredBaseUrl) || !envKey)) {
       const envFallback = resolveAuthEnvFallback(authType);
-      baseUrl ??= envFallback.baseUrl;
+      if (!hasConfiguredBaseUrl) {
+        baseUrl ??= envFallback.baseUrl;
+      }
       envKey ??= envFallback.envKey;
     }
 

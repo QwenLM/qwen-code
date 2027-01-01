@@ -443,9 +443,13 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
       },
     );
 
-    it.each([true, false])(
-      'checks getSubscriptionConfig() when current authType is qwen-subscription (signedIn=%s)',
-      async (signedIn) => {
+    it.each([
+      { enabled: true, signedIn: true, expected: true },
+      { enabled: true, signedIn: false, expected: false },
+      { enabled: false, signedIn: true, expected: false },
+    ])(
+      'checks getSubscriptionConfig() when current authType is qwen-subscription (enabled=$enabled, signedIn=$signedIn)',
+      async ({ enabled, signedIn, expected }) => {
         vi.spyOn(
           DaemonClient.prototype,
           'requestWorkspaceProviders',
@@ -459,7 +463,7 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         );
         const subSpy = vi
           .spyOn(DaemonClient.prototype, 'getSubscriptionConfig')
-          .mockResolvedValue({ enabled: true, signedIn });
+          .mockResolvedValue({ enabled, signedIn });
         const { postMessage, send } = await attachSidebar();
 
         await send({ type: 'webShellReady' });
@@ -467,7 +471,7 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         expect(subSpy).toHaveBeenCalledOnce();
         expect(postMessage).toHaveBeenCalledWith({
           type: 'authState',
-          data: { authenticated: signedIn },
+          data: { authenticated: expected },
         });
       },
     );
@@ -706,6 +710,42 @@ describe('WebViewProvider daemon-backed auth and account flows', () => {
         type: 'authError',
         data: {
           message: expect.stringContaining('Configuration saved'),
+        },
+      });
+    });
+
+    it('rolls back settings when daemon reload reports an unexpected childError', async () => {
+      const snapshot = { security: { auth: { selectedType: 'openai' } } };
+      mockSnapshotSettingsForRollback.mockReturnValue(snapshot);
+      const reloadSpy = vi.fn().mockResolvedValue({
+        env: { updatedKeys: [], removedKeys: [] },
+        changedKeys: ['modelProviders'],
+        childReloaded: false,
+        childError: 'child exited 1',
+        runtimeEnvironmentApplied: true,
+      });
+      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+        reload: reloadSpy,
+        workspaceProviders: vi.fn().mockResolvedValue(makeProvidersStatus()),
+      } as never);
+
+      const { provider, postMessage, send } = await attachSidebar();
+      await send({ type: 'webShellReady' });
+      postMessage.mockClear();
+
+      await (
+        provider as unknown as {
+          handleAuthInteractive: (c: unknown, i: unknown) => Promise<void>;
+        }
+      ).handleAuthInteractive(providerConfig, inputs);
+
+      expect(reloadSpy).toHaveBeenCalledTimes(2);
+      expect(reloadSpy).toHaveBeenCalledWith();
+      expect(mockRestoreSettingsSnapshot).toHaveBeenCalledWith(snapshot);
+      expect(postMessage).toHaveBeenCalledWith({
+        type: 'authError',
+        data: {
+          message: 'Configuration failed: Daemon reload failed: child exited 1',
         },
       });
     });

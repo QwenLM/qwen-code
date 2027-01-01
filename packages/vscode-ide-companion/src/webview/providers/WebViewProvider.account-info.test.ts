@@ -354,47 +354,226 @@ describe('WebViewProvider /account via DaemonClient', () => {
     });
   });
 
-  it('rejects folded-authority base URLs containing embedded credentials in the path', async () => {
+  it.each([
+    {
+      label: 'literal folded scheme with userinfo',
+      url: 'https://gw/v1/https://user:sk@other/v1',
+    },
+    {
+      label: 'percent-encoded folded scheme with userinfo',
+      url: 'https://gw/v1/%68ttps%3A%2F%2Fuser%3Ask%40other/v1',
+    },
+  ])(
+    'rejects $label and does not substitute OPENAI_BASE_URL',
+    async ({ url }) => {
+      vi.stubEnv('OPENAI_BASE_URL', 'https://env-proxy.example.com/v1');
+      vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+        workspaceProviders: vi.fn().mockResolvedValue(
+          makeProvidersStatus({
+            current: {
+              authType: 'openai',
+              modelId: 'deepseek-v4-flash(openai)',
+              baseUrl: url,
+            },
+            providers: [
+              {
+                kind: 'model_provider',
+                status: 'ok',
+                authType: 'openai',
+                current: true,
+                models: [
+                  {
+                    modelId: 'deepseek-v4-flash(openai)',
+                    baseModelId: 'deepseek-v4-flash',
+                    name: 'DeepSeek',
+                    baseUrl: url,
+                    envKey: 'DEEPSEEK_API_KEY',
+                    isCurrent: true,
+                    isRuntime: false,
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      } as never);
+
+      const { send } = await attachSidebar();
+      await send({ type: 'webShellReady' });
+
+      expect(await accountInfoHandlerRef.current?.()).toEqual({
+        authType: 'openai',
+        baseUrl: null,
+        envKey: 'DEEPSEEK_API_KEY',
+        modelId: 'deepseek-v4-flash',
+      });
+    },
+  );
+
+  it.each([
+    'https://gw.example.com/api/arn:aws:bedrock:us-east-1::model@latest',
+    'https://gw.example.com/v1/models/team:analytics@v2',
+    'https://gw.example.com/api/100%',
+  ])(
+    'preserves legitimate configured baseUrl (%s) instead of substituting OPENAI_BASE_URL',
+    async (configuredUrl) => {
+      vi.stubEnv('OPENAI_BASE_URL', 'https://env-proxy.example.com/v1');
+      mockSnapshotSettingsForRollback.mockReturnValue({
+        security: { auth: { selectedType: 'openai', baseUrl: configuredUrl } },
+        model: { name: 'bedrock-model' },
+      });
+      await attachSidebar();
+
+      expect(await accountInfoHandlerRef.current?.()).toEqual({
+        authType: 'openai',
+        baseUrl: configuredUrl,
+        envKey: null,
+        modelId: 'bedrock-model',
+      });
+    },
+  );
+
+  it('ignores Object.prototype keys in selectedType instead of throwing', async () => {
+    mockSnapshotSettingsForRollback.mockReturnValue({
+      security: { auth: { selectedType: 'constructor' } },
+    });
+    await attachSidebar();
+
+    expect(await accountInfoHandlerRef.current?.()).toEqual({
+      authType: 'constructor',
+      baseUrl: null,
+      envKey: null,
+      modelId: null,
+    });
+  });
+
+  it('selects the responses entry when openai-responses fallback shares an id with a chat entry', async () => {
+    mockSnapshotSettingsForRollback.mockReturnValue({
+      security: { auth: { selectedType: 'openai-responses' } },
+      model: { name: 'gpt-5' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'gpt-5',
+            wireApi: 'chat',
+            baseUrl: 'https://chat.example.com/v1',
+            envKey: 'CHAT_KEY',
+          },
+          {
+            id: 'gpt-5',
+            wireApi: 'responses',
+            baseUrl: 'https://responses.example.com/v1',
+            envKey: 'RESPONSES_KEY',
+          },
+        ],
+      },
+    });
+    await attachSidebar();
+
+    expect(await accountInfoHandlerRef.current?.()).toEqual({
+      authType: 'openai-responses',
+      baseUrl: 'https://responses.example.com/v1',
+      envKey: 'RESPONSES_KEY',
+      modelId: 'gpt-5',
+    });
+  });
+
+  it('queries workspaceByCwd with the runtime workspaceCwd instead of workspaceFolders[0]', async () => {
+    const vscode = await import('vscode');
+    const workspaceByCwdSpy = vi
+      .spyOn(DaemonClient.prototype, 'workspaceByCwd')
+      .mockReturnValue({
+        workspaceProviders: vi.fn().mockResolvedValue(
+          makeProvidersStatus({
+            current: { authType: 'openai', modelId: 'gpt-4o(openai)' },
+          }),
+        ),
+      } as never);
+    const getWorkspaceFolderSpy = vi
+      .spyOn(vscode.workspace, 'getWorkspaceFolder')
+      .mockReturnValue({
+        uri: { fsPath: '/workspace-override' },
+      } as never);
+    const previousEditor = vscode.window.activeTextEditor;
+    (
+      vscode.window as unknown as { activeTextEditor: unknown }
+    ).activeTextEditor = {
+      document: { uri: { fsPath: '/workspace-override/file.ts' } },
+      selection: { isEmpty: true },
+    };
+
+    try {
+      const { send } = await attachSidebar();
+      await send({ type: 'webShellReady' });
+      workspaceByCwdSpy.mockClear();
+
+      await accountInfoHandlerRef.current?.();
+
+      expect(workspaceByCwdSpy).toHaveBeenCalledWith('/workspace-override');
+    } finally {
+      (
+        vscode.window as unknown as { activeTextEditor: unknown }
+      ).activeTextEditor = previousEditor;
+      getWorkspaceFolderSpy.mockRestore();
+    }
+  });
+
+  it('falls back to provider info when sessionContext rejects with the runtime unchanged', async () => {
     vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
       workspaceProviders: vi.fn().mockResolvedValue(
         makeProvidersStatus({
           current: {
             authType: 'openai',
             modelId: 'deepseek-v4-flash(openai)',
-            baseUrl: 'https://gw/v1/https://user:sk@other/v1',
+            baseUrl: 'https://api.deepseek.com',
           },
-          providers: [
-            {
-              kind: 'model_provider',
-              status: 'ok',
-              authType: 'openai',
-              current: true,
-              models: [
-                {
-                  modelId: 'deepseek-v4-flash(openai)',
-                  baseModelId: 'deepseek-v4-flash',
-                  name: 'DeepSeek',
-                  baseUrl: 'https://gw/v1/https://user:sk@other/v1',
-                  envKey: 'DEEPSEEK_API_KEY',
-                  isCurrent: true,
-                  isRuntime: false,
-                },
-              ],
-            },
-          ],
         }),
       ),
     } as never);
+    vi.spyOn(DaemonClient.prototype, 'sessionContext').mockRejectedValue(
+      new Error('temporary session context error'),
+    );
 
     const { send } = await attachSidebar();
     await send({ type: 'webShellReady' });
+    await send({
+      type: 'webShellSessionChanged',
+      data: { sessionId: 'session-err', workspaceCwd: '/workspace-a' },
+    });
 
     expect(await accountInfoHandlerRef.current?.()).toEqual({
       authType: 'openai',
-      baseUrl: null,
-      envKey: 'DEEPSEEK_API_KEY',
+      baseUrl: 'https://api.deepseek.com',
+      envKey: null,
       modelId: 'deepseek-v4-flash',
     });
+  });
+
+  it('re-throws sessionContext failure if the runtime changed before rejection', async () => {
+    let rejectContext!: (err: Error) => void;
+    vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+      workspaceProviders: vi.fn().mockResolvedValue(makeProvidersStatus()),
+    } as never);
+    vi.spyOn(DaemonClient.prototype, 'sessionContext').mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectContext = reject;
+        }),
+    );
+
+    const { provider, send } = await attachSidebar();
+    await send({ type: 'webShellReady' });
+    await send({
+      type: 'webShellSessionChanged',
+      data: { sessionId: 'session-err-2', workspaceCwd: '/workspace-a' },
+    });
+
+    const pending = accountInfoHandlerRef.current?.();
+    await vi.waitFor(() => expect(rejectContext).toBeTypeOf('function'));
+    provider.dispose();
+    rejectContext(new Error('session context aborted'));
+
+    await expect(pending).rejects.toThrow('session context aborted');
   });
 
   it('falls back to AUTH_ENV_MAPPINGS envKey and baseUrl when auth is configured via env without modelProviders', async () => {
@@ -423,14 +602,14 @@ describe('WebViewProvider /account via DaemonClient', () => {
     });
   });
 
-  it('does not mix fallback fields from a different authType when session switched to qwen-subscription', async () => {
+  it('does not mix fallback fields from a different authType even when modelId matches', async () => {
     mockSnapshotSettingsForRollback.mockReturnValue({
       security: { auth: { selectedType: 'openai' } },
-      model: { name: 'deepseek-v4-flash' },
+      model: { name: 'shared-model' },
       modelProviders: {
         openai: [
           {
-            id: 'deepseek-v4-flash',
+            id: 'shared-model',
             baseUrl: 'https://api.deepseek.com',
             envKey: 'DEEPSEEK_API_KEY',
           },
@@ -442,7 +621,7 @@ describe('WebViewProvider /account via DaemonClient', () => {
         makeProvidersStatus({
           current: {
             authType: 'qwen-subscription',
-            modelId: 'qwen3.8-max(qwen-subscription)',
+            modelId: 'shared-model(qwen-subscription)',
           },
         }),
       ),
@@ -455,7 +634,7 @@ describe('WebViewProvider /account via DaemonClient', () => {
       authType: 'qwen-subscription',
       baseUrl: null,
       envKey: null,
-      modelId: 'qwen3.8-max',
+      modelId: 'shared-model',
     });
   });
 
@@ -603,6 +782,32 @@ describe('WebViewProvider /account via DaemonClient', () => {
     const pending = accountInfoHandlerRef.current?.();
     await vi.waitFor(() => expect(resolveProviders).toBeTypeOf('function'));
     provider.dispose();
+    resolveProviders(makeProvidersStatus());
+
+    await expect(pending).rejects.toThrow('Workspace changed');
+  });
+
+  it('rejects stale /account responses if a fresh client bootstraps for the same workspace mid-lookup', async () => {
+    let resolveProviders!: (value: unknown) => void;
+    const workspaceProviders = vi
+      .fn()
+      .mockResolvedValueOnce(makeProvidersStatus())
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProviders = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(makeProvidersStatus());
+    vi.spyOn(DaemonClient.prototype, 'workspaceByCwd').mockReturnValue({
+      workspaceProviders,
+    } as never);
+    const { send } = await attachSidebar();
+    await send({ type: 'webShellReady' });
+
+    const pending = accountInfoHandlerRef.current?.();
+    await vi.waitFor(() => expect(resolveProviders).toBeTypeOf('function'));
+    await send({ type: 'webShellReady' });
     resolveProviders(makeProvidersStatus());
 
     await expect(pending).rejects.toThrow('Workspace changed');
