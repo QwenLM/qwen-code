@@ -636,7 +636,10 @@ function isCredentialInstruction(label: string): boolean {
 
 function tooltipLabel(label: string): string {
   // Keep the metadata label so its cells still get the value-shape check.
-  const topic = label.replace(/ per [\w-]+$/i, '');
+  const topic = label.replace(
+    / (?:per|for) (?:(?:the|an?) )?[\p{L}\p{N}_-]+$/iu,
+    '',
+  );
   if (isMetadataLabel(topic)) return topic;
   const subject = topic.replace(/^(?:(?:cost|price) per|\S+) /i, '');
   return isMetadataLabel(subject) ? subject : label;

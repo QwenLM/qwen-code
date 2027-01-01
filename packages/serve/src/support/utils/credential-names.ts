@@ -27,6 +27,7 @@ export const REPORT_CREDENTIAL_NAME_SOURCE = [
   String.raw`passwds?`,
   String.raw`pwds?`,
   String.raw`passphrases?`,
+  String.raw`passcode\d*s?`,
   String.raw`secrets?`,
   String.raw`tokens?`,
   String.raw`(?:api|auth)[ _-]?keys?`,
@@ -41,7 +42,7 @@ export const REPORT_CREDENTIAL_NAME_SOURCE = [
   String.raw`connection[ _-]?strings?`,
   String.raw`cookies?`,
   String.raw`credentials?`,
-  String.raw`(?<![a-z0-9])(?:dsn|pass(?:code)?\d*s?|pw|auth|(?:otp|pin)(?:[ _-]?(?:codes?|numbers?))?)(?![a-z0-9])`,
+  String.raw`(?<![a-z0-9])(?:dsn|pass\d*s?|pw|auth|(?:otp|pin)(?:[ _-]?(?:codes?|numbers?))?)(?![a-z0-9])`,
   String.raw`密码|密钥|令牌|口令|私钥|凭证`,
 ].join('|');
 

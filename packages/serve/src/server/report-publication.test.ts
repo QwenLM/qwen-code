@@ -950,6 +950,7 @@ describe('report publication preflight', () => {
     ['B', '<a title="connection string value">Help</a>'],
     ['B', '<a title="dsn value">Help</a>'],
     ['passcode1', 'Value'],
+    ['B', '2passcodes'],
     ['B', '<a title="passcode1">'],
   ])('blocks nonempty credential columns %s / %s', (key, label) => {
     expect(() =>
@@ -1005,6 +1006,10 @@ describe('report publication preflight', () => {
     ['<a title="Cost per token breakdown">Help</a>', 0.02],
     ['<a title="Token usage per model">Help</a>', 1900],
     ['<a title="database password policy">Help</a>', 'quarterly'],
+    ['<a title="Password policy for admins">Help</a>', 'quarterly'],
+    ['<a title="Password policy for admins">Help</a>', 42],
+    ['<a title="password policy for the team">Help</a>', 'quarterly'],
+    ['<a title="password policy for the team">Help</a>', 42],
     ['<a title="Update your secret key">Help</a>', 'quarterly'],
     ['<a title="Show password">Show</a>', 'enabled'],
     ['<a title="Hide password">Hide</a>', 'enabled'],
