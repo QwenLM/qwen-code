@@ -75,22 +75,20 @@ afterEach(async () => {
 
 describe('hosted local stacked worktree delegation', () => {
   it('exposes baseSessionId and dependsOnSessionIds only when local worktree delegation is enabled', () => {
-    const crossOnly = hostedDelegationTool(true, false)
-      .parametersJsonSchema as { properties: Record<string, unknown> };
-    expect(crossOnly.properties['baseSessionId']).toBeUndefined();
-    expect(crossOnly.properties['dependsOnSessionIds']).toBeUndefined();
+    expect(hostedDelegationTool(false, false)).toBeUndefined();
+    const crossOnly = hostedDelegationTool(true, false)?.parametersJsonSchema;
+    expect(crossOnly).toHaveProperty('properties.workspace');
+    expect(crossOnly).not.toHaveProperty('properties.baseSessionId');
+    expect(crossOnly).not.toHaveProperty('properties.dependsOnSessionIds');
 
-    const localOnly = hostedDelegationTool(false, true)
-      .parametersJsonSchema as { properties: Record<string, unknown> };
-    expect(localOnly.properties['baseSessionId']).toBeDefined();
-    expect(localOnly.properties['dependsOnSessionIds']).toBeDefined();
-    expect(localOnly.properties['name']).toBeUndefined();
+    const localOnly = hostedDelegationTool(false, true)?.parametersJsonSchema;
+    expect(localOnly).toHaveProperty('properties.baseSessionId');
+    expect(localOnly).toHaveProperty('properties.dependsOnSessionIds');
+    expect(localOnly).not.toHaveProperty('properties.name');
 
-    const both = hostedDelegationTool(true, true).parametersJsonSchema as {
-      properties: Record<string, unknown>;
-    };
-    expect(both.properties['baseSessionId']).toBeDefined();
-    expect(both.properties['dependsOnSessionIds']).toBeDefined();
+    const both = hostedDelegationTool(true, true)?.parametersJsonSchema;
+    expect(both).toHaveProperty('properties.baseSessionId');
+    expect(both).toHaveProperty('properties.dependsOnSessionIds');
   });
 
   it('validates the closed stacked projection and rejects self, cross-workspace and invalid IDs', () => {
@@ -151,6 +149,16 @@ describe('hosted local stacked worktree delegation', () => {
         ),
       ).toBeDefined();
     }
+
+    const overMerged = hostedDelegationArgumentError(
+      { ...base, baseSessionId: 'child-extra', dependsOnSessionIds: sixteen },
+      'workspace-a',
+      session.authority,
+    );
+    expect(overMerged).toContain(
+      'at most 16 distinct non-self IDs in total including baseSessionId',
+    );
+    expect(overMerged).toContain('duplicates allowed');
   });
 
   it('persists stacked references in the launch envelope and rejects altered replay input', async () => {

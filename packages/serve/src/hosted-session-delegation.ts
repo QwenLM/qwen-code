@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import type { FunctionDeclaration } from '@google/genai';
 import type {
   ChildCompletion,
@@ -99,15 +100,15 @@ export const HOSTED_DELEGATION_TOOL: FunctionDeclaration = {
 export function hostedDelegationTool(
   cross: boolean,
   local: boolean,
-): FunctionDeclaration {
-  if (!local) return HOSTED_DELEGATION_TOOL;
+): FunctionDeclaration | undefined {
+  if (!local) return cross ? HOSTED_DELEGATION_TOOL : undefined;
   const { properties } = HOSTED_DELEGATION_TOOL.parametersJsonSchema as {
     properties: Record<string, unknown>;
   };
   return {
     name: HOSTED_DELEGATION_TOOL.name,
     description:
-      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt (completion sent); optionally pass baseSessionId (a settled sent worktree Session in this repository to seed from) and/or dependsOnSessionIds (1-16 settled sent worktree Sessions recorded as metadata only, without waiting, dispatch or merge). To continue your own local worktree, supply current workspace, its sessionId and prompt without isolation. Use sent for a durable completion notification or first-turn (default for continuation) to wait.' +
+      'Start a new independent Session here from committed HEAD with isolation "worktree" and prompt (completion sent); optionally pass baseSessionId (a settled sent worktree Session in this repository to seed from) and/or dependsOnSessionIds (settled sent worktree Sessions recorded as metadata only, without waiting, dispatch or merge; at most 16 distinct IDs in total, including baseSessionId). To continue your own local worktree, supply current workspace, its sessionId and prompt without isolation. Use sent for a durable completion notification or first-turn (default for continuation) to wait.' +
       (cross
         ? ' Alternatively omit isolation and specify another workspace to create or continue a Session there.'
         : ''),
@@ -138,13 +139,23 @@ export function hostedDelegationTool(
           minItems: 1,
           maxItems: MAX_WORKTREE_DELEGATION_DEPENDENCIES,
           description:
-            'Optional 1-16 settled local worktree Session IDs (completion "sent") recorded as metadata-only dependencies; baseSessionId is merged in. Does not wait, dispatch or merge. Only with isolation "worktree".',
+            'Optional settled local worktree Session IDs (completion "sent") recorded as metadata-only dependencies; baseSessionId is merged in, and the merged set including baseSessionId may contain at most 16 distinct IDs after deduplication (duplicates are allowed). Does not wait, dispatch or merge. Only with isolation "worktree".',
         },
       },
       required: ['prompt'],
       additionalProperties: false,
     },
   };
+}
+
+export function matchingHostedDelegationTool(
+  definition: unknown,
+): FunctionDeclaration | undefined {
+  return [
+    HOSTED_DELEGATION_TOOL,
+    hostedDelegationTool(true, true),
+    hostedDelegationTool(false, true),
+  ].find((tool) => isDeepStrictEqual(definition, tool));
 }
 
 export const HOSTED_DELEGATION_WAIT_TOOL = {
@@ -194,6 +205,7 @@ export async function readHostedDelegation(
   name: string,
   args: Readonly<Record<string, unknown>>,
   allowed: (wait: boolean) => boolean,
+  childWait: () => () => void,
   signal: AbortSignal,
 ) {
   const unavailable = { error: DELEGATION_STATUS_UNAVAILABLE };
@@ -203,23 +215,32 @@ export async function readHostedDelegation(
   const { taskId, timeoutMs = 30000 } = args;
   const until = performance.now() + timeoutMs;
   const { sessionId } = authority.sessionHeader.sessionKey;
-  while (!signal.aborted && allowed(true)) {
-    let row;
-    try {
-      row = localDelegations(authority).find(
-        (item) => managedChildTaskId(sessionId, item.childRunId) === taskId,
-      );
-    } catch {
-      return unavailable;
+  let endWait: (() => void) | undefined;
+  try {
+    while (!signal.aborted && allowed(true)) {
+      let row;
+      try {
+        row = localDelegations(authority).find(
+          (item) => managedChildTaskId(sessionId, item.childRunId) === taskId,
+        );
+      } catch {
+        return unavailable;
+      }
+      if (!row) return unavailable;
+      const status =
+        row.run.state === 'admitted' ? 'unconfirmed' : row.run.state;
+      if (isTerminalRunState(row.run.state)) return { taskId, status };
+      const left = until - performance.now();
+      if (left <= 0) return { taskId, status, timedOut: true };
+      endWait ??= childWait();
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
     }
-    if (!row) return unavailable;
-    const status = row.run.state === 'admitted' ? 'unconfirmed' : row.run.state;
-    if (isTerminalRunState(row.run.state)) return { taskId, status };
-    const left = until - performance.now();
-    if (left <= 0) return { taskId, status, timedOut: true };
-    await new Promise((resolve) => setTimeout(resolve, Math.min(100, left)));
+    return signal.aborted
+      ? { error: HOSTED_DELEGATION_WAIT_CANCELLED_TEXT }
+      : unavailable;
+  } finally {
+    endWait?.();
   }
-  return unavailable;
 }
 
 export const HOSTED_DELEGATION_LIST_TOOL = {
@@ -236,17 +257,21 @@ export const HOSTED_DELEGATION_LIST_TOOL = {
 
 export const DELEGATION_STATUS_UNAVAILABLE =
   'Delegation status is unavailable. Do not resend the task.';
+export const HOSTED_DELEGATION_WAIT_CANCELLED_TEXT =
+  'Waiting for the delegation was cancelled; the task was not stopped. Check its status before sending another prompt.';
 
 export function delegationListAllowed(
   allowedTools: readonly string[] | undefined,
   deniedTools: readonly string[] | undefined,
+  toolName: string = ToolNames.LIST_SUB_SESSIONS,
 ): boolean {
   // Managed permission rules for these two tools admit only bare names or aliases.
   return (
     (!allowedTools || allowedTools.includes(ToolNames.CREATE_SUB_SESSION)) &&
-    !deniedTools?.some(
-      (name) => resolveToolName(name) === ToolNames.CREATE_SUB_SESSION,
-    )
+    !deniedTools?.some((name) => {
+      const resolved = resolveToolName(name);
+      return resolved === ToolNames.CREATE_SUB_SESSION || resolved === toolName;
+    })
   );
 }
 
@@ -326,8 +351,12 @@ export function hostedDelegationArgumentError(
       !args['prompt'].trim() ||
       Buffer.byteLength(args['prompt']) > MANAGED_CHILD_LIMITS.maxEnvelopeBytes
     )
-      return 'Hosted worktree delegation requires only isolation "worktree", a nonempty prompt, optional current workspace, completion "sent", and valid baseSessionId / dependsOnSessionIds (1-16 unique non-self IDs).';
+      return 'Hosted worktree delegation requires only isolation "worktree", a nonempty prompt, optional current workspace, completion "sent", and valid baseSessionId / dependsOnSessionIds (at most 16 distinct non-self IDs in total including baseSessionId; duplicates allowed).';
     return undefined;
+  }
+  for (const key of ['baseSessionId', 'dependsOnSessionIds'] as const) {
+    if (key in args)
+      return `Hosted create_sub_session takes ${key} only with isolation "worktree".`;
   }
   const unsupported = Object.keys(args).find((key) => !ARGUMENTS.includes(key));
   if (unsupported !== undefined)
@@ -345,15 +374,20 @@ export function hostedDelegationArgumentError(
   }
   if ((workspace as string).trim() !== workspace)
     return 'Hosted create_sub_session workspace must not begin or end with a space.';
-  if (
-    workspace === ownWorkspaceId &&
-    (typeof sessionId !== 'string' ||
-      !authority ||
-      !localDelegations(authority).some(
+  if (workspace === ownWorkspaceId) {
+    if (typeof sessionId !== 'string' || !authority)
+      return "Hosted create_sub_session cannot target this Session's own Workspace without a previously attached worktree Session; use the agent tool for work here.";
+    let attached: boolean;
+    try {
+      attached = localDelegations(authority).some(
         (row) => row.targetSessionId === sessionId && row.targetTurnId !== null,
-      ))
-  )
-    return "Hosted create_sub_session cannot target this Session's own Workspace without a previously attached worktree Session; use the agent tool for work here.";
+      );
+    } catch {
+      return 'Hosted create_sub_session could not read its recorded delegations; nothing was started.';
+    }
+    if (!attached)
+      return "Hosted create_sub_session cannot target this Session's own Workspace without a previously attached worktree Session; use the agent tool for work here.";
+  }
   if (typeof prompt !== 'string' || !prompt.trim())
     return 'Hosted create_sub_session requires a nonempty prompt.';
   if (

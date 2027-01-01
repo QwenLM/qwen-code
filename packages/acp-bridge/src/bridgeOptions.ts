@@ -927,6 +927,7 @@ export type ResolveSubSessionWorkspaceHandler = (
   callerSessionId: string,
   workspace: string,
   daemon?: string,
+  sessionId?: string,
 ) => Promise<SubSessionWorkspaceBinding>;
 
 export type CurrentSessionScheduledTaskCreateInfo =

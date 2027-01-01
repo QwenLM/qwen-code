@@ -9,12 +9,14 @@ import {
 } from './session-display-options';
 describe('session display options leaf', () => {
   it('restores the workspace, all-workspaces and capability-aware sort in one sequence', () => {
+    const onViewChange = vi.fn();
     const onGroupChange = vi.fn();
     const onWorkspaceChange = vi.fn();
     const onChange = vi.fn();
     const onDetailedChange = vi.fn();
     const onFoldWorkingChange = vi.fn();
     restoreSessionDisplayDefaults({
+      onViewChange,
       onGroupChange,
       onWorkspaceChange,
       onChange,
@@ -22,6 +24,7 @@ describe('session display options leaf', () => {
       onFoldWorkingChange,
       recencyEnabled: true,
     });
+    expect(onViewChange).toHaveBeenCalledWith('workspace');
     expect(onDetailedChange).toHaveBeenCalledWith(false);
     expect(onFoldWorkingChange).toHaveBeenCalledWith(false);
     expect(onGroupChange).toHaveBeenCalledWith('workspace');

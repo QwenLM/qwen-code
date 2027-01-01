@@ -204,13 +204,13 @@ Managed UI 中等待批准。
 
 仅检查普通会话无法验证委派创建。正式启用前，请在隔离环境中验证服务端：向导入的工作区委派，确认**新建**目标会话从所选项目而非其父目录启动。重放和跟进保留已有目录。
 
-如需为本次启动开启，请在 Shell 中设置变量，不要写入 `.env` 或 `settings.env`：
+`qwen serve --managed` 会忽略独立服务端的 `QWEN_MANAGED_AGENT_CROSS_WORKSPACE_DELEGATION_ENABLED` 设置。请在启动 Shell 中设置下方的本地托管变量。写入 `.env` 或 `settings.env` 的值不会生效。
 
 ```sh
 QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
 ```
 
-同一前缀也适用于 `qwen serve --managed`、`qwen daemon start --managed` 和 `qwen daemon restart --port <port>`。仅启动环境中的精确值 `true` 生效。要关闭，设为 `false` 或取消设置后重启。关闭后不再接受新委派和跟进，已有委派仍可完成。
+同一前缀也适用于 `qwen serve --managed`、`qwen daemon start --managed` 和 `qwen daemon restart --port <port>`。仅启动环境中的精确值 `true` 生效。要关闭，设为 `false` 或取消设置后重启。已有目标轮次的工作仍可完成。服务端会拒绝新委派和跟进，包括仍在等待目标轮次的重试请求。
 
 符合条件的 LOCAL 工作区公开 Shell 根会话可用 `create_sub_session` 指定另一工作区的 `workspace` ID 和 `prompt`；加上 `sessionId` 可向已有会话发送新一轮请求。EXTERNAL 前台 Shell 不能发起委派。权限和审批检查照常生效，能读取来源会话的人都能看到结果。
 

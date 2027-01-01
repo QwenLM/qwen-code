@@ -17,8 +17,9 @@ describe('useManagedTasks', () => {
   let current: ReturnType<typeof useManagedTasks>;
   let sessionId: string;
   let open: boolean;
+  let workspaceId: string | undefined;
   function Probe() {
-    current = useManagedTasks(provider, 'client', sessionId, open);
+    current = useManagedTasks(provider, 'client', sessionId, open, workspaceId);
     return null;
   }
   const render = () =>
@@ -33,6 +34,7 @@ describe('useManagedTasks', () => {
     vi.useFakeTimers();
     root = createRoot(document.createElement('div'));
     sessionId = 's1';
+    workspaceId = 'ws-a';
     open = true;
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
     provider = {
@@ -50,6 +52,22 @@ describe('useManagedTasks', () => {
     await act(async () => root.unmount());
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('drops selection and late pages when the same ID changes Workspace', async () => {
+    await render();
+    await act(async () => current.select(task.taskId));
+    const late = Promise.withResolvers<ManagedTaskPage>();
+    vi.mocked(provider.tasks!.list)
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue({ data: [], hasMore: false });
+    await advance();
+    workspaceId = 'ws-b';
+    await render();
+    await act(async () => late.resolve({ data: [task], hasMore: false }));
+    expect(current.selectedId).toBeUndefined();
+    expect(current.task).toBeUndefined();
+    expect(current.page.data).toEqual([]);
   });
 
   it('reads raw pages without scanning, retains cursors and pauses when closed or hidden', async () => {
@@ -118,6 +136,58 @@ describe('useManagedTasks', () => {
     expect(current.loading).toBe(true);
   });
 
+  it('isolates two turns in one destination and drops proof on 503, revocation and workspace change', async () => {
+    const rows = ['one', 'two'].map((id) => ({
+      ...task,
+      kind: 'session_delegation' as const,
+      state: 'completed' as const,
+      taskId: `task_${id}`,
+      targetWorkspaceId: 'destination',
+      targetSessionId: 'same',
+      targetTurnId: id,
+    }));
+    const [one, two] = rows.map((row, i) => ({
+      ...row,
+      deliverySha: (i ? 'b' : 'a').repeat(40),
+    }));
+    const { list, get, listEvents } = provider.tasks!;
+    vi.mocked(list).mockResolvedValue({ data: rows, hasMore: false });
+    vi.mocked(get).mockResolvedValueOnce(one).mockResolvedValue(two);
+    await render();
+    await act(async () => current.select(one.taskId));
+    expect(current.task).toEqual(one);
+    await act(async () => current.select(two.taskId));
+    expect(current.task).toEqual(two);
+    expect(current.page.data).toEqual(rows);
+    const outage = new JavaManagedAgentHttpError(503, 'unavailable', undefined);
+    const pending = Promise.withResolvers<ManagedTask>();
+    vi.mocked(list).mockRejectedValueOnce(outage);
+    vi.mocked(get).mockReturnValueOnce(pending.promise);
+    await advance();
+    expect(current.task?.deliverySha).toBeUndefined();
+    await act(async () => pending.resolve(two));
+    expect(current.task).toEqual(two);
+    expect(current.error).toBe(outage);
+    vi.mocked(listEvents).mockRejectedValueOnce(outage);
+    await advance();
+    expect(current.task?.deliverySha).toBeUndefined();
+    await advance();
+    expect(current.task).toEqual(two);
+    vi.mocked(get).mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(403, 'denied', undefined),
+    );
+    await advance();
+    expect(current.selectedId).toBeUndefined();
+    expect(current.task).toBeUndefined();
+    expect(current.page.data).toEqual([]);
+    await act(async () => current.select(two.taskId));
+    expect(current.task).toEqual(two);
+    workspaceId = 'ws-b';
+    await render();
+    expect(current.task).toBeUndefined();
+    expect(current.page.data).toEqual(rows);
+  });
+
   it('never retains delivery proof in the list or after a failed or regressed detail read', async () => {
     const detail: ManagedTask = {
       ...task,
@@ -127,7 +197,9 @@ describe('useManagedTasks', () => {
     };
     vi.mocked(provider.tasks!.get)
       .mockResolvedValueOnce(detail)
-      .mockRejectedValueOnce(new Error('denied'))
+      .mockRejectedValueOnce(
+        new JavaManagedAgentHttpError(503, 'unavailable', undefined),
+      )
       .mockResolvedValueOnce(detail);
     await render();
     await act(async () => current.select(task.taskId));

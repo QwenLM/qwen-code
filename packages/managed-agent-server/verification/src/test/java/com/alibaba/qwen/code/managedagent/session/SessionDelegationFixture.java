@@ -188,9 +188,13 @@ abstract class SessionDelegationFixture {
 
     /** A committed delegation of the last Turn that continues {@code targetSession} of {@code target}. */
     void followUp(String session, String run, String target, String targetSession) {
+        followUp(session, run, target, targetSession, "sent");
+    }
+
+    void followUp(String session, String run, String target, String targetSession, String completion) {
         ObjectNode launch = launch(target, promptOf(session));
         launch.putObject("followUp").put("targetSessionId", targetSession).put("prompt", "And the second route?");
-        delegate(session, run, target, "sent", launch);
+        delegate(session, run, target, completion, launch);
     }
 
     private ObjectNode launch(String target, String prompt) {

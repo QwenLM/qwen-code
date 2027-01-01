@@ -50,10 +50,15 @@ public class SessionDelegationService {
     static final String SESSION_UNAVAILABLE = "delegation_session_unavailable";
     static final String BASE_UNAVAILABLE = "delegation_base_unavailable";
     static final String UNSETTLED = "delegation_unsettled";
-    private static final int MAX_STACK_DEPENDENCIES = 16;
     private static final int MAX_STACK_ID_LENGTH = 256;
     private static final Set<String> WORKTREE_KEYS = Set.of("isolation", "prompt", "baseSessionId",
             "dependsOnSessionIds");
+    private static final Set<String> WORKTREE_LAUNCH_KEYS = Set.of("schemaVersion", "sourcePromptId",
+            "targetWorkspaceId", "worktree");
+    private static final Set<String> FOLLOW_UP_LAUNCH_KEYS = Set.of("schemaVersion", "sourcePromptId",
+            "targetWorkspaceId", "followUp");
+    private static final Set<String> CREATION_LAUNCH_KEYS = Set.of("schemaVersion", "sourcePromptId",
+            "targetWorkspaceId", "name", "prompt");
     /** The creation refusals that would tell whether the destination exists. */
     private static final Set<String> HIDDEN_REFUSALS = Set.of("workspace_not_found", "workspace_forbidden",
             "runtime_node_forbidden", "workspace_unavailable", "actor_scope_mismatch");
@@ -63,6 +68,8 @@ public class SessionDelegationService {
     /** The Session to continue takes no Turn now, but will once its work is done. */
     private static final Set<String> BUSY = Set.of("turn_active", "user_message_queue_pending",
             "session_context_busy");
+    /** Wake-turn suffixes minted by hosted-child-agent-session for child outcomes. */
+    private static final List<String> NOTIFICATION_SUFFIXES = List.of(":accept:notify", ":blocked:notify");
 
     private final ManagedSessionStore writers;
     private final SessionDelegationStore delegations;
@@ -167,21 +174,30 @@ public class SessionDelegationService {
         JsonNode tree = launch.path("worktree");
         JsonNode followUp = launch.get("followUp");
         String completion = record.path("completion").asText("");
-        if (followUp != null && (!Set.of("sent", "tool").contains(completion)
+        boolean validFollowUpEnvelope = hasExactFields(launch, FOLLOW_UP_LAUNCH_KEYS)
+                && schemaVersionOne(launch);
+        boolean validWorktreeEnvelope = hasExactFields(launch, WORKTREE_LAUNCH_KEYS)
+                && schemaVersionOne(launch);
+        boolean validCreationEnvelope = hasExactFields(launch, CREATION_LAUNCH_KEYS)
+                && schemaVersionOne(launch)
+                && (launch.get("name").isNull() || launch.get("name").isTextual())
+                && launch.get("prompt").isTextual();
+        if (followUp != null && (!validFollowUpEnvelope || !Set.of("sent", "tool").contains(completion)
                 || !followUp.isObject() || followUp.size() != 2
                 || StringUtils.isBlank(followUp.path("prompt").textValue())
                 || StringUtils.isBlank(followUp.path("targetSessionId").textValue()))) {
-            throw refused("delegation_unavailable", "A continuation requires only a target Session and a prompt.");
+            throw refused("delegation_unavailable", "The delegation continuation envelope is invalid.");
         }
-        boolean isolated = "sent".equals(completion) && tree.isObject()
+        boolean isolated = validWorktreeEnvelope && "sent".equals(completion) && tree.isObject()
                 && "worktree".equals(tree.path("isolation").textValue())
                 && StringUtils.isNotBlank(tree.path("prompt").textValue());
         if (!local && (launch.has("worktree") || launch.has("baseSessionId") || launch.has("dependsOnSessionIds"))
-                || local && (followUp == null && !isolated || launch.size() != 4
-                || !sessionId.equals(record.path("ownerScopeId").textValue())
-                || !launch.path("schemaVersion").isIntegralNumber()
-                || !"1".equals(launch.path("schemaVersion").asText()))) {
+                || local && (!sessionId.equals(record.path("ownerScopeId").textValue())
+                || followUp == null && !isolated)) {
             throw refused("delegation_same_workspace", "An explicit isolated worktree launch is required.");
+        }
+        if (!local && followUp == null && !validCreationEnvelope) {
+            throw refused("delegation_unavailable", "The delegation launch envelope is invalid.");
         }
         StackInput stackInput = local && followUp == null ? parseStackInput(tree, sessionId) : null;
         String sourcePromptId = sourcePrompt(tenantId, sessionId, targetWorkspaceId, launch);
@@ -259,8 +275,7 @@ public class SessionDelegationService {
     }
 
     private void verifyStackedReplay(String tenantId, String sessionId, String childRunId, FrozenStack frozen) {
-        if (!settings.getHarness().isSameWorkspaceWorktreeDelegationEnabled()
-                || !harness.supportsSameWorkspaceWorktreeDelegation()) {
+        if (!settings.getHarness().isSameWorkspaceWorktreeDelegationEnabled()) {
             throw baseUnavailable("Local stacked worktree delegation is unavailable.");
         }
         JsonNode record = records.childRunBody(tenantId, sessionId, childRunId);
@@ -271,8 +286,7 @@ public class SessionDelegationService {
         }
         JsonNode launch = launch(tenantId, sessionId, record);
         JsonNode tree = launch.path("worktree");
-        if (launch.size() != 4 || !launch.path("schemaVersion").isIntegralNumber()
-                || !"1".equals(launch.path("schemaVersion").asText())
+        if (!hasExactFields(launch, WORKTREE_LAUNCH_KEYS) || !schemaVersionOne(launch)
                 || !tree.isObject() || !"worktree".equals(tree.path("isolation").textValue())
                 || StringUtils.isBlank(tree.path("prompt").textValue())) {
             throw baseUnavailable("The stacked delegation launch envelope changed.");
@@ -345,7 +359,7 @@ public class SessionDelegationService {
         if (hasDeps) {
             JsonNode depsNode = tree.get("dependsOnSessionIds");
             if (depsNode == null || !depsNode.isArray() || depsNode.isEmpty()
-                    || depsNode.size() > MAX_STACK_DEPENDENCIES) {
+                    || depsNode.size() > DelegationOrigin.MAX_STACK_DEPENDENCIES) {
                 throw baseUnavailable("Invalid dependsOnSessionIds.");
             }
             requestedDependsOn = new ArrayList<>(depsNode.size());
@@ -361,11 +375,29 @@ public class SessionDelegationService {
         if (baseSessionId != null) {
             merged.add(baseSessionId);
         }
-        if (merged.isEmpty() || merged.size() > MAX_STACK_DEPENDENCIES) {
+        if (merged.isEmpty() || merged.size() > DelegationOrigin.MAX_STACK_DEPENDENCIES) {
             throw baseUnavailable("Too many stacked dependencies.");
         }
         return new StackInput(baseSessionId, requestedDependsOn == null ? null : List.copyOf(requestedDependsOn),
                 List.copyOf(merged));
+    }
+
+    private static boolean hasExactFields(JsonNode value, Set<String> fields) {
+        if (value == null || !value.isObject() || value.size() != fields.size()) {
+            return false;
+        }
+        Iterator<String> names = value.fieldNames();
+        while (names.hasNext()) {
+            if (!fields.contains(names.next())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean schemaVersionOne(JsonNode launch) {
+        return launch.path("schemaVersion").isIntegralNumber()
+                && "1".equals(launch.path("schemaVersion").asText());
     }
 
     private static String requireValidStackId(String value, String selfSessionId) {
@@ -421,9 +453,12 @@ public class SessionDelegationService {
         }
         String prompt = launch.path("sourcePromptId").textValue();
         // A result notification has no Turn of its own. Follow only committed causes in this Session.
-        String suffix = ":accept:notify";
         Set<String> seen = new HashSet<>();
-        while (prompt != null && prompt.endsWith(suffix)) {
+        while (prompt != null) {
+            String suffix = notificationSuffix(prompt);
+            if (suffix == null) {
+                break;
+            }
             String run = StringUtils.removeEnd(prompt, suffix);
             Row cause = delegations.find(tenantId, sessionId, run);
             if (cause == null || !cause.hasTarget() || !seen.add(run)) {
@@ -439,6 +474,15 @@ public class SessionDelegationService {
             throw refused("delegation_actor_unknown", "The originating Turn is unknown.");
         }
         return prompt;
+    }
+
+    private static String notificationSuffix(String prompt) {
+        for (String suffix : NOTIFICATION_SUFFIXES) {
+            if (prompt.endsWith(suffix)) {
+                return suffix;
+            }
+        }
+        return null;
     }
 
     private JsonNode launch(String tenantId, String sessionId, JsonNode record) {

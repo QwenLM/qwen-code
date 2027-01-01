@@ -113,6 +113,8 @@ describe('ManagedTaskPanel', () => {
       expect(container.textContent).toContain('turn-1');
       expect(container.textContent).toContain('Delivered commit SHA');
       expect(container.textContent).toContain(deliverySha);
+      expect(container.textContent).not.toContain('Delivery unknown');
+      expect(container.textContent?.match(/Destination Turn/g)).toHaveLength(1);
       for (const replacement of [undefined, 'bad', `${deliverySha}0`]) {
         tasks.task = {
           ...detail,
@@ -147,8 +149,11 @@ describe('ManagedTaskPanel', () => {
     expect(container.textContent).not.toContain('View delegated Session');
     tasks.task = { ...delegation, targetSessionId: 'target-1' };
     await render();
-    await act(async () => button('View delegated Session').click());
-    expect(onOpenTarget).toHaveBeenCalledWith('target-1', 'workspace-b');
+    expect(container.textContent).toContain(
+      'Destination Session summary unavailable',
+    );
+    expect(container.textContent).not.toContain('View delegated Session');
+    expect(onOpenTarget).not.toHaveBeenCalled();
     expect(onOpenChild).not.toHaveBeenCalled();
   });
 

@@ -12,6 +12,8 @@ import java.util.Set;
  */
 public record DelegationOrigin(String sessionId, String childRunId,
         Set<String> otherPeople, Binding binding, ContextBinding localProject, LocalStack localStack) {
+    public static final int MAX_STACK_DEPENDENCIES = 16;
+
     public DelegationOrigin(String sessionId, String childRunId, Set<String> otherPeople, Binding binding) {
         this(sessionId, childRunId, otherPeople, binding, null, null);
     }

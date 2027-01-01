@@ -386,6 +386,125 @@ describe('SessionDetailsTooltip stack chain', () => {
     ).toBeNull();
   });
 
+  it.each([false, true])(
+    'updates the stack before the catalog catches up (other active delivery: %s)',
+    async (hasActive) => {
+      vi.useFakeTimers();
+      const pr = {
+        number: 102,
+        url: 'https://github.com/o/r/pull/102',
+        state: 'open' as const,
+        activity: {
+          observedAt: '2026-12-14T10:00:00Z',
+          checks: 'failing' as const,
+          failingChecksTotal: 2,
+        },
+      };
+      const sibling = {
+        ...pr,
+        number: 101,
+        url: 'https://github.com/o/r/pull/101',
+      };
+      act(() => {
+        root.render(
+          <I18nProvider initialLanguage="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 's-b',
+                workspaceCwd: '/repo',
+                prs: hasActive
+                  ? [
+                      {
+                        ...pr,
+                        number: 99,
+                        url: 'https://github.com/o/r/pull/99',
+                      },
+                      {
+                        ...pr,
+                        number: 99,
+                        url: 'https://github.com/o/r/pull/99',
+                        role: 'verify',
+                      },
+                      pr,
+                    ]
+                  : [pr],
+              }}
+              label="Stacked child"
+              time=""
+              completedUnread={false}
+              stack={{
+                position: 2,
+                size: 2,
+                entries: [
+                  {
+                    sessionId: 's-a',
+                    label: '#101',
+                    current: false,
+                    pr: sibling,
+                    onOpen: vi.fn(),
+                  },
+                  { sessionId: 's-b', label: '#102', current: true, pr },
+                ],
+              }}
+              onRefreshPr={async () => ({
+                ...pr,
+                state: 'merged' as const,
+                activity: {
+                  observedAt: '2026-12-14T10:05:00Z',
+                  checks: 'passing' as const,
+                },
+              })}
+            >
+              <button type="button">Stacked child</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        );
+      });
+
+      await openTooltip(container);
+      const details = document.querySelector('[role="dialog"]')!;
+      const current = () =>
+        details.querySelector<HTMLElement>(
+          '[data-web-shell-session-details-stack-current]',
+        )!;
+      const signal = '[data-web-shell-session-details-stack-signal]';
+      expect(current().title).toBe('#102 · Checks failing (2)');
+      expect(current().querySelector(signal)).not.toBeNull();
+      await act(async () => {
+        details
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-refresh]',
+          )!
+          .click();
+      });
+
+      expect(
+        details.querySelector('[data-web-shell-session-pr-group="102"]')
+          ?.textContent,
+      ).toContain('Pull Request #102 · Merged');
+      if (hasActive) {
+        expect(current().title).toBe('#99 · Checks failing (2)');
+        expect(current().textContent).toContain('#99 (current)');
+        expect(current().querySelector(signal)).not.toBeNull();
+      } else {
+        expect(current().title).toBe('#102 · Merged');
+        expect(
+          current()
+            .querySelector('svg')
+            ?.classList.contains(prStateStyles.sessionPrStateMerged),
+        ).toBe(true);
+        expect(current().querySelector(signal)).toBeNull();
+      }
+      const other = details.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-session-details-stack-member]',
+      )!;
+      expect(other.getAttribute('aria-label')).toBe(
+        'Open stacked session: #101 · Checks failing (2)',
+      );
+      expect(other.querySelector(signal)).not.toBeNull();
+    },
+  );
+
   it('shows PR lifecycle icons, blocking signal dots, and accessible status summaries on stack entries', async () => {
     vi.useFakeTimers();
     const stackWithStatuses = {
@@ -504,7 +623,10 @@ describe('SessionDetailsTooltip stack chain', () => {
     expect(buttons[0]!.getAttribute('aria-label')).toBe(
       'Open stacked session: #101 · Merged',
     );
-    expect(buttons[0]!.getAttribute('title')).toBe('#101 · Merged');
+    expect(buttons[0]!.hasAttribute('title')).toBe(false);
+    expect(
+      buttons[0]!.querySelector('span[title]')?.getAttribute('title'),
+    ).toBe('#101 · Merged');
 
     // #102 (current): open green icon + danger CI dot + sr-only status
     const current = row.querySelector<HTMLElement>(
@@ -549,7 +671,9 @@ describe('SessionDetailsTooltip stack chain', () => {
         .querySelector('svg')
         ?.classList.contains(prStateStyles.sessionPrStateClosed),
     ).toBe(true);
-    expect(buttons[2]!.getAttribute('title')).toBe('#104 · Closed');
+    expect(buttons[2]!.getAttribute('aria-label')).toBe(
+      'Open stacked session: #104 · Closed',
+    );
 
     // #105: state-less PR keeps neutral icon and bare label (never guessed as open)
     const unknownIcon = buttons[3]!.querySelector('svg');

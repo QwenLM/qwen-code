@@ -47,6 +47,7 @@ import {
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
 import { mountManagedLocalTelemetry } from './managed-local-telemetry.js';
 import type { TeamAuth } from './managed-team-auth.js';
+import { createTeamTickets } from './managed-team-tickets.js';
 import { registerDaemonAuditRoute } from './routes/daemon-audit.js';
 import {
   classifyUpgradeAuditRoute,
@@ -517,7 +518,8 @@ export async function startManagedLocalGateway(
   });
 
   // process-global: Managed Web front door (/managed/boot, /managed/local-assets, /acp, /api/agent/web-shell/v1/**)
-  mountManagedLocalWeb(app, managedWebOptions);
+  const tickets = teamAuth ? createTeamTickets(verifyAdmin) : undefined;
+  mountManagedLocalWeb(app, managedWebOptions, tickets?.observe);
 
   // process-global: read-only local Managed diagnostics (/managed/local/ops/status, /managed/local/ops/logs)
   mountManagedLocalDiagnostics(app, managedWebOptions);
@@ -572,11 +574,13 @@ export async function startManagedLocalGateway(
       return;
     }
     if (teamAuth) {
-      // Browser WebSocket handshakes cannot prove the current team session.
-      audit?.reject(401);
-      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-      socket.destroy();
-      return;
+      const session = tickets?.consume(request, isTerminal);
+      if (!session || !teamAuth.trackSocket(session, socket)) {
+        audit?.reject(401);
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
     }
 
     if (isTerminal) {

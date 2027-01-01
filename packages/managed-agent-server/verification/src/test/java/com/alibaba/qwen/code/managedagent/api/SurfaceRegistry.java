@@ -114,6 +114,26 @@ public enum SurfaceRegistry {
     INTERNAL_SESSION_IMPORT_FAIL(Method.POST,
             "/internal/managed-session-store/v1/session-imports/{importId}:fail",
             Surface.INTERNAL, RuleClass.INTERNAL_SESSION_IMPORT, EnumSet.of(Capability.STORE_SESSION_IMPORT)),
+    PUBLIC_SESSION_IMPORT_CREATE(Method.POST, "/v1/agents/session-imports",
+            Surface.PUBLIC, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_CREATE)),
+    WEBSHELL_SESSION_IMPORT_CREATE(Method.POST, "/api/agent/web-shell/v1/session-imports/create",
+            Surface.WEBSHELL, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_CREATE)),
+    PUBLIC_SESSION_IMPORT_UPLOAD_URLS(Method.POST, "/v1/agents/session-imports/{importId}/upload-urls",
+            Surface.PUBLIC, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_CREATE)),
+    WEBSHELL_SESSION_IMPORT_UPLOAD_URLS(Method.POST, "/api/agent/web-shell/v1/session-imports/upload-urls",
+            Surface.WEBSHELL, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_CREATE)),
+    PUBLIC_SESSION_IMPORT_START(Method.POST, "/v1/agents/session-imports/{importId}/start",
+            Surface.PUBLIC, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_CREATE)),
+    WEBSHELL_SESSION_IMPORT_START(Method.POST, "/api/agent/web-shell/v1/session-imports/start",
+            Surface.WEBSHELL, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_CREATE)),
+    PUBLIC_SESSION_IMPORT_GET(Method.GET, "/v1/agents/session-imports/{importId}",
+            Surface.PUBLIC, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_GET)),
+    WEBSHELL_SESSION_IMPORT_GET(Method.POST, "/api/agent/web-shell/v1/session-imports/get",
+            Surface.WEBSHELL, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_GET)),
+    PUBLIC_SESSION_IMPORT_CANCEL(Method.POST, "/v1/agents/session-imports/{importId}/cancel",
+            Surface.PUBLIC, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_CANCEL)),
+    WEBSHELL_SESSION_IMPORT_CANCEL(Method.POST, "/api/agent/web-shell/v1/session-imports/cancel",
+            Surface.WEBSHELL, RuleClass.SESSION_IMPORT_ACTOR, EnumSet.of(Capability.SESSION_IMPORT_CANCEL)),
     PUBLIC_MEMORY_STORE_CREATE(Method.POST, "/v1/agents/memory-stores",
             Surface.PUBLIC, RuleClass.PERSONAL_MEMORY, EnumSet.of(Capability.MEMORY_STORE_CREATE)),
     PUBLIC_MEMORY_STORE_LIST(Method.GET, "/v1/agents/memory-stores",
@@ -744,6 +764,14 @@ public enum SurfaceRegistry {
             "/api/agent/web-shell/v1/workspaces/query",
             Surface.WEBSHELL, RuleClass.WORKSPACE_DISCOVERY,
             EnumSet.of(Capability.WORKSPACE_LIST)),
+    WEBSHELL_WORKSPACE_ORDER_GET(Method.POST,
+            "/api/agent/web-shell/v1/workspaces/order/query",
+            Surface.WEBSHELL, RuleClass.PERSONAL_INSTRUCTIONS,
+            EnumSet.of(Capability.WORKSPACE_ORDER_GET)),
+    WEBSHELL_WORKSPACE_ORDER_SET(Method.POST,
+            "/api/agent/web-shell/v1/workspaces/order/set",
+            Surface.WEBSHELL, RuleClass.PERSONAL_INSTRUCTIONS,
+            EnumSet.of(Capability.WORKSPACE_ORDER_SET)),
     WEBSHELL_WORKSPACE_GET(Method.POST,
             "/api/agent/web-shell/v1/workspaces/get",
             Surface.WEBSHELL, RuleClass.WORKSPACE_DISCOVERY,
@@ -1261,6 +1289,7 @@ public enum SurfaceRegistry {
         SIDE_QUERY_CREATE, SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT, SIDE_QUERY_GET, SIDE_QUERY_CANCEL, SIDE_QUERY_STREAM,
         STORE_SIDE_QUERY,
         STORE_SESSION_IMPORT,
+        SESSION_IMPORT_CREATE, SESSION_IMPORT_GET, SESSION_IMPORT_CANCEL,
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
         INTERNAL_CLIENT_FILES_MCP,
         HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON,
@@ -1370,6 +1399,8 @@ public enum SurfaceRegistry {
         EXTENSION_OPERATION,
         RUNTIME_NODE_LIST,
         WORKSPACE_DIRECTORY_CHECK,
+        WORKSPACE_ORDER_GET,
+        WORKSPACE_ORDER_SET,
         WORKSPACE_REGISTER,
         WORKSPACE_REGISTRATION_GET,
         CHANNEL_LIST,
@@ -1472,6 +1503,13 @@ public enum SurfaceRegistry {
         INTERNAL_SIDE_QUERY,
         /** Operation- and generation-bound import token and live claim lease; internal store listener only. */
         INTERNAL_SESSION_IMPORT,
+        /**
+         * Authenticated actor-private Session import lifecycle (initiate, upload-url refresh,
+         * start, status get, and cancel). Requires a trusted actor ({@code 401 actor_required}
+         * without one), refuses with {@code 409 session_import_disabled} while the deployment
+         * opt-in is off, and enforces exact creator actor ownership on read/mutate operations.
+         */
+        SESSION_IMPORT_ACTOR,
         /**
          * Client files registration and teardown: the read grant ({@code 404
          * session_not_found} below it) plus current execution authority on the

@@ -477,9 +477,10 @@ final class AgentTurnExecution {
 
     private void recordHarnessEventsLocked(String tenantId, String sessionId, String turnId,
             String owner, String eventEpoch, List<HarnessEvent> events, PreparedBatch prepared) {
+        boolean ends = events.stream().anyMatch(event -> event.projection() != null && event.projection().terminal());
+        String parent = ends ? deliveries.prepareFreeze(tenantId, sessionId, turnId) : null;
         var locked = storeRows.requireIngestTurnForUpdate(tenantId, sessionId, turnId,
-                events.stream().anyMatch(event -> event.projection() != null || event.textReconciliation() != null),
-                events.stream().anyMatch(event -> event.projection() != null && event.projection().terminal()));
+                events.stream().anyMatch(event -> event.projection() != null || event.textReconciliation() != null), ends);
         TurnRecord turn = locked.turn();
         if (!owner.equals(turn.dispatchOwner()) || turn.dispatchLeaseUntil() == null) {
             throw new IllegalStateException("Turn dispatch lease was lost");
@@ -511,9 +512,8 @@ final class AgentTurnExecution {
             requireLeaseLive(turn, owner);
             throw new IllegalArgumentException("Terminal Harness event must end the batch");
         }
-        ProjectedEvent last = accepted.getLast().projection();
-        ProjectedEvent terminal = last != null && last.terminal() ? last : null;
-        deliveries.freeze(turn, terminal, lastSourceId);
+        var terminal = Optional.ofNullable(accepted.getLast().projection()).filter(ProjectedEvent::terminal).orElse(null);
+        deliveries.freeze(turn, terminal, lastSourceId, parent);
         int updated = terminal == null
                 ? updateHarnessCursor(tenantId, sessionId, turnId, owner,
                         eventEpoch, lastSourceId, lastDeltaId, now)

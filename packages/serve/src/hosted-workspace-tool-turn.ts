@@ -61,6 +61,7 @@ import {
 } from './hosted-workspace-tool-tracing.js';
 import { buildHostedDiagnosticObservation } from './hosted-tool-diagnostics.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   HOSTED_PAGED_READ_FILE_TOOL,
   HOSTED_WORKSPACE_FILE_TOOLS,
@@ -289,6 +290,7 @@ import {
   hostedDelegationTool,
   hostedDelegationRefusedText,
   hostedDelegationSentAnswer,
+  matchingHostedDelegationTool,
   type HostedDelegationDispatch,
 } from './hosted-session-delegation.js';
 import {
@@ -815,6 +817,7 @@ export const HOSTED_INPUT_PREVIEW_TOOLS: readonly string[] = [
   'task_update',
   'workflow',
   HOSTED_DELEGATION_TOOL.name!,
+  HOSTED_DELEGATION_WAIT_TOOL.name,
   'request_shutdown',
   'exit_plan_mode',
   'team_plan_approval',
@@ -2401,6 +2404,8 @@ export class HostedWorkspaceToolTurn {
 
   private delegationAllowed(args: Readonly<Record<string, unknown>>): boolean {
     return 'isolation' in args ||
+      'baseSessionId' in args ||
+      'dependsOnSessionIds' in args ||
       (args['sessionId'] !== undefined &&
         args['workspace'] ===
           this.session.authority.sessionHeader.sessionKey.workspaceId)
@@ -2433,7 +2438,11 @@ export class HostedWorkspaceToolTurn {
       isHostedWorkspacePublicShellProfile(this.profile) &&
       !this.planning &&
       !this.memberPlanMode &&
-      delegationListAllowed(this.allowedToolNames, deny)
+      delegationListAllowed(
+        this.allowedToolNames,
+        deny,
+        wait ? ToolNames.WAIT_SUB_SESSIONS : ToolNames.LIST_SUB_SESSIONS,
+      )
     );
   }
 
@@ -2602,6 +2611,7 @@ export class HostedWorkspaceToolTurn {
     // board commands — resolved once, both declarations follow it.
     const memberCommands = await this.memberCommandsDeclared();
     const skill = this.skills?.declaration();
+    const delegation = this.delegationsAdmitted() && this.delegationTool();
     const todoTool = this.declaresTodoTool();
     const recordArtifactTool = this.declaresRecordArtifactTool();
     const clientFilesTools = this.clientFilesDeclarations();
@@ -2713,7 +2723,7 @@ export class HostedWorkspaceToolTurn {
       // Agent tool, behind its own kind reader — a child Session neither
       // advertises it nor may admit it (#13803 decision 5).
       ...(this.workflowsAdmitted() ? [HOSTED_WORKFLOW_TOOL] : []),
-      ...(this.delegationsAdmitted() ? [this.delegationTool()] : []),
+      ...(delegation ? [delegation] : []),
       ...(this.canListDelegations() ? [HOSTED_DELEGATION_LIST_TOOL] : []),
       ...(this.canListDelegations(true) ? [HOSTED_DELEGATION_WAIT_TOOL] : []),
     ];
@@ -4343,7 +4353,9 @@ export class HostedWorkspaceToolTurn {
               !this.externalPackageChildren
               ? HOSTED_AGENT_TOOL
               : item.call.name === HOSTED_DELEGATION_TOOL.name
-                ? this.delegationTool()
+                ? matchingHostedDelegationTool(definition)
+                  ? this.delegationTool()
+                  : undefined
                 : declarations.find((tool) => tool.name === item.call.name),
           )
         )
@@ -5110,8 +5122,11 @@ export class HostedWorkspaceToolTurn {
           };
         } else if (call.name === HOSTED_DELEGATION_WAIT_TOOL.name) {
           input = { ...call.args };
-          if (!this.canListDelegations(true) || !validDelegationWait(input))
+          if (!this.canListDelegations(true))
             validationError = denied(DELEGATION_STATUS_UNAVAILABLE);
+          else if (!validDelegationWait(input))
+            validationError =
+              'wait_sub_sessions requires a taskId returned by create_sub_session and an integer timeoutMs from 0 to 60000.';
         } else if (worker.isLocalInfoTool(call.name)) {
           const listing = call.name === HOSTED_DELEGATION_LIST_TOOL.name;
           if (!isDeepStrictEqual(call.args, {}))
@@ -7267,6 +7282,7 @@ export class HostedWorkspaceToolTurn {
           request.call.name,
           request.input,
           (wait) => this.canListDelegations(wait),
+          this.childWait,
           signal,
         );
         confirmed = !('error' in result);

@@ -112,23 +112,24 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
     }
 
     @Test
-    void crossWorkspaceFollowUpRejectsNestedStackFields() {
+    void crossWorkspaceFollowUpRejectsInvalidEnvelopesBeforeStartingATurn() {
         String parent = delegating();
         Row original = dispatches.settle(tenant, parent, RUN);
         String target = original.targetSessionId();
         idle(target);
-        for (String field : List.of("baseSessionId", "dependsOnSessionIds")) {
+        for (String field : List.of("baseSessionId", "dependsOnSessionIds", "name", "schemaVersion")) {
             ObjectNode launch = json.createObjectNode().put("schemaVersion", 1)
                     .put("sourcePromptId", promptOf(parent)).put("targetWorkspaceId", "ws-b");
             var follow = launch.putObject("followUp").put("targetSessionId", target).put("prompt", "Continue");
-            if (field.equals("baseSessionId")) {
-                follow.put(field, "another");
-            } else {
-                follow.putArray(field).add("another");
+            switch (field) {
+                case "baseSessionId" -> follow.put(field, "another");
+                case "dependsOnSessionIds" -> follow.putArray(field).add("another");
+                case "name" -> launch.put(field, "Only for creation");
+                case "schemaVersion" -> launch.put(field, 2);
             }
             delegate(parent, field, "ws-b", "sent", launch);
             Row refused = dispatches.settle(tenant, parent, field);
-            assertThat(refused.failureCode()).isEqualTo("delegation_unavailable");
+            assertThat(refused.failureCode()).as(field).isEqualTo("delegation_unavailable");
             assertThat(refused.hasTarget()).isFalse();
             assertThat(turnsOf(target)).containsExactly(original.targetTurnId());
         }
@@ -180,8 +181,9 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertThat(store.requireSession(tenant, original.sessionId()).workspace().getCwdRelative()).isEqualTo(".");
     }
 
-    @Test
-    void isolatedLocalDispatchPinsHeadAndReplaysWithoutAnotherCheckout(@TempDir Path temp) throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"00000000-0000-1000", "ffffffff-ffff-5fff"})
+    void isolatedLocalDispatchPinsHeadAndReplaysWithoutAnotherCheckout(String prefix, @TempDir Path temp) throws Exception {
         var broker = properties.getRuntimeBroker();
         broker.setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());
         broker.setVerifiedWorkspaceRecoveryEnabled(true);
@@ -216,7 +218,8 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         String base = git(project, "rev-parse", "HEAD");
         Files.writeString(project.resolve("file"), "dirty");
         String parent = sessions.createWorkspaceSession(tenant, OWNER, "parent", "qwen-code", null, null, null,
-                List.of(new InputBlock("input_text", "Start")), new WorkspaceSelection(workspace, "project"), "default")
+                List.of(new InputBlock("input_text", "Start")), new WorkspaceSelection(workspace, "project"), "default",
+                null, null, null, null, null, null, null, null, prefix + UUID.randomUUID().toString().substring(18))
                 .sessionId();
         journals.put(parent, new ExtensionRecordJournal(writers, tenant, workspace, parent).open());
         var launch = json.createObjectNode().put("schemaVersion", 1).put("sourcePromptId", promptOf(parent))
@@ -273,6 +276,48 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             assertThat(dispatches.settle(tenant, parent, "again")).isEqualTo(next);
             assertThat(turnsOf(answer.targetSessionId())).containsExactly(answer.targetTurnId(), next.targetTurnId());
             assertThat(trees.describe(tenant, next.targetSessionId()).id()).isEqualTo(ready.id());
+            idle(answer.targetSessionId());
+            sessions.setSessionWorktrees(null);
+            followUp(parent, "disabled", workspace, answer.targetSessionId());
+            assertThat(dispatches.settle(tenant, parent, "disabled").failureCode())
+                    .isEqualTo("worktree_unavailable");
+            sessions.setSessionWorktrees(service);
+            idle(answer.targetSessionId());
+            followUp(parent, "foreground", workspace, answer.targetSessionId(), "tool");
+            Row foreground = dispatches.settle(tenant, parent, "foreground");
+            assertThat(foreground.hasTarget()).as("foreground: %s", foreground.failureCode()).isTrue();
+            assertThat(foreground.targetSessionId()).isEqualTo(answer.targetSessionId());
+            assertThat(records.childRunBody(tenant, parent, "foreground").path("completion").asText())
+                    .isEqualTo("tool");
+            assertThat(turnsOf(answer.targetSessionId())).contains(foreground.targetTurnId());
+            assertThat(store.claimTurn(tenant, foreground.targetSessionId(), foreground.targetTurnId(),
+                    "writer", Duration.ofMinutes(1))).isPresent();
+            store.markSubmissionAttempted(tenant, foreground.targetSessionId(), foreground.targetTurnId(), "writer");
+            store.recordAdmission(tenant, foreground.targetSessionId(), foreground.targetTurnId(),
+                    "writer", "epoch-foreground", 0);
+            var tx = new TransactionTemplate(transactions);
+            tx.executeWithoutResult(status -> {
+                store.recordHarnessEvents(tenant, foreground.targetSessionId(), foreground.targetTurnId(),
+                        "writer", "epoch-foreground", List.of(new HarnessEvent(1, "epoch-foreground:1", new ProjectedEvent(
+                                "turn.completed", Map.of("head", "f".repeat(40)), true, "COMPLETED", null, null))));
+                assertThat(store.findTurn(tenant, foreground.targetSessionId(), foreground.targetTurnId())
+                        .orElseThrow().status()).isEqualTo("COMPLETED");
+                assertThat(operationResult(parent, "foreground")).contains("\"delivery\"");
+            });
+            elapse(600_000);
+            try (var pool = (ThreadPoolExecutor) Executors.newFixedThreadPool(1)) {
+                var relay = new SessionDelegationRelay(delegations, dispatches, records, sessions, registry, harness,
+                        properties, json, pool);
+                try {
+                    delegations.findRunning("reader", 1000).stream().filter(item -> tenant.equals(item.tenantId())
+                            && parent.equals(item.sessionId()) && "foreground".equals(item.childRunId()))
+                            .forEach(relay::relay);
+                } finally {
+                    relay.stopRenewals();
+                }
+            }
+            assertThat(current(trees, parent, workspace, answer.targetSessionId())).isNull();
+            idle(answer.targetSessionId());
             injectedBy(parent, "reader");
             grant(workspace, "reader", "READER");
             followUp(parent, "revoked", workspace, answer.targetSessionId());
@@ -316,7 +361,8 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             status.setRollbackOnly();
         });
         git(checkout, "switch", "-");
-        tx.executeWithoutResult(status -> store.recordHarnessEvents(tenant, target, turn, "writer", "epoch", events));
+        completeDelivery(parent, target, () -> tx.executeWithoutResult(status ->
+                store.recordHarnessEvents(tenant, target, turn, "writer", "epoch", events)));
         assertThat(frozen(parent)).isEqualTo(delivered);
         git(checkout, "commit", "--allow-empty", "-m", "later");
         assertThat(git(checkout, "rev-parse", "HEAD")).isNotEqualTo(delivered);
@@ -358,11 +404,65 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             status.setRollbackOnly();
         });
         assertThat(current(trees, parent, workspace, target)).isEqualTo(receipt);
+        tx.executeWithoutResult(status -> {
+            injectedBy(parent, "editor");
+            assertThat(current(trees, parent, workspace, target)).isNull();
+            status.setRollbackOnly();
+        });
+        assertThat(current(trees, parent, workspace, target)).isEqualTo(receipt);
+        String storage = jdbc.queryForObject("SELECT workspace_storage_id FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant, target);
+        for (String sql : List.of(
+                "UPDATE ma_storage SET storage_kind = 'EXTERNAL' WHERE tenant_id = ? AND storage_id = ?",
+                "UPDATE ma_storage SET fence_operation_id = 'migration' WHERE tenant_id = ? AND storage_id = ?")) {
+            tx.executeWithoutResult(status -> {
+                jdbc.update(sql, tenant, storage);
+                assertThat(current(trees, parent, workspace, target)).isNull();
+                status.setRollbackOnly();
+            });
+        }
+        tx.executeWithoutResult(status -> {
+            jdbc.update("DELETE FROM ma_storage_owner WHERE physical_id IN"
+                    + " (SELECT physical_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?)",
+                    tenant, storage);
+            assertThat(current(trees, parent, workspace, target)).isNull();
+            status.setRollbackOnly();
+        });
+        assertThat(current(trees, parent, workspace, target)).isEqualTo(receipt);
+        var row = JdbcSessionWorktreeStore.find(jdbc, tenant, target);
+        assertThat(row).isNotNull();
+        var files = new LocalWorktreeFiles();
+        String head = git(checkout, "rev-parse", "HEAD");
+        String blob = git(checkout, "rev-parse", "HEAD:file");
+        String branch = git(checkout, "symbolic-ref", "--short", "HEAD");
+        assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
+                .isEqualTo(head);
+        Path ref = Path.of(row.plan().commonDirectory()).resolve("refs/heads").resolve(branch);
+        String originalRef = Files.readString(ref);
+        Files.writeString(ref, blob + "\n");
+        try {
+            assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
+                    .isNull();
+        } finally {
+            Files.writeString(ref, originalRef);
+        }
+        assertThat(files.deliveryHead(row.plan(), row.identityJson(), "git", Duration.ofSeconds(5)))
+                .isEqualTo(head);
+    }
+
+    private String operationResult(String parent, String run) {
+        return jdbc.queryForObject("SELECT result_json FROM ma_operation WHERE tenant_id = ?"
+                + " AND session_id = ? AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                String.class, tenant, parent, run);
     }
 
     private JdbcLocalDelivery.Delivery current(JdbcSessionWorktreeStore trees, String parent, String workspace, String target) {
         var reader = new JdbcLocalDelivery(jdbc, trees, new LocalWorktreeFiles(), properties, null);
         return new TransactionTemplate(transactions).execute(status -> reader.current(tenant, parent, workspace, target, records));
+    }
+
+    void completeDelivery(String parent, String target, Runnable completion) throws Exception {
+        completion.run();
     }
 
     private String frozen(String parent) throws IOException {
@@ -438,6 +538,10 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
 
         delegate(session, "second", "ws-b", "sent", "first:accept:notify");
         assertThat(dispatches.settle(tenant, session, "second").actorId()).isEqualTo(ASKER);
+        delegate(session, "blocked", "ws-b", "sent", "first:blocked:notify");
+        Row blocked = dispatches.settle(tenant, session, "blocked");
+        assertThat(blocked.hasTarget()).isTrue();
+        assertThat(blocked.actorId()).isEqualTo(ASKER);
         delegate(session, "third", "ws-b", "sent", "none:accept:notify");
         assertThat(dispatches.settle(tenant, session, "third").failureCode()).isEqualTo("delegation_actor_unknown");
     }
@@ -631,6 +735,8 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
         grant("ws-b", ASKER, "OPERATOR");
         assertRefused(session, SessionDelegationService.TARGET_UNAVAILABLE);
+        delegate(session, "after-grant", "ws-b", "sent", promptOf(session));
+        assertThat(dispatches.settle(tenant, session, "after-grant").hasTarget()).isTrue();
     }
 
     @ParameterizedTest
@@ -741,6 +847,13 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
                 assertThat(receipt.targetTurnId()).isEqualTo(rowA2.targetTurnId());
                 assertThat(receipt.head()).isEqualTo(commitA2);
             });
+            when(harness.supportsSameWorkspaceWorktreeDelegation()).thenReturn(false);
+            assertThat(dispatches.settle(tenant, parent, "stack-b")).isEqualTo(rowB);
+            properties.getHarness().setSameWorkspaceWorktreeDelegationEnabled(false);
+            assertCode(() -> dispatches.settle(tenant, parent, "stack-b"), 409,
+                    SessionDelegationService.BASE_UNAVAILABLE);
+            properties.getHarness().setSameWorkspaceWorktreeDelegationEnabled(true);
+            when(harness.supportsSameWorkspaceWorktreeDelegation()).thenReturn(true);
 
             // 5. Advance A to A3 and leave A dirty; replay must keep B frozen on A2 without reselecting A3.
             followUp(parent, "run-a3", workspace, childA);
@@ -788,6 +901,20 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             assertThat(frozenDeps.stack().baseCommit()).isEqualTo(parentAhead);
             assertThat(frozenDeps.stack().dependsOnSessionIds()).containsExactly(childA);
             assertThat(frozenDeps.stack().receipts().getFirst().head()).isEqualTo(commitA3);
+            assertThat(dispatches.settle(tenant, parent, "deps-only")).isEqualTo(rowDeps);
+            String depsResult = jdbc.queryForObject("SELECT result_json FROM ma_operation WHERE tenant_id = ?"
+                    + " AND session_id = ? AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    String.class, tenant, parent, "deps-only");
+            assertThat(depsResult).contains("\"baseCommit\":\"" + parentAhead + "\"");
+            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE tenant_id = ? AND session_id = ?"
+                    + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    depsResult.replace("\"baseCommit\":\"" + parentAhead + "\"", "\"baseCommit\":null"),
+                    tenant, parent, "deps-only");
+            assertCode(() -> dispatches.settle(tenant, parent, "deps-only"), 409,
+                    SessionDelegationService.BASE_UNAVAILABLE);
+            jdbc.update("UPDATE ma_operation SET result_json = ? WHERE tenant_id = ? AND session_id = ?"
+                    + " AND operation_kind = 'CHILD_SESSION_START' AND operation_id = ?",
+                    depsResult, tenant, parent, "deps-only");
 
             // 7. Chain stacking A -> B -> C preserves Plan.source() and merges baseSessionId into dependsOnSessionIds.
             String commitB1 = commitAndDeliver(parent, "stack-b", childB, rowB.targetTurnId(), dirB, "from-b1");
@@ -870,6 +997,18 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
             List<String> sixteen = java.util.stream.IntStream.range(0, 16).mapToObj(i -> "dep-" + i).toList();
             ObjectNode extraField = worktreeLaunch(parent, workspace, "x", childA, null);
             extraField.withObject("/worktree").put("baseRef", "HEAD");
+            Map<String, String> messages = Map.ofEntries(
+                    Map.entry("self-base", "Invalid local stacked session reference."),
+                    Map.entry("self-dep", "Invalid local stacked session reference."),
+                    Map.entry("cross-repo-session", "The referenced local delivery is unavailable."),
+                    Map.entry("unknown-id", "The referenced local delivery is unavailable."),
+                    Map.entry("blank-id", "Invalid local stacked session reference."),
+                    Map.entry("padded-id", "Invalid local stacked session reference."),
+                    Map.entry("ctrl-id", "Invalid local stacked session reference."),
+                    Map.entry("long-id", "Invalid local stacked session reference."),
+                    Map.entry("empty-deps", "Invalid dependsOnSessionIds."),
+                    Map.entry("over-16", "Too many stacked dependencies."),
+                    Map.entry("extra-field", "Unsupported worktree delegation field."));
             for (var bad : List.of(
                     Map.entry("self-base", worktreeLaunch(parent, workspace, "x", parent, null)),
                     Map.entry("self-dep", worktreeLaunch(parent, workspace, "x", null, List.of(parent))),
@@ -887,6 +1026,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
                 assertThat(refused.hasTarget()).as(bad.getKey()).isFalse();
                 assertThat(refused.failureCode()).as(bad.getKey())
                         .isEqualTo(SessionDelegationService.BASE_UNAVAILABLE);
+                assertThat(refused.message()).as(bad.getKey()).isEqualTo(messages.get(bad.getKey()));
                 assertThat(delegations.findLocalStack(tenant, parent, bad.getKey())).isNull();
             }
 
@@ -939,8 +1079,17 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
                     .put("name", "Bad").put("prompt", "Cross").put("baseSessionId", childA);
             delegate(parent, "cross-bad", otherWorkspace, "sent", crossBad);
             assertThat(dispatches.settle(tenant, parent, "cross-bad").hasTarget()).isFalse();
+            ObjectNode crossUnknown = json.createObjectNode().put("schemaVersion", 1)
+                    .put("sourcePromptId", promptOf(parent)).put("targetWorkspaceId", otherWorkspace)
+                    .put("name", "Bad").put("prompt", "Cross").put("extra", 1);
+            delegate(parent, "cross-unknown", otherWorkspace, "sent", crossUnknown);
+            Row unknown = dispatches.settle(tenant, parent, "cross-unknown");
+            assertThat(unknown.hasTarget()).isFalse();
+            assertThat(unknown.failureCode()).isEqualTo("delegation_unavailable");
+            assertThat(sessionsOf(otherWorkspace)).isEmpty();
             delegate(parent, "cross-ok", otherWorkspace, "sent", promptOf(parent));
             assertThat(dispatches.settle(tenant, parent, "cross-ok").hasTarget()).isTrue();
+            assertThat(sessionsOf(otherWorkspace)).hasSize(1);
             assertThat(env.trees().list(tenant, OWNER, workspace)).hasSize(2);
         } finally {
             org.springframework.test.util.ReflectionTestUtils.invokeMethod(env.service(), "stop");
@@ -1047,6 +1196,7 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
                 relay.stopRenewals();
             }
         }
+        assertThat(records.childRunBody(tenant, parent, run).at("/run/delivery/state").asText()).isEqualTo("accepted");
         return head;
     }
 

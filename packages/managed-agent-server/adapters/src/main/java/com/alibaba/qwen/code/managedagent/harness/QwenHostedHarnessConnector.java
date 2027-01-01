@@ -2944,6 +2944,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
         var source = delegations.source(session.tenantId(), session.sessionId());
         return source != null && source.mayDelegate() && session.workspace() != null
+                && !".".equals(session.workspace().getCwdRelative())
                 && session.workspace().equals(delegations.localProject(session.tenantId(), session.sessionId()));
     }
 

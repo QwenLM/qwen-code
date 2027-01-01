@@ -4,7 +4,7 @@
 
 ## Scope
 
-A delegation task identifies a turn, but its destination can advance. Only `getWebShellTask` adds optional `deliverySha` (OpenAPI 1.197.0). Lists, public tasks, actions, storage and stacking stay unchanged.
+A delegation task identifies a turn, but its destination can advance. Only `getWebShellTask` adds optional `deliverySha` (OpenAPI 1.199.0). Lists, public tasks, actions, storage and stacking stay unchanged.
 
 ## Evidence and access
 
@@ -12,4 +12,4 @@ After checking parent and target visibility, `ManagedTaskService` requests a com
 
 ## UI and acceptance
 
-`ManagedTaskPanel` shows the turn and full SHA or unknown in delegation detail, beside existing target navigation. Keep P11a grouping independent. Live workspace Git views do not identify a historical turn; do not link them as its diff. Check six locales, narrow wrapping, stale/error states and malformed values offline. In `SessionDelegationDispatchTest` check distinct turns after later commits, tool-only runs, list omission and grant downgrade. Parent verification covers Java contracts, H2 and MySQL 8.4.
+`ManagedTaskPanel` shows the turn and full SHA or unknown in delegation detail, beside existing target navigation. P11a grouping and restored selections carry no SHA. Clear stale proof after failed reads, workspace changes or revocation; a successful detail read can supply fresh proof. Live workspace Git views do not identify a historical turn; do not link them as its diff. Check six locales, narrow wrapping, stale/error states and malformed values offline. In `SessionDelegationDispatchTest` check distinct turns after later commits, tool-only runs, list omission and grant downgrade. Parent verification covers Java contracts, H2 and MySQL 8.4.

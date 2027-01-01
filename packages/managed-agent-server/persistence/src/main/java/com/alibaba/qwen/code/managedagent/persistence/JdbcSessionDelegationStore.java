@@ -304,10 +304,12 @@ public class JdbcSessionDelegationStore implements SessionDelegationStore {
 
     private static void requireTarget(JdbcTemplate jdbc, String tenant, DelegationOrigin origin, Admission admitted) {
         var binding = origin.binding();
+        boolean followUp = binding.targetSessionId() != null;
         Source target = source(jdbc, tenant, admitted.sessionId());
-        if (target == null || !"ACTIVE".equals(target.status()) || target.ownerOnly() || target.child()
+        if (target == null || !"ACTIVE".equals(target.status()) || target.child()
+                || followUp && target.ownerOnly()
                 || !binding.targetWorkspaceId().equals(target.workspaceId())
-                || binding.targetSessionId() != null && !binding.targetSessionId().equals(admitted.sessionId())) {
+                || followUp && !binding.targetSessionId().equals(admitted.sessionId())) {
             throw new ManagedAgentException(409, "delegation_session_unavailable", "The target is unavailable.");
         }
         requirePolicy(jdbc, tenant, admitted.sessionId(), admitted.turnId(), false, binding.targetMode(),

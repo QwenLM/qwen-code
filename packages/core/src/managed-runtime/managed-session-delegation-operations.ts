@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { MAX_SUB_SESSION_DEPENDENCIES } from '@qwen-code/acp-protocol/child/sub-session-limits.js';
 import { MANAGED_CHILD_LIMITS } from './managed-child-operations.js';
 import type {
   ChildCompletion,
@@ -37,7 +38,8 @@ export interface DelegationLaunchEnvelope {
   readonly dependsOnSessionIds?: readonly string[];
 }
 
-export const MAX_WORKTREE_DELEGATION_DEPENDENCIES = 16;
+export const MAX_WORKTREE_DELEGATION_DEPENDENCIES =
+  MAX_SUB_SESSION_DEPENDENCIES;
 export const MAX_WORKTREE_DELEGATION_ID_LENGTH = 256;
 
 const ENVELOPE_KEYS =

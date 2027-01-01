@@ -1,11 +1,9 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.contracts.session.DelegationOrigin;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnosticsPage;
-import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
@@ -34,13 +32,15 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ChildTaskDetails;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
@@ -66,7 +66,7 @@ class ManagedAgentReadEntries {
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentExecutionOperations executionOperations;
     private final JdbcTurnSettingsStore turnSettings;
-    final JdbcLocalDelivery localDelivery;
+    private final JdbcLocalDelivery taskDeliveries;
     private final TransactionTemplate defaultTx;
 
     ManagedAgentReadEntries(ManagedStoreAssembly assembly) {
@@ -83,8 +83,14 @@ class ManagedAgentReadEntries {
         this.lifecycleOperations = assembly.lifecycleOperations();
         this.executionOperations = assembly.executionOperations();
         this.turnSettings = assembly.turnSettings();
-        this.localDelivery = assembly.localDelivery();
+        this.taskDeliveries = assembly.localDelivery();
         this.defaultTx = assembly.defaultTx();
+    }
+
+    public String taskDeliverySha(String tenant, String actor, String parent, TaskRow task,
+            ChildTaskDetails child, ManagedExtensionRecordStore records) {
+        return defaultTx == null ? null : defaultTx.execute(status ->
+                taskDeliveries.taskDeliverySha(tenant, actor, parent, task, child, records));
     }
 
     AgentTurnPhaseTimings turnPhaseTimings() {
@@ -418,19 +424,8 @@ class ManagedAgentReadEntries {
     }
     public List<OperationTarget> findDeliverableOperations(int limit) { return lifecycleOperations.findDeliverableOperations(limit); }
 
-    public String taskDeliverySha(String tenant, String actor, String parent, TaskRow task,
-            ChildTaskDetails child, ManagedExtensionRecordStore records) {
-        return localDelivery == null || defaultTx == null ? null : defaultTx.execute(status ->
-                localDelivery.taskDeliverySha(tenant, actor, parent, task, child, records));
-    }
-
-    public List<DelegationOrigin.LocalReceipt> resolveLocalDeliveries(String tenantId, String parentSessionId,
-            String workspaceId, List<String> referencedSessionIds, ChildResultRelayStore records) {
-        if (localDelivery == null || defaultTx == null) {
-            throw new ManagedAgentException(409, "delegation_base_unavailable",
-                    "Local delivery lookup is unavailable.");
-        }
-        return defaultTx.execute(status -> localDelivery.resolveAll(tenantId, parentSessionId, workspaceId,
-                referencedSessionIds, records));
+    public static ContextBinding readBinding(ResultSet result)
+            throws SQLException {
+        return AgentStoreRows.readBinding(result);
     }
 }

@@ -17,6 +17,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Row;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -107,17 +108,33 @@ public final class JdbcLocalDelivery {
                 && TransactionSynchronizationManager.isActualTransactionActive();
     }
 
-    void freeze(TurnRecord turn, ProjectedEvent terminal, long cursor) {
-        if (terminal == null || !"turn.completed".equals(terminal.type()) || !"COMPLETED".equals(terminal.terminalStatus())
-                || !"RUNNING".equals(turn.status()) || !turn.submissionAttempted() || !enabled()) {
+    // Match the session order of follow-up admission. The unlocked lookup only determines lock order.
+    String prepareFreeze(String tenant, String session, String turn) {
+        Link candidate = enabled() ? link(tenant, session, turn, false) : null;
+        if (candidate == null) {
+            return null;
+        }
+        String parent = candidate.parent();
+        if (parent.compareTo(session) < 0 && jdbc.queryForList(
+                "SELECT 1 FROM ma_session WHERE tenant_id = ? AND session_id = ?" + JdbcLockClauses.share(jdbc),
+                Integer.class, tenant, parent).isEmpty()) {
+            return null;
+        }
+        return parent;
+    }
+
+    void freeze(TurnRecord turn, ProjectedEvent terminal, long cursor, String parent) {
+        if (parent == null || terminal == null || !"turn.completed".equals(terminal.type())
+                || !"COMPLETED".equals(terminal.terminalStatus()) || !"RUNNING".equals(turn.status())
+                || !turn.submissionAttempted() || !enabled()) {
             return;
         }
         String tenant = turn.tenantId();
         String session = turn.sessionId();
         String id = turn.turnId();
-        Link link = link(tenant, session, id);
-        if (link == null || !"watching".equals(link.state()) || link.result().has("delivery")
-                || !id.equals(latest(tenant, session))) {
+        Link link = link(tenant, session, id, true);
+        if (link == null || !parent.equals(link.parent()) || !"watching".equals(link.state())
+                || link.result().has("delivery") || !id.equals(latest(tenant, session))) {
             return;
         }
         Row tree = verified(tenant, session, id, link);
@@ -155,7 +172,8 @@ public final class JdbcLocalDelivery {
 
     List<DelegationOrigin.LocalReceipt> resolveAll(String tenant, String parent, String workspace,
             List<String> sessions, ChildResultRelayStore records) {
-        if (!enabled() || sessions == null || sessions.isEmpty() || sessions.size() > 16 || records == null) {
+        if (!enabled() || sessions == null || sessions.isEmpty()
+                || sessions.size() > DelegationOrigin.MAX_STACK_DEPENDENCIES || records == null) {
             throw baseUnavailable("The referenced local delivery is unavailable.");
         }
         var unique = new LinkedHashSet<>(sessions);
@@ -184,7 +202,8 @@ public final class JdbcLocalDelivery {
 
     void verifyFrozen(String tenant, String parent, String workspace, DelegationOrigin.LocalStack stack, Plan worktree) {
         if (!enabled() || stack == null || worktree == null
-                || stack.dependsOnSessionIds().isEmpty() || stack.dependsOnSessionIds().size() > 16
+                || stack.dependsOnSessionIds().isEmpty()
+                || stack.dependsOnSessionIds().size() > DelegationOrigin.MAX_STACK_DEPENDENCIES
                 || stack.receipts().size() != stack.dependsOnSessionIds().size()
                 || stack.dependsOnSessionIds().contains(parent)) {
             throw baseUnavailable("The referenced local delivery is unavailable.");
@@ -206,7 +225,7 @@ public final class JdbcLocalDelivery {
                 matchedBase = true;
             }
             String turn = latest(tenant, ref);
-            Link link = receipt.targetTurnId().equals(turn) ? link(tenant, ref, turn) : null;
+            Link link = receipt.targetTurnId().equals(turn) ? link(tenant, ref, turn, true) : null;
             if (link == null || !parent.equals(link.parent()) || !receipt.childRunId().equals(link.run())
                     || !"done".equals(link.state())) {
                 throw baseUnavailable("The referenced local delivery is no longer current.");
@@ -295,7 +314,7 @@ public final class JdbcLocalDelivery {
 
     private DelegationOrigin.LocalReceipt receiptForTurn(String tenant, String parent, String workspace,
             String session, String turn, Function<String, JsonNode> readRun) {
-        Link link = turn == null ? null : link(tenant, session, turn);
+        Link link = turn == null ? null : link(tenant, session, turn, true);
         if (link == null || !parent.equals(link.parent()) || !"done".equals(link.state())) {
             return null;
         }
@@ -344,16 +363,22 @@ public final class JdbcLocalDelivery {
     }
 
     private String latest(String tenant, String session) {
+        String turn = jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                + " ORDER BY id DESC LIMIT 1", String.class, tenant, session).stream().findFirst().orElse(null);
+        if (turn == null) {
+            return null;
+        }
+        // Lock the single row by its unique key instead of range-locking the scan.
         return jdbc.queryForList("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
-                + " ORDER BY id DESC LIMIT 1 FOR UPDATE", String.class, tenant, session).stream().findFirst().orElse(null);
+                + " AND turn_id = ? FOR UPDATE", String.class, tenant, session, turn).stream().findFirst().orElse(null);
     }
 
-    private Link link(String tenant, String session, String turn) {
+    private Link link(String tenant, String session, String turn, boolean lock) {
         var links = jdbc.query("SELECT id, session_id, operation_id, operation_ref, actor_id, state, target_kind, result_json"
                         + " FROM ma_operation WHERE tenant_id = ? AND operation_kind = 'CHILD_SESSION_START'"
                         + " AND scope_kind = 'SESSION' AND failure_code IS NULL AND result_json IS NOT NULL"
                         + " AND ((target_kind = 'DELEGATED_SESSION' AND target_id = ?)"
-                        + " OR (target_kind = 'DELEGATED_TURN' AND target_id = ?)) FOR UPDATE",
+                        + " OR (target_kind = 'DELEGATED_TURN' AND target_id = ?))" + (lock ? " FOR UPDATE" : ""),
                 (row, index) -> {
                     String parent = row.getString("session_id");
                     String run = row.getString("operation_id");
@@ -440,7 +465,7 @@ public final class JdbcLocalDelivery {
                     + " AND context_config_ref = ? AND context_revision = 1", Integer.class, tenant, session,
                     project.getWorkspaceGeneration(), project.getStorageId(), tree.plan().cwdRelative(), project.getContextConfigRef())
                     .isEmpty() ? null : tree;
-        } catch (ManagedAgentException unavailable) {
+        } catch (ManagedAgentException | RuntimeBrokerException | IllegalStateException unavailable) {
             return null;
         }
     }

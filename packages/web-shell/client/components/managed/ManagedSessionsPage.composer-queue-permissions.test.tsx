@@ -20,9 +20,15 @@ const captured = vi.hoisted(() => ({
   editorProps: undefined as
     | ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>
     | undefined,
+  messageListProps: undefined as unknown,
 }));
 
-vi.mock('../MessageList', () => ({ MessageList: () => null }));
+vi.mock('../MessageList', () => ({
+  MessageList: (props: unknown) => {
+    captured.messageListProps = props;
+    return null;
+  },
+}));
 vi.mock('../ChatEditor', () => ({
   ChatEditor: forwardRef(
     (
@@ -290,5 +296,35 @@ describe('ManagedSessionsPage composer queue and permission rules consolidation'
     );
     expect(portal.querySelector('[role="dialog"]')).toBeNull();
     expect(captured.editorProps?.approvalMenuAction?.badge).toBe(2);
+  });
+
+  it('refuses a running-turn attachment without queue support and keeps the draft', async () => {
+    const session = makeSummary('s1', {
+      phase: 'agent_running',
+      capabilities: {
+        canSend: true,
+        canCancel: false,
+        inputAttachments: true,
+      },
+    });
+    const provider = makeProvider({}, session);
+    await renderPage(provider);
+    expect(captured.editorProps?.attachmentsEnabled).toBe(true);
+    const commit = vi.fn();
+    await act(async () => {
+      captured.editorProps!.onSubmit(
+        'Review',
+        undefined,
+        [{ name: 'notes.txt', media_type: 'text/plain', text: 'hello' }],
+        commit,
+        { draftText: 'Review' },
+      );
+      await flush();
+    });
+    expect(JSON.stringify(captured.messageListProps)).toContain(
+      'Wait for the current Turn to finish before sending attachments.',
+    );
+    expect(provider.submitPrompt).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
   });
 });

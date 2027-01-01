@@ -251,13 +251,13 @@ Before enabling delegation, open a Session in the default Workspace and in each 
 
 Ordinary Sessions alone do not verify delegated creation. Before rollout, test the server in isolation: delegate to an imported Workspace and confirm that a **new** target Session starts in the selected project, not its parent. Replay and follow-ups preserve the existing directory.
 
-To opt in for one launch, set the variable in the shell, not in `.env` or `settings.env`:
+For `qwen serve --managed`, the launcher ignores the standalone server setting `QWEN_MANAGED_AGENT_CROSS_WORKSPACE_DELEGATION_ENABLED`. Set the managed-local variable in the launch shell. Values from `.env` and `settings.env` are ignored.
 
 ```sh
 QWEN_MANAGED_LOCAL_CROSS_WORKSPACE_DELEGATION_ENABLED=true qwen serve --managed --managed-only
 ```
 
-The same prefix works with `qwen serve --managed`, `qwen daemon start --managed` and `qwen daemon restart --port <port>`. Only the exact value `true` in the launch environment enables it. To turn it off, restart with `false` or unset the variable. New delegations and follow-ups stop; existing delegations can finish.
+The same prefix works with `qwen serve --managed`, `qwen daemon start --managed` and `qwen daemon restart --port <port>`. Only the exact value `true` in the launch environment enables it. To turn it off, restart with `false` or unset the variable. Work that already has a target Turn can finish. The server refuses new delegations and follow-ups, including retries still waiting for a target Turn.
 
 An eligible public Shell root Session in a LOCAL Workspace can use `create_sub_session` with a different `workspace` ID and `prompt`; add `sessionId` to send a new turn to an existing Session. An EXTERNAL foreground Shell cannot initiate it. Access and approval checks still apply. Everyone who can read the source Session can read the result.
 
