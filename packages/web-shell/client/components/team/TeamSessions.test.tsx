@@ -287,7 +287,9 @@ it('defaults to the first model, sends the chosen id and refreshes usage even af
   const select = screen.getByLabelText<HTMLSelectElement>('Model');
   expect(select.value).toBe('a');
   reply({ saved: false });
+  reply({ items: [] });
   fireEvent.click(screen.getByText('Send'));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(4));
   await screen.findByRole('alert');
   expect(JSON.parse(String(request.mock.calls[2]![1]?.body)).modelId).toBe('a');
   expect(usage).toHaveBeenCalledOnce();
@@ -298,8 +300,8 @@ it('defaults to the first model, sends the chosen id and refreshes usage even af
   reply({ items: [] });
   fireEvent.click(screen.getByText('Send'));
   await screen.findByText('No text messages');
-  expect(request.mock.calls[3]![0]).toBe('/team/workspaces/sessions/chat');
-  expect(JSON.parse(String(request.mock.calls[3]![1]?.body))).toEqual({
+  expect(request.mock.calls[4]![0]).toBe('/team/workspaces/sessions/chat');
+  expect(JSON.parse(String(request.mock.calls[4]![1]?.body))).toEqual({
     workspaceId: 'a',
     sessionId: 's1',
     requestId: expect.any(String),

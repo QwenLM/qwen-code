@@ -44,8 +44,11 @@ describe('managed local team gateway', () => {
   });
   let root: string;
   let gateway: ManagedLocalGatewayHandle;
+  const closeChat = vi.fn(async () => {});
 
   beforeEach(async () => {
+    closeChat.mockReset();
+    closeChat.mockResolvedValue(undefined);
     sessions.clear();
     sessions.set('admin', owner);
     sessions.set('member', { ...owner, role: 'MEMBER' });
@@ -98,6 +101,7 @@ describe('managed local team gateway', () => {
         resolve: (token) => sessions.get(token) ?? auth.resolve(token),
         trackSocket: (token, socket) =>
           sessions.has(token) || auth.trackSocket(token, socket),
+        closeChat,
       },
       managedLocalWeb: {
         personalWorker: {
@@ -133,6 +137,24 @@ describe('managed local team gateway', () => {
     java.closeAllConnections();
     await new Promise<void>((resolve) => java.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
+  });
+
+  it('awaits team chat close before completing gateway shutdown', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    closeChat.mockReturnValueOnce(pending);
+    let closed = false;
+    const closing = gateway.close().then(() => {
+      closed = true;
+    });
+    await vi.waitFor(() => expect(closeChat).toHaveBeenCalledOnce());
+    await Promise.resolve();
+    expect(closed).toBe(false);
+    release();
+    await closing;
+    expect(closed).toBe(true);
   });
 
   it('serves anonymous login assets and same-origin account JSON only after Host validation', async () => {

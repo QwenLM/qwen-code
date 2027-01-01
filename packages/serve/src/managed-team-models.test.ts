@@ -139,6 +139,35 @@ it('requires a grant, routes to the selected model and persists advisory usage w
       .body;
   expect(await usage(bob)).toMatchObject({ rows: [], budgets: [] });
   expect((await usage(admin)).budgets).toHaveLength(2);
+  const records = (
+    await api.get('/team/audit').auth(admin, { type: 'bearer' }).expect(200)
+  ).body.records as Array<{
+    operation: string;
+    status: number;
+    outcome: string;
+    actorId?: string;
+    targetActorId?: string;
+  }>;
+  const assigns = records.filter(
+    ({ operation }) => operation === 'models.assign',
+  );
+  expect(assigns).toHaveLength(3);
+  expect(assigns.find(({ outcome }) => outcome === 'rejected')).toMatchObject({
+    status: 403,
+    actorId,
+  });
+  expect(
+    assigns.filter(
+      ({ outcome, targetActorId }) =>
+        outcome === 'allowed' && targetActorId === actorId,
+    ),
+  ).toHaveLength(2);
+  expect(
+    records.filter(
+      ({ operation, outcome }) =>
+        operation === 'usage.budget' && outcome === 'allowed',
+    ),
+  ).toHaveLength(2);
   api = open();
   const again = await login('alice');
   await chat(again, 'two').expect(403);

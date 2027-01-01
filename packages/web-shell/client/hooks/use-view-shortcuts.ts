@@ -12,6 +12,7 @@ import {
   type ActiveSplitPane,
 } from '../components/artifacts/terminal-shortcut-state';
 import type { TerminalTabTarget } from '../components/artifacts/terminal-tabs';
+import { runNavigationWithGuard } from '../unsaved-navigation-guard';
 import { hasOpenModalSurface, isEditableTarget } from '../utils/dom';
 import { isWebTerminalTarget } from './use-chat-shortcuts';
 
@@ -140,7 +141,11 @@ export function useViewShortcuts({
       if (hasOpenModalSurface(portalRoot, e.code === 'Backquote')) return;
       e.preventDefault();
       e.stopPropagation();
-      open();
+      if (e.code === 'Backquote') {
+        open();
+      } else {
+        runNavigationWithGuard(open);
+      }
     };
     window.addEventListener('keydown', onViewShortcut, true);
     return () => window.removeEventListener('keydown', onViewShortcut, true);

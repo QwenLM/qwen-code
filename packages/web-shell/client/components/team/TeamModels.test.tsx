@@ -93,6 +93,22 @@ it('explains an empty catalog in Chinese', async () => {
   expect(screen.queryByRole('checkbox')).toBeNull();
 });
 
+it('reloads saved grants over unsaved edits when refreshed', async () => {
+  open();
+  const large = await screen.findByLabelText<HTMLInputElement>('Large (b)');
+  fireEvent.click(large);
+  expect(large.checked).toBe(true);
+  request
+    .mockResolvedValueOnce(Response.json({ models }))
+    .mockResolvedValueOnce(Response.json({ users }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await waitFor(() =>
+    expect(screen.getByLabelText<HTMLInputElement>('Large (b)').checked).toBe(
+      false,
+    ),
+  );
+});
+
 it('keeps edits on failure and reports an expired token on retry', async () => {
   open();
   const large = await screen.findByLabelText<HTMLInputElement>('Large (b)');

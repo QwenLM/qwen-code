@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { writeUiPreference } from '../config/desktop-ui-preferences';
 import {
   detectSpeechLang,
   extractSpeechText,
@@ -124,10 +125,7 @@ function readStoredPreferences(): {
 function writeStoredPreferences(preferences: ReadAloudPreferences): boolean {
   if (typeof window === 'undefined') return false;
   try {
-    window.localStorage.setItem(
-      READ_ALOUD_STORAGE_KEY,
-      JSON.stringify(preferences),
-    );
+    writeUiPreference(READ_ALOUD_STORAGE_KEY, JSON.stringify(preferences));
     return true;
   } catch {
     return false;

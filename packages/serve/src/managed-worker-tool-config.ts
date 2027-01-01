@@ -36,11 +36,27 @@ import {
   isPathWithinRoot,
   resolveWorkspacePath,
 } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
+import type { RipGrepToolOptions } from '@qwen-code/qwen-code-core/tools/ripGrep.js';
 import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
 
 const MANAGED_AUTOMATION_GATE_TOOL_NAME = 'managed_automation_gate';
 
 export const MANAGED_WORKER_MODEL = 'managed-runtime-worker';
+
+export const MANAGED_RIPGREP_BASE_OPTIONS: Omit<
+  RipGrepToolOptions,
+  'containmentRoot'
+> = Object.freeze({
+  executionTimeoutMs: 10_000,
+  maxBufferBytes: 4 * 1024 * 1024,
+  defaultMaxMatches: 200,
+  maxMatchesLimit: 500,
+  maxFileSizeBytes: 2 * 1024 * 1024,
+  maxColumns: 500,
+  maxOutputChars: 25_000,
+  maxOutputBytes: 32_768,
+  threads: 2,
+});
 
 export const ALL_MANAGED_TOOL_NAMES: readonly string[] = Object.freeze([
   ToolNames.READ_FILE,
@@ -48,6 +64,7 @@ export const ALL_MANAGED_TOOL_NAMES: readonly string[] = Object.freeze([
   ToolNames.EDIT,
   ToolNames.WEB_FETCH,
   ToolNames.GLOB,
+  ToolNames.GREP,
   ToolNames.SHELL,
   ToolNames.TODO_WRITE,
   ToolNames.RECORD_ARTIFACT,
@@ -543,6 +560,16 @@ async function importToolFactory(
         new GlobTool(config, {
           containmentRoot: directory,
           executionTimeoutMs: 5_000,
+        });
+    }
+    case ToolNames.GREP: {
+      const { RipGrepTool } = await import(
+        '@qwen-code/qwen-code-core/tools/ripGrep.js'
+      );
+      return (config, directory) =>
+        new RipGrepTool(config, {
+          containmentRoot: directory,
+          ...MANAGED_RIPGREP_BASE_OPTIONS,
         });
     }
     case ToolNames.SHELL: {

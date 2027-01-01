@@ -526,6 +526,7 @@ jobs:
           name: 'qwen-desktop-runtime-${{ matrix.runtime_target }}'
           path: '.desktop-runtime-upload'
           if-no-files-found: 'error'
+          include-hidden-files: true
           retention-days: 1
 
   build_dry_run:

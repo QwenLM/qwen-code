@@ -260,13 +260,15 @@ it('signs discovery and explicit empty creation as the member, and restricts gra
   }
 });
 
-it.each(['granted', 'ungranted', 'disabled'] as const)(
+it.each(['granted', 'ungranted', 'legacy', 'disabled'] as const)(
   'filters chat capability and models on query and share when mode=%s',
   async (mode) => {
     const catalog =
       mode === 'disabled'
         ? undefined
-        : [{ id: 'small', model: 'Fast', port: 11434, legacy: false }];
+        : mode === 'legacy'
+          ? [{ id: 'default', model: 'Fast', port: 11434, legacy: true }]
+          : [{ id: 'small', model: 'Fast', port: 11434, legacy: false }];
     const { member, login, post, api } = setup(catalog);
     const adminToken = await login('admin');
     const aliceToken = await login('alice');
@@ -281,7 +283,11 @@ it.each(['granted', 'ungranted', 'disabled'] as const)(
     onTestFinished(() => {
       fetch.mockRestore();
     });
-    const exposed = [{ id: 'small', model: 'Fast' }];
+    const exposed = [
+      mode === 'legacy'
+        ? { id: 'default', model: 'Fast' }
+        : { id: 'small', model: 'Fast' },
+    ];
     for (const [user, token] of [
       ['alice', aliceToken],
       ['admin', adminToken],
@@ -301,7 +307,7 @@ it.each(['granted', 'ungranted', 'disabled'] as const)(
       const expectedQuery =
         mode === 'disabled' || user === 'admin'
           ? [active, closed]
-          : mode === 'granted'
+          : mode === 'granted' || mode === 'legacy'
             ? [
                 { ...active, canChat: true, models: exposed },
                 { ...closed, canChat: false },
@@ -320,7 +326,7 @@ it.each(['granted', 'ungranted', 'disabled'] as const)(
       const expectedShare =
         mode === 'disabled' || user === 'admin'
           ? { shared: false }
-          : mode === 'granted'
+          : mode === 'granted' || mode === 'legacy'
             ? { shared: false, canChat: true, models: exposed }
             : { shared: false, canChat: false };
       await post('sessions/share', token, {
@@ -379,7 +385,72 @@ it.each(['READER', 'NONE'])(
     );
     expect(aborted).toBe(false);
     await post('members/set', admin, { ...grant, role }).expect(200);
-    expect(await running).toBe(409);
+    expect(await running).toBe(401);
     await vi.waitFor(() => expect(aborted).toBe(true));
   },
 );
+
+it('enforces the 32KB chat body parser only on accepted chat route spellings', async () => {
+  const server = createServer((_req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(
+      JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: 'reply' } }],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections?.();
+        server.close(() => resolve());
+      }),
+  );
+  const { port } = server.address() as AddressInfo;
+  const { api, login } = setup([
+    { id: 'default', model: 'm', port, legacy: true },
+  ]);
+  const alice = await login('alice');
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) =>
+      Response.json(
+        String(url).endsWith('chat-context')
+          ? { version: 'v1', messages: [] }
+          : { saved: true },
+      ),
+    );
+  onTestFinished(() => {
+    fetch.mockRestore();
+  });
+  const text = '汉'.repeat(3500);
+  for (const route of ['sessions/chat', 'sessions/chat/', 'SESSIONS/CHAT']) {
+    const res = await api
+      .post(`/team/workspaces/${route}`)
+      .auth(alice, { type: 'bearer' })
+      .send({
+        workspaceId: 'w',
+        sessionId: randomUUID(),
+        requestId: randomUUID(),
+        text,
+      });
+    expect(res.status).toBe(200);
+  }
+  const before = fetch.mock.calls.length;
+  await api
+    .post('/team/workspaces/sessions/chat')
+    .auth(alice, { type: 'bearer' })
+    .send({
+      workspaceId: 'w',
+      sessionId: randomUUID(),
+      requestId: randomUUID(),
+      text: 'a'.repeat(33_000),
+    })
+    .expect(400, { error: 'invalid_input' });
+  await api
+    .post('/team/auth/login')
+    .send({ username: 'alice', password: 'x'.repeat(9000) })
+    .expect(400, { error: 'invalid_input' });
+  expect(fetch).toHaveBeenCalledTimes(before);
+});

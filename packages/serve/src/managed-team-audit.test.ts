@@ -49,6 +49,42 @@ it('records share changes but not session browsing or private fields', async () 
   ]);
 });
 
+it('records chat and cancel operations through the real observer without prompt fields', async () => {
+  const audit = createTeamAudit();
+  const app = express().use(express.json(), audit.observe);
+  for (const action of ['chat', 'cancel']) {
+    app.post(`/workspaces/sessions/${action}`, (req, res) => {
+      res.locals['teamActorId'] = 'member';
+      res.locals['teamWorkspaceId'] = 'ws';
+      res.json({ content: req.body.text ?? 'private' });
+    });
+    await request(app)
+      .post(`/workspaces/sessions/${action}`)
+      .send({ text: 'secret prompt', requestId: 'private-id' })
+      .expect(200);
+  }
+  const records = audit.recent();
+  expect(records).toHaveLength(2);
+  expect(records).toContainEqual({
+    timestamp: expect.any(String),
+    operation: 'sessions.chat',
+    status: 200,
+    outcome: 'allowed',
+    actorId: 'member',
+    workspaceId: 'ws',
+  });
+  expect(records).toContainEqual({
+    timestamp: expect.any(String),
+    operation: 'sessions.cancel',
+    status: 200,
+    outcome: 'allowed',
+    actorId: 'member',
+    workspaceId: 'ws',
+  });
+  expect(JSON.stringify(records)).not.toContain('secret prompt');
+  expect(JSON.stringify(records)).not.toContain('private-id');
+});
+
 it('retains login and failed authentication across successful status polls', async () => {
   const audit = createTeamAudit();
   const app = express().use(audit.observe);

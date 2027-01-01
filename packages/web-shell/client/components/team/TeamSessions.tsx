@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { randomUUID } from '../../utils/random-uuid';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
 import { getTeamCopy } from './team-copy';
@@ -53,6 +54,17 @@ function message(item: TeamMessage) {
   return { id: item.itemId, user: item.role === 'user', text };
 }
 
+function projectItems(items: TeamMessage[]) {
+  return items
+    .filter(
+      (item) =>
+        (item.type === undefined || item.type === 'message') &&
+        (item.role === 'user' || item.role === 'assistant'),
+    )
+    .map(message)
+    .filter((m) => m.text);
+}
+
 export function TeamSessions({
   workspaceId,
   displayName,
@@ -81,6 +93,17 @@ export function TeamSessions({
     selected.canChat === true;
   const heading = useRef<HTMLHeadingElement>(null);
   const request = useRef<AbortController | null>(null);
+  const drafts = useRef(new Map<string, string>());
+  const lastSend = useRef<
+    | {
+        sessionId: string;
+        text: string;
+        baselineId?: string;
+      }
+    | undefined
+  >(undefined);
+  const hintId = useId();
+  const counterId = useId();
   const callbacks = useRef({ onUnauthorized, onRevoked });
   useEffect(() => {
     callbacks.current = { onUnauthorized, onRevoked };
@@ -91,6 +114,7 @@ export function TeamSessions({
       action: 'query' | 'read' | 'share' | 'chat' | 'cancel',
       body: object,
       apply: (result: T) => void,
+      options?: { onError?: () => void },
     ) => {
       const previous = request.current;
       const controller = new AbortController();
@@ -131,7 +155,10 @@ export function TeamSessions({
         const result = await response.json();
         if (request.current === controller && !signal.aborted) apply(result);
       } catch {
-        if (request.current === controller && !signal.aborted) setFailed(true);
+        if (request.current === controller && !signal.aborted) {
+          setFailed(true);
+          options?.onError?.();
+        }
       } finally {
         if (action === 'chat')
           window.dispatchEvent(new Event('qwen-team-usage'));
@@ -152,6 +179,7 @@ export function TeamSessions({
         setSelected(undefined);
         setModelId(undefined);
         setMessages([]);
+        setOlder(undefined);
         setSessions([]);
         setCursor(undefined);
         heading.current?.focus();
@@ -179,8 +207,15 @@ export function TeamSessions({
     return () => request.current?.abort();
   }, [load]);
 
+  function clearDraftIf(sessionId: string, sent: string) {
+    if (drafts.current.get(sessionId) !== sent) return;
+    drafts.current.delete(sessionId);
+    setText((current) => (current === sent ? '' : current));
+  }
+
   function read(session: Session, next?: string) {
     if (!next) {
+      setText(drafts.current.get(session.sessionId) ?? '');
       setSelected(session);
       setMessages([]);
       setOlder(undefined);
@@ -191,17 +226,65 @@ export function TeamSessions({
       { sessionId: session.sessionId, cursor: next, limit: 50 },
       ({ items, hasMore, nextCursor }) => {
         if (hasMore && !nextCursor) throw new Error();
-        const page = items
-          .filter(
-            (item) =>
-              (item.type === undefined || item.type === 'message') &&
-              (item.role === 'user' || item.role === 'assistant'),
-          )
-          .map(message)
-          .filter((m) => m.text);
+        const page = projectItems(items);
         setMessages((previous) => (next ? [...page, ...previous] : page));
         setOlder(hasMore ? nextCursor : undefined);
         if (!next) setNotice(undefined);
+      },
+    );
+  }
+
+  function hasCommittedTurn(
+    page: ReturnType<typeof message>[],
+    sentText: string,
+    baselineId?: string,
+  ) {
+    const last = page.at(-1);
+    if (!last || last.user) return false;
+    if (baselineId !== undefined && last.id === baselineId) return false;
+    const previous = page.at(-2);
+    return previous?.user === true && previous.text === sentText;
+  }
+
+  function refresh(
+    session: Session,
+    options?: {
+      reconcileText?: string;
+      baselineId?: string;
+      chatFailure?: boolean;
+    },
+  ) {
+    const previousMessages = messages;
+    const previousOlder = older;
+    void run<Page & { items: TeamMessage[] }>(
+      'read',
+      { sessionId: session.sessionId, limit: 50 },
+      ({ items, hasMore, nextCursor }) => {
+        if (hasMore && !nextCursor) throw new Error();
+        const page = projectItems(items);
+        const pageIds = new Set(page.map((m) => m.id));
+        const retained = previousMessages.filter((m) => !pageIds.has(m.id));
+        setMessages([...retained, ...page]);
+        setOlder(
+          previousMessages.length > 0
+            ? previousOlder
+            : hasMore
+              ? nextCursor
+              : undefined,
+        );
+        setNotice(undefined);
+        if (options?.reconcileText !== undefined) {
+          if (
+            hasCommittedTurn(page, options.reconcileText, options.baselineId)
+          ) {
+            clearDraftIf(session.sessionId, options.reconcileText);
+            setFailed(false);
+          } else if (options.chatFailure) {
+            setFailed(true);
+          }
+        } else if (options?.chatFailure) {
+          setFailed(true);
+        }
       },
     );
   }
@@ -215,20 +298,35 @@ export function TeamSessions({
 
   function send(session: Session) {
     if (!canSend) return;
-    const requestId = crypto.randomUUID();
+    const sentText = text;
+    const baselineId = messages.at(-1)?.id;
+    const requestId = randomUUID();
+    lastSend.current = {
+      sessionId: session.sessionId,
+      text: sentText,
+      baselineId,
+    };
     setSending(requestId);
     void run<{ saved: boolean }>(
       'chat',
       {
         sessionId: session.sessionId,
         requestId,
-        text,
+        text: sentText,
         modelId: modelId ?? session.models?.[0]?.id,
       },
       ({ saved }) => {
         if (saved !== true) throw new Error();
-        setText('');
-        read(session);
+        clearDraftIf(session.sessionId, sentText);
+        refresh(session);
+      },
+      {
+        onError: () =>
+          refresh(session, {
+            reconcileText: sentText,
+            baselineId,
+            chatFailure: true,
+          }),
       },
     );
   }
@@ -343,16 +441,18 @@ export function TeamSessions({
                   </select>
                 </label>
               )}
-              <label>
-                {copy.chatHint}
-                <Textarea
-                  aria-label={copy.messageLabel}
-                  value={text}
-                  maxLength={maxLength}
-                  readOnly={busy}
-                  onChange={(event) => setText(event.target.value)}
-                />
-              </label>
+              <p id={hintId}>{copy.chatHint}</p>
+              <Textarea
+                aria-label={copy.messageLabel}
+                aria-describedby={`${hintId} ${counterId}`}
+                value={text}
+                maxLength={maxLength}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setText(value);
+                  drafts.current.set(selected.sessionId, value);
+                }}
+              />
               {notice === 'cancelled' && <p role="status">{copy.cancelled}</p>}
               {notice === 'conflict' && (
                 <p role="alert" className="text-destructive">
@@ -360,19 +460,35 @@ export function TeamSessions({
                 </p>
               )}
               <div className={styles.row}>
-                <span className="tabular-nums text-muted-foreground">
+                <span
+                  id={counterId}
+                  className="tabular-nums text-muted-foreground"
+                >
                   {text.length} / {maxLength}
                 </span>
                 {notice === 'conflict' ? (
                   <Button
+                    key="refresh"
                     type="button"
                     disabled={busy}
-                    onClick={() => read(selected)}
+                    onClick={() => {
+                      const last = lastSend.current;
+                      refresh(
+                        selected,
+                        last?.sessionId === selected.sessionId
+                          ? {
+                              reconcileText: last.text,
+                              baselineId: last.baselineId,
+                            }
+                          : undefined,
+                      );
+                    }}
                   >
                     {copy.refreshSession}
                   </Button>
                 ) : sending ? (
                   <Button
+                    key="cancel"
                     type="button"
                     variant="outline"
                     onClick={() => cancel(selected)}
@@ -381,6 +497,7 @@ export function TeamSessions({
                   </Button>
                 ) : (
                   <Button
+                    key="send"
                     type="button"
                     disabled={!canSend}
                     onClick={() => send(selected)}

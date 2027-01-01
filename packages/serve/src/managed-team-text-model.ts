@@ -16,6 +16,20 @@ const MAX_BYTES = 128 * 1024;
 const MAX_TEXT = 16_000;
 const FAILURE = 'Team text model request failed';
 
+export function isWellFormedText(text: string) {
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      index++;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function parseReply(
   bytes: Buffer,
   onUsage?: (tokens: number | null) => void,
@@ -38,6 +52,7 @@ function parseReply(
     message?.role !== 'assistant' ||
     Object.keys(message).some((key) => key !== 'role' && key !== 'content') ||
     typeof message.content !== 'string' ||
+    !isWellFormedText(message.content) ||
     !message.content.trim() ||
     message.content.length > MAX_TEXT
   ) {
@@ -127,8 +142,8 @@ export function createTeamTextModel(
         req.end(body);
       });
       return parseReply(bytes, onUsage);
-    } catch {
-      throw new Error(FAILURE);
+    } catch (error) {
+      throw new Error(FAILURE, { cause: error });
     }
   };
 }

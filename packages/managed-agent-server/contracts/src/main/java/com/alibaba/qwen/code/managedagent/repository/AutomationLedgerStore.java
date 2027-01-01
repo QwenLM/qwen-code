@@ -116,12 +116,29 @@ public interface AutomationLedgerStore {
     public record DeliveryBacklog(long pending, long oldestCreatedAt,
             long readyPressure, Map<String, Long> byTenant) {}
 
+    AutomationShards schedulerShards(String owner);
+
+    void renewScheduler(String owner, long leaseMillis);
+
+    default List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
+            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after) {
+        return findArmed(now, limit, excludedKeys, saturatedTenants, initializeFirst, after, AutomationShards.ALL);
+    }
+
     List<ScheduleRow> findArmed(long now, int limit, Set<String> excludedKeys,
-            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after);
+            Set<String> saturatedTenants, boolean initializeFirst, DueCursor after, AutomationShards shards);
 
-    DeliveryBacklog deliveryBacklog(long now, long capacity);
+    default DeliveryBacklog deliveryBacklog(long now, long capacity) {
+        return deliveryBacklog(now, capacity, AutomationShards.ALL);
+    }
 
-    public List<ScheduleRow> findFiringSchedules(long now, int limit);
+    DeliveryBacklog deliveryBacklog(long now, long capacity, AutomationShards shards);
+
+    default List<ScheduleRow> findFiringSchedules(long now, int limit) {
+        return findFiringSchedules(now, limit, AutomationShards.ALL);
+    }
+
+    List<ScheduleRow> findFiringSchedules(long now, int limit, AutomationShards shards);
 
     public long claim(String tenantId, String scheduleId, String owner,
             long leaseMillis, long now);

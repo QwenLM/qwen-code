@@ -85,6 +85,15 @@ it('requests only personal UTC usage and distinguishes unknown from zero', async
   );
 });
 
+it('treats malformed usage responses as load failures', async () => {
+  vi.stubGlobal(
+    'fetch',
+    request.mockResolvedValueOnce(Response.json({ month, budgets: [] })),
+  );
+  render(panel());
+  await screen.findByText(/Could not load usage/);
+});
+
 it('sums known counts across models and members and warns at both limits', async () => {
   vi.stubGlobal(
     'fetch',
@@ -136,6 +145,7 @@ it('sets recurring team and member budgets and removes a member budget', async (
         expect.objectContaining({
           method: 'PUT',
           redirect: 'error',
+          cache: 'no-store',
           body: JSON.stringify({ actorId, tokens: 17 }),
         }),
       ),

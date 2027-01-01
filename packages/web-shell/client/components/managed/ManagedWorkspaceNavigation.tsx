@@ -2,12 +2,18 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  type ComponentProps,
+  type DragEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowDownIcon,
+  ArrowUpIcon,
   CopyIcon,
   EllipsisIcon,
   EyeIcon,
@@ -24,6 +30,11 @@ import {
 import { useI18n } from '../../i18n';
 import { cn } from '../../lib/utils';
 import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
+import { useWorkspaceDragReorder } from '../../sidebar-core/use-workspace-drag-reorder';
+import {
+  moveOrderKey,
+  reorderOrderKeys,
+} from '../../sidebar-core/workspace-order-utils';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
@@ -52,6 +63,11 @@ import type {
   ManagedAgentSessionSummary,
   ManagedAgentWorkspace,
 } from './managed-agent-provider';
+import type {
+  ManagedSidebarHostReorder,
+  ManagedSidebarWorkspaceOrder,
+} from './managed-sidebar-bridge';
+import { useManagedWorkspaceOrder } from './use-managed-workspace-order';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -86,6 +102,9 @@ export function ManagedWorkspaceNavigation({
   workspaceFilterId,
   mixed = false,
   workspaceTargets,
+  hostReorder,
+  scrollContainerRef,
+  onWorkspaceOrderChange,
   active,
   search,
   revision,
@@ -115,6 +134,10 @@ export function ManagedWorkspaceNavigation({
   workspaceFilterId?: string;
   mixed?: boolean;
   workspaceTargets?: ReadonlyMap<string, HTMLElement>;
+  hostReorder?: ManagedSidebarHostReorder;
+  /** Scrolls the list back to where the drag started once bodies re-expand. */
+  scrollContainerRef?: RefObject<HTMLElement | null>;
+  onWorkspaceOrderChange?: (order: ManagedSidebarWorkspaceOrder) => void;
   active: boolean;
   search: string;
   revision: number;
@@ -128,7 +151,7 @@ export function ManagedWorkspaceNavigation({
   onWorkspaceRemoved?: (workspaceId: string) => void;
   onWorkspaceRestored?: (workspaceId: string) => void;
   onWorkspaceRenamed?: (workspaceId: string, displayName: string) => void;
-  onArtifactLibraryChange?: (available: boolean) => void;
+  onArtifactLibraryChange?: (available: boolean | undefined) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
   onOpenGit?: (
     target: ManagedGitTarget,
@@ -211,15 +234,42 @@ export function ManagedWorkspaceNavigation({
   const [workspacePage, setWorkspacePage] =
     useState<Awaited<ReturnType<typeof binding.list>>>();
   const supported = workspacePage?.supported === true;
+  const [orderError, setOrderError] = useState(false);
+  const [restoreRevision, setRestoreRevision] = useState(0);
+  const standaloneSaveSeqRef = useRef(0);
+  // The discovery page survives a provider switch until the next list resolves,
+  // so gate order reads on the page belonging to the current data scope.
+  const discoveryCurrent = workspacePage !== undefined && currentDataScope;
+  const managedOrder = useManagedWorkspaceOrder({
+    workspaceBinding: binding,
+    clientId,
+    scope: provider.storageKey,
+    serverSupported: discoveryCurrent
+      ? supported && workspacePage.workspaceOrder === true
+      : undefined,
+    revision: revision + restoreRevision,
+    onError: hostReorder ? undefined : () => setOrderError(true),
+  });
+  const orderReadFailed = managedOrder.ready && !managedOrder.canReorder;
+  useEffect(() => {
+    setOrderError(false);
+  }, [provider, clientId, revision]);
+  useEffect(() => {
+    onWorkspaceOrderChange?.(managedOrder);
+  }, [managedOrder, onWorkspaceOrderChange]);
+  const artifactLibrarySupported = currentDataScope
+    ? Boolean(
+        workspacePage?.artifactLibrary === true &&
+          provider.workspaceArtifacts &&
+          provider.toolResults,
+      )
+    : undefined;
   const canOpenLibrary = Boolean(
-    workspacePage?.artifactLibrary === true &&
-      provider.workspaceArtifacts &&
-      provider.toolResults &&
-      onOpenArtifactLibrary,
+    artifactLibrarySupported && onOpenArtifactLibrary,
   );
   useEffect(() => {
-    onArtifactLibraryChange?.(canOpenLibrary);
-  }, [canOpenLibrary, onArtifactLibraryChange]);
+    onArtifactLibraryChange?.(artifactLibrarySupported);
+  }, [artifactLibrarySupported, onArtifactLibraryChange]);
   const [prScope, setPrScope] = useState<{
     provider: ManagedAgentProvider;
     clientId: string;
@@ -258,7 +308,10 @@ export function ManagedWorkspaceNavigation({
     () =>
       subscribeManagedWorkspaceRefresh(provider.storageKey, (restoredId) => {
         setExternalRevision((current) => current + 1);
-        if (restoredId) callbacks.current.onWorkspaceRestored?.(restoredId);
+        if (restoredId) {
+          setRestoreRevision((current) => current + 1);
+          callbacks.current.onWorkspaceRestored?.(restoredId);
+        }
       }),
     [provider.storageKey],
   );
@@ -328,6 +381,7 @@ export function ManagedWorkspaceNavigation({
       (failure: unknown) => {
         if (abort.signal.aborted) return;
         setWorkspacePage(undefined);
+        setDataScope({ provider, clientId });
         setError(failure instanceof Error ? failure.message : String(failure));
         setLoading(false);
       },
@@ -417,21 +471,6 @@ export function ManagedWorkspaceNavigation({
     }
   }
 
-  const groups = new Map<string | undefined, WorkspaceNavigationGroup>(
-    workspaces.map((workspace) => [
-      workspace.workspaceId,
-      { workspace, sessions: [] },
-    ]),
-  );
-  for (const session of sessions) {
-    const id = session.workspace?.workspaceId;
-    const group: WorkspaceNavigationGroup = groups.get(id) ?? { sessions: [] };
-    group.sessions.push(session);
-    groups.set(id, group);
-  }
-  if (workspaceId && !groups.has(workspaceId)) {
-    groups.set(workspaceId, { sessions: [] });
-  }
   const [knownNames, setKnownNames] = useState<ReadonlyMap<string, string>>(
     () => new Map(),
   );
@@ -454,24 +493,135 @@ export function ManagedWorkspaceNavigation({
       return changed ? next : prev;
     });
   }, [workspaces, personalWorkerCatalog.workspaces]);
-  if (workspaceFilterId === '__none__') {
-    return null;
-  }
   const query = search.trim().toLocaleLowerCase();
-  const visibleGroups = [...groups].filter(
-    ([id]) =>
-      (!id || !removed.includes(id)) &&
-      (!workspaceFilterId || id === workspaceFilterId),
+  const visibleGroups = useMemo(() => {
+    const groups = new Map<string | undefined, WorkspaceNavigationGroup>(
+      workspaces.map((workspace) => [
+        workspace.workspaceId,
+        { workspace, sessions: [] },
+      ]),
+    );
+    for (const session of sessions) {
+      const id = session.workspace?.workspaceId;
+      const group: WorkspaceNavigationGroup = groups.get(id) ?? {
+        sessions: [],
+      };
+      group.sessions.push(session);
+      groups.set(id, group);
+    }
+    if (workspaceId && !groups.has(workspaceId)) {
+      groups.set(workspaceId, { sessions: [] });
+    }
+    const entries = [...groups].filter(
+      ([id]) =>
+        (!id || !removed.includes(id)) &&
+        (!workspaceFilterId || id === workspaceFilterId),
+    );
+    if (managedOrder.order.length === 0) return entries;
+    const rank = new Map<string, number>();
+    managedOrder.order.forEach((id, index) => {
+      if (!rank.has(id)) rank.set(id, index);
+    });
+    const named: Array<[string, WorkspaceNavigationGroup]> = [];
+    const unnamed: Array<[undefined, WorkspaceNavigationGroup]> = [];
+    for (const entry of entries) {
+      if (entry[0] === undefined) {
+        unnamed.push([undefined, entry[1]]);
+      } else {
+        named.push([entry[0], entry[1]]);
+      }
+    }
+    named.sort((a, b) => {
+      const aRank = rank.get(a[0]);
+      const bRank = rank.get(b[0]);
+      if (aRank !== undefined && bRank !== undefined) return aRank - bRank;
+      if (aRank !== undefined) return -1;
+      if (bRank !== undefined) return 1;
+      return 0;
+    });
+    return [...named, ...unnamed];
+  }, [
+    managedOrder.order,
+    removed,
+    sessions,
+    workspaceFilterId,
+    workspaceId,
+    workspaces,
+  ]);
+
+  const standaloneOrderedIds = useMemo(
+    () =>
+      visibleGroups
+        .map(([id]) => id)
+        .filter((id): id is string => typeof id === 'string'),
+    [visibleGroups],
+  );
+  const standaloneReorderEnabled =
+    workspaceFilterId !== '__none__' &&
+    !workspaceTargets &&
+    !hostReorder &&
+    managedOrder.canReorder &&
+    !query &&
+    !workspaceFilterId &&
+    standaloneOrderedIds.length > 1;
+  const saveStandaloneOrder = useCallback(
+    (next: string[] | null) => {
+      if (!next) return;
+      const saveSeq = ++standaloneSaveSeqRef.current;
+      setOrderError(false);
+      void managedOrder.saveOrder(next).then(
+        (saved) => {
+          if (saved && standaloneSaveSeqRef.current === saveSeq) {
+            setOrderError(false);
+          }
+        },
+        () => {},
+      );
+    },
+    [managedOrder],
+  );
+  const standaloneDrag = useWorkspaceDragReorder({
+    enabled: standaloneReorderEnabled,
+    visibleKeys: standaloneOrderedIds,
+    resetKey: provider.storageKey,
+    scrollContainerRef,
+    onReorder: (movedId, targetId, after) => {
+      saveStandaloneOrder(
+        reorderOrderKeys(
+          standaloneOrderedIds,
+          managedOrder.order,
+          movedId,
+          targetId,
+          after,
+        ),
+      );
+    },
+  });
+  const moveStandaloneWorkspace = useCallback(
+    (id: string, delta: -1 | 1) => {
+      saveStandaloneOrder(
+        moveOrderKey(standaloneOrderedIds, managedOrder.order, id, delta),
+      );
+    },
+    [managedOrder.order, saveStandaloneOrder, standaloneOrderedIds],
   );
   const hasWorkerContext =
     hasWorkerWorkspaceContext(personalWorkerCatalog, workspaces) ||
     sessions.some((s) => isPersonalWorkerWorkspaceId(s.workspace?.workspaceId));
+  if (workspaceFilterId === '__none__') {
+    return null;
+  }
 
   return (
     <>
       {error && (
         <p role="alert" className={sectionStyles.error}>
           {t('managed.workspaceLoadFailed')} {error}
+        </p>
+      )}
+      {(orderReadFailed || (orderError && !hostReorder)) && (
+        <p role="alert" className={sectionStyles.error}>
+          {t('sidebar.workspaceOrderError')}
         </p>
       )}
       {loading && (
@@ -507,6 +657,43 @@ export function ManagedWorkspaceNavigation({
           personalWorkerCatalog.workspaces.find(
             (item) => item.workspaceId === id,
           );
+        const standaloneIndex = id ? standaloneOrderedIds.indexOf(id) : -1;
+        const hostMoveActions =
+          id && target && hostReorder?.canReorder
+            ? hostReorder.getMoveActions(id)
+            : undefined;
+        const moveUp = hostMoveActions
+          ? hostMoveActions.moveUp
+          : id && standaloneReorderEnabled && standaloneIndex > 0
+            ? () => moveStandaloneWorkspace(id, -1)
+            : undefined;
+        const moveDown = hostMoveActions
+          ? hostMoveActions.moveDown
+          : id &&
+              standaloneReorderEnabled &&
+              standaloneIndex >= 0 &&
+              standaloneIndex < standaloneOrderedIds.length - 1
+            ? () => moveStandaloneWorkspace(id, 1)
+            : undefined;
+        const hostCanReorderRow = Boolean(
+          hostMoveActions?.moveUp || hostMoveActions?.moveDown,
+        );
+        const dragHandleProps =
+          id && hostReorder
+            ? hostCanReorderRow
+              ? {
+                  draggable: true as const,
+                  onDragStart: (event: DragEvent<HTMLElement>) =>
+                    hostReorder.onDragStart(id, event),
+                  onDragEnd: () => hostReorder.onDragEnd(),
+                }
+              : undefined
+            : id
+              ? standaloneDrag.getDragHandleProps(id)
+              : undefined;
+        const bodyHidden = hostReorder
+          ? hostReorder.dragging
+          : standaloneDrag.isDragging;
         const row = (
           <ManagedWorkspaceGroup
             key={key}
@@ -594,6 +781,10 @@ export function ManagedWorkspaceNavigation({
             canPreview={canPreview && Boolean(group.workspace) && !workerMeta}
             canCreate={supported && group.workspace?.canCreateSession === true}
             cwdRelative={group.workspace?.defaultCwdRelative}
+            dragHandleProps={dragHandleProps}
+            bodyHidden={bodyHidden}
+            moveUp={moveUp}
+            moveDown={moveDown}
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={
@@ -633,7 +824,30 @@ export function ManagedWorkspaceNavigation({
             renderSessionActions={renderSessionActions}
           />
         );
-        return target ? createPortal(row, target, key) : row;
+        if (target && id) {
+          return createPortal(
+            <div {...hostReorder?.getDropTargetProps(id)}>{row}</div>,
+            target,
+            key,
+          );
+        }
+        if (id && !hostReorder && !workspaceTargets) {
+          const dropPosition = standaloneDrag.getDropPosition(id);
+          return (
+            <div
+              key={key}
+              data-sidebar-managed-workspace={id}
+              className={cn(
+                dropPosition === 'after' && sidebarStyles.workspaceDropAfter,
+                dropPosition === 'before' && sidebarStyles.workspaceDropBefore,
+              )}
+              {...standaloneDrag.getDropTargetProps(id)}
+            >
+              {row}
+            </div>
+          );
+        }
+        return row;
       })}
       {!visibleGroups.length && !loading && !error && (
         <p className={sectionStyles.empty}>{t('managed.workspaceEmpty')}</p>
@@ -672,6 +886,7 @@ export function ManagedWorkspaceNavigation({
                   item,
                 ]);
                 setShowRemoved(false);
+                setRestoreRevision((current) => current + 1);
                 setTimeout(() => removedButtonRef.current?.focus(), 0);
                 callbacks.current.onWorkspaceRestored?.(item.workspaceId);
               }}
@@ -706,6 +921,10 @@ function ManagedWorkspaceGroup({
   searchActive,
   canCreate,
   canPreview,
+  dragHandleProps,
+  bodyHidden,
+  moveUp,
+  moveDown,
   onSelectWorkspace,
   onSelectSession,
   onOpenArtifactLibrary,
@@ -734,6 +953,10 @@ function ManagedWorkspaceGroup({
   searchActive: boolean;
   canCreate: boolean;
   canPreview: boolean;
+  dragHandleProps?: ComponentProps<typeof WorkspaceGroup>['dragHandleProps'];
+  bodyHidden?: boolean;
+  moveUp?: () => void;
+  moveDown?: () => void;
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
@@ -825,6 +1048,9 @@ function ManagedWorkspaceGroup({
       revealWhen={active && containsSelection}
       revealKey={sessionId}
       searchActive={searchActive}
+      headerOpen={bodyHidden ? false : undefined}
+      bodyHidden={bodyHidden}
+      dragHandleProps={dragHandleProps}
       label={label}
       labelTitle={labelTitle}
       renderHeader={
@@ -904,6 +1130,8 @@ function ManagedWorkspaceGroup({
         workspaceId &&
         (onSelectWorkspace ||
           workerActions ||
+          moveUp ||
+          moveDown ||
           showGitMenu ||
           onOpenGitHubPrs ||
           onOpenArtifactLibrary) ? (
@@ -972,6 +1200,18 @@ function ManagedWorkspaceGroup({
                 className="w-max max-w-[calc(100vw-1rem)] [@media(pointer:coarse)]:[&_[role=menuitem]]:min-h-10"
                 {...menu.menuProps}
               >
+                {moveUp && (
+                  <DropdownMenuItem onSelect={moveUp}>
+                    <ArrowUpIcon />
+                    {t('sidebar.moveWorkspaceUp')}
+                  </DropdownMenuItem>
+                )}
+                {moveDown && (
+                  <DropdownMenuItem onSelect={moveDown}>
+                    <ArrowDownIcon />
+                    {t('sidebar.moveWorkspaceDown')}
+                  </DropdownMenuItem>
+                )}
                 {gitItems(menu, trigger)}
                 {onOpenGitHubPrs && (
                   <DropdownMenuItem

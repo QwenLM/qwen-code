@@ -209,6 +209,33 @@ class RuntimeDispatchPayloadAdmissionTest {
                 () -> admission.admit(context, record(other), true, other)).getCode());
     }
 
+    @Test
+    void grepSearchAdmitsAsReadOnlyToolV2OnExternalFilesAndShellAndRejectsUnknownOrV3() {
+        String grepPayload = "{\"toolName\":\"grep_search\",\"input\":{\"pattern\":\"needle\"}}";
+        for (var ctx : List.of(externalWorkspaceContext(), context())) {
+            var admitted = admission.admit(ctx, record(grepPayload, Map.of("dispatchMode", "deferred")),
+                    false, grepPayload);
+            assertEquals("grep_search", admitted.payload().get("toolName"));
+            assertTrue(admitted.verified().readOnly());
+        }
+        verify(executions, never()).settlePrepared(any(), any(), any());
+
+        String unknown = "{\"toolName\":\"delete_file\",\"input\":{\"file_path\":\"a.txt\"}}";
+        for (var ctx : List.of(externalWorkspaceContext(), context())) {
+            var unknownRecord = record(unknown, Map.of("dispatchMode", "deferred"));
+            RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
+                    () -> admission.admit(ctx, unknownRecord, false, unknown));
+            assertEquals("runtime_payload_invalid", refusal.getCode());
+            verify(executions).settlePrepared(eq(unknownRecord), any(), any(Instant.class));
+        }
+
+        var v3GrepRecord = record(grepPayload);
+        RuntimeBrokerException v3Refusal = assertThrows(RuntimeBrokerException.class,
+                () -> admission.admit(context(), v3GrepRecord, true, grepPayload));
+        assertEquals("runtime_payload_invalid", v3Refusal.getCode());
+        verify(executions).settlePrepared(eq(v3GrepRecord), any(), any(Instant.class));
+    }
+
     private SessionContext extensionContext() {
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                 com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST,

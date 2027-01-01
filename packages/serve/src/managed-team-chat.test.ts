@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -38,10 +38,17 @@ function deferred<T>() {
 }
 
 function setup() {
+  const actors: Record<string, TeamUser> = {
+    alice: member,
+    second: member,
+    bob: { ...member, actorId: randomUUID(), username: 'bob' },
+    carol: { ...member, actorId: randomUUID(), username: 'carol' },
+    dave: { ...member, actorId: randomUUID(), username: 'dave' },
+    eve: { ...member, actorId: randomUUID(), username: 'eve' },
+  };
   const resolve = vi.fn((token: string): TeamUser | undefined => {
     if (token === 'admin') return { ...member, role: 'ADMIN' };
-    if (token === 'alice' || token === 'second') return member;
-    return undefined;
+    return actors[token];
   });
   const model = vi.fn<TeamTextModel>().mockResolvedValue('answer');
   const fetch = vi
@@ -53,6 +60,9 @@ function setup() {
           : { saved: true, extra: 'private' },
       ),
     );
+  const stderr = vi
+    .spyOn(process.stderr, 'write')
+    .mockImplementation(() => true);
   const chat = createTeamChat(() => ({ id: 'default', run: model }), resolve, {
     javaUrl: 'http://127.0.0.1:1234',
     signingKey: 'test',
@@ -78,7 +88,7 @@ function setup() {
       .post(`/team/workspaces/sessions/${route}`)
       .auth(token, { type: 'bearer' })
       .send(body);
-  return { ...chat, post, model, resolve, fetch, audit };
+  return { ...chat, post, model, resolve, fetch, audit, stderr };
 }
 
 afterEach(() => {
@@ -99,14 +109,29 @@ it('signs only the two scoped payloads and passes only plain messages to the mod
   );
   expect(
     fetch.mock.calls.map(([url, init]) => {
+      const headers = new Headers(init?.headers);
+      const path = new URL(String(url)).pathname;
+      const timestamp = headers.get('X-Qwen-Signature-Timestamp')!;
+      const body = Buffer.from(String(init?.body ?? ''));
+      const canonical = [
+        'qwen-broker-auth-v1',
+        'POST',
+        path,
+        '',
+        'tenant',
+        member.actorId,
+        timestamp,
+        createHash('sha256').update(body).digest('hex'),
+        '',
+      ].join('\n');
+      expect(headers.get('X-Qwen-Tenant-Id')).toBe('tenant');
+      expect(headers.get('X-Qwen-Actor-Id')).toBe(member.actorId);
+      expect(headers.get('X-Qwen-Signature')).toBe(
+        `v1=${createHmac('sha256', 'test').update(canonical).digest('hex')}`,
+      );
       expect(init).toMatchObject({
         method: 'POST',
         redirect: 'error',
-        headers: {
-          'X-Qwen-Actor-Id': member.actorId,
-          'X-Qwen-Tenant-Id': 'tenant',
-          'X-Qwen-Signature': expect.stringMatching(/^v1=/),
-        },
       });
       return [String(url), JSON.parse(String(init?.body))];
     }),
@@ -148,6 +173,26 @@ it('rejects non-members, invalid scopes, extra fields and overlong UTF-16 input'
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it('rejects lone surrogates and Java whitespace on input before inference and on reply before commit', async () => {
+  const { post, fetch, model } = setup();
+  for (const text of ['\ud800', '\u001c', '\u001c \u001f']) {
+    await post('chat', { ...scope, text }).expect(400, {
+      error: 'invalid_input',
+    });
+  }
+  expect(model).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  for (const reply of ['\ud800', '\u001c', '\u001c \u001f']) {
+    model.mockResolvedValueOnce(reply);
+    await post('chat', input).expect(502, { error: 'chat_failed' });
+  }
+  expect(model).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(
+    fetch.mock.calls.every(([url]) => String(url).endsWith('chat-context')),
+  ).toBe(true);
+});
+
 it('locks the session and requires the exact login and scope to cancel even a late model result', async () => {
   const { post, model, fetch } = setup();
   const pending = deferred<string>();
@@ -172,6 +217,7 @@ it('locks the session and requires the exact login and scope to cancel even a la
   await post('cancel', scope).expect(200, { cancelled: true });
   expect(signal.aborted).toBe(true);
   pending.resolve('late');
+  await new Promise((resolve) => setTimeout(resolve, 0));
   expect(await running).toBe(409);
   expect(fetch).toHaveBeenCalledOnce();
   await post('chat', input).expect(200);
@@ -191,6 +237,32 @@ it('drops the oldest complete pairs when long replies exceed the wire budget', a
   ]);
 });
 
+it('keeps context when the history tail is not an assistant-paired pair and fails closed when it cannot fit', async () => {
+  const { post, model, fetch } = setup();
+  const tail = [
+    { role: 'user', content: 'first' },
+    { role: 'assistant', content: 'reply' },
+    { role: 'user', content: 'latest question' },
+  ];
+  fetch.mockResolvedValueOnce(Response.json({ version: 'v1', messages: tail }));
+  await post('chat', input).expect(200);
+  expect(model.mock.calls[0][0]).toEqual([
+    ...tail,
+    { role: 'user', content: input.text },
+  ]);
+  fetch.mockReset();
+  model.mockClear();
+  fetch.mockResolvedValueOnce(
+    Response.json({
+      version: 'v1',
+      messages: [{ role: 'user', content: 'x'.repeat(130_000) }],
+    }),
+  );
+  await post('chat', input).expect(502, { error: 'chat_failed' });
+  expect(model).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
 it('cancels only a removed model for the affected member', async () => {
   const { post, model, revokeModels, fetch } = setup();
   const pending = deferred<string>();
@@ -203,12 +275,12 @@ it('cancels only a removed model for the affected member', async () => {
   revokeModels(member.actorId, []);
   expect(model.mock.calls[0][1].aborted).toBe(true);
   pending.resolve('late');
-  expect(await running).toBe(409);
+  expect(await running).toBe(401);
   expect(fetch).toHaveBeenCalledOnce();
 });
 
-it('only cancels the specific login on logout', async () => {
-  const { post, model, logout } = setup();
+it('only aborts the specific login on logout and never commits a late model reply', async () => {
+  const { post, model, fetch, logout } = setup();
   const pending = deferred<string>();
   model.mockReturnValue(pending.promise);
   const running = post('chat', input).then((r) => r.status);
@@ -218,7 +290,9 @@ it('only cancels the specific login on logout', async () => {
   logout('alice');
   expect(model.mock.calls[0][1].aborted).toBe(true);
   pending.resolve('late');
-  expect(await running).toBe(409);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(await running).toBe(401);
+  expect(fetch).toHaveBeenCalledOnce();
 });
 
 it('rechecks identity before dispatch and again before commit', async () => {
@@ -247,11 +321,12 @@ it('aborts context reads on matching workspace revocation only', async () => {
   revoke(member.actorId, 'ws');
   expect(signal?.aborted).toBe(true);
   pending.resolve(Response.json(history));
-  expect(await running).toBe(409);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(await running).toBe(401);
   expect(model).not.toHaveBeenCalled();
 });
 
-it('caps all sessions, aborts pending models on close and stops admission', async () => {
+it('caps chats per actor before the global cap and aborts pending models on close', async () => {
   const { post, model, close, fetch } = setup();
   model.mockImplementation(
     (_messages, signal) =>
@@ -259,20 +334,41 @@ it('caps all sessions, aborts pending models on close and stops admission', asyn
         signal.addEventListener('abort', () => reject(new Error('private')));
       }),
   );
-  const running = Promise.all(
-    Array.from({ length: 8 }, () =>
-      post('chat', { ...input, sessionId: randomUUID() }).then((r) => r.status),
+  const running = [
+    post('chat', { ...input, sessionId: randomUUID() }, 'alice').then(
+      (r) => r.status,
     ),
+    post('chat', { ...input, sessionId: randomUUID() }, 'alice').then(
+      (r) => r.status,
+    ),
+  ];
+  await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(2));
+  await post('chat', { ...input, sessionId: randomUUID() }, 'alice').expect(
+    429,
   );
+  for (const token of ['bob', 'carol', 'dave']) {
+    running.push(
+      post('chat', { ...input, sessionId: randomUUID() }, token).then(
+        (r) => r.status,
+      ),
+    );
+  }
+  for (const token of ['bob', 'carol', 'dave']) {
+    running.push(
+      post('chat', { ...input, sessionId: randomUUID() }, token).then(
+        (r) => r.status,
+      ),
+    );
+  }
   await vi.waitFor(() => expect(model).toHaveBeenCalledTimes(8));
-  await post('chat', input).expect(429);
-  close();
-  expect(await running).toEqual(Array(8).fill(409));
-  await post('chat', input).expect(503);
+  await post('chat', { ...input, sessionId: randomUUID() }, 'eve').expect(429);
+  await close();
+  expect(await Promise.all(running)).toEqual(Array(8).fill(503));
   expect(fetch).toHaveBeenCalledTimes(8);
+  await post('chat', { ...input, sessionId: randomUUID() }, 'eve').expect(503);
 });
 
-it('aborts the model on client disconnect', async () => {
+it('aborts the model on client disconnect without committing a late reply', async () => {
   const { post, model, fetch } = setup();
   const pending = deferred<string>();
   model.mockReturnValue(pending.promise);
@@ -282,10 +378,11 @@ it('aborts the model on client disconnect', async () => {
   req.abort();
   await vi.waitFor(() => expect(model.mock.calls[0][1].aborted).toBe(true));
   pending.resolve('late');
+  await new Promise((resolve) => setTimeout(resolve, 20));
   expect(fetch).toHaveBeenCalledOnce();
 });
 
-it('does not claim cancellation or interrupt an in-flight commit', async () => {
+it('does not claim cancellation or interrupt an in-flight commit but close drains it', async () => {
   const { post, fetch, revoke, close } = setup();
   const pending = deferred<Response>();
   fetch
@@ -295,10 +392,65 @@ it('does not claim cancellation or interrupt an in-flight commit', async () => {
   await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   await post('cancel', scope).expect(409);
   revoke(member.actorId);
-  close();
+  let drained = false;
+  const closing = close().then(() => {
+    drained = true;
+  });
+  await post('chat', { ...input, sessionId: randomUUID() }).expect(503);
+  await Promise.resolve();
+  expect(drained).toBe(false);
   expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(false);
   pending.resolve(Response.json({ saved: true }));
   expect(await running).toBe(200);
+  await closing;
+  expect(drained).toBe(true);
+});
+
+it('applies a 15 second timeout signal to backend context and commit requests', async () => {
+  const { post, fetch, model } = setup();
+  const timeout = new AbortController();
+  const spy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
+  fetch.mockImplementation(async (url, init) => {
+    if (String(url).endsWith('chat-context')) return Response.json(history);
+    return new Promise<Response>((_resolve, reject) => {
+      if (init?.signal?.aborted) {
+        reject(new DOMException('aborted', 'AbortError'));
+        return;
+      }
+      init?.signal?.addEventListener('abort', () =>
+        reject(new DOMException('aborted', 'AbortError')),
+      );
+    });
+  });
+  const running = post('chat', input).then((r) => r.status);
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  expect(spy).toHaveBeenCalledWith(15000);
+  expect(model).toHaveBeenCalledOnce();
+  timeout.abort();
+  expect(await running).toBe(502);
+});
+
+it('logs prompt-free stage diagnostics for genuine failures', async () => {
+  const { post, fetch, model, stderr } = setup();
+  fetch.mockResolvedValueOnce(
+    Response.json({
+      version: 'v1',
+      messages: [{ role: 'system', content: 'private prompt' }],
+    }),
+  );
+  await post('chat', { ...scope, text: 'secret prompt' }).expect(502, {
+    error: 'chat_failed',
+  });
+  expect(model).not.toHaveBeenCalled();
+  model.mockRejectedValueOnce(new Error('private prompt'));
+  await post('chat', { ...scope, text: 'secret prompt' }).expect(502, {
+    error: 'chat_failed',
+  });
+  const logs = stderr.mock.calls.map(([line]) => String(line)).join('\n');
+  expect(logs).toContain('stage=parse');
+  expect(logs).toContain('stage=model');
+  expect(logs).not.toContain('secret prompt');
+  expect(logs).not.toContain('private prompt');
 });
 
 it('fails closed on invalid history, backend conflicts, model errors and invalid receipts', async () => {

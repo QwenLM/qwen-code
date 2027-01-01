@@ -14,7 +14,7 @@ Run `QWEN_TEAM_CHAT_PORT=11434 QWEN_TEAM_CHAT_MODEL=local-model qwen serve --man
 
 The gateway signs context and commit requests as the authenticated member. Java checks exact scope, ownership, active private state and grant at both boundaries. Do not hold a transaction across inference. Save a successful pair atomically. The isolated Node client only sends bounded text and the fixed model to loopback, without invoking the Harness or inheriting provider credentials. The browser cannot set an endpoint or model. Cancel pending work on disconnect, sign-out and grant loss. Do not report successful cancellation after commit starts. Record outcomes, not prompts, in the existing audit buffer.
 
-Java returns `canChat` in the session list and after each change to sharing. The gateway removes it unless chat is enabled and the caller is a member. If cancellation returns 404 or 409, keep the draft and block sending until the latest transcript loads successfully.
+Java returns `canChat` in the session list and after each change to sharing. The gateway removes it unless chat is enabled and the caller is a member. Closed or shared sessions return 409 instead of 404 so the browser refreshes the transcript instead of treating the session as revoked. If cancellation returns 404 or 409, keep the draft and block sending until the latest transcript loads successfully. Failed or ambiguous chat requests reconcile against the latest transcript and clear the draft only once the turn is confirmed committed.
 
 ## Acceptance
 

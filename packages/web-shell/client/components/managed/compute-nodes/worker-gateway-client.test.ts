@@ -511,6 +511,7 @@ describe('worker-gateway-client', () => {
       allowedRootsLabel: [['/srv/ws']],
       nodeActionUnsupported: ['drain'],
       workspacesTitle: [2],
+      sessionModeExternalUserControls: [{ terminal: true, userShell: false }],
       placementSelected: ['node-1'],
       placementScore: [0.5],
       placementIneligible: ['offline'],

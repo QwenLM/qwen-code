@@ -102,7 +102,7 @@ public final class WorkspaceGitWitness {
 
     public boolean verify(Entry entry, Map<String, Object> proof) {
         Attempt attempt = active.get();
-        if (attempt == null || entry == null || entry.data() == null || proof == null || entry.cloneJob()
+        if (attempt == null || entry == null || entry.data() == null || proof == null || !entry.checkoutWrite()
                 || !"running".equals(entry.state()) || !(entry.data().get("evidence") instanceof Map<?, ?> facts)) {
             return false;
         }

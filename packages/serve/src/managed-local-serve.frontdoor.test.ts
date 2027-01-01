@@ -569,6 +569,10 @@ describe('runManagedLocalServe front-door parity', () => {
         'QWEN_MANAGED_AGENT_SECURITY_PROFILE',
         team ? undefined : 'trusted-local',
       );
+      if (team) {
+        vi.stubEnv('QWEN_TEAM_CHAT_PORT', '11434');
+        vi.stubEnv('QWEN_TEAM_CHAT_MODEL', 'local-model');
+      }
       const directory = await realpath(
         await mkdtemp(path.join(os.tmpdir(), 'managed-admission-address-')),
       );
@@ -640,6 +644,7 @@ describe('runManagedLocalServe front-door parity', () => {
             expect.objectContaining({
               resolve: expect.any(Function),
               router: expect.anything(),
+              closeChat: expect.any(Function),
             }),
           );
         }
@@ -708,6 +713,16 @@ describe('runManagedLocalServe front-door parity', () => {
     ).rejects.toThrow(/directory does not exist/u);
 
     expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+    expect(mocks.openState).not.toHaveBeenCalled();
+    expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('fails fast on invalid team chat environment before opening state', async () => {
+    vi.stubEnv('QWEN_TEAM_CHAT_PORT', '1023');
+    vi.stubEnv('QWEN_TEAM_CHAT_MODEL', 'local-model');
+    await expect(
+      runManagedLocalServe({ port: 0, team: true, managedOnly: true }),
+    ).rejects.toThrow(/^invalid_input$/u);
     expect(mocks.openState).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
@@ -1707,6 +1722,8 @@ describe('runManagedLocalServe front-door parity', () => {
       ) as Record<string, unknown>;
       expect(springJson).toMatchObject({
         'qwen.managed-agent.harness.external-workspace-shell-enabled': true,
+        'qwen.managed-agent.runtime-broker.external-user-shell': false,
+        'qwen.managed-agent.runtime-broker.external-web-terminal': false,
         'qwen.managed-agent.tool-publication.enabled': true,
         'qwen.managed-agent.object-storage.enabled': false,
       });

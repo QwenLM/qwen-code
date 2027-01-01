@@ -115,7 +115,13 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
       admin ? get<{ users: User[] }>('/team/users') : { users: [] },
     ])
       .then(([usage, { users }]) => {
-        if (usage.month !== month) throw new Error();
+        if (
+          usage.month !== month ||
+          !Array.isArray(usage.rows) ||
+          !Array.isArray(usage.budgets) ||
+          !Array.isArray(users)
+        )
+          throw new Error();
         if (!signal.aborted)
           setData({
             ...usage,
@@ -149,6 +155,7 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
         },
         body: JSON.stringify({ actorId: target || null, tokens }),
         redirect: 'error',
+        cache: 'no-store',
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
@@ -264,7 +271,7 @@ function UsagePanel({ token, admin, onUnauthorized }: Props) {
           <label className="grid min-w-0 flex-1 basis-36 gap-1">
             {copy.budgetFor}
             <select
-              className="h-8 min-w-0 rounded-lg border border-input bg-background px-2"
+              className="h-8 min-w-0 rounded-lg border border-input bg-background px-2 text-foreground focus-visible:outline-ring"
               disabled={saving}
               value={target}
               onChange={(e) => {
