@@ -143,7 +143,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { ModelChannel } from './ModelChannel';
-import { RunningRingIcon } from './sidebar/SessionStatusIcon';
+import { RunningRingIcon } from './ui/running-ring';
 import { useModelChannelsEnabled } from '../ModelChannelsEnabledContext';
 import { channelKeyIf } from '../utils/model-channel';
 import { useModelShortcuts } from './model-shortcuts';

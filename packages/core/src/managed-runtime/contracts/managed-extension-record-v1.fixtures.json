@@ -25,6 +25,7 @@
     "monitor_run",
     "goal_state",
     "todo_state",
+    "rules_state",
     "plan_mode",
     "team_state",
     "team_task",

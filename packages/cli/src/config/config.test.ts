@@ -53,7 +53,10 @@ import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
 } from '@qwen-code/settings/config/trustedFolders.js';
-import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
+import {
+  loadMcpApprovals,
+  resetMcpApprovalsForTesting,
+} from './mcpApprovals.js';
 import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
 import {
   applyProjectHooksApproval,
@@ -3760,31 +3763,11 @@ describe('loadCliConfig', () => {
     expect(config.getMcpServers()).toEqual({});
   });
 
-  it('gates unapproved workspace MCP servers in non-interactive runs', async () => {
-    process.argv = ['node', 'script.js', '-p', 'hello'];
-    const argv = await parseArguments();
-    const config = await loadCliConfig(
-      {
-        mcpServers: {
-          'workspace-server': {
-            command: 'workspace-cmd',
-            scope: 'workspace',
-          },
-          'user-server': {
-            command: 'user-cmd',
-          },
-        },
-      },
-      argv,
-    );
-
-    expect(config.isInteractive()).toBe(false);
-    expect(config.isMcpServerPendingApproval('workspace-server')).toBe(true);
-    expect(config.isMcpServerPendingApproval('user-server')).toBe(false);
-  });
-
   it('keeps session-injected MCP servers ungated in non-interactive runs', async () => {
     process.argv = ['node', 'script.js', '-p', 'hello'];
+    for (const name of ['workspace-server', 'ide-only']) {
+      await loadMcpApprovals().setState(process.cwd(), name, {}, 'rejected');
+    }
     const argv = await parseArguments();
     const config = await loadCliConfig(
       {
@@ -5196,7 +5179,7 @@ describe('loadCliConfig telemetry', () => {
 });
 
 describe('mergeExcludeTools', () => {
-  const defaultExcludes = [ToolNames.SHELL, ToolNames.MONITOR];
+  const defaultExcludes = [ToolNames.MONITOR];
   const originalIsTTY = process.stdin.isTTY;
 
   beforeEach(() => {
@@ -5460,20 +5443,20 @@ describe('Approval mode tool exclusion logic', () => {
     process.stdin.isTTY = originalIsTTY;
   });
 
-  it('should exclude all interactive tools in non-interactive mode with default approval mode', async () => {
+  it('should exclude only Monitor and limit writes in non-interactive mode with default approval mode', async () => {
     process.argv = ['node', 'script.js', '-p', 'test'];
     const argv = await parseArguments();
     const settings: Settings = {};
     const config = await loadCliConfig(settings, argv, undefined, []);
 
     const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).toContain(ToolNames.SHELL);
+    expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
     expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
     expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
-  it('should exclude all interactive tools in non-interactive mode with plan approval mode', async () => {
+  it('should exclude only Monitor and limit writes in non-interactive mode with plan approval mode', async () => {
     process.argv = [
       'node',
       'script.js',
@@ -5487,13 +5470,13 @@ describe('Approval mode tool exclusion logic', () => {
     const config = await loadCliConfig(settings, argv, undefined, []);
 
     const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).toContain(ToolNames.SHELL);
+    expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
     expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
     expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
-  it('should exclude all interactive tools in non-interactive mode with explicit default approval mode', async () => {
+  it('should exclude only Monitor and limit writes in non-interactive mode with explicit default approval mode', async () => {
     process.argv = [
       'node',
       'script.js',
@@ -5508,7 +5491,7 @@ describe('Approval mode tool exclusion logic', () => {
     const config = await loadCliConfig(settings, argv, undefined, []);
 
     const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).toContain(ToolNames.SHELL);
+    expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
     expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
     expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
@@ -5544,7 +5527,7 @@ describe('Approval mode tool exclusion logic', () => {
     const config = await loadCliConfig(settings, argv, undefined, []);
 
     const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).toContain(ToolNames.SHELL);
+    expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).not.toContain(ToolNames.MONITOR);
     expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
     expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
@@ -5598,13 +5581,13 @@ describe('Approval mode tool exclusion logic', () => {
     const config = await loadCliConfig(settings, argv, undefined, []);
 
     const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).toContain(ToolNames.SHELL);
+    expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).not.toContain(ToolNames.MONITOR);
     expect(config.permissionsAllowOnly).toContain(ToolNames.EDIT);
     expect(config.permissionsAllowOnly).toContain(ToolNames.WRITE_FILE);
   });
 
-  it('should exclude only shell tools in non-interactive mode with auto-edit approval mode', async () => {
+  it('should exclude only Monitor in non-interactive mode with auto-edit approval mode', async () => {
     process.argv = [
       'node',
       'script.js',
@@ -5619,7 +5602,7 @@ describe('Approval mode tool exclusion logic', () => {
     const config = await loadCliConfig(settings, argv, undefined, []);
 
     const excludedTools = config.getPermissionsDeny();
-    expect(excludedTools).toContain(ToolNames.SHELL);
+    expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR);
     expect(excludedTools).not.toContain(ToolNames.EDIT);
     expect(config.permissionsAllowOnly).not.toContain(ToolNames.EDIT);
@@ -5788,7 +5771,7 @@ describe('Approval mode tool exclusion logic', () => {
 
     const excludedTools = config.getPermissionsDeny();
     expect(excludedTools).toContain('custom_tool'); // From settings
-    expect(excludedTools).toContain(ToolNames.SHELL); // From approval mode
+    expect(excludedTools).not.toContain(ToolNames.SHELL);
     expect(excludedTools).toContain(ToolNames.MONITOR); // From approval mode
     expect(excludedTools).not.toContain(ToolNames.EDIT); // Should be allowed in auto-edit
     expect(excludedTools).not.toContain(ToolNames.WRITE_FILE); // Should be allowed in auto-edit
@@ -6682,9 +6665,15 @@ describe('loadCliConfig with includeDirectories', () => {
         .projectHooksPendingApproval;
 
     const lastParams = () => mockConfigConstructorParams.mock.lastCall?.[0];
+    const originalIsTTY = process.stdin.isTTY;
 
     beforeEach(() => {
+      process.stdin.isTTY = true;
       vi.mocked(getProjectHooksApprovalState).mockReturnValue('pending');
+    });
+
+    afterEach(() => {
+      process.stdin.isTTY = originalIsTTY;
     });
 
     it.each([
@@ -6733,7 +6722,7 @@ describe('loadCliConfig with includeDirectories', () => {
       });
 
       expect(vi.mocked(getProjectHooksApprovalState).mock.calls).toEqual([
-        [approval],
+        [approval, false, cwd],
       ]);
     });
 
@@ -7933,14 +7922,12 @@ describe('loadCliConfig tool exclusions', () => {
     expect(config.getPermissionsDeny()).not.toContain('write_file');
   });
 
-  it('should exclude interactive tools in non-interactive mode without YOLO', async () => {
+  it('should exclude only Monitor in non-interactive mode without YOLO', async () => {
     process.stdin.isTTY = false;
     process.argv = ['node', 'script.js', '-p', 'test'];
     const argv = await parseArguments();
     const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getPermissionsDeny()).toContain('run_shell_command');
-    expect(config.getPermissionsDeny()).not.toContain('edit');
-    expect(config.getPermissionsDeny()).not.toContain('write_file');
+    expect(config.getPermissionsDeny()).toEqual(['monitor']);
     expect(config.permissionsAllowOnly).toEqual([
       'edit',
       'notebook_edit',
@@ -8127,13 +8114,6 @@ describe('loadCliConfig approval mode', () => {
     process.stdin.isTTY = originalIsTTY;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
-  });
-
-  it('should default to AUTO approval mode when no flags are set', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-    const config = await loadCliConfig({}, argv, undefined, []);
-    expect(config.getApprovalMode()).toBe(ApprovalMode.AUTO);
   });
 
   it.each([

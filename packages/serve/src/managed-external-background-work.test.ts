@@ -117,9 +117,15 @@ describe.skipIf(process.platform === 'win32')(
         [bootFile, { ...boot, storage: { kind: 'external', ...registration } }],
       ] as const)
         await fs.writeFile(file, JSON.stringify(content), { mode: 0o600 });
-      // It closes the channel to its parent, which is the test runner here.
-      if (process.connected)
+      // It closes and unrefs the channel to its parent, which is the test
+      // runner here; releasing the runner's IPC handle lets the worker exit
+      // before vitest reads its results (EPIPE).
+      if (process.connected) {
         vi.spyOn(process, 'disconnect').mockImplementation(() => {});
+        if (process.channel) {
+          vi.spyOn(process.channel, 'unref').mockImplementation(() => {});
+        }
+      }
       const before = process.listeners('SIGTERM');
       const line = new Promise<string>((resolve) => {
         vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
