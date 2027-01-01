@@ -4085,6 +4085,9 @@ export function App({
   >(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [forceMobileDrawer, setForceMobileDrawer] = useState(false);
+  const [retargetSentKeys, setRetargetSentKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const closeMobileDrawer = useCallback(() => {
     setMobileDrawerOpen(false);
     setForceMobileDrawer(false);
@@ -30863,17 +30866,30 @@ export function App({
                         connectionCapabilities={connection.capabilities}
                         connectionWorkspaceCwd={connection.workspaceCwd}
                         queuedPrompts={queuedPrompts}
+                        sentKeys={retargetSentKeys}
+                        onSentChange={(key, sent) =>
+                          setRetargetSentKeys((previous) => {
+                            if (previous.has(key) === sent) return previous;
+                            const next = new Set(previous);
+                            if (sent) next.add(key);
+                            else next.delete(key);
+                            return next;
+                          })
+                        }
                         onSendSyncFollowUp={(id, prompt, onAdmitted, onRemoved) =>
                           dispatchRetarget({
                             t, id, workspaceCwd: connection.workspaceCwd, current: connectionRef.current,
                             blocked: !canSync(),
                             busy: streamingStateRef.current !== 'idle' || sessionHasActivePromptRef.current,
-                            queueBlocked: Boolean(prepareSubmitRef.current || onSubmitBeforeRef.current),
+                            queueBlocked: Boolean(onSubmitBeforeRef.current),
                             enqueue: () => rawEnqueuePrompt(prompt, undefined, undefined, undefined,
-                              undefined, onAdmitted, prompt, undefined, undefined, onRemoved),
+                              undefined, onAdmitted, prompt, undefined, undefined, onRemoved,
+                              { restoreOnFailure: false }),
                             send: (admit) => sendPrompt(prompt, undefined, undefined, {
                               ownerRef: { current: sessionOwnerGuard.capture() },
-                              suppressInputHistory: true, onAdmitted: admit,
+                              suppressInputHistory: true,
+                              skipPrepareSubmit: true,
+                              onAdmitted: admit,
                             }),
                           })}
                       />

@@ -192,7 +192,9 @@ export async function dispatchRetarget(options: {
     throw new Error(refused);
   }
   if (options.busy) {
-    if (options.queueBlocked) throw new Error(refused);
+    if (options.queueBlocked) {
+      throw new Error(t('sidebar.stackSync.queueBlocked'));
+    }
     if (options.enqueue() === false) throw new Error(refused);
     return 'queued';
   }
@@ -229,6 +231,8 @@ interface RetargetDispatch {
   queuedPrompts?: readonly QueueItem[];
   connectionCapabilities?: DaemonConnectionState['capabilities'];
   connectionWorkspaceCwd?: string;
+  sentKeys?: ReadonlySet<string>;
+  onSentChange?: (key: string, sent: boolean) => void;
   onSendSyncFollowUp: (
     id: string,
     prompt: string,
@@ -318,10 +322,20 @@ function RetargetBar({
   queuedPrompts,
   connectionCapabilities,
   connectionWorkspaceCwd,
+  sentKeys,
+  onSentChange,
   onSendSyncFollowUp,
-}: RetargetDispatch & { client: DaemonClient; session: DaemonSessionSummary }) {
+}: RetargetDispatch & {
+  client: DaemonClient;
+  session: DaemonSessionSummary;
+  sentKeys?: ReadonlySet<string>;
+  onSentChange?: (key: string, sent: boolean) => void;
+}) {
   const sessions = useStackSessions(client, session);
   const { t } = useI18n();
+  const [localSentKeys, setLocalSentKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const pending = useMemo(
     () => pendingRetarget(sessions, session),
     [sessions, session],
@@ -345,6 +359,45 @@ function RetargetBar({
   }, []);
   const checking = verification === 'checking';
   const phase = request?.phase;
+  const decision = request?.decision ?? pending;
+  const decisionKey = decision
+    ? JSON.stringify([
+        session.workspaceCwd,
+        session.sessionId,
+        decision.repo,
+        decision.upstreamPr.number,
+        decision.targetPr.number,
+        decision.from,
+        decision.to,
+      ])
+    : undefined;
+  const decisionSent =
+    decisionKey !== undefined &&
+    (sentKeys !== undefined
+      ? sentKeys.has(decisionKey)
+      : localSentKeys.has(decisionKey));
+  const sentKeysRef = useRef(sentKeys);
+  sentKeysRef.current = sentKeys;
+  const onSentChangeRef = useRef(onSentChange);
+  onSentChangeRef.current = onSentChange;
+  const decisionKeyRef = useRef<string | undefined>(decisionKey);
+  decisionKeyRef.current = decisionKey;
+  const updateDecisionSent = useCallback((sent: boolean) => {
+    const key = decisionKeyRef.current;
+    if (!key) return;
+    if (sentKeysRef.current !== undefined) {
+      if (sentKeysRef.current.has(key) === sent) return;
+      onSentChangeRef.current?.(key, sent);
+      return;
+    }
+    setLocalSentKeys((previous) => {
+      if (previous.has(key) === sent) return previous;
+      const next = new Set(previous);
+      if (sent) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
   const workspace = useOptionalWorkspaceRuntime();
   const { refreshWorkspace } = useSessionCatalogController(client);
   const capabilities = workspace?.capabilities;
@@ -592,8 +645,11 @@ function RetargetBar({
         );
     target?.focus();
   }, [phase]);
+  useEffect(() => {
+    if (phase === 'failed') updateDecisionSent(false);
+    else if (phase && phase !== 'sending') updateDecisionSent(true);
+  }, [phase, decisionKey, updateDecisionSent]);
 
-  const decision = request?.decision ?? pending;
   if (!decision) return null;
   const { upstreamPr, targetPr, from, to, lifecycle, repo } = decision;
   const sameAction =
@@ -794,6 +850,7 @@ function RetargetBar({
               disabled={checking}
               onClick={() => {
                 captureFocus();
+                updateDecisionSent(false);
                 setRequest(undefined);
               }}
             >
@@ -811,6 +868,7 @@ function RetargetBar({
                 variant="outline"
                 onClick={() => {
                   captureFocus();
+                  updateDecisionSent(false);
                   setRequest(undefined);
                 }}
               >
@@ -832,6 +890,8 @@ function RetargetBar({
           downstream={{ target: session, lifecycle }}
           retarget={decision}
           queuedPrompts={queuedPrompts}
+          retargetSent={decisionSent}
+          onRetargetSentChange={updateDecisionSent}
           extraCount={0}
           onSendSyncFollowUp={send}
         />
@@ -915,17 +975,27 @@ function StackSyncPanel({
   onSent,
   retarget,
   queuedPrompts,
+  retargetSent,
+  onRetargetSentChange,
 }: RetargetDispatch & {
   retarget?: ReturnType<typeof pendingRetarget>;
   downstream: StackDownstream;
   extraCount: number;
   compact?: boolean;
   onSent?: () => void;
+  retargetSent?: boolean;
+  onRetargetSentChange?: (sent: boolean) => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
-  const [sent, setSent] = useState(false);
+  const [localSent, setLocalSent] = useState(false);
+  const sent =
+    retarget && retargetSent !== undefined ? retargetSent : localSent;
+  const setSent = (value: boolean) => {
+    setLocalSent(value);
+    if (retarget) onRetargetSentChange?.(value);
+  };
   const [error, setError] = useState<string | undefined>(undefined);
   const sendingRef = useRef(false);
   const { lifecycle, target } = downstream;
@@ -940,15 +1010,24 @@ function StackSyncPanel({
   // ellipsized text: a narrow header truncates the visible label first, and
   // `compact` renders no text at all.
   const countSuffix = extraCount > 0 ? ` +${extraCount}` : '';
-  const panelHeading = dependencyOnly
-    ? stateLabel
-    : t('sidebar.stackSync.action');
-  const instruction = retarget
-    ? `First verify ${retarget.repo} PR #${retarget.targetPr.number} is open on this checkout, still targets ${retarget.from}, and #${retarget.upstreamPr.number} merged into ${retarget.to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.\n\n${prompt}`
+  const panelHeading = retarget
+    ? t('sidebar.stackSync.retargetTo', { branch: retarget.to })
+    : dependencyOnly
+      ? stateLabel
+      : t('sidebar.stackSync.action');
+  const retargetHeader = retarget
+    ? `First verify ${retarget.repo} PR #${retarget.targetPr.number} is open on this checkout, still targets ${retarget.from}, and #${retarget.upstreamPr.number} merged into ${retarget.to}. Stop on mismatch or uncertainty. Preserve only this PR's changes even after a squash merge. Check downstream dependencies. Do not merge or delete branches. Verify the final remote base, diff and CI.`
+    : undefined;
+  const instruction = retargetHeader
+    ? `${retargetHeader}\n\n${prompt}`
     : prompt;
   const [queuedInstruction, setQueuedInstruction] = useState<string>();
   const queued = queuedPrompts?.some(
-    (item) => item.text === instruction || item.text === queuedInstruction,
+    (item) =>
+      item.text === instruction ||
+      item.text === queuedInstruction ||
+      (retargetHeader !== undefined &&
+        item.text.startsWith(`${retargetHeader}\n\n`)),
   );
   const receipt = queued
     ? t('queue.midTurnQueued')

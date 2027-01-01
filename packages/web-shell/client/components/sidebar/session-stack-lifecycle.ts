@@ -765,6 +765,23 @@ function branchRefToken(value: string | undefined): string {
   return trimmed ? refToken(shortBranchName(trimmed)) : '';
 }
 
+function upstreamChainCycles(
+  sessions: readonly StackSession[],
+  target: StackSession,
+  upstream: StackSession,
+): boolean {
+  const seen = new Set<string>();
+  let current: StackSession | undefined = upstream;
+  while (current) {
+    if (current.sessionId === target.sessionId || seen.has(current.sessionId)) {
+      return true;
+    }
+    seen.add(current.sessionId);
+    current = resolveUpstreamEdge(sessions, current)?.upstream;
+  }
+  return false;
+}
+
 export function pendingRetarget(
   sessions: readonly StackSession[],
   target: StackSession,
@@ -782,6 +799,7 @@ export function pendingRetarget(
   const repo = prRepoKey(targetPr);
   const from = branchRefToken(targetPr.baseRefName);
   const to = branchRefToken(upstreamPr.baseRefName);
+  const targetHead = branchRefToken(targetPr.headRefName);
   if (
     !repo ||
     repo !== prRepoKey(upstreamPr) ||
@@ -789,7 +807,9 @@ export function pendingRetarget(
     !to ||
     from === to ||
     from !== branchRefToken(upstreamPr.headRefName) ||
-    targetPr.number === upstreamPr.number
+    (targetHead !== '' && to === targetHead) ||
+    targetPr.number === upstreamPr.number ||
+    upstreamChainCycles(sessions, target, lifecycle.upstream)
   )
     return;
   return { lifecycle, from, to, repo, upstreamPr, targetPr };

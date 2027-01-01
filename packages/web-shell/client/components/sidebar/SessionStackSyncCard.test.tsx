@@ -104,6 +104,7 @@ function renderCard(
     withWorkspace?: boolean;
     retarget?: boolean;
     queuedPrompts?: { text: string }[];
+    sentKeys?: ReadonlySet<string>;
   } = {},
 ) {
   const container = document.createElement('div');
@@ -123,6 +124,7 @@ function renderCard(
               session={nextSession}
               client={{} as never}
               queuedPrompts={overrides.queuedPrompts}
+              sentKeys={overrides.sentKeys}
               onSendSyncFollowUp={onSendSyncFollowUp}
             />
           ) : (
@@ -220,7 +222,7 @@ describe('dispatchRetarget', () => {
     }
     await expect(
       dispatchRetarget({ ...options, queueBlocked: true }),
-    ).rejects.toThrow(refused);
+    ).rejects.toThrow('sidebar.stackSync.queueBlocked');
     await expect(
       dispatchRetarget({
         ...options,
@@ -796,5 +798,35 @@ describe('SessionRetargetBar retarget state', () => {
       rerender({ ...downstream, prs });
       expect(container.textContent).toBe('');
     }
+  });
+
+  it('keeps a persisted decision receipt without re-offering confirm', () => {
+    const { upstream, downstream } = makeStack();
+    upstream.prs = [
+      pr(11, { state: 'merged', headRefName: 'feat/up', baseRefName: 'main' }),
+    ];
+    catalog.sessions = [upstream, downstream];
+    const sentKeys = new Set([
+      JSON.stringify([
+        '/repo',
+        'downstream-session',
+        'github.com/acme/widgets',
+        11,
+        12,
+        'feat/up',
+        'main',
+      ]),
+    ]);
+    const { container, button } = renderCard(downstream, {
+      retarget: true,
+      sentKeys,
+    });
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="session-retarget-trigger"]',
+    )!;
+    expect(trigger.getAttribute('aria-label')).toContain('Sync request sent');
+    act(() => trigger.click());
+    expect(button('session-stack-sync-confirm')).toBeNull();
+    expect(container.textContent).not.toContain('Retarget to main');
   });
 });

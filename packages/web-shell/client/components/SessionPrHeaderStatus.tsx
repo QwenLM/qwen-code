@@ -193,7 +193,7 @@ export function useHeaderPrSession({
   });
   const retargetSession = useMemo(
     () =>
-      mainView === 'chat' && !isChatEmptyState
+      (mainView === 'chat' || mainView === 'split') && !isChatEmptyState
         ? resolveHeaderPrSession(summary, sessionId, hasActivePrompt)
         : undefined,
     [mainView, isChatEmptyState, summary, sessionId, hasActivePrompt],

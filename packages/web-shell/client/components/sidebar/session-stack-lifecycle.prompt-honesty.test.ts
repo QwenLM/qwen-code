@@ -505,4 +505,48 @@ describe('retargeting a reused branch', () => {
       )?.to,
     ).toBe('release/1');
   });
+
+  it('hides a retarget whose destination is the target PR head branch', () => {
+    const upstream = session('up', {
+      prs: [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/up',
+          baseRefName: 'feat/down',
+        }),
+      ],
+    });
+    const childTarget = session('down', {
+      prs: [pr(12, { headRefName: 'feat/down', baseRefName: 'feat/up' })],
+    });
+    expect(
+      deriveStackLifecycle([upstream, childTarget], childTarget)?.state,
+    ).toBe('upstream-merged-retarget');
+    expect(
+      pendingRetarget([upstream, childTarget], childTarget),
+    ).toBeUndefined();
+  });
+
+  it('hides a retarget when the upstream chain cycles back to the target', () => {
+    const childTarget = session('t', {
+      prs: [pr(12, { headRefName: 'feat/t', baseRefName: 'feat/a' })],
+    });
+    const upstreamA = session('a', {
+      prs: [
+        pr(11, {
+          state: 'merged',
+          headRefName: 'feat/a',
+          baseRefName: 'feat/b',
+        }),
+      ],
+    });
+    const upstreamB = session('b', {
+      prs: [pr(13, { headRefName: 'feat/b', baseRefName: 'feat/t' })],
+    });
+    const sessions = [upstreamA, upstreamB, childTarget];
+    expect(deriveStackLifecycle(sessions, childTarget)?.state).toBe(
+      'upstream-merged-retarget',
+    );
+    expect(pendingRetarget(sessions, childTarget)).toBeUndefined();
+  });
 });
