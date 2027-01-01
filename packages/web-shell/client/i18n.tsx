@@ -2839,11 +2839,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.prWatchesNeedsHuman': (v) =>
     `PR watches · ${v?.count ?? 0} waiting for you`,
   'scheduledTasks.gate.notRunYet': 'gate not run yet',
-  'scheduledTasks.gate.unsupportedShort': 'Gate auto-trigger unsupported',
-  'scheduledTasks.gate.unsupportedNotice':
-    'Scheduled gate execution is not yet supported on this runtime. Automatic runs are paused without advancing the schedule; manual Run now still works.',
-  'scheduledTasks.delivery.unsupportedNotice':
-    'Channel delivery is not yet supported on this runtime. This task still runs on schedule, and results remain in the session without being sent to the channel.',
   'scheduledTasks.gate.neverDelivered': 'never',
   'scheduledTasks.gate.lastFailed': 'last run failed',
   'scheduledTasks.gate.lastBlocked': 'blocked',

@@ -2181,12 +2181,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'autofixPrWatches.noOwner': (v) =>
     `لا تشغّلها أي جلسة في Web Shell هذا. في جلسة ضمن مساحة عملها، ينظفها /autofix-pr stop ${v?.['pr'] ?? ''}، أو يعيد /autofix-pr resume ${v?.['pr'] ?? ''} تشغيلها.`,
   'scheduledTasks.gate.notRunYet': 'لم تعمل البوابة بعد',
-  'scheduledTasks.gate.unsupportedShort':
-    'التشغيل التلقائي للبوابة غير مدعوم بعد',
-  'scheduledTasks.gate.unsupportedNotice':
-    'التشغيل التلقائي للمهام ذات البوابة غير مدعوم بعد في بيئة التشغيل هذه. التشغيل المجدول متوقف مؤقتًا دون تعديل آخر وقت تشغيل؛ ما يزال بإمكانك استخدام «تشغيل الآن».',
-  'scheduledTasks.delivery.unsupportedNotice':
-    'التسليم عبر القنوات غير مدعوم بعد في بيئة التشغيل هذه. ستعمل المهمة وفق الجدول وتبقى النتائج في الجلسة دون إرسالها إلى القناة.',
   'scheduledTasks.gate.neverDelivered': 'أبدًا',
   'scheduledTasks.gate.lastFailed': 'فشل آخر تشغيل',
   'scheduledTasks.gate.lastBlocked': 'محظور',

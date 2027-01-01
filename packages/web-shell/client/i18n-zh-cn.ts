@@ -2783,11 +2783,6 @@ export const ZH: Messages = {
   'sidebar.prWatchesActive': (v) => `PR 监视 · ${v?.count ?? 0} 个活跃`,
   'sidebar.prWatchesNeedsHuman': (v) => `PR 监视 · ${v?.count ?? 0} 项待决定`,
   'scheduledTasks.gate.notRunYet': '闸门尚未运行',
-  'scheduledTasks.gate.unsupportedShort': '暂不支持定时触发闸门任务',
-  'scheduledTasks.gate.unsupportedNotice':
-    '当前运行时暂不支持带 gate 的定时任务自动触发，定时调度已暂停且不会推进上次触发时间；仍可使用“立即运行”。',
-  'scheduledTasks.delivery.unsupportedNotice':
-    '当前运行时暂不支持渠道投递，任务仍会按计划运行，结果保留在会话中，不会发送到渠道。',
   'scheduledTasks.gate.neverDelivered': '从未',
   'scheduledTasks.gate.lastFailed': '上次运行失败',
   'scheduledTasks.gate.lastBlocked': '被阻止',

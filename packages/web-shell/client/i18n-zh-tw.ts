@@ -2612,11 +2612,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.prWatchesActive': (v) => `PR 監視 · ${v?.count ?? 0} 個活躍`,
   'sidebar.prWatchesNeedsHuman': (v) => `PR 監視 · ${v?.count ?? 0} 項待決定`,
   'scheduledTasks.gate.notRunYet': '閘門尚未執行',
-  'scheduledTasks.gate.unsupportedShort': '暫不支援定時觸發閘門任務',
-  'scheduledTasks.gate.unsupportedNotice':
-    '目前執行階段暫不支援帶 gate 的定時任務自動觸發，定時排程已暫停且不會推進上次觸發時間；仍可使用「立即執行」。',
-  'scheduledTasks.delivery.unsupportedNotice':
-    '目前執行階段暫不支援頻道投遞，任務仍會按排程執行，結果保留在工作階段中，不會傳送到頻道。',
   'scheduledTasks.gate.neverDelivered': '從未',
   'scheduledTasks.gate.lastFailed': '上次執行失敗',
   'scheduledTasks.gate.lastBlocked': '被阻止',

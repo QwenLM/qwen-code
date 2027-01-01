@@ -669,12 +669,6 @@ export const RU_PART3: Record<
   'sidebar.prWatchesNeedsHuman': (v) =>
     `Наблюдение за PR · ждёт вас: ${v?.count ?? 0}`,
   'scheduledTasks.gate.notRunYet': 'гейт ещё не запускался',
-  'scheduledTasks.gate.unsupportedShort':
-    'Автозапуск с гейтом не поддерживается',
-  'scheduledTasks.gate.unsupportedNotice':
-    'Автоматический запуск задач с гейтом пока не поддерживается в этой среде выполнения. Расписание приостановлено без сдвига; ручной запуск «Запустить сейчас» работает как обычно.',
-  'scheduledTasks.delivery.unsupportedNotice':
-    'Доставка в канал пока не поддерживается в этой среде выполнения. Задача выполняется по расписанию, а результат остаётся в сессии и не отправляется в канал.',
   'scheduledTasks.gate.neverDelivered': 'никогда',
   'scheduledTasks.gate.lastFailed': 'последний запуск не удался',
   'scheduledTasks.gate.lastBlocked': 'заблокирован',
