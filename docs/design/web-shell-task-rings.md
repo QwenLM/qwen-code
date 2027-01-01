@@ -16,7 +16,7 @@ CSS borders and loader glyphs depict the same running state with different speed
 
 ## Risks and acceptance
 
-Check for clipping, CSS overriding reduced motion and stale rings after transitions. Run component tests and inspect Chromium with synthetic daemon data in light, dark and narrow layouts. Running rings must stop rotating under reduced motion without disappearing. Verify build, typecheck and bundle without changing export budgets.
+Retry precedence applies to the desktop overview (`OverviewProgressBadges`). Mobile overview retry labels and cues remain unchanged from the baseline and are a follow-up. Check for clipping, CSS overriding reduced motion and stale rings after transitions. Run component tests and inspect Chromium with synthetic daemon data in light, dark and narrow layouts. Running rings must stop rotating under reduced motion without disappearing. Verify build, typecheck and bundle without changing export budgets.
 
 ## Open questions
 
