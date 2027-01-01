@@ -240,10 +240,12 @@ export function TerminalSelection({
       className={`absolute inset-x-2 z-10 max-h-[40%] overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md ${above ? 'top-2' : 'bottom-2'}`}
     >
       <pre className="truncate">{excerpt.slice(0, 120)}</pre>
-      <p>
-        {m['terminal.ai.warning']}{' '}
-        {selection.length > excerpt.length && m['terminal.ai.clip']}
-      </p>
+      {composer && (
+        <p>
+          {m['terminal.ai.warning']}{' '}
+          {selection.length > excerpt.length && m['terminal.ai.clip']}
+        </p>
+      )}
       <div className="flex flex-wrap gap-1">
         <Button
           type="button"
@@ -276,7 +278,7 @@ export function TerminalSelection({
           <TerminalLinks selection={selection} term={term} links={links} />
         )}
       </div>
-      {blocked && <p role="alert">{m['terminal.ai.blocked']}</p>}
+      {blocked && composer && <p role="alert">{m['terminal.ai.blocked']}</p>}
     </section>
   );
 }

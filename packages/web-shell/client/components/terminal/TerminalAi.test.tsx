@@ -174,6 +174,71 @@ it('offers shell fences and bang cards only with a bridge', () => {
   );
   expect(host.textContent?.match(/To terminal/g)).toHaveLength(2);
 });
+it('shows only Copy and the link action without a composer', () => {
+  const openFile = vi.fn();
+  vi.mocked(term.getSelection)
+    .mockReturnValueOnce('src/a.ts:4:2')
+    .mockReturnValueOnce('src/a.ts:4:2');
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection
+        term={term}
+        links={{
+          baseUrl: 'http://localhost:4171',
+          cwd: '/work',
+          remote: false,
+          openFile,
+        }}
+      />
+    </I18nProvider>,
+  );
+  expect(host.textContent).not.toContain('Check for secrets');
+  expect(host.textContent).not.toContain('Add to chat');
+  expect(host.textContent).not.toContain('Ask AI');
+  expect(button('Copy')).toBeDefined();
+  const preview = Array.from(host.querySelectorAll('button')).find((b) =>
+    b.textContent?.includes('/work/src/a.ts:4:2'),
+  );
+  expect(preview).toBeDefined();
+  act(() => preview!.click());
+  expect(openFile).toHaveBeenCalledExactlyOnceWith('src/a.ts', {
+    line: 4,
+    column: 2,
+  });
+});
+it('hides chat-only clip copy in link-only mode', () => {
+  vi.mocked(term.getSelection).mockReturnValueOnce('x'.repeat(4097));
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection
+        term={term}
+        links={{
+          baseUrl: 'http://localhost:4171',
+          cwd: '/work',
+          remote: false,
+          openFile: vi.fn(),
+        }}
+      />
+    </I18nProvider>,
+  );
+  expect(host.textContent).not.toContain('4096');
+  expect(host.textContent).not.toContain('Check for secrets');
+  render(
+    <I18nProvider language="en">
+      <TerminalSelection
+        composer={composer}
+        term={term}
+        links={{
+          baseUrl: 'http://localhost:4171',
+          cwd: '/work',
+          remote: false,
+          openFile: vi.fn(),
+        }}
+      />
+    </I18nProvider>,
+  );
+  expect(host.textContent).toContain('4096');
+});
 it('routes within the workspace, clearing on owner change and creating a fresh target', () => {
   const create = vi.fn(() => 'new');
   const select = vi.fn();

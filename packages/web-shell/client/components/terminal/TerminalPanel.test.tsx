@@ -49,6 +49,11 @@ const { terminal, terminalInstances, createMockTerminal } = vi.hoisted(() => {
     rows: 24,
     loadAddon: vi.fn(),
     onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
+    getSelection: vi.fn(() => ''),
+    getSelectionPosition: vi.fn(() => undefined),
+    hasSelection: vi.fn(() => false),
+    clearSelection: vi.fn(),
+    buffer: { active: { viewportY: 0 } },
     paste: vi.fn(),
     clear: vi.fn(),
     element: document.createElement('div'),
@@ -182,6 +187,7 @@ describe('TerminalPanel', () => {
     availabilityMock.resumes.clear();
     availabilityMock.listeners.clear();
     terminalInstances.length = 0;
+    terminal.getSelection.mockReturnValue('');
     workspace.baseUrl = 'http://localhost';
     uiMock.locale = 'en';
     uiMock.theme = 'light';
@@ -226,6 +232,52 @@ describe('TerminalPanel', () => {
     await act(async () => vi.dynamicImportSettled());
     return FakeWebSocket.instances[0]!;
   }
+
+  it('shows link-only selection actions and keeps toolbar and card out of drawer drag', async () => {
+    terminal.getSelection.mockReturnValue('src/a.ts:4:2');
+    const openFile = vi.fn();
+    act(() => {
+      root.render(
+        <TerminalPanel
+          terminalId="terminal:one"
+          cwd="/workspace"
+          links={{
+            baseUrl: 'http://localhost',
+            cwd: '/workspace',
+            remote: false,
+            openFile,
+          }}
+        />,
+      );
+    });
+    await act(async () => vi.dynamicImportSettled());
+    expect(
+      container
+        .querySelector('[data-web-terminal]')
+        ?.hasAttribute('data-vaul-no-drag'),
+    ).toBe(true);
+    expect(
+      container
+        .querySelector('[data-terminal-status]')
+        ?.closest('[data-vaul-no-drag]'),
+    ).not.toBeNull();
+    expect(container.textContent).not.toContain('terminal.ai.add');
+    expect(container.textContent).not.toContain('terminal.ai.ask');
+    const copy = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'code.copy',
+    );
+    expect(copy?.closest('[data-vaul-no-drag]')).not.toBeNull();
+    const preview = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('/workspace/src/a.ts:4:2'),
+    );
+    expect(preview).toBeDefined();
+    expect(preview!.closest('[data-vaul-no-drag]')).not.toBeNull();
+    act(() => preview!.click());
+    expect(openFile).toHaveBeenCalledExactlyOnceWith('src/a.ts', {
+      line: 4,
+      column: 2,
+    });
+  });
 
   it('releases a terminal closed before its runtime loads without attaching', async () => {
     act(() => root.render(<TerminalPanel terminalId="terminal:one" />));

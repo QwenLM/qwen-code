@@ -9508,8 +9508,8 @@ export function App({
           : `file:${previewWorkspaceCwd ?? ''}:${path}`,
         kind: 'file',
         title: displayPath(path, previewWorkspaceCwd),
-        location,
         workspacePath: path,
+        ...(location ? { location } : {}),
         ...(previewWorkspaceCwd ? { workspaceCwd: previewWorkspaceCwd } : {}),
         ...(previewWorkspaceId ? { workspaceId: previewWorkspaceId } : {}),
         ...(previewContent !== undefined ? { previewContent } : {}),
@@ -28442,7 +28442,7 @@ export function App({
         ? terminalLinks(
             workspace,
             panelWorkspaceCwd,
-            filesAvailable ? fileScope : null,
+            fileScope,
             openFilePreview,
             webPreviewAvailable ? openWebPreviewTab : undefined,
           )
