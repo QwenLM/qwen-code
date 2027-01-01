@@ -1020,11 +1020,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
 // third-party top inputs unchanged. Re-track with the same 713 / 1,713
 // margins.
-// Combined main + PR #23336/#23337 rescue tree measures 2,197,981 injected JS
-// bytes on Linux Node 26.12.1 (component CSS 2,082,504), with the forbidden-
-// input guard passing and third-party top inputs unchanged. Re-track with the
-// same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_981;
+// Combined main (78bf4d1695c4b, including timed-wait summaries, workspace
+// menu catalog entry, and earlier transcript growth) + PR #23336/#23337 rescue
+// layers measures 2,203,524 injected JS bytes on Linux Node 26.12.1
+// (component CSS 2,084,257), with the forbidden-input guard passing and
+// third-party top inputs unchanged. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_203_524;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

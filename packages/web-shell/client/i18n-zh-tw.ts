@@ -286,8 +286,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.searchTruncated': '僅顯示最先命中的結果，請輸入更具體的關鍵字。',
   'managed.prompt': '向託管 Agent 傳送訊息',
   'managed.queue.title': '待發訊息',
+  'managed.queue.pausedTitle': '訊息佇列 · 已暫停',
+  'managed.queue.emptyPausedNotice':
+    '目前沒有排隊訊息。恢復佇列前，新傳送的訊息會先暫存並保持暫停。',
   'managed.queue.paused': '已暫停',
   'managed.queue.resume': '繼續傳送',
+  'managed.queue.resumeEmpty': '恢復佇列',
   'managed.queue.edit': '編輯',
   'managed.queue.withdraw': '撤回',
   'managed.queue.discard': '從佇列丟棄',
@@ -3736,6 +3740,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'shell.result.empty': '無輸出',
   'shell.result.unavailable': '無法獲取此工具呼叫的輸出。',
   'shell.result.exited': (v) => `退出碼 ${v?.code}`,
+  'shell.wait.title': '定時等待',
+  'shell.wait.planned': '計畫時長',
+  'shell.wait.actual': '實際耗時',
   'shell.card.aborted': '已中止',
   'shell.card.timedOut': '已逾時',
   'shell.card.failed': '失敗',
@@ -5730,6 +5737,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     v?.compact
       ? `詢問 ${v.count ?? 0} 個問題`
       : `已詢問 ${v?.count ?? 0} 個問題`,
+  'toolGroup.summary.waited': (v) =>
+    `${v?.compact ? '' : '已'}等待 ${v?.count ?? 0} 次`,
   'toolGroup.summary.otherTools': (v) =>
     v?.compact
       ? `其他工具 ${v.count ?? 0} 次`
@@ -7932,9 +7941,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.exportChanged': '匯出快照已不可用，請重新發起匯出。',
   'managed.sessionState.active': '活動',
   'managed.sessionState.closing': '關閉中',
+  'managed.sessionState.close_failed': '關閉失敗',
   'managed.sessionState.closed': '已關閉 · 只讀',
   'managed.sessionState.archived': '已歸檔 · 只讀',
   'managed.sessionState.deleting': '刪除中',
+  'managed.sessionState.delete_failed': '刪除失敗',
   'managed.sessionState.deleted': '已刪除',
   'managed.lifecycle.close': '關閉會話',
   'managed.lifecycle.close_archive': '關閉並歸檔',
@@ -7958,6 +7969,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.lifecycle.stopFirst': '請先停止正在執行的任務，再重試。',
   'managed.lifecycle.storageUnavailable':
     '瀏覽器儲存不可用，無法可靠儲存本次操作。',
+  'managed.lifecycle.closingInProgress':
+    '正在關閉此會話… 在確認關閉完成前暫不可傳送新訊息。',
+  'managed.lifecycle.deletingInProgress':
+    '正在刪除此會話… 在確認刪除完成前暫不可傳送新訊息。',
+  'managed.lifecycle.closeFailed': '關閉此會話失敗，會話尚未關閉。',
+  'managed.lifecycle.deleteFailed': '刪除此會話失敗，會話尚未刪除。',
+  'managed.lifecycle.workspaceBusy':
+    '工作空間仍處於忙碌狀態，請等待進行中的操作結束後重試。',
   'managed.remoteWorkspaceAdd': '新增工作空間',
   'managed.remoteWorkspaceDescription':
     '選擇機器和已有目錄，將其加入工作空間列表。',
