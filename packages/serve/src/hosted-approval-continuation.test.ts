@@ -549,6 +549,17 @@ it.each(
       ),
     )
     .concat(
+      ['allow', 'deny'].map((decision) => ({
+        decision,
+        promptId: randomUUID(),
+        round: 1,
+        planMode: false,
+        profile: 'hosted-workspace-shell/1',
+        publicTool: 'create_sub_session',
+        localWorktreeDelegation: true,
+      })),
+    )
+    .concat(
       ['allow', 'deny', 'cancelled', 'expired'].flatMap((decision) =>
         ['write_file', 'web_fetch', 'agent', 'run_shell_command'].map(
           (publicTool) => ({
@@ -564,7 +575,23 @@ it.each(
     ),
 )(
   'restores the original native batch and final Action under a replacement owner ($decision, $promptId, round=$round)',
-  async ({ decision, promptId, round, planMode, profile, publicTool }) => {
+  async ({
+    decision,
+    promptId,
+    round,
+    planMode,
+    profile,
+    publicTool,
+    localWorktreeDelegation = false,
+  }: {
+    decision: string;
+    promptId: string;
+    round: number;
+    planMode: boolean;
+    profile: string;
+    publicTool: string;
+    localWorktreeDelegation?: boolean;
+  }) => {
     const root = await mkdtemp(path.join(tmpdir(), 'g3-step3-baseline-'));
     const sessionKey = {
       tenantId: 'tenant',
@@ -764,8 +791,15 @@ it.each(
                   publicChildren: true,
                   queueConsumption: () => {},
                   delegate: vi.fn(),
-                  worktreeDelegationEnabled: () =>
-                    publicTool === 'wait_sub_sessions',
+                  ...(localWorktreeDelegation
+                    ? {
+                        delegationEnabled: () => false,
+                        worktreeDelegationEnabled: () => true,
+                      }
+                    : {
+                        worktreeDelegationEnabled: () =>
+                          publicTool === 'wait_sub_sessions',
+                      }),
                 },
               }
             : {}),
@@ -785,11 +819,13 @@ it.each(
                   run_in_background: true,
                 }
               : publicTool === 'create_sub_session'
-                ? {
-                    workspace: 'workspace-b',
-                    prompt: 'review the file',
-                    completion: 'sent',
-                  }
+                ? localWorktreeDelegation
+                  ? { isolation: 'worktree', prompt: 'review the file' }
+                  : {
+                      workspace: 'workspace-b',
+                      prompt: 'review the file',
+                      completion: 'sent',
+                    }
                 : publicTool === 'list_sub_sessions'
                   ? {}
                   : publicTool === 'wait_sub_sessions'
@@ -1012,8 +1048,15 @@ it.each(
                 publicChildren: true,
                 queueConsumption: () => {},
                 delegate,
-                worktreeDelegationEnabled: () =>
-                  publicTool === 'wait_sub_sessions',
+                ...(localWorktreeDelegation
+                  ? {
+                      delegationEnabled: () => false,
+                      worktreeDelegationEnabled: () => true,
+                    }
+                  : {
+                      worktreeDelegationEnabled: () =>
+                        publicTool === 'wait_sub_sessions',
+                    }),
               },
             },
           );

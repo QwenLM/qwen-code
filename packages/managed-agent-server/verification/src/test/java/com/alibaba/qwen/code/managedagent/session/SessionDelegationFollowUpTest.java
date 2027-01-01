@@ -133,6 +133,22 @@ class SessionDelegationFollowUpTest extends SessionDelegationFixture {
     }
 
     @Test
+    void admissionRechecksFollowerGrantsInsideTheTransaction() {
+        String session = session("ws-a", "default");
+        String target = session("ws-b", "default");
+        idle(target);
+        grant("ws-b", OWNER, "READER");
+        var origin = followUpOrigin(session, target);
+        assertThatThrownBy(() -> delegations.admitTurn(tenant, origin, OWNER, () -> {
+            throw new AssertionError("admission must recheck grants before target work");
+        })).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+            assertThat(error.getStatus()).isEqualTo(403);
+            assertThat(error.getCode()).isEqualTo("workspace_forbidden");
+        });
+        assertThat(turnsOf(target)).hasSize(1);
+    }
+
+    @Test
     void givesNoAnswerWhileTheSessionIsBusy() {
         String target = session("ws-b", "default");
         String session = session("ws-a", "default");

@@ -15,6 +15,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -193,6 +195,39 @@ class SessionDelegationDispatchMySqlIT extends SessionDelegationDispatchTest {
         }
         assertThat(turns).isGreaterThan(ROUNDS / 2);
         assertThat(sessionsOf("ws-b")).containsExactly(target);
+        assertThat(MySqlLockProbe.innodbDeadlocks(jdbc)).isEqualTo(deadlocks);
+    }
+
+    @Test
+    void followUpAndOrdinarySubmitToTheSourceKeepAdmissionLockOrderUnderThrottle() throws Exception {
+        long deadlocks = MySqlLockProbe.innodbDeadlocks(jdbc);
+        String source = session("ws-a", "default");
+        idle(source);
+        turnBy(source, ASKER);
+        idle(source);
+        String target = session("ws-b", "default");
+        idle(target);
+        followUp(source, RUN, "ws-b", target);
+        long now = System.currentTimeMillis();
+        jdbc.update("INSERT INTO ma_ops_tenant_throttle (tenant_id, max_active_turns, expires_at, reason,"
+                        + " operator_principal, last_audit_id, gmt_create, gmt_modified)"
+                        + " VALUES (?, 1000, ?, 'lock order test', 'test', 'test', ?, ?)",
+                tenant, now + 600_000L, now, now);
+        List<Map<String, Object>> input = List.of(Map.of("type", "text", "text", "Ordinary admission"));
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            String[] ordinaryTurn = new String[1];
+            Future<Row> answer = new TransactionTemplate(transactions).execute(status -> {
+                jdbc.queryForList("SELECT 1 FROM ma_ops_tenant_throttle WHERE tenant_id = ? FOR UPDATE", tenant);
+                Future<Row> delegated = waiting(pool, () -> dispatches.settle(tenant, source, RUN));
+                ordinaryTurn[0] = store.insertTurnCommand(tenant, "SUBMIT_TURN", UUID.randomUUID().toString(),
+                        "digest", source, input, "digest", OWNER).turnId();
+                return delegated;
+            });
+            assertThat(ordinaryTurn[0]).isNotBlank();
+            assertThat(answer.get(30, TimeUnit.SECONDS).targetSessionId()).isEqualTo(target);
+        }
+        assertThat(turnsOf(source)).hasSize(3);
+        assertThat(turnsOf(target)).hasSize(2);
         assertThat(MySqlLockProbe.innodbDeadlocks(jdbc)).isEqualTo(deadlocks);
     }
 

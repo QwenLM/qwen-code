@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import type { FunctionDeclaration } from '@google/genai';
 import type {
   ChildCompletion,
@@ -130,6 +131,16 @@ export function hostedDelegationTool(
       additionalProperties: false,
     },
   };
+}
+
+export function matchingHostedDelegationTool(
+  definition: unknown,
+): FunctionDeclaration | undefined {
+  return [
+    HOSTED_DELEGATION_TOOL,
+    hostedDelegationTool(true, true),
+    hostedDelegationTool(false, true),
+  ].find((tool) => isDeepStrictEqual(definition, tool));
 }
 
 export const HOSTED_DELEGATION_WAIT_TOOL = {

@@ -404,6 +404,10 @@ class SessionDelegationDispatchTest extends SessionDelegationFixture {
 
         delegate(session, "second", "ws-b", "sent", "first:accept:notify");
         assertThat(dispatches.settle(tenant, session, "second").actorId()).isEqualTo(ASKER);
+        delegate(session, "blocked", "ws-b", "sent", "first:blocked:notify");
+        Row blocked = dispatches.settle(tenant, session, "blocked");
+        assertThat(blocked.hasTarget()).isTrue();
+        assertThat(blocked.actorId()).isEqualTo(ASKER);
         delegate(session, "third", "ws-b", "sent", "none:accept:notify");
         assertThat(dispatches.settle(tenant, session, "third").failureCode()).isEqualTo("delegation_actor_unknown");
     }

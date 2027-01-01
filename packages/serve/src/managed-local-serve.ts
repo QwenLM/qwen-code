@@ -27,6 +27,7 @@ import {
   DELEGATION_ENV,
   WORKTREE_DELEGATION_ENV,
   isDelegationFileSourced,
+  scrubFileSourcedDelegation,
 } from './managed-local-delegation-env.js';
 import {
   writeStderrLine,
@@ -605,10 +606,6 @@ export async function runManagedLocalServe(
   const worktreeDelegationEnabled =
     deploymentEnv[WORKTREE_DELEGATION_ENV] === 'true' &&
     !isDelegationFileSourced(WORKTREE_DELEGATION_ENV);
-  const delegationEnv = {
-    [DELEGATION_ENV]: String(crossWorkspaceDelegationEnabled),
-    [WORKTREE_DELEGATION_ENV]: String(worktreeDelegationEnabled),
-  };
   const profile = resolveManagedLocalSecurityProfile(
     deploymentEnv,
     validated.hostname,
@@ -694,9 +691,11 @@ export async function runManagedLocalServe(
     );
     const recoveryEnv: NodeJS.ProcessEnv = {
       ...process.env,
-      ...delegationEnv,
       QWEN_SERVE_PROCESS_STARTED_AT: `${process.pid}:${inheritedProcessStartedAt}`,
     };
+    scrubFileSourcedDelegation(recoveryEnv);
+    recoveryEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
+    recoveryEnv[WORKTREE_DELEGATION_ENV] = String(worktreeDelegationEnabled);
     for (const key of [
       'QWEN_CODE_MANAGED_NPM_PIN',
       'QWEN_CODE_STARTUP_VERSION',
@@ -1817,8 +1816,10 @@ export async function runManagedLocalServe(
       const restartEnv: NodeJS.ProcessEnv = {
         ...launcherBaseEnv,
         ...Object.fromEntries(scrubbedDatabaseEnv),
-        ...delegationEnv,
       };
+      scrubFileSourcedDelegation(restartEnv);
+      restartEnv[DELEGATION_ENV] = String(crossWorkspaceDelegationEnabled);
+      restartEnv[WORKTREE_DELEGATION_ENV] = String(worktreeDelegationEnabled);
       let updateTeardownStarted = false;
       const baseRestarter = createDaemonUpdateRestarter({
         argv: deps.updateRestartArgv,

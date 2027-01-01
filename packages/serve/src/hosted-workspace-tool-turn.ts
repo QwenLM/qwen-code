@@ -289,6 +289,7 @@ import {
   hostedDelegationTool,
   hostedDelegationRefusedText,
   hostedDelegationSentAnswer,
+  matchingHostedDelegationTool,
   type HostedDelegationDispatch,
 } from './hosted-session-delegation.js';
 import {
@@ -4345,7 +4346,9 @@ export class HostedWorkspaceToolTurn {
               !this.externalPackageChildren
               ? HOSTED_AGENT_TOOL
               : item.call.name === HOSTED_DELEGATION_TOOL.name
-                ? this.delegationTool()
+                ? matchingHostedDelegationTool(definition)
+                  ? this.delegationTool()
+                  : undefined
                 : declarations.find((tool) => tool.name === item.call.name),
           )
         )
