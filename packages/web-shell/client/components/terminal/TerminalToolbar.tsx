@@ -62,7 +62,7 @@ export function TerminalToolbar({
   const focusSearch = useRef(false);
   const [composing, setComposing] = useState(false);
   const writable = active && status === 'connected';
-  const acceptsAuxInput = writable && !composing;
+  const acceptsAuxInput = writable && !composing && !searching;
 
   useLayoutEffect(() => {
     const element = term.element;
@@ -140,6 +140,7 @@ export function TerminalToolbar({
 
   function openSearch() {
     setSearching(true);
+    invalidatePaste();
     if (preview) {
       cancel.current?.focus();
       return;
@@ -213,6 +214,7 @@ export function TerminalToolbar({
   return (
     <div
       className="max-h-[60%] overflow-auto border-b border-border bg-background px-2 py-1 text-xs text-foreground"
+      style={{ touchAction: 'pan-y' }}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
@@ -292,7 +294,7 @@ export function TerminalToolbar({
       {touch && (
         <TerminalMobileKeys
           term={term}
-          disabled={!acceptsAuxInput || searching || !!preview}
+          disabled={!acceptsAuxInput || !!preview}
         />
       )}
       {feedback && <div role="status">{t(feedback)}</div>}

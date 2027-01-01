@@ -33,9 +33,7 @@ export function TerminalMobileKeys({
       <Button
         key={label}
         variant="outline"
-        className={
-          ctrl ? 'h-11 min-w-11 px-0.5 text-xs' : 'h-11 min-w-0 px-0 text-xs'
-        }
+        className="h-11 min-w-11 px-0.5 text-xs"
         disabled={disabled}
         aria-label={ctrl ? `Ctrl+${label}` : label}
         onClick={() => send(typeof data === 'string' ? data : data())}
@@ -45,33 +43,40 @@ export function TerminalMobileKeys({
     );
   }
 
+  const ctrlToggle = (
+    <Button
+      variant={ctrl ? 'default' : 'outline'}
+      className={`h-11 min-w-11 px-1 ${ctrl ? 'shrink-0' : ''}`}
+      aria-label="Ctrl"
+      aria-pressed={ctrl}
+      disabled={disabled}
+      onClick={() => setCtrl(!ctrl)}
+    >
+      Ctrl
+    </Button>
+  );
+
   return (
     <div
       dir="ltr"
       className="-mx-1 mt-1 flex gap-px"
       onMouseDown={(event) => event.preventDefault()}
     >
-      <Button
-        variant={ctrl ? 'default' : 'outline'}
-        className="h-11 min-w-11 px-2"
-        aria-label="Ctrl"
-        aria-pressed={ctrl}
-        disabled={disabled}
-        onClick={() => setCtrl(!ctrl)}
-      >
-        Ctrl
-      </Button>
       {ctrl ? (
-        <div
-          key="letters"
-          className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] min-w-0 flex-1 gap-1"
-        >
-          {Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (letter, index) =>
-            key(letter, String.fromCharCode(index + 1)),
-          )}
-        </div>
+        <>
+          {ctrlToggle}
+          <div
+            key="letters"
+            className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] min-w-0 flex-1 gap-px"
+          >
+            {Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (letter, index) =>
+              key(letter, String.fromCharCode(index + 1)),
+            )}
+          </div>
+        </>
       ) : (
-        <div className="grid min-w-0 flex-1 grid-cols-[2.75rem_repeat(6,minmax(0,1fr))] gap-px">
+        <div className="grid min-w-0 flex-1 grid-cols-4 gap-1 sm:grid-cols-8">
+          {ctrlToggle}
           {key('Ctrl+C', '\x03')}
           {key('Esc', '\x1b')}
           {key('Tab', '\t')}
