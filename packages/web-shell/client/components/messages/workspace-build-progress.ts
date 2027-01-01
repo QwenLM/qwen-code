@@ -32,7 +32,7 @@ function parseBuildEvent(line: string): BuildEvent | undefined {
   }
 }
 
-export function isWorkspaceBuild(command: string) {
+export function stripCommandWrappers(command: string) {
   let core = command.trim().replace(/^cd[ \t]+[\w./-]+[ \t]*&&[ \t]*/, '');
   for (;;) {
     const next = core.replace(
@@ -42,6 +42,11 @@ export function isWorkspaceBuild(command: string) {
     if (next === core) break;
     core = next;
   }
+  return core;
+}
+
+export function isWorkspaceBuild(command: string) {
+  const core = stripCommandWrappers(command);
   return (
     !/[;&|\r\n]/.test(core) &&
     /^(?:npm run build|(?:corepack )?pnpm (?:-r |--recursive )?(?:--filter(?:=| )[^\s;&|]+ )?(?:run )?build)(?: [^\s;&|]+)*$/.test(

@@ -140,9 +140,11 @@ it.each([
     );
     expect(getTaskRuntime).toHaveBeenCalledWith(BUILD_ID, { tailBytes: 65536 });
     expect(button.textContent).toContain('Tests 2/4');
-    expect(button.textContent?.includes('1 failed')).toBe(
-      command === 'npx vitest run',
-    );
+    if (command === 'npx vitest run') {
+      expect(button.textContent).toContain('1 failed');
+    } else {
+      expect(button.textContent).not.toMatch(/\bfailed\b/);
+    }
     expect(button.outerHTML).not.toMatch(/private|secret/);
     expect(
       button.querySelector<HTMLElement>('[class*="track"] > span')!.style.width,
