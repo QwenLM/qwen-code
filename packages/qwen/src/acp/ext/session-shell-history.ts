@@ -362,11 +362,7 @@ export function createSessionShellHistoryController(
             try {
               await writer.recordMessages(batch, parent, { immediate: true });
             } catch (error) {
-              if (
-                host.isLive(sessionId) &&
-                state.generation === gen &&
-                !isDeferred(sessionId, state)
-              ) {
+              if (host.isLive(sessionId) && state.generation === gen) {
                 const current = runner.getMessages();
                 const filtered = current.filter(
                   (msg) => !batchUuids.has(msg.uuid),

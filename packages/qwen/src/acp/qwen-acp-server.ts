@@ -2809,15 +2809,31 @@ export class QwenAcpServer extends AcpServer {
     const sessionIds = this.manager.getActiveSessionIds?.() ?? [];
     await Promise.allSettled(
       sessionIds.map(async (sessionId) => {
-        try {
-          await this.sessionShellHistory.flushBeforeClose(sessionId);
-        } catch {
-          // Best-effort shell history flush during shutdown preparation.
-        }
         const persisted = await this.persistInterruptedShellsForSession(
           sessionId,
           'daemon_shutdown',
         );
+        if (this.sessionShellHistory.hasPending(sessionId)) {
+          const session = this.getLiveSession(sessionId);
+          const busy =
+            (this.activePrompts.get(normalizeSessionId(sessionId))?.size ?? 0) >
+              0 ||
+            session?.isTurnRunning?.() === true ||
+            (session?.queuedCommandUuids?.().length ?? 0) > 0;
+          try {
+            if (busy) {
+              await this.cancel({ sessionId }).catch(() => {});
+              await this.sessionShellHistory.flushBeforeClose(sessionId, {
+                waitForIdle: true,
+                maxWaitMs: 350,
+              });
+            } else {
+              await this.sessionShellHistory.flushBeforeClose(sessionId);
+            }
+          } catch {
+            // Best-effort shell history flush during shutdown preparation.
+          }
+        }
         if (persisted.shells.length === 0) return;
         try {
           await this.manager

@@ -288,7 +288,7 @@ describe('QwenAcpServer shell_history wiring', () => {
     expect(hErr.events).toEqual(['shellHistory.recordMessages']);
   });
 
-  it('flushes idle-pending shell_history during prepare_shutdown', async () => {
+  it('flushes both idle-pending and busy-session shell_history during prepare_shutdown', async () => {
     const h = setupShellHistoryServer({ parentCapability: 'trusted-cap' });
     await h.server.initialize({
       protocolVersion: 1,
@@ -296,20 +296,33 @@ describe('QwenAcpServer shell_history wiring', () => {
       _meta: { 'qwen-code/private-parent-capability': 'trusted-cap' },
     });
 
+    // Busy session: prepare_shutdown cancels active turn and drains within 500ms budget.
+    vi.spyOn(h.server, 'cancel').mockImplementationOnce(async () => {
+      await Promise.resolve();
+      h.setTurnRunning(false);
+      (
+        h.server as unknown as {
+          onThreadEvent(id: string, event: Record<string, unknown>): void;
+        }
+      ).onThreadEvent(h.sid, { kind: 'commandLifecycle', state: 'cancelled' });
+    });
+
     h.setTurnRunning(true);
     await h.server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionShellHistory, {
       sessionId: h.sid,
-      command: 'echo before-shutdown',
+      command: 'echo before-shutdown-busy',
       output: 'ok',
       exitCode: 0,
     });
     expect(h.recordedBatches).toHaveLength(0);
 
-    h.setTurnRunning(false);
     await h.server.extMethod(PREPARE_SHUTDOWN_EXT_METHOD, {});
 
     expect(h.recordedBatches).toHaveLength(1);
     expect(h.getMessages()).toHaveLength(2);
+    expect(JSON.stringify(h.recordedBatches[0])).toContain(
+      'before-shutdown-busy',
+    );
   });
 
   it('waits up to the 5s kernel-idle grace window before rejecting prompt with session_busy, and proceeds if turn settles mid-wait', async () => {
@@ -377,7 +390,7 @@ describe('QwenAcpServer shell_history wiring', () => {
   it('enforces drainTimeoutMs, requireFlush ordering, and error propagation on both idle and busy session/close', async () => {
     vi.useFakeTimers();
 
-    // 1. Busy close respects caller's drainTimeoutMs budget (< 5s).
+    // 1. Busy close derives 40% share from caller's drainTimeoutMs budget (pinned from below and above).
     const hBudget = setupShellHistoryServer();
     hBudget.setTurnRunning(true);
     await hBudget.server.extMethod(
@@ -405,7 +418,9 @@ describe('QwenAcpServer shell_history wiring', () => {
           return error;
         },
       );
-    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(budgetSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(150);
     expect(budgetSettled).toBe(true);
     await expect(budgetOutcome).resolves.toMatchObject({
       message:
@@ -413,7 +428,70 @@ describe('QwenAcpServer shell_history wiring', () => {
     });
     expect(hBudget.manager['close']).not.toHaveBeenCalled();
 
-    // 2. Busy close propagates persistence failure once interrupted turn settles.
+    // Larger drainTimeoutMs (2_000 ms -> 800 ms share) stays unsettled past 400 ms.
+    let budget2Settled = false;
+    const budget2Outcome = hBudget.server
+      .extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        sessionId: hBudget.sid,
+        drainTimeoutMs: 2_000,
+      })
+      .then(
+        () => {
+          budget2Settled = true;
+          return undefined;
+        },
+        (error: unknown) => {
+          budget2Settled = true;
+          return error;
+        },
+      );
+    await vi.advanceTimersByTimeAsync(700);
+    expect(budget2Settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(budget2Settled).toBe(true);
+    await expect(budget2Outcome).resolves.toMatchObject({
+      message:
+        'Timed out waiting for session to become idle before flushing shell history',
+    });
+
+    // 2. Busy close that settles asynchronously drains, flushes, and closes cleanly.
+    const hBusyOk = setupShellHistoryServer();
+    vi.spyOn(hBusyOk.server, 'cancel').mockImplementation(async () => {
+      setTimeout(() => {
+        hBusyOk.setTurnRunning(false);
+        (
+          hBusyOk.server as unknown as {
+            onThreadEvent(id: string, event: Record<string, unknown>): void;
+          }
+        ).onThreadEvent(hBusyOk.sid, {
+          kind: 'commandLifecycle',
+          state: 'cancelled',
+        });
+      }, 50);
+    });
+    hBusyOk.setTurnRunning(true);
+    await hBusyOk.server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+      {
+        sessionId: hBusyOk.sid,
+        command: 'echo busy-close-ok',
+        output: 'ok',
+        exitCode: 0,
+      },
+    );
+    const busyOkPromise = hBusyOk.server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionClose,
+      { sessionId: hBusyOk.sid },
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(busyOkPromise).resolves.toEqual({
+      sessionId: hBusyOk.sid,
+      closed: true,
+    });
+    expect(hBusyOk.recordedBatches).toHaveLength(1);
+    expect(hBusyOk.manager['close']).toHaveBeenCalledWith(hBusyOk.sid);
+
+    // 3. Busy close propagates persistence failure once interrupted turn settles.
     const hBusyErr = setupShellHistoryServer({
       onRecordMessages: async () => {
         throw new Error('ENOSPC_BUSY_CLOSE');
@@ -520,6 +598,8 @@ describe('QwenAcpServer shell_history wiring', () => {
       exitCode: 0,
     });
     expect(h.recordedBatches).toHaveLength(1);
+    expect(h.recordedBatches[0]).toHaveLength(1);
+    expect(JSON.stringify(h.recordedBatches[0])).not.toContain('orphaned');
     expect(JSON.stringify(h.recordedBatches[0])).toContain('after-reload');
   });
 });

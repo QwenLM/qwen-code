@@ -78,7 +78,7 @@
 
 - 已安装插件的 hook，以及 skill 或 agent 为会话注册的 hook，在守卫之后运行。它们如果改写命令，daemon 审核的就是改写前的文本。要堵住这一点，需要内核在执行前提供一个钩子。
 - 同样的缺口还有两处：`PermissionRequest` hook 在批准时改写命令；skill 正文里内嵌的 shell 命令，内核执行时不触发任何 `PreToolUse` hook。
-- `drainTimeoutMs` 只校验，不生效。内核关闭时最多等 transcript 5 秒，之后的写入失败只记日志。
+- `drainTimeoutMs` 会被校验，并在 `session/close` 时用于限制待刷盘 shell 历史的空闲等待上限（取预算的 40%，最高 5 秒）；若刷盘失败或超时，`session/close` 会拒绝关闭并保持会话打开。其余内核关闭时的 transcript 等待仍受内核自身 5 秒上限约束。
 - daemon 自己的重复检查不看新 CLI 的 transcript。重用已关闭会话的 id 会由子进程拒绝，REST 返回 HTTP 500 而不是 409。
 - daemon 实验性的双引擎模式还要求 `session/new` 返回引擎回执，子进程不发送。
 - daemon 在开启对应选项时转发的 `--experimental-lsp`、`--restore-ask-user-question` 和 `--openai-logging-dir`，新 CLI 不认识。新 CLI 自己的 `qwen serve` 会拒绝它们。

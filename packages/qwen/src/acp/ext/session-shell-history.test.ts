@@ -848,6 +848,43 @@ describe('createSessionShellHistoryController', () => {
     ]);
   });
 
+  it('rolls back failed batch even if session becomes busy before recordMessages rejects', async () => {
+    const prior = createUserMessage('before-fail');
+    let failOnce = true;
+    const h = createHarness({
+      initialMessages: [prior],
+      onRecordMessages: async (batch) => {
+        if (failOnce) {
+          failOnce = false;
+          h.setBusy(true);
+          throw new Error('EIO_BECAME_BUSY');
+        }
+        return batch.at(-1)?.uuid ?? null;
+      },
+    });
+
+    await expect(
+      h.controller.handle({
+        sessionId: 'sess-busy-rollback',
+        command: 'echo fail-while-turning-busy',
+        output: 'fail',
+        exitCode: 0,
+      }),
+    ).rejects.toThrow('EIO_BECAME_BUSY');
+
+    expect(h.getMessages()).toEqual([prior]);
+
+    // Next successful batch chains onto prior, not the failed phantom record.
+    h.setBusy(false);
+    await h.controller.handle({
+      sessionId: 'sess-busy-rollback',
+      command: 'echo next-ok',
+      output: 'ok',
+      exitCode: 0,
+    });
+    expect(h.recordedBatches.at(-1)?.parent).toBe(prior.uuid);
+  });
+
   it('skips flushBeforePrompt when another prompt is already active', async () => {
     let otherActive = true;
     const h = createHarness({ busy: true });

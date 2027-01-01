@@ -78,7 +78,7 @@ The daemon sends the last two only to a child that negotiated the matching capab
 
 - A hook from an installed plugin, or one a skill or agent registers for the session, runs after the guard. If it rewrites the command, the daemon has judged the earlier text. Closing this needs a kernel hook point right before execution.
 - The same gap exists for a `PermissionRequest` hook that rewrites the command while approving it, and for shell commands embedded in a skill body, which the kernel runs without any `PreToolUse` hook.
-- `drainTimeoutMs` is validated but not applied. The kernel waits at most 5 seconds for the transcript on close and only logs a later write failure.
+- `drainTimeoutMs` is validated and applied to pending shell-history drain on `session/close` (capped at 40% of the budget, max 5 seconds); a failed or timed-out shell-history flush rejects `session/close` and leaves the session open. Other kernel transcript shutdown waits remain bounded by the kernel's own 5-second limit.
 - The daemon's own duplicate check does not look at the new CLI's transcripts. Reusing the id of a closed session is refused by the child, and REST reports it as HTTP 500 instead of 409.
 - The daemon's experimental paired engines also require an engine receipt on `session/new`, which the child does not send.
 - `--experimental-lsp`, `--restore-ask-user-question` and `--openai-logging-dir`, which the daemon forwards when the matching option is on, are unknown to the new CLI. The new CLI's own `qwen serve` refuses them.

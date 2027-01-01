@@ -38,7 +38,9 @@ export async function handleSessionClose(
     throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
   }
   const sessionId = normalizeSessionId(rawSessionId);
-  // Validated for the contract only: the kernel bounds its own close.
+  // Validated here, then forwarded to close(): the child caps pending
+  // shell-history idle drain at 40% of this budget (max 5 s) and rejects
+  // session/close if the flush fails or times out.
   const drainTimeoutMs = raw['drainTimeoutMs'];
   if (
     drainTimeoutMs !== undefined &&
