@@ -21,6 +21,7 @@ import prStateStyles from '../SessionPrStateIcon.module.css';
 import type { SessionCard } from './overview-model';
 import { OverviewSideStackBar } from './OverviewSideStackBar';
 import { OverviewStackBadge } from './OverviewStackBadge';
+import { OverviewStackGroup } from './OverviewStackGroup';
 
 function makeCard(
   sessionId: string,
@@ -377,7 +378,7 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
     ).toBe(' · Merge conflict');
   });
 
-  it('clears new comments in the side bar and an open popover on acknowledgement without a parent render', async () => {
+  it('clears new comments in the side bar, group and open popover without a parent render', async () => {
     const chain = ['current', 'comment'];
     const current = makeCard('current', chain);
     const baseline: DaemonSessionPrInfo = {
@@ -417,6 +418,13 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
               onNavigate={vi.fn()}
               t={t}
             />
+            <OverviewStackGroup
+              title="Stack"
+              members={[...cardsById.values()]}
+              upstreamLabel="Upstream"
+              downstreamLabel="Downstream"
+              t={t}
+            />
             <OverviewStackBadge
               stack={current.stack!}
               currentSessionId="current"
@@ -442,11 +450,14 @@ describe('OverviewStackBadge & OverviewSideStackBar PR status', () => {
     )!;
     const status = () =>
       menu.querySelector('[data-web-shell-overview-stack-pr-status]');
+    const group = getByRole(host, 'region', { name: 'Stack' });
     expect(title()).toContain('New comment');
     expect(status()?.textContent).toContain('New comment');
+    expect(group.textContent).toContain('New comment');
     act(() => acknowledgePrAttention('comment', pr));
     expect(menu.isConnected).toBe(true);
     expect.soft(title()).toBe('#501');
+    expect(group.textContent).not.toContain('New comment');
     expect(status()).toBeNull();
   });
 });

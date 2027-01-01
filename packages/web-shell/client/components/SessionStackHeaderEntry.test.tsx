@@ -6,6 +6,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
+import {
+  acknowledgePrAttention,
+  ensurePrAttentionBaseline,
+  resetPrAttentionAckForTests,
+} from '../utils/prAttention';
 import { SessionStackHeaderEntry } from './SessionStackHeaderEntry';
 import prStyles from './SessionPrStateIcon.module.css';
 
@@ -35,6 +40,7 @@ let container: HTMLDivElement | null = null;
 
 afterEach(() => {
   if (root) act(() => root?.unmount());
+  resetPrAttentionAckForTests();
   root = null;
   container?.remove();
   container = null;
@@ -220,6 +226,58 @@ describe('SessionStackHeaderEntry', () => {
     expect(onOpen).toHaveBeenCalledWith('b', '/w', undefined);
   });
 
+  it('keeps every upstream in the trigger when a comment is acknowledged with the menu open', async () => {
+    const delivery = { ...pr(102, 'feat/b'), state: 'open' as const };
+    const observedAt = '2026-12-14T10:00:00Z';
+    ensurePrAttentionBaseline('b', {
+      ...delivery,
+      activity: { observedAt, commentsObservedAt: observedAt },
+    });
+    const updated = {
+      ...delivery,
+      activity: {
+        observedAt: '2026-12-14T10:05:00Z',
+        commentsObservedAt: '2026-12-14T10:05:00Z',
+        latestComment: {
+          id: 'c1',
+          createdAt: '2026-12-14T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    };
+    const client = stackedClient([
+      makeSession('a', { prs: [{ ...pr(101, 'feat/a'), state: 'merged' }] }),
+      makeSession('b', { prs: [updated] }),
+      makeSession('c', { dependsOnSessionIds: ['a', 'b'] }),
+    ]);
+    await seedCatalog(client);
+    const view = mount(
+      <SessionStackHeaderEntry
+        enabled
+        client={client}
+        sessionId="c"
+        workspaceCwd="/w"
+        ordinaryWorkspaces={TRUSTED}
+        onOpen={vi.fn()}
+      />,
+    );
+    const trigger = getByRole(view, 'button', { name: /#102 · New comment/ });
+    await act(async () => {
+      fireEvent.keyDown(trigger, { key: 'Enter' });
+    });
+    const menu = getByRole(document.body, 'menu');
+    expect(menu.textContent).toContain('New comment');
+    act(() => acknowledgePrAttention('b', updated));
+    expect(menu.isConnected).toBe(true);
+    expect(menu.textContent).not.toContain('New comment');
+    expect(getByRole(menu, 'menuitem', { name: '#102' }).textContent).toBe(
+      '#102',
+    );
+    expect(trigger.getAttribute('aria-label')).toBe(
+      'Stack 3/3 · Choose an upstream session · #101 · Merged, #102',
+    );
+  });
+
   it('distinguishes matching names and reports a failed menu jump', async () => {
     const client = stackedClient([
       makeSession('a', { displayName: 'API' }),
@@ -240,8 +298,11 @@ describe('SessionStackHeaderEntry', () => {
         onError={onError}
       />,
     );
+    const trigger = getByRole(view, 'button', {
+      name: 'Stack 3/3 · Choose an upstream session · API (a), API (b)',
+    });
     await act(async () => {
-      fireEvent.keyDown(view.querySelector('button')!, { key: 'Enter' });
+      fireEvent.keyDown(trigger, { key: 'Enter' });
     });
     const items = [
       ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),

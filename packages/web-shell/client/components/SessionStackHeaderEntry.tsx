@@ -181,26 +181,27 @@ export function SessionStackHeaderEntry({
   if (!entry) return null;
   const upstreams = entry.upstreams.map((candidate) => {
     const { upstream, pr, name } = candidate;
+    const peerIds = entry.upstreams
+      .filter((other) => other !== candidate && other.name === name)
+      .map((other) => other.upstream.sessionId);
+    const itemLabel = peerIds.length
+      ? `${name} (${uniqueShortPrefix(upstream.sessionId, peerIds)})`
+      : name;
     const status = pr
       ? describeCompactPrStatus(upstream.sessionId, pr, t)
       : undefined;
-    const summary = stackMemberSummary(name, status)
+    const summary = stackMemberSummary(itemLabel, status)
       .replace(/\s+/g, ' ')
       .trim();
-    return { ...candidate, status, summary };
+    return { ...candidate, itemLabel, status, summary };
   });
-  const summaries = upstreams
-    .filter(({ status }) => status?.summary)
-    .map(({ summary }) => summary);
   const title =
     upstreams.length > 1
       ? [
           entry.positionLabel,
           t('chatHeader.chooseStackUpstream'),
-          summaries.join(', '),
-        ]
-          .filter(Boolean)
-          .join(' · ')
+          upstreams.map(({ summary }) => summary).join(', '),
+        ].join(' · ')
       : upstreams[0]
         ? `${entry.positionLabel} · ${t('chatHeader.openStackUpstream', { name: upstreams[0].summary })}`
         : entry.positionLabel;
@@ -238,40 +239,27 @@ export function SessionStackHeaderEntry({
         align="start"
         className="w-max min-w-48 max-w-[min(24rem,90vw)]"
       >
-        {upstreams.map((candidate) => {
-          const peerIds = upstreams
-            .filter(
-              (other) => other !== candidate && other.name === candidate.name,
-            )
-            .map((other) => other.upstream.sessionId);
-          const itemLabel =
-            candidate.name +
-            (peerIds.length > 0
-              ? ` (${uniqueShortPrefix(candidate.upstream.sessionId, peerIds)})`
-              : '');
-          const itemSummary = stackMemberSummary(itemLabel, candidate.status);
-          return (
-            <DropdownMenuItem
-              key={candidate.upstream.sessionId}
-              aria-label={itemSummary}
-              onSelect={() =>
-                openUpstream(candidate.upstream, candidate.targetCwd)
-              }
-            >
-              {candidate.pr && (
-                <SessionPrStateIcon
-                  state={candidate.pr.state}
-                  isDraft={candidate.status?.isDraft}
-                />
-              )}
-              <span className="min-w-0 wrap-anywhere">{itemLabel}</span>
-              <StackPrStatusLabel
-                status={candidate.status}
-                className="ms-auto max-w-[60%] text-xs wrap-anywhere"
+        {upstreams.map((candidate) => (
+          <DropdownMenuItem
+            key={candidate.upstream.sessionId}
+            aria-label={candidate.summary}
+            onSelect={() =>
+              openUpstream(candidate.upstream, candidate.targetCwd)
+            }
+          >
+            {candidate.pr && (
+              <SessionPrStateIcon
+                state={candidate.pr.state}
+                isDraft={candidate.status?.isDraft}
               />
-            </DropdownMenuItem>
-          );
-        })}
+            )}
+            <span className="min-w-0 wrap-anywhere">{candidate.itemLabel}</span>
+            <StackPrStatusLabel
+              status={candidate.status}
+              className="ms-auto max-w-[60%] text-xs wrap-anywhere"
+            />
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
