@@ -3704,11 +3704,23 @@ jobs:
 
       # Install before checkout so PR-controlled .npmrc cannot affect npm.
       - name: 'Install verify runner tools'
+        id: 'install_tools'
         if: "steps.pr.outputs.decision == 'run'"
         env:
           WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
+          # Pinned exact dual-engine prerelease (not a mutable dist-tag) for
+          # high-volume /verify dogfooding. Defaults to the 1.x (`next`)
+          # engine; set repo variable QWEN_VERIFY_ENGINE=legacy to roll back
+          # immediately without a PR.
+          QWEN_CLI_VERSION: '1.0.0-beta.1'
+          REPO_ENGINE: "${{ vars.QWEN_VERIFY_ENGINE || 'next' }}"
         run: |-
           set -euo pipefail
+          qwen_engine="${REPO_ENGINE}"
+          if [[ "${qwen_engine}" != 'next' && "${qwen_engine}" != 'legacy' ]]; then
+            echo "::error::qwen_engine must be 'next' or 'legacy', got ${qwen_engine}."
+            exit 1
+          fi
           # zip pairs with the base image's unzip so the install-script archive
           # suite runs instead of throwing at collection: its CI-host guard
           # hard-fails when CI=true and either binary is missing, and
@@ -3720,8 +3732,10 @@ jobs:
           # npm reads a cwd .npmrc — whose settings (script-shell, hooks) a
           # --registry flag does not override — into a root-privileged
           # install.
-          (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest')
+          (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org "@qwen-code/qwen-code@${QWEN_CLI_VERSION}")
           qwen --version
+          echo "qwen_engine=${qwen_engine}" >> "$GITHUB_OUTPUT"
+          echo "Verify CLI ready: version=$(qwen --version) qwen_engine=${qwen_engine}"
 
           # Chromium system dependencies (apt packages) for evidence
           # screenshots. install-deps is unpinned so the apt list tracks
@@ -5506,6 +5520,7 @@ jobs:
           PR_NUMBER: '${{ steps.pr.outputs.pr_number }}'
           REPOSITORY: '${{ github.repository }}'
           VERIFY_SCRATCH: '${{ steps.verify_scratch.outputs.dir }}'
+          QWEN_ENGINE: '${{ steps.install_tools.outputs.qwen_engine }}'
         run: |-
           set -euo pipefail
           if ! command -v qwen >/dev/null 2>&1; then
@@ -5834,6 +5849,7 @@ jobs:
             # cannot shadow the base-pinned /verify-pr skill.
             "HOME=$AGENT_HOME"
             "QWEN_HOME=$AGENT_HOME/.qwen"
+            "QWEN_ENGINE=${QWEN_ENGINE:-next}"
             "USER=node"
             "SHELL=/bin/bash"
             "PATH=$PATH"

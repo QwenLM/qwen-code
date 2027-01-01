@@ -216,7 +216,10 @@ import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { ArtifactsListPanel } from './ArtifactsListPanel';
+import {
+  ArtifactsListPanel,
+  useArtifactsListFilter,
+} from './ArtifactsListPanel';
 import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
 import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
@@ -566,6 +569,7 @@ interface ArtifactPanelProps {
    * carries pane/open-time extras used for preview-tab icon lookup).
    */
   sessionArtifacts?: readonly DaemonSessionArtifact[];
+  artifactTurnId?: string;
   /** Open an artifact preview tab from the artifacts list tab. */
   onOpenArtifact?: (artifactId: string) => void;
   tabs: readonly ArtifactPanelTab[];
@@ -875,6 +879,7 @@ export function ArtifactPanel({
   contextUsageControls,
   artifacts,
   sessionArtifacts,
+  artifactTurnId,
   onOpenArtifact,
   tabs,
   activeTabId,
@@ -1007,6 +1012,14 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const artifactsTabScopeKey =
+    activeTab?.kind === 'artifacts'
+      ? `${workspaceCwd ?? ''}:${activeTab.id}`
+      : '';
+  const artifactListFilterProps = useArtifactsListFilter(
+    artifactsTabScopeKey,
+    currentSessionId ?? '',
+  );
   const {
     status: sideTaskStatus,
     onStatus,
@@ -2053,10 +2066,20 @@ export function ArtifactPanel({
             />
           ) : activeTab.kind === 'artifacts' ? (
             <ArtifactsListPanel
-              key={activeTab.id}
+              key={artifactsTabScopeKey}
               sessionId={activeTab.sessionId}
-              artifacts={sessionArtifacts ?? artifacts}
+              currentTurnId={
+                activeTab.sessionId === currentSessionId
+                  ? artifactTurnId
+                  : undefined
+              }
+              artifacts={
+                currentSessionId && activeTab.sessionId !== currentSessionId
+                  ? []
+                  : (sessionArtifacts ?? artifacts)
+              }
               loading={loading}
+              {...artifactListFilterProps}
               onOpenArtifact={onOpenArtifact}
             />
           ) : activeTab.kind === 'pr' ? (

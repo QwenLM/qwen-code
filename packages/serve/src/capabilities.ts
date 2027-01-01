@@ -199,6 +199,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
   ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
+  ['session_pr_retarget', (toggles) => toggles.hostedHarness !== true],
+  ['workspace_github_pr_retarget', (toggles) => toggles.hostedHarness !== true],
   ['scheduled_task_webhooks', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
@@ -504,6 +506,8 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
   new Set<ServeFeature>([
     'session_pr_actions',
     'session_pr_merge',
+    'session_pr_retarget',
+    'workspace_github_pr_retarget',
     'workspace_session_bundle_export_v1',
     'workspace_session_bundle_export_files_v1',
     'workspace_session_import_v1',

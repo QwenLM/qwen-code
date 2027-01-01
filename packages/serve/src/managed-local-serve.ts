@@ -81,7 +81,10 @@ import {
   startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
-import { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import {
+  ManagedLocalPersonalWorker,
+  readCliEntryPackageVersion,
+} from './managed-local-personal-worker.js';
 import { isManagedLocalWorkerManagementUrl } from './managed-local-worker-management.js';
 import {
   readManagedLocalRuntimeMetadata,
@@ -239,6 +242,23 @@ function isManagedLocalWorkerGatewayEnvKey(name: string): boolean {
   );
 }
 
+const MAX_HOST_VERSION_LENGTH = 64;
+const DISALLOWED_HOST_VERSION_CHAR_RE =
+  /[\p{Cc}\p{Cf}\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C\u2028\u2029]/gu;
+const PLACEHOLDER_HOST_VERSIONS = new Set(['unknown', 'dev', 'test']);
+
+function normalizeHostVersion(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(DISALLOWED_HOST_VERSION_CHAR_RE, '')
+    .trim()
+    .slice(0, MAX_HOST_VERSION_LENGTH);
+  if (!cleaned) return undefined;
+  const stripped = /^[vV]\d/.test(cleaned) ? cleaned.slice(1) : cleaned;
+  if (PLACEHOLDER_HOST_VERSIONS.has(stripped.toLowerCase())) return undefined;
+  return stripped;
+}
+
 export function managedLocalJavaEnvironment(
   state: ManagedLocalState,
   directory: string,
@@ -368,6 +388,7 @@ export function managedLocalJavaEnvironment(
       ...(externalWorkspaceCompanionEnabled
         ? {
             'qwen.managed-agent.runtime-broker.external-workspace-companion-enabled': true,
+            'qwen.managed-agent.runtime-broker.external-owner-recovery-enabled': true,
           }
         : {}),
       ...(externalWorkspaceShellEnabled
@@ -416,7 +437,10 @@ export function managedLocalJavaEnvironment(
     QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: state.brokerToken,
     QWEN_MANAGED_AGENT_RUNTIME_PROVISIONER: 'local-process',
     ...(externalWorkspaceCompanionEnabled
-      ? { QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true' }
+      ? {
+          QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED: 'true',
+          QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED: 'true',
+        }
       : {}),
     QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'true',
     QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
@@ -1579,8 +1603,11 @@ export async function runManagedLocalServe(
       });
       if (!bootstrap.ok) {
         const message = (await bootstrap.text()).slice(0, 2000);
-        throw new Error(
-          `Local Workspace admission failed (${bootstrap.status}): ${message}`,
+        await diagnoseOrThrowJavaFailure(
+          new Error(
+            `Local Workspace admission failed (${bootstrap.status}): ${message}`,
+          ),
+          serverLogOffset,
         );
       }
       if (!channelsRequested || !managedChannelsModule) {
@@ -1691,6 +1718,14 @@ export async function runManagedLocalServe(
         ...workerGatewaySecrets,
       ]),
     ];
+    const hostCliVersion = await getServeHost()
+      .getVersion()
+      .catch(() => undefined);
+    const normalizedHostCliVersion = normalizeHostVersion(hostCliVersion);
+    const resolveHostCliVersion = () =>
+      readCliEntryPackageVersion(runtime.cliEntry) ??
+      normalizedHostCliVersion ??
+      normalizeHostVersion(runtimeMetadata.cliVersion);
     personalWorker = new ManagedLocalPersonalWorker(
       directory,
       runtime.cliEntry,
@@ -1704,6 +1739,7 @@ export async function runManagedLocalServe(
               serverEntry.process.signalCode === null,
           }
         : undefined,
+      resolveHostCliVersion,
     );
     const management =
       workerGatewayConfig.mode === 'external'
@@ -1790,6 +1826,10 @@ export async function runManagedLocalServe(
           : {}),
         runtimeInfo: {
           ...runtimeMetadata,
+          ...(normalizedHostCliVersion
+            ? { hostCliVersion: normalizedHostCliVersion }
+            : {}),
+          resolveHostCliVersion,
           approvalMode,
           modelCount: models.length,
           ...(defaultModelId ? { defaultModelId } : {}),

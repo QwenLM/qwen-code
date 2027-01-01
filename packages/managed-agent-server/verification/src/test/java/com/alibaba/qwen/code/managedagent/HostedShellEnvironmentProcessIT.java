@@ -32,7 +32,6 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -100,15 +99,7 @@ class HostedShellEnvironmentProcessIT {
                 () -> HostedDurableWorkers.stop(temporary.resolve("broker"), json),
                 () -> {
                     if (hookRoot != null) {
-                        Files.writeString(hookRoot.resolve("cgroup.kill"), "1");
-                        await().atMost(Duration.ofSeconds(10)).until(() -> Files.readAllLines(
-                                hookRoot.resolve("cgroup.events")).contains("populated 0"));
-                        try (var entries = Files.walk(hookRoot)) {
-                            for (Path entry : entries.filter(Files::isDirectory)
-                                    .sorted(Comparator.reverseOrder()).toList()) {
-                                Files.delete(entry);
-                            }
-                        }
+                        HostedGateTestSupport.removeCgroup(hookRoot);
                     }
                 },
                 () -> {
@@ -639,10 +630,7 @@ class HostedShellEnvironmentProcessIT {
                     "--qwen.managed-agent.managed-extensions.cache-directory="
                             + Files.createDirectory(temporary.resolve("cache"), OWNER_ONLY)));
             if ("Linux".equals(System.getProperty("os.name"))) {
-                String delegated = System.getenv("QWEN_MANAGED_HOOK_CGROUP_ROOT");
-                assertThat(delegated).as("Run Maven inside a delegated Linux cgroup v2 subtree").isNotBlank();
-                hookRoot = Files.createDirectory(
-                        Path.of(delegated).resolve("shell-environment-" + UUID.randomUUID()));
+                hookRoot = HostedGateTestSupport.createCgroup("shell-environment");
                 arguments.add("--qwen.managed-agent.managed-extensions.cgroup-root=" + hookRoot);
             } else {
                 arguments.add("--qwen.managed-agent.managed-extensions.mode=developer-process-group");
