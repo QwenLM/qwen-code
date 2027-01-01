@@ -509,8 +509,7 @@ async function run(options: Options) {
         !isValidOssRegion(ossRegion) ||
         !isValidOssPrefix(oss[2])
       ) {
-        step =
-          'validate OSS location, --oss-region and private --oss-credentials-file';
+        step = 'validate OSS bucket, --oss-region and prefix format';
         throw new Error();
       }
       statusTarget = action === 'status';
@@ -689,8 +688,13 @@ async function run(options: Options) {
     // — and the documented OSS command line is exactly that case.
     if (oss && step !== 'validate --restore-parent')
       throw new Error(`Backup failed to ${step}.`);
+    const suppressDetail =
+      action === 'status' &&
+      step === 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
     const detail =
-      cause instanceof Error && cause.message ? ` (${cause.message})` : '';
+      !suppressDetail && cause instanceof Error && cause.message
+        ? ` (${cause.message})`
+        : '';
     throw new Error(`Backup failed to ${step}.${detail}`, { cause });
   }
 }

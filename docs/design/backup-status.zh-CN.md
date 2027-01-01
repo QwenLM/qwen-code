@@ -8,7 +8,7 @@
 
 ## 契约
 
-`qwen backup status --from <directory|oss://bucket/prefix> --repository-id <id> --key-file <file>` 复用 list 校验，包括 OSS 的 `--oss-region` 和 `--oss-credentials-file`；直接模式在查询目标前就会拒绝无效命令行参数（如非法 `--repository-id`、非绝对路径目录 `--from`、非法 `oss://` 目标、冲突或缺失/无效的 OSS 选项）与共享根检查失败，而私有文件、打开、认证、传输或清单读取失败报告 `unavailable`。另一种用法是 `qwen backup status --backup-config <file>`，复用所有者私有配置加载器。配置和共享根检查必须先通过。按配置顺序串行查询，仅用位置标识目标。状态报告与目标/配置失败均不输出路径、凭据、标签或底层错误。
+`qwen backup status --from <directory|oss://bucket/prefix> --repository-id <id> --key-file <file>` 复用 list 校验，包括 OSS 的 `--oss-region` 和 `--oss-credentials-file`；直接模式在查询目标前就会拒绝无效命令行参数（如非法 `--repository-id`、非绝对路径目录 `--from`、非法 `oss://` 目标、冲突或缺失/无效的 OSS 选项）与共享根检查失败，而私有文件、打开、认证、传输或清单读取失败报告 `unavailable`。另一种用法是 `qwen backup status --backup-config <file>`，复用所有者私有配置加载器。配置和共享根检查必须先通过。按配置顺序串行查询，仅用位置标识目标。状态报告与各类失败均不输出解析后的路径、凭据、标签或底层解析/存储错误。
 
 `backup.ts` 处理参数和打开仓库；`backup-status.ts` 用 `BackupService.list()` 汇总为 JSON `targets`，标明只认证清单。只统计认证成功的快照。选取最大 `createdAt`（创建而非完成时间），报告快照 ID 和距今秒数。未来时间戳表示年龄未知、状态不完整。直接查询返回 `available`；配置周期有效时，仅超过一个周期才算 `stale`，否则为 `fresh`。这是包含手动快照在内的估算。
 

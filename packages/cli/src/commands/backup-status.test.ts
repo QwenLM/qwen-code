@@ -366,20 +366,39 @@ it('surfaces safe direct-mode argument errors while keeping target failures unav
       'cn-hangzhou',
     ),
   ).rejects.toThrow(/^Backup failed to validate OSS --oss-credentials-file\.$/);
-  await expect(
-    runBackup(
-      key,
-      'status',
-      '--from',
-      'oss://demo-bucket/../daily',
-      '--oss-region',
-      'cn-hangzhou',
-      '--oss-credentials-file',
-      join(root, 'sts'),
-    ),
-  ).rejects.toThrow(
-    /^Backup failed to validate OSS location, --oss-region and private --oss-credentials-file\.$/,
+  const validSts = join(root, 'valid-sts');
+  await writeFile(
+    validSts,
+    JSON.stringify({
+      accessKeyId: 'synthetic-id',
+      accessKeySecret: 'synthetic-secret',
+    }),
+    { mode: 0o600 },
   );
+  for (const [uri, ...ossArgs] of [
+    ['oss://demo-bucket/../daily'],
+    ['oss://Demo_Bucket/daily'],
+    ['oss://demo-bucket/daily', '--oss-region', 'Bogus Region'],
+  ] as const) {
+    const regionArgs = ossArgs.length
+      ? ossArgs
+      : ['--oss-region', 'cn-hangzhou'];
+    vi.mocked(process.stdout.write).mockClear();
+    await expect(
+      runBackup(
+        key,
+        'status',
+        '--from',
+        uri,
+        ...regionArgs,
+        '--oss-credentials-file',
+        validSts,
+      ),
+    ).rejects.toThrow(
+      /^Backup failed to validate OSS bucket, --oss-region and prefix format\.$/,
+    );
+    expect(process.stdout.write).not.toHaveBeenCalled();
+  }
   await expect(
     runBackup(key, 'status', '--from', target, '--key-file', key),
   ).rejects.toThrow(/Pass --key-file once/);
@@ -389,7 +408,10 @@ it('surfaces safe direct-mode argument errors while keeping target failures unav
   vi.stubEnv('QWEN_RUNTIME_DIR', '');
   try {
     await expect(runBackup(key, 'status', '--from', target)).rejects.toThrow(
-      /resolve Qwen data roots/,
+      /^Backup failed to resolve Qwen data roots \(set QWEN_RUNTIME_DIR if needed\)\.$/,
+    );
+    await expect(runBackup(key, 'list', '--from', target)).rejects.toThrow(
+      /^Backup failed to resolve Qwen data roots \(set QWEN_RUNTIME_DIR if needed\)\. \(/,
     );
   } finally {
     vi.stubEnv('QWEN_RUNTIME_DIR', savedRuntimeDir ?? '');
