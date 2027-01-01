@@ -35,6 +35,7 @@ import {
 } from './codeHighlighter';
 import { useI18n } from '../../i18n';
 import { TerminalCommand } from '../terminal/TerminalAi';
+import type { ShellKind } from '../../hooks/shell-path-escape';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import {
   useWebShellCustomization,
@@ -145,11 +146,19 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   sh: 'bash',
   zsh: 'bash',
   shell: 'bash',
+  bat: 'cmd',
   yml: 'yaml',
   md: 'markdown',
   golang: 'go',
   ps1: 'powershell',
   docker: 'dockerfile',
+};
+
+const TERMINAL_FENCE_LANGUAGES: Record<ShellKind | 'fish', true> = {
+  bash: true,
+  fish: true,
+  powershell: true,
+  cmd: true,
 };
 
 export interface ResolvedFenceLanguage {
@@ -764,7 +773,7 @@ function CodeBlock({
         {import.meta.env.MODE !== 'transcript' &&
           !documentMode &&
           !isStreaming &&
-          (lang === 'bash' || lang === 'powershell' || lang === 'fish') && (
+          Object.hasOwn(TERMINAL_FENCE_LANGUAGES, lang) && (
             <TerminalCommand command={code} className={styles.codeBlockCopy} />
           )}
         <button className={styles.codeBlockCopy} onClick={handleCopy}>

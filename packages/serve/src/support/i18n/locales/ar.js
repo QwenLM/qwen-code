@@ -42,6 +42,8 @@ export default {
     'تعذّر على الوضع التلقائي تصنيف عدة إجراءات متتالية. راجع هذا الإجراء يدويًا.',
   "Auto Mode couldn't classify this action{{detail}}. Review it manually. Switching to Default Mode is recommended if you want to continue without the classifier.":
     'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا. نوصي بالتبديل إلى الوضع الافتراضي للمتابعة دون المصنّف.',
+  "Auto Mode couldn't classify this action{{detail}}. Review it manually.":
+    'تعذّر على الوضع التلقائي تصنيف هذا الإجراء{{detail}}. راجعه يدويًا.',
   'Media upload failed. No video generation request was sent.':
     'تعذّر رفع الوسائط. لم يُرسل أي طلب لإنشاء فيديو.',
   'Video submission timed out.': 'انتهت مهلة إرسال طلب الفيديو.',
@@ -1644,12 +1646,12 @@ export default {
     'لم تطابق أي إدخالات ذاكرة تلقائية مدارة: {{query}}',
   'Bind a GitHub pull request to this session':
     'ربط طلب سحب GitHub (PR) بهذه الجلسة',
-  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'No PRs bound to this session.': 'لا توجد طلبات سحب (PR) مرتبطة بهذه الجلسة.',
   'Bound PRs: {{list}}': 'طلبات السحب المرتبطة: {{list}}',
-  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]':
-    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> <upstream-url|clear>]',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]':
+    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url> | depends <delivery-url> (<upstream-url> [--if-empty] | clear)]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'تعذّر تحليل طلب السحب #{{number}} عبر gh. مرّر رابط طلب السحب الكامل بدلاً من ذلك.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -3329,5 +3331,7 @@ export default {
     'تطابق PR #{{number}} عدة ارتباطات؛ لا يمكن اختيار هدف التبعية.',
   'Failed to update PR dependency: {{message}}':
     'فشل تحديث تبعية PR: {{message}}',
+  'PR dependency conflict. Refresh with /pr before retrying.':
+    'تعارض في تبعية طلب السحب. حدّث القائمة باستخدام /pr قبل إعادة المحاولة.',
   'Failed to update PR dependency.': 'فشل تحديث تبعية PR.',
 };

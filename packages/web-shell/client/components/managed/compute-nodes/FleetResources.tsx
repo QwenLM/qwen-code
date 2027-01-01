@@ -5,8 +5,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { useExternalLinkOpener } from '../../../hooks/useExternalLinkOpener';
 import { useComputeNodesMessages } from './compute-nodes-messages';
 import {
+  cleanupStatus,
   formatCountdownMmSs,
   formatCapacityBytes,
   isSafeJobText,
@@ -30,6 +32,7 @@ export function FleetActivity({
   clock?: () => number;
 }) {
   const copy = useComputeNodesMessages();
+  const openExternal = useExternalLinkOpener();
   const [, tick] = useState(0);
   const report = fleet.report!;
   const { budget, busyRunners, slotUsage, slots } = report.resources;
@@ -110,10 +113,15 @@ export function FleetActivity({
     return () => window.clearTimeout(timer);
   });
   if (age >= 30000) return null;
+  const { pendingCleanup, cleanupIssue } = cleanupStatus(fleet.report!);
   return (
     <div className="space-y-1 tabular-nums">
       {runners.map(({ slot, runnerId, job }) => {
         const valid = validJob(job);
+        const jobUrl =
+          valid && job
+            ? `https://github.com/${repo}/actions/runs/${job.runId}/job/${job.id}`
+            : undefined;
         return (
           <div key={slot}>
             <p>{copy.busyRunner(slot, runnerId)}</p>
@@ -137,7 +145,8 @@ export function FleetActivity({
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label={`${copy.busyRunner(slot, runnerId)}: ${job.name} · ${copy.jobLogs}`}
-                  href={`https://github.com/${repo}/actions/runs/${job.runId}/job/${job.id}`}
+                  href={jobUrl}
+                  onClick={(event) => openExternal(event, jobUrl)}
                 >
                   {copy.jobLogs}
                 </a>
@@ -163,7 +172,16 @@ export function FleetActivity({
       {retry > blocked && (
         <p>{copy.reserve(formatCountdownMmSs(retry, age))}</p>
       )}
-      {budget?.cleanupFailed === true && <p>{copy.cleanupFailed}</p>}
+      {(pendingCleanup || cleanupIssue) && (
+        <p>
+          {copy.pendingCleanup(
+            String(pendingCleanup ?? '—'),
+            cleanupIssue && copy.cleanupIssue[cleanupIssue],
+          )}
+        </p>
+      )}
+      {fleet.report!.runner.state !== 'stopped' &&
+        budget?.cleanupFailed === true && <p>{copy.cleanupFailed}</p>}
       {!!slotUsage?.failed && !blocked && !retry && <p>{copy.slotRetry}</p>}
     </div>
   );

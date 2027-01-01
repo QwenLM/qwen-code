@@ -554,6 +554,16 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void releaseMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
+        if (session.getState() == RuntimeSessionRecord.State.RELEASING
+                && !owner.empty() && !binding.getBindingId().equals(owner.bindingId())
+                && !member(connection, binding, session, owner.registration().ownerKey(), false)) {
+            var saved = JdbcRuntimeSessionRepository.selectSession(connection, binding.getRequest().getScope(),
+                    session.getRuntimeSessionId(), true);
+            if (saved != null && saved.sameIdentity(session) && saved.getState() == RuntimeSessionRecord.State.RELEASING) {
+                // A denied acquisition has no member to release. The other binding keeps its owner.
+                return;
+            }
+        }
         held(connection, owner, binding, session, false);
         try (var statement = connection.prepareStatement("UPDATE ma_runtime_session SET execution_storage_id = NULL,"
                 + " is_rewind_pending = FALSE WHERE execution_storage_id = ? AND binding_id = ?"
@@ -570,12 +580,18 @@ public final class JdbcExternalWorkspaceOwnership {
     public static void releaseStopped(Connection connection, Owner owner, RuntimeBindingRecord current,
             RuntimeBindingRecord claim, RuntimeSessionRecord session) throws SQLException {
         requireStopped(connection, current, claim, session);
-        requireDrainMembers(connection, owner, current);
         var saved = JdbcRuntimeSessionRepository.selectSession(connection, current.getRequest().getScope(), session.getRuntimeSessionId(), true);
         if (saved == null || !saved.sameIdentity(session)
                 || saved.getState() != RuntimeSessionRecord.State.RELEASING && saved.getState() != RuntimeSessionRecord.State.RELEASED) {
             throw unavailable();
         }
+        if (IdleBindingCheck.stoppedExternalSessionBinding(current) && !owner.empty()
+                && !current.getBindingId().equals(owner.bindingId())
+                && saved.getState() == RuntimeSessionRecord.State.RELEASED
+                && !member(connection, current, saved, owner.registration().ownerKey(), false)) {
+            return;
+        }
+        requireDrainMembers(connection, owner, current);
         if (!owner.empty() && !owner.matches(current, session)) {
             member(connection, current, session, owner.registration().ownerKey(), false);
             return;

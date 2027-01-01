@@ -1360,6 +1360,49 @@ describe('history replay page', () => {
       ]);
     });
 
+    it('keeps late timing unpaired across a forward cursor after id reuse', async () => {
+      const encodeCursor = vi.fn(
+        (_state: SessionTranscriptCursorState) => 'next',
+      );
+      await replayTranscriptRecordPage({
+        sessionId: SESSION_ID,
+        page: recordPage({
+          records: [
+            toolCallRecord(),
+            toolResultRecord(),
+            { ...toolCallRecord(), uuid: 'second' },
+            { ...toolResultRecord(), uuid: 'second-result' },
+          ],
+          hasMore: true,
+          nextCursorState: cursorState(),
+        }),
+        encodeCursor,
+      });
+      const replay = JSON.parse(
+        JSON.stringify(encodeCursor.mock.calls[0]![0].replay),
+      );
+      const page = await replayTranscriptRecordPage({
+        sessionId: SESSION_ID,
+        page: recordPage({ records: [toolTelemetry()], replay }),
+        encodeCursor,
+      });
+      expect(timingsOf(page.updates)).toMatchObject([{ durationMs: 16 }]);
+      expect(timingsOf(page.updates)[0]).not.toHaveProperty('callId');
+
+      const backward = await replayTranscriptRecordPage({
+        sessionId: SESSION_ID,
+        page: recordPage({
+          direction: 'backward',
+          records: [toolTelemetry()],
+          replay,
+        }),
+        encodeCursor,
+      });
+      expect(timingsOf(backward.updates)).toMatchObject([
+        { callId: 'call-1', durationMs: 16 },
+      ]);
+    });
+
     it('surfaces request and tool timing on a forward page', async () => {
       const result = await replayTranscriptRecordPage({
         sessionId: SESSION_ID,

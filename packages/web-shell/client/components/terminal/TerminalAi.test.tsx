@@ -5,11 +5,12 @@
  */
 // @vitest-environment jsdom
 
-import { act, type ReactNode } from 'react';
+import { act, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Terminal } from '@xterm/xterm';
 import { I18nProvider } from '../../i18n';
+import { terminalAi } from '../../i18n/terminal-ai';
 import { writeClipboardText } from '../../utils/clipboard';
 import { Markdown } from '../messages/Markdown';
 import { UserShellMessage } from '../messages/UserShellMessage';
@@ -17,6 +18,7 @@ import {
   TerminalTargets,
   TerminalSelection,
   TerminalPreview,
+  terminalAiComposer,
   useTerminalAi,
 } from './TerminalAi';
 
@@ -27,7 +29,7 @@ vi.mock('../../utils/clipboard', () => ({
 const editor = {
   insertText: vi.fn(),
   getText: vi.fn(() => 'keep'),
-  isShellMode: () => false,
+  isShellMode: vi.fn(() => false),
   focus: vi.fn(),
   addTags: vi.fn(),
 };
@@ -37,6 +39,7 @@ const composer = {
   isCurrent: vi.fn(() => true),
   editor: { current: editor },
 };
+const termFocus = vi.fn();
 const term = {
   getSelection: vi.fn(() => 'selected\r\nonly'),
   getSelectionPosition: () => ({ end: { y: 120 } }),
@@ -44,6 +47,7 @@ const term = {
   rows: 24,
   onSelectionChange: () => ({ dispose: vi.fn() }),
   clearSelection: vi.fn(),
+  focus: termFocus,
 } as unknown as Terminal;
 let root: Root;
 let host: HTMLDivElement;
@@ -105,9 +109,128 @@ it('does not mutate command drafts or a replaced owner', () => {
   render(<TerminalSelection composer={composer} term={term} />);
   editor.getText.mockReturnValueOnce('！ls');
   act(() => button('Ask AI').click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('/');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('!');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('！');
   composer.isCurrent.mockReturnValueOnce(false);
   act(() => button('Add to chat').click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    'not available',
+  );
   expect(editor.insertText).not.toHaveBeenCalled();
+});
+it('reports shell-mode drafts and unavailable composers separately from prefix drafts', () => {
+  vi.mocked(editor.isShellMode).mockReturnValueOnce(true);
+  render(<TerminalSelection composer={composer} term={term} />);
+  act(() => button('Add to chat').click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+    'message draft',
+  );
+  composer.enabled = false;
+  try {
+    act(() => button('Add to chat').click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      'not available',
+    );
+  } finally {
+    composer.enabled = true;
+  }
+  expect(editor.insertText).not.toHaveBeenCalled();
+});
+it('shows the full excerpt in an LTR scrollable preview', () => {
+  const longSelection = `first line\n${'x'.repeat(300)}\ntail marker`;
+  vi.mocked(term.getSelection).mockReturnValueOnce(longSelection);
+  render(<TerminalSelection composer={composer} term={term} />);
+  const pre = host.querySelector('pre');
+  expect(pre?.getAttribute('dir')).toBe('ltr');
+  expect(pre?.textContent).toContain('tail marker');
+  expect(pre?.textContent?.length).toBeGreaterThan(300);
+  expect(pre?.classList.contains('whitespace-pre-wrap')).toBe(true);
+});
+it('focuses the selection actions and dismisses them with Escape', () => {
+  render(<TerminalSelection composer={composer} term={term} />);
+  const section = host.querySelector('section');
+  expect(document.activeElement).toBe(section);
+  act(() => {
+    section!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+  expect(term.clearSelection).toHaveBeenCalled();
+  expect(termFocus).toHaveBeenCalled();
+  expect(host.querySelector('section')).toBeNull();
+});
+it('tracks selection changes from the terminal', () => {
+  let notify: (() => void) | undefined;
+  let selected = '';
+  const liveTerm = {
+    getSelection: vi.fn(() => selected),
+    getSelectionPosition: () => ({ end: { y: 1 } }),
+    buffer: { active: { viewportY: 0 } },
+    rows: 24,
+    onSelectionChange: vi.fn((listener: () => void) => {
+      notify = listener;
+      return { dispose: vi.fn() };
+    }),
+    clearSelection: vi.fn(),
+    focus: vi.fn(),
+  } as unknown as Terminal;
+  render(<TerminalSelection composer={composer} term={liveTerm} />);
+  expect(host.querySelector('section')).toBeNull();
+  selected = 'ls -la';
+  act(() => notify?.());
+  expect(host.querySelector('section')?.textContent).toContain('ls -la');
+  selected = '';
+  act(() => notify?.());
+  expect(host.querySelector('section')).toBeNull();
+});
+it('restores editor focus when a docked reveal ignores its callback', () => {
+  const reveal = vi.fn();
+  const frame = vi.fn((callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+  vi.stubGlobal('requestAnimationFrame', frame);
+  render(<TerminalSelection composer={{ ...composer, reveal }} term={term} />);
+  act(() => button('Add to chat').click());
+  expect(reveal).toHaveBeenCalledWith(expect.any(Function));
+  expect(editor.focus).toHaveBeenCalledOnce();
+});
+it('focuses the staged preview and dismisses it with Escape', () => {
+  const dismiss = vi.fn();
+  const bridge = { composer, cwd: '/a', command: 'ls', dismiss };
+  render(<TerminalPreview bridge={bridge} term={term} fill={vi.fn()} />);
+  const textarea = host.querySelector('textarea');
+  expect(document.activeElement).toBe(textarea);
+  act(() => {
+    textarea!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+  expect(dismiss).toHaveBeenCalledOnce();
+  expect(termFocus).toHaveBeenCalled();
+});
+it('restores terminal focus on dismiss before the terminal connects', () => {
+  const dismiss = vi.fn();
+  const focusTerminal = vi.fn();
+  const bridge = { composer, cwd: '/a', command: 'ls', dismiss };
+  render(
+    <TerminalPreview
+      bridge={bridge}
+      term={null}
+      fill={vi.fn()}
+      focusTerminal={focusTerminal}
+    />,
+  );
+  act(() => {
+    host
+      .querySelector('textarea')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+  });
+  expect(dismiss).toHaveBeenCalledOnce();
+  expect(focusTerminal).toHaveBeenCalledOnce();
 });
 it.each([
   'a\nb',
@@ -152,6 +275,109 @@ it('requires explicit fill on a live, current target even after reconnect', () =
   button('Fill without Enter').click();
   expect(fill).toHaveBeenCalledWith('echo test');
   expect(bridge.dismiss).toHaveBeenCalledOnce();
+});
+it('fills a staged command while the chat composer is temporarily unavailable', () => {
+  const fill = vi.fn(() => true);
+  const dismiss = vi.fn();
+  render(
+    <TerminalPreview
+      bridge={{
+        composer: { ...composer, enabled: false },
+        cwd: '/a',
+        command: 'echo test',
+        dismiss,
+      }}
+      term={term}
+      fill={fill}
+    />,
+  );
+  button('Fill without Enter').click();
+  expect(fill).toHaveBeenCalledWith('echo test');
+  expect(dismiss).toHaveBeenCalledOnce();
+});
+it('keeps terminal AI copy complete and non-empty for every locale', () => {
+  const keys = Object.keys(terminalAi.en).sort();
+  for (const [language, messages] of Object.entries(terminalAi)) {
+    expect({ language, keys: Object.keys(messages).sort() }).toEqual({
+      language,
+      keys,
+    });
+    expect({
+      language,
+      empty: Object.entries(messages).filter(
+        ([, value]) => value.trim().length === 0,
+      ),
+    }).toEqual({ language, empty: [] });
+  }
+});
+it('hands focus from the target menu to the staged preview', async () => {
+  function Harness() {
+    const [current, setCurrent] = useState('one');
+    const bridge = useTerminalAi(
+      composer,
+      '/a',
+      [
+        {
+          id: 'one',
+          kind: 'terminal',
+          title: 'One',
+          workspaceCwd: '/a',
+        },
+      ],
+      current,
+      () => 'new',
+      setCurrent,
+    );
+    return (
+      <I18nProvider language="en">
+        <TerminalTargets.Provider value={bridge.menu}>
+          <Markdown content={'```bash\necho hi\n```'} />
+        </TerminalTargets.Provider>
+        {bridge.panel?.command ? (
+          <TerminalPreview
+            bridge={bridge.panel}
+            term={null}
+            fill={() => false}
+          />
+        ) : null}
+      </I18nProvider>
+    );
+  }
+  render(<Harness />);
+  const trigger = button('To terminal');
+  act(() => {
+    trigger.focus();
+    trigger.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+    trigger.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  const item = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].find((candidate) => candidate.textContent?.includes('One'));
+  expect(item).toBeDefined();
+  act(() => {
+    item!.focus();
+    item!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  expect(host.querySelector('textarea')).not.toBeNull();
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(document.activeElement?.tagName).toBe('TEXTAREA');
+});
+it('offers cmd and bat fences through the terminal menu', () => {
+  render(
+    <TerminalTargets.Provider value={{ tabs: [], stage: vi.fn() }}>
+      <I18nProvider language="en">
+        <Markdown content={'```cmd\ndir\n```\n\n```bat\necho hi\n```'} />
+      </I18nProvider>
+    </TerminalTargets.Provider>,
+  );
+  expect(host.textContent?.match(/To terminal/g)).toHaveLength(2);
 });
 it('offers shell fences and bang cards only with a bridge', () => {
   const messages = (
@@ -278,4 +504,137 @@ it('routes within the workspace, clearing on owner change and creating a fresh t
   });
   expect(create).toHaveBeenCalledOnce();
   expect(bridge!.panel?.command).toBe('pwd');
+});
+it('keeps the staged command when the composer is temporarily disabled', () => {
+  const select = vi.fn();
+  let bridge: ReturnType<typeof useTerminalAi>;
+  function Harness({
+    enabled,
+    current,
+  }: {
+    enabled: boolean;
+    current: string;
+  }) {
+    bridge = useTerminalAi(
+      { ...composer, enabled },
+      '/a',
+      ['one', 'two'].map((id) => ({
+        id,
+        title: id,
+        kind: 'terminal',
+        workspaceCwd: '/a',
+      })),
+      current,
+      () => 'fresh',
+      select,
+    );
+    return null;
+  }
+  render(<Harness enabled={false} current="one" />);
+  expect(bridge!.menu).toBeDefined();
+  act(() => bridge!.menu!.stage('ls', 'one'));
+  expect(select).toHaveBeenCalledWith('one');
+  expect(bridge!.panel?.command).toBe('ls');
+});
+it('ignores a stale owner and clears a staged command when the active tab changes', () => {
+  const select = vi.fn();
+  let bridge: ReturnType<typeof useTerminalAi>;
+  function Harness({ current }: { current: string }) {
+    bridge = useTerminalAi(
+      composer,
+      '/a',
+      ['one', 'two'].map((id) => ({
+        id,
+        title: id,
+        kind: 'terminal',
+        workspaceCwd: '/a',
+      })),
+      current,
+      () => 'fresh',
+      select,
+    );
+    return null;
+  }
+  render(<Harness current="one" />);
+  composer.isCurrent.mockReturnValueOnce(false);
+  act(() => bridge!.menu!.stage('ls', 'two'));
+  expect(select).not.toHaveBeenCalled();
+  expect(bridge!.panel?.command).toBeUndefined();
+  act(() => {
+    bridge!.menu!.stage('ls', 'two');
+    root.render(<Harness current="two" />);
+  });
+  expect(select).toHaveBeenCalledWith('two');
+  expect(bridge!.panel?.command).toBe('ls');
+  render(<Harness current="one" />);
+  expect(bridge!.panel?.command).toBeUndefined();
+});
+it('scopes terminal targets and the bridge to the current session', () => {
+  const select = vi.fn();
+  let bridge: ReturnType<typeof useTerminalAi>;
+  function Harness() {
+    bridge = useTerminalAi(
+      composer,
+      '/a',
+      [
+        {
+          id: 'mine',
+          title: 'Mine',
+          kind: 'terminal',
+          workspaceCwd: '/a',
+          sessionId: 'session:one',
+        },
+        {
+          id: 'foreign',
+          title: 'Foreign',
+          kind: 'terminal',
+          workspaceCwd: '/a',
+          sessionId: 'session:two',
+        },
+      ],
+      'mine',
+      () => 'fresh',
+      select,
+      'session:one',
+    );
+    return null;
+  }
+  render(<Harness />);
+  expect(bridge!.menu?.tabs.map((tab) => tab.id)).toEqual(['mine']);
+  expect(bridge!.panel?.sessionId).toBe('session:one');
+  act(() => bridge!.menu!.stage('ls', 'foreign'));
+  expect(select).not.toHaveBeenCalled();
+  expect(bridge!.panel?.command).toBeUndefined();
+  act(() => bridge!.menu!.stage('ls', 'mine'));
+  expect(bridge!.panel?.command).toBe('ls');
+});
+it('gates the terminal bridge on availability, restore, dialog and owner', () => {
+  const base = {
+    webTerminalAvailable: true,
+    dialogOpen: false,
+    restoring: false,
+    restoredSessionKey: 'session:one',
+    sessionKey: 'session:one',
+  };
+  expect(terminalAiComposer(composer, base)).toBe(composer);
+  expect(terminalAiComposer(undefined, base)).toBeUndefined();
+  expect(
+    terminalAiComposer(composer, { ...base, webTerminalAvailable: false }),
+  ).toBeUndefined();
+  expect(
+    terminalAiComposer(composer, { ...base, dialogOpen: true }),
+  ).toBeUndefined();
+  expect(
+    terminalAiComposer(composer, { ...base, restoring: true }),
+  ).toBeUndefined();
+  expect(
+    terminalAiComposer(composer, { ...base, restoredSessionKey: 'old' }),
+  ).toBeUndefined();
+  expect(
+    terminalAiComposer(composer, {
+      ...base,
+      restoredSessionKey: undefined,
+      sessionKey: undefined,
+    }),
+  ).toBeUndefined();
 });

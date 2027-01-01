@@ -16,9 +16,14 @@ vi.mock('../../i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
 let root: Root;
 let host: HTMLDivElement;
+let selectionListener: (() => void) | undefined;
 const term = {
   element: document.createElement('div'),
-  onSelectionChange: vi.fn(() => ({ dispose: vi.fn() })),
+  onSelectionChange: vi.fn((listener: () => void) => {
+    selectionListener = listener;
+    return { dispose: vi.fn() };
+  }),
+  hasSelection: () => true,
   getSelection: () => 'selected text',
   loadAddon: vi.fn(),
   paste: vi.fn(),
@@ -49,36 +54,47 @@ function render(status = 'connected') {
         SearchAddon={Search as unknown as typeof SearchAddon}
         active
         status={status}
+        scopeRef={{ current: host }}
       >
         State
       </TerminalToolbar>,
     ),
   );
 }
+function select() {
+  act(() => selectionListener?.());
+}
 function click(label: string) {
   act(() =>
     host
       .querySelector<HTMLButtonElement>(
-        `[aria-label="terminal.surface.${label}"]`,
+        `button[aria-label="terminal.surface.${label}"]`,
       )!
       .click(),
   );
 }
-function key(key: string, ctrlKey = false, shiftKey = false) {
+function key(
+  key: string,
+  ctrlKey = false,
+  shiftKey = false,
+  init: KeyboardEventInit = {},
+) {
   const event = new KeyboardEvent('keydown', {
     key,
     ctrlKey,
     shiftKey,
+    ...init,
     cancelable: true,
     bubbles: true,
   });
   act(() => {
-    (host.querySelector('input') ?? term.element).dispatchEvent(event);
+    (host.querySelector('input') ?? host).dispatchEvent(event);
   });
   return event.defaultPrevented;
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  selectionListener = undefined;
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -162,4 +178,98 @@ it('previews even a trailing newline, dismisses on disconnect and never replays 
       .click(),
   );
   expect(term.paste).toHaveBeenCalledExactlyOnceWith('echo hello\r');
+});
+
+it('copies via the execCommand fallback and returns focus to the terminal', async () => {
+  vi.stubGlobal('navigator', {});
+  const originalExec = document.execCommand;
+  const copied: string[] = [];
+  const exec = vi.fn(() => {
+    copied.push(document.querySelector('textarea')?.value ?? '');
+    return true;
+  });
+  Object.defineProperty(document, 'execCommand', {
+    configurable: true,
+    value: exec,
+  });
+  try {
+    select();
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="terminal.surface.copy"]',
+        )!
+        .click();
+    });
+    expect(exec).toHaveBeenCalledWith('copy');
+    expect(copied).toEqual(['selected text']);
+    expect(host.textContent).toContain('terminal.surface.copied');
+    expect(term.focus).toHaveBeenCalledExactlyOnceWith();
+  } finally {
+    if (originalExec === undefined) {
+      delete (document as unknown as { execCommand?: unknown }).execCommand;
+    } else {
+      Object.defineProperty(document, 'execCommand', {
+        configurable: true,
+        value: originalExec,
+      });
+    }
+  }
+});
+
+it('closes only the search row from its X while keeping a staged paste preview', () => {
+  key('F', true, true);
+  expect(host.querySelector('input')).not.toBeNull();
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { getData: () => 'echo hello\r' },
+  });
+  act(() => term.element.dispatchEvent(event));
+  expect(host.querySelector('pre')?.textContent).toBe('echo hello\r');
+  act(() =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="common.close"]')!
+      .click(),
+  );
+  expect(host.querySelector('input')).toBeNull();
+  expect(host.querySelector('pre')?.textContent).toBe('echo hello\r');
+});
+
+it('toggles the find row from the find button without dismissing a preview', () => {
+  key('F', true, true);
+  expect(host.querySelector('input')).not.toBeNull();
+  click('search');
+  expect(host.querySelector('input')).toBeNull();
+  expect(
+    host
+      .querySelector('button[aria-label="terminal.surface.search"]')
+      ?.getAttribute('aria-expanded'),
+  ).toBe('false');
+  click('search');
+  expect(host.querySelector('input')).not.toBeNull();
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: { getData: () => 'echo hello\r' },
+  });
+  act(() => term.element.dispatchEvent(event));
+  click('search');
+  expect(host.querySelector('input')).toBeNull();
+  expect(host.querySelector('pre')).not.toBeNull();
+});
+
+it('ignores Cmd+V and handles shortcuts from the find input and non-Latin layouts', async () => {
+  const readText = vi.fn();
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal('navigator', { clipboard: { readText, writeText } });
+  expect(key('v', false, false, { metaKey: true, code: 'KeyV' })).toBe(false);
+  expect(readText).not.toHaveBeenCalled();
+  expect(key('F', true, true)).toBe(true);
+  const input = host.querySelector('input')!;
+  expect(document.activeElement).toBe(input);
+  expect(key('f', false, false, { metaKey: true, code: 'KeyF' })).toBe(true);
+  expect(host.querySelector('input')).toBe(input);
+  expect(key('с', true, true, { code: 'KeyC' })).toBe(true);
+  await act(async () => {});
+  expect(writeText).toHaveBeenCalledWith('selected text');
+  expect(term.focus).toHaveBeenCalled();
 });

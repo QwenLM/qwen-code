@@ -52,7 +52,7 @@ class WorkspaceGitProjectionTest {
         controller.configureGitCapabilities(capabilities);
         var first = new WorkspaceSummary("a", "A", "ACTIVE", true);
         var second = new WorkspaceSummary("b", "B", "ACTIVE", true, "src", true);
-        when(discovery.list("tenant", "actor", null, 2)).thenReturn(
+        when(discovery.list("tenant", "actor", null, 2, false)).thenReturn(
                 new WorkspaceDiscoveryService.WorkspacePage(List.of(first, second), second, false, null));
         var shared = new ArrayList<String>();
         when(capabilities.workspace("tenant", "actor", "a", ".")).thenReturn(shared);

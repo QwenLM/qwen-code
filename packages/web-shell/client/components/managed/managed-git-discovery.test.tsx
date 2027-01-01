@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -98,6 +98,47 @@ it.each<GitScope>([workspace, session, tree])(
         gitInspect: true,
       });
     else await expect(client.capabilities(target, signal)).rejects.toThrow();
+  },
+);
+
+it.each([false, true])(
+  'skips managed discovery for a Personal Worker (session: %s)',
+  async (withSession) => {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response(null, { status: 403 }));
+    const provider = host(fetch);
+    const root = createRoot(document.createElement('div'));
+    function Probe({ workspaceId }: { workspaceId: string }) {
+      const target = { workspaceId, cwdRelative: '.' };
+      const { onGitSelection } = useManagedGitDialog({
+        provider,
+        interactive: true,
+        workspaceId,
+        sessionId: withSession ? 's' : undefined,
+        summary: withSession
+          ? makeManagedSessionSummary('s', { workspace: target })
+          : undefined,
+      });
+      useEffect(
+        () => onGitSelection?.({ workspaceId, cwdRelative: '.' }),
+        [onGitSelection, workspaceId],
+      );
+      return null;
+    }
+    try {
+      await act(async () =>
+        root.render(<Probe workspaceId="pw_0123456789abcdef" />),
+      );
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(fetch).not.toHaveBeenCalled();
+      await act(async () => root.render(<Probe workspaceId="pw_project" />));
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
   },
 );
 

@@ -38,8 +38,23 @@ function parseSettings(content: string) {
   );
 }
 
+let cachedRead:
+  | {
+      path: string;
+      content: string;
+      settings: InboxAgentSettings;
+    }
+  | undefined;
+
 export function readUserInboxAgentSettings(): InboxAgentSettings {
-  return parseSettings(readContent(getUserSettingsPath()));
+  const path = getUserSettingsPath();
+  const content = readContent(path);
+  if (cachedRead?.path === path && cachedRead.content === content) {
+    return structuredClone(cachedRead.settings);
+  }
+  const settings = parseSettings(content);
+  cachedRead = { path, content, settings };
+  return structuredClone(settings);
 }
 
 export function replaceUserInboxAgentSettings(

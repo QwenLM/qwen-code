@@ -28,6 +28,22 @@ import java.util.stream.Stream;
 public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory, LocalGitSupervisor.Factory,
         LocalGitCloneSupervisor.Factory {
     private static final String CGROUP_ROOT = "cgroup-root";
+    private static final String MAX_IDLE = "physical-worker-pool-max-idle";
+
+    private static Integer maxIdle(ManagedAgentSettings settings) {
+        String value = settings.getRuntimeBroker().getProviderOptions().get(MAX_IDLE);
+        if (value == null) {
+            return null;
+        }
+        if (value.matches("[0-9]+")) {
+            try {
+                return Integer.valueOf(value);
+            } catch (NumberFormatException ignored) {
+                // Report overflow like other invalid provider options.
+            }
+        }
+        throw new IllegalStateException("Local provider-options." + MAX_IDLE + " must be a nonnegative integer");
+    }
 
     @Override
     public LocalGitCloneSupervisor createCloneSupervisor(ManagedAgentSettings settings) throws IOException {
@@ -102,6 +118,9 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
         if (!broker.getEnvironment().isEmpty()) {
             throw new IllegalStateException("Merged local Runtime provisioner does not accept extra environment");
         }
+        if (broker.isPhysicalWorkerPoolEnabled()) {
+            maxIdle(settings);
+        }
         int warmPoolSize = broker.getLocalWarmPoolSize();
         if (warmPoolSize < 0 || warmPoolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
             throw new IllegalStateException("Runtime Broker local-warm-pool-size must be between 0 and "
@@ -168,7 +187,7 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
                         broker.getPreviousCredentialKeys().values().stream()).map(Base64.getDecoder()::decode).toList());
             }
             if (broker.isPhysicalWorkerPoolEnabled()) {
-                provider.withPhysicalWorkerPool(true);
+                provider.withPhysicalWorkerPool(true, maxIdle(settings));
             }
             if (!broker.isDurableLocalProcess() && broker.getLocalWarmPoolSize() > 0) {
                 provider.withWarmPoolSize(broker.getLocalWarmPoolSize());

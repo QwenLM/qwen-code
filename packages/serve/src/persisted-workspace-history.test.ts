@@ -557,6 +557,12 @@ it('rejects a foreign head even when its storage folder collides', async () => {
   expect(search.body.results).toEqual([]);
 });
 
+it('detects a shared truncated Harness bucket even when legacy keys differ', () => {
+  const prefix = '/' + 'x'.repeat(200) + '/';
+  expect(hasWorkspacePathConflict(prefix + 'aF', prefix + 'fa')).toBe(true);
+  expect(hasWorkspacePathConflict(prefix + 'aF', prefix + 'fb')).toBe(false);
+});
+
 it('matches Windows workspace paths regardless of case without blocking siblings', () => {
   vi.spyOn(os, 'platform').mockReturnValue('win32');
   expect(hasWorkspacePathConflict('C:\\Repo', 'c:\\repo')).toBe(true);

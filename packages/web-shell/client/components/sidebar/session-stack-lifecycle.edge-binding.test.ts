@@ -718,6 +718,51 @@ describe('the edge binding drives the verdict', () => {
     expect(deriveStackLifecycle(sessions, target)?.blockedReasons).toEqual([]);
     expect(collectStackDownstream(sessions, upstream)).toEqual([]);
   });
+
+  it.each([
+    { source: 'review' as const },
+    { role: 'review' as const },
+    { role: 'verify' as const },
+  ])(
+    'keeps a terminal delivery when a newer %o binding is active on a PR edge',
+    (tag) => {
+      const upstream = session('up', {
+        worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+        prs: [
+          pr(11, {
+            headRefName: 'feat/up',
+            baseRefName: 'main',
+            activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+          }),
+        ],
+      });
+      const target = session('down', {
+        worktree: {
+          slug: 'down',
+          path: '/wt/down',
+          branch: 'feat/down',
+          baseBranch: 'feat/up',
+        },
+        prs: [
+          pr(21, {
+            headRefName: 'feat/down',
+            baseRefName: 'feat/up',
+            state: 'merged',
+          }),
+          {
+            ...pr(22, {
+              headRefName: 'feat/down',
+              baseRefName: 'feat/up',
+            }),
+            ...tag,
+          },
+        ],
+      });
+
+      const lifecycle = deriveStackLifecycle([upstream, target], target)!;
+      expect(lifecycle.targetPr?.number).toBe(21);
+    },
+  );
 });
 
 describe('a Git edge never borrows an unrelated PR', () => {
@@ -799,9 +844,13 @@ describe('a Git edge never borrows an unrelated PR', () => {
     expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
   });
 
-  it('never attaches a PR the upstream only reviewed', () => {
-    // A `review` binding names somebody else's branch. Attaching it would drive
-    // the verdict and the rebase prompt from work this session never delivered.
+  it.each([
+    { source: 'review' as const },
+    { role: 'review' as const },
+    { role: 'verify' as const },
+  ])('never attaches a PR the upstream did not deliver: %o', (tag) => {
+    // A review or verification binding names somebody else's branch. Attaching
+    // it would drive the verdict from work this session never delivered.
     const upstream = session('up', {
       worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
       prs: [
@@ -811,7 +860,7 @@ describe('a Git edge never borrows an unrelated PR', () => {
             baseRefName: 'main',
             activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
           }),
-          source: 'review' as const,
+          ...tag,
         },
       ],
     });
@@ -938,14 +987,21 @@ describe('shared PR repository parsing', () => {
     ['https://github.com/acme/widgets/pull/1', true],
     ['https://github.com/acme/widgets/pull/1/files', true],
     ['https://github.com/acme/widgets/pull/1/commits', true],
+    ['HTTPS://github.com/acme/widgets/pull/1/checks?tab=ci', true],
+    ['https://github.com/acme/widgets/pull/1/checks?tab=ci', true],
+    ['https://github.com/acme/widgets/pull/2', false],
+    ['https://user@github.com/acme/widgets/pull/1', false],
+    ['https://github.com/acme/widgets/pull/1/checks/123', false],
+    ['https://github.com/acme/widgets/pull/2/checks', false],
+    ['https://user@github.com/acme/widgets/pull/1/checks', false],
     ['https://github.com/acme/widgets/pull/1/', true],
     ['http://github.com/Acme/Widgets/pull/1/files', true],
     ['https://github.com/acme/widgets/pull/1?diff=split', true],
     ['https://github.com/acme/widgets/pull/1junk', false],
     ['https://github.com/acme/widgets/pull/1/bogus', false],
     ['https://github.com/acme/widgets/pull/1/files/extra', false],
-    ['https://github.com/acme/widgets/pull/1.diff', false],
-    ['https://github.com/acme/widgets/pull/1.patch', false],
+    ['https://github.com/acme/widgets/pull/1.diff', true],
+    ['https://github.com/acme/widgets/pull/1.patch', true],
     ['ftp://github.com/acme/widgets/pull/1', false],
     ['not-a-url', false],
   ])(
@@ -985,4 +1041,1177 @@ describe('shared PR repository parsing', () => {
       if (lifecycle) expect(lifecycle.upstreamPr?.url).toBe(url);
     },
   );
+});
+
+describe('explicit PR dependency', () => {
+  it('resolves the upstream from dependsOnPrs when both PRs target main', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBe(upstreamPr);
+    expect(lifecycle?.dependencyOnly).toBe(true);
+    expect(lifecycle?.state).toBe('unknown');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).get('down')).toBeDefined();
+  });
+
+  it('keeps blockers for multiple declaring PRs and duplicate owner bindings', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr, upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/down-2',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+      ],
+    });
+
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.dependencyOnly).toBe(true);
+    expect(lifecycle?.state).toBe('upstream-blocked');
+    expect(lifecycle?.blockedReasons).toEqual(['checks-failing']);
+  });
+
+  it('prefers a valid explicit PR declaration over branch inference', () => {
+    const declaredPr = pr(13, {
+      source: 'create',
+      headRefName: 'feat/dep',
+      baseRefName: 'main',
+    });
+    const decoyPr = pr(99, {
+      source: 'create',
+      headRefName: 'feat/ref',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const declared = session('declared', { prs: [declaredPr] });
+    const decoy = session('decoy', { prs: [decoyPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/ref',
+          dependsOnPrs: [{ number: 13, url: declaredPr.url }],
+        }),
+      ],
+    });
+
+    const lifecycle = deriveStackLifecycle([decoy, declared, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('declared');
+    expect(lifecycle?.upstreamPr).toBe(declaredPr);
+  });
+
+  it('suppresses branch inference for an active explicit clear marker', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/ref',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/ref',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+  });
+
+  it('keeps a declared session dependency after an explicit PR clear marker', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const decoyPr = pr(99, {
+      source: 'create',
+      headRefName: 'feat/decoy',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const decoy = session('decoy', { prs: [decoyPr] });
+    const target = session('down', {
+      dependsOnSessionIds: ['up'],
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/decoy',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, decoy, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.blockedReasons).toEqual([]);
+    expect(
+      deriveSessionStacks([upstream, decoy, target]).get('down')
+        ?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
+
+  it('does not let a clear marker veto a valid sibling PR declaration', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/down-2',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBe(upstreamPr);
+    expect(
+      deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
+
+  it('treats conflicting snapshots of the same upstream PR as ambiguous', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const alias = {
+      ...upstreamPr,
+      url: `${upstreamPr.url}?view=1`,
+      state: 'open' as const,
+    };
+    for (const prs of [
+      [upstreamPr, alias],
+      [alias, upstreamPr],
+    ]) {
+      const upstream = session('up', { prs });
+      const target = session('down', {
+        prs: [
+          pr(21, {
+            source: 'create',
+            headRefName: 'feat/down',
+            baseRefName: 'feat/up',
+            dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+          }),
+        ],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.blockedReasons).toEqual([]);
+      expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+    }
+  });
+
+  it('treats conflicting activity snapshots for one upstream PR as ambiguous', () => {
+    const passing = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'passing',
+      },
+    });
+    const failing = {
+      ...passing,
+      activity: { ...passing.activity!, checks: 'failing' as const },
+    };
+    for (const prs of [
+      [passing, failing],
+      [failing, passing],
+    ]) {
+      const upstream = session('up', { prs });
+      const target = session('down', {
+        prs: [
+          pr(21, {
+            source: 'create',
+            headRefName: 'feat/down',
+            baseRefName: 'feat/up',
+            dependsOnPrs: [{ number: 11, url: passing.url }],
+          }),
+        ],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.blockedReasons).toEqual([]);
+      expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+    }
+  });
+
+  it('treats draft declarations as active consistently', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const cleared = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          state: 'draft' as never,
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, cleared], cleared)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, cleared]).size).toBe(0);
+
+    const declared = session('down-declared', {
+      prs: [
+        pr(22, {
+          source: 'create',
+          state: 'draft' as never,
+          headRefName: 'feat/down-2',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+      ],
+    });
+    expect(
+      deriveStackLifecycle([upstream, declared], declared)?.upstream.sessionId,
+    ).toBe('up');
+    expect(
+      deriveSessionStacks([upstream, declared]).get('down-declared')
+        ?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
+
+  it('lets a terminal explicit declaration suppress branch inference', () => {
+    const realPr = pr(12, {
+      source: 'create',
+      headRefName: 'feat/real',
+      baseRefName: 'main',
+    });
+    const decoyPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/decoy',
+      baseRefName: 'main',
+    });
+    const target = session('down', {
+      prs: [
+        pr(20, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'old',
+          baseRefName: 'feat/decoy',
+          dependsOnPrs: [{ number: 12, url: realPr.url }],
+        }),
+      ],
+    });
+    const u1 = session('u1', { prs: [decoyPr] });
+    const u2 = session('u2', { prs: [realPr] });
+    const lifecycle = deriveStackLifecycle([u1, u2, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('u2');
+    expect(lifecycle?.dependencyOnly).toBe(true);
+    expect(
+      deriveSessionStacks([u1, u2, target]).get('down')?.upstreamSessionIds,
+    ).toEqual(['u2']);
+  });
+
+  it('treats a referenced PR owned by the target and another session as ambiguous', () => {
+    const shared = pr(21, {
+      source: 'create',
+      headRefName: 'feat/shared',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const down = session('down', {
+      prs: [
+        shared,
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 21, url: shared.url }],
+        }),
+      ],
+    });
+    const extra = session('extra', { prs: [shared] });
+    expect(deriveStackLifecycle([down, extra], down)).toBeUndefined();
+    expect(deriveSessionStacks([down, extra]).size).toBe(0);
+    expect(collectStackDownstream([down, extra], extra)).toEqual([]);
+  });
+
+  it('rejects malformed owner numbers and malformed PR arrays safely', () => {
+    const malformedOwner = {
+      ...pr(11, {
+        source: 'create',
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+      }),
+      number: '11' as never,
+    };
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [
+            {
+              number: 11,
+              url: 'https://github.com/acme/widgets/pull/11',
+            },
+          ],
+        }),
+      ],
+    });
+    expect(
+      deriveStackLifecycle(
+        [session('up', { prs: [malformedOwner] }), target],
+        target,
+      ),
+    ).toBeUndefined();
+    expect(
+      deriveSessionStacks([session('up', { prs: [malformedOwner] }), target])
+        .size,
+    ).toBe(0);
+    expect(
+      deriveSessionStacks([
+        session('bad', { prs: [null as never] }),
+        session('bad-object', { prs: {} as never }),
+      ]).size,
+    ).toBe(0);
+  });
+
+  it('drops branch-derived stack edges after an active PR clear marker', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+  });
+
+  it('keeps Git stack evidence when an explicit dependency mirrors the base branch', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      baseCommit: OTHER_SHA,
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+          activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.dependencyOnly).toBeUndefined();
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeDefined();
+  });
+
+  it('uses an older open declaring PR instead of a branch decoy', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const decoyPr = pr(99, {
+      source: 'create',
+      headRefName: 'feat/decoy',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const decoy = session('decoy', { prs: [decoyPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/decoy',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/other',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, decoy, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr).toBe(upstreamPr);
+    expect(lifecycle?.blockedReasons).toEqual([]);
+    expect(
+      deriveSessionStacks([upstream, decoy, target]).get('down')
+        ?.upstreamSessionIds,
+    ).toContain('up');
+  });
+
+  it('treats divergent terminal declarations as ambiguous without transferring blockers', () => {
+    const upA = session('up-a', {
+      prs: [
+        pr(11, {
+          source: 'create',
+          headRefName: 'feat/a',
+          baseRefName: 'main',
+          activity: {
+            observedAt: OBSERVED_AT,
+            headSha: EDGE_SHA,
+            checks: 'failing',
+          },
+        }),
+      ],
+    });
+    const upB = session('up-b', {
+      prs: [
+        pr(12, {
+          source: 'create',
+          headRefName: 'feat/b',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'old-1',
+          baseRefName: 'main',
+          dependsOnPrs: [
+            { number: 11, url: 'https://github.com/acme/widgets/pull/11' },
+          ],
+        }),
+        pr(22, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'old-2',
+          baseRefName: 'main',
+          dependsOnPrs: [
+            { number: 12, url: 'https://github.com/acme/widgets/pull/12' },
+          ],
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle(
+      [upA, upB, session('aaa-decoy'), target],
+      target,
+    );
+    expect(lifecycle?.upstream.sessionId).toBe('up-a');
+    expect(lifecycle?.upstreamPr).toBeUndefined();
+    expect(lifecycle?.blockedReasons).toEqual([]);
+  });
+
+  it.each([
+    ['http', 'http://github.com/acme/widgets/pull/11'],
+    ['uppercase host', 'https://GITHUB.COM/acme/widgets/pull/11'],
+    ['trailing slash', 'https://github.com/acme/widgets/pull/11/'],
+    ['files suffix', 'https://github.com/acme/widgets/pull/11/files'],
+    ['query', 'https://github.com/acme/widgets/pull/11?tab=files'],
+  ])('rejects noncanonical explicit refs (%s)', (_label, url) => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrs: [{ number: 11, url }],
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it('rejects malformed explicit declaring metadata without branch fallback', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const base = {
+      source: 'create' as const,
+      headRefName: 'feat/down',
+      baseRefName: 'feat/up',
+    };
+    for (const declaring of [
+      pr(21, {
+        ...base,
+        dependsOnPrs: [
+          {
+            number: 11,
+            url: upstreamPr.url,
+            extra: true,
+          } as never,
+        ],
+      }),
+      pr(21, {
+        ...base,
+        dependsOnPrs: [{ number: 21, url: pr(21).url }],
+      }),
+      pr(21, {
+        ...base,
+        url: 'http://github.com/acme/widgets/pull/21',
+        dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+      }),
+      pr(21, {
+        ...base,
+        dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        dependsOnPrsUpdatedAt: 'not-a-date',
+      }),
+    ]) {
+      const target = session('down', { prs: [declaring] });
+      expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+      expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+    }
+  });
+
+  it('suppresses active multi-ref declarations', () => {
+    const upA = session('up-a', {
+      prs: [
+        pr(11, {
+          source: 'create',
+          headRefName: 'feat/a',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/a',
+          dependsOnPrs: [
+            { number: 11, url: 'https://github.com/acme/widgets/pull/11' },
+            { number: 12, url: 'https://github.com/acme/widgets/pull/12' },
+          ],
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upA, target], target)).toBeUndefined();
+  });
+
+  it('suppresses branch evidence for an unmatched historical declaration', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/ref',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(20, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'feat/old',
+          baseRefName: 'main',
+          dependsOnPrs: [
+            {
+              number: 99,
+              url: 'https://github.com/acme/widgets/pull/99',
+            },
+          ],
+        }),
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/ref',
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it('keeps an explicit clear marker suppressed after the declaring PR merges', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/ref',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          state: 'merged',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/ref',
+          dependsOnPrsUpdatedAt: OBSERVED_AT,
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it('prefers an open sibling over a merged sibling regardless of binding order', () => {
+    const mergedPr = pr(40, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'lower',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const openPr = pr(41, {
+      source: 'create',
+      state: 'open',
+      headRefName: 'lower',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: OTHER_SHA },
+    });
+    for (const prs of [
+      [mergedPr, openPr],
+      [openPr, mergedPr],
+    ]) {
+      const upstream = session('up', { prs });
+      const target = session('down', {
+        baseCommit: EDGE_SHA,
+        prs: [
+          pr(21, {
+            source: 'create',
+            headRefName: 'feat/down',
+            baseRefName: 'lower',
+          }),
+        ],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.upstreamPr).toBe(openPr);
+      expect(lifecycle?.state).toBe('upstream-updated-stale');
+    }
+  });
+
+  it('does not resolve explicit PR dependencies without a known workspace', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', {
+      workspaceCwd: undefined,
+      prs: [upstreamPr],
+    });
+    const target = session('down', {
+      workspaceCwd: undefined,
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+        }),
+      ],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it('ignores malformed PR entries and non-string display names', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', {
+      displayName: 42 as never,
+      worktree: { slug: 'up', path: '/wt/up', branch: 'feat/up' },
+      prs: [upstreamPr],
+    });
+    const target = session('down', {
+      displayName: 42 as never,
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [{} as never, [] as never],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.targetPr).toBeUndefined();
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(() =>
+      buildStackSyncFollowUpPrompt(lifecycle!, target),
+    ).not.toThrow();
+  });
+
+  it('pins the declaring target PR even when it has landed', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const declarer = pr(21, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'feat/down',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+    });
+    const target = session('down', {
+      prs: [
+        declarer,
+        pr(22, {
+          source: 'create',
+          headRefName: 'feat/other',
+          baseRefName: 'main',
+        }),
+      ],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.targetPr).toBe(declarer);
+    expect(lifecycle?.dependencyOnly).toBe(true);
+    expect(lifecycle?.state).not.toBe('upstream-blocked');
+  });
+
+  it('uses the newest active git-backed downstream PR when the declarer landed', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const declarer = pr(21, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'feat/old',
+      baseRefName: 'feat/up',
+      dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+    });
+    const openChild = pr(22, {
+      source: 'create',
+      state: 'open',
+      headRefName: 'feat/new',
+      baseRefName: 'feat/up',
+    });
+    const target = session('down', {
+      baseCommit: OTHER_SHA,
+      prs: [declarer, openChild],
+    });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.targetPr).toBe(openChild);
+    expect(lifecycle?.state).toBe('upstream-updated-stale');
+    expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeDefined();
+  });
+
+  it('drops self-owned declared refs per declaration when a sibling ref remains', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const sibling = pr(21, {
+      source: 'create',
+      headRefName: 'feat/self',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+    });
+    const selfChild = pr(22, {
+      source: 'create',
+      headRefName: 'feat/self-child',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 21, url: sibling.url }],
+    });
+    const target = session('down', { prs: [sibling, selfChild] });
+    const lifecycle = deriveStackLifecycle([upstream, target], target);
+    expect(lifecycle?.upstream.sessionId).toBe('up');
+    expect(lifecycle?.upstreamPr?.number).toBe(11);
+    expect(
+      deriveSessionStacks([upstream, target]).get('down')?.upstreamSessionIds,
+    ).toEqual(['up']);
+  });
+
+  it('suppresses terminal self-owned declaration fallback in stack and lifecycle', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: { observedAt: OBSERVED_AT, headSha: EDGE_SHA },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const ownPr = pr(22, {
+      source: 'create',
+      state: 'open',
+      headRefName: 'feat/other',
+      baseRefName: 'feat/up',
+    });
+    const terminalDeclarer = pr(21, {
+      source: 'create',
+      state: 'merged',
+      headRefName: 'feat/old',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 22, url: ownPr.url }],
+    });
+    const target = session('down', {
+      worktree: {
+        slug: 'down',
+        path: '/wt/down',
+        branch: 'feat/down',
+        baseBranch: 'feat/up',
+        baseCommit: OTHER_SHA,
+      },
+      prs: [terminalDeclarer, ownPr],
+    });
+    expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+    expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+  });
+
+  it('treats duplicate owner bindings with different declarations as ambiguous', () => {
+    const plain = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const declared = {
+      ...plain,
+      dependsOnPrs: [
+        { number: 21, url: 'https://github.com/acme/widgets/pull/21' },
+      ],
+    };
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+          dependsOnPrs: [{ number: 11, url: plain.url }],
+        }),
+      ],
+    });
+    for (const prs of [
+      [plain, declared],
+      [declared, plain],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.blockedReasons).toEqual([]);
+    }
+  });
+
+  it('treats conflicting duplicate owner bindings in branch inference as ambiguous', () => {
+    const first = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'passing',
+      },
+    });
+    const second = {
+      ...first,
+      activity: { ...first.activity!, headSha: OTHER_SHA },
+    };
+    const targetPr = pr(21, {
+      source: 'create',
+      headRefName: 'feat/down',
+      baseRefName: 'feat/up',
+    });
+    for (const prs of [
+      [first, second],
+      [second, first],
+    ]) {
+      const upstream = session('up', { prs });
+      const target = session('down', {
+        baseCommit: EDGE_SHA,
+        prs: [targetPr],
+      });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.blockedReasons).toEqual([]);
+      expect(buildStackSyncFollowUpPrompt(lifecycle!, target)).toBeUndefined();
+    }
+  });
+
+  it('suppresses conflicting duplicate target declarations in lifecycle and stacks', () => {
+    const upstreamPr = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const upstream = session('up', { prs: [upstreamPr] });
+    const declared = pr(21, {
+      source: 'create',
+      headRefName: 'feat/down',
+      baseRefName: 'main',
+      dependsOnPrs: [{ number: 11, url: upstreamPr.url }],
+    });
+    const cleared = {
+      ...declared,
+      baseRefName: 'feat/up',
+      dependsOnPrs: undefined,
+      dependsOnPrsUpdatedAt: OBSERVED_AT,
+    };
+    for (const prs of [
+      [declared, cleared],
+      [cleared, declared],
+    ]) {
+      const target = session('down', {
+        baseCommit: OTHER_SHA,
+        prs,
+      });
+      expect(deriveStackLifecycle([upstream, target], target)).toBeUndefined();
+      expect(deriveSessionStacks([upstream, target]).size).toBe(0);
+    }
+  });
+
+  it('deduplicates equivalent owner URL spellings for branch evidence', () => {
+    const base = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const variant = { ...base, url: `${base.url}/?view=1` };
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+      ],
+    });
+    for (const prs of [
+      [base, variant],
+      [variant, base],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.upstream.sessionId).toBe('up');
+      expect(lifecycle?.upstreamPr?.number).toBe(11);
+    }
+  });
+
+  it('treats compatible abbreviated SHAs as one snapshot', () => {
+    const full = pr(11, {
+      source: 'create',
+      headRefName: 'feat/up',
+      baseRefName: 'main',
+      activity: {
+        observedAt: OBSERVED_AT,
+        headSha: EDGE_SHA,
+        checks: 'failing',
+      },
+    });
+    const short = {
+      ...full,
+      activity: { ...full.activity!, headSha: EDGE_SHA.slice(0, 7) },
+    };
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+      ],
+    });
+    for (const prs of [
+      [full, short],
+      [short, full],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.upstreamPr?.number).toBe(11);
+    }
+  });
+
+  it('stays ambiguous for non-transitive abbreviated SHA prefixes', () => {
+    const make = (headSha: string) =>
+      pr(11, {
+        source: 'create',
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: { observedAt: OBSERVED_AT, headSha },
+      });
+    const a = make('abcdef1');
+    const b = make('abcdef12');
+    const c = make('abcdef13');
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'feat/up',
+        }),
+      ],
+    });
+    for (const prs of [
+      [a, b, c],
+      [c, b, a],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.upstreamPr).toBeUndefined();
+    }
+  });
+
+  it('keeps declarations ambiguous for non-transitive duplicate upstream snapshots', () => {
+    const make = (headSha: string) =>
+      pr(11, {
+        source: 'create',
+        headRefName: 'feat/up',
+        baseRefName: 'main',
+        activity: { observedAt: OBSERVED_AT, headSha },
+      });
+    const a = make('abcdef1');
+    const b = make('abcdef12');
+    const c = make('abcdef13');
+    const target = session('down', {
+      prs: [
+        pr(21, {
+          source: 'create',
+          headRefName: 'feat/down',
+          baseRefName: 'main',
+          dependsOnPrs: [{ number: 11, url: a.url }],
+        }),
+      ],
+    });
+    for (const prs of [
+      [a, b, c],
+      [c, b, a],
+    ]) {
+      const upstream = session('up', { prs });
+      const lifecycle = deriveStackLifecycle([upstream, target], target);
+      expect(lifecycle?.state).toBe('unknown');
+      expect(lifecycle?.upstreamPr).toBeUndefined();
+      expect(lifecycle?.blockedReasons).toEqual([]);
+    }
+  });
 });

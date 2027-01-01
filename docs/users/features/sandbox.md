@@ -120,7 +120,7 @@ qwen -s -p "analyze the code structure"
 
 # Or enable sandboxing for your shell session (recommended for CI / scripts)
 export QWEN_SANDBOX=true   # true auto-picks a provider (see notes below)
-qwen -p "run the test suite"
+qwen -p "run the test suite" --allowed-tools 'Shell(npm test)'
 
 # Configure in settings.json
 {

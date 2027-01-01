@@ -1202,10 +1202,13 @@ export class SessionCatalogStore {
     query: SessionCatalogQuery,
     options: { interactive?: boolean } = {},
   ): Promise<DaemonSessionListPage> {
-    return this.requestFresh(
-      this.getOrCreateEntry(query),
-      options.interactive === true,
-    );
+    const retryMode =
+      options.interactive === true
+        ? 'bypass'
+        : options.interactive === false
+          ? 'respect'
+          : undefined;
+    return this.requestFresh(this.getOrCreateEntry(query), retryMode);
   }
 
   async loadOnce(
@@ -2226,21 +2229,37 @@ export class SessionCatalogStore {
 
   private requestFresh(
     entry: CatalogEntry,
-    bypassRetry = false,
+    retryMode?: 'bypass' | 'respect',
   ): Promise<DaemonSessionListPage> {
     if (this.paused) return Promise.reject(new DaemonUnavailableError());
-    entry.desiredRevision += 1;
-    const revision = entry.desiredRevision;
-    this.setSnapshot(entry, { ...entry.snapshot, stale: true });
     const liveStateCoordinated = this.isWorkspaceLiveStateEnabled(
       entry.query.workspaceCwd,
     );
+    if (
+      !liveStateCoordinated &&
+      retryMode === 'respect' &&
+      entry.retryAt !== undefined
+    ) {
+      const delay = entry.retryAt - Date.now();
+      if (delay > 0) {
+        if (entry.runningRevision !== undefined || entry.queuedJob) {
+          return this.createWaiter(entry, entry.desiredRevision, false);
+        }
+        if (!this.isHidden()) this.scheduleEntryTimer(entry, delay);
+        // Settles when the retry timer runs requestBackground (or an interactive
+        // refresh bypasses backoff) and bumps desiredRevision to this revision.
+        return this.createWaiter(entry, entry.desiredRevision + 1, false);
+      }
+    }
+    entry.desiredRevision += 1;
+    const revision = entry.desiredRevision;
+    this.setSnapshot(entry, { ...entry.snapshot, stale: true });
     const promise = this.createWaiter(entry, revision, liveStateCoordinated);
     if (liveStateCoordinated) {
       this.requestLiveStateRefresh(
         entry.query.workspaceCwd,
         'interactive',
-        bypassRetry,
+        retryMode === 'bypass',
       );
       if (entry.waiters.some((waiter) => !waiter.liveStateCoordinated)) {
         this.ensureScheduled(entry, PRIORITY.interactive, false);

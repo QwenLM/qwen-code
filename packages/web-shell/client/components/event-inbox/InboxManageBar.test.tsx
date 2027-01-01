@@ -52,6 +52,7 @@ function renderBar(
   view: DaemonInboxAgentSettingsView,
   operation: DaemonInboxManageOperation,
   replayReport?: DaemonInboxReplayReport,
+  settingsDirty = false,
 ) {
   const apply = vi.fn().mockResolvedValue({ applied: true });
   const client = {
@@ -76,6 +77,7 @@ function renderBar(
       <InboxManageBar
         client={client}
         view={view}
+        settingsDirty={settingsDirty}
         onSettingsUpdated={vi.fn()}
         onApplied={vi.fn()}
         onConflictRefresh={vi.fn().mockResolvedValue(undefined)}
@@ -204,6 +206,21 @@ describe('InboxManageBar write gating', () => {
     expect(screen.getByTestId('inbox-manage-blocked').textContent).toContain(
       'Restore unavailable models in Settings',
     );
+  });
+
+  it('blocks applying a proposal while the settings draft is dirty', async () => {
+    renderBar(baseView, 'patch_mode', undefined, true);
+    await ask();
+    const confirm = screen.getByTestId(
+      'inbox-manage-confirm',
+    ) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(confirm.getAttribute('aria-describedby')).toBe(
+      'inbox-manage-settings-dirty',
+    );
+    expect(
+      screen.getByTestId('inbox-manage-dirty-blocked').textContent,
+    ).toContain('Save or discard the settings draft');
   });
 
   it('allows policy writes in paused off mode with stale saved models', async () => {

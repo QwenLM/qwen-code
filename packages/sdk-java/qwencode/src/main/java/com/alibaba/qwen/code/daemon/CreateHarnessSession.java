@@ -20,6 +20,7 @@ public final class CreateHarnessSession {
     private final Map<String, Object> sessionSkillsRef;
     private final Map<String, Object> workspaceInstructionsRef;
     private final Map<String, Object> userInstructionsRef;
+    private final Map<String, Object> workspaceRulesRef;
     private final Map<String, Object> initialSelection;
     private final List<Map<String, Object>> mcpServers;
     private final Map<String, Object> hookCatalog;
@@ -32,6 +33,7 @@ public final class CreateHarnessSession {
     private final boolean childWorkspaces;
     private final boolean foregroundOnly;
     private final boolean childSnapshots;
+    private final boolean crossWorkspaceDelegation;
     private final boolean askUserQuestionEnabled;
 
     private CreateHarnessSession(Builder builder) {
@@ -55,6 +57,7 @@ public final class CreateHarnessSession {
         this.sessionSkillsRef = builder.sessionSkillsRef;
         this.workspaceInstructionsRef = builder.workspaceInstructionsRef;
         this.userInstructionsRef = builder.userInstructionsRef;
+        this.workspaceRulesRef = builder.workspaceRulesRef;
         this.initialSelection = builder.initialSelection;
         this.mcpServers = builder.mcpServers;
         this.hookCatalog = builder.hookCatalog;
@@ -67,6 +70,7 @@ public final class CreateHarnessSession {
         this.childWorkspaces = builder.childWorkspaces;
         this.foregroundOnly = builder.foregroundOnly;
         this.childSnapshots = builder.childWorkspaces && builder.childSnapshots;
+        this.crossWorkspaceDelegation = builder.crossWorkspaceDelegation;
         this.askUserQuestionEnabled = builder.askUserQuestionEnabled;
     }
 
@@ -136,6 +140,9 @@ public final class CreateHarnessSession {
         if (userInstructionsRef != null) {
             result.put("userInstructionsRef", userInstructionsRef);
         }
+        if (workspaceRulesRef != null) {
+            result.put("workspaceRulesRef", workspaceRulesRef);
+        }
         if (mcpServers != null) {
             result.put("mcpServers", mcpServers);
         }
@@ -153,6 +160,9 @@ public final class CreateHarnessSession {
         }
         if (childSnapshots) {
             result.put("childSnapshots", true);
+        }
+        if (crossWorkspaceDelegation) {
+            result.put("crossWorkspaceDelegation", true);
         }
         if (!askUserQuestionEnabled) {
             result.put("askUserQuestionEnabled", false);
@@ -174,6 +184,7 @@ public final class CreateHarnessSession {
         private Map<String, Object> sessionSkillsRef;
         private Map<String, Object> workspaceInstructionsRef;
         private Map<String, Object> userInstructionsRef;
+        private Map<String, Object> workspaceRulesRef;
         private Map<String, Object> initialSelection;
         private List<Map<String, Object>> mcpServers;
         private Map<String, Object> hookCatalog;
@@ -186,6 +197,7 @@ public final class CreateHarnessSession {
         private boolean childWorkspaces;
         private boolean foregroundOnly;
         private boolean childSnapshots;
+        private boolean crossWorkspaceDelegation;
         private boolean askUserQuestionEnabled = true;
 
         /** Restricts the saved Session to files and foreground Shell on an SSH Runtime. */
@@ -219,6 +231,16 @@ public final class CreateHarnessSession {
          */
         public Builder childSnapshots(boolean value) {
             this.childSnapshots = value;
+            return this;
+        }
+
+        /**
+         * #22906: whether this Session may hand work to another Workspace,
+         * so the Hosted side offers it {@code create_sub_session}. The
+         * control plane decides it anew for every create and load.
+         */
+        public Builder crossWorkspaceDelegation(boolean value) {
+            this.crossWorkspaceDelegation = value;
             return this;
         }
 
@@ -322,6 +344,12 @@ public final class CreateHarnessSession {
         /** The user instruction layer the Session pins; null for an empty layer, which is omitted. */
         public Builder userInstructionsRef(Map<String, Object> value) {
             this.userInstructionsRef = value == null ? null : Map.copyOf(value);
+            return this;
+        }
+
+        /** The Workspace rules the Session pins; null when there are none, which is omitted. */
+        public Builder workspaceRulesRef(Map<String, Object> value) {
+            this.workspaceRulesRef = value == null ? null : Map.copyOf(value);
             return this;
         }
 

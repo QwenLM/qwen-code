@@ -3013,6 +3013,7 @@ describe('task activity key', () => {
         title: 'Terminal',
         workspaceCwd: '/tmp/project',
         selectedAt: 1700000000000,
+        sessionId: 'session-1',
       },
       {
         id: 'terminal:inactive',
@@ -3020,6 +3021,7 @@ describe('task activity key', () => {
         title: 'Terminal (2)',
         workspaceCwd: '/tmp/project',
         selectedAt: 1700000001000,
+        sessionId: 'session-1',
       },
     ]);
 

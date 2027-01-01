@@ -58,7 +58,7 @@ describe('session control plane last user prompt memory', () => {
     await fs.writeFile(transcriptPath, record('u1', FIRST_PROMPT));
   }
 
-  function bridgeForSession() {
+  function bridgeForSession(privateTranscript = false) {
     const handle = makeChannel({
       newSessionImpl: (request) => ({
         sessionId: String(request._meta?.['qwen-code/sessionId']),
@@ -66,6 +66,7 @@ describe('session control plane last user prompt memory', () => {
     });
     const bridge = makeBridge({
       boundWorkspace: workspaceCwd,
+      privateTranscript,
       artifactSnapshotRuntimeBaseDir: runtimeBaseDir,
       channelFactory: async () => handle.channel,
     });
@@ -75,6 +76,27 @@ describe('session control plane last user prompt memory', () => {
   function service(): SessionService {
     return new SessionService(workspaceCwd, { runtimeBaseDir });
   }
+
+  it('keeps a private transcript prompt time in memory without a host file', async () => {
+    const { bridge, handle } = bridgeForSession(true);
+    const write = vi.spyOn(SessionService.prototype, 'setLastUserPromptAt');
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd, sessionId: SESSION_ID });
+      await handle.agentConnection.extNotification(
+        'qwen/notify/session/last-user-prompt',
+        { v: 1, sessionId: SESSION_ID, timestamp: NOTIFIED_PROMPT },
+      );
+      await vi.waitFor(() => {
+        expect(bridge.getSessionSummary(SESSION_ID)?.lastUserPromptAt).toBe(
+          NOTIFIED_PROMPT,
+        );
+      });
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+      await bridge.shutdown();
+    }
+  });
 
   it('persists a child notification into the shared prompt-time cache', async () => {
     await writeFirstPrompt();

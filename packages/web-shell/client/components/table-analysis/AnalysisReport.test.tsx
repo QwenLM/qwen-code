@@ -38,6 +38,43 @@ function preview() {
     .querySelector('iframe')!;
   return parser.parseFromString(inner.srcdoc, 'text/html');
 }
+it('rejects a live table change while adding a snapshot', async () => {
+  const add = vi.fn();
+  h.target.openReport = add;
+  let changed = false;
+  const selection = {
+    ...h.selection,
+    value: (i: number, c: number) =>
+      changed && c === 2 ? 'Changed' : h.selection.value(i, c),
+  };
+  await h.render(<TableSelectionAction selection={selection} />);
+  await h.open();
+  await act(async () => h.move()!.click());
+  await click('button');
+  await click('input');
+  const button = [...report().querySelectorAll('button')].find(
+    (b) => b.textContent === 'Add to session report',
+  )!;
+  await act(async () => {
+    button.click();
+    changed = true;
+  });
+  expect(add).not.toHaveBeenCalled();
+  changed = false;
+  await act(async () => button.click());
+  expect(add).toHaveBeenCalledOnce();
+});
+it('allows an explicit report capture without enabling composer actions', async () => {
+  const add = vi.fn();
+  h.target.enabled = false;
+  h.target.openReport = add;
+  await open();
+  expect(h.host.querySelector('[data-table-add]')).toBeNull();
+  await click('input');
+  await click('button', 2);
+  expect(add).toHaveBeenCalledOnce();
+  expect(h.draft).not.toHaveBeenCalled();
+});
 it('freezes only plotted columns, excluding point metadata, hidden DOM and unrelated sample values', async () => {
   await open();
   const point = h.panel()!.querySelector('[data-web-shell-chart-point]')!;
@@ -221,7 +258,9 @@ it('keeps typed report state when the live range is temporarily stale', async ()
         onInvalidate={vi.fn()}
         onClose={close}
         onCloseAutoFocus={() => {}}
-      />,
+      >
+        {null}
+      </TableAnalysisPanel>,
     );
   await render();
   await act(async () => {
@@ -262,7 +301,9 @@ it('closes on Escape from report inputs but keeps the conclusion textarea', asyn
       onInvalidate={vi.fn()}
       onClose={close}
       onCloseAutoFocus={() => {}}
-    />,
+    >
+      {null}
+    </TableAnalysisPanel>,
   );
   await act(async () => {
     [...h.portal.querySelectorAll('button')]
