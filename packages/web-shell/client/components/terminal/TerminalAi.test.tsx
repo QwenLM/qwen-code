@@ -451,6 +451,9 @@ it('shows only Copy and the link action without a composer', () => {
   expect(host.textContent).not.toContain('Check for secrets');
   expect(host.textContent).not.toContain('Add to chat');
   expect(host.textContent).not.toContain('Ask AI');
+  expect(host.querySelector('section')?.getAttribute('aria-label')).toBe(
+    'Selection actions',
+  );
   expect(button('Copy')).toBeDefined();
   const preview = Array.from(host.querySelectorAll('button')).find((b) =>
     b.textContent?.includes('/work/src/a.ts:4:2'),

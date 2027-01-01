@@ -351,7 +351,9 @@ export function TerminalSelection({
     <section
       ref={sectionRef}
       tabIndex={-1}
-      aria-label={m['terminal.ai.warning']}
+      aria-label={
+        composer ? m['terminal.ai.warning'] : t('artifact.selectionMenuLabel')
+      }
       className={`absolute inset-x-2 z-10 max-h-[40%] overflow-auto rounded border bg-background p-2 text-xs text-foreground shadow-md ${above ? 'top-2' : 'bottom-2'}`}
       onKeyDown={(event) => {
         event.stopPropagation();
