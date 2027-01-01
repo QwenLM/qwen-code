@@ -20,8 +20,7 @@ export function matchViewShortcut(
       e.shiftKey ||
       e.metaKey === e.ctrlKey ||
       e.defaultPrevented ||
-      e.keyCode === 229 ||
-      e.getModifierState('AltGraph')
+      e.keyCode === 229
     ) {
       return;
     }

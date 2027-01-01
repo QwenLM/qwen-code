@@ -9,8 +9,8 @@ New is below the task history and can scroll out of sight. Starting a draft also
 ## Design
 
 - `ArtifactPanel` moves New above history in a sticky header. Keep the direct empty action and Add panel menu. Show the chord on existing actions while the shortcut is available, without changing their accessible names, and expose its platform ARIA form through `aria-keyshortcuts`.
-- `App` extends the view shortcut listener with Ctrl+Alt+N or ⌥⌘N (physical `KeyN`), following Activity's modifier family rather than browser window shortcuts. Call `createEmptySideTask` so a second invocation focuses the same parent draft.
-- Require an available side task entry in local chat, without extra transport-only gates (offline/replay still behaves like the pointer action). Derive one shortcut availability value in `App` from entry/chrome visibility, blocking surfaces (including floating/mobile drawers), overload and open-panel loading, and pass it to `ArtifactPanel` so the hint and `aria-keyshortcuts` disappear whenever the shortcut is suppressed. Suppress during composition, repeat, AltGraph or unrelated editing. A closed panel has no catalog request yet; do not require an initial fetch. Leave rejected events unconsumed.
+- `App` extends the view shortcut listener with Ctrl+Alt+N or ⌥⌘N (physical `KeyN`), following Activity's modifier family rather than browser window shortcuts; like Activity, do not reject chords when browsers report AltGraph for Ctrl+Alt/Option. Call `createEmptySideTask` so a second invocation focuses the same parent draft.
+- Require an available side task entry in local chat, without extra transport-only gates (offline/replay still behaves like the pointer action). Derive one shortcut availability value in `App` from entry/chrome visibility, blocking surfaces (including floating/mobile drawers), overload and open-panel loading, and pass it to `ArtifactPanel` so the hint and `aria-keyshortcuts` disappear whenever the shortcut is suppressed. Suppress during composition, repeat or unrelated editing. A closed panel has no catalog request yet; do not require an initial fetch. Leave rejected events unconsumed.
 
 ## Acceptance and risks
 

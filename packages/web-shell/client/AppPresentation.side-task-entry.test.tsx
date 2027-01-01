@@ -98,7 +98,6 @@ it('respects editing, modal and composition ownership before opening with Meta+A
   ]) {
     expect(press(init)).toBe(false);
   }
-  expect(press({}, window, (key) => key === 'AltGraph')).toBe(false);
   const input = document.createElement('textarea');
   container.append(input);
   expect(press({}, input)).toBe(false);
@@ -126,12 +125,36 @@ it('opens from the main chat editor', async () => {
   const editor = document.createElement('textarea');
   editor.setAttribute('data-web-shell-composer-editor', '');
   chatPane!.append(editor);
+  const childPane = document.createElement('div');
+  childPane.setAttribute('data-web-shell-chat-pane', '');
+  const childEditor = document.createElement('textarea');
+  childEditor.setAttribute('data-web-shell-composer-editor', '');
+  childPane.append(childEditor);
+  container.append(childPane);
+  expect(press({}, childEditor)).toBe(false);
+  childPane.remove();
   expect(press({}, editor)).toBe(true);
   await flush();
   expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
     expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
   );
 });
+
+it.each([
+  ['Control+Alt', {}],
+  ['Meta+Alt', { ctrlKey: false, metaKey: true }],
+])(
+  'accepts the advertised %s chord when AltGraph is reported',
+  async (_label, init) => {
+    renderApp();
+    await flush();
+    expect(press(init, window, (key) => key === 'AltGraph')).toBe(true);
+    await flush();
+    expect(testState.latestArtifactPanelProps?.tabs).toContainEqual(
+      expect.objectContaining({ kind: 'side_task', parentSessionId: 'parent' }),
+    );
+  },
+);
 
 function setCanDockRightPanel(canDock: boolean) {
   const original = window.matchMedia;
