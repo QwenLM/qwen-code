@@ -1,0 +1,48 @@
+.panel {
+  min-width: 0;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+  color: var(--foreground);
+}
+
+.panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.row {
+  justify-content: space-between;
+  padding-block: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.75rem;
+  margin-block: 1rem;
+}
+
+.form .field {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+}
+
+.form span {
+  font-size: 0.8125rem;
+}
+
+.form .actions {
+  grid-column: 1 / -1;
+}

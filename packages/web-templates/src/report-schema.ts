@@ -333,7 +333,10 @@ function validateTable(
   }
 }
 
-export function assertReportDocument(value: unknown): ReportDocumentV1 {
+export function assertReportDocument(
+  value: unknown,
+  options?: { maxDraftBytes?: number },
+): ReportDocumentV1 {
   if (!isRecord(value))
     throw new ReportValidationError('invalid-envelope', 'document');
   if (
@@ -373,7 +376,7 @@ export function assertReportDocument(value: unknown): ReportDocumentV1 {
   }
   limit(
     new TextEncoder().encode(serialized).length,
-    REPORT_LIMITS.maxDraftBytes,
+    options?.maxDraftBytes ?? REPORT_LIMITS.maxDraftBytes,
     'draft bytes',
   );
   const ids = new Set<string>();

@@ -128,6 +128,17 @@ it('shows confirmation when the browser clock is ahead of Serve', async () => {
   );
 });
 
+it('does not schedule an overflowing confirmation expiry iframe timer', async () => {
+  await mount();
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
+  prepare.mockResolvedValueOnce({ ...prepared(), expiresAt: 3_000_000_000 });
+  await click(review);
+  expect(h.portal.textContent).toContain(confirm);
+  await tick(3_000_000_000);
+  expect(h.portal.textContent).toContain(confirm);
+});
+
 const transientPrepareFailures = [
   ['busy', { status: 429 }],
   ['network', new Error('offline')],

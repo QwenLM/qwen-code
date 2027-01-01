@@ -548,6 +548,21 @@ const ossGrant = {
   acl: 'private',
 } as const;
 
+it.each([
+  ['endpoint', { endpoint: 'attacker.example.com' }],
+  ['bucket', { bucket: 'UPPER' }],
+  ['acl', { acl: 'public' }],
+  ['extra', { extra: true }],
+])('rejects out-of-grammar OSS grant field %s', async (_name, patch) => {
+  const { authorize, prepare } = await setup();
+  authorize.mockReturnValue({ ...ossGrant, ...patch } as never);
+  const put = vi.fn<typeof fetch>().mockResolvedValue(new Response(null));
+  vi.stubGlobal('fetch', put);
+  const response = await prepare().expect(403);
+  expect(response.body.code).toBe('report_publication_forbidden');
+  expect(put).not.toHaveBeenCalled();
+});
+
 it('uses only the live owner workspace for OSS delivery and registration', async () => {
   const {
     api,

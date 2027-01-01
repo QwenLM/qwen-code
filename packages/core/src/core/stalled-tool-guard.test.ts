@@ -619,6 +619,36 @@ it('treats a resized file as new read evidence', () => {
   ]);
 });
 
+it('counts unchanged reads even when the assistant narrates each call', () => {
+  const send = sequence();
+  const args = { file_path: '/src/app.ts', offset: 5, limit: 2 };
+  const hit =
+    'Wasted call — file src/app.ts unchanged since it was last read in this conversation.';
+  const read = (output: string, i: number) =>
+    send('read_file', args, output, output !== hit, `Checking again (${i}).`);
+  const window = 'Showing lines 6-7 of 20 total lines.\n\n---\n\na\nb';
+  expect(read(window, 0)).toBeUndefined();
+  for (let i = 1; i <= 5; i++) expect(read(hit, i)).toBeUndefined();
+  expect(read(window + ' changed', 6)).toBeUndefined();
+  for (let i = 7; i <= 11; i++) expect(read(hit, i)).toBeUndefined();
+  expect(read(hit, 12)).toBe('warn');
+  expect(read(hit, 13)).toBeUndefined();
+  expect(read(hit, 14)).toBe('compact');
+  expect(read(window + ' changed', 15)).toBeUndefined();
+  expect(read(hit, 16)).toBe('stop');
+});
+
+it('still resets a read streak on a narrated search', () => {
+  const send = sequence();
+  const read = () => send('read_file', { file_path: '/app.ts' }, 'line');
+  for (let i = 0; i < 6; i++) expect(read()).toBeUndefined();
+  expect(
+    send(FOUND.name, FOUND.args, FOUND.output, false, 'Checking usage.'),
+  ).toBeUndefined();
+  for (let i = 0; i < 6; i++) expect(read()).toBeUndefined();
+  expect(read()).toBe('warn');
+});
+
 it('escalates repeated unchanged-read placeholders for full and ranged reads', () => {
   const placeholder =
     'Wasted call — file src/app.ts unchanged since it was last read in this conversation. ' +

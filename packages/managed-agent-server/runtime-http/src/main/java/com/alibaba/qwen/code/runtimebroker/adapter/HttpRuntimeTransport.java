@@ -98,11 +98,13 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     static final String V3_CANCEL_PATH = "/internal/managed-runtime/v3/cancel";
     static final String V3_ACKNOWLEDGE_PATH = "/internal/managed-runtime/v3/acknowledge";
     static final String PUBLICATION_INSTALL_PATH = "/internal/managed-runtime/v3/publications:install";
+    static final String EXTERNAL_RECEIPT_PATH = "/internal/managed-runtime/v2/publication:drain-receipt";
     static final String EXTERNAL_STOP_PATH = "/internal/managed-runtime/v2/publication:stop-drained";
     static final String EXTERNAL_PUBLICATION_BEGIN_PATH = "/internal/managed-runtime/v2/publication:begin";
     static final String EXTERNAL_PUBLICATION_READ_PATH = "/internal/managed-runtime/v2/publication:read";
     static final String EXTERNAL_PUBLICATION_RENEW_PATH = "/internal/managed-runtime/v2/publication:renew";
     static final String EXTERNAL_PUBLICATION_ACK_PATH = "/internal/managed-runtime/v2/publication:ack";
+    static final String EXTERNAL_PUBLICATION_DISCARD_PATH = "/internal/managed-runtime/v2/publication:discard";
     private static final int EXTERNAL_STOP_LIMIT = 64 * 1024;
     /** The worker answers publication reads in 256 KiB blocks; the envelope adds base64 and receipts. */
     static final int EXTERNAL_READ_BYTES = 256 * 1024;
@@ -116,6 +118,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             "protocolVersion", "channelId", "expiresAt");
     private static final Set<String> EXTERNAL_ACK_REQUEST_FIELDS = Set.of(
             "protocolVersion", "channelId", "acknowledged");
+    private static final Set<String> EXTERNAL_DISCARD_REQUEST_FIELDS = Set.of(
+            "protocolVersion", "executionCallId");
     private static final Set<String> EXTERNAL_READ_RECEIPT_FIELDS = Set.of(
             "channelId", "streamId", "sequence", "byteLength", "digest", "eof");
     private static final Set<String> EXTERNAL_READ_READY_FIELDS = Set.of(
@@ -193,6 +197,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private volatile Duration attestationCacheTtl = Duration.ZERO;
     private volatile ConcurrentHashMap<String, CachedAttestation> attestationCache = new ConcurrentHashMap<>();
     private static final int MAX_ATTESTATION_CACHE_ENTRIES = 1024;
+    private BackgroundWorkDeclarations backgroundWork = new BackgroundWorkDeclarations();
     private java.util.function.Supplier<Map<String, Object>> privateRoot =
             () -> { throw WorkspaceExecutionProfile.confinementUnavailable(); };
 
@@ -218,6 +223,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private void shareAttestationCacheFrom(HttpRuntimeTransport source) {
         this.attestationCacheTtl = source.attestationCacheTtl;
         this.attestationCache = source.attestationCache;
+        this.backgroundWork = source.backgroundWork;
+    }
+
+    @Override
+    public boolean supportsBackgroundWork(RuntimeLease lease) {
+        return backgroundWork.contains(lease.getLeaseId());
     }
 
     public void invalidateAttestationCache(String leaseId) {
@@ -401,6 +412,25 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     }
 
     @Override
+    public CompletionStage<Map<String, String>> observeWorkerEnvironment(RuntimeBindingRecord runtime) {
+        var request = runtime.getRequest();
+        var seed = runtime.getProvisionSeed();
+        var lease = runtime.getLease();
+        if (runtime.getState() != RuntimeBindingRecord.State.READY || runtime.isDrainRequested()
+                || !request.isManagedContext() || seed == null || lease == null || !seed.matches(lease)) {
+            return CompletableFuture.completedFuture(Map.of());
+        }
+        // A cached proof cannot establish a live observation. Never populate or invalidate it here.
+        var boot = contextBoot(request, seed).toWire();
+        var body = ManagedContextProtocol.attestationRequest(boot);
+        Duration timeout = requestTimeout.compareTo(Duration.ofSeconds(2)) < 0 ? requestTimeout : Duration.ofSeconds(2);
+        return post(lease, ManagedContextProtocol.ATTEST_PATH, encodeToolRequest(body, BODY_LIMIT_BYTES),
+                BODY_LIMIT_BYTES, null, timeout, true, null, true)
+                .thenApply(bytes -> ManagedContextProtocol.verifyWorkerEnvironment(
+                        ManagedContextProtocol.parse(bytes), ManagedContextProtocol.attestationResponse(boot)));
+    }
+
+    @Override
     public CompletionStage<RuntimeAttestation> attest(RuntimeLease lease,
             RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         return attest(lease, request, seed, false);
@@ -543,6 +573,21 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         return returned;
     }
 
+    @Override
+    public CompletionStage<Boolean> recoverExternalFileDrain(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision) {
+        if (!WorkspaceExecutionProfile.isSessionFilesRequest(request)) {
+            throw new IllegalArgumentException("A session-isolated external file Runtime is required.");
+        }
+        HttpRequest receipt = externalPublicationRequest(lease, request, seed, registrationRevision,
+                EXTERNAL_RECEIPT_PATH, encodeToolRequest(
+                        Map.of("protocolVersion", 2, "channel", "all"), EXTERNAL_STOP_LIMIT));
+        return externalExchange(lease, request, seed, receipt, EXTERNAL_STOP_LIMIT, true, bytes -> {
+            validateExternalDrain(bytes, true);
+            return true;
+        }).thenApply(Boolean.TRUE::equals);
+    }
+
     /** Attests and retires only the saved external worker; the private proof bytes are not fetched. */
     @Override
     public CompletionStage<Void> stopExternalWorkspaceDrained(RuntimeLease lease,
@@ -551,7 +596,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 EXTERNAL_STOP_PATH, encodeToolRequest(
                         Map.of("protocolVersion", 2, "channel", "all"), EXTERNAL_STOP_LIMIT));
         return externalExchange(lease, request, seed, stop, EXTERNAL_STOP_LIMIT, true, bytes -> {
-            validateExternalDrain(bytes);
+            validateExternalDrain(bytes, false);
             return null;
         });
     }
@@ -786,6 +831,30 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         });
     }
 
+    @Override
+    public CompletionStage<Void> externalPublicationDiscard(RuntimeLease lease,
+            RuntimeProvisionRequest request, RuntimeProvisionSeed seed, long registrationRevision,
+            String executionCallId) {
+        requireExternalPublicationIdentity(lease, request, seed, registrationRevision, false);
+        if (executionCallId == null || executionCallId.isEmpty()) {
+            throw new IllegalArgumentException("External publication execution is invalid.");
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("protocolVersion", 2);
+        body.put("executionCallId", executionCallId);
+        requireClosed(body, EXTERNAL_DISCARD_REQUEST_FIELDS, "publication discard");
+        HttpRequest discard = externalPublicationRequest(lease, request, seed, registrationRevision,
+                EXTERNAL_PUBLICATION_DISCARD_PATH, encodeToolRequest(body, EXTERNAL_PUBLICATION_LIMIT));
+        return externalExchange(lease, request, seed, discard, EXTERNAL_PUBLICATION_LIMIT, false, bytes -> {
+            Map<String, Object> response = parseExternalPublication(bytes);
+            if (!response.keySet().equals(Set.of("protocolVersion", "discarded"))
+                    || !Boolean.TRUE.equals(response.get("discarded"))) {
+                throw protocol("External publication discard was not confirmed.");
+            }
+            return null;
+        });
+    }
+
     private void requireExternalPublicationIdentity(RuntimeLease lease, RuntimeProvisionRequest request,
             RuntimeProvisionSeed seed, long registrationRevision, boolean sharedFilesStop) {
         if (lease == null || seed == null || !seed.matches(lease) || request == null
@@ -869,12 +938,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             }
         });
         Executor inCaller = tracer.inCurrentContext();
-        Runnable sendExchange = () -> {
+        java.util.function.Consumer<HttpRequest> sendExchange = target -> {
             if (result.isDone()) {
                 return;
             }
             try {
-                var exchange = adapter.sendAsync(exchangeRequest, responseLimit,
+                var exchange = adapter.sendAsync(target, responseLimit,
                         WorkerHttpAdapter.PhaseObserver.NOOP);
                 active.set(exchange);
                 if (result.isDone()) {
@@ -890,7 +959,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                         if ((EXTERNAL_PUBLICATION_BEGIN_PATH.equals(exchangeRequest.uri().getPath())
                                 || EXTERNAL_PUBLICATION_READ_PATH.equals(exchangeRequest.uri().getPath())
                                 || EXTERNAL_PUBLICATION_RENEW_PATH.equals(exchangeRequest.uri().getPath())
-                                || EXTERNAL_PUBLICATION_ACK_PATH.equals(exchangeRequest.uri().getPath()))
+                                || EXTERNAL_PUBLICATION_ACK_PATH.equals(exchangeRequest.uri().getPath())
+                                || EXTERNAL_PUBLICATION_DISCARD_PATH.equals(exchangeRequest.uri().getPath()))
                                 && response.statusCode() == 409 && !response.body().overflow()
                                 && externalPublicationRefused(response)) {
                             throw error(409, "managed_runtime_publication_closed",
@@ -918,7 +988,11 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             if (managedExtensionCacheDirectory != null) {
                 pinned.withManagedExtensionCacheDirectory(managedExtensionCacheDirectory, managedExtensionCgroupRoot);
             }
-            pinned.shareAttestationCacheFrom(this);
+            boolean receiptOnly = EXTERNAL_RECEIPT_PATH.equals(exchangeRequest.uri().getPath());
+            boolean stop = EXTERNAL_STOP_PATH.equals(exchangeRequest.uri().getPath());
+            if (!stop && !receiptOnly) {
+                pinned.shareAttestationCacheFrom(this);
+            }
             var attestation = pinned.attest(lease, request, seed, true)
                     .toCompletableFuture();
             active.set(attestation);
@@ -926,14 +1000,27 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 if (result.isDone()) {
                     return;
                 }
-                if (error != null) {
+                if (error == null && receiptOnly) {
+                    // A live worker still needs all file results acknowledged before a stop.
+                    result.complete(null);
+                } else if (error == null) {
+                    sendExchange.accept(exchangeRequest);
+                } else if ((stop || receiptOnly) && WorkspaceExecutionProfile.isSessionFilesRequest(request)
+                        && unwrap(error) instanceof RuntimeBrokerException failure
+                        && "drain_receipt_available".equals(failure.getCode())) {
+                    try {
+                        sendExchange.accept(HttpRequest.newBuilder(exchangeRequest, (name, header) -> true)
+                                .uri(lease.getEndpoint().resolve(EXTERNAL_RECEIPT_PATH))
+                                .build());
+                    } catch (RuntimeException invalid) {
+                        result.completeExceptionally(invalid);
+                    }
+                } else {
                     result.completeExceptionally(unwrap(error));
-                    return;
                 }
-                sendExchange.run();
             });
         } else {
-            sendExchange.run();
+            sendExchange.accept(exchangeRequest);
         }
         return result;
     }
@@ -955,7 +1042,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         }
     }
 
-    private static void validateExternalDrain(byte[] bytes) {
+    private static void validateExternalDrain(byte[] bytes, boolean receiptOnly) {
         Map<String, Object> response = parseExternalPublication(bytes);
         if ("unknown".equals(response.get("state"))
                 && response.keySet().equals(Set.of("protocolVersion", "state"))) {
@@ -970,7 +1057,8 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         }
         if (!response.keySet().equals(Set.of("protocolVersion", "state", "proof", "receipts"))
                 || !"drained".equals(response.get("state"))
-                || !(response.get("receipts") instanceof List<?> receipts)) {
+                || !(response.get("receipts") instanceof List<?> receipts)
+                || receiptOnly && !receipts.isEmpty()) {
             throw protocol("External Workspace drain was not confirmed.");
         }
         validateExternalDrainReference(response.get("proof"));
@@ -1045,7 +1133,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 BODY_LIMIT_BYTES, null)
                 .thenApply(bytes -> {
                     Map<String, Object> receipt = ManagedContextProtocol.parse(bytes);
-                    ManagedContextProtocol.verify(receipt, expected);
+                    ManagedContextProtocol.verifyReceipt(receipt, expected);
                     return receipt;
                 });
     }
@@ -2586,6 +2674,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private CompletionStage<byte[]> post(RuntimeLease lease, String path,
             byte[] encoded, int responseLimit, String expectedIncarnation, Duration timeout,
             boolean emitSpan, AtomicBoolean refused) {
+        return post(lease, path, encoded, responseLimit, expectedIncarnation, timeout, emitSpan, refused, false);
+    }
+
+    private CompletionStage<byte[]> post(RuntimeLease lease, String path,
+            byte[] encoded, int responseLimit, String expectedIncarnation, Duration timeout,
+            boolean emitSpan, AtomicBoolean refused, boolean observeEnvironment) {
         // Dependent stages run on the HTTP client thread that completes the
         // exchange; resume the caller's trace there, not this call's span.
         Executor inCaller = tracer.inCurrentContext();
@@ -2611,6 +2705,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     .header("X-Qwen-Managed-Lease-Id", lease.getLeaseId())
                     .header("X-Qwen-Managed-Lease-Epoch",
                             Long.toString(lease.getEpoch()));
+            if (observeEnvironment || ManagedContextProtocol.CONTEXT_PATH.equals(path)) {
+                requestBuilder.header("X-Qwen-Managed-Worker-Environment", "1");
+            }
             tracer.inject(requestBuilder::header);
             HttpRequest httpRequest = requestBuilder
                     .POST(HttpRequest.BodyPublishers.ofByteArray(encoded))
@@ -2695,6 +2792,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                 return;
             }
             outcome.compareAndSet(null, "ok");
+            if (ManagedContextProtocol.ATTEST_PATH.equals(path) || ManagedContextProtocol.CONTEXT_PATH.equals(path)) {
+                backgroundWork.record(lease.getLeaseId(), response.headers());
+            }
             result.complete(responseBody.bytes());
         }, inCaller);
         AtomicBoolean spanEnded = new AtomicBoolean();
@@ -2821,6 +2921,10 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
 
     private static RuntimeBrokerException contextFailure(
             HttpResponse<BoundedBody> response, BoundedBody body, String path) {
+        if (response.statusCode() == 403 && ManagedContextProtocol.ATTEST_PATH.equals(path)
+                && response.headers().allValues("X-Qwen-Drain-Receipt").equals(List.of("available"))) {
+            return error(403, "drain_receipt_available", "Runtime is stopped.", false);
+        }
         if (response.statusCode() == 501 && path.startsWith("/internal/managed-runtime/v4/")) {
             return error(501, "runtime_tool_v4_unsupported",
                     "Managed Runtime does not support Tool v4.", false);

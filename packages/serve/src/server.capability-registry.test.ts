@@ -665,6 +665,24 @@ describe('createServeApp', () => {
           );
           continue;
         }
+        if (feature === 'workspace_git_worktree_artifact_release') {
+          expect(predicate({ worktreeArtifactReleaseAvailable: true })).toBe(
+            true,
+          );
+          expect(predicate({ worktreeArtifactReleaseAvailable: false })).toBe(
+            false,
+          );
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              worktreeArtifactReleaseAvailable: true,
+            }),
+          ).toContain(feature);
+          expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
+            feature,
+          );
+          continue;
+        }
         if (
           feature === 'workspace_runtime' ||
           feature === 'workspace_skills_config_runtime' ||

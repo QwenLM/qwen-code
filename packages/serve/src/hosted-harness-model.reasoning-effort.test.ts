@@ -12,6 +12,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import {
   HookEventName,
@@ -430,6 +431,18 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
       generationConfig: { extra_body: { reasoning_effort: 'low' } },
     },
     {
+      name: 'names a model with thinking turned off',
+      agent: 'agent-model',
+      generationConfig: { reasoning: false },
+      sent: {},
+    },
+    {
+      name: 'names a model with a nested effort request field',
+      agent: 'agent-model',
+      generationConfig: { extra_body: { reasoning: { effort: 'low' } } },
+      sent: { reasoning: { effort: 'low' } },
+    },
+    {
       name: 'names a model of another provider',
       agent: 'agent-model',
       provider: AuthType.USE_OPENAI_RESPONSES,
@@ -510,6 +523,7 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
         | { modelId: string; route: PublicChildModelRoute }
         | Promise<{ modelId: string; route: PublicChildModelRoute }>
         | undefined;
+      let turnConfig: Config | undefined;
       await run({
         modelSelection: {
           modelId: 'parent-model',
@@ -525,8 +539,25 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
           setChildModelRoute: (modelId, route) => {
             if (!agent) child = { modelId, route };
           },
+          setTelemetryConfig: (config) => {
+            turnConfig = config;
+          },
           setChildModelResolver: (resolve) => {
-            if (agent) child = resolve(`${provider}:${agent}`);
+            if (!agent) return;
+            const selector = `${provider}:${agent}`;
+            const ownSettings = async () => {
+              const { reasoning, extra_body } = (
+                await turnConfig!.getBaseLlmClient().resolveForModel(selector)
+              ).contentGeneratorConfig;
+              return structuredClone({ reasoning, extra_body });
+            };
+            child = (async () => {
+              const before = await ownSettings();
+              const resolved = await resolve(selector);
+              // The Turn's own requests to this model use the same config.
+              expect(await ownSettings()).toEqual(before);
+              return resolved;
+            })();
           },
         },
       });
@@ -703,6 +734,25 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
       // Cold compaction intentionally opts out of thinking per request
       // (`thinkingConfig.includeThoughts = false`) after config validation passes.
       expect(captured[0]!.body['reasoning_effort']).toBe('none');
+
+      captured.length = 0;
+      const declared = {
+        modelId: 'gpt-5.4-no-reasoning',
+        revision: 1,
+        hostCatalog: true,
+        reasoning: { profile: 'dashscope-thinking' as const },
+      };
+      const { compactionRevision } = compression.status(opId)!;
+      const declaredOpId = randomUUID();
+      await compression.admit({
+        operationId: declaredOpId,
+        expectedCompactionRevision: compactionRevision,
+        modelSelection: { ...declared, reasoningEffort: 'none' },
+      });
+      await compression.wait();
+      expect(compression.status(declaredOpId)?.status).toBe('completed');
+      expect(captured[0]!.body['enable_thinking']).toBe(false);
+      expect(captured[0]!.body).not.toHaveProperty('reasoning_effort');
     } finally {
       await session.close();
     }

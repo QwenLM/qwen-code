@@ -27,9 +27,10 @@ qwen serve --managed --open
 ```
 
 创建应用数据或启动服务前，Qwen 检查 Java 21，再从官方阿里云 OSS 发行镜像下载
-`qwen-managed-agent-server-<cli-version>.jar` 及其校验文件，失败时回退相同 GitHub
+`qwen-managed-agent-server-<runtime-version>.jar` 及其校验文件，失败时回退相同 GitHub
 Release。校验后将完整 runtime 原子安装到
-`<Qwen home>/managed-runtime/<cli-version>/<platform>-<arch>/`。后续启动直接
+`<Qwen home>/managed-runtime/<runtime-version>/<platform>-<arch>/`；运行时版本来自
+发布固定的 manifest（默认为 CLI 版本，也可在多个 CLI 发布间复用）。后续启动直接
 使用缓存，无需联网。普通 Qwen 命令不会触发下载。只下载服务 JAR，不安装 Java，
 也不运行 Maven。匹配版本尚未发布或下载失败时，不创建应用数据或服务子进程。
 可以稍后重试，或预装匹配的 runtime。
@@ -45,8 +46,8 @@ tar -xzf qwen-code-managed-runtime-darwin-arm64.tar.gz -C "${QWEN_HOME:-$HOME/.q
 qwen serve --managed --open
 ```
 
-archive 安装在 `<Qwen home>/managed-runtime/<cli-version>/<platform>-<arch>/`。
-Qwen 自动查找精确匹配其版本和平台的目录。runtime 不再附带另一份 Node、CLI、
+archive 安装在 `<Qwen home>/managed-runtime/<runtime-version>/<platform>-<arch>/`。
+Qwen 自动查找匹配其固定运行时版本和平台的目录。runtime 不再附带另一份 Node、CLI、
 Harness、worker 或 WebShell 安装。
 
 需要更小的离线 payload 时，选择 `qwen-code-managed-runtime-lite-<platform>-<arch>.tar.gz`，
@@ -208,12 +209,12 @@ Managed UI 中等待批准。
   控制面，释放数据目录锁，随后通过 `execve` 原地替换为新版本进程（保留 PID、监听端口、
   Bearer Token、可选的 `--save-token` 持久化令牌文件与 MySQL 凭据，并自动剥离
   `--open`、`--reset-local-storage` 等一次性启动参数）。
-- 新版本拉起后会自动按 `managed-runtime-manifest.json` 解析/下载匹配的 Java Server JAR
-  （若新版尚未发布或离线则回退复用兼容本地缓存），执行 H2 升级前备份与 Flyway 迁移，
-  前门重新就绪后 Web Shell 自动刷新到新版本。
-- 同置完整发行包（`qwen-code-managed-local-<target>.tar.gz`，仅原生 macOS/Linux，内置 JRE/Runtime）、显式
-  设置了 `QWEN_MANAGED_LOCAL_RUNTIME_DIR` 的实例以及依赖预装 JRE 的已安装运行时仍会提示有新版本可用，但仅展示手动更新
-  说明，不会自动覆盖内置 runtime（请先安装 Java 21 或预装匹配的新版运行时再更新，以免服务因缺少系统 Java 21 无法启动）。
+- 新版本拉起后会自动按 `managed-runtime-manifest.json` 解析/下载匹配的 Java Server JAR；
+  仅未固定服务端校验和的构建会在新版尚未发布或离线时回退复用兼容本地缓存（仍需本机
+  可用的 Java 21），已固定校验和的发布直接失败。随后执行 H2 升级前备份与 Flyway 迁移，前门重新就绪后
+  Web Shell 自动刷新到新版本。
+- 支持的 Managed 完整包和内置 Java 的安装无需系统 Java 即可准备更新。若发布清单没有完整包，Qwen 会复制现有的 Java 21，并在激活前校验匹配的服务端 JAR。
+- 对符合条件的 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`，可在更新菜单中确认授权，让 Qwen 为该路径使用按版本管理的缓存，不覆盖原目录。重启仍需单独确认。固定版本启动器和不支持的路径仍需手动更新。
 - 外部部署网关 `--managed-web-config` 绝不暴露本地更新接口或按钮。
 
 ### 使用 `qwen daemon` 管理后台生命周期
@@ -448,8 +449,8 @@ npm run package:standalone -- \
 
 传入完整解压的 runtime home，包含 `bin/java`、`lib/modules`、`release` 和
 `legal/`。macOS JRE 可能将它放在 `Contents/Home`。构建器检查 Java 主版本、
-操作系统与架构，保留许可证，在 payload manifest 记录服务 SHA-256 和匹配的
-CLI 版本。完整 standalone 使用 `lib/managed-runtime/` 并输出 `SHA256SUMS`。
+操作系统与架构，保留许可证，在 payload manifest 记录服务 SHA-256、CLI 版本和
+固定的运行时版本。完整 standalone 使用 `lib/managed-runtime/` 并输出 `SHA256SUMS`。
 构建前应校验 runtime 输入的发行方校验和。拒绝 Windows 和 Bun Managed 执行，
 启动器要求 Node 22+。
 
@@ -457,8 +458,9 @@ CLI 版本。完整 standalone 使用 `lib/managed-runtime/` 并输出 `SHA256SU
 `QWEN_MANAGED_LOCAL_RUNTIME_DIR=/absolute/managed-runtime`，让本地 CLI 使用
 直接包含 `manifest.json`、`server.jar`（带 Java 版还有 `jre/`）的目录。它优先于相邻 payload 和
 Qwen home 下的版本化安装。存在相邻 payload 时，它优先于 Qwen home 安装。
-选中的 payload 无效或不完整时不会改用另一份。显式选中的 payload 缺失，或 CLI
-版本、平台、Java 主版本、服务校验和不匹配时，都会在启动子进程前失败。仅默认
+选中的 payload 无效或不完整时不会改用另一份。显式选中的 payload 缺失，或运行时
+目标版本、平台、Java 主版本、服务校验和不匹配时，都会在启动子进程前失败；
+但已授权的显式路径在原运维目录不可用时仍可从其绑定的版本缓存冷启动。仅默认
 缓存缺失会触发 JAR 安装；已有损坏 payload 不会被替换。应用启动时绝不执行 Maven。
 
 ## 发布首次使用的 JAR
@@ -482,8 +484,9 @@ Maven 仍负责构建和完整验证 SDK 与服务，正常依赖解析保持不
 profile；该操作不阻塞 runtime 交付。
 
 CLI 从 OSS/GitHub 下载，不从 Maven Central 下载，也不要求用户单独解析 SDK：
-可执行服务 JAR 包含其 Java 依赖。精确匹配 CLI release 的 runtime 产物必须已存在，
-首次下载才能成功。本 PR 的本地验证不会发布这些产物，也不会绕过生产发行环境。
+可执行服务 JAR 包含其 Java 依赖。发布固定的运行时版本对应产物必须已存在，首次下载
+才能成功；后续 CLI release 可以复用该版本及其已发布产物。本 PR 的本地验证不会
+发布这些产物，也不会绕过生产发行环境。
 
 所有权边界和验收条件见双语[设计文档](../design/2026-10-20-managed-local-serve.zh-CN.md)、[纯 Managed 本地模式设计文档](../design/2026-12-18-managed-local-managed-only.zh-CN.md)与[Web Shell 一键更新设计文档](../design/2026-12-22-managed-local-web-update.zh-CN.md)，
 面向运维的 MySQL 部署见 [Java 服务参考](../../packages/managed-agent-server/README.md)。

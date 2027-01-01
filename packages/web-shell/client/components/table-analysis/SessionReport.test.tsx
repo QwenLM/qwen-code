@@ -17,6 +17,7 @@ import {
   type ReportTarget,
 } from './session-report';
 import { chartSample } from './chart-data';
+import { resultSelection } from '../table-selection/result';
 import { useSessionReport } from './useSessionReport';
 
 const h = createTableChartHarness();
@@ -57,7 +58,8 @@ afterEach(() => {
   h.cleanup();
   vi.useRealTimers();
 });
-it('adds only the selected plain text, never its quote context', async () => {
+it('adds only the selected plain text without requiring composer input', async () => {
+  h.target.enabled = false;
   const add = vi.fn();
   h.target.openReport = add;
   await h.render(
@@ -93,6 +95,7 @@ it('rechecks permission after asynchronous snapshot creation', async () => {
   const add = vi.fn();
   h.target.openReport = add;
   let allowed = true;
+  const canReport = vi.fn((recheck?: boolean) => !recheck || allowed);
   await h.render(
     <TableAnalysisPanel
       destination={h.portal}
@@ -100,7 +103,7 @@ it('rechecks permission after asynchronous snapshot creation', async () => {
       closeRef={{ current: null }}
       sample={chartSample(h.selection)}
       source="CSV"
-      canReport={() => allowed}
+      canReport={canReport}
       valid
       onInvalidate={vi.fn()}
       onClose={vi.fn()}
@@ -119,6 +122,7 @@ it('rechecks permission after asynchronous snapshot creation', async () => {
     button.click();
     allowed = false;
   });
+  expect(canReport.mock.calls.filter(([recheck]) => recheck)).toHaveLength(2);
   expect(add).not.toHaveBeenCalled();
 });
 const mount = () =>
@@ -379,6 +383,9 @@ it('restores, coalesces text and serializes structural changes behind the pendin
     expectedRevision: 3,
     document: { title: 'second' },
   });
+  const closeButton = () =>
+    h.portal.querySelector('[data-slot="dialog-close"]');
+  expect(closeButton()).not.toBeNull();
   await click('Move down 1');
   await tick(500);
   expect(put).toHaveBeenCalledOnce();
@@ -393,13 +400,19 @@ it('restores, coalesces text and serializes structural changes behind the pendin
     expectedRevision: 4,
     document: { title: 'second', blocks: [{ id: 'b' }, { id: 'a' }] },
   });
+  expect(closeButton()).not.toBeNull();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  await click('Delete 1');
+  await tick(0);
+  expect(put).toHaveBeenCalledTimes(2);
+  expect(h.portal.querySelectorAll('section')).toHaveLength(2);
+  confirm.mockReturnValue(true);
   await click('Delete 1');
   await tick(0);
   expect(put.mock.calls[2]![1]).toMatchObject({
     expectedRevision: 5,
     document: { blocks: [{ id: 'a' }] },
   });
-  vi.spyOn(window, 'confirm').mockReturnValue(true);
   await click('Delete report?');
   expect(remove).toHaveBeenCalledWith('one', 6, expect.anything());
   expect(close).toHaveBeenCalledOnce();
@@ -423,12 +436,46 @@ it('retains edits and never retries a conflict or previews the wrong revision', 
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   get.mockRejectedValueOnce(new Error('Offline'));
   await click('Reload server version');
+  expect(h.portal.querySelector('[role=alert]')?.textContent).toContain(
+    'Reload failed. Your edits are still here.',
+  );
   input('retained');
   await tick(600);
   expect(put).toHaveBeenCalledOnce();
   expect(title().value).toBe('retained');
   await click('Reload server version');
   expect(title().value).toBe('Recovered');
+});
+it('defers closing until an in-flight save settles', async () => {
+  await mount();
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<{
+    revision: number;
+    document: ReportDocumentV1;
+  }>();
+  put.mockReturnValueOnce(pending.promise);
+  input('changed');
+  await tick(500);
+  expect(put).toHaveBeenCalledOnce();
+  await act(async () => {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(close).not.toHaveBeenCalled();
+  expect(h.portal.querySelector('[data-slot="dialog-close"]')).not.toBeNull();
+  await act(async () =>
+    pending.resolve({
+      revision: 4,
+      document: { ...doc, title: 'changed', revision: 4 },
+    }),
+  );
+  await tick(0);
+  expect(close).toHaveBeenCalledOnce();
 });
 it('loads only once in strict mode and pauses rather than discarding pending edits', async () => {
   const additions: ReportDocumentV1['blocks'] = [];
@@ -456,6 +503,131 @@ it('loads only once in strict mode and pauses rather than discarding pending edi
   expect(put).toHaveBeenCalledOnce();
   expect(get).toHaveBeenCalledOnce();
 });
+it('keeps a loaded draft readable while paused and announces the pause instead of loading', async () => {
+  const render = (paused: boolean) =>
+    h.render(
+      <SessionReport
+        target={target}
+        additions={[]}
+        paused={paused}
+        close={close}
+      />,
+    );
+  await render(false);
+  expect(get).toHaveBeenCalledOnce();
+  await render(true);
+  expect(h.portal.textContent).not.toContain('Loading…');
+  expect(h.portal.textContent).toContain(
+    'Editing is paused until this session is ready.',
+  );
+  expect(title().matches(':disabled')).toBe(false);
+  expect(title().readOnly).toBe(true);
+});
+it('holds off loading while paused and resumes pending edits exactly once', async () => {
+  const additions: ReportDocumentV1['blocks'] = [];
+  const render = (hidden: boolean) =>
+    h.render(
+      <SessionReport
+        target={target}
+        additions={additions}
+        paused={hidden}
+        hidden={hidden}
+        close={close}
+      />,
+    );
+  await render(true);
+  expect(get).not.toHaveBeenCalled();
+  await render(false);
+  vi.useFakeTimers();
+  input('pending');
+  await render(true);
+  await tick(600);
+  expect(title()).toBeNull();
+  expect(put).not.toHaveBeenCalled();
+  await render(false);
+  await tick(0);
+  expect(title().value).toBe('pending');
+  expect(get).toHaveBeenCalledOnce();
+  expect(put).toHaveBeenCalledOnce();
+  expect(put.mock.calls[0]![1]).toMatchObject({
+    expectedRevision: 3,
+    document: { title: 'pending' },
+  });
+});
+
+it('rejects invisible titles and oversized headers before saving', async () => {
+  const [table] = await snapshotBlocks(
+    chartSample(h.selection),
+    'CSV',
+    'Sample',
+    '',
+    '',
+    'selection',
+  );
+  if (table?.type !== 'table') throw new Error('Expected table');
+  table.columns[1]!.label = '😀'.repeat(4001);
+  await h.render(
+    <SessionReport target={target} additions={[table]} close={close} />,
+  );
+  await click('Save');
+  expect(put).not.toHaveBeenCalled();
+  expect(h.portal.querySelector('[role=alert]')?.textContent).toContain(
+    'Block 3, column 2',
+  );
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  await click('Delete 3');
+  input('\u200b');
+  await click('Save');
+  expect(put).not.toHaveBeenCalled();
+  expect(h.portal.querySelector('[role=alert]')?.textContent).toContain(
+    'Check titles',
+  );
+});
+
+it('shows oversized captured text in full and lets the user shorten it', async () => {
+  const block = {
+    type: 'text' as const,
+    id: 'c',
+    title: 'C',
+    text: '😀'.repeat(4001),
+  };
+  await h.render(
+    <SessionReport target={target} additions={[block]} close={close} />,
+  );
+  const field = h.portal.querySelector<HTMLTextAreaElement>(
+    'textarea[aria-invalid=true]',
+  )!;
+  expect(field.value).toBe(block.text);
+  expect(h.portal.querySelector('[role=alert]')?.textContent).toContain(
+    'Block 3',
+  );
+  await click('Save');
+  expect(put).not.toHaveBeenCalled();
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!.call(field, 'edited');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(h.portal.querySelector('[role=alert]')).toBeNull();
+  await click('Save');
+  expect(put.mock.calls[0]![1].document.blocks[2].text).toBe('edited');
+});
+
+it('retries a failed load without asking to discard pending additions', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  get
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce({ revision: 0, document: null });
+  await h.render(
+    <SessionReport target={target} additions={doc.blocks} close={close} />,
+  );
+  await click('Retry');
+  expect(confirm).not.toHaveBeenCalled();
+  expect(h.portal.querySelectorAll('section')).toHaveLength(2);
+});
+
 it('rejects oversize edits without truncation', async () => {
   await mount();
   vi.useFakeTimers();
@@ -502,6 +674,7 @@ it.each(['😀', 'x'])(
     expect(alert()).toContain('Block 2, row 2, column 3 exceeds 4,000');
     await click('Save');
     expect(put).not.toHaveBeenCalled();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await click('Delete 2');
     expect(alert()).toBeUndefined();
     await click('Save');
@@ -576,6 +749,28 @@ it('reloads the legacy revision and confirms deletion without retrying a stale d
   expect(remove).toHaveBeenLastCalledWith('one', 10, expect.anything());
   expect(close).toHaveBeenCalledOnce();
   expect(put).not.toHaveBeenCalled();
+});
+
+it('protects pending additions before a legacy draft can be opened', async () => {
+  get.mockRejectedValueOnce(rejected());
+  await h.render(
+    <SessionReport target={target} additions={doc.blocks} close={close} />,
+  );
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  await h.pressEscape();
+  expect(confirm).toHaveBeenCalledWith('Discard unsaved changes?');
+  expect(close).not.toHaveBeenCalled();
+  confirm.mockReturnValue(true);
+  remove.mockResolvedValueOnce({ revision: 8, document: null });
+  await click('Delete old draft');
+  expect(close).not.toHaveBeenCalled();
+  expect(h.portal.querySelectorAll('section')).toHaveLength(2);
+  expect(put).not.toHaveBeenCalled();
+  await click('Save');
+  expect(put.mock.calls[0]![1]).toMatchObject({
+    expectedRevision: 8,
+    document: { blocks: doc.blocks },
+  });
 });
 
 it('keeps additions local across a pause and cancellation until replacement is confirmed', async () => {
@@ -678,6 +873,73 @@ it('does not write if ownership changes during confirmation', async () => {
   expect(remove).not.toHaveBeenCalled();
 });
 
+it('records the actual reduction of a wide chart without changing table scope', async () => {
+  vi.stubGlobal(
+    'Image',
+    class {
+      naturalWidth = 12000;
+      naturalHeight = 600;
+      decode = async () => {};
+    },
+  );
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage,
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
+    'data:image/png;base64,AA==',
+  );
+  const [table, chart] = await snapshotBlocks(
+    chartSample({ ...h.selection, totalColumns: 8 }),
+    'CSV',
+    'Sample',
+    'Chart',
+    '<svg/>',
+    'selection',
+  );
+  expect(drawImage).toHaveBeenCalledWith(expect.any(Image), 0, 0, 4096, 205);
+  expect(table).toMatchObject({
+    scope: {
+      actualColumns: 3,
+      availableColumns: 8,
+      selection: expect.not.stringContaining('PNG'),
+    },
+  });
+  expect(chart).toMatchObject({
+    scope: {
+      selection: expect.stringContaining('PNG 12000 × 600 → 4096 × 205'),
+    },
+  });
+});
+
+it('records complete column totals from data-result snapshots', async () => {
+  const columns = Array.from({ length: 25 }, (_, i) => ({
+    name: `c${i}`,
+    type: 'int',
+  }));
+  const result = {
+    columns,
+    rows: [0, 1].map((row) => columns.map((_, col) => row * 100 + col)),
+    truncated: false,
+    totalRows: 40,
+  };
+  const sample = chartSample(resultSelection(result, 'data-result/v1'));
+  expect(sample.scope.totalColumns).toBe(25);
+  expect(sample.columns).toHaveLength(20);
+  const blocks = await snapshotBlocks(
+    sample,
+    'data-result/v1',
+    'Result',
+    '',
+    '',
+    'selection',
+  );
+  expect(blocks[0]).toMatchObject({
+    type: 'table',
+    scope: { availableRows: 40, availableColumns: 25 },
+  });
+});
+
 it('captures sampled cells without source path or hidden columns', async () => {
   const sample = chartSample({
     ...h.selection,
@@ -700,42 +962,51 @@ it('captures sampled cells without source path or hidden columns', async () => {
       actualRows: 100,
       actualColumns: 3,
       availableRows: null,
+      availableColumns: null,
     },
   });
   expect(JSON.stringify(blocks)).not.toContain('orders.csv');
 });
-it('drops a delayed GET on session change and does not fetch for ordinary navigation', async () => {
-  const pending = Promise.withResolvers<{
-    revision: number;
-    document: ReportDocumentV1;
-  }>();
-  get.mockReturnValueOnce(pending.promise);
-  const dismissAnalysis = vi.fn();
-  function Host({ id }: { id: string }) {
-    const report = useSessionReport(
-      { ...target, sessionId: id, cwd: '/test' },
-      false,
-      dismissAnalysis,
-    );
-    return (
-      <>
-        <button onClick={report.openFromHeader}>Open</button>
-        {report.editor}
-      </>
-    );
-  }
-  await h.render(<Host id="one" />);
-  expect(get).not.toHaveBeenCalled();
-  await act(async () => {
-    h.host.querySelector('button')!.click();
-    await import('./SessionReport');
-  });
-  await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
-  expect(dismissAnalysis).toHaveBeenCalledOnce();
-  await h.render(<Host id="two" />);
-  expect(get.mock.calls[0]![1].signal.aborted).toBe(true);
-  await act(async () => pending.resolve({ revision: 3, document: doc }));
-  expect(h.portal.textContent).not.toContain('Recovered');
-  expect(title()).toBeNull();
-  expect(get).toHaveBeenCalledOnce();
-});
+it.each(['session', 'workspace', 'client', 'access'])(
+  'drops a delayed GET on %s change and does not fetch for ordinary navigation',
+  async (change) => {
+    const pending = Promise.withResolvers<{
+      revision: number;
+      document: ReportDocumentV1;
+    }>();
+    get.mockReturnValueOnce(pending.promise);
+    function Host({ id }: { id: string }) {
+      const changed = id === 'two';
+      const report = useSessionReport(
+        changed && change === 'access'
+          ? undefined
+          : {
+              ...target,
+              sessionId: change === 'session' ? id : target.sessionId,
+              cwd: changed && change === 'workspace' ? '/other' : '/test',
+              api:
+                changed && change === 'client' ? { ...target.api } : target.api,
+            },
+      );
+      return (
+        <>
+          <button onClick={report.openFromHeader}>Open</button>
+          {report.editor}
+        </>
+      );
+    }
+    await h.render(<Host id="one" />);
+    expect(get).not.toHaveBeenCalled();
+    await act(async () => {
+      h.host.querySelector('button')!.click();
+      await import('./SessionReport');
+    });
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+    await h.render(<Host id="two" />);
+    expect(get.mock.calls[0]![1].signal.aborted).toBe(true);
+    await act(async () => pending.resolve({ revision: 3, document: doc }));
+    expect(h.portal.textContent).not.toContain('Recovered');
+    expect(title()).toBeNull();
+    expect(get).toHaveBeenCalledOnce();
+  },
+);

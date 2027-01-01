@@ -51,6 +51,18 @@ export interface ReportTarget {
   isCurrent: () => boolean;
   publishEnabled?: boolean;
 }
+export const fitsReportText = (s: string) =>
+  s.length <= 4000 || (s.length <= 8000 && Array.from(s).length <= 4000);
+export function truncateReportText(s: string) {
+  if (fitsReportText(s)) return s;
+  let out = '';
+  let count = 0;
+  for (const char of s) {
+    if (++count > 4000) break;
+    out += char;
+  }
+  return out;
+}
 export type ReportPublicationReview = Awaited<
   ReturnType<ReportTarget['api']['prepare']>
 >;
@@ -91,7 +103,7 @@ export async function snapshotBlocks(
     actualRows: rows.length,
     actualColumns: columns.length,
     availableRows: s.totalRows ?? null,
-    availableColumns: s.inputColumns,
+    availableColumns: s.totalColumns ?? null,
     sampled: !!(s.omittedRows || s.omittedColumns),
     truncated: !!s.previewTruncated,
   };
@@ -134,7 +146,13 @@ export async function snapshotBlocks(
       id: randomUUID(),
       title: chartTitle,
       type: 'chart',
-      scope,
+      scope:
+        scale < 1
+          ? {
+              ...scope,
+              selection: `${scope.selection}\nPNG ${image.naturalWidth} × ${image.naturalHeight} → ${canvas.width} × ${canvas.height}`,
+            }
+          : scope,
       alt: chartTitle,
       image: { kind: 'png-data-uri', dataUri },
     });

@@ -7,6 +7,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useCopiedFlash } from '../../hooks/useCopiedFlash';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
+import { getShadowAwareActiveElement, isEditableTarget } from '../../utils/dom';
 import { Button } from '../ui/button';
 import { chartMessages } from './messages';
 import { publicationMessages } from './publication-messages';
@@ -43,11 +44,10 @@ function publicationLink({ destination, outcome }: PublishedReport) {
     : undefined;
 }
 
-function canAutoFocus(active: Element | null) {
-  if (active === document.body) return true;
-  return !(
-    active instanceof HTMLElement &&
-    active.matches('input, textarea, select, [contenteditable="true"]')
+function canAutoFocus(scope: Element | null) {
+  const active = getShadowAwareActiveElement(scope);
+  return (
+    !active || active === active.ownerDocument.body || !isEditableTarget(active)
   );
 }
 
@@ -66,7 +66,7 @@ export function ReportPublicationResult({
   const { destination, outcome, revision } = publication;
   const link = publicationLink(publication);
   useLayoutEffect(() => {
-    if (canAutoFocus(document.activeElement)) region.current?.focus();
+    if (canAutoFocus(region.current)) region.current?.focus();
   }, []);
   return (
     <div
@@ -176,7 +176,7 @@ export function ReportPublication({
   const content = useRef<HTMLDivElement>(null);
   const descriptionId = useId();
   useLayoutEffect(() => {
-    if (!busy && (review || notice) && canAutoFocus(document.activeElement))
+    if (!busy && (review || notice) && canAutoFocus(content.current))
       content.current?.focus();
   }, [busy, review, notice]);
   useLayoutEffect(() => {
@@ -298,7 +298,8 @@ export function ReportPublication({
   const isPublic = destination?.visibility === 'public-read';
   if (publishEnabled === false) return null;
   return (
-    <section
+    <div
+      role="region"
       aria-label={m.prepare}
       className="grid min-w-0 grid-cols-1 gap-2 text-sm [overflow-wrap:anywhere]"
     >
@@ -375,6 +376,6 @@ export function ReportPublication({
           </div>
         )
       )}
-    </section>
+    </div>
   );
 }

@@ -36,6 +36,13 @@ vi.mock(
 
 import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 
+vi.mock('./routes/workspace-github-prs.js', () => {
+  throw new Error('Managed PR operations must not load HTTP routes');
+});
+vi.mock('./server/pr-watch-observation.js', () => {
+  throw new Error('Managed PR operations must not load PR watch observation');
+});
+
 async function writeGitRepo(
   dir: string,
   remotes: Record<

@@ -5,6 +5,8 @@
  */
 
 import type { Application, RequestHandler, Response } from 'express';
+import { SessionConflictError } from '../../acp-session-bridge.js';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import type { SendBridgeError } from '../../server/error-response.js';
 import {
   parseClientIdHeader,
@@ -25,7 +27,11 @@ import {
 } from '../../workspace-route-runtime.js';
 import { createWorkspaceRuntimeSessionService } from '../../workspace-runtime-storage.js';
 
-class ReportWriteDenied extends Error {}
+class ReportWriteDenied extends Error {
+  constructor(readonly code: 'untrusted_workspace' | 'report_write_denied') {
+    super('Report writes are not allowed');
+  }
+}
 
 export function registerReportDraftRoutes(
   app: Application,
@@ -38,6 +44,7 @@ export function registerReportDraftRoutes(
       res: Response,
       route: string,
       id: string,
+      ignoreCase?: boolean,
     ) => Promise<WorkspaceRuntime | undefined>;
     runOwnerRuntimeActivity: <T>(
       runtime: WorkspaceRuntime,
@@ -87,10 +94,9 @@ export function registerReportDraftRoutes(
             res,
             route,
             id,
+            true,
           );
           if (!runtime) return;
-          if (!runtime.trusted)
-            return deps.sendUntrustedSessionOwner(res, route, id, runtime);
           const entry = workspaceRegistry.getManagedEntryByWorkspaceId(
             runtime.workspaceId,
           );
@@ -102,24 +108,39 @@ export function registerReportDraftRoutes(
           );
           const service = createWorkspaceRuntimeSessionService(runtime);
           const live = workspaceRegistry.resolveLiveSessionOwner(id);
+          let storageId = id;
           if (live.kind === 'not_found') {
-            // sessionExistsInAnyState also returns true for unreadable storage.
-            const location = await service.getSessionLocation(id);
-            if (location !== 'active' && location !== 'archived')
-              return sendWorkspaceRuntimeUnavailable(res);
+            try {
+              storageId =
+                (await service.findSessionIdIgnoringCase(id)) ?? storageId;
+            } catch (error) {
+              if (error instanceof SessionIdCaseConflictError)
+                throw new SessionConflictError(id);
+              throw error;
+            }
+            const location = await service.getSessionLocation(storageId);
+            if (location === 'conflict') throw new SessionConflictError(id);
+            if (location !== 'active' && location !== 'archived') {
+              res.status(404).json({
+                code: 'session_not_found',
+                error: 'Session not found',
+              });
+              return;
+            }
           } else if (live.kind !== 'found' || live.runtime !== runtime) {
             return sendWorkspaceRuntimeUnavailable(res);
           }
           const assertCurrent = () => {
-            if (!isCurrent() || !runtime.trusted)
-              throw new WorkspaceGenerationClosedError();
+            if (!isCurrent()) throw new WorkspaceGenerationClosedError();
             runtime.generationGuard?.assertOpen();
             if (action || method === 'PUT' || method === 'DELETE') {
+              if (!runtime.trusted)
+                throw new ReportWriteDenied('untrusted_workspace');
               try {
                 runtime.routeFileSystemFactory.assertCanWrite();
               } catch (err) {
                 if (err instanceof WorkspaceGenerationClosedError) throw err;
-                throw new ReportWriteDenied();
+                throw new ReportWriteDenied('report_write_denied');
               }
             }
           };
@@ -183,7 +204,7 @@ export function registerReportDraftRoutes(
             }
             const result = await sessionReport(
               service,
-              id,
+              storageId,
               method,
               safeBody(req),
               assertCurrent,
@@ -211,8 +232,8 @@ export function registerReportDraftRoutes(
           return sendWorkspaceRuntimeUnavailable(res);
         if (err instanceof ReportWriteDenied) {
           res.status(403).json({
-            code: 'report_write_denied',
-            error: 'Report writes are not allowed',
+            code: err.code,
+            error: err.message,
           });
           return;
         }

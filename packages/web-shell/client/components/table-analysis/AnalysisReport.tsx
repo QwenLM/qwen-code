@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { randomUUID } from '../../utils/random-uuid';
-import { useTableComposer } from '../table-selection/TableSelectionAction';
+import { useTableTarget } from '../table-selection/TableSelectionAction';
 import { reportLabels, snapshotBlocks } from './session-report';
 import { useI18n } from '../../i18n';
 import type { WebShellLanguage } from '../../i18n-language';
@@ -112,7 +112,7 @@ export function useAnalysisReport({
   const [note, setNote] = useState('');
   const [html, setHtml] = useState('');
   const [failed, setFailed] = useState(false);
-  const target = useTableComposer();
+  const target = useTableTarget();
   const [capturing, setCapturing] = useState(false);
   const check = useRef<
     (table: boolean, chart: string, note: string) => boolean
@@ -132,7 +132,8 @@ export function useAnalysisReport({
   });
   if (!canReport()) return null;
   return (
-    <div
+    <fieldset
+      disabled={capturing}
       data-web-shell-analysis-report=""
       className="mt-3 grid min-w-0 grid-cols-1 gap-2 border-t pt-3"
     >
@@ -279,6 +280,6 @@ export function useAnalysisReport({
           )}
         </>
       )}
-    </div>
+    </fieldset>
   );
 }

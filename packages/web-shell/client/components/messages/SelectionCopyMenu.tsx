@@ -7,8 +7,11 @@ import {
 } from 'react';
 import { CopyIcon, FileCodeIcon, QuoteIcon } from 'lucide-react';
 import { Button } from '../ui/button';
-import { useTableComposer } from '../table-selection/TableSelectionAction';
-import { reportLabels } from '../table-analysis/session-report';
+import { useTableTarget } from '../table-selection/TableSelectionAction';
+import {
+  reportLabels,
+  truncateReportText,
+} from '../table-analysis/session-report';
 import { randomUUID } from '../../utils/random-uuid';
 import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import { useI18n } from '../../i18n';
@@ -72,7 +75,7 @@ export function SelectionCopyMenu({
   onQuote,
 }: SelectionCopyMenuProps) {
   const { t, language } = useI18n();
-  const target = useTableComposer();
+  const target = useTableTarget();
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const setBodyRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -406,7 +409,7 @@ export function SelectionCopyMenu({
                       id: randomUUID(),
                       type: 'text',
                       title: reportLabels[language][2],
-                      text: selected.text,
+                      text: truncateReportText(selected.text),
                     },
                   ]);
                   clearNativeSelection();

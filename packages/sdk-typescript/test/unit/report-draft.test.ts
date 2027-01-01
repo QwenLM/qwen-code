@@ -115,6 +115,7 @@ it('only sends explicit session report requests and propagates conflicts', async
   await expect(sessionReport.delete(id, 0)).rejects.toMatchObject({
     status: 409,
   });
+  await sessionReport.discard(id);
   expect(
     fetch.mock.calls.map(([path, init]) => [
       String(path),
@@ -128,5 +129,6 @@ it('only sends explicit session report requests and propagates conflicts', async
     [url + '/prepare', 'POST', '{"expectedRevision":1}'],
     [url + '/publish', 'POST', JSON.stringify(confirmation)],
     [url, 'DELETE', '{"expectedRevision":0}'],
+    [url, 'DELETE', '{"discard":true}'],
   ]);
 });
