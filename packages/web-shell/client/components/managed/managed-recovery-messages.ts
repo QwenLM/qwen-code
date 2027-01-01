@@ -1,3 +1,5 @@
+import { useI18n, type WebShellLanguage } from '../../i18n';
+
 export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.title': 'Session recovery',
   'managed.recovery.state.recovering': 'Recovery in progress',
@@ -665,7 +667,123 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.externalReattach.error.unconfirmedChanged':
     'لم يتم تأكيد النتيجة في الوقت المحدد. تم تغيير السبب، لذا ستؤدي إعادة المحاولة إلى إرسال تأكيد جديد.',
 };
-import { useI18n } from '../../i18n';
+
+const FAILURE_MESSAGES = {
+  model_payment_required: [
+    'Model API payment required (HTTP 402). Check the provider account balance and billing before retrying.',
+    '模型接口要求支付（HTTP 402），可能是余额不足或计费受限。请检查供应商账户余额与计费状态后重试。',
+    '模型介面要求支付（HTTP 402），可能是餘額不足或計費受限。請檢查供應商帳戶餘額與計費狀態後重試。',
+    'Требуется оплата API модели (HTTP 402). Перед повтором проверьте баланс и биллинг аккаунта поставщика.',
+  ],
+  model_authentication_failed: [
+    'Model API authentication failed (HTTP 401). Check the configured provider credentials.',
+    '模型接口鉴权失败（HTTP 401）。请检查供应商凭据配置。',
+    '模型介面鑑權失敗（HTTP 401）。請檢查供應商憑證配置。',
+    'Ошибка аутентификации API модели (HTTP 401). Проверьте настроенные учётные данные поставщика.',
+  ],
+  model_access_denied: [
+    'Model API access denied (HTTP 403). Check the provider account and model permissions.',
+    '模型接口拒绝访问（HTTP 403）。请检查供应商账户与模型访问权限。',
+    '模型介面拒絕訪問（HTTP 403）。請檢查供應商帳戶與模型訪問權限。',
+    'Доступ к API модели запрещён (HTTP 403). Проверьте аккаунт поставщика и права на модель.',
+  ],
+  model_request_timeout: [
+    'The model API request timed out. Try again later.',
+    '模型接口请求超时，请稍后重试。',
+    '模型介面請求超時，請稍後重試。',
+    'Запрос к API модели превысил время ожидания. Попробуйте позже.',
+  ],
+  model_rate_limited: [
+    'Model API rate limit exceeded (HTTP 429). Wait and try again later.',
+    '模型接口触发限流（HTTP 429），请稍后重试。',
+    '模型介面觸發限流（HTTP 429），請稍後重試。',
+    'Превышен лимит запросов API модели (HTTP 429). Подождите и попробуйте позже.',
+  ],
+  model_request_rejected: [
+    'The model API rejected the request. Check the model configuration and input.',
+    '模型接口拒绝了请求，请检查模型配置与输入内容。',
+    '模型介面拒絕了請求，請檢查模型配置與輸入內容。',
+    'API модели отклонил запрос. Проверьте конфигурацию модели и входные данные.',
+  ],
+  model_service_unavailable: [
+    'The model API service is unavailable. Try again later.',
+    '模型接口服务暂不可用，请稍后重试。',
+    '模型介面服務暫不可用，請稍後重試。',
+    'Сервис API модели недоступен. Попробуйте позже.',
+  ],
+  model_request_failed: [
+    'Model API request failed. Check the server logs for this session before retrying.',
+    '模型接口请求失败，请根据当前会话检查服务日志后再重试。',
+    '模型介面請求失敗，請根據當前會話檢查服務日誌後再重試。',
+    'Запрос к API модели не удался. Перед повтором проверьте журналы сервера для этой сессии.',
+  ],
+  hosted_turn_failed: [
+    'The turn failed. Check the server logs for this session to identify the cause.',
+    '本轮执行失败，请根据当前会话检查服务日志以定位具体原因。',
+    '本輪執行失敗，請根據當前會話檢查服務日誌以定位具體原因。',
+    'Ход не удался. Проверьте журналы сервера для этой сессии, чтобы найти причину.',
+  ],
+} as const satisfies Record<string, readonly [string, string, string, string]>;
+
+const FAILURE_AR_MESSAGES: Record<keyof typeof FAILURE_MESSAGES, string> = {
+  model_payment_required:
+    'يتطلب واجهة برمجة النموذج الدفع (HTTP 402). تحقق من رصيد حساب المزوّد والفوترة قبل إعادة المحاولة.',
+  model_authentication_failed:
+    'فشلت مصادقة واجهة برمجة النموذج (HTTP 401). تحقق من بيانات اعتماد المزوّد المهيأة.',
+  model_access_denied:
+    'تم رفض الوصول إلى واجهة برمجة النموذج (HTTP 403). تحقق من حساب المزوّد وأذونات النموذج.',
+  model_request_timeout:
+    'انتهت مهلة طلب واجهة برمجة النموذج. حاول مرة أخرى لاحقاً.',
+  model_rate_limited:
+    'تم تجاوز حد المعدل لواجهة برمجة النموذج (HTTP 429). انتظر وحاول لاحقاً.',
+  model_request_rejected:
+    'رفضت واجهة برمجة النموذج الطلب. تحقق من تهيئة النموذج والإدخال.',
+  model_service_unavailable:
+    'خدمة واجهة برمجة النموذج غير متاحة. حاول مرة أخرى لاحقاً.',
+  model_request_failed:
+    'فشل طلب واجهة برمجة النموذج. افحص سجلات الخادم لهذه الجلسة قبل إعادة المحاولة.',
+  hosted_turn_failed: 'فشل الدور. افحص سجلات الخادم لهذه الجلسة لتحديد السبب.',
+};
+
+const FAILURE_JA_MESSAGES: Record<keyof typeof FAILURE_MESSAGES, string> = {
+  model_payment_required:
+    'モデル API の支払いが必要です (HTTP 402)。再試行する前に、プロバイダーのアカウント残高と請求状況を確認してください。',
+  model_authentication_failed:
+    'モデル API の認証に失敗しました (HTTP 401)。設定されているプロバイダーの認証情報を確認してください。',
+  model_access_denied:
+    'モデル API へのアクセスが拒否されました (HTTP 403)。プロバイダーのアカウントとモデルの権限を確認してください。',
+  model_request_timeout:
+    'モデル API のリクエストがタイムアウトしました。しばらくしてから再試行してください。',
+  model_rate_limited:
+    'モデル API のレート制限を超過しました (HTTP 429)。しばらく待ってから再試行してください。',
+  model_request_rejected:
+    'モデル API がリクエストを拒否しました。モデルの設定と入力を確認してください。',
+  model_service_unavailable:
+    'モデル API サービスが利用できません。しばらくしてから再試行してください。',
+  model_request_failed:
+    'モデル API のリクエストに失敗しました。再試行する前に、このセッションのサーバーログを確認してください。',
+  hosted_turn_failed:
+    'ターンが失敗しました。原因を特定するには、このセッションのサーバーログを確認してください。',
+};
+
+export function managedTurnFailureText(
+  code: string | undefined,
+  language: WebShellLanguage,
+) {
+  if (!code || !Object.hasOwn(FAILURE_MESSAGES, code)) return undefined;
+  const key = code as keyof typeof FAILURE_MESSAGES;
+  if (language === 'ar') return FAILURE_AR_MESSAGES[key];
+  if (language === 'ja') return FAILURE_JA_MESSAGES[key];
+  return FAILURE_MESSAGES[key][
+    language === 'zh-TW'
+      ? 2
+      : language === 'zh-CN'
+        ? 1
+        : language === 'ru'
+          ? 3
+          : 0
+  ];
+}
 
 export type ManagedRecoveryMessageKey =
   keyof typeof MANAGED_RECOVERY_MESSAGES_EN;
