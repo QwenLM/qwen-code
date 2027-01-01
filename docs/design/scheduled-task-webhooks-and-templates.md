@@ -9,7 +9,7 @@ Durable scheduled tasks in `qwen serve` and Web Shell previously supported only 
 1. **Cold-start authoring**: users creating common repository automation tasks (daily PR patrol, dependency security audit, docs drift check, weekly progress digest) had to author prompts and cron schedules from scratch.
 2. **External event triggers**: users wanting an existing scheduled task to react to external CI, GitHub, or deployment HTTP events had to either poll with cron or expose the daemon's global operator bearer token to third-party callers.
 
-This design adds both capabilities within the `qwen serve` + `@qwen-code/sdk` + `@qwen-code/web-shell` boundary while keeping `packages/core` and `packages/managed-agent-server` OpenAPI contracts untouched.
+Templates and webhooks span `qwen serve`, `@qwen-code/sdk` and `@qwen-code/web-shell`. They preserve the scheduled task schema and Managed OpenAPI contracts.
 
 ## 2. Scope & Non-Goals
 
@@ -26,7 +26,7 @@ This design adds both capabilities within the `qwen serve` + `@qwen-code/sdk` + 
 
 ### Non-Goals
 
-- No changes to `packages/core` (`scheduled_tasks.json` schema stays unchanged; webhook credentials never enter core cron tools).
+- The `scheduled_tasks.json` schema stays unchanged. Webhook credentials stay out of core cron tools. See [Durable scheduled task storage](./durable-cron-storage.md) for the storage move in `packages/core`.
 - No changes to `packages/managed-agent-server` or Managed OpenAPI contracts (`scheduled_task_webhooks` is registered as `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`).
 - No outbound webhook delivery or third-party OAuth app registration.
 

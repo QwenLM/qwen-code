@@ -9,7 +9,7 @@
 1. **冷启动编写成本高**：用户新建常见工程巡检任务（如每日 PR 巡检、依赖安全审计、文档漂移检查、周报汇总）时，每次都需要从空白表单编写 Prompt 与 Cron 表达式。
 2. **缺少外部事件驱动能力**：希望让定时任务响应 CI、GitHub 或发布系统等外部 HTTP 事件时，用户要么只能靠定时轮询，要么被迫把守护进程的全局操作员 Bearer Token 暴露给第三方系统。
 
-本设计在严守 `qwen serve` + `@qwen-code/sdk` + `@qwen-code/web-shell` 边界的前提下同时补齐这两项能力，不修改 `packages/core` 与 `packages/managed-agent-server` OpenAPI 合同。
+模板与 Webhook 由 `qwen serve`、`@qwen-code/sdk` 和 `@qwen-code/web-shell` 共同实现，定时任务的数据结构与 Managed OpenAPI 合同保持不变。
 
 ## 2. 范围与非目标
 
@@ -26,7 +26,7 @@
 
 ### 非目标
 
-- 不修改 `packages/core`（`scheduled_tasks.json` 结构零变更，Webhook 密钥不进入 core 的 `cron_list` 等模型工具）。
+- `scheduled_tasks.json` 结构不变，Webhook 密钥不进入 core 的 `cron_list` 等模型工具。`packages/core` 中的存储路径迁移见[定时任务持久化存储](./durable-cron-storage.zh-CN.md)。
 - 不修改 `packages/managed-agent-server` 或 Managed OpenAPI 合同（在 `capability-parity.ts` 中显式声明为 `NO_MANAGED_EQUIVALENT`）。
 - 不实现出站 Webhook 推送或第三方平台 OAuth 应用托管。
 

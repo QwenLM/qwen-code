@@ -2876,17 +2876,17 @@ describe('CronScheduler', () => {
         await fs.rm(path.join(tmpDir, 'tmp'), { recursive: true });
         await other.enableDurable('session-2');
         expect(await lockedBy()).toBe('session-2');
-        const first = collectFires();
-        const second = collectFires(other);
-        for (const owner of [scheduler, other]) owner.tick(at(10, 31, 59));
+        const first = startAndTick(at(10, 31, 59));
         expect(first).toHaveLength(0);
+        expect(scheduler.list()[0]!.lastFiredAt).toBeUndefined();
+        expect((await readCronTasks(tmpDir))[0]!.lastFiredAt).toBeNull();
+        const second = collectFires(other);
+        other.tick(at(10, 31, 59));
         expect(second.map((job) => job.id)).toEqual(['shared']);
         await settle(other);
         await vi.advanceTimersByTimeAsync(5050);
-        await vi.waitFor(async () =>
-          expect(await lockedBy()).toBe('session-1'),
-        );
-        await vi.waitFor(() => {
+        await vi.waitFor(async () => {
+          expect(await lockedBy()).toBe('session-1');
           scheduler.tick(at(10, 32, 59));
           expect(first.map((job) => job.id)).toEqual(['shared']);
         });

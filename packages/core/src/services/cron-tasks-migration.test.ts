@@ -109,6 +109,16 @@ describe('durable scheduled task storage', () => {
     expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
   });
 
+  async function stopSchedulers(...schedulers: CronScheduler[]) {
+    for (const scheduler of schedulers) scheduler.destroy();
+    // The owner releases its lock after pending writes have settled.
+    await vi.waitFor(async () => {
+      await expect(fs.access(getLockFilePath(tmpDir))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+  }
+
   it('restores a migrated schedule and reacquires ownership after restarting without tmp', async () => {
     const now = Date.now();
     const scheduled = {
@@ -129,12 +139,7 @@ describe('durable scheduled task storage', () => {
           session,
         );
       } finally {
-        scheduler.destroy();
-        await vi.waitFor(async () => {
-          await expect(fs.access(lock)).rejects.toMatchObject({
-            code: 'ENOENT',
-          });
-        });
+        await stopSchedulers(scheduler);
       }
       if (session === 'first')
         await fs.rm(path.join(tmpDir, 'tmp'), { recursive: true });
@@ -142,6 +147,44 @@ describe('durable scheduled task storage', () => {
     expect(await readCronTasks(tmpDir)).toEqual([scheduled]);
     expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(state);
   });
+
+  it.each([
+    ['missed one-shot', false, 3],
+    ['recurring catch-up', true, 3],
+    ['final fire', true, 48],
+  ] as const)(
+    'leaves a buffered %s for the new lock owner',
+    async (_, recurring, ageHours) => {
+      const hour = 60 * 60 * 1000;
+      const pending = {
+        ...task,
+        cron: '0 * * * *',
+        recurring,
+        createdAt: Date.now() - ageHours * hour,
+      };
+      const previous = new CronScheduler(tmpDir, 24 * hour);
+      const current = new CronScheduler(tmpDir, 24 * hour);
+      try {
+        await writeCronTasks(tmpDir, [pending]);
+        await previous.enableDurable('previous');
+        await fs.unlink(getLockFilePath(tmpDir));
+        await current.enableDurable('current');
+
+        const staleFire = vi.fn();
+        previous.start(staleFire);
+        expect(staleFire).not.toHaveBeenCalled();
+        expect(await readCronTasks(tmpDir)).toEqual([pending]);
+
+        const fire = vi.fn();
+        current.start(fire);
+        expect(fire).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ id: pending.id }),
+        );
+      } finally {
+        await stopSchedulers(previous, current);
+      }
+    },
+  );
 
   it('migrates before a first delete and advances the existing watermark', async () => {
     await seedLegacy();
@@ -191,32 +234,44 @@ describe('durable scheduled task storage', () => {
     expect(await fs.readdir(path.dirname(legacy))).toEqual([]);
   });
 
-  it('sets aside a newer legacy pair without reimporting a deleted task', async () => {
-    await writeCronTasks(tmpDir, []);
-    await fs.utimes(file, 1, 1);
-    await seedLegacy();
-    await updateCronTasks(tmpDir, (tasks) => tasks);
-    expect(await readCronTasks(tmpDir)).toEqual([]);
-    const dir = path.dirname(legacy);
-    const saved = (await fs.readdir(dir)).find((name) =>
-      name.endsWith('.superseded'),
-    );
-    expect(saved).toBeDefined();
-    expect(await fs.readFile(path.join(dir, saved!), 'utf8')).toBe(raw);
-    expect(
-      await fs.readFile(path.join(dir, `${saved}.deletions`), 'utf8'),
-    ).toBe(state);
-    await expect(fs.access(legacy)).rejects.toMatchObject({ code: 'ENOENT' });
-    await expect(fs.access(`${file}.deletions`)).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
+  it.each([
+    ['newer pair', 3, 3],
+    ['schedule tie', 2, 1],
+    ['deletion history tie', 1, 2],
+    ['both tied', 2, 2],
+  ] as const)(
+    'sets aside a conflicting legacy pair without reimporting deleted tasks (%s)',
+    async (_, scheduleTime, historyTime) => {
+      await writeCronTasks(tmpDir, []);
+      await seedLegacy();
+      await fs.utimes(file, 2, 2);
+      await fs.utimes(legacy, scheduleTime, scheduleTime);
+      await fs.utimes(`${legacy}.deletions`, historyTime, historyTime);
+      await updateCronTasks(tmpDir, (tasks) => tasks);
+      expect(await readCronTasks(tmpDir)).toEqual([]);
+      const dir = path.dirname(legacy);
+      const saved = (await fs.readdir(dir)).find((name) =>
+        name.endsWith('.superseded'),
+      );
+      expect(saved).toBeDefined();
+      expect(await fs.readFile(path.join(dir, saved!), 'utf8')).toBe(raw);
+      expect(
+        await fs.readFile(path.join(dir, `${saved}.deletions`), 'utf8'),
+      ).toBe(state);
+      await expect(fs.access(legacy)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.access(`${file}.deletions`)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    },
+  );
 
   it('finishes source cleanup after a crash between publication and unlink', async () => {
     await seedLegacy();
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, raw);
     await fs.writeFile(`${file}.deletions`, state);
+    await fs.utimes(legacy, 1, 1);
+    await fs.utimes(`${legacy}.deletions`, 1, 1);
     expect(await removeCronTasks(tmpDir, [task.id])).toBe(1);
     await fs.unlink(file);
     expect(await readCronTasks(tmpDir)).toEqual([]);
@@ -320,21 +375,66 @@ describe('durable scheduled task storage', () => {
     });
   });
 
-  it('honors the runtime commit guard during migration', async () => {
-    await fs.writeFile(legacy, raw);
+  async function expectMigrationToStop() {
     const closed = new Error('generation closed');
     await expect(
-      updateCronTasks(tmpDir, () => [], {
+      updateCronTasks(tmpDir, (tasks) => tasks, {
         assertCanCommit: () => {
           throw closed;
         },
       }),
     ).rejects.toBe(closed);
     expect(await fs.readFile(legacy, 'utf8')).toBe(raw);
+  }
+
+  it('honors the runtime commit guard during migration', async () => {
+    await fs.writeFile(legacy, raw);
+    await expectMigrationToStop();
     await expect(fs.access(file)).rejects.toMatchObject({
       code: 'ENOENT',
     });
   });
+
+  it.each(['schedule', 'deletion history'])(
+    'keeps both sources if the runtime closes after publishing the %s',
+    async (published) => {
+      await seedLegacy();
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      if (published === 'schedule') await fs.writeFile(file, raw);
+      else await fs.writeFile(`${file}.deletions`, state);
+      await expectMigrationToStop();
+      expect(await fs.readFile(`${legacy}.deletions`, 'utf8')).toBe(state);
+    },
+  );
+
+  it.each(['schedule', 'deletion history'])(
+    'skips an unsafe %s without locking or repeating warnings, then picks up a repair',
+    async (kind) => {
+      const source = kind === 'schedule' ? legacy : `${legacy}.deletions`;
+      const target = path.join(tmpDir, 'target');
+      await fs.writeFile(target, raw);
+      await fs.symlink(target, source);
+      // An update would reclaim this stale lock. A plain read should leave it alone.
+      const lock = `${legacy}.lock`;
+      await fs.writeFile(lock, 'stale');
+      await fs.utimes(lock, 1, 1);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(await readCronTasks(tmpDir)).toEqual([]);
+        expect(await readCronTasks(tmpDir)).toEqual([]);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(source),
+        );
+        expect(await fs.readFile(lock, 'utf8')).toBe('stale');
+      } finally {
+        warn.mockRestore();
+      }
+      await fs.unlink(source);
+      await seedLegacy();
+      expect(await readCronTasks(tmpDir)).toEqual([task]);
+      expect(await fs.readFile(`${file}.deletions`, 'utf8')).toBe(state);
+    },
+  );
 
   it('leaves an unsafe source in tmp without blocking reads and writes', async () => {
     const outside = path.join(tmpDir, 'other.json');

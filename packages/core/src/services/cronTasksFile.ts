@@ -661,6 +661,17 @@ async function readRegularFile(filePath: string): Promise<Buffer | undefined> {
   }
 }
 
+const warnedLegacySources = new Set<string>();
+
+function warnSkippedLegacySource(filePath: string): void {
+  if (warnedLegacySources.has(filePath)) return;
+  warnedLegacySources.add(filePath);
+  // eslint-disable-next-line no-console -- identify skipped user data for manual recovery
+  console.warn(
+    `Cannot safely import ${filePath}. The source was left in place for recovery.`,
+  );
+}
+
 type WriteCronFile = (
   data: DurableCronTask[] | CronTaskDeletionGenerations | Buffer,
   suffix?: '' | '.deletions',
@@ -684,18 +695,14 @@ async function migrateLegacyFiles(
     ? await readRegularFile(legacyPath)
     : undefined;
   if (legacy && !tasks) {
-    if (!durable) {
-      // eslint-disable-next-line no-console -- identify skipped user data for manual recovery
-      console.warn(
-        `Cannot safely import ${legacyPath}. The source was left in place for recovery.`,
-      );
-    }
+    if (!durable) warnSkippedLegacySource(legacyPath);
     return;
   }
   const history = await statIfPresent(oldHistory);
   const deletions = history?.isFile()
     ? await readRegularFile(oldHistory)
     : undefined;
+  if (!durable && history && !deletions) warnSkippedLegacySource(oldHistory);
 
   if (durable && legacy) {
     // Only a valid durable schedule supersedes the old pair. Never mix in
@@ -705,18 +712,18 @@ async function migrateLegacyFiles(
     if (!current) return;
     parseCronTasks(current.toString('utf8'), filePath);
     assertCanCommit();
-    // A still-running older binary may have written after publication.
-    // Keep its pair recoverable, outside the paths eligible for migration.
+    // Coarse timestamps can hide a write by an older binary after publication.
+    // Keep the pair recoverable unless both files are strictly older.
     if (
-      legacy.mtimeMs > durable.mtimeMs ||
-      (history && history.mtimeMs > durable.mtimeMs)
+      legacy.mtimeMs >= durable.mtimeMs ||
+      (history && history.mtimeMs >= durable.mtimeMs)
     ) {
       const saved = `${legacyPath}.${randomUUID()}.superseded`;
       if (history) await fs.rename(oldHistory, `${saved}.deletions`);
       await fs.rename(legacyPath, saved);
       // eslint-disable-next-line no-console -- surface a conflicting write from an older process
       console.warn(
-        `Newer legacy scheduled tasks saved at ${saved}. Stop older processes and review this copy before clearing tmp.`,
+        `Potentially conflicting legacy scheduled tasks saved at ${saved}. Stop older processes and review this copy.`,
       );
       return;
     }
@@ -786,13 +793,21 @@ export async function readCronTasks(
 
   // Another process may have finished migrating while we checked tmp.
   const reread = async () => (await readCronTasksFile(paths.filePath)) ?? [];
+  const legacy = await statIfPresent(paths.legacyPath);
+  const source = legacy ? paths.legacyPath : `${paths.legacyPath}.deletions`;
+  const stat = legacy ?? (await statIfPresent(source));
+  if (!stat) return reread();
+
+  // Skip the write lock for unsafe sources, but pick up a repair on the
+  // next read. Migration rechecks the source under the lock before use.
   if (
-    (await statIfPresent(paths.legacyPath)) ||
-    (await statIfPresent(`${paths.legacyPath}.deletions`))
+    !stat.isFile() ||
+    (warnedLegacySources.has(source) && !(await readRegularFile(source)))
   ) {
-    return withCronUpdateLock(paths, reread);
+    warnSkippedLegacySource(source);
+    return reread();
   }
-  return reread();
+  return withCronUpdateLock(paths, reread);
 }
 
 async function readCronTasksFile(

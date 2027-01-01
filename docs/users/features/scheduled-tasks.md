@@ -12,11 +12,15 @@ Messaging channels use a separate persistent scheduler so results can be pushed 
 
 ## Back up durable tasks
 
-Back up `cron/<project-hash>/` under the [runtime directory](../configuration/settings.md) (normally `~/.qwen`, or `QWEN_RUNTIME_DIR` when set). It contains `scheduled_tasks.json` with task definitions and recent runs, and `scheduled_tasks.json.deletions` when deletion history exists. Restore both together and keep the same project path, which determines the hash. Tasks bound to sessions also need their session data. If you use webhooks, back up the separate webhook settings and delivery history in `tmp/<project-hash>/` as well.
+Back up `cron/<project-hash>/` under the project's [runtime directory](../configuration/settings.md#environment-variables-table). By default, Qwen Code uses `QWEN_HOME` or `~/.qwen`. You can change the runtime directory with `advanced.runtimeOutputDir`. The `QWEN_RUNTIME_DIR` environment variable takes precedence over that setting.
 
-When upgrading, stop older processes and keep `tmp/<project-hash>/` until the new version has loaded each project's schedule. Qwen Code moves the files automatically on first access. An existing schedule under `cron/` takes precedence, including an empty schedule. Once migrated, schedules survive a restore that excludes `tmp/`.
+The project directory under `cron/` contains `scheduled_tasks.json` with task definitions and recent runs, and `scheduled_tasks.json.deletions` when deletion history exists. Restore both together and keep the same project path, which determines the hash. Tasks bound to sessions also need their session data. If you use webhooks, back up the separate webhook settings and delivery history in `tmp/<project-hash>/` as well.
 
-Check the schedule before deleting the old directory. If a file is a symbolic link or its identity cannot be verified, Qwen Code leaves it in place for manual recovery. If an older process wrote a newer copy, look for `scheduled_tasks.json.<id>.superseded` and its deletion history in the old directory. Review those files before clearing `tmp/`.
+When upgrading, stop older processes and open each project's schedule. Qwen Code migrates the task file and deletion history on first access. Even listing tasks during migration requires write access to the runtime directory. If migration fails, correct the reported error and retry. An existing schedule under `cron/` takes precedence, including an empty schedule. Once migrated, schedules survive a restore that excludes `tmp/`.
+
+**Keep `tmp/<project-hash>/` in place.** It still holds live scheduler locks, webhook settings and delivery history, input and shell history, and checkpoints.
+
+If you see a migration warning, check the schedule and review the files named in the warning. Qwen Code leaves symbolic links and files it cannot safely identify in place for manual recovery. If the old files may contain a conflicting update, it saves a `scheduled_tasks.json.<id>.superseded` copy and any matching deletion history in the same directory. Remove only legacy `scheduled_tasks.json`, `scheduled_tasks.json.deletions` and recovery copies you have confirmed are redundant.
 
 ## Workspace in Web Shell
 
@@ -142,11 +146,11 @@ cancel the deploy check job
 
 Under the hood, Qwen Code uses these tools:
 
-| Tool         | Purpose                                                                                                                                   |
-| :----------- | :---------------------------------------------------------------------------------------------------------------------------------------- |
-| `CronCreate` | Schedule a new task. Accepts a 5-field cron expression, the prompt to run, whether it recurs or fires once, and an optional gate command. |
-| `CronList`   | List all scheduled tasks with their IDs, schedules, prompts, and the gate and its recent outcomes when one is set.                        |
-| `CronDelete` | Cancel a task by ID.                                                                                                                      |
+| Tool         | Purpose                                                                                                                                              |
+| :----------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CronCreate` | Schedule a one-time or recurring prompt with a 5-field cron expression and an optional gate command. Set `durable: true` to keep it across restarts. |
+| `CronList`   | List all scheduled tasks with their IDs, schedules, prompts, and the gate and its recent outcomes when one is set.                                   |
+| `CronDelete` | Cancel a task by ID.                                                                                                                                 |
 
 Each scheduled task has an 8-character ID you can pass to `CronDelete`. A session can hold up to 50 scheduled tasks at once.
 
