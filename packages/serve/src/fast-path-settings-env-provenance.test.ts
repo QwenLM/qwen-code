@@ -24,7 +24,9 @@ import {
   resetEnvironmentTrackingForTesting,
 } from '@qwen-code/settings/config/environment.js';
 
+const STORE_MODE = 'QWEN_CODE_IMMUTABLE_EXTENSION_STORE';
 const PROBE_KEYS = [
+  STORE_MODE,
   'FAST_PATH_WS_SETTINGS_PROBE',
   'FAST_PATH_USER_SETTINGS_PROBE',
 ] as const;
@@ -107,5 +109,37 @@ describe('fast-path settings.env provenance', () => {
 
     expect(process.env['FAST_PATH_WS_SETTINGS_PROBE']).toBe('operator-export');
     expect(isWorkspaceSourcedEnvKey('FAST_PATH_WS_SETTINGS_PROBE')).toBe(false);
+  });
+});
+
+describe('fast-path extension store policy', () => {
+  it.each(['home', 'home-qwen', 'custom'])(
+    'ignores the store flag from %s dotenv',
+    (scope) => {
+      const home = process.env['HOME']!;
+      delete process.env['QWEN_HOME'];
+      const dir =
+        scope === 'home'
+          ? home
+          : scope === 'custom'
+            ? makeDir('qws-store-')
+            : join(home, '.qwen');
+      if (scope === 'custom') process.env['QWEN_HOME'] = dir;
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, '.env'),
+        STORE_MODE + '=1\nFAST_PATH_USER_SETTINGS_PROBE=loaded\n',
+      );
+      loadServeFastPathEnvironment({}, makeDir('qws-ws-'));
+      expect(process.env['FAST_PATH_USER_SETTINGS_PROBE']).toBe('loaded');
+      expect(process.env[STORE_MODE]).toBeUndefined();
+    },
+  );
+
+  it('preserves the host decision', () => {
+    process.env[STORE_MODE] = '1';
+    writeFileSync(join(process.env['QWEN_HOME']!, '.env'), STORE_MODE + '=0\n');
+    loadServeFastPathEnvironment({}, makeDir('qws-ws-'));
+    expect(process.env[STORE_MODE]).toBe('1');
   });
 });

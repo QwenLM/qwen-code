@@ -309,6 +309,15 @@ export function isPrivateProvenanceEnvKey(key: string): boolean {
   return PRIVATE_PROVENANCE_ENV_KEYS.has(key.toLowerCase());
 }
 
+// Both startup paths must reject these even in home-scoped dotenv files.
+// Only the host can guarantee the absence of concurrent store writers.
+export function isLaunchOnlyEnvKey(key: string): boolean {
+  return (
+    isPrivateProvenanceEnvKey(key) ||
+    key.toUpperCase() === 'QWEN_CODE_IMMUTABLE_EXTENSION_STORE'
+  );
+}
+
 export const HOME_ENV_BOOTSTRAP_KEYS = [
   'QWEN_HOME',
   'QWEN_RUNTIME_DIR',
