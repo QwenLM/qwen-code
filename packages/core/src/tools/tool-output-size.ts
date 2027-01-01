@@ -5,6 +5,7 @@
  */
 
 import type { Part, PartListUnion } from '@google/genai';
+import { createHash } from 'node:crypto';
 import type { Config } from '../config/config.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
@@ -189,12 +190,13 @@ export async function getShellReadKey(
   ) {
     return undefined;
   }
-  return getToolCallRepeatKey(ToolNames.SHELL, {
+  const commandKey = getToolCallRepeatKey(ToolNames.SHELL, {
     command: command.trim(),
     directory: display.directory,
     timeout,
-    output: display.output,
   });
+  const outputKey = createHash('sha256').update(display.output).digest('hex');
+  return `${commandKey}:${outputKey}`;
 }
 
 export function getExecShellReadKey(

@@ -320,9 +320,16 @@ describe('OverviewStackGroup', () => {
     card.prs = [
       {
         number: 42,
+        url: 'https://github.com/org/one/pull/42/',
+        state: 'open',
+      },
+      {
+        number: 42,
         url: 'https://github.com/org/one/pull/42',
         state: 'merged',
       },
+      { number: 42, url: 'https://github.com/org/one/pull/42', role: 'verify' },
+      { number: 43, url: 'https://github.com/org/one/pull/42' },
       { number: 42, url: 'https://github.com/org/two/pull/42', role: 'review' },
       {
         number: 42,
@@ -337,8 +344,10 @@ describe('OverviewStackGroup', () => {
       members: [card],
       onOpenPr: vi.fn(),
     });
+    expect(host.querySelectorAll('button')).toHaveLength(1);
     const button = host.querySelector('button')!;
     expect(button.getAttribute('aria-label')).toBe('打开 PR #42 · 已合入');
+    expect(button.hasAttribute('title')).toBe(false);
     expect(button.querySelector('bdi')?.textContent).toBe('#42');
     expect(
       button
@@ -540,6 +549,33 @@ describe('OverviewStackGroup', () => {
       ['#42', 'Open PR #42'],
       ['#42', 'Open PR #42'],
     ]);
+  });
+
+  it.each([
+    '/checks',
+    '/files',
+    '/commits',
+    '.patch',
+    '.diff',
+    '/files//',
+    '.patch//',
+    '//',
+  ])('keeps one clickable delivery for a newer %s snapshot', (suffix) => {
+    const card = member('base', [], []);
+    const url = 'https://github.com/org/one/pull/42';
+    const latest = {
+      number: 42,
+      url: url + suffix,
+      state: 'merged' as const,
+    };
+    card.prs = [{ number: 42, url, state: 'open' }, latest];
+    const onOpenPr = vi.fn();
+    render({ ...props, members: [card], onOpenPr });
+    const buttons = host.querySelectorAll('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.getAttribute('aria-label')).toBe('Open PR #42 · Merged');
+    buttons[0]!.click();
+    expect(onOpenPr).toHaveBeenCalledWith(card, latest);
   });
 
   it('keeps a saved checks binding without exposing URL details or accepting a wrong number', () => {
