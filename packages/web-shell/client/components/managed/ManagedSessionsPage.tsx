@@ -777,11 +777,16 @@ function ManagedSessionsContent({
   const publicChildren = detail.summary?.capabilities.childAgents === true;
   // 面板关闭或隐藏保活时不再 3s 轮询任务列表；未结算的取消意图仍需后台对账
   const [cancelPending, setCancelPending] = useState(false);
+  const activeManagedWorkspaceId =
+    sessionWorkspaceId === null
+      ? undefined
+      : (sessionWorkspaceId ?? workspaceId);
   const tasks = useManagedTasks(
     provider,
     clientId,
-    sessionId,
+    tasksEnabled || cancelPending ? sessionId : undefined,
     interactive && ((taskPanelOpen && tasksEnabled) || cancelPending),
+    activeManagedWorkspaceId,
   );
   const [childView, setChildView] = useState<{
     provider: ManagedAgentProvider;
@@ -2035,10 +2040,6 @@ function ManagedSessionsContent({
   const [searchState, setSearchState] = useState(EMPTY_MANAGED_SEARCH_STATE);
   const [navSearchScope, setNavSearchScope] =
     useState<ManagedNavigationSearchScope>('all');
-  const activeManagedWorkspaceId =
-    sessionWorkspaceId === null
-      ? undefined
-      : (sessionWorkspaceId ?? workspaceId);
   const searchTarget = resolveManagedSearchTarget({
     home,
     navigationActive,
@@ -5107,7 +5108,18 @@ function ManagedSessionsContent({
           <ManagedTaskPanel
             workerEnvironment={workerEnvironment}
             tasksAvailable={tasksAvailable}
-            key={`${provider.storageKey}:${sessionId}`}
+            key={JSON.stringify([
+              provider.storageKey,
+              clientId,
+              activeManagedWorkspaceId,
+              sessionId,
+            ])}
+            targetProvider={
+              hostSessionOnly || !tasksEnabled || listError
+                ? undefined
+                : provider
+            }
+            catalogRevision={listRevision}
             wide={wideTasks}
             tasks={tasks}
             waitingSessions={childApprovalSessions}

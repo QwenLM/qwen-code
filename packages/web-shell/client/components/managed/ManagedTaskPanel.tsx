@@ -19,7 +19,9 @@ import type {
   ManagedArtifact,
   ManagedToolResultReader,
 } from './managed-tool-result-types';
+import { destinationKey, useDelegationTargets } from './use-delegation-targets';
 import type {
+  ManagedAgentProvider,
   ManagedAgentSessionSummary,
   ManagedTask,
 } from './managed-agent-provider';
@@ -75,6 +77,25 @@ function taskKindKey(kind: ManagedTask['kind']): string {
   return `managed.tasks.kind.${TASK_KINDS.has(kind) ? kind : 'other'}`;
 }
 
+function targetFields(task: ManagedTask) {
+  return [
+    ['managed.tasks.targetWorkspace', task.targetWorkspaceId],
+    ['managed.tasks.targetSession', task.targetSessionId],
+    ['managed.tasks.targetTurn', task.targetTurnId],
+  ] as const;
+}
+
+function compactId(id: string, text = id) {
+  const short =
+    text.length > 11 ? `${text.slice(0, 5)}…${text.slice(-4)}` : text;
+  return (
+    <bdi dir="ltr" className="inline-block" title={id}>
+      <span aria-hidden={short !== id}>{short}</span>
+      {short !== id && <span className="sr-only">{id}</span>}
+    </bdi>
+  );
+}
+
 export function ManagedTaskPanel({
   wide,
   workerEnvironment,
@@ -90,8 +111,12 @@ export function ManagedTaskPanel({
   waitingSessions,
   onOpenChild,
   onOpenTarget,
+  targetProvider,
+  catalogRevision,
 }: {
   wide: boolean;
+  targetProvider?: Pick<ManagedAgentProvider, 'listSessions'>;
+  catalogRevision?: number;
   workerEnvironment?: ManagedAgentSessionSummary['workerEnvironment'];
   tasksAvailable?: boolean;
   tasks: ReturnType<typeof useManagedTasks>;
@@ -133,6 +158,69 @@ export function ManagedTaskPanel({
       ? t('managed.tasks.notStarted')
       : new Date(value).toLocaleString(language);
   const task = tasks.task;
+  const groups = new Map<string, ManagedTask[]>();
+  const destinations = new Set<string>();
+  for (const row of tasks.page.data) {
+    const target = destinationKey(row);
+    if (target) destinations.add(target);
+    const key = target ?? `task:${row.taskId}`;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  const selectedTarget = task && destinationKey(task);
+  if (selectedTarget) destinations.add(selectedTarget);
+  const targets = useDelegationTargets(
+    tasksAvailable && tasks.error === undefined ? targetProvider : undefined,
+    clientId,
+    destinations.size
+      ? JSON.stringify([sessionId, catalogRevision, [...destinations].sort()])
+      : '',
+  );
+  const targetContext = (row: ManagedTask) => {
+    if (!destinationKey(row)) return null;
+    const summary = targets.find(row);
+    if (!summary)
+      return (
+        <p className="text-xs text-muted-foreground">
+          {t(targets.loading ? 'managed.loading' : 'managed.tasks.noSummary')}
+        </p>
+      );
+    const tree = summary.worktree;
+    const ready =
+      tree?.state === 'ready' &&
+      tree.sessionId === row.targetSessionId &&
+      tree.workspaceId === row.targetWorkspaceId;
+    const cwd = ready
+      ? tree.cwdRelative || summary.workspace?.cwdRelative
+      : summary.workspace?.cwdRelative;
+    return (
+      <div className="space-y-1 break-all text-xs">
+        {cwd && (
+          <p>
+            {t('managed.tasks.directory')}: <bdi dir="ltr">{cwd}</bdi>
+          </p>
+        )}
+        {ready && tree.branch && (
+          <p>
+            {t('managed.tasks.branch')}: <bdi dir="ltr">{tree.branch}</bdi>
+          </p>
+        )}
+        {onOpenTarget && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-auto max-w-full whitespace-normal"
+            onClick={() =>
+              onOpenTarget(row.targetSessionId!, row.targetWorkspaceId!)
+            }
+          >
+            {t('managed.tasks.viewTarget')}
+          </Button>
+        )}
+      </div>
+    );
+  };
   const close = () => {
     onClose();
     if (wide) restoreFocus();
@@ -257,7 +345,10 @@ export function ManagedTaskPanel({
         <Button
           variant="outline"
           size="sm"
-          onClick={tasks.refresh}
+          onClick={() => {
+            targets.refresh();
+            tasks.refresh();
+          }}
           disabled={tasks.loading}
         >
           {t('managed.refresh')}
@@ -295,25 +386,89 @@ export function ManagedTaskPanel({
         >
           {facts}
           {facts && <h3 className="font-medium">{t('managed.tasks.title')}</h3>}
-          {tasks.page.data.map((task) => (
-            <div key={task.taskId} className="space-y-2 rounded-md border p-3">
-              <Button
-                variant="ghost"
-                className="h-auto w-full justify-start whitespace-normal text-start"
-                onClick={() => tasks.select(task.taskId)}
-              >
-                {t(taskKindKey(task.kind))} ·{' '}
-                {task.taskId.replace(/^task_/, '').slice(0, 8)}
-              </Button>
-              <TaskStatusBadge
-                status={task.state}
-                label={t(`managed.tasks.state.${task.state}`)}
-              />
-              {childStatus(task)}
-              <p className="text-muted-foreground">{time(task.createdAt)}</p>
-              {cancelControl(task)}
-            </div>
-          ))}
+          {[...groups].map(([key, rows]) => {
+            const first = rows[0];
+            const grouped = !!destinationKey(first);
+            return (
+              <div key={key} className="space-y-2 rounded-md border p-3">
+                {grouped && (
+                  <>
+                    <h3 className="break-all font-medium">
+                      {t('managed.tasks.targetSession')}:{' '}
+                      <bdi dir="ltr">{first.targetSessionId}</bdi>
+                    </h3>
+                    <p className="break-all text-xs">
+                      {t('managed.tasks.targetWorkspace')}:{' '}
+                      <bdi dir="ltr">{first.targetWorkspaceId}</bdi>
+                    </p>
+                    {targetContext(first)}
+                  </>
+                )}
+                {rows.map((task) => (
+                  <div
+                    key={task.taskId}
+                    className={
+                      grouped ? 'space-y-1 border-s-2 ps-2' : 'space-y-2'
+                    }
+                  >
+                    <Button
+                      variant="ghost"
+                      className="h-auto w-full justify-start whitespace-normal text-start"
+                      onClick={() => tasks.select(task.taskId)}
+                    >
+                      {task.kind === 'session_delegation' ? (
+                        <span className="min-w-0 space-y-1 break-words">
+                          <span className="block">
+                            {t(taskKindKey(task.kind))} ·{' '}
+                            {compactId(
+                              task.taskId,
+                              task.taskId.replace(/^task_/, ''),
+                            )}
+                          </span>
+                          {targetFields(task).map(([key, id]) =>
+                            id ? (
+                              <span
+                                key={key}
+                                className={
+                                  grouped && key !== 'managed.tasks.targetTurn'
+                                    ? 'sr-only'
+                                    : 'block text-xs font-normal'
+                                }
+                              >
+                                <span className="text-muted-foreground">
+                                  {t(key)}:{' '}
+                                </span>
+                                {compactId(id)}
+                              </span>
+                            ) : null,
+                          )}
+                        </span>
+                      ) : (
+                        <>
+                          {t(taskKindKey(task.kind))} ·{' '}
+                          {task.taskId.replace(/^task_/, '').slice(0, 8)}
+                        </>
+                      )}
+                    </Button>
+                    <TaskStatusBadge
+                      status={task.state}
+                      label={t(`managed.tasks.state.${task.state}`)}
+                    />
+                    {childStatus(task)}
+                    <p className="text-muted-foreground">
+                      {time(task.createdAt)}
+                    </p>
+                    {task.kind === 'session_delegation' && (
+                      <p className="text-xs text-muted-foreground">
+                        {t('managed.tasks.deliveryUnknown')}
+                      </p>
+                    )}
+                    {cancelControl(task)}
+                  </div>
+                ))}
+              </div>
+            );
+          })}
           {!tasks.loading &&
             tasks.error === undefined &&
             !tasks.page.data.length && (
@@ -375,28 +530,22 @@ export function ManagedTaskPanel({
                   {t('managed.tasks.viewChild')}
                 </Button>
               )}
-              {task.targetWorkspaceId && (
-                <TaskDetailField
-                  label={t('managed.tasks.targetWorkspace')}
-                  value={task.targetWorkspaceId}
-                />
+              {targetFields(task).map(([key, id]) =>
+                id ? (
+                  <TaskDetailField
+                    key={key}
+                    label={t(key)}
+                    value={id}
+                    machine
+                  />
+                ) : null,
               )}
-              {task.targetSessionId &&
-                task.targetWorkspaceId &&
-                onOpenTarget && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      onOpenTarget(
-                        task.targetSessionId!,
-                        task.targetWorkspaceId!,
-                      )
-                    }
-                  >
-                    {t('managed.tasks.viewTarget')}
-                  </Button>
-                )}
+              {targetContext(task)}
+              {task.kind === 'session_delegation' && (
+                <p className="text-xs text-muted-foreground">
+                  {t('managed.tasks.deliveryUnknown')}
+                </p>
+              )}
               <div className="space-y-1">
                 <TaskDetailField
                   label={t('managed.tasks.created')}

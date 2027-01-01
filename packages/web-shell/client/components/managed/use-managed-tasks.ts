@@ -23,15 +23,40 @@ function retainTerminalTask(
     : task;
 }
 
+function isTransientReadError(error: unknown): boolean {
+  if (error && typeof error === 'object' && 'status' in error) {
+    const { status } = error;
+    return (
+      status === 408 ||
+      status === 429 ||
+      (typeof status === 'number' && status >= 500 && status < 600)
+    );
+  }
+  return (
+    error instanceof TypeError ||
+    (error instanceof DOMException &&
+      (error.name === 'NetworkError' || error.name === 'TimeoutError'))
+  );
+}
+
+const emptyDetail = {
+  task: undefined,
+  events: [] as ManagedTaskEvent[],
+  eventCursor: undefined,
+  moreEvents: false,
+  historyGap: false,
+};
+
 export function useManagedTasks(
   provider: ManagedAgentProvider,
   clientId: string,
   sessionId: string | undefined,
   open: boolean,
+  workspaceId?: string,
 ) {
   const owner = useMemo(
-    () => ({ provider, clientId, sessionId }),
-    [provider, clientId, sessionId],
+    () => ({ provider, clientId, sessionId, workspaceId }),
+    [provider, clientId, sessionId, workspaceId],
   );
   const [state, setState] = useState<{
     owner: typeof owner;
@@ -49,9 +74,7 @@ export function useManagedTasks(
     owner,
     cursors: [undefined],
     page: { data: [], hasMore: false },
-    events: [],
-    moreEvents: false,
-    historyGap: false,
+    ...emptyDetail,
     loading: false,
   });
   const stateRef = useRef(state);
@@ -60,7 +83,6 @@ export function useManagedTasks(
   const [visible, setVisible] = useState(() => !document.hidden);
   const generation = useRef(0);
   const ownsState = state.owner === owner;
-  const selectedId = ownsState ? state.selectedId : undefined;
   const cursor = ownsState ? state.cursors.at(-1) : undefined;
 
   useEffect(() => {
@@ -73,9 +95,7 @@ export function useManagedTasks(
       owner,
       cursors: [undefined],
       page: { data: [], hasMore: false },
-      events: [],
-      moreEvents: false,
-      historyGap: false,
+      ...emptyDetail,
       loading: false,
     });
   }, [owner]);
@@ -93,26 +113,47 @@ export function useManagedTasks(
           value.owner === owner ? { ...value, ...patch } : value,
         );
     };
+    // The next poll can run before React commits a revocation or event checkpoint.
+    const initial = stateRef.current;
+    let selection = initial.owner === owner ? initial.selectedId : undefined;
+    let after = initial.eventCursor;
+    let moreEvents = initial.moreEvents;
     async function poll(showLoading = false) {
-      update(
-        showLoading
-          ? { loading: true, error: undefined }
-          : { error: undefined },
-      );
+      if (showLoading) update({ loading: true });
+      const selectedId = selection;
       const request = { clientId, signal: abort.signal };
       try {
-        const page = await api!.list(sessionId!, {
-          ...request,
-          cursor,
-          limit: 50,
-        });
-        if (page.data.some((task) => task.sessionId !== sessionId))
-          throw new Error('Task page identity mismatch');
-        if (current())
+        let page: ManagedTaskPage | undefined;
+        try {
+          page = await api!.list(sessionId!, { ...request, cursor, limit: 50 });
+          if (
+            !Array.isArray(page?.data) ||
+            page.data.some((row) => row?.sessionId !== sessionId)
+          )
+            throw new Error('Task page identity mismatch');
+        } catch (error) {
+          if (!selectedId || !isTransientReadError(error)) throw error;
+          const cached = stateRef.current;
+          const known =
+            cached.task ??
+            cached.page.data.find((row) => row.taskId === selectedId);
+          if (
+            cached.owner !== owner ||
+            known?.taskId !== selectedId ||
+            known.sessionId !== sessionId
+          )
+            throw error;
+          update({ error });
+        }
+        if (page && current()) {
+          const settled = page.data.find(
+            (row) => row.taskId === selectedId && isManagedTaskTerminal(row),
+          );
           setState((value) =>
             value.owner === owner
               ? {
                   ...value,
+                  task: settled ?? value.task,
                   page: {
                     ...page,
                     data: page.data.map((task) =>
@@ -129,6 +170,7 @@ export function useManagedTasks(
                 }
               : value,
           );
+        }
         if (selectedId && current()) {
           const task = await api!.get(sessionId!, selectedId, request);
           if (task.sessionId !== sessionId || task.taskId !== selectedId)
@@ -156,12 +198,11 @@ export function useManagedTasks(
                   }
                 : value,
             );
-          const previous = stateRef.current;
-          if (!previous.moreEvents && current()) {
+          if (!moreEvents && current()) {
             try {
               const page = await api!.listEvents(sessionId!, selectedId, {
                 ...request,
-                after: previous.eventCursor,
+                after,
                 limit: 50,
               });
               if (
@@ -172,6 +213,8 @@ export function useManagedTasks(
                 )
               )
                 throw new Error('Task event identity mismatch');
+              after = page.nextCursor;
+              moreEvents = page.hasMore;
               if (current())
                 setState((value) => {
                   if (value.owner !== owner || value.selectedId !== selectedId)
@@ -194,20 +237,32 @@ export function useManagedTasks(
             } catch (error) {
               if (
                 error instanceof JavaManagedAgentHttpError &&
+                error.status === 409 &&
                 error.code === 'cursor_expired'
-              )
+              ) {
+                after = undefined;
                 update({
                   events: [],
                   eventCursor: undefined,
                   moreEvents: false,
                   historyGap: true,
                 });
-              else throw error;
+              } else throw error;
             }
           }
         }
+        if (page) update({ error: undefined });
       } catch (error) {
-        update({ error });
+        if (isTransientReadError(error)) update({ error });
+        else {
+          selection = undefined;
+          update({
+            error,
+            page: { data: [], hasMore: false },
+            selectedId: undefined,
+            ...emptyDetail,
+          });
+        }
       } finally {
         update({ loading: false });
         if (current()) timer = setTimeout(() => void poll(), 3_000);
@@ -218,22 +273,12 @@ export function useManagedTasks(
       abort.abort();
       clearTimeout(timer);
     };
-  }, [
-    owner,
-    provider,
-    clientId,
-    sessionId,
-    open,
-    visible,
-    cursor,
-    selectedId,
-    revision,
-  ]);
+  }, [owner, provider, clientId, sessionId, open, visible, cursor, revision]);
 
   return {
     page: ownsState ? state.page : { data: [], hasMore: false },
     task: ownsState ? state.task : undefined,
-    selectedId,
+    selectedId: ownsState ? state.selectedId : undefined,
     events: ownsState ? state.events : [],
     moreEvents: ownsState && state.moreEvents,
     historyGap: ownsState && state.historyGap,
@@ -272,11 +317,7 @@ export function useManagedTasks(
         ...value,
         selectedId: taskId,
         loading: true,
-        task: undefined,
-        events: [],
-        eventCursor: undefined,
-        moreEvents: false,
-        historyGap: false,
+        ...emptyDetail,
         error: undefined,
       }));
     },
