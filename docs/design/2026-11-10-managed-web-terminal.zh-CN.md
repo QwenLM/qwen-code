@@ -101,7 +101,9 @@ cwd 与有效环境，与本地 daemon 提供其 workspace runtime 上下文的�
 slot 内查找该 Runtime Session，复用模型工具的挂载校验来解析已安装并激活的
 绑定。目录缺失、未激活或无法验证时拒绝升级，绝不在父仓启动终端。
 直连中继能放弃新建的 hold；如果中间代理已接受外层 WebSocket，worker
-也会保留启动失败回执供清理使用。重连和终止使用原 PTY 目录。boot v1 保留固定的
+也会保留启动失败回执供清理使用。若在目录解析完成前所有等待升级都已断开，
+worker 记录启动失败并丢弃迟到的解析结果；仍有等待连接时继续完成升级。
+重连和终止使用原 PTY 目录。boot v1 保留固定的
 workspace cwd。在独立和池化 worker 上，分别对照根目录、子目录以及 Git
 worktree 中终端和模型工具的 `pwd`。
 

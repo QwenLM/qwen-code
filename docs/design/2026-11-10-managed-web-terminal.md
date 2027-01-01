@@ -117,8 +117,11 @@ installed binding through the same mount checks as model tools. A missing,
 inactive or unverifiable directory refuses the upgrade instead of spawning
 in the parent repository. A direct relay can abandon a new hold. The worker
 also keeps a failed-start receipt for drain if an intermediary has already
-accepted the outer WebSocket. Reconnect and termination use the original
-PTY directory. Boot v1 keeps its fixed workspace cwd. Verify `pwd` against
+accepted the outer WebSocket. If every waiting upgrade disconnects before the
+lookup resolves, the worker records the failed start and discards the late
+result; a remaining connected waiter keeps the lookup alive. Reconnect and
+termination use the original PTY directory. Boot v1 keeps its fixed workspace
+cwd. Verify `pwd` against
 model tools at the root, in a subdirectory and in a Git worktree on
 standalone and pooled workers.
 

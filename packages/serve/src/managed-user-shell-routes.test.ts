@@ -9,7 +9,10 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import express from 'express';
-import { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
+import {
+  ManagedRuntimeTerminals,
+  type UserShellEnvironmentFactory,
+} from './managed-runtime-terminal.js';
 import {
   MANAGED_USER_SHELL_WORKER_ROUTE,
   registerManagedUserShellRoutes,
@@ -45,10 +48,12 @@ afterEach(async () => {
   }
 });
 
-async function start(): Promise<string> {
+async function start(
+  createEnvironment?: UserShellEnvironmentFactory,
+): Promise<string> {
   terminals = new ManagedRuntimeTerminals(IDENTITY, process.cwd(), process.env);
   const app = express();
-  registerManagedUserShellRoutes(app, IDENTITY, terminals);
+  registerManagedUserShellRoutes(app, IDENTITY, terminals, createEnvironment);
   server = createServer(app);
   await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
   return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
@@ -156,6 +161,23 @@ describe('managed user-shell route', () => {
       controller.abort();
       await first.catch(() => {});
     }
+  });
+
+  it('keeps a completed command result when environment cleanup fails', async () => {
+    const origin = await start(async () => ({
+      env: { ...process.env, HOME: process.env['HOME'] ?? '/private' },
+      dispose: async () => {
+        throw new Error('fixture cleanup failed');
+      },
+    }));
+    const body = validBody({ command: 'printf done' });
+    const answer = await post(origin, body);
+    expect(answer.status).toBe(200);
+    expect(answer.body).toMatchObject({
+      executionId: body.executionId,
+      exitCode: 0,
+      output: 'done',
+    });
   });
 
   it('answers a completed command with the pinned envelope key set', async () => {

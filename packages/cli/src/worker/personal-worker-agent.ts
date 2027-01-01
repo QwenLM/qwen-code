@@ -236,6 +236,21 @@ export interface PersonalWorkerAgentOptions {
   preferLongPoll?: boolean;
 }
 
+async function makeCommandHomeWritable(directory: string): Promise<void> {
+  await fs.chmod(directory, 0o700);
+  const entries = await fs
+    .readdir(directory, { withFileTypes: true })
+    .catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    });
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      await makeCommandHomeWritable(path.join(directory, entry.name));
+    }
+  }
+}
+
 async function createPersonalCommandEnvironment(
   canonicalRoot: string,
   allowedRoots: readonly string[],
@@ -243,12 +258,23 @@ async function createPersonalCommandEnvironment(
   const tmp = os.tmpdir();
   if (!path.isAbsolute(tmp)) throw new Error('Invalid temporary directory');
   const parent = await fs.realpath(tmp);
-  const roots = await Promise.all(
-    allowedRoots.map((root) => fs.realpath(root)),
-  );
+  let workspaceRoot: string;
+  try {
+    workspaceRoot = await fs.realpath(canonicalRoot);
+  } catch {
+    throw new Error('Unavailable user command workspace');
+  }
+  const roots: string[] = [];
+  for (const root of allowedRoots) {
+    try {
+      roots.push(await fs.realpath(root));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
   const uid = process.getuid?.();
   if (
-    isPathWithinRoots(parent, [canonicalRoot, ...roots]) ||
+    isPathWithinRoots(parent, [workspaceRoot, ...roots]) ||
     (process.platform !== 'win32' &&
       (uid === undefined || !isSafePresenceBaseDirectory(parent, uid)))
   ) {
@@ -271,19 +297,32 @@ async function createPersonalCommandEnvironment(
     return {
       env,
       async dispose() {
-        // The command can move its HOME. Never recurse into a replacement.
-        const current = await fs
-          .lstat(home, { bigint: true })
-          .catch((error) => {
-            if (error.code === 'ENOENT') return undefined;
-            throw error;
-          });
-        if (
-          current?.isDirectory() &&
-          current.dev === created.dev &&
-          current.ino === created.ino &&
-          current.birthtimeNs === created.birthtimeNs
-        ) {
+        // The command can move its HOME. Never touch a replacement directory.
+        const stillOwned = async () => {
+          const current = await fs
+            .lstat(home, { bigint: true })
+            .catch((error) => {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                return undefined;
+              }
+              throw error;
+            });
+          return (
+            current?.isDirectory() === true &&
+            current.dev === created.dev &&
+            current.ino === created.ino &&
+            current.birthtimeNs === created.birthtimeNs
+          );
+        };
+        if (!(await stillOwned())) return;
+        try {
+          await fs.rm(home, { recursive: true, force: true });
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== 'EACCES' && code !== 'EPERM') throw error;
+          if (!(await stillOwned())) return;
+          await makeCommandHomeWritable(home);
+          if (!(await stillOwned())) return;
           await fs.rm(home, { recursive: true, force: true });
         }
       },

@@ -224,6 +224,59 @@ describe.skipIf(process.platform === 'win32')(
       expect(await fs.readdir(home)).toEqual(['keep']);
     });
 
+    it('cleans a read-only command home while preserving the command result', async () => {
+      const runtime = await provision(false);
+      const reply = await runtime.run(
+        'mkdir -p "$HOME/cache"; touch "$HOME/cache/file"; chmod 0555 "$HOME/cache"; touch "$PWD/ran"; printf done',
+      );
+      expect(reply.status).toBe(200);
+      expect(JSON.parse(reply.body!)).toMatchObject({
+        exitCode: 0,
+        output: 'done',
+      });
+      expect(await fs.readFile(path.join(root, 'sub', 'ran'), 'utf8')).toBe('');
+      expect(await homes()).toEqual([]);
+    });
+
+    it('ignores a vanished unrelated allowed root and refuses a vanished workspace', async () => {
+      const other = path.join(parent, 'other-root');
+      await fs.mkdir(other);
+      await agent.stop();
+      agent = new PersonalWorkerAgent({
+        config: {
+          version: 1,
+          serverUrl: 'http://127.0.0.1:8780',
+          nodeId: 'pw',
+          displayName: 'test',
+          deviceToken: 'fixture',
+          allowShell: true,
+          allowedRoots: [root, other],
+        },
+        clientVersion: 'test',
+      });
+      const runtime = await provision(false);
+      expect((await runtime.run('printf ok')).status).toBe(200);
+      await fs.rm(other, { recursive: true, force: true });
+      const afterRemoval = await runtime.run(
+        'touch "$PWD/after-removal" && printf ok',
+      );
+      expect(afterRemoval.status).toBe(200);
+      expect(JSON.parse(afterRemoval.body!)).toMatchObject({
+        exitCode: 0,
+        output: 'ok',
+      });
+      expect(
+        await fs.readFile(path.join(root, 'sub', 'after-removal'), 'utf8'),
+      ).toBe('');
+      expect(await homes()).toEqual([]);
+      await fs.mkdir(other);
+      expect((await runtime.run('printf ok')).status).toBe(200);
+      await fs.rm(root, { recursive: true, force: true });
+      const vanished = await runtime.run('touch started');
+      expect(vanished.status).toBe(409);
+      expect(await homes()).toEqual([]);
+    });
+
     it('refuses an unsafe parent and never retries using the worker environment', async () => {
       const runtime = await provision(false);
       const shared = path.join(parent, 'shared');

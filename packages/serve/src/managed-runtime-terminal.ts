@@ -22,7 +22,10 @@ import { createTerminalWsHandler } from './routes/terminal.js';
 import type { ManagedToolExecutor } from './managed-runtime-tool-executor.js';
 import type { ManagedRuntimeRequestIdentity } from './managed-runtime-attestation-contract.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { ManagedContextMount } from './managed-context-worker.js';
+
+const debugLogger = createDebugLogger('MANAGED_RUNTIME_TERMINAL');
 
 /**
  * The user-terminal upgrade route of a terminal-capable Managed Runtime
@@ -154,7 +157,7 @@ function parseTerminalOperation(value: unknown): ManagedTerminalLook {
 }
 
 type TerminalOwner = { selector: string } & (
-  | { resolving: Set<(directory?: string) => void> }
+  | { resolving: Map<Duplex, (directory?: string) => void> }
   | { exitCode: number }
   | { workspaceCwd: string }
 );
@@ -322,7 +325,17 @@ export class ManagedRuntimeTerminals {
         () => this.commands.delete(id),
         Math.max(0, deadline - Date.now()),
       ).unref();
-      if (environment) await environment.dispose();
+      if (environment) {
+        try {
+          await environment.dispose();
+        } catch (error) {
+          // Cleanup must not turn a completed command into an unknown outcome.
+          debugLogger.warn(
+            'Managed user shell environment cleanup failed:',
+            error,
+          );
+        }
+      }
     }
   }
 
@@ -483,10 +496,39 @@ export class ManagedRuntimeTerminals {
     }
     // Node detaches the HTTP error listener on upgrade, before ws takes over.
     socket.once('error', disconnect);
+    const waitFor = (
+      pending: {
+        selector: string;
+        resolving: Map<Duplex, (directory?: string) => void>;
+      },
+      waiter: Duplex,
+      attach: (directory?: string) => void,
+    ) => {
+      pending.resolving.set(waiter, attach);
+      const disconnectWaiter = () => {
+        if (!pending.resolving.delete(waiter)) return;
+        if (
+          pending.resolving.size === 0 &&
+          this.owners.get(terminalId) === pending
+        ) {
+          // The outer relay may already have accepted a hold. Record the
+          // failure and invalidate the late lookup instead of leaving it
+          // `unknown` with no PTY to release.
+          this.owners.set(terminalId, {
+            selector,
+            exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE,
+          });
+        }
+      };
+      waiter.once('close', disconnectWaiter);
+      waiter.once('end', () => {
+        if (!pending.resolving.has(waiter)) return;
+        disconnectWaiter();
+        waiter.destroy();
+      });
+    };
     if (owner && 'resolving' in owner) {
-      const { resolving } = owner;
-      resolving.add(upgrade);
-      socket.once('close', () => resolving.delete(upgrade));
+      waitFor(owner, socket, upgrade);
       return;
     }
     if (this.liveCount(selector) >= MAX_MANAGED_SESSION_TERMINALS) {
@@ -508,13 +550,28 @@ export class ManagedRuntimeTerminals {
     const key = createHash('sha256')
       .update(`${selector}:${terminalId}`)
       .digest('hex');
-    const pending = { selector, resolving: new Set([upgrade]) };
+    const pending = {
+      selector,
+      resolving: new Map<Duplex, (directory?: string) => void>(),
+    };
     this.owners.set(terminalId, pending);
+    waitFor(pending, socket, upgrade);
     void this.workspace.executor
       .resolveSessionDirectory(`terminal-${key}`)
       .catch(() => undefined)
       .then((workspaceCwd) => {
         if (this.owners.get(terminalId) !== pending) return;
+        for (const waiter of pending.resolving.keys()) {
+          if (waiter.destroyed) pending.resolving.delete(waiter);
+        }
+        if (pending.resolving.size === 0) {
+          pending.resolving.clear();
+          this.owners.set(terminalId, {
+            selector,
+            exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE,
+          });
+          return;
+        }
         // A proxy may already have accepted the outer upgrade. Its hold
         // needs failed-start evidence even when the inner upgrade is refused.
         this.owners.set(
@@ -523,7 +580,7 @@ export class ManagedRuntimeTerminals {
             ? { selector, workspaceCwd }
             : { selector, exitCode: WEB_TERMINAL_FAILURE_EXIT_CODE },
         );
-        for (const attach of pending.resolving) attach(workspaceCwd);
+        for (const attach of pending.resolving.values()) attach(workspaceCwd);
         pending.resolving.clear();
       });
   }
@@ -600,7 +657,8 @@ export class ManagedRuntimeTerminals {
           selector,
           exitCode: TERMINAL_RELEASE_EXIT_CODE,
         });
-        for (const attach of owner.resolving) attach();
+        for (const attach of owner.resolving.values()) attach();
+        owner.resolving.clear();
       }
       return {
         operationId: terminalId,
@@ -694,7 +752,8 @@ export class ManagedRuntimeTerminals {
     this.registry.dispose();
     for (const owner of this.owners.values()) {
       if ('resolving' in owner) {
-        for (const attach of owner.resolving) attach();
+        for (const attach of owner.resolving.values()) attach();
+        owner.resolving.clear();
       }
     }
     this.owners.clear();
