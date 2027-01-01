@@ -12,6 +12,9 @@ const listLiveSessions = vi.fn();
 const listAgentViewSessionStates = vi.fn();
 const ignoreBrokenPipe = vi.fn();
 
+vi.mock('./common.js', () => ({ initSessionService: vi.fn() }));
+vi.mock('../../utils/flush-stdout.js', () => ({ exitAfterStdout: vi.fn() }));
+
 vi.mock('@qwen-code/qwen-code-core/services/session-registry.js', () => ({
   listLiveSessions: (...args: unknown[]) => listLiveSessions(...args),
   // Stated rather than imported: this suite mocks the whole package to
@@ -40,6 +43,8 @@ vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
 
 const { psCommand, formatAge, NAME_COL, KIND_COL, PID_COL, AGE_COL } =
   await import('./ps.js');
+const { parseArguments } = await import('../../config/parse-arguments.js');
+const { exitAfterStdout } = await import('../../utils/flush-stdout.js');
 
 function record(
   over: Partial<SessionRegistryRecord> = {},
@@ -110,6 +115,20 @@ describe('formatAge', () => {
 });
 
 describe('qwen sessions ps', () => {
+  it('flushes stdout before exiting sessions ps --json', async () => {
+    vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    listLiveSessions.mockResolvedValue([record()]);
+    const argv = process.argv;
+    try {
+      process.argv = ['node', 'qwen', 'sessions', 'ps', '--json'];
+      await parseArguments();
+      expect(exitAfterStdout).toHaveBeenCalledWith(0);
+      expect(process.exit).not.toHaveBeenCalled();
+    } finally {
+      process.argv = argv;
+    }
+  });
+
   it('prints a table of live sessions', async () => {
     listLiveSessions.mockResolvedValue([record()]);
     await run({ json: false });
