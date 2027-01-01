@@ -710,7 +710,7 @@ describe('Hosted Harness no-tool session', () => {
     expect(state.model).not.toHaveBeenCalled();
   });
 
-  it.each(['invalid todo body', 'missing todo ancestor'])(
+  it.each(['invalid todo body', 'missing todo ancestor', 'invalid rules body'])(
     'refuses a workspace cold load with %s',
     async (fault) => {
       vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockResolvedValue();
@@ -759,7 +759,9 @@ describe('Hosted Harness no-tool session', () => {
                 .update(JSON.stringify(content))
                 .digest('hex'),
             },
-            { domain: 'todo_state', content },
+            fault === 'invalid rules body'
+              ? { domain: 'rules_state', content: { active: [1] } }
+              : { domain: 'todo_state', content },
             { class: 'trusted_entry' },
           );
         const first = await commitTodo();
@@ -800,9 +802,11 @@ describe('Hosted Harness no-tool session', () => {
       expect(refused.status).toBe(409);
       expect(refused.body.code).toBe('hosted_turn_recovery_required');
       expect(refused.body.reason).toBe('restore_verification_failed');
-      if (fault === 'invalid todo body')
+      if (!missingRef)
         expect(log).toHaveBeenCalledWith(
-          expect.stringContaining('Stored Hosted Todo state is invalid'),
+          expect.stringMatching(
+            /Stored (Hosted Todo state is|active rules are) invalid/,
+          ),
         );
       else expect(reads).toHaveBeenCalledWith(missingRef);
       expect(state.model).not.toHaveBeenCalled();

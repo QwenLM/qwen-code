@@ -456,6 +456,12 @@ final class RuntimeDrainCoordinator {
                     }
                     var current = renewal.requireDrainClaim();
                     var receipt = current.getDrainReceipt();
+                    if (receipt == null && idleOnly && claimed.getState() == RuntimeBindingRecord.State.DRAINING
+                            && WorkspaceExecutionProfile.isSessionFilesRequest(current.getRequest())) {
+                        return provisioner.recoverDrainReceipt(current).thenComposeAsync(proof -> proof == null
+                                ? stopAcknowledgedRuntime(renewal.requireDrainClaim(), renewal, authority)
+                                : CompletableFuture.completedFuture(proof), inDrain);
+                    }
                     return receipt == null ? stopAcknowledgedRuntime(current, renewal, authority)
                             : CompletableFuture.completedFuture(receipt);
                 }, inDrain).thenAccept(receipt -> renewal.persistDrainReceipt(receipt, authority))
@@ -545,8 +551,7 @@ final class RuntimeDrainCoordinator {
             RuntimeLifecycleAuthority authority) {
         var current = renewal.requireDrainClaim();
         // Physical retirement is authorized only by the committed native receipt.
-        if (!binding.getRequest().isManagedContext() || binding.getLease() == null
-                || current.getDrainReceipt() == null) {
+        if (!binding.getRequest().isManagedContext() || binding.getLease() == null || current.getDrainReceipt() == null) {
             return CompletableFuture.completedFuture(null);
         }
         return releaseRetiredHolders(current, renewal, authority, null);
@@ -608,10 +613,6 @@ final class RuntimeDrainCoordinator {
                 : drainSessions(binding, renewal, authority, batch.getLast().getRuntimeSessionId()), inDrain);
     }
 
-    CompletionStage<Void> acknowledgeDrainedTools(RuntimeBindingRecord binding, String cursor) {
-        return acknowledgeDrainedTools(binding, cursor, null, null);
-    }
-
     private CompletionStage<Void> acknowledgeDrainedTools(RuntimeBindingRecord binding, String cursor,
             BindingRenewal renewal, RuntimeLifecycleAuthority authority) {
         if ((!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())
@@ -664,7 +665,7 @@ final class RuntimeDrainCoordinator {
         }
         Executor inDrain = bindingProvisioning.tracing().tracer().inCurrentContext();
         if (!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind()) || binding.getLease() == null) {
-            return acknowledgeDrainedTools(binding, null)
+            return acknowledgeDrainedTools(binding, null, null, null)
                     .thenComposeAsync(ignored -> provisioner.stopDrained(binding), inDrain);
         }
         return safeStage(() -> provisioner.reconcile(binding.getRequest(), binding.getProvisionSeed(),
@@ -683,7 +684,7 @@ final class RuntimeDrainCoordinator {
                         return RuntimeBrokerSupport.<RuntimeDrainReceipt>failed(conflict("workspace_close_identity_unverified",
                                 "Original SSH worker identity changed"));
                     }
-                    return acknowledgeDrainedTools(binding, null)
+                    return acknowledgeDrainedTools(binding, null, null, null)
                             .thenComposeAsync(ignored -> provisioner.stopDrained(binding), inDrain);
                 }, inDrain).thenCompose(stage -> stage);
     }

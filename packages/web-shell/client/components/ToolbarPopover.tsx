@@ -81,6 +81,7 @@ export function ToolbarPopover({
   effortBusy = false,
   onSelectEffort,
   compact = false,
+  align = 'start',
   modePopover = false,
   onSelectCloseAutoFocus,
   itemTooltipMount,
@@ -109,6 +110,7 @@ export function ToolbarPopover({
     value: ReasoningSelection,
   ) => SelectionResult;
   compact?: boolean;
+  align?: 'start' | 'end';
   modePopover?: boolean;
   onSelectCloseAutoFocus?: () => void;
   itemTooltipMount?: WebShellUnavailableModelTooltipMount;
@@ -517,7 +519,7 @@ export function ToolbarPopover({
       <PopoverContent
         ref={setPopoverElement}
         side="top"
-        align="start"
+        align={align}
         collisionPadding={8}
         collisionBoundary={collisionBoundary ?? undefined}
         data-web-shell-toolbar-popover

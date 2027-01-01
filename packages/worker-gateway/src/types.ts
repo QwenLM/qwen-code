@@ -19,10 +19,11 @@ export type WorkspaceIsolationClass = 'session' | 'workspace';
 export type RelayKind =
   | 'PROBE_DIR'
   | 'LIST_DIR'
-  | 'REGISTER_STORAGE'
   | 'WORKSPACE_GIT'
+  | 'REGISTER_STORAGE'
   | 'PROVISION'
   | 'OBSERVE'
+  | 'STOP'
   | 'RUNTIME_HTTP';
 
 export type RuntimeLeaseState = 'RUNNING' | 'STOPPED';
@@ -127,6 +128,7 @@ export interface PersonalWorkspaceRecord {
 }
 
 export interface RuntimeLeaseRecord {
+  readonly filesDrain?: boolean;
   readonly leaseId: string;
   readonly leaseTokenHash: string;
   readonly leaseEpoch: number;

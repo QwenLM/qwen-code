@@ -20,6 +20,7 @@ public final class CreateHarnessSession {
     private final Map<String, Object> sessionSkillsRef;
     private final Map<String, Object> workspaceInstructionsRef;
     private final Map<String, Object> userInstructionsRef;
+    private final Map<String, Object> workspaceRulesRef;
     private final Map<String, Object> initialSelection;
     private final List<Map<String, Object>> mcpServers;
     private final Map<String, Object> hookCatalog;
@@ -56,6 +57,7 @@ public final class CreateHarnessSession {
         this.sessionSkillsRef = builder.sessionSkillsRef;
         this.workspaceInstructionsRef = builder.workspaceInstructionsRef;
         this.userInstructionsRef = builder.userInstructionsRef;
+        this.workspaceRulesRef = builder.workspaceRulesRef;
         this.initialSelection = builder.initialSelection;
         this.mcpServers = builder.mcpServers;
         this.hookCatalog = builder.hookCatalog;
@@ -138,6 +140,9 @@ public final class CreateHarnessSession {
         if (userInstructionsRef != null) {
             result.put("userInstructionsRef", userInstructionsRef);
         }
+        if (workspaceRulesRef != null) {
+            result.put("workspaceRulesRef", workspaceRulesRef);
+        }
         if (mcpServers != null) {
             result.put("mcpServers", mcpServers);
         }
@@ -179,6 +184,7 @@ public final class CreateHarnessSession {
         private Map<String, Object> sessionSkillsRef;
         private Map<String, Object> workspaceInstructionsRef;
         private Map<String, Object> userInstructionsRef;
+        private Map<String, Object> workspaceRulesRef;
         private Map<String, Object> initialSelection;
         private List<Map<String, Object>> mcpServers;
         private Map<String, Object> hookCatalog;
@@ -338,6 +344,12 @@ public final class CreateHarnessSession {
         /** The user instruction layer the Session pins; null for an empty layer, which is omitted. */
         public Builder userInstructionsRef(Map<String, Object> value) {
             this.userInstructionsRef = value == null ? null : Map.copyOf(value);
+            return this;
+        }
+
+        /** The Workspace rules the Session pins; null when there are none, which is omitted. */
+        public Builder workspaceRulesRef(Map<String, Object> value) {
+            this.workspaceRulesRef = value == null ? null : Map.copyOf(value);
             return this;
         }
 
