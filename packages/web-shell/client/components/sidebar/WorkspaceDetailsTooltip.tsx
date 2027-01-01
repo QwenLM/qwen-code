@@ -439,6 +439,7 @@ export function WorkspaceDetailsTooltip({
         onKeyDownCapture={() => {
           lastPointerDownTypeRef.current = null;
         }}
+        onDragStartCapture={() => close(false)}
         onPointerDownCapture={(event) => {
           lastPointerDownTypeRef.current = event.pointerType || null;
           close();
