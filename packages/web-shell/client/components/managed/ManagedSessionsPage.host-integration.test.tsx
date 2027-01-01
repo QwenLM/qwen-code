@@ -413,6 +413,52 @@ describe('ManagedSessionsPage host integration', () => {
     });
   }
 
+  it('keeps the workspace total and pagination during host search', async () => {
+    vi.useFakeTimers();
+    const workspace = { workspaceId: 'ws', cwdRelative: '.' };
+    const first = summary('apples', { workspace });
+    const second = summary('oranges', { workspace });
+    provider.workspaceBinding = {
+      agentId: 'agent',
+      list: vi.fn().mockResolvedValue({
+        supported: true,
+        data: [{ ...workspace, displayName: 'Fruit', state: 'active' }],
+      }),
+      get: vi.fn(),
+      createEmpty: vi.fn(),
+    };
+    provider.listSessions = vi.fn().mockResolvedValue({
+      sessions: [first, second],
+      nextCursor: 'more',
+    });
+    provider.searchSessions = vi.fn().mockResolvedValue({
+      hits: [{ session: first, match: { field: 'title' } }],
+      truncated: false,
+    });
+    const slot = document.createElement('aside');
+    const show = (navigationSearch: string) =>
+      render(undefined, 'en', provider, slot, true, {
+        navigationSearch,
+        renderNavigation: (children) => <aside>{children}</aside>,
+      });
+    await show('');
+    await show('apples');
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(provider.searchSessions).toHaveBeenCalledOnce();
+    const nav = container.querySelector('[data-managed-sessions-nav]')!;
+    expect(nav.textContent).toContain('Task apples');
+    expect(nav.textContent).not.toContain('Task oranges');
+    const header = nav.querySelector<HTMLButtonElement>(
+      '[data-managed-workspace] button',
+    )!;
+    await act(async () => header.focus());
+    await act(async () => vi.advanceTimersByTimeAsync(350));
+    expect(
+      document.querySelector('[data-web-shell-workspace-sessions]')
+        ?.textContent,
+    ).toContain('2+');
+  });
+
   it('keeps Managed slash suggestions independent of the host hidden commands', async () => {
     provider = {
       ...provider,

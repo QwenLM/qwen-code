@@ -44,15 +44,15 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
     '[Some history was omitted to keep this handoff within 32 KiB.]',
   'managed.recovery.externalReattach.bannerTitle': 'External device recovery',
   'managed.recovery.externalReattach.bannerDescription':
-    'If your device restarted and its Worker process was lost, confirm to retire the old binding and attach a new Worker.',
+    'If your device restarted and its Worker was lost, confirm to reconnect.',
   'managed.recovery.externalReattach.action':
     'Confirm device restart & reattach',
   'managed.recovery.externalReattach.dialogTitle':
     'Confirm device restart and reattach',
   'managed.recovery.externalReattach.dialogDescription':
-    'Only confirm if the original device restarted or its Worker process is permanently gone.',
+    'Confirm only if the device restarted or the Worker is permanently gone. This also clears idle bindings for other sessions on this private storage.',
   'managed.recovery.externalReattach.riskWarning':
-    'This forcefully fences and retires the old external binding so the next operation can attach a new Worker. Active or unsettled executions are never silently replayed; if one exists, reattach is refused until it settles.',
+    'Active or unsettled tool calls block reattachment and are never silently replayed.',
   'managed.recovery.externalReattach.reasonLabel': 'Reason (optional)',
   'managed.recovery.externalReattach.reasonPlaceholder':
     'e.g. Laptop rebooted after OS update',
@@ -68,7 +68,7 @@ export const MANAGED_RECOVERY_MESSAGES_EN = {
   'managed.recovery.externalReattach.retry': 'Retry confirmation',
   'managed.recovery.externalReattach.submitting': 'Confirming...',
   'managed.recovery.externalReattach.successReattached':
-    'Device restart confirmed. The old external binding was cleared; your next action will attach a new Worker.',
+    'Device restart confirmed. Your next action will attach a new Worker.',
   'managed.recovery.externalReattach.successAlreadyClear':
     'No active external binding remained to clear. Your next action will attach a new Worker.',
   'managed.recovery.externalReattach.error.activeExecution':
@@ -149,14 +149,14 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
     '[この引き継ぎを 32 KiB 以内に収めるため、一部の履歴を省略しました。]',
   'managed.recovery.externalReattach.bannerTitle': '外部デバイスの復旧',
   'managed.recovery.externalReattach.bannerDescription':
-    'デバイスが再起動し元の Worker プロセスが失われた場合、確定すると古いバインディングを解除して新しい Worker を再接続できます。',
+    'デバイスが再起動して Worker が失われた場合は、確認して再接続できます。',
   'managed.recovery.externalReattach.action': 'デバイス再起動を確定して再接続',
   'managed.recovery.externalReattach.dialogTitle':
     'デバイス再起動と再接続の確定',
   'managed.recovery.externalReattach.dialogDescription':
-    '元のデバイスが確実に再起動したか、元の Worker プロセスが完全に失われた場合にのみ確定してください。',
+    'デバイスが再起動したか、Worker が完全に失われた場合にのみ確定してください。同じプライベートストレージを使う他のセッションの待機中のバインディングも解除されます。',
   'managed.recovery.externalReattach.riskWarning':
-    '古い外部バインディングを強制的に隔離・終了し、次の操作で新しい Worker を接続できるようにします。実行中または未確定のコマンドが暗黙的に再実行されることはありません。該当する実行が存在する場合、確定するまで再接続は拒否されます。',
+    '実行中または結果が未確定のツール呼び出しがある間は再接続できません。これらが自動で再実行されることはありません。',
   'managed.recovery.externalReattach.reasonLabel': '理由（任意）',
   'managed.recovery.externalReattach.reasonPlaceholder':
     '例: OS アップデート後にノート PC を再起動',
@@ -172,7 +172,7 @@ export const MANAGED_RECOVERY_MESSAGES_JA: Record<
   'managed.recovery.externalReattach.retry': '確定を再試行',
   'managed.recovery.externalReattach.submitting': '確定中…',
   'managed.recovery.externalReattach.successReattached':
-    'デバイスの再起動を確定し、古い外部バインディングを解除しました。次の操作で新しい Worker が接続されます。',
+    'デバイスの再起動を確認しました。次の操作で新しい Worker に接続します。',
   'managed.recovery.externalReattach.successAlreadyClear':
     '解除すべきアクティブな外部バインディングはありませんでした。次の操作で新しい Worker が接続されます。',
   'managed.recovery.externalReattach.error.activeExecution':
@@ -248,13 +248,13 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
     '[为保持交接内容不超过 32 KiB，已省略部分历史。]',
   'managed.recovery.externalReattach.bannerTitle': '外部设备恢复',
   'managed.recovery.externalReattach.bannerDescription':
-    '如果您的设备已重启且原 Worker 进程已丢失，可确认以围栏旧绑定并允许重新挂载新的 Worker。',
+    '如果设备重启后原 Worker 已丢失，可确认重启并重新挂载。',
   'managed.recovery.externalReattach.action': '确认设备重启并重新挂载',
   'managed.recovery.externalReattach.dialogTitle': '确认设备重启并重新挂载',
   'managed.recovery.externalReattach.dialogDescription':
-    '仅在原设备确实已重启或原 Worker 进程已彻底丢失时再确认。',
+    '仅在设备确实已重启或原 Worker 已永久丢失时确认。此操作也会清除使用同一私有存储的其他会话的空闲绑定。',
   'managed.recovery.externalReattach.riskWarning':
-    '此操作将强制围栏并退役旧的外部绑定，使下次操作可以挂载新的 Worker。系统绝不会静默重放未落定的执行；若存在活跃或状态不明的执行，服务端会先围栏旧绑定并拒绝重新挂载，直到执行落定。',
+    '如果工具仍在执行或结果尚未确定，系统会拒绝重新挂载，也不会自动重放这些调用。',
   'managed.recovery.externalReattach.reasonLabel': '原因（可选）',
   'managed.recovery.externalReattach.reasonPlaceholder':
     '例如：本机更新系统后重启',
@@ -270,7 +270,7 @@ export const MANAGED_RECOVERY_MESSAGES_ZH: Record<
   'managed.recovery.externalReattach.retry': '重试确认',
   'managed.recovery.externalReattach.submitting': '正在确认…',
   'managed.recovery.externalReattach.successReattached':
-    '已确认设备重启并清除旧的外部绑定，下次操作将自动重新挂载新的 Worker。',
+    '已确认设备重启，下次操作将自动挂载新的 Worker。',
   'managed.recovery.externalReattach.successAlreadyClear':
     '当前已无残留的外部绑定需要清除，下次操作将直接挂载新的 Worker。',
   'managed.recovery.externalReattach.error.activeExecution':
@@ -346,13 +346,13 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
     '[為保持交接內容不超過 32 KiB，已省略部分歷史。]',
   'managed.recovery.externalReattach.bannerTitle': '外部裝置恢復',
   'managed.recovery.externalReattach.bannerDescription':
-    '如果您的裝置已重啟且原 Worker 程序已遺失，可確認以圍欄舊綁定並允許重新掛載新的 Worker。',
+    '如果裝置重新啟動後原 Worker 已遺失，可確認重新啟動並重新掛載。',
   'managed.recovery.externalReattach.action': '確認裝置重啟並重新掛載',
   'managed.recovery.externalReattach.dialogTitle': '確認裝置重啟並重新掛載',
   'managed.recovery.externalReattach.dialogDescription':
-    '僅在原裝置確實已重啟或原 Worker 程序已徹底遺失時再確認。',
+    '僅在裝置確實已重新啟動或原 Worker 已永久遺失時確認。此操作也會清除使用同一私有儲存空間的其他工作階段的閒置綁定。',
   'managed.recovery.externalReattach.riskWarning':
-    '此操作將強制圍欄並退役舊的外部綁定，使下次操作可以掛載新的 Worker。系統絕不會靜默重放未落定的執行；若存在活躍或狀態不明的執行，服務端會先圍欄舊綁定並拒絕重新掛載，直到執行落定。',
+    '如果工具仍在執行或結果尚未確定，系統會拒絕重新掛載，也不會自動重播這些呼叫。',
   'managed.recovery.externalReattach.reasonLabel': '原因（選填）',
   'managed.recovery.externalReattach.reasonPlaceholder':
     '例如：本機更新系統後重啟',
@@ -368,7 +368,7 @@ const MANAGED_RECOVERY_MESSAGES_ZH_TW: Record<
   'managed.recovery.externalReattach.retry': '重試確認',
   'managed.recovery.externalReattach.submitting': '正在確認…',
   'managed.recovery.externalReattach.successReattached':
-    '已確認裝置重啟並清除舊的外部綁定，下次操作將自動重新掛載新的 Worker。',
+    '已確認裝置重新啟動，下次操作將自動掛載新的 Worker。',
   'managed.recovery.externalReattach.successAlreadyClear':
     '目前已經沒有殘留的外部綁定需要清除，下次操作將直接掛載新的 Worker。',
   'managed.recovery.externalReattach.error.activeExecution':
@@ -452,15 +452,15 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
   'managed.recovery.externalReattach.bannerTitle':
     'Восстановление внешнего устройства',
   'managed.recovery.externalReattach.bannerDescription':
-    'Если ваше устройство перезагрузилось и прежний процесс Worker утрачен, подтвердите отключение старой привязки для подключения нового Worker.',
+    'Если после перезагрузки устройства процесс Worker утрачен, подтвердите перезагрузку для повторного подключения.',
   'managed.recovery.externalReattach.action':
     'Подтвердить перезапуск и переподключить',
   'managed.recovery.externalReattach.dialogTitle':
     'Подтверждение перезапуска устройства и переподключения',
   'managed.recovery.externalReattach.dialogDescription':
-    'Подтверждайте только если исходное устройство действительно перезагрузилось или прежний процесс Worker безвозвратно завершён.',
+    'Подтверждайте только после перезагрузки устройства или окончательной потери Worker. Это также удалит неактивные привязки других сеансов в том же личном хранилище.',
   'managed.recovery.externalReattach.riskWarning':
-    'Это принудительно изолирует и закроет старую внешнюю привязку, чтобы следующая операция смогла подключить новый Worker. Активные или неподтверждённые выполнения никогда не повторяются скрытно; при их наличии переподключение будет отклонено до завершения.',
+    'Пока есть активные вызовы инструментов или вызовы с неизвестным результатом, подключение невозможно. Система не повторяет их автоматически.',
   'managed.recovery.externalReattach.reasonLabel': 'Причина (необязательно)',
   'managed.recovery.externalReattach.reasonPlaceholder':
     'Например: ноутбук перезагрузился после обновления',
@@ -476,7 +476,7 @@ export const MANAGED_RECOVERY_MESSAGES_RU: Record<
   'managed.recovery.externalReattach.retry': 'Повторить подтверждение',
   'managed.recovery.externalReattach.submitting': 'Подтверждение…',
   'managed.recovery.externalReattach.successReattached':
-    'Перезапуск устройства подтверждён. Старая внешняя привязка очищена; следующая операция подключит новый Worker.',
+    'Перезапуск устройства подтверждён. При следующем действии подключится новый Worker.',
   'managed.recovery.externalReattach.successAlreadyClear':
     'Активных внешних привязок для очистки не осталось. Следующая операция подключит новый Worker.',
   'managed.recovery.externalReattach.error.activeExecution':
@@ -554,15 +554,15 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
     '[تم حذف جزء من السجل لإبقاء هذا التسليم ضمن حد 32 KiB.]',
   'managed.recovery.externalReattach.bannerTitle': 'استرداد الجهاز الخارجي',
   'managed.recovery.externalReattach.bannerDescription':
-    'إذا أُعيد تشغيل جهازك وفُقدت عملية Worker السابقة، فأكّد لإنهاء الارتباط القديم وإعادة ربط Worker جديد.',
+    'إذا فُقدت عملية Worker بعد إعادة تشغيل جهازك، فأكّد إعادة التشغيل للاتصال مجددًا.',
   'managed.recovery.externalReattach.action':
     'تأكيد إعادة تشغيل الجهاز وإعادة الربط',
   'managed.recovery.externalReattach.dialogTitle':
     'تأكيد إعادة تشغيل الجهاز وإعادة الربط',
   'managed.recovery.externalReattach.dialogDescription':
-    'لا تؤكّد إلا إذا أُعيد تشغيل الجهاز الأصلي بالفعل أو فُقدت عملية Worker الأصلية نهائياً.',
+    'لا تؤكّد إلا إذا أُعيد تشغيل الجهاز أو فُقدت عملية Worker نهائيًا. سيؤدي التأكيد أيضًا إلى إزالة الارتباطات الخاملة للجلسات الأخرى التي تستخدم مساحة التخزين الخاصة نفسها.',
   'managed.recovery.externalReattach.riskWarning':
-    'سيؤدي هذا إلى عزل الارتباط الخارجي القديم وإنهائه قسراً ليتمكّن الإجراء التالي من ربط Worker جديد. لن تُعاد أي تنفيذات نشطة أو غير محسومة بصمت؛ وإذا وُجد أحدها فسيُرفض إعادة الربط حتى يُحسم.',
+    'تتعذر إعادة الربط ما دامت هناك استدعاءات أدوات نشطة أو لم تُحسم نتائجها. لن يعيد النظام تنفيذها تلقائيًا.',
   'managed.recovery.externalReattach.reasonLabel': 'السبب (اختياري)',
   'managed.recovery.externalReattach.reasonPlaceholder':
     'مثال: أُعيد تشغيل الجهاز بعد تحديث النظام',
@@ -578,7 +578,7 @@ export const MANAGED_RECOVERY_MESSAGES_AR: Record<
   'managed.recovery.externalReattach.retry': 'إعادة محاولة التأكيد',
   'managed.recovery.externalReattach.submitting': 'جارٍ التأكيد…',
   'managed.recovery.externalReattach.successReattached':
-    'تم تأكيد إعادة تشغيل الجهاز ومسح الارتباط الخارجي القديم؛ سيقوم الإجراء التالي بربط Worker جديد.',
+    'تم تأكيد إعادة تشغيل الجهاز. سيتصل الإجراء التالي بعملية Worker جديدة.',
   'managed.recovery.externalReattach.successAlreadyClear':
     'لم يبقَ أي ارتباط خارجي نشط لمسحه. سيقوم الإجراء التالي بربط Worker جديد.',
   'managed.recovery.externalReattach.error.activeExecution':

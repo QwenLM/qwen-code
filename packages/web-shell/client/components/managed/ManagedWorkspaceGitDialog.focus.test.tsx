@@ -71,6 +71,24 @@ describe('ManagedWorkspaceGitDialog focus and cross-realm errors', () => {
       );
     });
 
+  it('restores the workspace trigger without reopening its hover details', async () => {
+    const trigger = portal.appendChild(document.createElement('button'));
+    const focus = vi.fn(() => trigger.dataset.webShellSuppressTooltipFocus);
+    trigger.addEventListener('focus', focus);
+    await render(
+      <ManagedWorkspaceGitDialog
+        client={{ readWorkspaceGit: vi.fn().mockResolvedValue(status) }}
+        locator={{ workspaceId: 'ws', cwdRelative: '.' }}
+        modalRestoreFocusRef={{ current: trigger }}
+        onClose={() => {}}
+      />,
+    );
+    await render(<></>);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(focus).toHaveReturnedWith('1');
+    expect(trigger.dataset.webShellSuppressTooltipFocus).toBeUndefined();
+  });
+
   it('shows the non-repository notice for a plain status-409 error without a class instance', async () => {
     const client: Pick<
       WorkspaceGitReadClient,
