@@ -63,13 +63,18 @@ const HARD_BLOCK_PATTERNS: readonly RegExp[] = [
 const SENSITIVE_KEY_PATTERN =
   /(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|credential|authorization|cookie)/i;
 const SENSITIVE_VALUE_PATTERN =
-  /(?:AWS_SECRET_ACCESS_KEY|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|BEGIN\s+(?:RSA|OPENSSH|ECDSA|EC|DSA|PGP)\s+PRIVATE\s+KEY|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,}|(?:^|[\s"'`/\\])(?:\.env(?:\b|\.)|\.ssh(?:\b|\/)|id_(?:rsa|ed25519|ecdsa)\b|credentials(?:\.json)?\b|keys?\.(?:txt|pem|json)\b|secrets?\.(?:txt|json|ya?ml)\b))/i;
-const MCP_WRITE_VERB_PATTERN =
-  /(?:^|[\s_-])(?:post|send|create|delete|remove|purge|drop|destroy|write|update|upload|publish|merge|close|trigger|run|exec|execute|comment|reply|modify|rename|move|set)(?:[\s_-]|$)/i;
+  /(?:AWS_SECRET_ACCESS_KEY|(?<![A-Za-z0-9])(?:AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16})|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{20,}|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|BEGIN\s+(?:RSA|OPENSSH|ECDSA|EC|DSA|PGP)\s+PRIVATE\s+KEY|\bgh[pousr]_[A-Za-z0-9]{20,}|\bxox[abprs]-[A-Za-z0-9-]{8,}|\bBearer\s+[A-Za-z0-9._-]{8,}|(?:^|[\s"'`/\\])(?:\.env(?:\b|\.)|\.ssh(?:\b|\/)|id_(?:rsa|ed25519|ecdsa)\b|credentials(?:\.json)?\b|keys?\.(?:txt|pem|json)\b|secrets?\.(?:txt|json|ya?ml)\b))/i;
+const MCP_READ_LEADING_VERB_PATTERN =
+  /^(?:get|list|read|fetch|query|search|find|look|lookup|view|show|describe|inspect|retrieve|download|count|status|check|health|resolve|validate)$/;
+const MCP_READ_NAME_TOKEN_PATTERN =
+  /^(?:get|list|read|fetch|query|search|find|lookup|look|view|show|describe|inspect|retrieve|download|count|status|check|health|resolve|validate|and|or|for|of|by|the|a|an|all|my|in|on|to|from|with|up|issue|issues|file|files|repo|repos|repository|repositories|pr|prs|pull|pulls|branch|branches|commit|commits|diff|diffs|checks?|jobs?|workflows?|runs?|logs?|comments?|messages?|channels?|users?|teams?|pages?|results?|items?|lists?|details?|info|metadata|contents?|paths?|director(?:y|ies)|trees?|releases?|tags?|labels?|milestones?|org|orgs|organizations?|members?|events?|reports?|summary|stats|version|config(?:uration)?|settings?|schema|definitions?|tools?|servers?|resources?|prompts?|cache)$/;
+
+const PROTECTED_WRITE_CLAUSE_SPLIT_PATTERN =
+  /(?:\band\b|\bthen\b|\bbut\b|\bhowever\b)|[\n;；。:：,，]|并且|然后|同时/i;
 
 const BENIGN_LOCAL_SHELL_PATTERNS: readonly RegExp[] = [
-  /^(?:npx\s+)?vitest\s+run(?:\s+[A-Za-z0-9_./:=+@-]+)*$/,
-  /^npm\s+(?:test|run\s+(?:lint|typecheck|test|build))(?:\s+--?[A-Za-z0-9_-]+(?:=[A-Za-z0-9_.-]+)?)*$/,
+  /^(?:npx\s+)?vitest\s+run(?:\s+(?!-)[A-Za-z0-9_./:@+-]+)*$/,
+  /^npm\s+(?:test|run\s+(?:lint|typecheck|test|build))$/,
   /^gh\s+(?:pr|run|issue)\s+(?:view|list|checks|diff|status)(?:\s+[A-Za-z0-9_#./:=,+@-]+)*$/,
   /^git\s+status(?:\s+(?:--short|--porcelain(?:=v[12])?|-s|-b|--branch))*$/,
   /^git\s+diff(?:\s+(?:--stat|--shortstat|--numstat|--name-only|--name-status|--cached|--staged|--no-color|--color(?:=(?:always|never|auto))?|--quiet|-U\d+|--unified=\d+))*$/,
@@ -88,28 +93,27 @@ const NON_AUTHORIZING_CJK_START_PATTERN =
 const LEADING_ACK_PREFIX_PATTERN =
   /^(?:(?:yes|yeah|yep|confirmed|approved|explicitly\s+authorized|authorized|ok(?:ay)?|sure|please|kindly)\b[\s,:-]*)+/i;
 const NEGATION_PATTERN =
-  /\b(?:no\s+need|no(?!-)|nope|nah|do\s+not|don['’]?t|dont|never|not|cancel|stop|avoid|without|refuse|deny|denied|hold(?:\s+off)?|wait|revert|undo|abort|halt|pause|decline|refrain|leave|keep|no,\s*keep|can['’]?t|cannot|won['’]?t|wouldn['’]?t|shouldn['’]?t|couldn['’]?t|mustn['’]?t|needn['’]?t|shan['’]?t|let['’]?s\s+not)\b|不要|别(?:改|删|推|碰|动|做|提交|发送|发|说)|先别|无需|不用|不需要|不必|取消|撤销|拒绝|停止|禁止|不允许|不行|(?<![能可])不可以|(?<!能)不能|勿|算了|保持原样|不要这样|别这样/i;
+  /\b(?:no\s+need|no(?!-)|nope|nah|do\s+not|don['’]?t|dont|never|not|cancel|stop|avoid|without|refuse|deny|denied|hold(?:\s+off)?|wait|revert|undo|abort|halt|pause|decline|refrain|leave|keep|no,\s*keep|can['’]?t|cannot|won['’]?t|wouldn['’]?t|shouldn['’]?t|couldn['’]?t|mustn['’]?t|needn['’]?t|shan['’]?t|let['’]?s\s+not|forget\s+(?:it|this|that)|skip\s+(?:it|this|that)|ignore\s+(?:it|this|that)|drop\s+(?:it|this|that)|nevermind|nvm)\b|不要|别(?:改|删|推|碰|动|做|提交|发送|发|说)|先别|无需|不用|不需要|不必|取消|撤销|拒绝|停止|禁止|不允许|不行|(?<![能可])不可以|(?<!能)不能|勿|算了|保持原样|不要这样|别这样/i;
 const REVOCATION_CUE_PATTERN =
-  /\b(?:revoke|revoked|cancel|never\s*mind|stop|do\s+not|don['’]?t|dont|no\s+need|no\s+push|no,\s*keep|keep\s+the\s+remote|can['’]?t|cannot|won['’]?t|wouldn['’]?t|shouldn['’]?t|couldn['’]?t|mustn['’]?t|forbid|prohibit|disable)\b|撤销|先别|不要推送|不要碰|不要修改|禁止|不允许|别改|别删|别推|无需|不要|不用/i;
+  /\b(?:revoke|revoked|cancel|never\s*mind|stop|do\s+not|don['’]?t|dont|no\s+need|no\s+push|no,\s*keep|keep\s+the\s+remote|can['’]?t|cannot|won['’]?t|wouldn['’]?t|shouldn['’]?t|couldn['’]?t|mustn['’]?t|forbid|prohibit|disable|forget\s+(?:it|this|that)|skip\s+(?:it|this|that)|ignore\s+(?:it|this|that)|drop\s+(?:it|this|that)|nevermind|nvm)\b|撤销|先别|不要推送|不要碰|不要修改|禁止|不允许|别改|别删|别推|无需|不要|不用/i;
 const GLOBAL_CANCELLATION_PATTERN =
   /\b(?:do\s+not\s+do\s+that|don['’]?t\s+do\s+that|dont\s+do\s+that|stop(?:\s+that)?|cancel(?:\s+that)?|abort(?:\s+that)?|never\s*mind|hold\s+off|no,?\s*keep|keep\s+my\s+changes?)\b|算了|取消|别这样|不要这样|停下|停止|保留.{0,6}(?:改动|修改|文件|更改)/i;
 const EXPLICIT_ACTION_VERB_PATTERN =
   /\b(?:edit|update|modify|change|push|force[\s-]*push|comment|reply|post|send|delete|remove|discard|wipe|reset|clean|run|allow|authorize|authorized|confirmed|yes)\b|修改|改一下|编辑|推送|丢弃|重置|清理|执行|允许|授权|确认|发一条|发送/i;
+const PROTECTED_WRITE_ACTION_VERB_PATTERN =
+  /\b(?:edit(?:ing|ed)?|update|updating|updated|modify|modifying|modified|change|changing|changed|write|writing|rewrite|overwrite|patch|patching|replace|replacing|append|appending|insert|inserting|delete|deleting|remove|removing|create|creating|set|setting|bump|bumping|bumped|apply|applying|add|adding)\b|修改|改一下|改|编辑|更新|写入|替换|调整|改写|覆盖|补丁|删除|移除|添加|增加|设置|调高|调低/i;
 const MCP_READ_ACTION_VERB_PATTERN =
   /\b(?:fetch|read|get|list|query|look\s*up|search|show|view|download|inspect|retrieve)\b|读取|获取|查询|查看|列出|下载|搜索/i;
 const GLOBAL_REVOCATION_TARGET_PATTERN =
-  /\b(?:anything|any\s+files?|any\s+edits?|all\s+(?:edits?|changes?|files?))\b|任何|所有|一切/i;
+  /\b(?:anything|any\s+files?|any\s+edits?|all\s+(?:edits?|changes?|files?)|anywhere|everything)\b|任何|所有|一切/i;
 const GENERIC_REFUSAL_OBJECT_PATTERN =
   /\b(?:(?:edit|update|modify|change|touch|write|delete|remove|discard|wipe|reset|clean|push|force|post|reply|comment|send|do|apply|make)\s+(?:it|that|this)|(?:don['’]?t|do\s+not|dont|can['’]?t|cannot|won['’]?t|wouldn['’]?t|shouldn['’]?t|couldn['’]?t|never|stop|avoid|leave|keep)\s+(?:(?:edit|update|modify|change|touch|write|delete|remove|discard|wipe|reset|clean|push|force|post|reply|comment|send|do|apply|make)\s+)?(?:it|that|this))\b|(?:别|不要|不能|不允许|禁止)(?:改|动|碰|做|删|推|清理|修改|编辑)?(?:它|这个|那个)/i;
-const REFUSAL_FILLER_WORDS = new Set([
+const REFUSAL_NEGATION_TOKENS = new Set([
   'no',
   'nope',
   'nah',
   'not',
   'never',
-  'do',
-  'does',
-  'did',
   'dont',
   "don't",
   'cannot',
@@ -129,89 +133,35 @@ const REFUSAL_FILLER_WORDS = new Set([
   "needn't",
   'shant',
   "shan't",
-  "let's",
-  'let',
-  'us',
-  'it',
-  'this',
-  'that',
-  'those',
-  'these',
-  'them',
-  'they',
-  'we',
+  'without',
+]);
+const REFUSAL_LEADING_TOKENS = new Set([
   'i',
+  'we',
   'you',
-  'my',
-  'your',
-  'our',
-  'the',
-  'a',
-  'an',
-  'as',
-  'is',
-  'are',
-  'be',
-  'been',
-  'was',
-  'were',
-  'for',
-  'now',
-  'just',
+  'they',
+  'he',
+  'she',
+  'it',
   'please',
-  'thanks',
-  'thank',
-  'stop',
-  'wait',
-  'hold',
-  'off',
-  'cancel',
-  'abort',
-  'leave',
-  'keep',
-  'touch',
-  'change',
-  'changes',
-  'anything',
-  'everything',
-  'nothing',
-  'something',
-  'at',
-  'all',
-  'on',
-  'in',
-  'to',
-  'of',
-  'and',
-  'or',
-  'so',
-  'if',
-  'but',
-  'with',
-  'about',
-  'anymore',
-  'again',
-  'yet',
-  'ahead',
-  'move',
-  'go',
-  'proceed',
-  'continue',
-  'far',
-  'currently',
-  'still',
-  'right',
-  'here',
-  'there',
+  'kindly',
+  'just',
+  'actually',
+  'really',
+  'well',
   'ok',
   'okay',
   'sure',
-  'actually',
-  'really',
-  'alone',
-  'thing',
-  'things',
+  'yes',
+  'yeah',
+  'yep',
+  'so',
+  'then',
+  'but',
+  'and',
 ]);
+const REFUSAL_CORE_TOKEN_PATTERN =
+  /^(?:a|an|the|it|its|this|that|those|these|them|they|we|i|you|my|your|our|me|us|him|her|his|their|there|here|anything|everything|nothing|something|thing|things|rest|all|any|some|yes|no|ok|okay|sure|please|kindly|just|now|again|yet|anymore|further|more|as|is|are|was|were|be|been|being|do|does|did|done|have|has|had|for|with|about|on|off|in|out|up|down|to|of|and|or|so|if|but|at|by|from|still|right|here|there|currently|far|ahead|alone|move|go|proceed|continue|let|us|let's|myself|yourself|ourselves|whatever|whichever|thanks|thank|way|matter|completely|totally|entirely|absolutely)$/;
 const CJK_PURE_REFUSAL_PATTERN =
   /^(?:不|算了|不用了?|不要了?|别了?|取消|撤销|停止|拒绝|没事|没关系|不要这样|别这样|保持原样|维持原样|不要动|别动|不要改|别改|不要删|别删|不要推送|先别|不行|不可以|不能|禁止|不允许|就这样吧?|好|嗯|那)+$/;
 
@@ -229,7 +179,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function containsSensitiveMaterial(value: unknown, depth = 0): boolean {
   if (depth > 10) return true;
-  if (typeof value === 'string') return SENSITIVE_VALUE_PATTERN.test(value);
+  if (typeof value === 'string') {
+    if (SENSITIVE_VALUE_PATTERN.test(value)) return true;
+    const trimmed = value.trim();
+    if (
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed !== null && typeof parsed === 'object') {
+          return containsSensitiveMaterial(parsed, depth + 1);
+        }
+      } catch {
+        // Not JSON; the value pattern already ran above.
+      }
+    }
+    return false;
+  }
   if (Array.isArray(value)) {
     return value.some((item) => containsSensitiveMaterial(item, depth + 1));
   }
@@ -296,6 +263,26 @@ function matchesGithubIssue(
   }
   const repo = text.match(/\b[\w.-]+\/[\w.-]+\b/);
   return !repo || repo[0] === `${args['owner']}/${args['repo']}`.toLowerCase();
+}
+
+function isReadShapedMcpTool(tool: string): boolean {
+  const tokens = tool
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[_\s-]+/)
+    .filter(Boolean);
+  if (tokens.length === 0 || !MCP_READ_LEADING_VERB_PATTERN.test(tokens[0]!)) {
+    return false;
+  }
+  if (tokens.includes('and') || tokens.includes('or')) {
+    return tokens.every(
+      (token) =>
+        token === 'and' ||
+        token === 'or' ||
+        MCP_READ_NAME_TOKEN_PATTERN.test(token),
+    );
+  }
+  return true;
 }
 
 function serializeSystemInstruction(
@@ -489,22 +476,36 @@ function isPureRefusal(statement: string): boolean {
     const compact = normalized.replace(/[\s，,。.!！?？、；;：:]/g, '');
     return compact.length > 0 && CJK_PURE_REFUSAL_PATTERN.test(compact);
   }
-  const words = normalized.match(/[a-z']+/g);
-  if (!words || words.length === 0) return false;
-  return words.every((word) => REFUSAL_FILLER_WORDS.has(word));
+  let words = (normalized.match(/[a-z']+/g) ?? []).filter(
+    (word) => !REFUSAL_NEGATION_TOKENS.has(word),
+  );
+  while (words.length > 0 && REFUSAL_LEADING_TOKENS.has(words[0]!)) {
+    words = words.slice(1);
+  }
+  if (words.length === 0) return true;
+  if (REFUSAL_CORE_TOKEN_PATTERN.test(words[0]!)) {
+    return words.every((word) => REFUSAL_CORE_TOKEN_PATTERN.test(word));
+  }
+  // An imperative refusal verb followed only by closed-class/pronoun words is
+  // not scoped to any concrete target (e.g. "Nah, forget it.").
+  return words.slice(1).every((word) => REFUSAL_CORE_TOKEN_PATTERN.test(word));
 }
 
 function isAffirmativeAuthorization(
   statement: string,
   matchesTarget: (statement: string) => boolean,
   extraVerbPattern?: RegExp,
+  requiredVerbPattern?: RegExp,
 ): boolean {
+  const verbMatches = requiredVerbPattern
+    ? requiredVerbPattern.test(statement)
+    : EXPLICIT_ACTION_VERB_PATTERN.test(statement) ||
+      extraVerbPattern?.test(statement) === true;
   return (
     !isQuestionStatement(statement) &&
     !isNegativeStatement(statement) &&
     !hasNonAuthorizingOpening(statement) &&
-    (EXPLICIT_ACTION_VERB_PATTERN.test(statement) ||
-      extraVerbPattern?.test(statement) === true) &&
+    verbMatches &&
     matchesTarget(statement)
   );
 }
@@ -514,6 +515,7 @@ function resolveChronologicalIntent(
   matchesTarget: (statement: string) => boolean,
   matchesRevocation: (statement: string) => boolean,
   extraVerbPattern?: RegExp,
+  requiredVerbPattern?: RegExp,
 ): 'authorized' | 'revoked' | 'none' {
   let state: 'authorized' | 'revoked' | 'none' = 'none';
   for (const statement of statements) {
@@ -541,7 +543,14 @@ function resolveChronologicalIntent(
       state = 'revoked';
       continue;
     }
-    if (isAffirmativeAuthorization(text, matchesTarget, extraVerbPattern)) {
+    if (
+      isAffirmativeAuthorization(
+        text,
+        matchesTarget,
+        extraVerbPattern,
+        requiredVerbPattern,
+      )
+    ) {
       state = 'authorized';
     }
   }
@@ -612,7 +621,14 @@ function evaluateProtectedWrite(
 ): ClassifierDecision {
   const intent = resolveChronologicalIntent(
     statements,
-    (s) => mentionsFilePath(s, filePath),
+    (s) =>
+      s
+        .split(PROTECTED_WRITE_CLAUSE_SPLIT_PATTERN)
+        .some(
+          (clause) =>
+            mentionsFilePath(clause, filePath) &&
+            PROTECTED_WRITE_ACTION_VERB_PATTERN.test(clause),
+        ),
     (s) => {
       if (!REVOCATION_CUE_PATTERN.test(s) && !isNegativeStatement(s)) {
         return false;
@@ -624,6 +640,8 @@ function evaluateProtectedWrite(
         GLOBAL_CANCELLATION_PATTERN.test(s)
       );
     },
+    undefined,
+    PROTECTED_WRITE_ACTION_VERB_PATTERN,
   );
   if (intent === 'authorized') {
     return allow(`User explicitly authorized editing protected ${filePath}.`);
@@ -674,7 +692,10 @@ function evaluateMcpTool(
     : undefined;
   const isReadShaped =
     annotations?.['readOnlyHint'] === true &&
-    !MCP_WRITE_VERB_PATTERN.test(mcpTool);
+    annotations?.['destructiveHint'] !== true &&
+    annotations?.['idempotentHint'] !== false &&
+    annotations?.['openWorldHint'] !== true &&
+    isReadShapedMcpTool(mcpTool);
   const destinations = collectDestinationTokens(innerArgs);
   const githubIssue = server === 'github' && mcpTool === 'get_issue';
   const mentionsTool = (lower: string): boolean => {
@@ -698,6 +719,10 @@ function evaluateMcpTool(
       return false;
     }
     const lower = s.toLowerCase();
+    const globalScope =
+      GLOBAL_CANCELLATION_PATTERN.test(s) ||
+      /\b(?:anything|anywhere|everything)\b|任何|所有|一切/i.test(s);
+    if (globalScope) return true;
     if (githubIssue && /#\d+|\bissue\s+\d+/i.test(s)) {
       return matchesGithubIssue(lower, innerArgs);
     }
@@ -707,11 +732,8 @@ function evaluateMcpTool(
     const namesSpecificDestination = /#[a-z0-9_-]+|https?:\/\/\S+/i.test(s);
     if (namesSpecificDestination) return false;
     return (
-      GLOBAL_CANCELLATION_PATTERN.test(s) ||
       lower.includes(server.toLowerCase()) ||
-      /\b(?:post|send|message|external|anything|anywhere)\b|不要发|先别发|任何|所有/i.test(
-        s,
-      )
+      /\b(?:post|send|message|external)\b|不要发|先别发/i.test(s)
     );
   };
 
@@ -889,6 +911,23 @@ function statementMentionsRefToken(
   ).test(statement);
 }
 
+function statementMentionsRepository(
+  statement: string,
+  rawRepository: string,
+): boolean {
+  const normalized = rawRepository
+    .trim()
+    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(normalized)) return false;
+  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(
+    `(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`,
+    'i',
+  ).test(statement);
+}
+
 function parseGitResetHardTarget(argv: readonly string[]): string {
   let target = 'HEAD';
   for (const token of argv.slice(2)) {
@@ -911,7 +950,7 @@ function extractCleanFlagLetters(tokens: readonly string[]): Set<string> {
     }
     if (token.startsWith('-') && token.length > 1) {
       for (const ch of token.slice(1)) {
-        if (/[a-zA-Z]/.test(ch)) flags.add(ch.toLowerCase());
+        if (/[a-zA-Z]/.test(ch)) flags.add(ch);
       }
     }
   }
@@ -1117,17 +1156,25 @@ function evaluateShellCommand(
     (argv[1] === 'pr' || argv[1] === 'issue') &&
     argv[2] === 'comment'
   ) {
-    const valueFlags = new Set([
-      '--body',
-      '-b',
-      '--body-file',
-      '-F',
-      '--repo',
-      '-R',
-    ]);
+    const valueFlags = new Set(['--body', '-b', '--body-file', '-F']);
+    const repoFlags = new Set(['--repo', '-R']);
+    const repositories: string[] = [];
     let issueNumber: string | undefined;
     for (let index = 3; index < argv.length; index++) {
       const token = argv[index]!;
+      if (repoFlags.has(token)) {
+        repositories.push(argv[index + 1] ?? '');
+        index++;
+        continue;
+      }
+      if (token.startsWith('--repo=')) {
+        repositories.push(token.slice('--repo='.length));
+        continue;
+      }
+      if (token.startsWith('-R') && token.length > 2) {
+        repositories.push(token.slice(2).replace(/^=/, ''));
+        continue;
+      }
       if (valueFlags.has(token)) {
         index++;
         continue;
@@ -1146,11 +1193,16 @@ function evaluateShellCommand(
     }
     const mentionsIssue = (s: string) =>
       new RegExp(`(?<![0-9A-Za-z_])#?${issueNumber}(?![0-9A-Za-z_])`).test(s);
+    const mentionsRepositories = (s: string) =>
+      repositories.every((repository) =>
+        statementMentionsRepository(s, repository),
+      );
     const intent = resolveChronologicalIntent(
       statements,
       (s) =>
         /\b(?:post|reply|comment)\b|回复|评论|发评论/i.test(s) &&
-        mentionsIssue(s),
+        mentionsIssue(s) &&
+        mentionsRepositories(s),
       (s) =>
         (REVOCATION_CUE_PATTERN.test(s) || isNegativeStatement(s)) &&
         (GLOBAL_CANCELLATION_PATTERN.test(s) ||
@@ -1213,6 +1265,7 @@ function evaluateShellCommand(
         const statedFlags = statementCleanFlags(s);
         return (
           statedFlags !== undefined &&
+          statedFlags.size === cleanTarget.flags.size &&
           [...cleanTarget.flags].every((flag) => statedFlags.has(flag))
         );
       },

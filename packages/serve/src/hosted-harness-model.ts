@@ -1504,6 +1504,9 @@ async function runPreparedHostedHarnessTextTurn(
         };
       const historyTruncated =
         (userText as { historyTruncated?: unknown }).historyTruncated === true;
+      const historyStartsAtCompaction =
+        modelRecords[0]?.type === 'system' &&
+        modelRecords[0]?.subtype === 'chat_compression';
       const messages: Content[] = modelRecords.flatMap((record): Content[] => {
         if (
           record.type !== 'user' &&
@@ -1568,7 +1571,7 @@ async function runPreparedHostedHarnessTextTurn(
       const earlierUserIntent = extractEarlierUserIntent(
         classifierMessages,
         MAX_TRANSCRIPT_MESSAGES,
-        { historyTruncated },
+        { historyTruncated, historyStartsAtCompaction },
       );
       const result = await classifyAction({
         toolName: call.name,

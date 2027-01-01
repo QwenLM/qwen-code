@@ -7,6 +7,10 @@
 import { createHash } from 'node:crypto';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
+import {
+  formatEarlierUserIntentLabel,
+  type EarlierUserIntentOrigin,
+} from '@qwen-code/qwen-code-core/permissions/classifier-transcript.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import type { Content } from '@google/genai';
 import type { ConfigInitializeOptions } from '@qwen-code/qwen-code-core/config/config.js';
@@ -81,6 +85,24 @@ function installConfig() {
   };
 }
 
+function assistantReadCalls(count: number): Array<Record<string, unknown>> {
+  return Array.from({ length: count }, (_, index) => ({
+    type: 'assistant',
+    message: {
+      role: 'model',
+      parts: [
+        {
+          functionCall: {
+            id: `call-${index}`,
+            name: ToolNames.READ_FILE,
+            args: { file_path: `/workspace/file-${index}.ts` },
+          },
+        },
+      ],
+    },
+  }));
+}
+
 async function captureEditPermissionRequest(
   history: Array<Record<string, unknown>>,
   classifierUserText: () => Promise<ReadonlyMap<string, string>>,
@@ -88,7 +110,8 @@ async function captureEditPermissionRequest(
   messages: readonly Content[];
   earlierUserIntent?: {
     entries: ReadonlyArray<{ ordinal: number; text: string }>;
-    earliestOrigin?: string;
+    earliestOrigin?: EarlierUserIntentOrigin;
+    totalCount?: number;
   };
 }> {
   const classify = vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
@@ -135,7 +158,8 @@ async function captureEditPermissionRequest(
     messages: readonly Content[];
     earlierUserIntent?: {
       entries: ReadonlyArray<{ ordinal: number; text: string }>;
-      earliestOrigin?: string;
+      earliestOrigin?: EarlierUserIntentOrigin;
+      totalCount?: number;
     };
   };
 }
@@ -147,31 +171,21 @@ describe('hosted harness long-session permission intent', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('forwards earlier user intent for >40-message hosted permissions', async () => {
+  it('forwards earlier user intent for compacted >40-message hosted permissions', async () => {
     const grant = 'Please edit notes.txt once local tests pass.';
     const history: Array<Record<string, unknown>> = [
+      {
+        type: 'system',
+        subtype: 'chat_compression',
+        systemPayload: { info: {}, compressedHistory: [] },
+      },
       {
         type: 'user',
         daemonPromptId: 'prior',
         message: { role: 'user', parts: [{ text: grant }] },
       },
-      ...Array.from({ length: 41 }, (_, index) => ({
-        type: 'assistant',
-        message: {
-          role: 'model',
-          parts: [
-            {
-              functionCall: {
-                id: `call-${index}`,
-                name: ToolNames.READ_FILE,
-                args: { file_path: `/workspace/file-${index}.ts` },
-              },
-            },
-          ],
-        },
-      })),
+      ...assistantReadCalls(41),
     ];
-
     const request = await captureEditPermissionRequest(
       history,
       async () =>
@@ -180,11 +194,18 @@ describe('hosted harness long-session permission intent', () => {
           [input.promptId, 'continue'],
         ]),
     );
-
     expect(request.messages.length).toBeGreaterThan(40);
     expect(request.earlierUserIntent?.entries).toEqual([
       { ordinal: 1, text: grant },
     ]);
+    expect(request.earlierUserIntent?.earliestOrigin).toBe('compacted-prefix');
+    expect(
+      formatEarlierUserIntentLabel(
+        1,
+        request.earlierUserIntent?.totalCount ?? 1,
+        request.earlierUserIntent?.earliestOrigin,
+      ),
+    ).not.toContain('initial user request');
   });
 
   it('projects ask_user_question replies so hosted earlier grants are cleared', async () => {
@@ -241,7 +262,6 @@ describe('hosted harness long-session permission intent', () => {
         },
       })),
     ];
-
     const request = await captureEditPermissionRequest(
       history,
       async () =>
@@ -250,7 +270,6 @@ describe('hosted harness long-session permission intent', () => {
           [input.promptId, 'continue'],
         ]),
     );
-
     expect(request.earlierUserIntent?.entries ?? []).not.toContainEqual(
       expect.objectContaining({ text: grant }),
     );
@@ -315,12 +334,10 @@ describe('hosted harness long-session permission intent', () => {
         },
       }),
     );
-
     const request = await captureEditPermissionRequest(
       history,
       async () => userTextMap,
     );
-
     expect(
       request.earlierUserIntent?.entries.some(
         (entry) => entry.text === 'prompt text 1',
@@ -339,23 +356,8 @@ describe('hosted harness long-session permission intent', () => {
         daemonPromptId: 'loop:older',
         message: { role: 'user', parts: [{ text: loopPrompt }] },
       },
-      ...Array.from({ length: 41 }, (_, index) => ({
-        type: 'assistant',
-        message: {
-          role: 'model',
-          parts: [
-            {
-              functionCall: {
-                id: `call-${index}`,
-                name: ToolNames.READ_FILE,
-                args: { file_path: `/workspace/file-${index}.ts` },
-              },
-            },
-          ],
-        },
-      })),
+      ...assistantReadCalls(41),
     ];
-
     const request = await captureEditPermissionRequest(
       history,
       async () =>
@@ -364,7 +366,6 @@ describe('hosted harness long-session permission intent', () => {
           [input.promptId, 'continue'],
         ]),
     );
-
     expect(request.messages.length).toBeGreaterThan(40);
     expect(request.earlierUserIntent?.entries ?? []).not.toContainEqual(
       expect.objectContaining({ text: loopPrompt }),

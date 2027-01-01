@@ -167,6 +167,11 @@ export type EarlierUserIntentOrigin =
 export interface ExtractEarlierUserIntentOptions {
   /** The caller's history omits earlier accepted inputs from the session. */
   readonly historyTruncated?: boolean;
+  /**
+   * The caller's history begins at a compaction record whose summary was
+   * projected out of the message array, so the true session start is unknown.
+   */
+  readonly historyStartsAtCompaction?: boolean;
 }
 
 export interface EarlierUserIntentSnapshot {
@@ -612,11 +617,12 @@ export function extractEarlierUserIntent(
   if (startIndex >= windowStart) {
     return EMPTY_EARLIER_USER_INTENT;
   }
-  const earliestOrigin: EarlierUserIntentOrigin = options.historyTruncated
-    ? 'truncated-history'
-    : startIndex > startupOnlyLength
+  const earliestOrigin: EarlierUserIntentOrigin =
+    options.historyStartsAtCompaction || startIndex > startupOnlyLength
       ? 'compacted-prefix'
-      : 'session-start';
+      : options.historyTruncated
+        ? 'truncated-history'
+        : 'session-start';
 
   const eligible: EarlierUserIntentEntry[] = [];
   const earlierQuestions = new Set<string>();

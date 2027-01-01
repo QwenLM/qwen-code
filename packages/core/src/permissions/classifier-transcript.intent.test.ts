@@ -70,9 +70,12 @@ const pendingShell = {
   toolParams: { command: 'git status' },
 };
 
-function renderEarlierIntent(snapshot: EarlierUserIntentSnapshot): string {
+function renderEarlierIntent(
+  snapshot: EarlierUserIntentSnapshot,
+  tail: Content[] = [],
+): string {
   return (
-    buildClassifierContents([], emptyRegistry, pendingShell, [], snapshot)[0]
+    buildClassifierContents(tail, emptyRegistry, pendingShell, [], snapshot)[0]
       ?.parts?.[0]?.text ?? ''
   );
 }
@@ -236,14 +239,10 @@ describe('extractEarlierUserIntent — window boundaries & chronological preserv
     ]);
     expect(snapshot.entries).toHaveLength(MAX_EARLIER_USER_INTENT_MESSAGES);
 
-    const contents = buildClassifierContents(
-      history.slice(-MAX_TRANSCRIPT_MESSAGES),
-      emptyRegistry,
-      pendingShell,
-      [],
+    const earlierBlock = renderEarlierIntent(
       snapshot,
+      history.slice(-MAX_TRANSCRIPT_MESSAGES),
     );
-    const earlierBlock = contents[0]?.parts?.[0]?.text ?? '';
     expect(earlierBlock).toContain(
       '[1 of 7 — initial user request (earliest)]:',
     );
@@ -635,14 +634,9 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
       ],
     };
 
-    const contents = buildClassifierContents(
-      [userText('Recent follow-up')],
-      emptyRegistry,
-      pendingShell,
-      [],
-      untrustedSnapshot,
-    );
-    const earlierText = contents[0]?.parts?.[0]?.text ?? '';
+    const earlierText = renderEarlierIntent(untrustedSnapshot, [
+      userText('Recent follow-up'),
+    ]);
 
     expect(earlierText).not.toContain('RAW_LEAK');
     expect(earlierText).not.toContain('PURE_RAW_LEAK');
@@ -701,14 +695,9 @@ describe('extractEarlierUserIntent — security boundaries & sanitization', () =
         { ordinal: 1, text: 'Second constraint' },
       ],
     };
-    const contents = buildClassifierContents(
-      [userText('Recent turn')],
-      emptyRegistry,
-      pendingShell,
-      [],
-      duplicateOrdinalSnapshot,
-    );
-    const earlierText = contents[0]?.parts?.[0]?.text ?? '';
+    const earlierText = renderEarlierIntent(duplicateOrdinalSnapshot, [
+      userText('Recent turn'),
+    ]);
     expect(earlierText).toContain(
       '[1 of 2 — initial user request (earliest)]:',
     );
@@ -777,14 +766,10 @@ describe('extractEarlierUserIntent — strict entry and character budgets', () =
     expect(snapshot.entries[1].text).toContain('MSG3_RECENT_FOLLOWUP');
     expect(snapshot.entries[2].text).toContain('MSG4_NEWEST_REVOCATION');
 
-    const contents = buildClassifierContents(
-      history.slice(-MAX_TRANSCRIPT_MESSAGES),
-      emptyRegistry,
-      pendingShell,
-      [],
+    const earlierText = renderEarlierIntent(
       snapshot,
+      history.slice(-MAX_TRANSCRIPT_MESSAGES),
     );
-    const earlierText = contents[0]?.parts?.[0]?.text ?? '';
     expect(earlierText).toContain(
       '[... 1 earlier user message omitted between #1 and #3; do not assume earlier permissions remained unchanged ...]',
     );
