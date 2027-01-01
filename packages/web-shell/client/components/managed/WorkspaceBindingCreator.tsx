@@ -1334,6 +1334,7 @@ export function WorkspaceBindingCreator({
         const previous = selectedRef.current;
         const explicit =
           previous === requestedWorkspaceRef.current ||
+          (guardedWorkspaceRef && cwdEdited.current) ||
           isPersonalWorkerWorkspaceId(previous);
         if (previous) {
           try {
@@ -1441,7 +1442,15 @@ export function WorkspaceBindingCreator({
       }
     })();
     return () => abort.abort();
-  }, [binding, clientId, computeCopy, revision, t, workspaceRevision]);
+  }, [
+    binding,
+    clientId,
+    computeCopy,
+    guardedWorkspaceRef,
+    revision,
+    t,
+    workspaceRevision,
+  ]);
 
   const modeScope = JSON.stringify([
     provider.storageKey,
@@ -2070,8 +2079,11 @@ export function WorkspaceBindingCreator({
     [items, onSelectWorkspace],
   );
 
+  // The initial dot is provisional. An edited directory survives a refresh.
   const needsDirectoryConfirmation =
-    !loading && !unconfirmedRetention && cwdRelative !== defaultCwd;
+    loading || unconfirmedRetention || !workspace
+      ? cwdEdited.current
+      : cwdRelative !== defaultCwd;
   useImperativeHandle<string | null, string | null>(
     guardedWorkspaceRef,
     () => (needsDirectoryConfirmation ? selected : null),
@@ -2117,15 +2129,23 @@ export function WorkspaceBindingCreator({
       })
       .catch((failure: unknown) => {
         if (abort.signal.aborted) return;
+        setError(`${t('managed.workspaceLoadFailed')} ${message(failure)}`);
+        const keepDirectory = guardedWorkspaceRef && needsDirectoryConfirmation;
+        if (keepDirectory && workspaceId !== selected) {
+          handledWorkspaceRequest.current = selected;
+          onSelectWorkspace?.(selected);
+          return;
+        }
+        if (!keepDirectory) {
+          cwdEdited.current = false;
+          setCwdRelative('.');
+          setSelected(workspaceId);
+        }
         handledWorkspaceRequest.current = workspaceId;
         setUnconfirmedRetention(undefined);
-        cwdEdited.current = false;
-        setCwdRelative('.');
-        setSelected(workspaceId);
         setItems((current) =>
           current.filter((item) => item.workspaceId !== workspaceId),
         );
-        setError(`${t('managed.workspaceLoadFailed')} ${message(failure)}`);
       })
       .finally(() => {
         if (!abort.signal.aborted) setSelectingWorkspace(false);
@@ -2141,6 +2161,10 @@ export function WorkspaceBindingCreator({
     binding,
     clientId,
     choose,
+    guardedWorkspaceRef,
+    needsDirectoryConfirmation,
+    onSelectWorkspace,
+    selected,
     t,
   ]);
 
