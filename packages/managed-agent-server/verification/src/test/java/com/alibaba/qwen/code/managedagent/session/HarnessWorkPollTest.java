@@ -560,6 +560,29 @@ class HarnessWorkPollTest {
     }
 
     @Test
+    void lifecycleReoffersOccupySlotsUntilAReservationLeaves() throws Exception {
+        var held = new ArrayList<Claim>();
+        for (int i = 0; i < 8; i++) {
+            held.add(new Claim(claim("held-" + i, 1).placement(), 99, false));
+        }
+        var next = placement("ninth", 1);
+        var lifecycle = new LifecycleClaim("close", "CLOSE", 1, "worker", 2);
+        when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(held);
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(new Candidate(next, false, lifecycle)));
+        when(placements.claimForLifecycle(next, lifecycle, "pod-b", "boot-b"))
+                .thenReturn(new Claim(claim("ninth", 2).placement(), 99, false));
+
+        var full = work.poll("test-token", poll(8, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(full.claims()).hasSize(8).extracting(HarnessWorkPoll.ClaimOffer::sessionId).doesNotContain("ninth");
+        verify(placements, never()).findClaimCandidates(anyInt());
+
+        held.removeFirst();
+        var available = work.poll("test-token", poll(8, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(available.claims()).hasSize(8).extracting(HarnessWorkPoll.ClaimOffer::sessionId).contains("ninth");
+        verify(placements).claimForLifecycle(next, lifecycle, "pod-b", "boot-b");
+    }
+
+    @Test
     void reoffersLiveClaimsThenClaimsOldestDemandWithinFreeSlots() throws Exception {
         var held = claim("held", 4);
         var live = placement("live", 2);
