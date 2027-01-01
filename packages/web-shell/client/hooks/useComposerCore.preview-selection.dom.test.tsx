@@ -35,6 +35,8 @@ let latest: UseComposerCoreReturn;
 
 async function mount(
   options: {
+    coarse?: boolean;
+    persistFileReferences?: boolean;
     shellModeEnabled?: boolean;
     commands?: Array<{ name: string; description: string }>;
   } = {},
@@ -42,7 +44,8 @@ async function mount(
   const onSubmit = vi.fn();
   const notices: Array<{ tone: 'warning' | 'error'; message: string }> = [];
   const mounted = await mountComposerHarness({
-    coarse: false,
+    coarse: options.coarse ?? false,
+    persistFileReferences: options.persistFileReferences,
     sessionId: 'session-a',
     atWorkspaceCwd: workspace,
     shellModeEnabled: options.shellModeEnabled,
@@ -189,6 +192,68 @@ it('does not resurrect a preview chip removed while browsing history', async () 
   expect(latest.getText()).toBe('Make it green');
   expect(latest.composerTags).toEqual([]);
 });
+
+it.each(['add', 'remove', 'replace'] as const)(
+  'persists a preview tag change while browsing history without saving the recalled text (%s)',
+  async (change) => {
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspace),
+      JSON.stringify(['Older prompt']),
+    );
+    const file = { id: 'file:notes', kind: 'file' as const, value: 'notes.md' };
+    const options = { persistFileReferences: true };
+    const { container } = await mount(options);
+    act(() => {
+      latest.setText('Original draft');
+      latest.addTags(change === 'add' ? [file] : [file, previewTag]);
+    });
+    act(() => pressHistoryKey(container, 'ArrowUp'));
+    expect(latest.getText()).toBe('Older prompt');
+    const updated = {
+      ...previewTag,
+      serialized: '[Web Preview Element]\n#save v2',
+    };
+    act(() => {
+      if (change === 'remove') latest.removeTopTag(previewTag.id);
+      else latest.addTags([updated]);
+    });
+    expect(latest.composerTags).toEqual(change === 'remove' ? [] : [updated]);
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    unmountComposerMount();
+    await mount(options);
+    expect(latest.getText()).toBe('Original draft');
+    expect(latest.composerTags).toEqual(
+      change === 'remove' ? [file] : [file, updated],
+    );
+  },
+);
+
+it.each([false, true])(
+  'saves the edited message when a preview request is appended during history recall (coarse=%s)',
+  async (coarse) => {
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspace),
+      JSON.stringify(['Older prompt']),
+    );
+    const { container } = await mount({ coarse });
+    act(() => latest.setText('Original draft'));
+    act(() => {
+      if (coarse) latest.pressEditingKey('up');
+      else pressHistoryKey(container, 'ArrowUp');
+    });
+    expect(latest.getText()).toBe('Older prompt');
+    act(() => {
+      latest.addTags([previewTag]);
+      latest.insertText('\nMake it green', { position: 'end' });
+    });
+    expect(latest.getText()).toBe('Older prompt\nMake it green');
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    unmountComposerMount();
+    await mount({ coarse });
+    expect(latest.getText()).toBe('Older prompt\nMake it green');
+    expect(latest.composerTags).toEqual([previewTag]);
+  },
+);
 
 it('keeps serialized preview blocks out of prompt history', async () => {
   const { onSubmit } = await mount();

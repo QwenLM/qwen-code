@@ -2710,35 +2710,25 @@ export function useComposerCore(
     };
   }, [resetImageIngestion]);
   function referenceDraft(
-    view: EditorView | null,
+    draft: ComposerDraftContent = readDraftContentRef.current(),
   ): Omit<StoredComposerReferenceDraft, 'text'> | undefined {
     const persistFiles = persistFileReferencesRef.current;
-    const persistCustom = view && parseUserMessageContentRef.current;
-    const suppressSessionSuggestion = suppressSuggestionRef.current;
-    const valueIndices = previewValueIndices(
-      view?.state.doc.toString() ?? mobileTextRef.current,
-      previewTextsRef.current,
-    );
-    const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
-    const tags = composerTagsRef.current;
+    const persistCustom = viewRef.current && parseUserMessageContentRef.current;
+    const { inlineTags, tags, pendingCustomReferences: pending } = draft;
     if (
       !persistFiles &&
       !persistCustom &&
-      !suppressSessionSuggestion &&
-      !valueIndices &&
-      !codexDraft.hasCodexReference({ tags, inlineTags }) &&
+      !draft.suppressSessionSuggestion &&
+      !draft.previewValueIndices &&
+      !codexDraft.hasCodexReference(draft) &&
       !codexDraft.hasPreviewTag(tags)
     )
       return undefined;
-    const pending =
-      sharedDraftRef.current?.session.content.pendingCustomReferences;
-    const pendingText = pending?.changes
-      ? (view?.state.doc.toString() ?? '')
-      : '';
+    const pendingText = pending?.changes ? draft.text : '';
     return {
-      suppressSessionSuggestion: suppressSessionSuggestion || undefined,
-      previewValueIndices: valueIndices,
-      ...codexDraft.normalizeDraftTags({ inlineTags, tags }, persistFiles),
+      suppressSessionSuggestion: draft.suppressSessionSuggestion || undefined,
+      previewValueIndices: draft.previewValueIndices,
+      ...codexDraft.normalizeDraftTags(draft, persistFiles),
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
           ? [
@@ -3032,14 +3022,11 @@ export function useComposerCore(
       if (historyBrowseActiveRef.current || searchModeRef.current) {
         return false;
       }
-      const currentView = viewRef.current;
-      const text = currentView
-        ? currentView.state.doc.toString()
-        : mobileTextRef.current;
+      const draft = readDraftContentRef.current();
       saveComposerDraft(
         draftIdentityRef.current.storageKey,
-        text,
-        referenceDraft(currentView),
+        draft.text,
+        referenceDraft(draft),
       );
       qRef.current.persistReplyQuotes();
       return true;
@@ -3525,25 +3512,34 @@ export function useComposerCore(
       tags: composerTagsRef.current,
       replyQuotes: quoteState.replyQuotesRef.current,
       inputAnnotations: restoredInputAnnotationsRef.current,
+      pendingCustomReferences:
+        sharedDraftRef.current?.session.content.pendingCustomReferences,
     };
   };
   publishDraftContentRef.current = () => {
     const shared = sharedDraftRef.current;
     if (
       applyingSharedDraftRef.current ||
-      historyBrowseActiveRef.current ||
       !shared ||
       shared.session.key !== draftIdentityRef.current.storageKey
     )
       return;
+    if (historyBrowseActiveRef.current) {
+      // Preview tags stay editable while the editor shows a recalled message.
+      const parked = shared.session.content;
+      const previews = codexDraft.keepPreviewTags(composerTagsRef.current);
+      if (sameComposerTags(codexDraft.keepPreviewTags(parked.tags), previews))
+        return;
+      const draft = {
+        ...parked,
+        tags: [...codexDraft.withoutPreviewTags(parked.tags), ...previews],
+      };
+      shared.session.setContent(draft, shared.listener);
+      saveComposerDraft(shared.session.key, draft.text, referenceDraft(draft));
+      return;
+    }
     shared.showingMigratedHistory = false;
-    shared.session.setContent(
-      {
-        ...readDraftContentRef.current(),
-        pendingCustomReferences: shared.session.content.pendingCustomReferences,
-      },
-      shared.listener,
-    );
+    shared.session.setContent(readDraftContentRef.current(), shared.listener);
   };
   publishDraftIngestionRef.current = () => {
     const shared = sharedDraftRef.current;
@@ -5455,7 +5451,7 @@ export function useComposerCore(
       })
     )
       setShellMode(false);
-    const previousReferences = referenceDraft(view);
+    const previousReferences = referenceDraft();
     const keepUploads = sharedDraftRef.current?.session.isShared;
     if (draftStorageChanged) {
       cancelDeferredDraftReferences();
@@ -5683,7 +5679,7 @@ export function useComposerCore(
         adoptUnscopedInMemoryDraft ||
           suppressSuggestionRef.current ||
           previousReferences?.previewValueIndices
-          ? referenceDraft(view)
+          ? referenceDraft()
           : undefined,
       );
     }
@@ -6191,6 +6187,7 @@ export function useComposerCore(
         }
       }
       if (!skipInsert) {
+        historyBrowseActiveRef.current = false;
         view.dispatch({
           changes: { from: insertFrom, to: insertTo, insert },
           selection: { anchor: insertFrom + insert.length },

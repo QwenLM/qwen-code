@@ -651,9 +651,10 @@ export function createDaemonSessionActions({
       options?.suppressInputHistory ||
       hasPossibleTablePreview(text) ||
       hasPossibleTablePreview(options?.submittedPrompt ?? '') ||
-      options?.inputAnnotations?.some(
-        (annotation) => annotation?.reference?.kind === 'table-selection',
-      )
+      options?.inputAnnotations?.some((annotation) => {
+        const kind = annotation?.reference?.kind;
+        return kind === 'table-selection' || kind === 'preview-selection';
+      })
     ) {
       promptRequest['suppressInputHistory'] = true;
     }
