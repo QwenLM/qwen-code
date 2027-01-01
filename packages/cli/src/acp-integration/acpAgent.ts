@@ -19402,7 +19402,12 @@ class QwenAgent implements Agent {
           await registerDesktopProjectTool(config, { deferSetTools: true }),
         );
         if (subChanged || desktopChanged) {
-          await config.getLlmClient().setTools();
+          const llmClient = config.getLlmClient();
+          await llmClient.setTools();
+          if (subChanged) {
+            await llmClient.refreshStartupContextReminder?.();
+            await llmClient.refreshSystemInstruction?.();
+          }
         }
       } else {
         await registerCreateSubSessionTool(config);

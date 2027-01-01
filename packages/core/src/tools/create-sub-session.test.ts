@@ -164,6 +164,16 @@ describe('CreateSubSessionTool on a linked daemon', () => {
 });
 
 describe('CreateSubSessionTool', () => {
+  it('advertises persistent ownership within the deferred catalog limit', () => {
+    const tool = new CreateSubSessionTool(makeConfig());
+    const hint = tool.description.split('\n')[0];
+    expect(tool.alwaysListsWhenToUse).toBe(true);
+    expect(hint.length).toBeLessThanOrEqual(160);
+    expect(hint).toContain('Prefer create_sub_session');
+    expect(hint).toContain('stacked worktrees');
+    expect(tool.description).toContain('one owner per PR');
+  });
+
   it.each(['first-turn', 'sent'] as const)(
     'reports the local checkout for %s',
     async (completion) => {
