@@ -99,14 +99,20 @@ function mkPre(
   root: string,
   blockers: Blk[],
   branch: string | null = null,
-  [dirtyCount, untrackedCount, unpushedCount] = [0, 0, 0],
+  [dirtyCount, untrackedCount, unpushedCount, ignoredCount] = [0, 0, 0, 0],
   linked = false,
   alreadyRemoved?: true,
 ) {
   const ov = blockers.length > 0 && blockers.every((b) => b.overridable);
   const a = { isLinkedWorktree: linked, canonicalRoot: root, branch };
   const b = { canRemove: linked && !blockers.length, forceOverridable: ov };
-  const c = { blockers, dirtyCount, untrackedCount, unpushedCount };
+  const c = {
+    blockers,
+    dirtyCount,
+    untrackedCount,
+    unpushedCount,
+    ignoredCount,
+  };
   return { ...a, ...b, ...c, ...(alreadyRemoved ? { alreadyRemoved } : {}) };
 }
 function rGit(l: Layout, dl: number) {
@@ -372,8 +378,20 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
   }
   if (nested || (await hasNestedRepo(t)))
     bs.push(blk('worktree_nested_repository'));
-  const dMsg = `${dirty} modified, ${untracked} untracked`;
-  if (dirty || untracked) bs.push(blk('worktree_dirty', true, dMsg));
+  const ig = await g
+    .w(
+      'ls-files',
+      '--others',
+      '--ignored',
+      '--exclude-standard',
+      '--directory',
+      '-z',
+    )
+    .catch(() => null);
+  if (ig === null) bs.push(blk('worktree_scope_invalid'));
+  const ignored = ig ? ig.split('\0').filter(Boolean).length : 0;
+  const dMsg = `${dirty} modified, ${untracked} untracked, ${ignored} ignored`;
+  if (dirty || untracked || ignored) bs.push(blk('worktree_dirty', true, dMsg));
   const branch = br || null;
   let unpushed = 0;
   if (head) {
@@ -394,7 +412,7 @@ async function evalPreflight(t: string, mid: string, rs: Roots, dl: number) {
   }
   if (isReply(await loadLayout(t, rs, dl, l.identity)))
     bs.push(blk('worktree_scope_invalid'));
-  const pre = mkPre(t, bs, branch, [dirty, untracked, unpushed], true);
+  const pre = mkPre(t, bs, branch, [dirty, untracked, unpushed, ignored], true);
   return { pre, layout: l };
 }
 
@@ -416,8 +434,20 @@ async function handleRemove(p: Req, rs: Roots, dl: number) {
   const b = pre.blockers.find((x) => !x.overridable) ?? ov;
   if (b || !l) {
     const e = b ?? blk('worktree_not_linked');
-    const { blockers, dirtyCount, untrackedCount, unpushedCount } = pre;
-    const det = { blockers, dirtyCount, untrackedCount, unpushedCount };
+    const {
+      blockers,
+      dirtyCount,
+      untrackedCount,
+      unpushedCount,
+      ignoredCount,
+    } = pre;
+    const det = {
+      blockers,
+      dirtyCount,
+      untrackedCount,
+      unpushedCount,
+      ignoredCount,
+    };
     return fail(409, e.code, det, e.message);
   }
   return withLock(l.commonDir, async () => {

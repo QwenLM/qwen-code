@@ -57,6 +57,7 @@ function listUntrackedPaths(
   root: string,
   index: string,
   gitDir: string,
+  commonDir: string,
   timeout: number,
   signal: AbortSignal,
 ) {
@@ -73,6 +74,8 @@ function listUntrackedPaths(
         ...NO_EXEC_CONFIG,
         '-c',
         `core.hooksPath=${devNull}`,
+        '-c',
+        'core.multiPackIndex=false',
         'ls-files',
         '--others',
         '--exclude-standard',
@@ -83,7 +86,10 @@ function listUntrackedPaths(
       ],
       {
         cwd: root,
-        env: sanitizedGitEnv({ GIT_INDEX_FILE: index, GIT_COMMON_DIR: gitDir }),
+        env: sanitizedGitEnv({
+          GIT_INDEX_FILE: index,
+          GIT_COMMON_DIR: commonDir,
+        }),
         windowsHide: true,
         detached,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -305,35 +311,64 @@ async function inspect(
     await copyIndex(layout.gitDir, index, signal);
     // Read Git state through a private git-dir overlay so swapped `.git/config`
     // files or worktree `.gitattributes` can never load filter drivers mid-run.
+    // For linked worktrees, split `git` and `common` overlays so both
+    // `gitDir/reftable` (HEAD) and `commonDir/reftable` (branches) stay reachable.
     const gitDir = join(temp, 'git');
-    await mkdir(join(gitDir, 'info'), { recursive: true, mode: 0o700 });
+    const commonDir =
+      layout.kind === 'linked-worktree' ? join(temp, 'common') : gitDir;
+    await mkdir(join(commonDir, 'info'), { recursive: true, mode: 0o700 });
+    if (commonDir !== gitDir) {
+      await mkdir(gitDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(gitDir, 'commondir'), '../common\n', {
+        mode: 0o600,
+      });
+    }
     await linkPrivateEntry(
       join(layout.commonDir, 'objects'),
-      join(gitDir, 'objects'),
+      join(commonDir, 'objects'),
       'dir',
     );
     await linkPrivateEntry(
       join(layout.commonDir, 'refs'),
-      join(gitDir, 'refs'),
+      join(commonDir, 'refs'),
       'dir',
     );
-    for (const optional of [
-      'packed-refs',
-      'shallow',
-      'info/exclude',
-    ] as const) {
+    for (const optional of ['shallow', 'info/exclude'] as const) {
       if (await lstatOptional(join(layout.commonDir, optional))) {
         await linkPrivateEntry(
           join(layout.commonDir, optional),
-          join(gitDir, optional),
+          join(commonDir, optional),
           'file',
         );
       }
     }
-    if (layout.reftableDir) {
+    if (await lstatOptional(join(layout.commonDir, 'packed-refs'))) {
       await linkPrivateEntry(
-        layout.reftableDir,
+        join(layout.commonDir, 'packed-refs'),
+        join(commonDir, 'packed-refs'),
+        'file',
+      );
+    } else {
+      await writeFile(join(commonDir, 'packed-refs'), '', { mode: 0o600 });
+    }
+    if (layout.commonReftableDir) {
+      await linkPrivateEntry(
+        layout.commonReftableDir,
+        join(commonDir, 'reftable'),
+        'dir',
+      );
+    }
+    if (commonDir !== gitDir && layout.worktreeReftableDir) {
+      await linkPrivateEntry(
+        layout.worktreeReftableDir,
         join(gitDir, 'reftable'),
+        'dir',
+      );
+    }
+    if (commonDir !== gitDir && layout.worktreeRefsDir) {
+      await linkPrivateEntry(
+        layout.worktreeRefsDir,
+        join(gitDir, 'refs'),
         'dir',
       );
     }
@@ -407,7 +442,7 @@ async function inspect(
       }
     }
     await writeFile(
-      join(gitDir, 'config'),
+      join(commonDir, 'config'),
       '[core]\n\trepositoryformatversion = 1\n\tfilemode = true\n\tbare = false\n' +
         carried.join('\n') +
         (carried.length ? '\n' : '') +
@@ -423,7 +458,7 @@ async function inspect(
       ? infoAttributes.toString('utf8')
       : '';
     await writeFile(
-      join(gitDir, 'info', 'attributes'),
+      join(commonDir, 'info', 'attributes'),
       `${repoInfoAttributes.endsWith('\n') || !repoInfoAttributes ? repoInfoAttributes : repoInfoAttributes + '\n'}* -filter\n`,
       { mode: 0o600 },
     );
@@ -438,11 +473,11 @@ async function inspect(
           '-c',
           `core.hooksPath=${devNull}`,
           '-c',
+          'core.multiPackIndex=false',
+          '-c',
           'core.untrackedCache=false',
           '-c',
           'core.splitIndex=false',
-          '-c',
-          'diff.autoRefreshIndex=false',
           ...args,
           '--',
           '.',
@@ -455,7 +490,7 @@ async function inspect(
           signal,
           env: sanitizedGitEnv({
             GIT_INDEX_FILE: index,
-            GIT_COMMON_DIR: gitDir,
+            GIT_COMMON_DIR: commonDir,
           }),
         },
       );
@@ -469,6 +504,8 @@ async function inspect(
         '--no-pager',
         '--no-optional-locks',
         ...NO_EXEC_CONFIG,
+        '-c',
+        'core.multiPackIndex=false',
         'ls-files',
         '--cached',
         '-z',
@@ -478,7 +515,10 @@ async function inspect(
         maxBytes: MAX_STATUS_STDOUT_BYTES,
         timeout: deadline - Date.now(),
         signal,
-        env: sanitizedGitEnv({ GIT_INDEX_FILE: index, GIT_COMMON_DIR: gitDir }),
+        env: sanitizedGitEnv({
+          GIT_INDEX_FILE: index,
+          GIT_COMMON_DIR: commonDir,
+        }),
       },
     );
     const cachedPaths = cachedBytes.toString('utf8').split('\0');
@@ -497,7 +537,14 @@ async function inspect(
         '--ignore-submodules=all',
         '--renames',
       ),
-      listUntrackedPaths(root, index, gitDir, deadline - Date.now(), signal),
+      listUntrackedPaths(
+        root,
+        index,
+        gitDir,
+        commonDir,
+        deadline - Date.now(),
+        signal,
+      ),
     ]);
     if (statusBytes.at(-1) !== 0) throw new Error();
     const headerEnd = statusBytes.indexOf(0);

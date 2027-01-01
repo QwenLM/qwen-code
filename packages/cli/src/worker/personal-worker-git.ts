@@ -361,7 +361,12 @@ export async function runPersonalWorkerWorkspaceGit(options: {
       const readerFn = options.read ?? readWorkspaceGit;
       let gitResult: Record<string, unknown>;
       try {
-        await scanPersonalWorkerGitConfig(beforeLayout, deadline);
+        if (beforeLayout.kind === 'linked-worktree') {
+          await scanPersonalWorkerGitConfig(beforeLayout, deadline, undefined, {
+            worktreeFilesOnly: true,
+            allowNeutralizedCommonWorktreeKeys: true,
+          });
+        }
         const readResult = await readerFn(repoRoot, query, deadline, {
           allowOverriddenHooksPath: true,
           allowOfflinePartialClone: true,
@@ -428,7 +433,7 @@ export async function runPersonalWorkerWorkspaceGit(options: {
         error instanceof Error && 'code' in error
           ? (error as { code?: unknown }).code
           : undefined;
-      if (isTransientFsCode(code)) {
+      if (code === 'workspace_git_unavailable' || isTransientFsCode(code)) {
         return envelopeError(clientVersion, 'workspace_git_unavailable');
       }
       return envelopeError(clientVersion, 'workspace_git_scope_invalid');

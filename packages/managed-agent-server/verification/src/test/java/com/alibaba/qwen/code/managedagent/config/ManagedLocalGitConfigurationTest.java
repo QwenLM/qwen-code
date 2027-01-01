@@ -76,6 +76,9 @@ class ManagedLocalGitConfigurationTest {
         for (var entry : List.of(start, retry, refs)) {
             assertThat(combined.verify(entry, Map.of())).isFalse();
         }
+        for (String operation : List.of("fetch", "pull", "switchLocalBranch", "setUpstream", "push", "createPr", "unknown")) {
+            assertThat(combined.verify(new Entry("t", "a", "4", 1, "running", Map.of(), operation), Map.of())).isFalse();
+        }
         verify(job).verify(start, Map.of());
         verify(job).verify(retry, Map.of());
         verify(checkout).verify(refs, Map.of());
@@ -128,7 +131,9 @@ class ManagedLocalGitConfigurationTest {
         refs.put("git-index-operations", "preview,refs,createBranch");
         assertThat(Scope.from(refs).authorizedIndexVersion(binding, "physical", "actor", locator, "createBranch")).isOne();
         assertThat(Scope.from(refs).authorizedIndexVersion(binding, "physical", "actor", locator, "setRemote")).isZero();
-        for (String invalid : new String[]{"stage", "preview,clone", "preview,*", "preview,preview", "preview,createBranch", "preview,refs,switchBranch"}) {
+        for (String invalid : new String[]{"stage", "preview,clone", "preview,*", "preview,preview", "preview,createBranch",
+                "preview,refs,switchBranch", "preview,refs,fetch", "preview,refs,pull", "preview,refs,switchLocalBranch",
+                "preview,refs,setUpstream", "preview,refs,push", "preview,refs,createPr"}) {
             var unsupported = new HashMap<>(options);
             unsupported.put("git-index-operations", invalid);
             assertThat(Scope.from(unsupported)).isNull();

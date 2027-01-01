@@ -7,23 +7,28 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { devNull, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  PersonalWorkerGitBudgetError,
   PersonalWorkerGitConfigError,
   resolvePersonalWorkerGitLayout,
   scanPersonalWorkerGitConfig,
 } from './personal-worker-git-layout.js';
 
 const tempDirs: string[] = [];
+const toGitPath = (p: string): string => p.replaceAll('\\', '/');
 
 function createTempDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -51,8 +56,12 @@ function git(cwd: string, ...args: string[]): string {
         ...(process.env['SYSTEMROOT']
           ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
           : {}),
+        HOME: devNull,
+        XDG_CONFIG_HOME: devNull,
         GIT_CONFIG_NOSYSTEM: '1',
         GIT_CONFIG_GLOBAL: devNull,
+        GIT_AUTHOR_DATE: '1700000000 +0000',
+        GIT_COMMITTER_DATE: '1700000000 +0000',
       },
     },
   );
@@ -106,7 +115,8 @@ describe('personal-worker-git-layout', () => {
       mainRepoRoot: mainRepo,
       gitDir: commonDir,
       commonDir,
-      reftableDir: undefined,
+      commonReftableDir: undefined,
+      worktreeReftableDir: undefined,
     });
 
     const wtLayout = await resolvePersonalWorkerGitLayout(
@@ -120,7 +130,8 @@ describe('personal-worker-git-layout', () => {
       mainRepoRoot: mainRepo,
       gitDir,
       commonDir,
-      reftableDir: undefined,
+      commonReftableDir: undefined,
+      worktreeReftableDir: undefined,
     });
 
     // Cross-allowedRoots linked worktree: main under rootA, worktree under rootB.
@@ -164,9 +175,15 @@ describe('personal-worker-git-layout', () => {
     });
   });
 
-  it('keeps identity stable across sibling worktree commits and skips loose-object bucket recursion', async () => {
-    const parent = createTempDir('pw-layout-concurrent-');
-    const { mainRepo, wtPath, commonDir } = initMainWithWorktree(parent);
+  it('keeps identity stable across sibling worktree commits and tolerates fsmonitor socket, worktree modules, and loose-object bucket entries', async () => {
+    // Use short /tmp path on POSIX so Unix socket sun_path stays well under macOS 104-byte limit.
+    const parent =
+      process.platform === 'win32'
+        ? createTempDir('pw-layout-concurrent-')
+        : realpathSync(mkdtempSync('/tmp/pw-git-'));
+    if (process.platform !== 'win32') tempDirs.push(parent);
+    const { mainRepo, wtPath, commonDir, gitDir } =
+      initMainWithWorktree(parent);
     const siblingWt = join(parent, 'wt-2');
     git(
       mainRepo,
@@ -179,7 +196,7 @@ describe('personal-worker-git-layout', () => {
       'HEAD',
     );
 
-    // Seed a loose-object bucket with many entries to ensure buckets are not recursively walked.
+    // Seed a loose-object bucket with regular entries to verify benign bucket entries pass.
     const bucketDir = join(commonDir, 'objects', 'ab');
     mkdirSync(bucketDir, { recursive: true });
     for (let i = 0; i < 300; i++) {
@@ -189,39 +206,90 @@ describe('personal-worker-git-layout', () => {
       );
     }
 
-    const before = await resolvePersonalWorkerGitLayout(
-      wtPath,
-      [parent],
-      deadline(),
-    );
+    // Legitimate linked worktree with initialized submodule (>2,000 files or symlink inside gitDir/modules)
+    // and optional Git fsmonitor--daemon Unix socket must be accepted (pins C4).
+    const modDir = join(gitDir, 'modules', 'sub', 'objects');
+    mkdirSync(modDir, { recursive: true });
+    for (let i = 0; i < 2050; i++) {
+      writeFileSync(join(modDir, `f${i}`), 'x');
+    }
+    if (process.platform !== 'win32') {
+      symlinkSync(
+        join(modDir, 'f0'),
+        join(gitDir, 'modules', 'sub', 'hook-link'),
+      );
+    }
+    const ipcPath = join(gitDir, 'fsmonitor--daemon.ipc');
+    let ipcServer: ReturnType<typeof createServer> | undefined;
+    if (process.platform !== 'win32') {
+      ipcServer = createServer();
+      await new Promise<void>((resolve, reject) => {
+        ipcServer!.once('error', reject);
+        ipcServer!.listen(ipcPath, () => resolve());
+      });
+    }
 
-    // Sibling worktree and main repo both commit and pack refs, mutating commonDir mtimes.
-    writeFileSync(join(siblingWt, 'sibling.txt'), 'sibling commit\n');
-    git(siblingWt, 'add', 'sibling.txt');
-    git(siblingWt, 'commit', '-qm', 'sibling commit');
-    writeFileSync(join(mainRepo, 'main.txt'), 'main commit\n');
-    git(mainRepo, 'add', 'main.txt');
-    git(mainRepo, 'commit', '-qm', 'main commit');
-    git(mainRepo, 'pack-refs', '--all');
+    try {
+      const before = await resolvePersonalWorkerGitLayout(
+        wtPath,
+        [parent],
+        deadline(),
+      );
 
-    const after = await resolvePersonalWorkerGitLayout(
-      wtPath,
-      [parent],
-      deadline(),
-    );
-    expect(after.identity).toBe(before.identity);
+      // Sibling worktree and main repo both commit, mutating commonDir mtimes (structure only).
+      writeFileSync(join(siblingWt, 'sibling.txt'), 'sibling commit\n');
+      git(siblingWt, 'add', 'sibling.txt');
+      git(siblingWt, 'commit', '-qm', 'sibling commit');
+      writeFileSync(join(mainRepo, 'main.txt'), 'main commit\n');
+      git(mainRepo, 'add', 'main.txt');
+      git(mainRepo, 'commit', '-qm', 'main commit');
 
-    // Security-critical file changes DO invalidate identity.
-    writeFileSync(join(commonDir, 'info', 'exclude'), '*.tmp\n');
-    const afterExclude = await resolvePersonalWorkerGitLayout(
-      wtPath,
-      [parent],
-      deadline(),
-    );
-    expect(afterExclude.identity).not.toBe(before.identity);
+      const after = await resolvePersonalWorkerGitLayout(
+        wtPath,
+        [parent],
+        deadline(),
+      );
+      expect(after.identity).toBe(before.identity);
+
+      // Security-critical file changes DO invalidate identity.
+      writeFileSync(join(commonDir, 'info', 'exclude'), '*.tmp\n');
+      const afterExclude = await resolvePersonalWorkerGitLayout(
+        wtPath,
+        [parent],
+        deadline(),
+      );
+      expect(afterExclude.identity).not.toBe(before.identity);
+
+      // Concurrent `git pack-refs` creating packed-refs after the read must also invalidate identity (pins R4-M2).
+      rmSync(join(commonDir, 'info', 'exclude'), { force: true });
+      const baseline = await resolvePersonalWorkerGitLayout(
+        wtPath,
+        [parent],
+        deadline(),
+      );
+      git(mainRepo, 'pack-refs', '--all');
+      const afterPackRefs = await resolvePersonalWorkerGitLayout(
+        wtPath,
+        [parent],
+        deadline(),
+      );
+      expect(afterPackRefs.identity).not.toBe(baseline.identity);
+    } finally {
+      if (ipcServer) {
+        await new Promise<void>((resolve) => ipcServer!.close(() => resolve()));
+      }
+    }
   });
 
-  it('rejects topology escapes: outside allowedRoots, back-pointer spoofing, bare repos, submodules, chaining, and alternates', async () => {
+  it('throws PersonalWorkerGitBudgetError on expired deadlines', async () => {
+    const parent = createTempDir('pw-layout-deadline-');
+    const { wtPath } = initMainWithWorktree(parent);
+    await expect(
+      resolvePersonalWorkerGitLayout(wtPath, [parent], Date.now() - 1),
+    ).rejects.toBeInstanceOf(PersonalWorkerGitBudgetError);
+  });
+
+  it('rejects topology escapes: outside allowedRoots, back-pointer spoofing, bare repos, submodules, chaining, uppercase object buckets, and alternates', async () => {
     const allowed = createTempDir('pw-layout-allow-');
     const outside = createTempDir('pw-layout-out-');
     const { mainRepo, wtPath, commonDir, gitDir } =
@@ -231,42 +299,51 @@ describe('personal-worker-git-layout', () => {
     const outSetup = initMainWithWorktree(outside);
     const escapingWt = join(allowed, 'escaping-wt');
     mkdirSync(escapingWt, { recursive: true });
-    writeFileSync(join(escapingWt, '.git'), `gitdir: ${outSetup.gitDir}\n`);
+    writeFileSync(
+      join(escapingWt, '.git'),
+      `gitdir: ${toGitPath(outSetup.gitDir)}\n`,
+    );
     await expect(
       resolvePersonalWorkerGitLayout(escapingWt, [allowed], deadline()),
     ).rejects.toThrow();
 
-    // 2. Relative escape outside allowedRoots.
+    // 2. Relative escape pointing to a real outside worktree gitDir (not ENOENT).
     const relEscape = join(allowed, 'rel-escape');
     mkdirSync(relEscape, { recursive: true });
     writeFileSync(
       join(relEscape, '.git'),
-      `gitdir: ../../../../../etc/.git/worktrees/x\n`,
+      `gitdir: ${toGitPath(relative(relEscape, outSetup.gitDir))}\n`,
     );
     await expect(
       resolvePersonalWorkerGitLayout(relEscape, [allowed], deadline()),
     ).rejects.toThrow();
 
-    // 3. Only mainRepo/.git (not mainRepoRoot) in allowedRoots.
+    // 3. Only mainRepo/.git or worktree gitDir (not mainRepoRoot) in allowedRoots.
     await expect(
       resolvePersonalWorkerGitLayout(wtPath, [commonDir, wtPath], deadline()),
+    ).rejects.toThrow();
+    await expect(
+      resolvePersonalWorkerGitLayout(wtPath, [wtPath, gitDir], deadline()),
     ).rejects.toThrow();
 
     // 4. Back-pointer spoofing: fake worktree points at wtPath's legitimate gitDir.
     const spoofedWt = join(allowed, 'spoofed-wt');
     mkdirSync(spoofedWt, { recursive: true });
-    writeFileSync(join(spoofedWt, '.git'), `gitdir: ${gitDir}\n`);
+    writeFileSync(join(spoofedWt, '.git'), `gitdir: ${toGitPath(gitDir)}\n`);
     await expect(
       resolvePersonalWorkerGitLayout(spoofedWt, [allowed], deadline()),
     ).rejects.toThrow();
 
     // 5. Tampered <gitDir>/gitdir pointing elsewhere.
-    const origGitdir = `${wtPath}/.git\n`;
-    writeFileSync(join(gitDir, 'gitdir'), `${spoofedWt}/.git\n`);
+    const origGitdir = readFileSync(join(gitDir, 'gitdir'), 'utf8');
+    writeFileSync(join(gitDir, 'gitdir'), `${toGitPath(spoofedWt)}/.git\n`);
     await expect(
       resolvePersonalWorkerGitLayout(wtPath, [allowed], deadline()),
     ).rejects.toThrow();
     writeFileSync(join(gitDir, 'gitdir'), origGitdir);
+    await expect(
+      resolvePersonalWorkerGitLayout(wtPath, [allowed], deadline()),
+    ).resolves.toMatchObject({ kind: 'linked-worktree' });
 
     // 6. Bare repo worktree (basename(commonDir) !== '.git').
     const bare = join(allowed, 'mirror.git');
@@ -285,7 +362,7 @@ describe('personal-worker-git-layout', () => {
     writeFileSync(join(subModDir, 'HEAD'), 'ref: refs/heads/main\n');
     const subWork = join(allowed, 'sub');
     mkdirSync(subWork, { recursive: true });
-    writeFileSync(join(subWork, '.git'), `gitdir: ${subModDir}\n`);
+    writeFileSync(join(subWork, '.git'), `gitdir: ${toGitPath(subModDir)}\n`);
     await expect(
       resolvePersonalWorkerGitLayout(subWork, [allowed], deadline()),
     ).rejects.toThrow();
@@ -293,13 +370,16 @@ describe('personal-worker-git-layout', () => {
     // 8. .git file pointing directly to another repo's .git directory.
     const directAlias = join(allowed, 'direct-alias');
     mkdirSync(directAlias, { recursive: true });
-    writeFileSync(join(directAlias, '.git'), `gitdir: ${commonDir}\n`);
+    writeFileSync(
+      join(directAlias, '.git'),
+      `gitdir: ${toGitPath(commonDir)}\n`,
+    );
     await expect(
       resolvePersonalWorkerGitLayout(directAlias, [allowed], deadline()),
     ).rejects.toThrow();
 
     // 9. commonDir/commondir chaining.
-    writeFileSync(join(commonDir, 'commondir'), `${bare}\n`);
+    writeFileSync(join(commonDir, 'commondir'), `${toGitPath(bare)}\n`);
     await expect(
       resolvePersonalWorkerGitLayout(wtPath, [allowed], deadline()),
     ).rejects.toThrow();
@@ -307,6 +387,24 @@ describe('personal-worker-git-layout', () => {
       resolvePersonalWorkerGitLayout(mainRepo, [allowed], deadline()),
     ).rejects.toThrow();
     rmSync(join(commonDir, 'commondir'));
+
+    // 9b. Uppercase loose-object bucket directory (objects/EF) rejected to prevent case-insensitive FS bypass (pins C2).
+    const upperBucketName =
+      ['AB', 'CD', 'EF', 'FA', 'FB'].find(
+        (b) =>
+          !existsSync(join(commonDir, 'objects', b.toLowerCase())) &&
+          !existsSync(join(commonDir, 'objects', b)),
+      ) ?? 'FE';
+    const upperBucket = join(commonDir, 'objects', upperBucketName);
+    mkdirSync(upperBucket, { recursive: true });
+    writeFileSync(
+      join(upperBucket, '0123456789abcdef0123456789abcdef012345'),
+      'x',
+    );
+    await expect(
+      resolvePersonalWorkerGitLayout(wtPath, [allowed], deadline()),
+    ).rejects.toThrow();
+    rmSync(upperBucket, { recursive: true, force: true });
 
     // 10. Alternates / http-alternates on both commonDir and gitDir.
     for (const altName of ['alternates', 'http-alternates']) {
@@ -326,24 +424,39 @@ describe('personal-worker-git-layout', () => {
       ).rejects.toThrow();
       rmSync(join(gitDir, 'objects'), { recursive: true, force: true });
     }
+
+    // 11. Fabricated worktree gitdir outside <commonDir>/worktrees/<name> even with valid commondir & back-pointer (pins M3/M16).
+    const fakeGitDir = join(allowed, 'fake-gitdir', 'worktrees', 'evil');
+    const fakeWt = join(allowed, 'fake-wt');
+    mkdirSync(fakeGitDir, { recursive: true });
+    mkdirSync(fakeWt, { recursive: true });
+    writeFileSync(join(fakeWt, '.git'), `gitdir: ${toGitPath(fakeGitDir)}\n`);
+    writeFileSync(join(fakeGitDir, 'commondir'), `${toGitPath(commonDir)}\n`);
+    writeFileSync(join(fakeGitDir, 'gitdir'), `${toGitPath(fakeWt)}/.git\n`);
+    writeFileSync(join(fakeGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    await expect(
+      resolvePersonalWorkerGitLayout(fakeWt, [allowed], deadline()),
+    ).rejects.toThrow();
   });
 
   it('rejects pointer syntax smuggling and oversized or invalid UTF-8 pointer files', async () => {
     const parent = createTempDir('pw-layout-syntax-');
     const { wtPath, gitDir } = initMainWithWorktree(parent);
+    const gitDirPosix = toGitPath(gitDir);
+    const parentPosix = toGitPath(parent);
     const badPointers = [
       '',
       'gitdir: ',
-      `gitdir: ${gitDir}\nextra\n`,
-      `gitdir: ${gitDir}\rextra`,
-      `gitdir: ${gitDir}\0extra`,
-      `gitdir: ${gitDir.replaceAll('/', '\\')}`,
-      `gitdir: ${parent}/main/../main/.git/worktrees/wt-1`,
-      'gitdir: ./../main/.git/worktrees/wt-1',
-      `gitdir: ${gitDir}/`,
+      `gitdir: ${gitDirPosix}\nextra\n`,
+      `gitdir: ${gitDirPosix}\rextra`,
+      `gitdir: ${gitDirPosix}\0extra`,
+      `gitdir: ${gitDirPosix.replaceAll('/', '\\')}`,
+      `gitdir: ${parentPosix}/main/../main/.git/worktrees/wt-1`,
+      'gitdir: ./../../../main/.git/worktrees/wt-1',
+      `gitdir: ${gitDirPosix}/`,
       `gitdir: ${'a'.repeat(9000)}`,
     ];
-    const orig = `gitdir: ${gitDir}\n`;
+    const orig = `gitdir: ${gitDirPosix}\n`;
     for (const bad of badPointers) {
       writeFileSync(join(wtPath, '.git'), bad);
       await expect(
@@ -487,7 +600,23 @@ describe('personal-worker-git-layout', () => {
           symlinkSync(secretFile, join(commonDir, 'packed-refs'));
         },
         ({ commonDir }) => {
+          rmSync(join(commonDir, 'objects', 'ab'), {
+            recursive: true,
+            force: true,
+          });
           symlinkSync(secretDir, join(commonDir, 'objects', 'ab'));
+        },
+        ({ commonDir }) => {
+          mkdirSync(join(commonDir, 'objects', 'ab'), { recursive: true });
+          symlinkSync(
+            secretFile,
+            join(
+              commonDir,
+              'objects',
+              'ab',
+              '0123456789abcdef0123456789abcdef012345',
+            ),
+          );
         },
       ];
 
@@ -574,11 +703,21 @@ describe('personal-worker-git-layout', () => {
       deadline(),
     );
     expect(layout.kind).toBe('linked-worktree');
-    expect(layout.reftableDir).toBe(join(layout.gitDir, 'reftable'));
+    expect(layout.commonReftableDir).toBe(join(layout.commonDir, 'reftable'));
+    expect(layout.worktreeReftableDir).toBe(join(layout.gitDir, 'reftable'));
 
     // Tampered gitDir/reftable/tables.list fails closed.
     const wtTables = join(layout.gitDir, 'reftable', 'tables.list');
+    const origWtTables = readFileSync(wtTables, 'utf8');
     writeFileSync(wtTables, '../escape.ref\n');
+    await expect(
+      resolvePersonalWorkerGitLayout(wtPath, [parent], deadline()),
+    ).rejects.toThrow();
+    writeFileSync(wtTables, origWtTables);
+
+    // Tampered commonDir/reftable/tables.list also fails closed.
+    const commonTables = join(layout.commonDir, 'reftable', 'tables.list');
+    writeFileSync(commonTables, '../escape.ref\n');
     await expect(
       resolvePersonalWorkerGitLayout(wtPath, [parent], deadline()),
     ).rejects.toThrow();
@@ -616,6 +755,10 @@ describe('personal-worker-git-layout', () => {
       '[diff]\n\texternal = echo pwned\n',
       '[diff "x"]\n\ttextconv = echo pwned\n',
       '[merge "evil"]\n\tdriver = echo pwned\n',
+      '[mailmap]\n\tfile = /dev/zero\n',
+      '[hook "evil"]\n\tcommand = echo pwned\n',
+      '[extensions]\n\trefStorage = files:///tmp/outside\n',
+      '[extensions]\n\tobjectFormat = custom\n',
     ];
     for (const content of unsafeEntries) {
       writeFileSync(join(gitDir, 'config.worktree'), content);
@@ -623,5 +766,35 @@ describe('personal-worker-git-layout', () => {
         scanPersonalWorkerGitConfig(layout, deadline()),
       ).rejects.toBeInstanceOf(PersonalWorkerGitConfigError);
     }
+
+    // Path A allows neutralized keys in commonDir/config.worktree while still blocking filters (pins R1-6 & Low #4).
+    writeFileSync(
+      join(gitDir, 'config.worktree'),
+      '[core]\n\tautocrlf = false\n',
+    );
+    writeFileSync(
+      join(layout.commonDir, 'config.worktree'),
+      '[core]\n\tsshCommand = ssh -i ~/.ssh/key\n\thooksPath = .husky/_\n',
+    );
+    await expect(
+      scanPersonalWorkerGitConfig(layout, deadline(), undefined, {
+        worktreeFilesOnly: true,
+        allowNeutralizedCommonWorktreeKeys: true,
+      }),
+    ).resolves.toBeUndefined();
+
+    writeFileSync(
+      join(layout.commonDir, 'config.worktree'),
+      '[filter "evil"]\n\tsmudge = echo pwned\n',
+    );
+    await expect(
+      scanPersonalWorkerGitConfig(layout, deadline()),
+    ).rejects.toBeInstanceOf(PersonalWorkerGitConfigError);
+    await expect(
+      scanPersonalWorkerGitConfig(layout, deadline(), undefined, {
+        worktreeFilesOnly: true,
+        allowNeutralizedCommonWorktreeKeys: true,
+      }),
+    ).rejects.toBeInstanceOf(PersonalWorkerGitConfigError);
   });
 });

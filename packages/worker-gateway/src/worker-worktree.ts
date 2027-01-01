@@ -38,8 +38,13 @@ export type WorktreeReq = {
 const CAP = 'workspace/worktree/1';
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const HEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
-const CNTS = ['dirtyCount', 'untrackedCount', 'unpushedCount'];
-const ZERO = { dirtyCount: 0, untrackedCount: 0, unpushedCount: 0 };
+const CNTS = ['dirtyCount', 'untrackedCount', 'unpushedCount', 'ignoredCount'];
+const ZERO = {
+  dirtyCount: 0,
+  untrackedCount: 0,
+  unpushedCount: 0,
+  ignoredCount: 0,
+};
 const L_BLK = {
   code: 'worktree_active_lease',
   overridable: false,

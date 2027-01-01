@@ -28,7 +28,10 @@ import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
-import { workspaceIdentity } from './personal-worker-git-legacy.js';
+import {
+  handleWorkspaceGit,
+  workspaceIdentity,
+} from './personal-worker-git-legacy.js';
 
 describe('personal worker workspace Git', () => {
   let temp: string;
@@ -146,11 +149,48 @@ describe('personal worker workspace Git', () => {
         ctx.skip(`git init lacks ${flag}`);
       }
       await writeFile(join(root, 'a.txt'), 'before\n');
-      git('add', 'a.txt');
+      await writeFile(join(root, 'b.txt'), 'stay\n');
+      git('add', 'a.txt', 'b.txt');
       git('commit', '-qm', name);
       await writeFile(join(root, 'a.txt'), 'after\n');
       expect(JSON.parse((await read()).body!)).toMatchObject({ changed: 1 });
       expect(JSON.parse((await read('diff')).body!).diff).toContain('+after');
+      if (name === 'reftable') {
+        const wt = join(temp, 'wt-reftable');
+        git('worktree', 'add', '-q', '-b', 'feat-rt', wt, 'HEAD');
+        await writeFile(join(wt, 'a.txt'), 'wt-after\n');
+        const { markerId: wtMarker } = await workspaceIdentity(wt);
+        const call = (op: 'status' | 'diff') =>
+          handleWorkspaceGit(
+            {
+              requestId: `rt-${op}`,
+              kind: 'WORKSPACE_GIT',
+              method: 'POST',
+              path: '/workspace-git',
+              headers: {},
+              body: JSON.stringify({
+                path: wt,
+                operation: op,
+                markerId: wtMarker,
+              }),
+            },
+            [temp],
+          );
+        const wtStatus = await call('status');
+        expect(wtStatus.status).toBe(200);
+        expect(wtStatus.body).toEqual({
+          branch: 'feat-rt',
+          changed: 1,
+          isWorktree: true,
+        });
+        const wtDiff = await call('diff');
+        expect(wtDiff.status).toBe(200);
+        expect((wtDiff.body as { diff?: string }).diff).toContain('+wt-after');
+        expect((wtDiff.body as { diff?: string }).diff).not.toContain(
+          'new file mode',
+        );
+        expect((wtDiff.body as { diff?: string }).diff).not.toContain('b.txt');
+      }
     });
   }
   it('handles unborn HEAD, renames, and missing repositories without parent discovery', async () => {

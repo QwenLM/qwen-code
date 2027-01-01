@@ -48,6 +48,7 @@ import {
 } from '../hosted-wake-continuation.js';
 import {
   pendingInputContentRef,
+  type PendingSessionInput,
   pendingSessionInputs,
 } from '../hosted-wake-intake.js';
 import {
@@ -65,6 +66,7 @@ import type { HostedSession } from './session-state.js';
 import { executeHostedTurn, hostedOriginalPromptText } from './turn.js';
 import {
   attemptedPendingWakeInput,
+  isLostWakeInput,
   isResumableWakeSource,
   isStoppedMessage,
   persistRecoveryUnobserved,
@@ -140,7 +142,7 @@ export function installHostedWakeScheduler({
     const deferredWakeReads = new Set<string>();
     const reportWakeReadWait = (
       turnId: string,
-      read: 'settings' | 'cancellation',
+      read: 'input' | 'settings' | 'cancellation',
       cause: unknown,
     ) => {
       const key = `${read}:${turnId}`;
@@ -305,6 +307,54 @@ export function installHostedWakeScheduler({
         wakeAftermathInFlight = false;
       }
     });
+    const readWakeInput = async (
+      first: PendingSessionInput,
+    ): Promise<HostedMonitorWakeTurn> => {
+      if (isHostedWakeContinuationId(first.turnId)) {
+        return {
+          turnId: first.turnId,
+          source: first.source,
+          ...(await readHostedWakeContinuation(session.managed, first.turnId)),
+        };
+      }
+      if (first.source === CHANNEL_INPUT_SOURCE) {
+        let text: string | undefined;
+        try {
+          text = await session.channels!.turnText(first.inputId);
+        } catch (cause) {
+          // A Store fault reading the durable envelope is owed the
+          // pump's retry, never a terminal Session lock (R8 P1).
+          throw new MonitorWakeTransientReadError(String(cause), {
+            cause,
+          });
+        }
+        if (text === undefined)
+          throw new Error('Channel wake input has no envelope.');
+        return { turnId: first.turnId, text, source: first.source };
+      }
+      const ref = assertManagedSessionDurableRef(
+        pendingInputContentRef(session.managed.authority, first),
+        'notification wake input',
+      );
+      if (ref.kind !== 'managed-input')
+        throw new Error('Wake input is not an input resource.');
+      let bytes: Buffer;
+      try {
+        bytes = await session.managed.resources.read(ref);
+      } catch (cause) {
+        throw new MonitorWakeTransientReadError(String(cause), {
+          cause,
+        });
+      }
+      const body = object(JSON.parse(bytes.toString('utf8')));
+      if (typeof body?.['text'] !== 'string')
+        throw new Error('Wake input has no text.');
+      return {
+        turnId: first.turnId,
+        text: body['text'],
+        source: first.source,
+      };
+    };
     // The earliest future notBefore among the wake inputs the pick
     // below skips as not yet due. The pump's deferUntil reads the value
     // this same journal pass computed, so deferral costs no second read.
@@ -317,53 +367,20 @@ export function installHostedWakeScheduler({
         const { first, earliestDeferred } = pickWakeInputs(session, Date.now());
         deferredUntil = earliestDeferred;
         if (first === undefined) return undefined;
-        if (isHostedWakeContinuationId(first.turnId)) {
-          return {
-            turnId: first.turnId,
-            source: first.source,
-            ...(await readHostedWakeContinuation(
-              session.managed,
-              first.turnId,
-            )),
-          };
-        }
-        if (first.source === CHANNEL_INPUT_SOURCE) {
-          let text: string | undefined;
-          try {
-            text = await session.channels!.turnText(first.inputId);
-          } catch (cause) {
-            // A Store fault reading the durable envelope is owed the
-            // pump's retry, never a terminal Session lock (R8 P1).
-            throw new MonitorWakeTransientReadError(String(cause), {
-              cause,
-            });
-          }
-          if (text === undefined)
-            throw new Error('Channel wake input has no envelope.');
-          return { turnId: first.turnId, text, source: first.source };
-        }
-        const ref = assertManagedSessionDurableRef(
-          pendingInputContentRef(session.managed.authority, first),
-          'notification wake input',
-        );
-        if (ref.kind !== 'managed-input')
-          throw new Error('Wake input is not an input resource.');
-        let bytes: Buffer;
         try {
-          bytes = await session.managed.resources.read(ref);
+          return await readWakeInput(first);
         } catch (cause) {
-          throw new MonitorWakeTransientReadError(String(cause), {
-            cause,
-          });
+          if (isLostWakeInput(cause))
+            return {
+              turnId: first.turnId,
+              text: '',
+              source: first.source,
+              unreadable: cause.cause,
+            };
+          if (cause instanceof MonitorWakeTransientReadError)
+            reportWakeReadWait(first.turnId, 'input', cause);
+          throw cause;
         }
-        const body = object(JSON.parse(bytes.toString('utf8')));
-        if (typeof body?.['text'] !== 'string')
-          throw new Error('Wake input has no text.');
-        return {
-          turnId: first.turnId,
-          text: body['text'],
-          source: first.source,
-        };
       },
       deferUntil: () => deferredUntil,
       state: () => (wakeBlocked() ? 'blocked' : wakeBusy() ? 'busy' : 'idle'),

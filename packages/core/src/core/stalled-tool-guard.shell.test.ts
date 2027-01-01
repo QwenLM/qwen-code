@@ -158,6 +158,54 @@ it('bounds alternating shell failures with changing diagnostics and narration', 
   expect(actions.indexOf('stop')).toBe(11);
 });
 
+it.each([
+  [['a', 'b', 'c'], 8, 10, 12],
+  [['a', 'a', 'b'], 8, 10, 12],
+  [['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'], 13, 15, 17],
+] as const)(
+  'bounds longer failing shell cycles: %j',
+  async (commands, warn, compact, stop) => {
+    const run = shellSequence();
+    const actions = [];
+    for (let i = 0; i < 18; i++) {
+      actions.push(
+        await run(`check ${commands[i % commands.length]}`, {
+          exitCode: (i % commands.length) + 1,
+        }),
+      );
+    }
+    expect(actions.indexOf('warn')).toBe(warn);
+    expect(actions.indexOf('compact')).toBe(compact);
+    expect(actions.indexOf('stop')).toBe(stop);
+  },
+);
+
+it('restarts a longer failure cycle when its sequence changes', async () => {
+  const run = shellSequence();
+  for (let i = 0; i < 6; i++) {
+    expect(await run(`check ${['a', 'b', 'c'][i % 3]}`)).toBeUndefined();
+  }
+  expect(await run('check d')).toBeUndefined();
+  for (let i = 0; i < 8; i++) {
+    expect(await run(`check ${['x', 'y', 'z'][i % 3]}`)).toBeUndefined();
+  }
+  expect(await run('check z')).toBe('warn');
+});
+
+it('lets a successful command interrupt a longer failure cycle', async () => {
+  const run = shellSequence(false);
+  for (let i = 0; i < 6; i++) {
+    expect(await run(`check ${['a', 'b', 'c'][i % 3]}`)).toBeUndefined();
+  }
+  expect(
+    await run('check a', { exitCode: 0, outcome: 'completed' }),
+  ).toBeUndefined();
+  for (let i = 0; i < 8; i++) {
+    expect(await run(`check ${['a', 'b', 'c'][i % 3]}`)).toBeUndefined();
+  }
+  expect(await run('check c')).toBe('warn');
+});
+
 it('restarts a single-command streak when execution or its outcome changes', async () => {
   const run = shellSequence();
   const repeat = async () => {

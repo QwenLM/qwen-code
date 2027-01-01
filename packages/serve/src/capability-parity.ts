@@ -438,6 +438,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   skill_zip_file_source: NO_MANAGED_EQUIVALENT(
     'no Managed daemon-local Skill ZIP source or receipt route',
   ),
+  workspace_skill_files: NO_MANAGED_EQUIVALENT(
+    'no Managed inline Skill file editor, creation, or source refresh route',
+  ),
   web_shell_brand: {
     standing: 'managed',
     evidence: 'docs:packages/web-shell/README.md',
@@ -488,6 +491,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_github_pr_actions: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR maintainer actions route',
+  ),
+  workspace_github_pr_retarget: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR retarget route',
   ),
   workspace_github_pr_discussion: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR discussion route',
@@ -636,9 +642,10 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_RENAME',
   },
-  workspace_order: NO_MANAGED_EQUIVALENT(
-    'daemon-local workspace presentation order',
-  ),
+  workspace_order: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_ORDER_SET',
+  },
   scratch_workspace_registration: {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_CREATE',
@@ -750,6 +757,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_pr_merge: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
   ),
+  session_pr_retarget: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request base-branch retarget actions',
+  ),
   session_pr_unbind: {
     standing: 'managed',
     evidence: 'surface:SESSION_PR_UNBIND',
@@ -847,6 +857,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'ACTION_LIST',
   'WORKSPACE_GET',
   'WORKSPACE_LIST',
+  'WORKSPACE_ORDER_GET',
   'WORKSPACE_DIRECTORY_CHECK',
   'WORKSPACE_FILES_QUERY',
   'WORKSPACE_FILES_READ',

@@ -218,6 +218,7 @@ async function setupWorktreeGateway(options?: SetupOptions) {
               dirtyCount: 0,
               untrackedCount: 0,
               unpushedCount: 0,
+              ignoredCount: 0,
             }),
           };
         }
@@ -453,6 +454,7 @@ describe('Worker Gateway POST /v1/personal-workers/workspaces/:id/worktree', () 
                 dirtyCount: 0,
                 untrackedCount: 0,
                 unpushedCount: 0,
+                ignoredCount: 0,
                 ...(workerAlreadyRemoved ? { alreadyRemoved: true } : {}),
               }),
             };

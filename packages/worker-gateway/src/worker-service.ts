@@ -56,7 +56,7 @@ const DEFAULT_ENROLLMENT_TOKEN_TTL_MS = 15 * 60_000;
 const DEFAULT_MAX_PENDING_PAIRINGS = 1_000;
 const DEFAULT_MAX_PAIRING_ATTEMPTS = 240;
 const DEFAULT_PAIRING_POLL_INTERVAL_SECONDS = 3;
-const DEFAULT_OFFLINE_GRACE_MS = 45_000;
+export const DEFAULT_OFFLINE_GRACE_MS = 45_000;
 const DEFAULT_PAIRING_RETENTION_MS = 60 * 60_000;
 const DEFAULT_MAX_NODES_PER_ACTOR = 20;
 const DEFAULT_MAX_NODES_PER_TENANT = 500;
@@ -646,16 +646,13 @@ export class WorkerService {
   }
 
   isNodeOnline(node: WorkerNodeRecord, hasActiveStream: boolean): boolean {
-    if (node.status !== 'ACTIVE') {
+    if (node.status !== 'ACTIVE' || node.lastHeartbeatAt <= 0) {
       return false;
     }
-    if (hasActiveStream) {
-      return true;
-    }
-    if (node.onlineState !== 'ONLINE' || node.lastHeartbeatAt <= 0) {
+    if (this.#now() - node.lastHeartbeatAt > this.#offlineGraceMs) {
       return false;
     }
-    return this.#now() - node.lastHeartbeatAt <= this.#offlineGraceMs;
+    return hasActiveStream || node.onlineState === 'ONLINE';
   }
 
   getResources(node: WorkerNodeRecord): WorkerResourceSnapshot | undefined {
@@ -980,7 +977,7 @@ export class WorkerService {
     };
   }
 
-  #requireOnlineNode(
+  #requireOwnedActiveNode(
     tenantId: string,
     actorId: string,
     nodeId: string,
@@ -993,6 +990,15 @@ export class WorkerService {
         'Personal worker device was not found.',
       );
     }
+    return node;
+  }
+
+  #requireOnlineNode(
+    tenantId: string,
+    actorId: string,
+    nodeId: string,
+  ): WorkerNodeRecord {
+    const node = this.#requireOwnedActiveNode(tenantId, actorId, nodeId);
     if (
       !this.isNodeOnline(
         node,
@@ -1209,7 +1215,11 @@ export class WorkerService {
       timeoutMs: this.#controlTimeoutMs,
     });
     const current = this.requireOwnedWorkspace(tenantId, actorId, workspaceId);
-    const active = this.#requireOnlineNode(tenantId, actorId, current.nodeId);
+    const active = this.#requireOwnedActiveNode(
+      tenantId,
+      actorId,
+      current.nodeId,
+    );
     if (
       current.registrationRevision !== ws.registrationRevision ||
       current.markerId !== ws.markerId ||

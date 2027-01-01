@@ -828,6 +828,63 @@ describe('useWorkspaceSessionLiveState', () => {
     expect(listSessions).toHaveBeenCalledTimes(2);
   });
 
+  it('ends each failed manual refresh while a background load waits for recovery', async () => {
+    await renderProbe();
+    const store = getSessionCatalogStore(client);
+    const refresh = () => store.refresh(query, { interactive: true });
+    await act(async () => {
+      getLiveState.mockRejectedValueOnce(new Error('offline'));
+      await expect(refresh()).rejects.toThrow('offline');
+
+      const background = store.refresh(query, { interactive: false });
+      getLiveState
+        .mockResolvedValueOnce(liveState(1))
+        .mockRejectedValueOnce(new Error('offline'));
+      await expect(refresh()).rejects.toThrow('offline');
+
+      await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_ERROR_RETRY_MS);
+      await expect(background).resolves.toMatchObject(sessionPage());
+    });
+  });
+
+  it('keeps a newer manual refresh queued when the previous attempt fails', async () => {
+    await renderProbe();
+    const store = getSessionCatalogStore(client);
+    getLiveState.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      const first = store.refresh(query, { interactive: true });
+      const next = store.refresh(query, { interactive: true });
+      await expect(next).resolves.toMatchObject(sessionPage());
+      await expect(first).resolves.toMatchObject(sessionPage());
+    });
+  });
+
+  it('settles a manual refresh when a later background reconciliation fails', async () => {
+    await renderProbe();
+    const store = getSessionCatalogStore(client);
+    const failed = vi.fn();
+    getLiveState
+      .mockResolvedValueOnce(liveState(1))
+      .mockResolvedValueOnce(liveState(2))
+      .mockResolvedValueOnce(liveState(3));
+    await act(async () => {
+      void store.refresh(query, { interactive: true }).catch(failed);
+    });
+    expect(failed).not.toHaveBeenCalled();
+
+    const offline = new Error('offline');
+    getLiveState
+      .mockResolvedValueOnce(liveState(3))
+      .mockRejectedValueOnce(offline);
+    await act(async () => {
+      const background = store.refresh(query, { interactive: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failed).toHaveBeenCalledWith(offline);
+      await vi.advanceTimersByTimeAsync(SESSION_LIVE_STATE_ERROR_RETRY_MS);
+      await expect(background).resolves.toMatchObject(sessionPage());
+    });
+  });
+
   it('keeps internal fresh loads behind live-state error backoff', async () => {
     getLiveState.mockRejectedValueOnce(new Error('offline'));
     await renderProbe();

@@ -16,7 +16,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PersonalWorkerAgent } from './personal-worker-agent.js';
@@ -26,6 +26,7 @@ import { runPersonalWorkerWorkspaceGit } from './personal-worker-git.js';
 vi.mock('node:child_process', { spy: true });
 
 const tempDirs: string[] = [];
+const toGitPath = (p: string): string => p.replaceAll('\\', '/');
 
 function createTempDir(prefix: string): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -34,13 +35,18 @@ function createTempDir(prefix: string): string {
 }
 
 function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, {
+  return execFileSync('git', ['-c', `core.hooksPath=${devNull}`, ...args], {
     cwd,
     encoding: 'utf8',
     env: {
-      ...process.env,
+      PATH: process.env['PATH'],
+      ...(process.env['SYSTEMROOT']
+        ? { SYSTEMROOT: process.env['SYSTEMROOT'] }
+        : {}),
+      HOME: devNull,
+      XDG_CONFIG_HOME: devNull,
       GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_GLOBAL: devNull,
       GIT_AUTHOR_NAME: 'Test Author',
       GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'Test Author',
@@ -666,7 +672,7 @@ describe('PersonalWorkerWorkspaceGit', () => {
     // Back-pointer spoofing, submodule (.git/modules/*), and bare repo -> scope invalid.
     const spoofed = join(allowed, 'spoofed');
     mkdirSync(spoofed, { recursive: true });
-    writeFileSync(join(spoofed, '.git'), `gitdir: ${wtGitDir}\n`);
+    writeFileSync(join(spoofed, '.git'), `gitdir: ${toGitPath(wtGitDir)}\n`);
     expect((await statusOf(spoofed, [allowed])).body['git']).toMatchObject({
       error: { code: 'workspace_git_scope_invalid' },
     });
@@ -677,7 +683,10 @@ describe('PersonalWorkerWorkspaceGit', () => {
     writeFileSync(join(subModDir, 'HEAD'), 'ref: refs/heads/main\n');
     const subCheckout = join(allowed, 'sub-mod');
     mkdirSync(subCheckout, { recursive: true });
-    writeFileSync(join(subCheckout, '.git'), `gitdir: ${subModDir}\n`);
+    writeFileSync(
+      join(subCheckout, '.git'),
+      `gitdir: ${toGitPath(subModDir)}\n`,
+    );
     expect((await statusOf(subCheckout, [allowed])).body['git']).toMatchObject({
       error: { code: 'workspace_git_scope_invalid' },
     });
@@ -692,7 +701,10 @@ describe('PersonalWorkerWorkspaceGit', () => {
     });
 
     // commonDir/commondir chaining and alternates -> scope invalid.
-    writeFileSync(join(mainRepo, '.git', 'commondir'), `${outside}\n`);
+    writeFileSync(
+      join(mainRepo, '.git', 'commondir'),
+      `${toGitPath(outside)}\n`,
+    );
     expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
       error: { code: 'workspace_git_scope_invalid' },
     });
@@ -700,7 +712,7 @@ describe('PersonalWorkerWorkspaceGit', () => {
 
     const wtAlt = join(wtGitDir, 'objects', 'info', 'alternates');
     mkdirSync(join(wtGitDir, 'objects', 'info'), { recursive: true });
-    writeFileSync(wtAlt, `${outside}\n`);
+    writeFileSync(wtAlt, `${toGitPath(outside)}\n`);
     expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
       error: { code: 'workspace_git_scope_invalid' },
     });
@@ -729,10 +741,13 @@ describe('PersonalWorkerWorkspaceGit', () => {
     const script = join(outside, 'evil.sh');
     writeFileSync(script, `#!/bin/sh\necho pwned > "${sentinel}"\n`);
     if (process.platform !== 'win32') chmodSync(script, 0o755);
+    const scriptPosix = toGitPath(script);
+    const outsidePosix = toGitPath(outside);
     for (const cfg of [
-      `[core]\n\tfsmonitor = "${script}"\n`,
-      `[core]\n\tsshCommand = "${script}"\n`,
-      `[core]\n\thooksPath = "${outside}"\n`,
+      `[core]\n\tfsmonitor = "${scriptPosix}"\n`,
+      `[core]\n\tsshCommand = "${scriptPosix}"\n`,
+      `[core]\n\thooksPath = "${outsidePosix}"\n`,
+      `[mailmap]\n\tfile = "${scriptPosix}"\n`,
     ]) {
       writeFileSync(join(wtGitDir, 'config.worktree'), cfg);
       expect((await statusOf(wt, [allowed])).body['git']).toMatchObject({
@@ -772,6 +787,7 @@ describe('PersonalWorkerWorkspaceGit', () => {
         'HEAD',
       );
       const freshGitDir = join(mainRepo, '.git', 'worktrees', `toctou-${idx}`);
+      let readCalled = false;
       const reply = await runPersonalWorkerWorkspaceGit({
         body: {
           protocolVersion: 1,
@@ -782,15 +798,22 @@ describe('PersonalWorkerWorkspaceGit', () => {
         allowedRoots: [allowed],
         clientVersion: '0.35.1',
         read: async () => {
+          readCalled = true;
           if (kind === 'config') {
             writeFileSync(
               join(mainRepo, '.git', 'config'),
               Buffer.concat([origMainConfig, Buffer.from('\n# mutated\n')]),
             );
           } else if (kind === 'marker') {
-            writeFileSync(join(freshWt, '.git'), `gitdir: ${outside}\n`);
+            writeFileSync(
+              join(freshWt, '.git'),
+              `gitdir: ${toGitPath(outside)}\n`,
+            );
           } else {
-            writeFileSync(join(freshGitDir, 'commondir'), `${outside}\n`);
+            writeFileSync(
+              join(freshGitDir, 'commondir'),
+              `${toGitPath(outside)}\n`,
+            );
           }
           return dummyStatus;
         },
@@ -798,9 +821,84 @@ describe('PersonalWorkerWorkspaceGit', () => {
       if (kind === 'config') {
         writeFileSync(join(mainRepo, '.git', 'config'), origMainConfig);
       }
+      expect(readCalled).toBe(true);
       expect(reply.body['git']).toMatchObject({
         error: { code: 'workspace_git_scope_invalid' },
       });
     }
+  });
+
+  it('serves accurate status, diff, diffFile, and log on a reftable linked worktree (pins C1)', async (ctx) => {
+    const allowed = createTempDir('pw-git-rt-wt-');
+    const mainRepo = join(allowed, 'main');
+    mkdirSync(mainRepo, { recursive: true });
+    try {
+      git(mainRepo, 'init', '-q', '-b', 'main', '--ref-format=reftable');
+    } catch {
+      ctx.skip('git init lacks --ref-format=reftable');
+    }
+    writeFileSync(join(mainRepo, 'a.txt'), 'before\n');
+    writeFileSync(join(mainRepo, 'b.txt'), 'stay\n');
+    git(mainRepo, 'add', 'a.txt', 'b.txt');
+    git(mainRepo, 'commit', '-qm', 'initial reftable commit');
+
+    const wt = join(allowed, 'wt-rt');
+    git(mainRepo, 'worktree', 'add', '-q', '-b', 'feat-rt', wt, 'HEAD');
+    writeFileSync(join(wt, 'a.txt'), 'after-rt\n');
+
+    const call = (gitQuery: Record<string, unknown>) =>
+      runPersonalWorkerWorkspaceGit({
+        body: {
+          protocolVersion: 1,
+          canonicalRoot: wt,
+          cwdRelative: '.',
+          git: { protocolVersion: 1, ...gitQuery },
+        },
+        allowedRoots: [allowed],
+        clientVersion: '0.35.1',
+      });
+
+    const st = await call({ operation: 'status' });
+    expect(st.body['git']).toMatchObject({
+      operation: 'status',
+      data: {
+        branch: 'feat-rt',
+        detached: false,
+        hasHead: true,
+        staged: 0,
+        unstaged: 1,
+        untracked: 0,
+      },
+    });
+
+    const diff = await call({ operation: 'diff' });
+    expect(diff.body['git']).toMatchObject({
+      operation: 'diff',
+      data: { available: true },
+    });
+    const diffData = (
+      diff.body['git'] as { data: { files: Array<{ path: string }> } }
+    ).data;
+    expect(diffData.files.map((f) => f.path)).toEqual(['a.txt']);
+
+    const diffFile = await call({ operation: 'diffFile', path: 'a.txt' });
+    expect(diffFile.body['git']).toMatchObject({
+      operation: 'diffFile',
+      data: {
+        path: 'a.txt',
+        hunks: [{ lines: expect.arrayContaining(['+after-rt']) }],
+      },
+    });
+
+    const log = await call({ operation: 'log', limit: 5 });
+    expect(log.body['git']).toMatchObject({
+      operation: 'log',
+      data: {
+        available: true,
+        entries: [
+          expect.objectContaining({ subject: 'initial reftable commit' }),
+        ],
+      },
+    });
   });
 });

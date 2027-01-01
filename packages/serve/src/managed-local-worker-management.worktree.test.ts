@@ -283,6 +283,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
       dirtyCount: 2,
       untrackedCount: 0,
       unpushedCount: 0,
+      ignoredCount: 0,
     }),
   );
   const dirty = await post(`${wtPath}/worktree`, {
@@ -306,6 +307,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
         dirtyCount: 0,
         untrackedCount: 0,
         unpushedCount: 0,
+        ignoredCount: 0,
       }),
     )
     .mockResolvedValueOnce(
@@ -335,6 +337,7 @@ it('executes the four-step remove fence in Serve: aborts on dirty preflight, abo
         dirtyCount: 0,
         untrackedCount: 0,
         unpushedCount: 0,
+        ignoredCount: 0,
       }),
     )
     .mockResolvedValueOnce(

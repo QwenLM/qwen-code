@@ -211,6 +211,7 @@ describe('personal worker workspace worktree', () => {
       dirtyCount: 0,
       untrackedCount: 0,
       unpushedCount: 0,
+      ignoredCount: 0,
     });
 
     // D2 default: remove deletes worktree directory and keeps local branch.
@@ -600,6 +601,57 @@ describe('personal worker workspace worktree', () => {
       gitIn(mainRepo, 'branch', '--list', 'feat/unpushed-force-delete').trim(),
     ).toBe('');
   });
+
+  it('treats gitignored-only worktrees as dirty so removal cannot silently drop them', async () => {
+    const c = await worktreeReq(agent, {
+      operation: 'create',
+      path: mainRepo,
+      markerId: mainMarkerId,
+      branchName: 'feat/ignored-case',
+    });
+    const wt = JSON.parse(c.body!) as {
+      canonicalPath: string;
+      markerId: string;
+    };
+    await writeFile(path.join(wt.canonicalPath, '.gitignore'), '.env\n');
+    await writeFile(path.join(wt.canonicalPath, '.env'), 'SECRET=1\n');
+
+    const pre = await worktreeReq(agent, {
+      operation: 'preflightRemove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+    });
+    expect(pre.status).toBe(200);
+    expect(JSON.parse(pre.body!)).toMatchObject({
+      canRemove: false,
+      forceOverridable: true,
+      dirtyCount: 0,
+      untrackedCount: 1,
+      unpushedCount: 0,
+      ignoredCount: 1,
+      blockers: [
+        expect.objectContaining({ code: 'worktree_dirty', overridable: true }),
+      ],
+    });
+
+    const noForce = await worktreeReq(agent, {
+      operation: 'remove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+    });
+    expect(noForce.status).toBe(409);
+    expect(noForce.errorCode).toBe('worktree_dirty');
+    expect(existsSync(path.join(wt.canonicalPath, '.env'))).toBe(true);
+
+    const forced = await worktreeReq(agent, {
+      operation: 'remove',
+      path: wt.canonicalPath,
+      markerId: wt.markerId,
+      force: true,
+    });
+    expect(forced.status).toBe(200);
+    expect(existsSync(wt.canonicalPath)).toBe(false);
+  }, 30000);
 
   it('recovers idempotently via git worktree prune when directory is already deleted, and rejects out-of-root absent paths', async () => {
     const created = await worktreeReq(agent, {

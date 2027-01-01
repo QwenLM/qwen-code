@@ -47,7 +47,12 @@ const p1 = { isLinkedWorktree: b, canonicalRoot: host, canRemove: b };
 const p2 = { branch: t(256).nullable(), forceOverridable: b };
 const blks = z.array(blk).max(32);
 const p3 = { blockers: blks, alreadyRemoved: opt(z.literal(true)) };
-const p4 = { dirtyCount: cnt, untrackedCount: cnt, unpushedCount: cnt };
+const p4 = {
+  dirtyCount: cnt,
+  untrackedCount: cnt,
+  unpushedCount: cnt,
+  ignoredCount: cnt,
+};
 const PreflightRes = z.object({ ...p1, ...p2, ...p3, ...p4 });
 const i1 = { isGitRepo: b, isLinkedWorktree: b, canCreate: b };
 const i2 = { mainRepoRoot: host.nullable(), currentBranch: t(256).nullable() };
@@ -81,7 +86,12 @@ function safeError(raw: unknown, tok?: string) {
     det['suggestedParents'] = sp.filter((x) => okS(x, 1024)).slice(0, 64);
   if (host.safeParse(d['parentDir']).success) det['parentDir'] = d['parentDir'];
   if (okS(d['hint'], 1200)) det['hint'] = d['hint'];
-  for (const k of ['dirtyCount', 'untrackedCount', 'unpushedCount'])
+  for (const k of [
+    'dirtyCount',
+    'untrackedCount',
+    'unpushedCount',
+    'ignoredCount',
+  ])
     if (cnt.safeParse(d[k]).success) det[k] = d[k];
   if (d['compensation'] === 'cleaned' || d['compensation'] === 'failed')
     det['compensation'] = d['compensation'];
@@ -125,11 +135,23 @@ export async function handleWt(
     const ov = !payload.force ? pre.blockers[0] : undefined;
     const hit = pre.blockers.find((b) => !b.overridable) ?? (hard ? null : ov);
     if (hit !== undefined || (!pre.canRemove && !payload.force)) {
-      const { blockers, dirtyCount, untrackedCount, unpushedCount } = pre;
+      const {
+        blockers,
+        dirtyCount,
+        untrackedCount,
+        unpushedCount,
+        ignoredCount,
+      } = pre;
       const fb = pre.isLinkedWorktree
         ? 'worktree_remove_blocked'
         : 'worktree_not_linked';
-      const details = { blockers, dirtyCount, untrackedCount, unpushedCount };
+      const details = {
+        blockers,
+        dirtyCount,
+        untrackedCount,
+        unpushedCount,
+        ignoredCount,
+      };
       const message = hit?.message ?? 'Worktree removal blocked.';
       const error = { code: hit?.code ?? fb, message, details };
       res.status(409).json({ error });
