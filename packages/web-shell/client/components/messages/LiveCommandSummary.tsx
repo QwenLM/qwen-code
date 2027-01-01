@@ -15,6 +15,7 @@ import {
   getWaitReason,
   isActiveToolStatus,
   isShellToolName,
+  parseTimedWaitCommand,
   sanitizeControlChars,
   truncateText,
 } from './toolFormatting';
@@ -41,21 +42,13 @@ export function liveCommands(tools: ACPToolCall[]) {
     : undefined;
 }
 
-function describeCommand(command: unknown) {
+function describeCommand(command: unknown): {
+  core: string;
+  seconds?: number;
+} {
   if (typeof command !== 'string') return { core: 'Shell' };
-  const sleep =
-    /^[ \t]*sleep[ \t]+(\d+(?:\.\d+)?|\.\d+)([smhd]?)(?:[ \t]+(?:#[^\r\n]*)?)?(?:[ \t]*\r?\n)?$/.exec(
-      command,
-    );
-  if (sleep) {
-    const [, value, unit] = sleep;
-    const seconds =
-      Number(value) *
-      (unit === 'd' ? 86400 : unit === 'h' ? 3600 : unit === 'm' ? 60 : 1);
-    if (Number.isSafeInteger(Math.ceil(seconds)) && value.length <= 16) {
-      return { core: `sleep ${value}${unit}`, seconds };
-    }
-  }
+  const timedWait = parseTimedWaitCommand(command);
+  if (timedWait) return timedWait;
   // Never echo arbitrary arguments, inline scripts, assignments or URL credentials.
   const head = command.slice(0, 256).replace(/^[ \t]+/, '');
   const raw =

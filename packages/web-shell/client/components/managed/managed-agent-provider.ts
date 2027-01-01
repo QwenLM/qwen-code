@@ -388,6 +388,157 @@ export type ManagedLifecycleAction =
   | 'close_archive';
 export type ManagedLifecycleOperation =
   components['schemas']['WebShellCommandOperation'];
+
+export interface ManagedLifecycleDisplayInput {
+  readonly action?: ManagedLifecycleAction;
+  readonly status: string;
+  readonly kind?: ManagedLifecycleKind | 'unarchive';
+  readonly canConfirm?: boolean;
+}
+
+const TRANSITION_LIFECYCLE_OPERATION_STATUSES = new Set([
+  'submitting',
+  'pending',
+  'running',
+  'recovery_blocked',
+  'unconfirmed',
+]);
+
+export function canRetryManagedLifecycleOperation(
+  session: Pick<ManagedAgentSessionSummary, 'capabilities'> | undefined,
+  state: Pick<ManagedLifecycleDisplayInput, 'kind'>,
+): boolean {
+  if (!session) return false;
+  switch (state.kind) {
+    case 'close':
+      return Boolean(session.capabilities.sessionClose);
+    case 'delete':
+      return Boolean(session.capabilities.sessionDelete);
+    case 'archive':
+      return Boolean(session.capabilities.sessionArchive);
+    case 'unarchive':
+      return Boolean(session.capabilities.sessionUnarchive);
+    default:
+      return Boolean(
+        session.capabilities.sessionClose ||
+          session.capabilities.sessionDelete ||
+          session.capabilities.sessionArchive ||
+          session.capabilities.sessionUnarchive,
+      );
+  }
+}
+
+export function isManagedLifecycleRegression(
+  previousStatus?: string,
+  incomingStatus?: string,
+): boolean {
+  if (!previousStatus || !incomingStatus || previousStatus === incomingStatus) {
+    return false;
+  }
+  switch (previousStatus) {
+    case 'deleted':
+      return true;
+    case 'deleting':
+      return ['active', 'closing', 'closed', 'archived'].includes(
+        incomingStatus,
+      );
+    case 'closed':
+    case 'archived':
+      return incomingStatus === 'active' || incomingStatus === 'closing';
+    case 'closing':
+      return incomingStatus === 'active';
+    default:
+      return false;
+  }
+}
+
+export function isManagedSessionTransitioningLifecycle(
+  summary?: Pick<
+    ManagedAgentSessionSummary,
+    'lifecycleStatus' | 'lifecycleOperation'
+  >,
+  lifecycleState?: ManagedLifecycleDisplayInput,
+): boolean {
+  const status = summary?.lifecycleStatus;
+  if (status === 'deleted') {
+    return false;
+  }
+  if (status === 'closing' || status === 'deleting') {
+    return true;
+  }
+  const activeKind =
+    lifecycleState?.kind ??
+    (lifecycleState?.action === 'close_archive'
+      ? 'close'
+      : lifecycleState?.action);
+  const unsettled =
+    TRANSITION_LIFECYCLE_OPERATION_STATUSES.has(lifecycleState?.status ?? '') ||
+    (lifecycleState?.status === 'failed' && Boolean(lifecycleState.canConfirm));
+  if (activeKind === 'delete') {
+    return unsettled;
+  }
+  if (status === 'closed' || status === 'archived') {
+    return false;
+  }
+  return activeKind === 'close' && unsettled;
+}
+
+export function managedSessionDisplayLifecycleState(
+  summary: Pick<
+    ManagedAgentSessionSummary,
+    'lifecycleStatus' | 'lifecycleOperation'
+  >,
+  lifecycleState?: ManagedLifecycleDisplayInput,
+): string | undefined {
+  const status = summary.lifecycleStatus;
+  if (status === 'deleted') {
+    return status;
+  }
+  const activeKind =
+    lifecycleState?.kind ??
+    (lifecycleState?.action === 'close_archive'
+      ? 'close'
+      : lifecycleState?.action);
+  if (
+    (activeKind === 'delete' &&
+      lifecycleState?.status === 'failed' &&
+      (status === 'deleting' || Boolean(lifecycleState.canConfirm))) ||
+    (status === 'deleting' &&
+      summary.lifecycleOperation?.type === 'delete' &&
+      summary.lifecycleOperation.status === 'failed')
+  ) {
+    return 'delete_failed';
+  }
+  if (
+    activeKind === 'delete' &&
+    TRANSITION_LIFECYCLE_OPERATION_STATUSES.has(lifecycleState?.status ?? '')
+  ) {
+    return 'deleting';
+  }
+  if (status === 'closed' || status === 'archived') {
+    return status;
+  }
+  if (
+    (activeKind === 'close' &&
+      lifecycleState?.status === 'failed' &&
+      (status === 'closing' || Boolean(lifecycleState.canConfirm))) ||
+    (status === 'closing' &&
+      summary.lifecycleOperation?.type === 'close' &&
+      summary.lifecycleOperation.status === 'failed')
+  ) {
+    return 'close_failed';
+  }
+  if (status && status !== 'active') {
+    return status;
+  }
+  if (
+    activeKind === 'close' &&
+    TRANSITION_LIFECYCLE_OPERATION_STATUSES.has(lifecycleState?.status ?? '')
+  ) {
+    return 'closing';
+  }
+  return undefined;
+}
 export type ManagedExportPage = components['schemas']['WebShellExportPage'];
 export type ManagedExportItem = components['schemas']['WebShellItem'];
 
@@ -1064,6 +1215,7 @@ export interface ManagedAgentProvider {
       githubPrPreviewCache?: boolean;
       githubPrListCache?: boolean;
       artifactLibrary?: boolean;
+      workspaceOrder?: boolean;
     }>;
     get(
       workspaceId: string,
@@ -1079,6 +1231,11 @@ export interface ManagedAgentProvider {
       request: { workspaceId: string; localPath?: string },
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedAgentWorkspace>;
+    getOrder?(options: ManagedAgentRequestOptions): Promise<string[]>;
+    setOrder?(
+      workspaceIds: readonly string[],
+      options: ManagedAgentRequestOptions,
+    ): Promise<string[]>;
     createWorkspace?(
       request: {
         displayName: string;

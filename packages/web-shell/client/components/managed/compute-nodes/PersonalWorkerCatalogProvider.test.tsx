@@ -8,7 +8,10 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { subscribeManagedWorkspaceRefresh } from '../local-workspace-managed-import-state';
+import {
+  subscribeManagedWorkspaceRefresh,
+  subscribeManagedWorkspaceRemoval,
+} from '../local-workspace-managed-import-state';
 import type { ManagedAgentProvider } from '../managed-agent-provider';
 import { useAppPersonalWorkerBridge } from './AppPersonalWorkerBridge';
 import {
@@ -549,6 +552,80 @@ describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
     );
     expect(authHeaders).toContain('Bearer tok-v1');
     expect(authHeaders).toContain('Bearer tok-v2');
+  });
+
+  it('refreshes workspace lists on both success and failure and keeps server state', async () => {
+    const ws = makePersonalWorkspace();
+    let serverWorkspaces: PersonalWorkspaceRecord[] = [ws];
+    let succeed = false;
+    const request: WorkerGatewayRequester = async (path) => {
+      if (path.endsWith('/manage')) {
+        return succeed ? jsonResponse({ ok: true }) : jsonResponse({}, 409);
+      }
+      if (path.endsWith('/workspaces')) {
+        return jsonResponse({ workspaces: serverWorkspaces });
+      }
+      return jsonResponse({ nodes: [makeWorkerNode()] });
+    };
+    const refresh = vi.fn();
+    const unsubscribeRefresh = subscribeManagedWorkspaceRefresh(
+      'provider:local',
+      refresh,
+    );
+    const unsubscribeRemoval = subscribeManagedWorkspaceRemoval(
+      'provider:local',
+      refresh,
+    );
+    try {
+      await act(async () => {
+        root.render(
+          <PersonalWorkerCatalogProvider
+            enabled
+            request={request}
+            managedProviderStorageKey="provider:local"
+          >
+            <Probe />
+          </PersonalWorkerCatalogProvider>,
+        );
+      });
+      await flushMicrotasks();
+      const remove = () =>
+        latest.manageWorkspace!(ws.workspaceId, { operation: 'remove' });
+      await act(async () => {
+        await expect(remove()).rejects.toMatchObject({ status: 409 });
+      });
+      await flushMicrotasks();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(latest.workspaces).toEqual([ws]);
+
+      serverWorkspaces = [];
+      await act(async () => {
+        await expect(remove()).rejects.toMatchObject({ status: 409 });
+      });
+      await flushMicrotasks();
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(refresh.mock.calls.flat().filter(Boolean)).toEqual([]);
+      expect(latest.workspaces).toEqual([]);
+
+      // A new binding may not be visible in list responses yet.
+      await act(async () => {
+        latest.notifyWorkspaceBound(ws);
+      });
+      await flushMicrotasks();
+      expect(latest.workspaces).toEqual([ws]);
+
+      succeed = true;
+      await act(async () => {
+        await remove();
+      });
+      await flushMicrotasks();
+      expect(refresh).toHaveBeenCalledTimes(4);
+      expect(refresh).toHaveBeenLastCalledWith(ws.workspaceId);
+      expect(latest.workspaces).toEqual([]);
+    } finally {
+      unsubscribeRefresh();
+      unsubscribeRemoval();
+    }
   });
 
   it('optimistically inserts bound workspaces and notifies managed workspace subscribers', async () => {

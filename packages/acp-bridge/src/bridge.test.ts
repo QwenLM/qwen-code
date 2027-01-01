@@ -23222,6 +23222,7 @@ describe('createAcpSessionBridge', () => {
       expect(switched.value?.data).toEqual({
         sessionId: session.sessionId,
         modelId: 'qwen-route:v1:abcdefghijklmnop',
+        initialSelection: true,
       });
       const settingsChanged = await it.next();
       expect(settingsChanged.value?.type).toBe('settings_changed');
@@ -26676,6 +26677,7 @@ describe('createAcpSessionBridge', () => {
       expect(next.value?.data).toEqual({
         sessionId: session.sessionId,
         modelId: 'qwen-route:v1:opaque',
+        initialSelection: true,
       });
       const settingsChanged = await it.next();
       expect(settingsChanged.value?.type).toBe('settings_changed');
@@ -29999,7 +30001,9 @@ describe('createAcpSessionBridge', () => {
         expect(collected[0]?.data).toEqual({
           sessionId: session.sessionId,
           modelId,
-          ...(subscriptionSignedOut ? { subscriptionSignedOut: true } : {}),
+          ...(subscriptionSignedOut
+            ? { subscriptionSignedOut: true }
+            : { initialSelection: true }),
         });
         abort.abort();
         await bridge.shutdown();

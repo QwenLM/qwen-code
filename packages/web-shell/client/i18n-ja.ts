@@ -357,8 +357,12 @@ ${v.url}`
     '上位の一致結果を表示しています。さらに表示するには検索条件を絞り込んでください。',
   'managed.prompt': '管理対象エージェントにメッセージを送信',
   'managed.queue.title': 'キュー内のメッセージ',
+  'managed.queue.pausedTitle': 'メッセージキュー · 一時停止中',
+  'managed.queue.emptyPausedNotice':
+    'キュー内のメッセージはありません。再開するまで、新しいメッセージはキューに一時停止されたままになります。',
   'managed.queue.paused': '一時停止中',
   'managed.queue.resume': '送信を続ける',
+  'managed.queue.resumeEmpty': 'キューを再開',
   'managed.queue.edit': '編集',
   'managed.queue.withdraw': '撤回',
   'managed.queue.discard': 'キューから破棄',
@@ -2347,6 +2351,34 @@ ${v.url}`
     'このデーモンでは現在の会話のスケジュールは利用できません。',
   'scheduledTasks.session.currentUnavailable':
     '現在の会話を選択する前に、既存の会話を開いてください。',
+  'scheduledTasks.session.currentManagedUnsupported':
+    'Managed 会話では利用できません。スケジュールタスクはローカルデーモンの会話でのみ実行されます。',
+  'scheduledTasks.scope.managedNotice': (v) =>
+    `スケジュールタスクは Managed ワークスペース ${v?.workspace ?? ''} ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。`,
+  'scheduledTasks.scope.managedSessionNotice':
+    'スケジュールタスクは現在の Managed 会話ではなくローカルデーモンで実行されます。タスクを作成する前にローカルデーモンのワークスペースを選択してください。',
+  'scheduledTasks.workspace.chooseLocal':
+    'ローカルデーモンのワークスペースを選択…',
+  'scheduledTasks.workspace.notSelected':
+    '未選択（ローカルデーモンのワークスペースを選択）',
+  'scheduledTasks.workspace.localDaemonHint':
+    '現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。',
+  'scheduledTasks.error.workspaceRequired':
+    'スケジュールタスクを作成する前に、ローカルデーモンのワークスペースを選択してください。',
+  'workspaceTools.service.localDaemon': 'ローカルデーモン',
+  'workspaceTools.service.managed': 'Managed',
+  'workspaceTools.scope.localDaemonOnly': 'ローカルデーモン専用',
+  'workspaceTools.scope.service': 'サービス',
+  'autofixPrWatches.scope.managedNotice': (v) =>
+    `PR 監視は Managed ワークスペース ${v?.workspace ?? ''} ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPrWatches.scope.managedSessionNotice': (v) =>
+    `PR 監視は現在の Managed 会話ではなく、ローカルデーモン（${v?.targets ?? ''}）で検査・実行されます。`,
+  'autofixPr.dialog.chooseLocalWorkspace':
+    'ローカルデーモンのワークスペースを選択…',
+  'autofixPr.dialog.workspaceRequired':
+    'PR 監視を開始する前に、ローカルデーモンのワークスペースを選択してください。',
+  'autofixPr.dialog.localDaemonNotice':
+    'PR 監視は現在の Managed ワークスペースではなく、ローカルデーモンで実行されます。対象のローカルワークスペースを選択してください。',
   'scheduledTasks.session.currentBusy':
     '現在のターンまたは保留中の操作が完了するまで待ってください。',
   'scheduledTasks.session.currentIneligible':
@@ -3144,6 +3176,7 @@ ${v.url}`
   'sidebar.workspaceOrderError':
     'ワークスペースの並び順を読み込みまたは保存できませんでした。再読み込みして、もう一度お試しください。',
   'sidebar.workspaceReadOnly': '読み取り専用',
+  'sidebar.workspaceDiff': '差分',
   'sidebar.workspaceTrustToOpen':
     'セッションを開くには、このワークスペースを信頼してください。',
   'sidebar.addWorkspace': 'ワークスペースを追加',
@@ -3248,6 +3281,7 @@ ${v.url}`
   'workspaceDirectories.removeFailed': 'ディレクトリを削除できませんでした',
   'sidebar.removeWorkspace': 'ワークスペースを削除',
   'sidebar.workspaceActions': 'ワークスペースの操作',
+  'sidebar.workerWorkspaceActions': 'リモートワークスペースの操作',
   'sidebar.renameWorkspace': '名前を変更…',
   'sidebar.renameWorkspaceTitle': 'ワークスペース名を変更',
   'sidebar.workspaceNamePrompt': '表示名',
@@ -3803,6 +3837,9 @@ ${v.url}`
   'shell.result.empty': '出力なし',
   'shell.result.unavailable': 'このツール呼び出しの出力は利用できません。',
   'shell.result.exited': (v) => `終了コード ${v?.code}`,
+  'shell.wait.title': '待機',
+  'shell.wait.planned': '予定時間',
+  'shell.wait.actual': '実際の時間',
   'shell.card.aborted': '中止されました',
   'shell.card.timedOut': 'タイムアウトしました',
   'shell.card.failed': '失敗',
@@ -5619,6 +5656,7 @@ ${v?.facts ?? ''}`,
     `タスクリストを更新しました${v?.count === 1 ? '' : ` ${v?.count ?? 0} 回`}`,
   'toolGroup.summary.provideInformation': '情報を提供',
   'toolGroup.summary.askedQuestions': actionCount('question', '質問済み '),
+  'toolGroup.summary.waited': (v) => `待機 ${v?.count ?? 0} 回`,
   'toolGroup.summary.otherTools': actionCount(
     '件のその他の呼び出し',
     '呼び出し ',

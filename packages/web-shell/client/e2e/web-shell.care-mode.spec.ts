@@ -1261,4 +1261,33 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
       );
     });
   }
+
+  test('keeps the desktop model trigger fixed while typing in Care Mode @smoke', async ({
+    page,
+  }, testInfo) => {
+    const scenario = createCareModeScenario(false);
+    await page.addInitScript(() => {
+      window.localStorage.setItem('qwen-code-web-shell-care-mode', 'true');
+    });
+    await openCareModeSession(page, scenario, testInfo, {
+      theme: 'light',
+      language: 'en',
+    });
+    const root = page.locator('[data-web-shell-root][data-web-shell-shadcn]');
+    await expect(root).toHaveAttribute('data-web-shell-care-mode', 'true');
+    const surface = page.locator('[data-web-shell-composer-surface]');
+    const model = surface.locator('[data-web-shell-model-button]');
+    await expect(model).toBeVisible();
+    const idle = (await model.boundingBox())!;
+    await surface.locator('.cm-content[contenteditable="true"]').fill('Draft');
+    const send = page.locator('[data-web-shell-composer-submit]');
+    await expect(send).toBeVisible();
+    expect((await send.boundingBox())!.width).toBeGreaterThanOrEqual(44);
+    expect(
+      Math.abs((await model.boundingBox())!.x - idle.x),
+    ).toBeLessThanOrEqual(0.5);
+    expect(
+      await surface.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+  });
 });

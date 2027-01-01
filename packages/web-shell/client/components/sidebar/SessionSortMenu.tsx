@@ -18,7 +18,7 @@ import {
   SessionSortSheet,
   type WorkspaceFilterOption,
 } from './SessionSortSheet';
-import { mixedWorkspaceRows } from './MixedWorkspaceList';
+import { mixedWorkspaceRows, type WorkspaceSlot } from './MixedWorkspaceList';
 import { orderWorkspaces } from './workspaceOrder';
 import {
   MANAGED_WORKSPACE_FILTER_PREFIX,
@@ -178,6 +178,8 @@ export function SessionSortMenu({
   managedWorkspaces = [],
   managedSourcePresent = false,
   workspaceOrder = [],
+  managedWorkspaceOrder = [],
+  workspaceSlots,
   sortEnabled = true,
   recencyEnabled = false,
   createdAtEnabled = false,
@@ -201,6 +203,8 @@ export function SessionSortMenu({
   /** A managed source exists, whether or not it has listed anything yet. */
   managedSourcePresent?: boolean;
   workspaceOrder?: readonly string[];
+  managedWorkspaceOrder?: readonly string[];
+  workspaceSlots?: readonly WorkspaceSlot[];
   sortEnabled?: boolean;
   recencyEnabled?: boolean;
   createdAtEnabled?: boolean;
@@ -234,7 +238,13 @@ export function SessionSortMenu({
   // catalog publishes its first workspace.
   const rows = [
     ...(managedSourcePresent
-      ? mixedWorkspaceRows(projectRows, managedWorkspaces, workspaceOrder).rows
+      ? mixedWorkspaceRows(
+          projectRows,
+          managedWorkspaces,
+          workspaceOrder,
+          managedWorkspaceOrder,
+          workspaceSlots,
+        ).rows
       : [
           ...orderWorkspaces(projectRows, workspaceOrder),
           ...managedWorkspaces,

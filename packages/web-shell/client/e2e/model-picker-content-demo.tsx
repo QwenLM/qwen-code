@@ -206,9 +206,14 @@ const mountRow: WebShellModelPickerMount<WebShellModelPickerItemContext> = (
   const show = () => {
     if (context.hoverCardManaged) return;
     const rect = context.rowElement.getBoundingClientRect();
-    card.style.left = `${Math.max(8, Math.min(rect.right + 12, window.innerWidth - 248))}px`;
-    card.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - 160))}px`;
     card.hidden = false;
+    const width = card.offsetWidth;
+    const left =
+      rect.right + 12 + width <= window.innerWidth - 8
+        ? rect.right + 12
+        : rect.left - width - 12;
+    card.style.left = `${Math.max(8, left)}px`;
+    card.style.top = `${Math.max(8, Math.min(rect.top, window.innerHeight - 160))}px`;
   };
   const focus = () => {
     if (restoringFocus) return;

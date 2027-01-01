@@ -2662,6 +2662,7 @@ export class Config {
    */
   private promptToolSnapshot: ReadonlySet<string> | undefined;
   private promptAgentReachable = false;
+  private promptLocalSubSessionReachable = false;
 
   /** Stable managed-memory policy, separate from the changing catalog. */
   private autoMemoryPrompt = '';
@@ -9714,6 +9715,14 @@ export class Config {
 
   setPromptAgentReachable(reachable: boolean): void {
     this.promptAgentReachable = reachable;
+  }
+
+  getPromptLocalSubSessionReachable(): boolean {
+    return this.promptLocalSubSessionReachable;
+  }
+
+  setPromptLocalSubSessionReachable(reachable: boolean): void {
+    this.promptLocalSubSessionReachable = reachable;
   }
 
   /** Managed-memory policy for the system prompt, without legacy indexes. */

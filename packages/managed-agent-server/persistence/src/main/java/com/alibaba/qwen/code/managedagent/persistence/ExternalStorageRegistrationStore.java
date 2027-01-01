@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptN
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -59,7 +60,15 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
             String tenantWorkspaceId,
             String providerId,
             boolean foregroundShellSupported,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean grepSupported,
             boolean updated) {
+        public CapabilityUpdateReceipt(
+                String tenantWorkspaceId,
+                String providerId,
+                boolean foregroundShellSupported,
+                boolean updated) {
+            this(tenantWorkspaceId, providerId, foregroundShellSupported, null, updated);
+        }
     }
 
     public Receipt registerExternalStorage(String tenant, String idempotencyKey,
@@ -106,13 +115,34 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 }
                 return decode(prior.resultJson(), Receipt.class);
             }
+            long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+            var alias = registration.alias();
+            var identity = registration.identity();
+            if (idempotencyKey.matches("pw-storage-[0-9a-f]{32}")
+                    && alias.privateOwnerActorId() != null && alias.isolationClass() != null
+                    && alias.foregroundShellSupported() == null
+                    && alias.grepSupported() == null) {
+                var existing = find(tenant, workspace);
+                if (existing.isPresent()) {
+                    // A legacy request may have committed storage under a lost key.
+                    // Shell and grep capabilities are synchronized independently after registration.
+                    var current = existing.get();
+                    var expected = new RegisteredExternalStorage(identity.providerId(), identity.physicalKey(),
+                            identity.registrationRevision(), workspace, alias.aliasPath(), alias.mountRoot(), null,
+                            alias.isolationClass(), alias.privateOwnerActorId(), Boolean.TRUE.equals(alias.ownerSelfRecovery()),
+                            current.foregroundShellSupported(), current.grepSupported());
+                    if (!current.equals(expected)) {
+                        throw conflict("alias_conflict");
+                    }
+                    return recordRegistration(tenant, idempotencyKey, registration, digest, now);
+                }
+            }
             if (!jdbc.queryForList("SELECT 1 FROM ma_workspace WHERE tenant_id = ? AND (storage_id = ? OR workspace_id = ?) LIMIT 1",
                     tenant, workspace, workspace).isEmpty()
                     || !jdbc.queryForList("SELECT 1 FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ? LIMIT 1",
                     tenant, workspace).isEmpty()) {
                 throw conflict("alias_conflict");
             }
-            long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
             try {
                 jdbc.update("INSERT INTO ma_storage_owner (physical_id, tenant_id, storage_id,"
                         + " storage_kind, mount_root, mount_revision) VALUES (?, ?, ?, 'EXTERNAL', ?, ?)",
@@ -128,13 +158,18 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 // registrations hit unique constraints; roll back and translate to 409.
                 throw conflict("alias_conflict");
             }
-            String receiptKey = ManagedSchemaKeys.receiptKey(NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey);
-            Receipt receipt = new Receipt(receiptKey, "EXTERNAL", registration, now);
-            ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,
-                    digest, "REGISTER_EXTERNAL_STORAGE", null, null, null, "COMPLETED", null, null,
-                    encode(receipt), now);
-            return receipt;
+            return recordRegistration(tenant, idempotencyKey, registration, digest, now);
         });
+    }
+
+    private Receipt recordRegistration(String tenant, String idempotencyKey, ExternalStorageRegistration registration,
+            String digest, long now) {
+        String receiptKey = ManagedSchemaKeys.receiptKey(NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey);
+        Receipt receipt = new Receipt(receiptKey, "EXTERNAL", registration, now);
+        ManagedReceipts.insert(jdbc, NAMESPACE, tenant, ReceiptScope.TENANT, tenant, idempotencyKey,
+                digest, "REGISTER_EXTERNAL_STORAGE", null, null, null, "COMPLETED", null, null,
+                encode(receipt), now);
+        return receipt;
     }
 
     public CapabilityUpdateReceipt updateExternalStorageCapabilities(
@@ -142,6 +177,16 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
             String providerId,
             String storageId,
             boolean foregroundShellSupported) {
+        return updateExternalStorageCapabilities(
+                tenant, providerId, storageId, foregroundShellSupported, null);
+    }
+
+    public CapabilityUpdateReceipt updateExternalStorageCapabilities(
+            String tenant,
+            String providerId,
+            String storageId,
+            boolean foregroundShellSupported,
+            Boolean grepSupported) {
         if (tenant == null || !tenant.matches("[A-Za-z0-9._:-]{1,128}")
                 || providerId == null || !providerId.matches("[A-Za-z0-9._-]{1,128}")
                 || storageId == null || !storageId.matches("[A-Za-z0-9._-]{1,128}")) {
@@ -161,7 +206,11 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 throw new RuntimeBrokerException(403, "external_storage_provider_mismatch",
                         "External storage provider does not match.", false);
             }
-            if (Boolean.valueOf(foregroundShellSupported).equals(current.foregroundShellSupported())) {
+            boolean shellUnchanged = Boolean.valueOf(foregroundShellSupported)
+                    .equals(current.foregroundShellSupported());
+            boolean grepUnchanged = grepSupported == null || grepSupported.equals(current.grepSupported());
+            Boolean effectiveGrep = grepSupported != null ? grepSupported : current.grepSupported();
+            if (shellUnchanged && grepUnchanged) {
                 long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
                 // Strictly advance gmt_modified so changed-rows is always 1 even under JDBC
                 // useAffectedRows=true on sub-millisecond local round trips, where a value-preserving
@@ -173,7 +222,8 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                                 + " AND registration_json = ?",
                         now, tenant, storageId, encoded);
                 if (matched == 1) {
-                    return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, false);
+                    return new CapabilityUpdateReceipt(
+                            storageId, providerId, foregroundShellSupported, effectiveGrep, false);
                 }
             } else {
                 // Patch the read document so optional fields written by newer replicas survive.
@@ -183,7 +233,11 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                 } catch (JsonProcessingException error) {
                     throw WorkspaceExecutionStore.unavailable();
                 }
-                ((ObjectNode) updated.get("alias")).put("foregroundShellSupported", foregroundShellSupported);
+                ObjectNode aliasNode = (ObjectNode) updated.get("alias");
+                aliasNode.put("foregroundShellSupported", foregroundShellSupported);
+                if (grepSupported != null) {
+                    aliasNode.put("grepSupported", grepSupported);
+                }
                 String updatedJson = encode(updated);
                 if (updatedJson.getBytes(StandardCharsets.UTF_8).length > MAX_REGISTRATION_JSON_BYTES) {
                     throw WorkspaceExecutionStore.unavailable();
@@ -196,7 +250,8 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                                 + " AND registration_json = ?",
                         updatedJson, now, tenant, storageId, encoded);
                 if (updatedRows == 1) {
-                    return new CapabilityUpdateReceipt(storageId, providerId, foregroundShellSupported, true);
+                    return new CapabilityUpdateReceipt(
+                            storageId, providerId, foregroundShellSupported, effectiveGrep, true);
                 }
             }
         }

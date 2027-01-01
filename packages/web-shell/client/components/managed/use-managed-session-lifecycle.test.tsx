@@ -375,3 +375,87 @@ it('does not apply a completion from an old identity', async () => {
   });
   expect(changed).not.toHaveBeenCalled();
 });
+it('hydrates an observed failed close immediately on reload without flashing submitting and allows explicit retry', async () => {
+  const { api, provider, changed } = fixture();
+  const observed: ManagedAgentSessionSummary = {
+    ...summary,
+    lifecycleStatus: 'closing',
+    lifecycleOperation: {
+      operationId: 'op-close-failed',
+      type: 'close',
+      status: 'failed',
+      failureCode: 'workspace_busy',
+    },
+  };
+  const first = await renderHook(
+    ({ list }) => useManagedSessionLifecycle(provider, 'c', list, changed),
+    { initialProps: { list: [observed] } },
+  );
+  expect(first.result.current.states.s).toMatchObject({
+    action: 'close',
+    kind: 'close',
+    status: 'failed',
+    busy: false,
+    canConfirm: true,
+    code: 'workspace_busy',
+  });
+  expect(api.query).not.toHaveBeenCalled();
+  expect(api.submit).not.toHaveBeenCalled();
+  first.unmount();
+
+  // Reloading in the same tab restores the failed code immediately without re-querying.
+  const second = await renderHook(
+    ({ list }) => useManagedSessionLifecycle(provider, 'c', list, changed),
+    { initialProps: { list: [observed] } },
+  );
+  expect(second.result.current.states.s).toMatchObject({
+    action: 'close',
+    kind: 'close',
+    status: 'failed',
+    busy: false,
+    canConfirm: true,
+    code: 'workspace_busy',
+  });
+  expect(api.query).not.toHaveBeenCalled();
+  expect(api.submit).not.toHaveBeenCalled();
+
+  api.submit.mockResolvedValueOnce(operation('completed', 'close', 'op-retry'));
+  await act(async () => {
+    second.result.current.confirm('s');
+  });
+  await waitFor(() => expect(changed).toHaveBeenCalledWith('s', 'close', 'ws'));
+  expect(api.submit).toHaveBeenCalledTimes(1);
+  expect(second.result.current.states.s).toBeUndefined();
+});
+it('clears a persisted failed close intent once the server confirms the session is closed', async () => {
+  const { api, provider, changed } = fixture();
+  api.submit.mockResolvedValueOnce({
+    ...operation('failed', 'close', 'op-old'),
+    failureCode: 'workspace_busy',
+  });
+  const first = await renderHook(() =>
+    useManagedSessionLifecycle(provider, 'c', [summary], changed),
+  );
+  await act(async () => {
+    first.result.current.start(summary, 'close');
+  });
+  await waitFor(() =>
+    expect(first.result.current.states.s).toMatchObject({
+      status: 'failed',
+      code: 'workspace_busy',
+    }),
+  );
+  first.unmount();
+
+  const settled: ManagedAgentSessionSummary = {
+    ...summary,
+    lifecycleStatus: 'closed',
+    lifecycleOperation: undefined,
+  };
+  const second = await renderHook(() =>
+    useManagedSessionLifecycle(provider, 'c', [settled], changed),
+  );
+  await waitFor(() => expect(second.result.current.states.s).toBeUndefined());
+  expect(second.result.current.blocked('s')).toBe(false);
+  expect(sessionStorage.length).toBe(0);
+});

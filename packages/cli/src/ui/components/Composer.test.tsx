@@ -200,17 +200,23 @@ function ComposerOwner({
   config,
   uiActions,
   showComposer,
+  isBackgrounded = false,
 }: {
   uiState: UIState;
   config: ReturnType<typeof createMockConfig>;
   uiActions: UIActions;
   showComposer: boolean;
+  isBackgrounded?: boolean;
 }) {
   return (
     <ConfigContext.Provider value={config as unknown as Config}>
       <UIStateContext.Provider value={uiState}>
         <UIActionsContext.Provider value={uiActions}>
-          {showComposer ? <Composer /> : <Text>Auth dialog</Text>}
+          {showComposer ? (
+            <Composer isBackgrounded={isBackgrounded} />
+          ) : (
+            <Text>Auth dialog</Text>
+          )}
         </UIActionsContext.Provider>
       </UIStateContext.Provider>
     </ConfigContext.Provider>
@@ -222,12 +228,14 @@ const composerElement = (
   config = createMockConfig(),
   uiActions = createMockUIActions(),
   showComposer = true,
+  isBackgrounded = false,
 ) => (
   <ComposerOwner
     uiState={uiState}
     config={config}
     uiActions={uiActions}
     showComposer={showComposer}
+    isBackgrounded={isBackgrounded}
   />
 );
 
@@ -235,7 +243,8 @@ const renderComposer = (
   uiState: UIState,
   config = createMockConfig(),
   uiActions = createMockUIActions(),
-) => render(composerElement(uiState, config, uiActions));
+  isBackgrounded = false,
+) => render(composerElement(uiState, config, uiActions, true, isBackgrounded));
 
 describe('Composer', () => {
   describe('Footer Display', () => {
@@ -275,6 +284,41 @@ describe('Composer', () => {
       expect(lastFrame()).toContain('Footer');
       // The race this change closes must stay closed: no input before init.
       expect(lastFrame()).not.toContain('InputPrompt');
+    });
+
+    it('keeps InputPrompt unmounted when backgrounded before config initialization completes', () => {
+      const uiState = createMockUIState({
+        isInputActive: false,
+        isConfigInitialized: false,
+      });
+
+      const { lastFrame } = renderComposer(
+        uiState,
+        createMockConfig(),
+        createMockUIActions(),
+        true,
+      );
+
+      expect(lastFrame()).toContain('Footer');
+      expect(lastFrame()).not.toContain('InputPrompt');
+    });
+
+    it('keeps InputPrompt visible but unfocused when backgrounded after config initialization', () => {
+      const uiState = createMockUIState({
+        isInputActive: false,
+        isConfigInitialized: true,
+      });
+
+      const { lastFrame } = renderComposer(
+        uiState,
+        createMockConfig(),
+        createMockUIActions(),
+        true,
+      );
+
+      expect(lastFrame()).toContain('InputPrompt');
+      expect(lastFrame()).toContain('Footer');
+      expect(vi.mocked(InputPrompt).mock.calls.at(-1)?.[0].focus).toBe(false);
     });
 
     it('keeps the footer hidden when input is inactive and initialization is done', () => {
