@@ -6,14 +6,32 @@
  */
 
 import { act } from 'react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   flush,
   mockConnection,
+  mockSessionActions,
   mockWorkspace,
   renderApp,
   testState,
 } from './test/app-fixture';
+
+function managedProviderFixture() {
+  return {
+    storageKey: 'managed-retarget-gate-test',
+    canCancel: true,
+    listSessions: vi.fn(),
+    getSession: vi.fn(),
+    getTranscript: vi.fn(),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+    async *subscribeEvents() {
+      yield* [];
+    },
+  };
+}
 
 describe('App stack retarget dispatch gate', () => {
   beforeEach(() => {
@@ -41,6 +59,7 @@ describe('App stack retarget dispatch gate', () => {
           onSendStackRetarget?: unknown;
         })
       | null;
+    expect(overview).not.toBeNull();
     return overview?.onSendStackRetarget;
   }
 
@@ -72,6 +91,66 @@ describe('App stack retarget dispatch gate', () => {
     ['goal gate blocked', () => (mockConnection.goalState = undefined)],
   ])('withholds the dispatcher when %s', async (_label, prepare) => {
     prepare();
+    expect(await overviewSendProp()).toBeUndefined();
+  });
+
+  it('withholds the dispatcher when send capability is absent', async () => {
+    mockConnection.capabilities.features = [];
+    expect(await overviewSendProp()).toBeUndefined();
+  });
+
+  it('withholds the dispatcher in managed mode', async () => {
+    const { container } = renderApp({
+      managedAgentProvider: managedProviderFixture() as never,
+    });
+    await flush();
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-sessions-overview"]',
+    );
+    expect(button).not.toBeNull();
+    act(() => button!.click());
+    await flush();
+    const overview = testState.latestSessionOverviewProps as
+      | (typeof testState.latestSessionOverviewProps & {
+          onSendStackRetarget?: unknown;
+        })
+      | null;
+    expect(overview).not.toBeNull();
+    expect(overview?.onSendStackRetarget).toBeUndefined();
+  });
+
+  it('withholds the dispatcher while a sidebar session switch is pending', async () => {
+    mockSessionActions.loadSession.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+    const { container } = renderApp();
+    await flush();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="load-session"]')!
+        .click(),
+    );
+    await flush();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )!
+        .click(),
+    );
+    await flush();
+    const overview = testState.latestSessionOverviewProps as
+      | (typeof testState.latestSessionOverviewProps & {
+          onSendStackRetarget?: unknown;
+        })
+      | null;
+    expect(overview).not.toBeNull();
+    expect(overview?.onSendStackRetarget).toBeUndefined();
+  });
+
+  it('withholds the dispatcher when the connection reports a missing session', async () => {
+    mockConnection.missingSession = true;
+    mockConnection.sessionId = undefined;
     expect(await overviewSendProp()).toBeUndefined();
   });
 });

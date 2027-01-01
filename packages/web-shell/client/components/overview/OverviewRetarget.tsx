@@ -17,6 +17,7 @@ import {
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
+import { extractErrorDetail } from '../../utils/errorDetail';
 import {
   buildStackRetargetInstruction,
   buildStackSyncFollowUpPrompt,
@@ -26,7 +27,9 @@ import {
 import { Button } from '../ui/button';
 import { isLiveVoiceCard, type SessionCard } from './overview-model';
 
-type Receipt = 'sending' | 'sent' | 'failed';
+type Receipt = 'sending' | 'sent' | { failed: string };
+
+class RetargetDiscardError extends Error {}
 
 interface RetargetScope {
   callerId?: string;
@@ -91,7 +94,7 @@ export function OverviewRetargetProvider({
             current.callerId !== callerId ||
             current.workspaceCwd !== workspaceCwd
           ) {
-            throw new Error('Retarget unavailable');
+            throw new RetargetDiscardError('Retarget unavailable');
           }
           let decision: RetargetRow | undefined = row;
           if (current.sessions !== sessions) {
@@ -102,12 +105,22 @@ export function OverviewRetargetProvider({
             );
             decision = target && retargetRow(target, current);
           }
-          if (decision?.key !== key) throw new Error('Retarget changed');
+          if (
+            decision?.key !== key ||
+            decision?.payloadKey !== row.payloadKey
+          ) {
+            throw new RetargetDiscardError('Retarget changed');
+          }
           await current.send(id, decision.instruction);
           setReceipts((prev) => new Map(prev).set(key, 'sent'));
-        } catch {
+        } catch (error) {
           claimed.current.delete(key);
-          setReceipts((prev) => new Map(prev).set(key, 'failed'));
+          setReceipts((prev) => {
+            const next = new Map(prev);
+            if (error instanceof RetargetDiscardError) next.delete(key);
+            else next.set(key, { failed: extractErrorDetail(error) });
+            return next;
+          });
         } finally {
           inFlightTargets.current.delete(targetKey);
           setInFlight((prev) => {
@@ -147,6 +160,7 @@ interface RetargetRow {
   name: string;
   pending: PendingStackRetarget;
   key: string;
+  payloadKey: string;
   instruction: string;
 }
 
@@ -186,6 +200,8 @@ function retargetRow(
       pending.upstreamPr.number,
       pending.from,
       pending.to,
+    ]),
+    payloadKey: JSON.stringify([
       pending.targetPr.activity?.headSha,
       pending.lifecycle.upstreamHeadSha,
     ]),
@@ -305,9 +321,10 @@ function RetargetAction({
         ? !restoreFocus.current || restoreFocus.current.id === id
         : !mountedRef.current &&
           !active.closest('[data-web-shell-overview-stack-details]');
+      const failed = receipt !== undefined && typeof receipt === 'object';
       if (shouldFocus) {
         if (sending || receipt === 'sent') statusRef.current?.focus();
-        else if (receipt === 'failed') alertRef.current?.focus();
+        else if (failed) alertRef.current?.focus();
         else if (lostFocus) triggerRef.current?.focus();
       }
     }
@@ -319,16 +336,14 @@ function RetargetAction({
       ref={actionRef}
       className="flex min-w-0 flex-col items-start gap-2 border-t border-border p-2 text-xs wrap-anywhere"
     >
-      {receipt === 'failed' && !busy && (
+      {receipt !== undefined && typeof receipt === 'object' && !busy && (
         <p
           role="alert"
           tabIndex={-1}
           ref={alertRef}
           className="text-destructive"
         >
-          {t('sidebar.stackSync.failed', {
-            error: t('sidebar.stackSync.refused'),
-          })}
+          {t('sidebar.stackSync.failed', { error: receipt.failed })}
         </p>
       )}
       {receipt === 'sent' || sending ? (

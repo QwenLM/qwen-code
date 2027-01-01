@@ -131,6 +131,9 @@ describe('overview stack retarget', () => {
       expect(send).not.toHaveBeenCalled();
       await click('trigger');
       await click('confirm');
+      expect(document.activeElement).toBe(
+        portal.querySelector('[role="status"]'),
+      );
       expect(send).toHaveBeenCalledWith(
         'child',
         expect.stringContaining('PR #42'),
@@ -249,6 +252,18 @@ describe('overview stack retarget', () => {
     render({ sessions });
     await click(0);
     expect(action('trigger')).toBeNull();
+  });
+
+  it('ignores a duplicate delivery owner in another workspace', async () => {
+    const sessions = stack();
+    sessions.push({
+      ...structuredClone(sessions[1]!),
+      sessionId: 'child-other-workspace',
+      workspaceCwd: '/other',
+    });
+    render({ sessions });
+    await click(0);
+    expect(action('trigger')).not.toBeNull();
   });
 
   it.each([
@@ -400,6 +415,58 @@ describe('overview stack retarget', () => {
     expect(action('trigger')).not.toBeNull();
   });
 
+  it.each([
+    ['absent', []],
+    [
+      'standalone',
+      [
+        {
+          ...deriveSessionCards(stack(), 'parent', [], '/repo')[0]!,
+          sourceType: 'standalone',
+        },
+      ],
+    ],
+    [
+      'live',
+      [
+        {
+          ...deriveSessionCards(stack(), 'parent', [], '/repo')[0]!,
+          sourceType: 'qwen-live',
+          sourceId: 'realtime_voice_live',
+        },
+      ],
+    ],
+  ] as const)(
+    'withholds rows when the anchor card is not visible (%s)',
+    (_label, visibleCards) => {
+      const sessions = stack();
+      const child = sessions[1]!;
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={portal}>
+              <OverviewRetargetProvider
+                callerId="parent"
+                workspaceCwd="/repo"
+                sessions={sessions}
+                send={send}
+              >
+                <OverviewRetarget
+                  members={[child]}
+                  visibleCards={visibleCards}
+                  anchorId="parent"
+                />
+              </OverviewRetargetProvider>
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      expect(
+        host.querySelector('[data-testid="overview-retarget-trigger"]'),
+      ).toBeNull();
+    },
+  );
+
   function siblingTargets() {
     const sessions = stack();
     sessions[2]!.prs![0]!.baseRefName = 'feat/0';
@@ -498,28 +565,40 @@ describe('overview stack retarget', () => {
     'archived',
     'access',
     'caller',
+    'workspace',
+    'head',
     'unmount',
   ])('drops the queued request after a change to %s', async (change) => {
     const { first, sessions } = await openSecondTarget();
     await click('confirm');
     expect(send).toHaveBeenCalledTimes(1);
-    const next = structuredClone(sessions);
+    const sameSessionsReference =
+      change === 'access' || change === 'caller' || change === 'workspace';
+    const next = sameSessionsReference ? sessions : structuredClone(sessions);
     if (change === 'base') next[0]!.prs![0]!.baseRefName = 'stable';
     if (change === 'owner') next.push({ ...next[2]!, sessionId: 'copy' });
     if (change === 'retargeted') next[2]!.prs![0]!.baseRefName = 'release/1';
     if (change === 'archived') next[2]!.isArchived = true;
+    if (change === 'head') {
+      next[0]!.prs![0]!.activity = {
+        observedAt: '2027-01-01T00:00:03.000Z',
+        headSha: 'abcdef1',
+      };
+    }
     if (change === 'unmount') act(() => root.render(null));
     else {
       render({
         sessions: next,
         writable: change !== 'access',
         caller: change === 'caller' ? 'other' : 'parent',
+        cwd: change === 'workspace' ? '/other' : '/repo',
       });
     }
     await act(async () => first.resolve());
     expect(send).toHaveBeenCalledTimes(1);
     if (change === 'unmount') return;
     render({ sessions });
+    expect(portal.querySelector('[role="alert"]')).toBeNull();
     expect(action('confirm')).toBeNull();
     await click('trigger');
     await click('confirm');
@@ -558,7 +637,8 @@ describe('overview stack retarget', () => {
     expect(portal.textContent).toContain('Sending');
     expect(action('trigger')).toBeNull();
     await act(async () => request.resolve());
-    expect(action('trigger')).not.toBeNull();
+    expect(portal.textContent).toContain('Sync request sent');
+    expect(action('trigger')).toBeNull();
     expect(send).toHaveBeenCalledTimes(1);
   });
 
@@ -582,6 +662,9 @@ describe('overview stack retarget', () => {
     await act(async () => request.reject(new Error('denied')));
     await click(1);
     expect(portal.querySelector('[role="alert"]')).not.toBeNull();
+    expect(portal.querySelector('[role="alert"]')?.textContent).toContain(
+      'denied',
+    );
     expect(document.activeElement).toBe(portal.querySelector('[role="alert"]'));
     expect(send).toHaveBeenCalledTimes(1);
     await click('trigger');

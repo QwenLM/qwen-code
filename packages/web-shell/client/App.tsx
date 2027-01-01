@@ -29482,7 +29482,7 @@ export function App({
                 managedMode,
                 sessionWriteBlocked,
                 sidebarSwitchingSession: Boolean(sidebarSwitchingSessionId),
-                missingSessionState: showMissingSessionState,
+                missingSessionState: missingSession,
                 connectionStatus: connection.status,
                 runtimeStopped: Boolean(connection.runtimeStopped),
                 goalBlocked: isGoalGateBlocked(),

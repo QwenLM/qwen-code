@@ -877,35 +877,6 @@ function deliveryPrIdentity(pr: { number: number; url: string }): string {
   return prBindingIdentity(pr)?.url ?? `${pr.number}\u0000${pr.url}`;
 }
 
-function hasAmbiguousInferredUpstream(
-  sessions: readonly StackSession[],
-  target: StackSession,
-  { from, repo, targetPr, upstreamPr }: PendingStackRetarget,
-): boolean {
-  if (
-    exactDeclaredDependency(targetPr)?.refKey === deliveryPrIdentity(upstreamPr)
-  ) {
-    return false;
-  }
-  const targetBase = branchRefToken(from);
-  const matchedPrs = new Set<string>();
-  for (const session of sessions) {
-    if (
-      session.sessionId === target.sessionId ||
-      session.workspaceCwd !== target.workspaceCwd
-    ) {
-      continue;
-    }
-    for (const pr of session.prs ?? []) {
-      if (!isDelivery(pr) || prRepoKey(pr) !== repo) continue;
-      const head = branchRefToken(pr.headRefName);
-      if (!head || head !== targetBase) continue;
-      matchedPrs.add(deliveryPrIdentity(pr));
-    }
-  }
-  return matchedPrs.size > 1;
-}
-
 function hasUniqueDeliveryOwner(
   sessions: readonly StackSession[],
   target: StackSession,
@@ -913,7 +884,7 @@ function hasUniqueDeliveryOwner(
 ): boolean {
   const targetIdentity = deliveryPrIdentity(targetPr);
   const owners = new Set<string>([target.sessionId]);
-  for (const session of sessions) {
+  for (const session of sessions.filter(isStackSession)) {
     if (
       session.sessionId === target.sessionId ||
       session.workspaceCwd !== target.workspaceCwd
@@ -921,7 +892,7 @@ function hasUniqueDeliveryOwner(
       continue;
     }
     if (
-      (session.prs ?? []).some(
+      sessionPrs(session).some(
         (pr) => isDelivery(pr) && deliveryPrIdentity(pr) === targetIdentity,
       )
     ) {
@@ -962,12 +933,7 @@ export function pendingRetarget(
   )
     return;
   const pending = { lifecycle, from, to, repo, upstreamPr, targetPr };
-  if (
-    hasAmbiguousInferredUpstream(sessions, target, pending) ||
-    !hasUniqueDeliveryOwner(sessions, target, targetPr)
-  ) {
-    return;
-  }
+  if (!hasUniqueDeliveryOwner(sessions, target, targetPr)) return;
   return pending;
 }
 
