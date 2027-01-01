@@ -8,7 +8,7 @@ import { useManagedWorktreeText } from './managed-worktree-messages';
 export function ManagedWorktreePopover({
   worktree,
   currentBranch,
-  unavailable,
+  unavailableMessage,
   open,
   onOpenChange,
   disabled,
@@ -17,7 +17,7 @@ export function ManagedWorktreePopover({
 }: {
   worktree: boolean;
   currentBranch?: string | null;
-  unavailable?: boolean;
+  unavailableMessage?: string;
   open: boolean;
   onOpenChange: (value: boolean) => void;
   disabled: boolean;
@@ -27,6 +27,7 @@ export function ManagedWorktreePopover({
   const { t } = useI18n();
   const text = useManagedWorktreeText();
   const contentRef = useRef<HTMLDivElement>(null);
+  const unavailable = unavailableMessage !== undefined;
   const label = worktree
     ? t('gitMode.worktree')
     : currentBranch || text(unavailable ? 'current' : 'mode');
@@ -109,9 +110,7 @@ export function ManagedWorktreePopover({
                 </span>
                 {isolated && (
                   <span className={styles.optionDesc}>
-                    {unavailable
-                      ? text('creationUnavailable')
-                      : t('gitMode.worktreeDesc')}
+                    {unavailableMessage ?? t('gitMode.worktreeDesc')}
                   </span>
                 )}
                 {!isolated && currentDescription && (
