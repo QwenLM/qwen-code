@@ -66,6 +66,7 @@ import type {
   HostedApprovalWaiters,
 } from '../hosted-tool-approval.js';
 import type { HostedCleanupHold } from '../hosted-turn-cleanup.js';
+import type { HostedWorkspaceRules } from '../hosted-workspace-rules.js';
 import type {
   HostedShellTurnOptions,
   HostedWorkspaceToolProfile,
@@ -263,6 +264,8 @@ export interface HostedSession {
   workspaceContext?: string;
   /** The user instructions the Session pinned at creation, if any. */
   userInstructions?: string;
+  /** The Workspace rules the Session pinned at creation, if any. */
+  rules?: HostedWorkspaceRules;
   /** The last host instructions a Turn read; each Turn names its own text. */
   hostInstructions?: { readonly digest: string; readonly text: string };
   /** What the Store froze for the last Turn this Harness started itself. */
