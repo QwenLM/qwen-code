@@ -1707,6 +1707,8 @@ describe('runManagedLocalServe front-door parity', () => {
       ) as Record<string, unknown>;
       expect(springJson).toMatchObject({
         'qwen.managed-agent.harness.external-workspace-shell-enabled': true,
+        'qwen.managed-agent.runtime-broker.external-user-shell': false,
+        'qwen.managed-agent.runtime-broker.external-web-terminal': false,
         'qwen.managed-agent.tool-publication.enabled': true,
         'qwen.managed-agent.object-storage.enabled': false,
       });
