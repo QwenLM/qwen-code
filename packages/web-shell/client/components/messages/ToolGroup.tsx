@@ -38,7 +38,7 @@ import { DiffView } from './tools/DiffView';
 import { isSkillQuery, PROJECTED_SKILL_QUERY } from '../../constants/toolNames';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { Clock } from 'lucide-react';
-import { Spinner } from '../ui/spinner';
+import { RunningRingIcon } from '../ui/running-ring';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
 import {
@@ -2866,7 +2866,7 @@ export const ToolGroup = memo(function ToolGroup({
             ) : commands?.every(({ seconds }) => seconds !== undefined) ? (
               <Clock size={14} />
             ) : commands ? (
-              <Spinner className="size-[14px] motion-reduce:animate-none" />
+              <RunningRingIcon label={t('spinner.label')} />
             ) : summaryIconTool ? (
               <ToolSummaryIcon tool={summaryIconTool} />
             ) : (

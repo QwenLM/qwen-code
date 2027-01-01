@@ -148,12 +148,15 @@ export function createHostedHarnessContract(
       'permission-rules/1',
       'live-approval-selection/1',
       'agent-definition-approval-selection/1',
+      'external-shell-approval-selection/1',
       'plan-mode/1',
       'input-attachments/1',
       'session-skills/1',
       'session-skills/2',
       // createSession pins workspaceInstructionsRef/userInstructionsRef.
       'managed-instructions/1',
+      // createSession also pins workspaceRulesRef.
+      'workspace-rules/1',
       'workspace-shell-mcp/1',
       'session-mcp-management/1',
       'client-files/1',

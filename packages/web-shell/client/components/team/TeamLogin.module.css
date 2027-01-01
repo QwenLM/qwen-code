@@ -1,0 +1,62 @@
+.login {
+  box-sizing: border-box;
+  width: min(100%, 24rem);
+  margin: auto;
+  padding: clamp(1rem, 5vw, 2rem);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--card-foreground);
+}
+
+.form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  font-size: 0.875rem;
+}
+
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.375rem;
+}
+
+.form small {
+  color: var(--muted-foreground);
+}
+
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+  font-size: 0.875rem;
+}
+
+.account .form {
+  flex-basis: 100%;
+  min-width: 0;
+  padding-block: 0.5rem;
+}
+
+.account > .action,
+.form button,
+.login button,
+.form input {
+  min-height: 2.5rem;
+}
+
+.form button {
+  height: auto;
+  white-space: normal;
+}
+
+.login [role='alert'],
+.account > [role='alert'] {
+  flex-basis: 100%;
+  color: var(--destructive);
+}
