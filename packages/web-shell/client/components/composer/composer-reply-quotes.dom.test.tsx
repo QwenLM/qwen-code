@@ -271,6 +271,12 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     });
     expect(h.getLatest().mobileComposer?.value).toBe(body);
     expect(h.getLatest().replyQuotes).toEqual([quote]);
+    expect(
+      h
+        .getLatest()
+        .handle.getInputAnnotations?.()
+        .map((item) => item.text),
+    ).toEqual(['@src/restore.ts']);
     act(() => h.getLatest().handle.submit());
     const [submittedText, , , , metadata] = h.onSubmit.mock.calls[0]!;
     expect(submittedText).toBe(expanded);

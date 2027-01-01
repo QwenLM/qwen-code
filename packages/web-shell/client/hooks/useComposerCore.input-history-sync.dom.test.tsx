@@ -24,6 +24,7 @@ import type {
 } from '../daemon/workspace/types';
 import { ComposerWorkspaceProvider } from './useComposerWorkspace';
 import {
+  getComposerDraftStorageKey,
   useComposerCore,
   type UseComposerCoreOptions,
   type UseComposerCoreReturn,
@@ -244,6 +245,19 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(latest!.getText()).toBe('desktop draft A');
     await openTab('tab-b');
     expect(latest!.getText()).toBe('desktop draft B');
+  });
+
+  it('hydrates a stored draftScopeKey draft on initial desktop mount', async () => {
+    mockDesktopDevice();
+    const key = getComposerDraftStorageKey(undefined, 'side-task:stored')!;
+    localStorage.setItem(key, 'persisted side task draft');
+    await mount({
+      sessionId: undefined,
+      atWorkspaceCwd: '/repo/side-task-reload',
+      draftScopeKey: 'side-task:stored',
+      shellModeEnabled: false,
+    });
+    expect(latest!.getText()).toBe('persisted side task draft');
   });
 
   it('restores a saved welcome draft in the selected workspace without submitting', async () => {

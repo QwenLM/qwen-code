@@ -53,6 +53,7 @@ vi.mock('./components/ChatPane', () => ({
           getText: () => 'question',
           setText,
           clearText: vi.fn(),
+          isShellMode: () => false,
         },
       },
       executionMode: 'default',

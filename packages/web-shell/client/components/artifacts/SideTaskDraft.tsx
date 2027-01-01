@@ -173,8 +173,13 @@ export function SideTaskDraft({
     };
   }, [draft, tabId, failed]);
   useEffect(() => {
+    if (!busy) return;
     const creating = draft.creating;
-    if (!busy || !creating) return;
+    if (!creating) {
+      setBusy(false);
+      if (draft.createError !== undefined) setFailed(true);
+      return;
+    }
     let active = true;
     void creating.then((result) => {
       if (draft.creating === creating) draft.creating = undefined;
@@ -193,8 +198,13 @@ export function SideTaskDraft({
   }, [busy, draft]);
   useEffect(() => {
     if (!failed || draft.createError === undefined) return;
-    if (reportedErrorRef.current === draft.createError) return;
+    if (
+      reportedErrorRef.current === draft.createError ||
+      draft.reportedError === draft.createError
+    )
+      return;
     reportedErrorRef.current = draft.createError;
+    draft.reportedError = draft.createError;
     onError?.(draft.createError, t('sideTask.createFailed'));
   }, [failed, draft, onError, t]);
   return (
@@ -303,6 +313,7 @@ export function SideTaskDraft({
             return false;
           }
           draft.createError = undefined;
+          draft.reportedError = undefined;
           reportedErrorRef.current = undefined;
           setFailed(false);
           setBusy(true);
@@ -321,6 +332,7 @@ export function SideTaskDraft({
               };
               draft.creating = undefined;
               draft.createError = undefined;
+              draft.reportedError = undefined;
               onCreated(tabId, sessionId);
               commit?.();
             },

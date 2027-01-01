@@ -863,6 +863,7 @@ export interface EditorHandle extends WebShellComposerApi {
   getFiles?(): readonly PromptFile[];
   getTags?(): readonly WebShellComposerTag[];
   getInlineTags?(): readonly WebShellComposerTag[];
+  getInputAnnotations?(): readonly DaemonInputAnnotation[];
   getInlineTagPlacements?(): readonly InlineTagPlacement[];
   restoreInlineTags?(tags: readonly WebShellComposerTag[]): void;
   restoreInlineTagPlacements?(placements: readonly InlineTagPlacement[]): void;
@@ -1800,22 +1801,27 @@ export function useComposerCore(
   shellModeEnabledRef.current = shellModeEnabled;
   const oneShotShellModeRef = useRef(oneShotShellMode);
   oneShotShellModeRef.current = oneShotShellMode;
+  const shellModeRef = useRef(shellMode);
+  shellModeRef.current = shellMode;
   const setShellMode = useCallback<
     React.Dispatch<React.SetStateAction<boolean>>
   >((value) => {
-    setShellModeState((previous) =>
-      shellModeEnabledRef.current
-        ? typeof value === 'function'
-          ? value(previous)
-          : value
-        : false,
-    );
+    if (!shellModeEnabledRef.current) {
+      shellModeRef.current = false;
+      setShellModeState(false);
+      return;
+    }
+    const next =
+      typeof value === 'function' ? value(shellModeRef.current) : value;
+    shellModeRef.current = next;
+    setShellModeState(next);
   }, []);
   useEffect(() => {
-    if (!shellModeEnabled) setShellModeState(false);
+    if (!shellModeEnabled) {
+      shellModeRef.current = false;
+      setShellModeState(false);
+    }
   }, [shellModeEnabled]);
-  const shellModeRef = useRef(shellMode);
-  shellModeRef.current = shellMode;
   const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
     () =>
       codexDraft.restorableComposerDraftTags(
@@ -7615,6 +7621,7 @@ export function useComposerCore(
               ({ tag }) => tag,
             )
           : [],
+      getInputAnnotations: () => restoredInputAnnotationsRef.current,
       getInlineTagPlacements: () =>
         viewRef.current ? getInlineComposerTagPlacements(viewRef.current) : [],
       restoreInlineTags,

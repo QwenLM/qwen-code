@@ -6,10 +6,11 @@
 
 // @vitest-environment jsdom
 
-import { StrictMode, type ComponentProps } from 'react';
+import { StrictMode, useLayoutEffect, type ComponentProps } from 'react';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getComposerDraftStorageKey } from '../../hooks/composer-draft-storage';
+import { parseReplyQuotesFromMessage } from '../../utils/reply-quote';
 import type { ChatEditor } from '../ChatEditor';
 import { SideTaskDraft } from './SideTaskDraft';
 import { getBlockedSideTaskCloseMessage } from './side-task-draft-recovery';
@@ -92,6 +93,16 @@ afterEach(() => {
 });
 const images = [{ media_type: 'image/png', data: 'abc' }];
 const files = [{ media_type: 'text/plain', name: 'a.txt', text: 'notes' }];
+function SettleDraftBeforePassiveEffects(props: {
+  draft: SideTaskDraftState;
+  error: unknown;
+}) {
+  useLayoutEffect(() => {
+    props.draft.creating = undefined;
+    props.draft.createError = props.error;
+  }, [props]);
+  return null;
+}
 function mount(
   draft: SideTaskDraftState,
   createSession = vi.fn(),
@@ -302,12 +313,18 @@ it('shares local command and capability filtering with the composer pipeline', (
   );
   first.unmount();
   customizationState.value = {
-    backendCapabilities: { plan: false, contextUsage: false },
+    backendCapabilities: {
+      plan: false,
+      contextUsage: false,
+      approval: false,
+    },
   };
   mount({});
+  expect(editor.modeControlsDisabled).toBe(true);
   expect(editor.commands.map((c) => c.name)).toContain('help');
   expect(editor.commands.map((c) => c.name)).not.toContain('plan');
   expect(editor.commands.map((c) => c.name)).not.toContain('context');
+  expect(editor.commands.map((c) => c.name)).not.toContain('approval-mode');
 });
 
 it('maps mixed-case skill hints into sorted skill entries', () => {
@@ -481,7 +498,7 @@ it('blocks closing while creating, pending or preparing and honors bypasses', ()
   expect(getBlockedSideTaskCloseMessage({}, false)).toBeUndefined();
 });
 
-it('clears a rejected create after unmount and reports it on remount', async () => {
+it('clears a rejected create after unmount and reports it once across remounts', async () => {
   const deferred = Promise.withResolvers<{ sessionId: string }>();
   const draft: SideTaskDraftState = {};
   const create = vi.fn().mockReturnValue(deferred.promise);
@@ -500,16 +517,19 @@ it('clears a rejected create after unmount and reports it on remount', async () 
   expect(draft.creating).toBeUndefined();
   expect(getBlockedSideTaskCloseMessage(draft, false)).toBeUndefined();
   expect(onError).not.toHaveBeenCalled();
-  const remounted = mount(draft, create, { onError });
-  expect(remounted.getByRole('alert').textContent).toBe(
-    'sideTask.createFailed',
-  );
+  const remount = mount(draft, create, { onError });
+  expect(remount.getByRole('alert').textContent).toBe('sideTask.createFailed');
   expect(onError).toHaveBeenCalledWith(error, 'sideTask.createFailed');
+  remount.unmount();
+  const third = mount(draft, create, { onError });
+  expect(third.getByRole('alert').textContent).toBe('sideTask.createFailed');
+  expect(onError).toHaveBeenCalledOnce();
 });
 
-it('settles a create rejection that occurs before passive effects run', async () => {
+it('settles a synchronous create rejection in the submitting instance', async () => {
   const draft: SideTaskDraftState = {};
-  const create = vi.fn().mockRejectedValueOnce(new Error('overload paused'));
+  const error = new Error('overload paused');
+  const create = vi.fn().mockRejectedValueOnce(error);
   const onError = vi.fn();
   const { getByRole } = mount(draft, create, { onError });
   await act(async () => {
@@ -519,10 +539,33 @@ it('settles a create rejection that occurs before passive effects run', async ()
   expect(draft.creating).toBeUndefined();
   expect(editor.disabled).toBe(false);
   expect(getByRole('alert').textContent).toBe('sideTask.createFailed');
-  expect(onError).toHaveBeenCalledWith(
-    expect.any(Error),
-    'sideTask.createFailed',
+  expect(onError).toHaveBeenCalledWith(error, 'sideTask.createFailed');
+});
+it('settles a remount create that rejects before its passive effects run', async () => {
+  const deferred = Promise.withResolvers<{ sessionId: string }>();
+  const draft: SideTaskDraftState = {};
+  const create = vi.fn().mockReturnValue(deferred.promise);
+  const onError = vi.fn();
+  const first = mount(draft, create, { onError });
+  act(() => {
+    editor.onSubmit('question', undefined, undefined, vi.fn());
+  });
+  expect(draft.creating).toBeDefined();
+  first.unmount();
+  const error = new Error('late rejection');
+  const { getByRole } = render(
+    <>
+      <SettleDraftBeforePassiveEffects draft={draft} error={error} />
+      <SideTaskDraft {...first.props} />
+    </>,
   );
+  await act(async () => {
+    deferred.reject(error);
+    await Promise.resolve();
+  });
+  expect(editor.disabled).toBe(false);
+  expect(getByRole('alert').textContent).toBe('sideTask.createFailed');
+  expect(onError).toHaveBeenCalledWith(error, 'sideTask.createFailed');
 });
 
 it('shows creating state and reports failure when remounted with a pending create', async () => {
@@ -555,13 +598,24 @@ function handoff() {
       metadata: { inputAnnotations: [] },
     },
   };
+  let renderedText = '';
+  let renderedQuotes: ReturnType<typeof parseReplyQuotesFromMessage>['quotes'] =
+    [];
   const editor = {
-    getText: () => 'question',
+    getText: () => renderedText,
+    getReplyQuotes: () => renderedQuotes,
     isShellMode: () => false,
-    editShellCommand: vi.fn(),
+    editShellCommand: vi.fn((command: string) => {
+      renderedText = command;
+      renderedQuotes = [];
+    }),
     clearText: vi.fn(),
     clearAttachments: vi.fn(),
-    setText: vi.fn(),
+    setText: vi.fn((text: string) => {
+      const parsed = parseReplyQuotesFromMessage(text);
+      renderedText = parsed.body;
+      renderedQuotes = parsed.quotes;
+    }),
     restoreImages: vi.fn(),
     restoreFiles: vi.fn(),
     restoreInputAnnotations: vi.fn(),
@@ -699,7 +753,6 @@ it('restores shell mode after failed setup and clears it once on accepted shell 
     images: undefined,
     files: undefined,
   };
-  accepted.editor.getText = () => 'echo one\necho two';
   accepted.options.submit.mockReturnValue(true);
   await act(async () => {
     accepted.run();
@@ -820,7 +873,6 @@ it('clears the child editor when setText restores a reply-quote body', async () 
   const quoted =
     '> [Quoted reply](qwen-quote://v1/abc)\n> quoted body\n\nmy question';
   options.draft.pending!.text = quoted;
-  editor.getText = () => 'my question';
   await act(async () => {
     run();
   });

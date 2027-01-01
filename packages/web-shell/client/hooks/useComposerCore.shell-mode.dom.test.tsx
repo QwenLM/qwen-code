@@ -125,9 +125,10 @@ it('restores shell mode without focus and exits it when cleared', async () => {
   const input = document.body.appendChild(document.createElement('input'));
   try {
     act(() => input.focus());
-    act(() =>
-      core().handle.editShellCommand('echo one\necho two', { focus: false }),
-    );
+    act(() => {
+      core().handle.editShellCommand('echo one\necho two', { focus: false });
+      expect(core().handle.isShellMode()).toBe(true);
+    });
     expect(core().getText()).toBe('echo one\necho two');
     expect(core().shellMode).toBe(true);
     expect(document.activeElement).toBe(input);

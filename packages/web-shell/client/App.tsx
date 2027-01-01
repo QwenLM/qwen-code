@@ -2637,10 +2637,7 @@ function parsePersistedArtifactPanelTab(
         sessionId: tab['sessionId'],
       } as PersistedArtifactPanelTab;
     case 'side_task':
-      return parseSideTaskPersistedTab(
-        tab,
-        common,
-      ) as PersistedArtifactPanelTab;
+      return parseSideTaskPersistedTab(tab, common);
     case 'web_preview':
       if (
         typeof tab['url'] !== 'string' ||
@@ -6464,6 +6461,9 @@ export function App({
       connection.workspaceCwd,
       optimisticSideTaskIdsRef,
       setSideTaskCatalog,
+      refreshSideTaskArchive,
+      sideTaskCatalogRequestGenerationRef,
+      refreshSideTaskCatalog,
     );
   const createEmptySideTask = useCallback(() => {
     const created = createSideTask({ draft: true });
@@ -9645,7 +9645,7 @@ export function App({
         (sessionId, cwd) =>
           archiveAbandonedSideTaskChild(
             workspace,
-            cwd,
+            cwd ?? connection.workspaceCwd,
             sessionId,
             forgetArchivedSideTaskChild,
           ),
@@ -9691,6 +9691,7 @@ export function App({
       });
     },
     [
+      connection.workspaceCwd,
       hydratePendingArtifactPanelTab,
       hydrateRestoredAttachmentTab,
       hydrateReviewTurnHistoryTab,

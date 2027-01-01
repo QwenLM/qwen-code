@@ -30,11 +30,15 @@ export function parseSideTaskPersistedTab(
   tab: Record<string, unknown>,
   common: { id: unknown; title: unknown },
 ): PersistedSideTaskTab | undefined {
-  if (typeof tab['parentSessionId'] !== 'string') return;
+  if (
+    typeof tab['parentSessionId'] !== 'string' ||
+    (tab['sessionId'] !== undefined && typeof tab['sessionId'] !== 'string')
+  )
+    return;
   return {
     ...common,
     kind: 'side_task',
-    sessionId: tab['sessionId'] as string | undefined,
+    sessionId: tab['sessionId'],
     parentSessionId: tab['parentSessionId'],
     workspaceCwd: tab['workspaceCwd'] as string | undefined,
   } as PersistedSideTaskTab;
@@ -82,17 +86,17 @@ export function getSideTaskCloseTabIds(
   for (const tab of tabs) {
     if (!requestedIds.has(tab.id) || tab.kind !== 'side_task' || !tab.draft)
       continue;
-    const blocked = getBlockedSideTaskCloseMessage(
-      tab.draft,
-      Boolean(tab.sessionId && removedSessionIds.has(tab.sessionId)),
+    const removed = Boolean(
+      tab.sessionId && removedSessionIds.has(tab.sessionId),
     );
+    const blocked = getBlockedSideTaskCloseMessage(tab.draft, removed);
     if (blocked) {
       if (!tabIds) tabIds = new Set(requestedIds);
       (tabIds as Set<string>).delete(tab.id);
       onBlocked(blocked);
       continue;
     }
-    if (tab.draft.childUnavailable && tab.sessionId) {
+    if (!removed && tab.draft.childUnavailable && tab.sessionId) {
       onAbandonChild?.(tab.sessionId, tab.workspaceCwd);
     }
     if (!tab.sessionId) discardSideTaskDraftTab(tab.id, tab.draft.discard);

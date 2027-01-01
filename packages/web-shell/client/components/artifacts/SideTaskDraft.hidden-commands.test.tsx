@@ -88,3 +88,37 @@ it('filters host-hidden commands and skills through the real customization provi
   expect(editor.commands.map((command) => command.name)).toContain('review');
   expect(editor.skills?.map((skill) => skill.name)).toEqual(['review']);
 });
+
+it('hides only builtins when hiddenSlashCommandScope is builtins', () => {
+  render(
+    <StrictMode>
+      <WebShellCustomizationProvider
+        value={{
+          hiddenCommands: new Set(['rename', 'deploy']),
+          hiddenSlashCommandScope: 'builtins',
+        }}
+      >
+        <SideTaskDraft
+          draft={{}}
+          tabId="local"
+          parentSessionId="parent"
+          title="Side task"
+          createSession={vi.fn()}
+          onCreated={vi.fn()}
+          onTitleChange={vi.fn()}
+          onImageIngestionNotice={vi.fn()}
+        />
+      </WebShellCustomizationProvider>
+    </StrictMode>,
+  );
+  expect(editor.commands.map((command) => command.name)).not.toContain(
+    'rename',
+  );
+  expect(editor.commands.map((command) => command.name)).toEqual(
+    expect.arrayContaining(['deploy', 'review']),
+  );
+  expect(editor.skills?.map((skill) => skill.name)).toEqual([
+    'deploy',
+    'review',
+  ]);
+});

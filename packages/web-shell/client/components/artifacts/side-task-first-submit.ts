@@ -14,6 +14,10 @@ import {
 import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
 import type { DaemonSessionActions } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { EditorHandle } from '../../hooks/useComposerCore';
+import {
+  sameComposerTags,
+  sameInputAnnotations,
+} from '../../hooks/composer-submission';
 import { useI18n } from '../../i18n';
 import type { ChatEditor } from '../ChatEditor';
 
@@ -40,6 +44,7 @@ export interface SideTaskDraftState {
   choices?: Choices;
   creating?: Promise<void | { error: unknown }>;
   createError?: unknown;
+  reportedError?: unknown;
   preparing?: boolean;
   childUnavailable?: boolean;
   recovered?: SideTaskPendingPayload;
@@ -110,6 +115,10 @@ export function useSideTaskFirstSubmit(options: {
     const initialImages = snapshot(editor.getImages?.() ?? images);
     const initialFiles = snapshot(editor.getFiles?.() ?? files);
     const initialQuotes = snapshot(editor.getReplyQuotes?.());
+    const initialTags = snapshot(editor.getTags?.());
+    const initialInlineTags = snapshot(editor.getInlineTags?.());
+    const initialAnnotations = snapshot(editor.getInputAnnotations?.());
+    const initialShellMode = editor.isShellMode();
     const unchanged = <T>(current: readonly T[] | undefined, initial: T[]) => {
       const items = current ?? [];
       return (
@@ -123,9 +132,16 @@ export function useSideTaskFirstSubmit(options: {
         !mounted.current ||
         latest.current.sessionId !== sessionId ||
         editor.getText() !== expectedText ||
+        editor.isShellMode() !== initialShellMode ||
         !unchanged(editor.getImages?.() ?? images, initialImages) ||
         !unchanged(editor.getFiles?.() ?? files, initialFiles) ||
-        !unchanged(editor.getReplyQuotes?.(), initialQuotes)
+        !unchanged(editor.getReplyQuotes?.(), initialQuotes) ||
+        !sameComposerTags(editor.getTags?.() ?? [], initialTags) ||
+        !sameComposerTags(editor.getInlineTags?.() ?? [], initialInlineTags) ||
+        !sameInputAnnotations(
+          editor.getInputAnnotations?.() ?? [],
+          initialAnnotations,
+        )
       )
         return;
       editor.clearText(

@@ -30,16 +30,28 @@ export function useSideTaskDraftRecovery<
   workspaceCwd: string | undefined,
   optimisticIdsRef: RefObject<Set<string>>,
   setCatalog: Dispatch<SetStateAction<T>>,
+  refreshSideTaskArchive: () => void,
+  sideTaskCatalogRequestGenerationRef: RefObject<number>,
+  refreshSideTaskCatalog: () => void,
 ) {
   const forgetArchivedSideTaskChild = useCallback(
     (sessionId: string) => {
       optimisticIdsRef.current.delete(sessionId);
+      sideTaskCatalogRequestGenerationRef.current += 1;
       setCatalog((catalog) => ({
         ...catalog,
         items: catalog.items.filter((item) => item.sessionId !== sessionId),
       }));
+      refreshSideTaskCatalog();
+      refreshSideTaskArchive();
     },
-    [optimisticIdsRef, setCatalog],
+    [
+      optimisticIdsRef,
+      refreshSideTaskArchive,
+      refreshSideTaskCatalog,
+      setCatalog,
+      sideTaskCatalogRequestGenerationRef,
+    ],
   );
   const recoverSideTaskDraft = useCallback(
     (tabId: string, pending: SideTaskPendingPayload) => {

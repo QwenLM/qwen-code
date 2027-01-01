@@ -212,7 +212,7 @@ it('shows pending text when the child connection is unavailable', async () => {
   const draft = {
     pending: {
       sessionId: 'side-session-1',
-      text: '',
+      text: 'Explain the failed handoff',
       choices: {},
       images: [
         { data: 'AQID', media_type: 'image/png' },
@@ -231,6 +231,7 @@ it('shows pending text when the child connection is unavailable', async () => {
   expect(container.textContent).toContain(
     'Failed to send the side-task question',
   );
+  expect(container.textContent).toContain('Explain the failed handoff');
   expect(container.textContent).toContain('(+2 images)');
   expect(container.textContent).toContain('notes.txt');
   expect(draft.childUnavailable).toBe(true);

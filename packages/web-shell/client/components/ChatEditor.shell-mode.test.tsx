@@ -33,6 +33,7 @@ const composerCoreState = vi.hoisted(() => ({
         hasFollowupGroup?: boolean;
         onFollowupCursorChange?: (atEnd: boolean) => void;
         onDismissFollowup?: () => void;
+        draftScopeKey?: string;
       }
     | undefined,
 }));
@@ -55,6 +56,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
       hasFollowupGroup?: boolean;
       onFollowupCursorChange?: (atEnd: boolean) => void;
       onDismissFollowup?: () => void;
+      draftScopeKey?: string;
     }) => {
       composerCoreState.latestOptions = options;
       const mobileComposer = composerCoreState.mobileFollowup
@@ -185,6 +187,7 @@ describe('ChatEditor onShellModeChange', () => {
       hasFollowupGroup?: boolean;
       onFollowupCursorChange?: (atEnd: boolean) => void;
       onDismissFollowup?: () => void;
+      draftScopeKey?: string;
     },
   ) {
     const container = document.createElement('div');
@@ -266,6 +269,13 @@ describe('ChatEditor onShellModeChange', () => {
     );
     expect(composerCoreState.latestOptions?.onDismissFollowup).toBe(
       onDismissFollowup,
+    );
+  });
+
+  it('forwards draftScopeKey to useComposerCore', () => {
+    mount(() => undefined, { draftScopeKey: 'side-task-tab' });
+    expect(composerCoreState.latestOptions?.draftScopeKey).toBe(
+      'side-task-tab',
     );
   });
 

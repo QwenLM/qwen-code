@@ -18,8 +18,12 @@ import {
 } from './test/app-fixture';
 
 const panel = () => testState.latestArtifactPanelProps!;
-async function openDraft() {
-  mockConnection.capabilities.features = ['session_side_task', 'web_terminal'];
+async function openDraft(extraFeatures: string[] = []) {
+  mockConnection.capabilities.features = [
+    'session_side_task',
+    'web_terminal',
+    ...extraFeatures,
+  ];
   testState.captureArtifactPanelOnly = true;
   window.localStorage.setItem(
     'qwen-code-web-shell-right-panel-state',
@@ -64,21 +68,7 @@ async function openDraft() {
   return { draft: tab.draft, id: tab.id, title: tab.title, rerender, unmount };
 }
 
-it('clears shell mode through the app editor fixture handle', async () => {
-  renderApp();
-  await flush();
-  const handle = testState.latestChatEditorHandle!;
-  act(() => handle.editShellCommand('echo hi'));
-  expect(handle.isShellMode()).toBe(true);
-  act(() => handle.clearText({ exitShellMode: true }));
-  expect(handle.isShellMode()).toBe(false);
-  expect(testState.prompt).toBe('');
-  act(() => handle.setText('plain'));
-  expect(handle.isShellMode()).toBe(false);
-  expect(handle.getText()).toBe('plain');
-});
-
-it('restores an unsubmitted draft tab and its scoped composer draft after reload', async () => {
+it('restores an unsubmitted draft tab and preserves its scoped composer draft after reload', async () => {
   const { id, unmount } = await openDraft();
   const storageKey = 'qwen-code-web-shell-right-panel-state';
   const stored = JSON.parse(localStorage.getItem(storageKey)!) as Record<
@@ -123,7 +113,6 @@ it('restores an unsubmitted draft tab and its scoped composer draft after reload
     document.querySelector('[data-testid="side-task-draft"]'),
   ).not.toBeNull();
   expect(testState.latestChatEditorProps?.draftScopeKey).toBe(id);
-  expect(testState.prompt).toBe('unsent after reload');
   expect(localStorage.getItem(draftKey)).toBe('unsent after reload');
   expect(mockWorkspace.client.createSideTaskSession).not.toHaveBeenCalled();
   act(() => panel().onCloseTab(id));
@@ -148,20 +137,28 @@ it('allows closing a pending draft whose child connection became unavailable', a
     metadata: undefined,
   };
   draft.childUnavailable = true;
-  mockWorkspace.client.archiveSessionsData.mockResolvedValueOnce({
+  const scopedArchive = vi.fn().mockResolvedValueOnce({
     archived: ['gone'],
     alreadyArchived: [],
     resolvedConflicts: [],
     notFound: [],
     errors: [],
   });
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    archiveSessionsData: scopedArchive,
+  });
+  mockWorkspace.client.workspaceByCwd.mockClear();
   act(() => panel().onCloseTab(id));
   await flush();
   expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
-  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
-    ['gone'],
-    { requireIdle: true },
+  expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(
+    '/tmp/project',
   );
+  expect(scopedArchive).toHaveBeenCalledExactlyOnceWith(['gone'], {
+    requireIdle: true,
+  });
+  expect(mockWorkspace.client.archiveSessionsData).not.toHaveBeenCalled();
   await act(async () => {
     await Promise.resolve();
   });
@@ -185,23 +182,31 @@ it('recovers an unavailable child handoff as an editable draft with attachments'
     files: [{ name: 'notes.txt', media_type: 'text/plain', text: 'notes' }],
     metadata: { inputAnnotations: [] },
   };
-  mockWorkspace.client.archiveSessionsData.mockResolvedValueOnce({
+  const scopedArchive = vi.fn().mockResolvedValueOnce({
     archived: [],
     alreadyArchived: ['gone'],
     resolvedConflicts: [],
     notFound: [],
     errors: [],
   });
+  mockWorkspace.client.workspaceByCwd.mockReturnValue({
+    ...mockWorkspace.client.workspaceByCwd('/tmp/project'),
+    archiveSessionsData: scopedArchive,
+  });
+  mockWorkspace.client.workspaceByCwd.mockClear();
   let recovered = false;
   act(() => {
     recovered = panel().onRecoverSideTaskDraft!(id, pending);
   });
   await flush();
   expect(recovered).toBe(true);
-  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
-    ['gone'],
-    { requireIdle: true },
+  expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(
+    '/tmp/project',
   );
+  expect(scopedArchive).toHaveBeenCalledExactlyOnceWith(['gone'], {
+    requireIdle: true,
+  });
+  expect(mockWorkspace.client.archiveSessionsData).not.toHaveBeenCalled();
   await act(async () => {
     await Promise.resolve();
   });
@@ -242,12 +247,305 @@ it('keeps the catalog entry when per-session archiving fails', async () => {
   await act(async () => {
     await Promise.resolve();
   });
+  expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
   expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
     ['gone'],
     { requireIdle: true },
   );
   expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
     true,
+  );
+});
+
+it('still closes when per-session archiving rejects', async () => {
+  const { draft, id } = await openDraft();
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'offline child',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  draft.childUnavailable = true;
+  mockWorkspace.client.archiveSessionsData.mockRejectedValueOnce(
+    new Error('offline'),
+  );
+  act(() => panel().onCloseTab(id));
+  await flush();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
+  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
+    ['gone'],
+    { requireIdle: true },
+  );
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    true,
+  );
+});
+
+it('still closes when per-session archiving throws synchronously', async () => {
+  const { draft, id } = await openDraft();
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'sync throw',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  draft.childUnavailable = true;
+  mockWorkspace.client.archiveSessionsData.mockImplementationOnce(() => {
+    throw new Error('sync');
+  });
+  act(() => panel().onCloseTab(id));
+  await flush();
+  expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
+  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
+    ['gone'],
+    { requireIdle: true },
+  );
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    true,
+  );
+});
+
+it('archives an abandoned child once when archiving it from the panel', async () => {
+  const { draft, id } = await openDraft([
+    'session_archive',
+    'session_archive_idle_guard',
+  ]);
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'panel archive',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  draft.childUnavailable = true;
+  mockWorkspace.client.archiveSessionsData.mockResolvedValueOnce({
+    archived: ['gone'],
+    alreadyArchived: [],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [],
+  });
+  await act(async () => {
+    await panel().onArchiveSideTasks!([
+      {
+        sessionId: 'gone',
+        title: 'gone',
+        workspaceCwd: '/tmp/project',
+        archivable: true,
+      },
+    ]);
+  });
+  await flush();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
+  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledOnce();
+  expect(mockWorkspace.client.archiveSessionsData).toHaveBeenCalledWith(
+    ['gone'],
+    { requireIdle: true },
+  );
+});
+
+it.each([
+  [undefined, '/tmp/project'],
+  ['/tmp/other', '/tmp/other'],
+] as const)(
+  'routes closing tab archive from %s to the tab or connection workspace',
+  async (tabCwd, expectedCwd) => {
+    const { draft, id } = await openDraft();
+    act(() => panel().onSideTaskCreated!(id, 'gone'));
+    await flush();
+    const tab = panel().tabs.find((item) => item.id === id);
+    if (tab?.kind !== 'side_task') throw Error('missing side-task tab');
+    tab.workspaceCwd = tabCwd;
+    draft.pending = {
+      sessionId: 'gone',
+      text: 'missing tab cwd',
+      choices: {},
+      images: undefined,
+      files: undefined,
+      metadata: undefined,
+    };
+    draft.childUnavailable = true;
+    const scopedArchive = vi.fn().mockResolvedValueOnce({
+      archived: ['gone'],
+      alreadyArchived: [],
+      resolvedConflicts: [],
+      notFound: [],
+      errors: [],
+    });
+    mockWorkspace.client.workspaceByCwd.mockReturnValue({
+      ...mockWorkspace.client.workspaceByCwd(expectedCwd),
+      archiveSessionsData: scopedArchive,
+    });
+    mockWorkspace.client.workspaceByCwd.mockClear();
+    act(() => panel().onCloseTab(id));
+    await flush();
+    expect(panel().tabs.some((item) => item.id === id)).toBe(false);
+    expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(
+      expectedCwd,
+    );
+    expect(scopedArchive).toHaveBeenCalledExactlyOnceWith(['gone'], {
+      requireIdle: true,
+    });
+    expect(mockWorkspace.client.archiveSessionsData).not.toHaveBeenCalled();
+  },
+);
+
+it('does not fall back to the primary runtime when the workspace runtime is missing', async () => {
+  const { draft, id } = await openDraft();
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'missing runtime',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  draft.childUnavailable = true;
+  mockWorkspace.client.workspaceByCwd.mockReturnValueOnce(undefined as never);
+  act(() => panel().onCloseTab(id));
+  await flush();
+  expect(panel().tabs.some((tab) => tab.id === id)).toBe(false);
+  expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(
+    '/tmp/project',
+  );
+  expect(mockWorkspace.client.archiveSessionsData).not.toHaveBeenCalled();
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    true,
+  );
+});
+
+it('refreshes the archived catalog after archiving an abandoned child', async () => {
+  let archived = false;
+  const listPage = vi.fn(
+    async (_cwd: string, options?: { archiveState?: string }) => ({
+      sessions:
+        archived && options?.archiveState === 'archived'
+          ? [
+              {
+                sessionId: 'gone',
+                displayName: 'Abandoned side task',
+                workspaceCwd: '/tmp/project',
+                isArchived: true,
+              },
+            ]
+          : [],
+    }),
+  );
+  mockWorkspace.client.listWorkspaceSessionsPage = listPage;
+  const { draft, id } = await openDraft(['session_archive']);
+  const archivedLoads = () =>
+    listPage.mock.calls.filter(
+      ([, options]) => options?.archiveState === 'archived',
+    ).length;
+  expect(archivedLoads()).toBeGreaterThan(0);
+  expect(panel().archivedSideTasks).toEqual([]);
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'recover me',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  archived = true;
+  mockWorkspace.client.archiveSessionsData.mockResolvedValueOnce({
+    archived: ['gone'],
+    alreadyArchived: [],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [],
+  });
+  let recovered = false;
+  act(() => {
+    recovered = panel().onRecoverSideTaskDraft!(id, draft.pending!);
+  });
+  await flush();
+  await act(async () => {
+    await Promise.resolve();
+  });
+  await flush();
+  expect(recovered).toBe(true);
+  expect(archivedLoads()).toBeGreaterThan(1);
+  expect(panel().archivedSideTasks).toEqual([
+    expect.objectContaining({ sessionId: 'gone' }),
+  ]);
+});
+
+it('ignores an active listing that resolves after the child is archived', async () => {
+  const deferred = Promise.withResolvers<{ sessions: unknown[] }>();
+  let activeCalls = 0;
+  const listPage = vi.fn(
+    async (_cwd: string, options?: { archiveState?: string }) => {
+      if (options?.archiveState !== 'active') return { sessions: [] };
+      activeCalls += 1;
+      return activeCalls === 1 ? deferred.promise : { sessions: [] };
+    },
+  );
+  const { draft, id } = await openDraft(['session_archive']);
+  act(() => panel().onSideTaskCreated!(id, 'gone'));
+  await flush();
+  mockWorkspace.client.listWorkspaceSessionsPage = listPage;
+  act(() => panel().onSideTaskMenuOpen?.());
+  await flush();
+  expect(activeCalls).toBe(1);
+  draft.pending = {
+    sessionId: 'gone',
+    text: 'stale active listing',
+    choices: {},
+    images: undefined,
+    files: undefined,
+    metadata: undefined,
+  };
+  draft.childUnavailable = true;
+  mockWorkspace.client.archiveSessionsData.mockResolvedValueOnce({
+    archived: ['gone'],
+    alreadyArchived: [],
+    resolvedConflicts: [],
+    notFound: [],
+    errors: [],
+  });
+  act(() => panel().onCloseTab(id));
+  await flush();
+  expect(activeCalls).toBeGreaterThanOrEqual(2);
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    false,
+  );
+  deferred.resolve({
+    sessions: [
+      {
+        sessionId: 'gone',
+        displayName: 'gone',
+        workspaceCwd: '/tmp/project',
+      },
+    ],
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  await flush();
+  expect(panel().sideTasks?.some((item) => item.sessionId === 'gone')).toBe(
+    false,
   );
 });
 
@@ -304,7 +602,16 @@ it('does not persist sessionless prompted side-task tabs', async () => {
   const storedBound = JSON.parse(
     localStorage.getItem('qwen-code-web-shell-right-panel-state') ?? '{}',
   );
-  expect(JSON.stringify(storedBound)).toContain('"kind":"side_task"');
+  const persistedTabs = Object.values(storedBound).flatMap(
+    (state) => (state as { tabs?: unknown[] }).tabs ?? [],
+  );
+  expect(persistedTabs).toContainEqual(
+    expect.objectContaining({
+      kind: 'side_task',
+      id: prompted!.id,
+      sessionId: 'child-a',
+    }),
+  );
   expect(JSON.stringify(storedBound)).not.toContain('explain this');
   expect(mockWorkspace.client.createSideTaskSession).not.toHaveBeenCalled();
 });

@@ -2119,16 +2119,6 @@ vi.mock('../components/ChatEditor', async () => {
         });
         const latestPropsRef = React.useRef(props);
         latestPropsRef.current = props;
-        React.useEffect(() => {
-          const scope = props.draftScopeKey;
-          if (!scope) return;
-          const key = `qwen-web-shell-pending-task-draft:${encodeURIComponent(scope)}`;
-          const saved = localStorage.getItem(key);
-          if (saved !== null) {
-            testState.prompt = saved;
-            latestPropsRef.current.onInputTextChange?.(saved);
-          }
-        }, [props.draftScopeKey]);
         const handleRef = React.useRef<MockComposerHandle | null>(null);
         if (!handleRef.current) {
           handleRef.current = {
