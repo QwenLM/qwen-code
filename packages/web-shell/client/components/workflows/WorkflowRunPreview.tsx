@@ -23,13 +23,20 @@ import {
 } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
+import { WorkflowPreflight } from './WorkflowPreflight';
 import { readFields, workflowArgs } from './workflow-inputs';
 import { workflowPreviewMessages } from './workflow-preview-messages';
+import {
+  emptyRunBudget,
+  parseRunBudget,
+  WorkflowRunBudget,
+  type RunBudget,
+} from './WorkflowRunBudget';
 
 interface Props {
   workflow: Pick<Detail, 'name' | 'source'>;
   startingName: string | null;
-  onRun: (args?: unknown) => void;
+  onRun: (sessionId: string, args?: unknown, budget?: RunBudget) => void;
 }
 
 export function WorkflowRunPreview({ workflow, startingName, onRun }: Props) {
@@ -45,7 +52,9 @@ export function WorkflowRunPreview({ workflow, startingName, onRun }: Props) {
       size="sm"
       disabled={startingName !== null}
       aria-label={t('workflowRuns.runNamed', { name: workflow.name })}
-      onClick={enabled || open ? undefined : () => onRun()}
+      onClick={
+        enabled || open || !sessionId ? undefined : () => onRun(sessionId)
+      }
     >
       {starting ? (
         <RefreshCwIcon className="animate-spin" data-icon="inline-start" />
@@ -77,9 +86,9 @@ export function WorkflowRunPreview({ workflow, startingName, onRun }: Props) {
             sessionId={sessionId}
             startingName={startingName}
             unsupported={!enabled}
-            onRun={(args) => {
+            onRun={(...input) => {
               setOpen(false);
-              onRun(args);
+              onRun(...input);
             }}
           />
         </DialogContent>
@@ -168,11 +177,7 @@ function Definition({
             )}
             <p>{copy.notice}</p>
           </div>
-          {detail.metaError ? (
-            <p role="alert">
-              {t('workflowRuns.detail.metaError', { error: detail.metaError })}
-            </p>
-          ) : (
+          <WorkflowPreflight detail={detail}>
             <Inputs
               key={JSON.stringify(detail.inputs, [
                 'name',
@@ -184,7 +189,7 @@ function Definition({
               disabled={startingName !== null || unsupported === true}
               onRun={onRun}
             />
-          )}
+          </WorkflowPreflight>
         </>
       )}
     </>
@@ -202,6 +207,14 @@ function Inputs({
 }) {
   const { t, language } = useI18n();
   const copy = workflowPreviewMessages(language);
+  const { supportedCommands } = useConnection();
+  const supported =
+    supportedCommands?.workflowToolFeatures?.runSavedBudget === true;
+  const [draft, setDraft] = useState(emptyRunBudget);
+  const models = detail.preview?.defaultModels ?? [];
+  const modelUnavailable =
+    draft.defaultModel !== '' && !models.includes(draft.defaultModel);
+  const budget = modelUnavailable ? null : parseRunBudget(draft);
   const fields = readFields(detail.inputs);
   const [values, setValues] = useState(
     () => fields?.map((field) => String(field.default ?? '')) ?? [],
@@ -274,14 +287,33 @@ function Inputs({
           </pre>
         </div>
       )}
+      {!supported && budget !== undefined && (
+        <p role="alert" className="text-destructive">
+          {copy.budgetUnsupported}
+        </p>
+      )}
+      {(supported || budget !== undefined) && (
+        <WorkflowRunBudget
+          draft={draft}
+          models={models}
+          modelUnavailable={modelUnavailable}
+          onChange={setDraft}
+        />
+      )}
       <DialogFooter>
         <DialogClose asChild>
           <Button variant="outline">{t('common.cancel')}</Button>
         </DialogClose>
         <Button
-          disabled={disabled || 'error' in result}
+          disabled={
+            disabled ||
+            'error' in result ||
+            budget === null ||
+            (!supported && budget !== undefined)
+          }
           onClick={() => {
-            if ('args' in result) onRun(result.args);
+            if ('args' in result && budget !== null)
+              onRun(detail.sessionId, result.args, ...(budget ? [budget] : []));
           }}
         >
           {copy.confirm}

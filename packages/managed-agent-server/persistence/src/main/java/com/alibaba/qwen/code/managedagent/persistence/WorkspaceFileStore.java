@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ExternalWorkspaceGit;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.LocalWorkspaceFiles;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SshWorkspaceFiles;
@@ -61,6 +62,10 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     private WorktreeFiles worktreeFiles;
     @Autowired
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
+
+    ExternalWorkspaceFiles externalFiles;
+    @Autowired(required = false)
+    public void configureExternalFiles(ExternalWorkspaceFiles value) { externalFiles = value; }
 
     ExternalWorkspaceGit externalGit;
     @Autowired(required = false)
@@ -205,6 +210,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
             String text = (String) file.get("text");
             byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
             if (bytes.length == 0 || bytes.length > 24576 || text.indexOf('\0') >= 0
+                    || result.external() && !Long.valueOf(bytes.length).equals(BrokerValues.exactLong(file.get("byteLength")))
                     || !path.equals(file.get("path")) || !DigestUtils.sha256Hex(bytes).equals(file.get("sha256"))) {
                 throw unavailable();
             }
@@ -577,18 +583,7 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     }
 
     private Map<String, Object> local(Map<String, String> root, ContextBinding binding, Map<String, Object> sessionFileScope, Map<String, Object> files) {
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("protocolVersion", 1);
-        request.put("operation", "probe");
-        request.put("nodeId", "local-files");
-        request.put("stateDirectory", properties.getRuntimeBroker().getStateDirectory());
-        request.put("root", root.get("root"));
-        request.put("allowedRoots", List.of(root.get("root")));
-        request.put("cwdRelative", binding.getCwdRelative());
-        request.put("localRootIdentity", Map.of("device", root.get("device"), "inode", root.get("inode")));
-        if (sessionFileScope != null) {
-            request.put("sessionFileScope", sessionFileScope);
-        }
+        var request = localProbe(root, binding, sessionFileScope);
         request.put("files", files);
         return localFiles.readFiles(properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request);
     }
@@ -596,11 +591,12 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
     record Scope(ContextBinding binding, String kind, String revision, Map<String, Object> sessionFileScope, Long mountRevision) {
     }
 
-    private record Exchange(String revision, Map<String, Object> files) {
+    private record Exchange(String revision, Map<String, Object> files, boolean external) {
     }
 
     private Exchange exchange(String tenant, String actor, Locator locator, String expectedRevision, Map<String, Object> files) {
-        Scope before = readScope(tenant, actor, locator);
+        var target = WorkspaceFilePreview.resolve(this, tenant, actor, locator);
+        Scope before = target.scope();
         if (expectedRevision != null && !expectedRevision.equals(before.revision())) {
             throw changed();
         }
@@ -624,18 +620,26 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
                 if (!root.equals(guard.fileRoot(before.binding()))) {
                     throw changed();
                 }
+            } else if (target.registration() != null) {
+                result = target.read(externalFiles, files, expectedRevision);
             } else {
                 throw new ManagedAgentException(409, "workspace_files_unsupported", "This Workspace storage does not support file references.");
             }
-            Scope after = readScope(tenant, actor, locator);
-            if (!before.revision().equals(after.revision())) {
+            var after = WorkspaceFilePreview.resolve(this, tenant, actor, locator);
+            if (!before.revision().equals(after.scope().revision()) || !Objects.equals(target.registration(), after.registration())) {
                 throw changed();
             }
             if (!(result.get("files") instanceof Map<?, ?> contents)
                     || !Long.valueOf(1).equals(BrokerValues.exactLong(contents.get("protocolVersion")))) {
                 throw LocalWorkspaceFiles.unsupported();
             }
-            return new Exchange(before.revision(), mapper.convertValue(contents, mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class)));
+            Map<String, Object> response = mapper.convertValue(contents,
+                    mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
+            if (target.registration() != null) {
+                response.remove("maxUploadBytes");
+                response.remove("maxEditBytes");
+            }
+            return new Exchange(before.revision(), response, target.registration() != null);
         } finally {
             reads.release();
         }
@@ -673,7 +677,11 @@ public class WorkspaceFileStore implements WorkspaceGitHubExecutor, AutoCloseabl
         String storageKind = (String) rows.getFirst().get("storage_kind");
         Map<String, Object> sessionFileScope = null;
         long worktreeRevision = 0;
-        if (locator.sessionId() != null) {
+        if (locator.sessionId() != null && "EXTERNAL".equals(storageKind)) {
+            if (JdbcSessionWorktreeStore.find(jdbc, tenant, locator.sessionId()) != null) {
+                throw unavailable();
+            }
+        } else if (locator.sessionId() != null) {
             var worktree = JdbcSessionWorktreeStore.descriptor(worktreeFiles, jdbc, tenant, locator.sessionId());
             JdbcSessionWorktreeStore.requireReady(worktree);
             if (worktree != null) {

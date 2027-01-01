@@ -433,10 +433,14 @@ function emptyCell(rowKey: string, columnIndex: number): EnhancedTableCell {
   };
 }
 
-function parseRow(rowNode: TableElement, rowKey: string): EnhancedTableRow {
+function parseRow(
+  rowNode: TableElement,
+  rowKey: string,
+): EnhancedTableRow | null {
   const cellNodes = Children.toArray(rowNode.props.children).filter(
     (child) => isTagElement(child, 'td') || isTagElement(child, 'th'),
   );
+  if (cellNodes.length > MAX_ENHANCED_TABLE_COLUMNS) return null;
   return {
     key: rowKey,
     cells: cellNodes.map((cellNode, cellIndex) => {
@@ -453,13 +457,10 @@ function parseRow(rowNode: TableElement, rowKey: string): EnhancedTableRow {
   };
 }
 
-function parseRows(
-  sectionNode: TableElement,
-  prefix: string,
-): EnhancedTableRow[] {
-  return Children.toArray(sectionNode.props.children)
-    .filter((child) => isTagElement(child, 'tr'))
-    .map((rowNode, rowIndex) => parseRow(rowNode, `${prefix}-${rowIndex}`));
+function tableRows(sectionNode: TableElement) {
+  return Children.toArray(sectionNode.props.children).filter((child) =>
+    isTagElement(child, 'tr'),
+  );
 }
 
 function normalizeRow(
@@ -479,23 +480,33 @@ function normalizeRow(
 function parseTable(
   children: ReactNode,
   defaultColumnLabel: (columnIndex: number) => string,
-): EnhancedTableData {
+): EnhancedTableData | null {
   const topLevel = Children.toArray(children);
   const headerRows: EnhancedTableRow[] = [];
   const bodyRows: EnhancedTableRow[] = [];
   const directRows: EnhancedTableRow[] = [];
 
-  topLevel.forEach((child, index) => {
-    if (isTagElement(child, 'thead')) {
-      headerRows.push(...parseRows(child, `head-${index}`));
-    } else if (isTagElement(child, 'tbody')) {
-      bodyRows.push(...parseRows(child, `body-${index}`));
-    } else if (isTagElement(child, 'tfoot')) {
-      bodyRows.push(...parseRows(child, `foot-${index}`));
-    } else if (isTagElement(child, 'tr')) {
-      directRows.push(parseRow(child, `row-${index}`));
+  for (const [index, child] of topLevel.entries()) {
+    if (isTagElement(child, 'tr')) {
+      if (directRows.length > MAX_ENHANCED_TABLE_ROWS) return null;
+      const parsed = parseRow(child, `row-${index}`);
+      if (!parsed) return null;
+      directRows.push(parsed);
+      continue;
     }
-  });
+    const head = isTagElement(child, 'thead');
+    const foot = isTagElement(child, 'tfoot');
+    if (!head && !foot && !isTagElement(child, 'tbody')) continue;
+    const rows = tableRows(child);
+    if (!head && bodyRows.length + rows.length > MAX_ENHANCED_TABLE_ROWS)
+      return null;
+    const prefix = head ? 'head' : foot ? 'foot' : 'body';
+    for (const [i, row] of rows.entries()) {
+      const parsed = parseRow(row, `${prefix}-${index}-${i}`);
+      if (!parsed) return null;
+      (head ? headerRows : bodyRows).push(parsed);
+    }
+  }
 
   if (directRows.length > 0) {
     const [firstRow, ...restRows] = directRows;
@@ -530,7 +541,7 @@ function parseTable(
   };
 }
 
-function sanitizeForClipboard(value: string): string {
+export function sanitizeForClipboard(value: string): string {
   const inspectedValue = value
     .replace(/[\u200B-\u200D\u2060\u00AD\uFEFF]/g, '')
     .trimStart();
@@ -1325,11 +1336,10 @@ export function EnhancedMarkdownTable({
     [children, t],
   );
 
-  if (table.columnCount === 0)
-    return <>{fallback ?? <table>{children}</table>}</>;
   if (
-    table.rows.length > MAX_ENHANCED_TABLE_ROWS ||
-    table.columnCount > MAX_ENHANCED_TABLE_COLUMNS
+    !table ||
+    table.columnCount === 0 ||
+    table.rows.length > MAX_ENHANCED_TABLE_ROWS
   ) {
     return <>{fallback ?? <table>{children}</table>}</>;
   }

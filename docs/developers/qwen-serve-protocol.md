@@ -3637,18 +3637,31 @@ Controls a workflow run, or starts a new one. The ACP method is
 
 What `taskId` names depends on the action:
 
-| `action`                            | `taskId`                                                           | Starts a run           |
-| ----------------------------------- | ------------------------------------------------------------------ | ---------------------- |
-| `pause`, `resume`, `retry`, `rerun` | the run id                                                         | `retry` and `rerun` do |
-| `delete-history`                    | the run id                                                         | no                     |
-| `run-saved`                         | the saved workflow's name, `<extension>:<name>` for an extension's | yes                    |
-| `run-script`                        | a start key the caller chooses                                     | yes                    |
+| `action`                             | `taskId`                                                           | Starts a run           |
+| ------------------------------------ | ------------------------------------------------------------------ | ---------------------- |
+| `pause`, `resume`, `retry`, `rerun`  | the run id                                                         | `retry` and `rerun` do |
+| `delete-history`                     | the run id                                                         | no                     |
+| `run-saved`, `run-saved-with-budget` | the saved workflow's name, `<extension>:<name>` for an extension's | yes                    |
+| `run-script`                         | a start key the caller chooses                                     | yes                    |
 
-`args`, `sourceRef` and `script` are read by `run-saved` and `run-script`
-only. `args` is bound to the script's `args` global and may be any JSON value;
-`sourceRef` is the caller's own `{id, revision}`, recorded on the run, its
-journal and its snapshot; `script` is the source `run-script` runs and is
-required by it. A retry or rerun replays the original run's own `args` and
+Both saved starts and `run-script` accept `args` and `sourceRef`.
+`args` binds any JSON value to the script's `args` global. The caller's
+`sourceRef` (`{id, revision}`) is recorded on the run, its journal and its
+snapshot. Only `run-script` requires the `script` source.
+
+Use `run-saved-with-budget` only when the session advertises `runSavedBudget`.
+It requires a nonempty `budget` object separate from `args`. Other actions
+reject `budget`. The optional `maxAgents`, `concurrency` and `maxOutputTokens`
+fields take positive safe integers and can only tighten host limits. Reaching
+the reported output limit stops new dispatches. In-flight agents can overshoot.
+Choose the optional `defaultModel` from the saved definition's
+`preview.defaultModels` (note that scripts exceeding the 8 KB synchronous
+preview limit omit `preview`, including preflight codes and `defaultModels`,
+while runtime validation on launch remains authoritative).
+It applies to calls that specify neither a model nor an agent type. The limits
+and model selection expire after this run.
+
+A retry or rerun replays the original run's own `args` and
 `sourceRef` — that is what makes it the same run — so those fields are ignored
 alongside the control actions.
 
@@ -3711,8 +3724,8 @@ not be written.
 | `workflow_not_recorded`        | `503` | a `retry` whose record that the run is running again could not be written, so it did not start                                                                | make the same call again; the run is untouched                 |
 
 `workflowToolFeatures` in `GET /session/:id/supported-commands` advertises
-`runSavedArgs` and `runScript`; a daemon without them accepts neither the start
-input nor the `run-script` action. It also carries `nameOnly`, true when the
+`runSavedArgs`, `runSavedBudget` and `runScript`. Check each capability before
+using the corresponding input or action. It also carries `nameOnly`, true when the
 session's model may run named workflows only (`tools.workflowNameOnly`): the
 model's own `script` and `scriptPath` calls are refused, while every action
 above, `run-script` included, still starts runs. `retryHistorical` is true when

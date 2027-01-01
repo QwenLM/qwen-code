@@ -25,10 +25,13 @@ describe('live-command i18n catalog parity & transcript stub', () => {
     const enKeys = Object.keys(liveCommandReal.LIVE_COMMAND_MESSAGES.en).sort();
     expect(enKeys).toEqual([
       'runningCommands.live.background',
+      'runningCommands.live.currentTest',
+      'runningCommands.live.failed',
       'runningCommands.live.outputAge',
       'runningCommands.live.packages',
       'runningCommands.live.remaining',
       'runningCommands.live.running',
+      'runningCommands.live.tests',
       'runningCommands.live.waiting',
     ]);
     for (const [name, pack] of [
@@ -72,7 +75,7 @@ describe('live-command i18n catalog parity & transcript stub', () => {
   });
 
   it('translates every key away from English', () => {
-    const vars = { time: '1:47' };
+    const vars = { time: '1:47', count: 2 };
     for (const key of Object.keys(liveCommandReal.LIVE_COMMAND_MESSAGES.en)) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
