@@ -13,6 +13,7 @@ import {
   workspaceFileDirectories,
 } from '@qwen-code/serve/managed-workspace-files.js';
 import {
+  diffFileIdentity,
   execGit,
   readWorkspaceGit,
   type GitReader,
@@ -94,24 +95,6 @@ function requireValid(condition: unknown): asserts condition {
   if (!condition) {
     throw new Error('Invalid checkout');
   }
-}
-
-async function validDiffPath(
-  repoRoot: string,
-  target: string,
-): Promise<boolean> {
-  let current = repoRoot;
-  for (const segment of target.split('/')) {
-    current = path.join(current, segment);
-    const info = await lstatOptional(current);
-    if (!info || info.isFile()) return true;
-    if (
-      !info.isDirectory() ||
-      (await lstatOptional(path.join(current, '.git')))
-    )
-      return false;
-  }
-  return true;
 }
 
 async function verifyReftable(gitDir: string): Promise<boolean> {
@@ -477,7 +460,7 @@ export async function runPersonalWorkerWorkspaceGit(options: {
       const beforeIdentity = await checkoutIdentity(repoRoot);
       if (
         query.operation === 'diffFile' &&
-        !(await validDiffPath(repoRoot, query.path))
+        !(await diffFileIdentity(repoRoot, query.path))
       ) {
         return envelopeError(clientVersion, 'invalid_request');
       }
@@ -531,7 +514,7 @@ export async function runPersonalWorkerWorkspaceGit(options: {
       );
       requireValid((await checkoutIdentity(repoRoot)) === beforeIdentity);
       if (query.operation === 'diffFile') {
-        requireValid(await validDiffPath(repoRoot, query.path));
+        requireValid(await diffFileIdentity(repoRoot, query.path));
       }
 
       return {

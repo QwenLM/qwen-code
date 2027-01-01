@@ -1018,12 +1018,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Build lane (Linux, Node 22.23.4) measures 2,196,334 injected JS bytes on
 // head 884870e69a5 against 2,195,535 on merged main 089d431c11e (+799),
 // component CSS unchanged at 2,075,631, forbidden-input guard passing, and
-// third-party top inputs unchanged. This merged tree, also carrying the PR's
-// settings parity keys and main's Event Inbox/running-task follow-ups,
-// measures 2,198,416 injected JS bytes on Node 26.12.1 (component CSS
-// 2,079,815, third-party inputs unchanged, forbidden-input guard passing).
-// Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_416;
+// third-party top inputs unchanged. Re-track with the same 713 / 1,713
+// margins.
+// This merged tree, also carrying the PR's settings parity keys and main's
+// Personal Worker workspace-diff catalog entries, measures 2,198,597 injected
+// JS bytes on Node 26.12.1 (component CSS 2,081,589, third-party inputs
+// unchanged, forbidden-input guard passing). Re-track with the same 713 /
+// 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_198_597;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

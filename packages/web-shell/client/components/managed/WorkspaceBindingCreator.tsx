@@ -546,6 +546,7 @@ export function WorkspaceBindingCreator({
   }, [selected, provider.extensions, clientId]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
+  const selectionRemoved = useRef(false);
   const requestedWorkspaceRef = useRef(workspaceId);
   requestedWorkspaceRef.current = workspaceId;
   const handledWorkspaceRequest = useRef(workspaceId);
@@ -1018,6 +1019,7 @@ export function WorkspaceBindingCreator({
   ]);
 
   useEffect(() => {
+    if (selected) selectionRemoved.current = false;
     try {
       sessionStorage.setItem(selectionKey, selected);
     } catch {
@@ -1062,7 +1064,17 @@ export function WorkspaceBindingCreator({
     hasPendingWorkspace: Boolean(pendingWorkspace),
     busy: busy || workspaceCreating,
     managedModeLabel: t('managed.managedMode'),
-    onRefreshRevision: () => setRevision((current) => current + 1),
+    onRefreshRevision: (removedId) => {
+      if (removedId && removedId === selectedRef.current) {
+        // A draft for the removed Worker must not move to the local default.
+        selectionRemoved.current = true;
+        setSelected('');
+        setCwdRelative('.');
+        cwdEdited.current = false;
+        setUnconfirmedRetention(undefined);
+      }
+      setRevision((current) => current + 1);
+    },
     onCloseDirectoryPicker: () => setDirectoryPicker(undefined),
     onCloseWorkspaceDialog: () => setWorkspaceDialogOpen(false),
     onWorkspaceCreationOpenChange,
@@ -1267,7 +1279,7 @@ export function WorkspaceBindingCreator({
               );
             }
           }
-        } else {
+        } else if (!selectionRemoved.current) {
           setUnconfirmedRetention(undefined);
           setSelected(page.defaultWorkspace?.workspaceId ?? '');
           setCwdRelative(page.defaultWorkspace?.defaultCwdRelative ?? '.');

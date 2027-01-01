@@ -754,6 +754,13 @@ const {
     sessionStatus: vi.fn(() =>
       Promise.resolve({ workspaceCwd: '/tmp/project' }),
     ),
+    sessionReport: {
+      get: vi.fn().mockResolvedValue({ revision: 0, document: null }),
+      put: vi.fn(),
+      delete: vi.fn(),
+      discard: vi.fn(),
+      preview: vi.fn(),
+    },
     sessionSupportedCommands: vi.fn(),
     startLive: vi.fn().mockResolvedValue({
       v: 1,
@@ -5047,6 +5054,13 @@ beforeEach(() => {
   mockWorkspace.client.sessionStats.mockResolvedValue({});
   mockWorkspace.client.sessionContextUsage.mockReset();
   mockWorkspace.client.sessionContextUsage.mockResolvedValue({});
+  mockWorkspace.client.sessionReport.get
+    .mockReset()
+    .mockResolvedValue({ revision: 0, document: null });
+  mockWorkspace.client.sessionReport.put.mockReset();
+  mockWorkspace.client.sessionReport.delete.mockReset();
+  mockWorkspace.client.sessionReport.discard.mockReset();
+  mockWorkspace.client.sessionReport.preview.mockReset();
   mockPaneSessionActions.getStats.mockReset();
   mockPaneSessionActions.getStats.mockResolvedValue({});
   mockPaneSessionActions.getContextUsage.mockReset();
