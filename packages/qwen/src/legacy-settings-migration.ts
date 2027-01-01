@@ -54,20 +54,34 @@ function addEnvOpenAIProvider(
   ) {
     return false;
   }
+  const security = isRecord(target['security']) ? target['security'] : {};
+  const auth = isRecord(security['auth']) ? security['auth'] : {};
+  const selectedType = isNonEmptyString(auth['selectedType'])
+    ? auth['selectedType'].trim()
+    : undefined;
+  if (
+    selectedType !== undefined &&
+    selectedType !== 'openai' &&
+    selectedType !== 'openai-responses'
+  ) {
+    return false;
+  }
   const settingsEnv = isRecord(target['env']) ? target['env'] : {};
   const lookup = (name: string): string | undefined =>
     [env[name], settingsEnv[name]].find(isNonEmptyString)?.trim();
   const apiKey = lookup('OPENAI_API_KEY');
   const baseUrl = lookup('OPENAI_BASE_URL');
+  const configuredModel = extractConfiguredModelName(target);
   const envModel = lookup('OPENAI_MODEL') ?? lookup('QWEN_MODEL');
-  if (!apiKey || !baseUrl || !envModel) {
+  const model = configuredModel ?? envModel;
+  if (!apiKey || !baseUrl || !model) {
     return false;
   }
-  const configuredModel = extractConfiguredModelName(target);
-  const model = configuredModel ?? envModel;
+  const protocol =
+    selectedType === 'openai-responses' ? 'openai-responses' : 'openai';
   target['providers'] = {
     openai: {
-      protocol: 'openai',
+      protocol,
       baseUrl,
       apiKey: '${OPENAI_API_KEY}',
       model,

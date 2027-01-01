@@ -652,8 +652,10 @@ export async function prepareQwenSettings(
 ): Promise<() => void> {
   const env = { ...process.env };
   const { AppFramework } = await loadCliRuntimeHelpers();
-  // Only headless: interactive provider editing reads the same user source and
-  // would show the in-memory provider and model as saved ones.
+  // Keep `-m` model overlay headless-only so interactive provider editing does
+  // not treat a transient CLI model as a saved one, while still allowing
+  // OPENAI_* environment auth in interactive mode (write-back always starts
+  // from disk so env-only providers are never persisted accidentally).
   const headless = isHeadlessRun(options.explicitHeadless ?? false);
   const cliModel = headless ? options.cliModel : undefined;
   // Only a child the daemon started has this variable; the ACP framework
@@ -663,7 +665,7 @@ export async function prepareQwenSettings(
     () =>
       new QwenSettingsService({
         cliModel,
-        envAuth: headless,
+        envAuth: true,
         env,
         legacyFolderTrust,
       }),

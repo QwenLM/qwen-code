@@ -835,7 +835,7 @@ describe('prepareQwenSettings', () => {
       return options;
     };
 
-    it('passes the id and environment auth on only when the run is headless', async () => {
+    it('keeps cliModel headless-only while enabling envAuth for interactive runs', async () => {
       expect(await createdOptions(true)).toEqual({
         cliModel: 'undeclared',
         envAuth: true,
@@ -843,7 +843,7 @@ describe('prepareQwenSettings', () => {
       });
       expect(await createdOptions(false)).toEqual({
         cliModel: undefined,
-        envAuth: false,
+        envAuth: true,
         legacyFolderTrust: false,
       });
       vi.stubEnv('CI', 'true');
